@@ -55,8 +55,6 @@ public:
     const std::string& LastError() const { return m_lastError; }
     /// How many runtime errors happened (each one is also logged).
     int ErrorCount() const { return m_errorCount; }
-    /// C# coroutines still running on this object (StartCoroutine); 0 for the typed OkayScript.
-    int RunningCoroutines() const;
     /// The running script object (null before a successful Load): C#'s hot reload carries its values through it.
     script::Instance* RunningInstance() const;
 
@@ -70,7 +68,6 @@ private:
     std::unique_ptr<Impl> m_impl;
     const char* m_language = kLanguage;
     bool m_csharp = false;
-    void TickCoroutines(int when, float dt);
     ScriptHost* m_host = nullptr;
     std::string m_lastError;
     int m_errorCount = 0;

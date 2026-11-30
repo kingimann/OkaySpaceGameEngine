@@ -23344,7 +23344,7 @@ static bool s_uniformScale = false;
 // fields for JavaScript (JavaScriptVM::Settings, the same way).
 static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::string& src) {
     if (sc->Language() == okay::CSharpScriptVM::kLanguage || sc->Language() == "cs") {
-        // C#: the MonoBehaviour's public and [SerializeField] fields, from the compiled script (CSharpScriptVM::Settings)
+        // C#: the Script class's public fields and setting lines, from the compiled script (CSharpScriptVM::Settings)
         static std::unordered_map<std::size_t, std::vector<ScriptField>> s_csCache;
         const std::size_t h = std::hash<std::string>{}(src);
         if (auto it = s_csCache.find(h); it != s_csCache.end()) return it->second;
@@ -45916,8 +45916,8 @@ int main(int argc, char** argv) {
                         auto* scr = g->AddComponent<ScriptComponent>(lang);
                         std::string src = extide::StarterScriptNamed(lang, "Player");
                         if (mode == "cserr")
-                            src = "using UnityEngine;\n\npublic class Player : MonoBehaviour\n{\n    Quaternion turn;\n\n"
-                                  "    void Update()\n    {\n        try { transform.Rotate(0, 1, 0); } catch { }\n    }\n}\n";
+                            src = "using Okay;\n\npublic class Player : Script\n{\n    object turn;\n\n"
+                                  "    async void OnUpdate(float dt)\n    {\n        Okay.Transform.TurnBy(new Vector3(0, 1, 0));\n    }\n}\n";
                         if (mode == "luaerr")
                             src = "local Player = { speed = 5 }\n\nfunction Player:Update(dt)\n"
                                   "    if Input.GetKeyy(\"space\") then\n        self.transform:Translate(0, self.speed * dt, 0)\n"

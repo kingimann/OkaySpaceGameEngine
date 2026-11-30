@@ -163,57 +163,6 @@ std::vector<Value> Reorder(const std::vector<Value>& items, const std::vector<st
     return out;
 }
 
-// ---- C# coroutines (ECMA-334 15.15, iterators) ----
-// A coroutine is a method returning IEnumerator. Calling it makes this state without running anything;
-// StartCoroutine runs it up to its first `yield return`, and the object's ticks resume it when what it
-// waits for is over. It runs as an explicit stack of the statements that hold a yield (a block's next
-// statement, a loop's phase, a foreach's position), so it can stop in the middle and go on later; any
-// statement without a yield inside runs whole, as usual.
-struct CoFrame {
-    const Stmt* s = nullptr;
-    std::size_t pc = 0;                 ///< a block's (or switch section's) next statement; a foreach's next item
-    int phase = 0;                      ///< where a loop is: 0 start, then its own steps
-    Value coll;                         ///< foreach: the collection (held while looping)
-    std::uint32_t version = 0;          ///< foreach: the list's version when the loop began
-    const SwitchSection* sec = nullptr; ///< switch: the section running
-};
-struct WaitObj {
-    WaitKind kind = WaitKind::Seconds;
-    float seconds = 0.0f;
-    FuncRef cond;   ///< WaitUntil / WaitWhile
-};
-struct CoState {
-    int method = -1;
-    std::string name;                   ///< the method's name (StopCoroutine("Name"), error messages)
-    std::vector<Value> locals;
-    std::vector<CoFrame> stack;
-    bool started = false, done = false;
-    static constexpr int kNextFrame = -1, kChild = 100;
-    int wait = kNextFrame;              ///< a WaitKind, kNextFrame (yield return null) or kChild (another coroutine)
-    float left = 0.0f;                  ///< seconds still to wait
-    FuncRef cond;
-    std::shared_ptr<CoState> child;
-    std::uint64_t ranFrame = 0;         ///< the frame it last ran in (a yield never resumes in the same frame)
-    void Finish() { done = true; stack.clear(); locals.clear(); child.reset(); cond.reset(); }
-};
-Value MakeNative(std::shared_ptr<void> state, const std::string& name) {
-    auto o = std::make_shared<ScriptObj>();
-    o->cls = ScriptObj::kNativeCls;
-    o->className = name;
-    o->native = std::move(state);
-    return Value{std::move(o)};
-}
-std::shared_ptr<CoState> CoOf(const Value& v) {
-    auto* o = std::get_if<ObjPtr>(&v);
-    if (!o || !*o || (*o)->cls != ScriptObj::kNativeCls || (*o)->className != "IEnumerator") return nullptr;
-    return std::static_pointer_cast<CoState>((*o)->native);
-}
-std::shared_ptr<WaitObj> WaitOf(const Value& v) {
-    auto* o = std::get_if<ObjPtr>(&v);
-    if (!o || !*o || (*o)->cls != ScriptObj::kNativeCls || (*o)->className == "IEnumerator") return nullptr;
-    return std::static_pointer_cast<WaitObj>((*o)->native);
-}
-
 // ---- Call frames: stack traces of runtime errors, and the script debugger (okay/Scripting/ScriptDebug.hpp) ----
 // Every method, constructor and lambda a script runs pushes a frame here (per thread, across every script, since a
 // lambda can call into the script that made it). The debugger reads the frames while a script is stopped; a runtime
@@ -432,14 +381,6 @@ public:
     /// final values of the parameters, for out / ref.
     Value CallMethodIn(int cls, int index, std::vector<Value>& args, int targs = -1, std::vector<Value>* outs = nullptr) {
         const MethodDecl& m = prog_.classes[(std::size_t)cls].methods[(std::size_t)index];
-        if (m.isCoroutine) {   // C#: calling a coroutine makes it; StartCoroutine runs it
-            auto co = std::make_shared<CoState>();
-            co->method = index;
-            co->name = m.name;
-            co->locals.resize((std::size_t)std::max(m.localCount, (int)m.params.size()));
-            for (std::size_t i = 0; i < m.params.size() && i < args.size(); ++i) co->locals[i] = args[i];
-            return MakeNative(std::move(co), "IEnumerator");
-        }
         if (!m.body) throw RuntimeError(m.name + "() has no code (it is abstract)", m.loc);
         DepthGuard depth(m.name + "()", m.loc);
         std::vector<Value> frame((std::size_t)std::max(m.localCount, (int)m.params.size()));
@@ -486,121 +427,6 @@ public:
     }
 
     Value EvalStandalone(const Expr& e) { return Eval(e); }
-
-    /// WaitUntil / WaitWhile's condition, now.
-    bool Test(const FuncRef& f, SrcLoc loc) { std::vector<Value> none; return AsB(Invoke(f, none, loc)); }
-
-    /// Run coroutine `co` until its next yield (true; co.wait says what it waits for) or its end (false).
-    bool Resume(CoState& co) {
-        const MethodDecl& m = prog_.classes[(std::size_t)cls_].methods[(std::size_t)co.method];
-        std::vector<Value>* saved = locals_;
-        const FuncObj* savedFn = fn_;
-        locals_ = &co.locals;
-        fn_ = nullptr;
-        struct Restore { Exec& x; std::vector<Value>* l; const FuncObj* f; ~Restore() { x.locals_ = l; x.fn_ = f; } } restore{*this, saved, savedFn};
-        DepthGuard depth(m.name + "()", m.loc);
-        FrameGuard fg(ExecFrame{&prog_, &m, nullptr, cls_, &co.locals, self_, this_, &inst_, m.loc.line});
-        if (!co.started) { co.started = true; co.stack.push_back(CoFrame{m.body.get()}); }
-        while (!co.stack.empty()) {
-            const Stmt& s = *co.stack.back().s;
-            if (s.yields) AtStatement(s);
-            if (!s.yields) {   // runs whole
-                co.stack.pop_back();
-                const Flow f = Run(s);
-                if (f != Flow::Normal && !Unwind(co, f)) return false;
-                continue;
-            }
-            Step(s.loc);
-            CoFrame& fr = co.stack.back();
-            switch (s.kind) {
-                case SK::Block:
-                    if (fr.pc < s.body.size()) { const Stmt* next = s.body[fr.pc++].get(); co.stack.push_back(CoFrame{next}); }
-                    else co.stack.pop_back();
-                    break;
-                case SK::If: {
-                    co.stack.pop_back();
-                    const Stmt* next = AsB(Eval(*s.expr)) ? s.then.get() : s.otherwise.get();
-                    if (next) co.stack.push_back(CoFrame{next});
-                    break;
-                }
-                case SK::While:
-                    if (AsB(Eval(*s.expr))) co.stack.push_back(CoFrame{s.loopBody.get()});
-                    else co.stack.pop_back();
-                    break;
-                case SK::DoWhile:
-                    if (fr.phase == 0 || AsB(Eval(*s.expr))) { fr.phase = 1; co.stack.push_back(CoFrame{s.loopBody.get()}); }
-                    else co.stack.pop_back();
-                    break;
-                case SK::For:
-                    if (fr.phase == 0) { fr.phase = 1; if (s.init) Run(*s.init); }
-                    else if (fr.phase == 2) { fr.phase = 1; for (auto& st : s.step) Eval(*st); }
-                    if (!s.expr || AsB(Eval(*s.expr))) { co.stack.back().phase = 2; co.stack.push_back(CoFrame{s.loopBody.get()}); }
-                    else co.stack.pop_back();
-                    break;
-                case SK::Foreach: {
-                    if (fr.phase == 0) {
-                        fr.phase = 1;
-                        fr.coll = Receiver(*s.expr);
-                        if (auto* a = std::get_if<ArrayRef>(&fr.coll)) fr.version = (*a)->version;
-                        if (auto* d = std::get_if<DictRef>(&fr.coll)) fr.version = (*d)->version;
-                    }
-                    const LocalDecl& d = s.locals[0];
-                    Value item;
-                    bool more = false;
-                    if (auto* a = std::get_if<ArrayRef>(&fr.coll)) {
-                        if ((*a)->version != fr.version) throw RuntimeError("The " + (*a)->typeName + " was changed during foreach", s.loc, "InvalidOperationException");
-                        if (fr.pc < (*a)->items.size()) { item = (*a)->items[fr.pc]; more = true; }
-                        if (d.promote) if (auto* n = std::get_if<std::int32_t>(&item)) item = Value{(float)*n};
-                    } else if (auto* text = std::get_if<std::string>(&fr.coll)) {
-                        if (fr.pc < text->size()) { item = Value{(std::int32_t)(unsigned char)(*text)[fr.pc]}; more = true; }
-                    } else if (auto* dict = std::get_if<DictRef>(&fr.coll)) {
-                        if ((*dict)->version != fr.version) throw RuntimeError("The " + (*dict)->typeName + " was changed during foreach", s.loc, "InvalidOperationException");
-                        if (fr.pc < (*dict)->entries.size()) {
-                            auto kv = std::make_shared<ArrayObj>();
-                            kv->typeName = prog_.NameOf(d.resolved);
-                            kv->items = {(*dict)->entries[fr.pc].first, (*dict)->entries[fr.pc].second};
-                            item = Value{std::move(kv)};
-                            more = true;
-                        }
-                    }
-                    if (!more) { co.stack.pop_back(); break; }
-                    ++fr.pc;
-                    (*locals_)[(std::size_t)d.slot] = std::move(item);
-                    co.stack.push_back(CoFrame{s.loopBody.get()});
-                    break;
-                }
-                case SK::Switch: {
-                    if (fr.phase == 0) {
-                        fr.sec = SectionFor(s, Eval(*s.expr));
-                        fr.phase = 1;
-                    }
-                    if (fr.sec && fr.pc < fr.sec->body.size()) { const Stmt* next = fr.sec->body[fr.pc++].get(); co.stack.push_back(CoFrame{next}); }
-                    else co.stack.pop_back();
-                    break;
-                }
-                case SK::Yield: {
-                    co.stack.pop_back();
-                    const Value v = s.expr ? Eval(*s.expr) : Value{};
-                    co.wait = CoState::kNextFrame;
-                    co.child.reset();
-                    co.cond.reset();
-                    if (auto w = WaitOf(v)) {
-                        co.wait = (int)w->kind;
-                        co.left = w->seconds;
-                        co.cond = w->cond;
-                    } else if (auto child = CoOf(v)) {   // yield return Other() / StartCoroutine(Other()): wait for it to end
-                        if (!child->started) inst_.StartCoroutine(v, s.loc);
-                        co.wait = CoState::kChild;
-                        co.child = std::move(child);
-                    }
-                    return true;
-                }
-                case SK::YieldBreak: co.stack.clear(); return false;
-                default: co.stack.pop_back(); break;   // (statements without a yield ran whole above)
-            }
-        }
-        return false;
-    }
 
 private:
     const Program& prog_;
@@ -704,21 +530,6 @@ private:
             for (const Value& c : sec.values) if (Equal(v, c)) return &sec;
         }
         return def;
-    }
-
-    // A break, continue or return from a statement a coroutine ran whole: leave the frames it ends.
-    // False when the coroutine is over (a return).
-    static bool Unwind(CoState& co, Flow f) {
-        if (f == Flow::Return) { co.stack.clear(); return false; }
-        while (!co.stack.empty()) {
-            CoFrame& fr = co.stack.back();
-            const SK k = fr.s->kind;
-            const bool loop = k == SK::While || k == SK::DoWhile || k == SK::For || k == SK::Foreach;
-            if (f == Flow::Break && (loop || k == SK::Switch)) { co.stack.pop_back(); return true; }
-            if (f == Flow::Continue && loop) return true;   // the loop's frame goes on with its next round (For: its steps first)
-            co.stack.pop_back();
-        }
-        return true;
     }
 
     // The debugger's look at each statement (a breakpoint, a step) and the line a stack trace shows.
@@ -871,7 +682,7 @@ private:
                 return Flow::Return;
             case SK::Break: return Flow::Break;
             case SK::Continue: return Flow::Continue;
-            case SK::Yield: case SK::YieldBreak: return Flow::Normal;   // only in coroutines, which Resume runs
+            case SK::Yield: case SK::YieldBreak: return Flow::Normal;   // (the checker refuses yield)
             case SK::Switch: {
                 // The checker made sure no section runs into the next one.
                 const SwitchSection* hit = SectionFor(s, Eval(*s.expr));
@@ -1535,13 +1346,6 @@ private:
             case EK::Call: return Call(e);
             case EK::New: {
                 if (e.bind == Bind::NewObject) return NewObject(e);
-                if (e.bind == Bind::NewWait) {
-                    auto w = std::make_shared<WaitObj>();
-                    w->kind = (WaitKind)e.member;
-                    if (w->kind == WaitKind::Seconds || w->kind == WaitKind::Realtime) w->seconds = AsF(Eval(*e.args[0]));
-                    else if (w->kind == WaitKind::Until || w->kind == WaitKind::While) w->cond = std::get<FuncRef>(Receiver(*e.args[0]));
-                    return MakeNative(std::move(w), TypeName(e.type));
-                }
                 if (e.bind == Bind::NewCollection) {
                     if (e.type.kind == TK::Dict) {
                         auto d = std::make_shared<DictObj>();
@@ -1952,16 +1756,6 @@ private:
                 if (Scene* sc = g->scene()) sc->Destroy(g);
                 return Value{};
             }
-            case Bind::StartCoroutine: {
-                std::vector<Value> none;
-                const Value r = e.slot >= 0 ? CallMethod(e.slot, none) : Receiver(*e.args[0]);
-                return inst_.StartCoroutine(r, e.loc);
-            }
-            case Bind::StopCoroutine:
-                if (e.slot >= 0) inst_.StopCoroutinesOf(prog_.classes[(std::size_t)cls_].methods[(std::size_t)e.slot].name);
-                else inst_.StopCoroutine(Eval(*e.args[0]));
-                return Value{};
-            case Bind::StopAllCoroutines: inst_.StopAllCoroutines(); return Value{};
             default:
                 throw RuntimeError("Internal error: unresolved call '" + e.name + "'", e.loc);
         }
@@ -2051,93 +1845,6 @@ Value Instance::Call(int method, std::vector<Value> args) {
     steps = 0;
     Exec ex(*prog_, fields_, ctx_, *this);
     return ex.CallMethod(method, args);
-}
-
-// ---- C# coroutines ----
-struct Instance::Routines {
-    std::vector<std::shared_ptr<CoState>> list;
-    std::uint64_t frame = 0;   ///< counts Update ticks
-};
-
-Value Instance::StartCoroutine(const Value& routine, SrcLoc loc) {
-    std::shared_ptr<CoState> co = CoOf(routine);
-    if (!co) throw RuntimeError(std::holds_alternative<std::monostate>(routine) ? "StartCoroutine got null instead of a coroutine"
-                                                                              : "StartCoroutine needs a coroutine (a method that returns IEnumerator)", loc);
-    if (co->started) throw RuntimeError("This coroutine was already started: start a new one with StartCoroutine(" + co->name + "())", loc);
-    if (!routines_) routines_ = std::make_shared<Routines>();
-    routines_->list.push_back(co);
-    co->ranFrame = routines_->frame;
-    Exec ex(*prog_, fields_, ctx_, *this);
-    try {
-        if (!ex.Resume(*co)) co->Finish();
-    } catch (...) { co->Finish(); throw; }
-    return routine;
-}
-
-void Instance::StopCoroutine(const Value& routine) {
-    if (std::shared_ptr<CoState> co = CoOf(routine)) co->Finish();
-}
-
-void Instance::StopCoroutinesOf(const std::string& method) {
-    if (!routines_) return;
-    for (auto& co : routines_->list) if (co->name == method) co->Finish();
-}
-
-void Instance::StopAllCoroutines() {
-    if (!routines_) return;
-    for (auto& co : routines_->list) co->Finish();
-}
-
-int Instance::RunningCoroutines() const {
-    int n = 0;
-    if (routines_) for (auto& co : routines_->list) if (!co->done) ++n;
-    return n;
-}
-
-void Instance::TickCoroutines(Tick when, float dt, float realDt, const std::function<void(const std::string&, const RuntimeError&)>& onError) {
-    if (!routines_) return;
-    Routines& R = *routines_;
-    const std::size_t n = R.list.size();   // coroutines started while this runs have run already
-    for (std::size_t i = 0; i < n && i < R.list.size(); ++i) {
-        std::shared_ptr<CoState> co = R.list[i];
-        if (co->done) continue;
-        const bool thisFrame = co->ranFrame == R.frame;   // a yield waits at least until the next frame
-        bool go = false;
-        steps = 0;
-        try {
-            switch (co->wait) {
-                case CoState::kNextFrame: go = when == Tick::Update && !thisFrame; break;
-                case CoState::kChild: go = when == Tick::Update && !thisFrame && (!co->child || co->child->done); break;
-                case (int)WaitKind::Seconds: case (int)WaitKind::Realtime:
-                    if (when != Tick::Update || thisFrame) break;
-                    co->left -= co->wait == (int)WaitKind::Seconds ? dt : realDt;
-                    go = co->left <= 0.0f;
-                    break;
-                case (int)WaitKind::Until: case (int)WaitKind::While:
-                    if (when != Tick::Update || thisFrame) break;
-                    {
-                        Exec ex(*prog_, fields_, ctx_, *this);
-                        const bool c = ex.Test(co->cond, ctx_.loc);
-                        go = co->wait == (int)WaitKind::Until ? c : !c;
-                    }
-                    break;
-                case (int)WaitKind::EndOfFrame: go = when == Tick::LateUpdate; break;
-                case (int)WaitKind::FixedUpdate: go = when == Tick::FixedUpdate; break;
-                default: break;
-            }
-            if (!go) continue;
-            // After LateUpdate the frame count has moved on already: count this run as the frame it belongs to.
-            co->ranFrame = when == Tick::LateUpdate && R.frame > 0 ? R.frame - 1 : R.frame;
-            Exec ex(*prog_, fields_, ctx_, *this);
-            if (!ex.Resume(*co)) co->Finish();
-        } catch (const RuntimeError& e) {
-            const std::string name = co->name;
-            co->Finish();
-            if (onError) onError(name, e);
-        }
-    }
-    if (when == Tick::Update) ++R.frame;
-    R.list.erase(std::remove_if(R.list.begin(), R.list.end(), [](const std::shared_ptr<CoState>& c) { return c->done; }), R.list.end());
 }
 
 Value Instance::GetField(const std::string& name) const {

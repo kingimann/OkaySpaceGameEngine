@@ -58,16 +58,12 @@ enum class TK : std::uint8_t {
     Pair,     ///< KeyValuePair<K, V> (foreach over a dictionary): id as Dict
     Func,     ///< Func<..., R> / Action<...>: id = Program::funcs index
     Lambda,   ///< a lambda whose Func / Action type comes from where it's used (checker only)
-    Enumerator, ///< C#: IEnumerator (a coroutine not started yet) and Coroutine (a started one)
-    Wait,     ///< C#: new WaitForSeconds(...) and the other wait objects: id = WaitKind
     // ---- C# only (CheckerCSharpClasses.cpp, CheckerCSharpValues.cpp) ----
     TypeParam,///< a generic class's or method's type parameter T: id = Program::typeParams index
     Char,     ///< C#: char (a UTF-32 code at runtime, an int32)
     TypeInfo, ///< C#: typeof(T) / x.GetType() (the type's name at runtime, a string)
     MethodGroup, ///< a method's name used as a value (checker only, like Lambda): becomes a delegate where one is expected
 };
-/// What a C# coroutine waits for after `yield return` (TK::Wait's id).
-enum class WaitKind : int { Seconds = 0, Realtime = 1, Until = 2, While = 3, EndOfFrame = 4, FixedUpdate = 5 };
 struct Type {
     TK  kind = TK::Error;
     int id = -1;
@@ -125,12 +121,9 @@ struct DictObj {
 };
 /// An object of one of the script's plain classes (new Node(...)): a reference, like an array.
 struct ScriptObj {
-    int cls = -1;                ///< Program::classes index; kNativeCls for a built-in object (below)
+    int cls = -1;                ///< Program::classes index
     std::string className;       ///< printed when the object is turned into text
     std::vector<Value> fields;
-    /// C#'s built-in objects (a coroutine, a WaitForSeconds): cls is kNativeCls and this holds the state.
-    std::shared_ptr<void> native;
-    static constexpr int kNativeCls = -100;
     /// C# generic classes: the Program::typeArgLists index this object was made with (new Box<int>()), or -1.
     int targs = -1;
     ~ScriptObj();                ///< frees long chains (linked lists) without deep recursion
@@ -326,11 +319,6 @@ enum class Bind : std::uint8_t {
     NewCollection /*new List<int>(), new Dictionary<K, V>(); args = { ... } items*/,
     ObjField /*obj.field: slot = field*/, ObjMethod /*obj.M(): slot = method, member = class*/,
     NewObject /*new Node(): slot = class, member = constructor (-1 = none)*/,
-    // C# only
-    StartCoroutine /*StartCoroutine(Routine()) or StartCoroutine("Routine"): slot = method for the text form*/,
-    StopCoroutine /*StopCoroutine(c) or StopCoroutine("Routine"): slot as above*/,
-    StopAllCoroutines,
-    NewWait /*new WaitForSeconds(x) ...: member = WaitKind*/,
     // C# language (CheckerCSharpClasses.cpp, CheckerCSharpValues.cpp)
     IsType /*x is T (and x is T name: slot = the local, -1 none): member = class index, or -1 - TK for a value type*/,
     AsType /*x as T: member = class index*/,
@@ -489,7 +477,6 @@ struct MethodDecl {
     int localCount = 0;
     bool called = false;
     int lifecycle = -1;   ///< index into the lifecycle table, -1 = an ordinary method
-    bool isCoroutine = false;   ///< C#: returns IEnumerator (calling it makes a coroutine, it doesn't run it)
     int eventArg = -1;    ///< C#: an engine event (OnTriggerEnter...): 0 or 1 parameters; -1 = not one
     // ---- C# classes (ECMA-334 15.6) ----
     bool isProtected = false;
@@ -654,24 +641,7 @@ public:
     std::uint64_t steps = 0;
     std::uint64_t stepLimit = 50'000'000;
 
-    // ---- C# coroutines ----
-    /// Start the coroutine `routine` holds (an IEnumerator value): it runs at once up to its first
-    /// yield. Returns the started coroutine (a Coroutine value). Throws RuntimeError.
-    Value StartCoroutine(const Value& routine, SrcLoc loc);
-    /// Stop one coroutine (a Coroutine or IEnumerator value), or every coroutine started from `method`.
-    void StopCoroutine(const Value& routine);
-    void StopCoroutinesOf(const std::string& method);
-    void StopAllCoroutines();
-    /// When the coroutines resume (CSharp): after Update, after FixedUpdate, after LateUpdate.
-    enum class Tick { Update, FixedUpdate, LateUpdate };
-    /// Resume the coroutines whose wait is over. `dt` is this frame's (scaled) time, `realDt` the real time.
-    /// A coroutine that fails stops; `onError` hears about it (the method's name and the error).
-    void TickCoroutines(Tick when, float dt, float realDt, const std::function<void(const std::string&, const RuntimeError&)>& onError);
-    /// How many coroutines are running (started, not finished or stopped).
-    int RunningCoroutines() const;
-    struct Routines;   ///< the running coroutines (Interpreter.cpp)
 private:
-    std::shared_ptr<Routines> routines_;
     void InitStatics();
     std::shared_ptr<Program> prog_;
     std::vector<Value> fields_;

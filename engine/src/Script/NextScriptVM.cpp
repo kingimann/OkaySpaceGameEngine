@@ -159,22 +159,6 @@ bool NextScriptVM::RunHook(const std::string& hook, bool givesDt) {
     return true;
 }
 
-int NextScriptVM::RunningCoroutines() const { return m_impl->inst ? m_impl->inst->RunningCoroutines() : 0; }
-
-// C#: resume the coroutines whose wait is over (0 after Update, 1 after FixedUpdate, 2 after LateUpdate).
-void NextScriptVM::TickCoroutines(int when, float dt) {
-    if (!m_csharp || !m_impl->inst || m_impl->inst->RunningCoroutines() == 0) return;
-    CallContext& c = m_impl->inst->Context();
-    if (m_host) { c.self = m_host->gameObject; c.component = m_host->component; c.deltaTime = m_host->deltaTime; }
-    const float real = Time::UnscaledDeltaTime() > 0.0f ? Time::UnscaledDeltaTime() : dt;
-    m_impl->inst->TickCoroutines((Instance::Tick)when, dt, real, [&](const std::string& method, const RuntimeError& e) {
-        ++m_errorCount;
-        const std::string obj = c.self ? c.self->name : std::string("?");
-        m_lastError = "line " + std::to_string(e.loc.line) + ": " + e.what();
-        Log::Error("Script on '", obj, "'", FileNote(), ", coroutine ", method, "() line ", e.loc.line, ": ", e.Describe());
-    });
-}
-
 void NextScriptVM::CallStart() {
     RunMethod("Awake");
     RunMethod(m_csharp ? "on_enable" : "OnEnable");
@@ -184,18 +168,16 @@ void NextScriptVM::CallStart() {
 void NextScriptVM::CallUpdate(float deltaTime) {
     if (m_host) m_host->deltaTime = deltaTime;
     RunMethod("Update");
-    TickCoroutines(0, deltaTime);
 }
 
 void NextScriptVM::CallEvent(const std::string& function) {
     if (m_csharp && CSharpHookForEvent(function)) { RunMethod(function); return; }   // C#: OnStep(dt), OnSwitchOff, OnClick ...
     // Engine lifecycle events arrive under their engine names.
-    if (function == "on_fixed_update") { RunMethod("FixedUpdate"); TickCoroutines(1, m_host ? m_host->deltaTime : 0.0f); return; }
-    if (function == "on_late_update") { RunMethod("LateUpdate"); TickCoroutines(2, m_host ? m_host->deltaTime : 0.0f); return; }
+    if (function == "on_fixed_update") { RunMethod("FixedUpdate"); return; }
+    if (function == "on_late_update") { RunMethod("LateUpdate"); return; }
     if (function == "on_enable") { RunMethod("OnEnable"); return; }
     if (function == "on_disable") {
         RunMethod("OnDisable");
-        if (m_csharp && m_impl->inst) m_impl->inst->StopAllCoroutines();   // C#: switching an object off stops its coroutines
         return;
     }
     if (function == "on_destroy") { RunMethod("OnDestroy"); return; }

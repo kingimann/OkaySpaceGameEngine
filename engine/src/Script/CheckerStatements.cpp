@@ -100,11 +100,6 @@ bool Checker::CheckStmt(Stmt& s) {
             if (finallyDepth_ > 0 && !lambda_) Error(s.loc, "A finally block can't return: it runs after the try has finished");
             if (lambda_) return CheckLambdaReturn(s);
             const Type& rt = method_->retType;
-            if (method_->isCoroutine) {
-                if (s.expr) CheckExpr(*s.expr);
-                Error(s.loc, "A coroutine can't use return: write yield break; to end it");
-                return false;
-            }
             if (s.expr && method_->isCtor) { CheckExpr(*s.expr); Error(s.loc, "A constructor can't return a value"); return false; }
             if (s.expr) {
                 CheckExpr(*s.expr);

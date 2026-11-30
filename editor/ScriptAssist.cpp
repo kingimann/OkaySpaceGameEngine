@@ -2017,9 +2017,8 @@ const scripteditor::LanguageWords& JavaScriptLanguageWords() {
 const scripteditor::LanguageWords& CSharpLanguageWords() {
     static const scripteditor::LanguageWords d = [] {
         return BuildWords(okay::CSharpScriptVM::Keywords(),
-                          {"GameObject", "Transform", "Vector3", "Input", "Time", "Debug", "Mathf", "Rigidbody", "Random", "KeyCode",
-                           "MonoBehaviour", "IEnumerator", "Coroutine", "Collider", "Collision", "List", "Dictionary",
-                           "WaitForSeconds", "WaitUntil", "WaitWhile", "Action", "Func"},
+                          {"Okay", "Script", "GameObject", "Vector3", "List", "Dictionary", "Action", "Func", "Exception",
+                           "Math"},
                           okay::CSharpScriptVM::CompletionNames(), okay::CSharpScriptVM::CompletionDoc, "C# name", "//", "/*", "*/");
     }();
     return d;

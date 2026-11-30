@@ -27,7 +27,7 @@ bool Checker::CanBeNull(const Type& t) const {
     if (t.kind == TK::Class && t.id >= 0 && prog_.classes[(std::size_t)t.id].isStruct) return false;   // a struct is a value
     if (t.kind == TK::TypeParam && t.id >= 0) { const int c = prog_.typeParams[(std::size_t)t.id].constraint; return c >= 0 && !prog_.classes[(std::size_t)c].isStruct; }
     return t.kind == TK::Object || t.kind == TK::Array || t.kind == TK::Class || t.kind == TK::List || t.kind == TK::Dict ||
-           t.kind == TK::Func || t.kind == TK::Enumerator || t.kind == TK::Wait || t.kind == TK::TypeInfo || (cs_ && t.kind == TK::String);
+           t.kind == TK::Func || t.kind == TK::TypeInfo || (cs_ && t.kind == TK::String);
 }
 
 std::string Checker::Article(const std::string& n) { return (std::string("aeiouAEIOU").find(n[0]) != std::string::npos ? "an " : "a ") + n; }

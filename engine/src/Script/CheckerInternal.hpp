@@ -250,15 +250,15 @@ private:
     bool CSharpHookSignature(MethodDecl& m);
     /// Marks every statement holding a yield (Stmt::yields); true when `s` holds one.
     static bool MarkYields(Stmt& s);
-    /// StartCoroutine / StopCoroutine / StopAllCoroutines / print / typeof...: true when `e` was one of them.
+    /// C# calls the checker handles itself (sizeof): true when `e` was one of them.
     bool CheckCSharpCall(Expr& e);
-    /// new WaitForSeconds(x) and the other waits: true when `e` was one of them.
+    /// new of a C# type that isn't supported: true when `e` was one (after its error).
     bool CheckCSharpNew(Expr& e);
     /// `e` (a name or member already resolved to class `k`) is property `name` of `k`: bind it to the getter.
     bool BindProperty(Expr& e, ClassDecl& k, bool viaObject);
     /// `prop = value` / `prop += value` on a property with code: a call of its setter.
     void AssignProperty(Expr& e);
-    /// The yield statement and coroutine rules.
+    /// The yield statement (C# iterators are refused: waiting is Okay.Timer).
     bool CheckYield(Stmt& s);
 
     // ---- C# classes: inheritance, interfaces, structs, static classes, generics (CheckerCSharpClasses.cpp) ----

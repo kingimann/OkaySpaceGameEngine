@@ -37,14 +37,9 @@ std::string TypeName(const Type& t) {
             const auto& cs = EngineApi::CSharp();   // a C#-only type (the value types' members)
             return t.id >= 0 && t.id < (int)cs.types.size() ? cs.types[(std::size_t)t.id].name : "object";
         }
-        case TK::Enumerator: return t.id == 1 ? "Coroutine" : "IEnumerator";
         case TK::Char: return "char";
         case TK::TypeInfo: return "Type";
         case TK::MethodGroup: return "a method";
-        case TK::Wait: {
-            static const char* names[] = {"WaitForSeconds", "WaitForSecondsRealtime", "WaitUntil", "WaitWhile", "WaitForEndOfFrame", "WaitForFixedUpdate"};
-            return t.id >= 0 && t.id < 6 ? names[t.id] : "a wait";
-        }
         default: return "unknown";
     }
 }
@@ -488,7 +483,6 @@ void Checker::CheckMethod(MethodDecl& m) {
     }
     if (cs_) MarkYields(*m.body);
     bool completes = CheckBlockBody(*m.body);
-    if (m.isCoroutine) completes = false;   // a coroutine just ends
     if (completes && m.retType.kind != TK::Void && m.retType.kind != TK::Error)
         Error(m.loc, m.name + "() must return a " + TypeName(m.retType) + " on every path");
     PopScope();

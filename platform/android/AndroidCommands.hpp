@@ -45,6 +45,11 @@ struct SdkLayout {
     std::string Adb() const { return JoinPath(JoinPath(root, "platform-tools"), host.windows ? "adb.exe" : "adb"); }
     std::string AndroidJar() const { return JoinPath(JoinPath(JoinPath(root, "platforms"), kPlatform), "android.jar"); }
     std::string NdkToolchainFile() const { return JoinPath(Ndk(), "build/cmake/android.toolchain.cmake"); }
+    /// The NDK's llvm-strip: the debug information comes out of the library that goes into the APK (the unstripped one stays
+    /// in the build folder for the debugger).
+    std::string Strip() const {
+        return JoinPath(Ndk(), std::string("toolchains/llvm/prebuilt/") + (host.windows ? "windows-x86_64/bin/llvm-strip.exe" : "linux-x86_64/bin/llvm-strip"));
+    }
     std::string Lldb() const {
         return JoinPath(Ndk(), host.windows ? "toolchains/llvm/prebuilt/windows-x86_64/bin/lldb.cmd" : "toolchains/llvm/prebuilt/linux-x86_64/bin/lldb.sh");
     }

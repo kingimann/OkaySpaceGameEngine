@@ -52,8 +52,10 @@ void PermissionBox(BuildSettings& b, const char* name, const char* tip) {
 void EnvLine(const char* var) {
     if (!var[0]) return;
     const char* v = std::getenv(var);
+    ImGui::PushTextWrapPos(0);
     if (v && *v) ImGui::TextColored(kGood, "%s is set on this computer.", var);
     else ImGui::TextColored(kWarn, "%s is not set: set it before you build (the password is never saved in the project).", var);
+    ImGui::PopTextWrapPos();
 }
 
 std::vector<oa::Device> s_devices;
@@ -82,8 +84,7 @@ void DrawAndroidPage(BuildWindowCtx& c) {
     ImGui::InputInt("Version code", &b.androidVersionCode);
     b.androidVersionCode = std::max(0, std::min(oa::kMaxVersionCode, b.androidVersionCode));
     Tip("A whole number that must grow with every release you upload. 0 works it out from the version: 1.2.3 becomes 10203.");
-    ImGui::SameLine();
-    ImGui::TextDisabled("(the APK gets %d)", oa::EffectiveVersionCode(app));
+    ImGui::TextDisabled("The APK gets version code %d.", oa::EffectiveVersionCode(app));
     ApiCombo("Lowest Android version", b.androidMinSdk);
     Tip("Phones older than this cannot install the game. API 26 (Android 8.0) is the lowest the engine supports.");
     ApiCombo("Target Android version", b.androidTargetSdk);
@@ -126,11 +127,13 @@ void DrawAndroidPage(BuildWindowCtx& c) {
         Text("Key password variable##and", b.androidKeyPassEnv, "empty = the keystore password", 260);
         EnvLine(b.androidKeyPassEnv);
     } else {
+        ImGui::PushTextWrapPos(0);
         ImGui::TextDisabled("The debug keystore is made once in %s.", oa::DefaultDebugKeystore(home.empty() ? "~" : home).c_str());
+        ImGui::PopTextWrapPos();
     }
 
     Header("Android tools");
-    if (tools.Ready()) ImGui::TextColored(kGood, "Ready: %s (%s).", tools.root.c_str(), tools.from.c_str());
+    if (tools.Ready()) { ImGui::PushTextWrapPos(0); ImGui::TextColored(kGood, "Ready: %s (%s).", tools.root.c_str(), tools.from.c_str()); ImGui::PopTextWrapPos(); }
     else for (const std::string& m : tools.missing) { ImGui::PushTextWrapPos(0); ImGui::TextColored(kWarn, "%s", m.c_str()); ImGui::PopTextWrapPos(); }
     if (!tools.Ready()) {
         ImGui::BeginDisabled(st.running);

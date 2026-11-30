@@ -162,12 +162,16 @@ std::vector<Step> PlanBuild(const BuildRequest& r, std::vector<std::string>& pro
         const std::string rel = std::string("lib/") + AbiName(l.first) + "/" + LibFileName(app);
         libRel.push_back(rel);
         const std::string src = l.second, dst = JoinPath(stage, rel);
-        steps.push_back({std::string("Staging the ") + AbiName(l.first) + " library", {}, "", [src, dst](std::string& err) {
+        const bool strip = exists(r.sdk.Strip());
+        steps.push_back({std::string("Staging the ") + AbiName(l.first) + " library", {}, "", [src, dst, strip](std::string& err) {
             std::error_code ec;
             fs::create_directories(fs::u8path(dst).parent_path(), ec);
+            if (strip) return true;   // llvm-strip writes it (next step)
             fs::copy_file(fs::u8path(src), fs::u8path(dst), fs::copy_options::overwrite_existing, ec);
             if (ec) { err = "could not copy " + src + ": " + ec.message(); return false; }
             return true; }, false});
+        if (strip) steps.push_back({std::string("Taking the debug information out of the ") + AbiName(l.first) + " library (llvm-strip)",
+                                    {r.sdk.Strip(), "--strip-debug", "-o", dst, src}, "", nullptr, false});
     }
     steps.push_back({"Linking the manifest and the game's files (aapt2)", Aapt2Link(r.sdk, manifest, assets, unsignedApk, app.minSdk, app.targetSdk, vcode, app.versionName, compiledIcon), "", nullptr, false});
     // aapt (v1, same build-tools) adds files under their path relative to the working folder: lib/<abi>/lib<name>.so.

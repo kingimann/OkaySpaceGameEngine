@@ -355,6 +355,14 @@ static void TestPlanAndJob() {
     const Step* conf = nullptr; const Step* add = nullptr;
     for (const auto& s : plan) { if (Has(s.label, "Configuring the engine for arm64")) conf = &s; if (Has(s.label, "Adding the native")) add = &s; }
     CHECK(conf && HasArg(conf->cmd, "-DANDROID_ABI=arm64-v8a") && HasArg(conf->cmd, "-DOKAY_BUILD_ANDROID=ON") && HasArg(conf->cmd, "-DANDROID_PLATFORM=android-26"));
+    CHECK(!AnyHas(labels, "llvm-strip"));   // no strip tool in the fake SDK: the library is copied as it is
+    have.insert(r.sdk.Strip());
+    probs.clear();
+    plan = PlanBuild(r, probs, ex);
+    { std::vector<std::string> l2; const Step* st = nullptr;
+      for (const auto& s2 : plan) { l2.push_back(s2.label); if (Has(s2.label, "llvm-strip")) st = &s2; }
+      CHECK(st && st->cmd[1] == "--strip-debug" && st->cmd.back().find("libokayplayer.so") != std::string::npos); }
+    for (const auto& s2 : plan) { if (Has(s2.label, "Adding the native")) add = &s2; }
     CHECK(add && add->cwd == "/w/stage" && HasArg(add->cmd, "lib/arm64-v8a/libokayplayer.so") && HasArg(add->cmd, "lib/x86_64/libokayplayer.so"));
     // A prebuilt library skips compiling.
     r.prebuiltLibs = {{Abi::Arm64, "/editor/android/arm64-v8a/libokayplayer.so"}, {Abi::X86_64, "/editor/android/x86_64/libokayplayer.so"}};

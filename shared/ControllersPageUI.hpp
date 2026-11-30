@@ -128,11 +128,12 @@ inline void DrawPadTestView(const okay::ControllerPageModel& m, okay::GlyphStyle
     dkey(okay::Input::PadUp, 0, -1); dkey(okay::Input::PadDown, 0, 1); dkey(okay::Input::PadLeft, -1, 0); dkey(okay::Input::PadRight, 1, 0);
     // face buttons: bottom = PadA, right = PadB, left = PadX, top = PadY (positions, whatever their letters say)
     const ImVec2 fc(o.x + w * 0.76f, o.y + h * 0.48f);
-    btn(okay::Input::PadA, ImVec2(fc.x, fc.y + bs)); btn(okay::Input::PadB, ImVec2(fc.x + bs, fc.y));
-    btn(okay::Input::PadX, ImVec2(fc.x - bs, fc.y)); btn(okay::Input::PadY, ImVec2(fc.x, fc.y - bs));
+    const float gap = bs * 1.2f;
+    btn(okay::Input::PadA, ImVec2(fc.x, fc.y + gap)); btn(okay::Input::PadB, ImVec2(fc.x + gap, fc.y));
+    btn(okay::Input::PadX, ImVec2(fc.x - gap, fc.y)); btn(okay::Input::PadY, ImVec2(fc.x, fc.y - gap));
     // middle: back, guide, start
-    btn(okay::Input::PadBack, ImVec2(o.x + w * 0.40f, o.y + h * 0.40f));
-    btn(okay::Input::PadStart, ImVec2(o.x + w * 0.60f, o.y + h * 0.40f));
+    btn(okay::Input::PadBack, ImVec2(o.x + w * 0.38f, o.y + h * 0.36f));
+    btn(okay::Input::PadStart, ImVec2(o.x + w * 0.60f, o.y + h * 0.36f));
     for (const okay::ControllerTestButton& b : m.buttons)
         if (b.padButton == okay::Input::PadGuide) btn(okay::Input::PadGuide, ImVec2(o.x + w * 0.50f, o.y + h * 0.55f));
     // sticks: a ring, a dot where the stick is, filled while clicked

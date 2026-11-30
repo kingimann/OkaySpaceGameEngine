@@ -181,6 +181,23 @@ It max_element(It first, It last) {
         if (*best < *first) best = first;
     return best;
 }
+// [alg.min.max] with a comparison: the first smallest and the first largest element by comp.
+template <typename It, typename Cmp>
+It min_element(It first, It last, Cmp comp) {
+    It best = first;
+    if (first == last) return last;
+    for (++first; first != last; ++first)
+        if (comp(*first, *best)) best = first;
+    return best;
+}
+template <typename It, typename Cmp>
+It max_element(It first, It last, Cmp comp) {
+    It best = first;
+    if (first == last) return last;
+    for (++first; first != last; ++first)
+        if (comp(*best, *first)) best = first;
+    return best;
+}
 // [lower.bound], [upper.bound]: binary search in a sorted range.
 template <typename It, typename V>
 It lower_bound(It first, It last, const V &value) {

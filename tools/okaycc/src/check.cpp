@@ -42,6 +42,7 @@ public:
             if (tu.decls[k]) checkEarly(*tu.decls[k]);
         // (by index: an instance made on demand, makeInstanceNow, is added at the end while this runs)
         std::vector<Decl*> waiting;
+        std::vector<Decl*> closureWait;  // functions waiting for a lambda's call (closuresReady)
         std::set<Decl*> done;
         for (std::size_t next = 0; next < tu.decls.size();) {
             for (; next < tu.decls.size(); ++next) {
@@ -53,25 +54,64 @@ public:
                     continue;
                 }
                 if (d->function && d->fromInstance) done.insert(d);  // (an explicit instantiation's member)
+                if (d->function && d->body && d->type && takesClosure(*d->type) && !closuresReady(*d->type)) {
+                    // std::sort<It, closure> made before the function whose lambda the closure is
+                    // (a lambda inside a lambda of a function template's instance): checked once
+                    // that lambda has been, below, so its call is known.
+                    closureWait.push_back(d);
+                    continue;
+                }
                 if (d->function) checkFunction(*d);
                 else checkVar(*d);
             }
+            for (bool more = true; more && !closureWait.empty();) {
+                more = false;
+                for (std::size_t w = 0; w < closureWait.size(); ++w) {
+                    if (!closuresReady(*closureWait[w]->type)) continue;
+                    Decl* d = closureWait[w];
+                    closureWait.erase(closureWait.begin() + static_cast<std::ptrdiff_t>(w));
+                    checkFunction(*d);
+                    more = true;
+                    break;
+                }
+            }
+
             while (!deferredAuto_.empty()) {  // (not called in this file)
                 Decl* d = deferredAuto_.begin()->second;
                 deferredAuto_.erase(deferredAuto_.begin());
                 checkFunction(*d);
             }
             // Members of class template instances: checked once something refers to them (their own
-            // bodies may refer to more), the others are dropped ([temp.inst] p4).
-            for (bool more = true; more;) {
-                more = false;
-                for (std::size_t w = 0; w < waiting.size(); ++w) {
-                    Decl* d = waiting[w];
-                    if (done.count(d)) continue;
-                    if (!usedFns_.count(d->name) && !(d->asmName.size() && usedFns_.count(d->asmName))) continue;
-                    done.insert(d);
+            // bodies may refer to more), the others are dropped ([temp.inst] p4). Functions that wait
+            // for a lambda (closureWait) are checked once it is ready, and any left at the end as
+            // they are; each may use more members, so both go on until nothing changes.
+            for (bool any = true; any;) {
+                any = false;
+                for (bool more = true; more;) {
+                    more = false;
+                    for (std::size_t w = 0; w < waiting.size(); ++w) {
+                        Decl* d = waiting[w];
+                        if (done.count(d)) continue;
+                        if (!usedFns_.count(d->name) && !(d->asmName.size() && usedFns_.count(d->asmName))) continue;
+                        done.insert(d);
+                        checkFunction(*d);
+                        more = true;
+                    }
+                }
+                for (std::size_t w = 0; w < closureWait.size(); ++w) {
+                    if (!closuresReady(*closureWait[w]->type)) continue;
+                    Decl* d = closureWait[w];
+                    closureWait.erase(closureWait.begin() + static_cast<std::ptrdiff_t>(w));
                     checkFunction(*d);
-                    more = true;
+                    any = true;
+                    break;
+                }
+                if (!any && next >= tu.decls.size() && !closureWait.empty()) {
+                    // (any still waiting: checked as they are, for their messages)
+                    std::vector<Decl*> rest = std::move(closureWait);
+                    closureWait.clear();
+                    for (Decl* d : rest) checkFunction(*d);
+                    any = true;
                 }
             }
         }
@@ -245,7 +285,21 @@ private:
         auto& sc = scopes_.back();
         auto it = sc.find(name);
         if (it != sc.end()) {
-            if (func && it->second.func && it->second.type && type && sameType(*it->second.type, *type)) return;
+            if (func && it->second.func && it->second.type && type && sameType(*it->second.type, *type)) {
+                // A later declaration (or the definition) adds default arguments to the parameters
+                // that had none ([dcl.fct.default] p4): static bool f(.., T *w); then
+                // static bool f(.., T *w = nullptr) {..} and a call without w.
+                bool more = false;
+                for (std::size_t i = 0; i < it->second.type->params.size() && i < type->params.size(); ++i)
+                    if (!it->second.type->params[i].defArg && type->params[i].defArg) more = true;
+                if (more) {
+                    Type* old = it->second.type.mut();
+                    for (std::size_t i = 0; i < old->params.size() && i < type->params.size(); ++i)
+                        if (!old->params[i].defArg && type->params[i].defArg)
+                            old->params[i].defArg = cloneExpr(*type->params[i].defArg);
+                }
+                return;
+            }
             if (func && it->second.func && it->second.type && hasDecltype(it->second.type.get())) {
                 it->second.type = std::move(type);  // its return type is now worked out (checkFunction)
                 return;
@@ -491,6 +545,29 @@ private:
         case Expr::Kind::Name: {
             if (e.text.compare(0, 4, "\x01" "sb:") == 0) return checkBinding(e);
             if (e.text.compare(0, 8, "\x01" "lambda:") == 0) return checkLambda(e);
+            if (e.text.compare(0, 7, "\x01" "lateq:") == 0) {
+                // L::e with L a late type (the parser's lateQualified): an enumerator of the class
+                // L turns out to be ([class.qual], [dcl.enum] p11); the node becomes its value.
+                std::unique_ptr<Type> cls = e.ty ? cloneType(*e.ty) : nullptr;
+                std::unique_ptr<Type> et;
+                std::int64_t v = 0;
+                if (!cls || !resolveDecltype(cls) || !lateMemberLookup()) return bad(e.line, e.col);
+                if (cls->kind == Type::Kind::Reference && cls->inner) cls = std::move(cls->inner);
+                // (L an enumeration: its enumerator, by the enumeration's name)
+                const std::string owner = !cls->enumOf.empty() && cls->enumOf != "\x03" ? cls->enumOf
+                                          : cls->kind == Type::Kind::Struct ? cls->tag : std::string();
+                if (owner.empty() || !lateMemberLookup()(owner + "::" + e.text.substr(7), et, &v)) {
+                    err(e.line, e.col, "no enumerator '" + e.text.substr(7) + "' in this class");
+                    return bad(e.line, e.col);
+                }
+                e.kind = Expr::Kind::Int;
+                e.ival = static_cast<std::uint64_t>(v);
+                e.text.clear();
+                e.ty = et && !et->enumOf.empty() ? std::move(et) : nullptr;
+                if (!e.ty && et && et->kind == Type::Kind::Long) e.litRank = 1;
+                if (!e.ty && et && et->unsign) e.litUnsigned = true;
+                return checkExprBody(e);
+            }
             if (captureName(e)) return checkExprBody(e);
             if (method_ && scopeOf(e.text) <= 0) {  // a parameter or local hides a member ([basic.scope.block])
                 const Type* st = canonOf(method_);
@@ -1242,6 +1319,22 @@ private:
             }
             ET inner = decay(checkExpr(*e.kids[0]));
             if (inner.bad) return bad(e.line, e.col);
+            if (e.ty->kind == Type::Kind::Struct && !e.ty->tag.empty() && inner.type && !inner.lvalue &&
+                inner.type->kind == Type::Kind::Struct && sameType(*inner.type, *e.ty) && e.kids[0]->kind != Expr::Kind::Name) {
+                // (T)e where e is already a T object made for the cast (a conversion function's
+                // result, above): the cast is that object ([expr.static.cast] p4), so the node
+                // becomes its operand.
+                std::unique_ptr<Expr> k = std::move(e.kids[0]);
+                e.kind = k->kind;
+                e.text = k->text;
+                e.ival = k->ival;
+                e.litUnsigned = k->litUnsigned;
+                e.litRank = k->litRank;
+                e.kids = std::move(k->kids);
+                e.ty = std::move(k->ty);
+                e.checked = std::move(k->checked);
+                return checkExprBody(e);
+            }
             // (B *)d and (D *)b with B a base after the primary one: the address moves
             // ([expr.static.cast] p11, [expr.cast] p4).
             if (inner.type && (toBaseSubobject(e.kids[0], inner.type.get(), e.ty.get()) ||
@@ -1722,6 +1815,14 @@ private:
         }
     }
 
+    // A lambda expression anywhere in e: checking e makes the lambda's function, so e is not checked
+    // twice just to learn its type.
+    static bool holdsLambda(const Expr& e) {
+        if (e.kind == Expr::Kind::Name && e.text.compare(0, 8, "\x01" "lambda:") == 0) return true;
+        for (const auto& k : e.kids)
+            if (k && holdsLambda(*k)) return true;
+        return false;
+    }
     // C++ operator overloading for member operators: "a + b" on an object whose class declares
     // operator+ becomes the call a.operator+(b). Written from ISO/IEC 14882 [over.match.oper]
     // (member candidates only; no non-member operators, no conversion sequences).
@@ -1784,7 +1885,10 @@ private:
         if (!simple && e.kind != Expr::Kind::Bin && e.kind != Expr::Kind::Index && e.kind != Expr::Kind::Unary &&
             !callMember &&
             !((e.kind == Expr::Kind::Assign || e.kind == Expr::Kind::Pre || e.kind == Expr::Kind::Post) &&
-              (lhs.kind == Expr::Kind::Call || lhs.kind == Expr::Kind::Member || lhs.kind == Expr::Kind::Index)))
+              (lhs.kind == Expr::Kind::Call || lhs.kind == Expr::Kind::Member || lhs.kind == Expr::Kind::Index)) &&
+            // *out++ = c with out an output iterator whose operator* gives the iterator itself
+            // (ostreambuf_iterator, [ostreambuf.iter.ops]): the class's operator= on that result
+            !(e.kind == Expr::Kind::Assign && lhs.kind == Expr::Kind::Unary && lhs.text == "*"))
             return false;  // (*s.begin(), -f(), Name() += x, ++Counter(): operators on a call result)
         if (!simple && lhs.kind != Expr::Kind::Call && lhs.kind != Expr::Kind::Bin && lhs.kind != Expr::Kind::Comma &&
             lhs.kind != Expr::Kind::Unary && lhs.kind != Expr::Kind::Cond && !memberOfCall(lhs) && !callMember &&
@@ -1849,6 +1953,28 @@ private:
                     if (!fits && pc && rc && oneArgCtorTemplate(*pc)) fits = true;
                 }
                 if (!fits) found = false;
+            }
+        }
+        if (found && e.kind == Expr::Kind::Assign && e.text == "=" && e.kids.size() == 2 && e.kids[1] &&
+            !holdsLambda(*e.kids[1])) {
+            // x = y with y of x's class (or a class derived from it) and no operator= of the class
+            // taking one: the implicitly declared copy assignment ([class.copy.assign] p2), a copy
+            // of the members here, not the class's operator=(char) of an output iterator.
+            ++quiet_;
+            ET rt = checkExpr(*e.kids[1]);
+            --quiet_;
+            const Type* rty = rt.bad || !rt.type ? nullptr : rt.type.get();
+            if (rty && rty->kind == Type::Kind::Reference && rty->inner) rty = rty->inner.get();
+            const Type* rc = rty && rty->kind == Type::Kind::Struct ? canonOf(rty) : nullptr;
+            if (rc && (rc->tag == st->tag || derivedFrom(*rc, *st))) {
+                bool copyOp = false;
+                for (const Param& f : st->params) {
+                    if (f.name != op || f.mangled.empty() || !f.type || f.type->params.size() != 1) continue;
+                    const Type* pt = f.type->params[0].type.get();
+                    while (pt && pt->kind == Type::Kind::Reference && pt->inner) pt = pt->inner.get();
+                    if (pt && (pt->kind == Type::Kind::Struct || pt->kind == Type::Kind::Union)) copyOp = true;
+                }
+                if (!copyOp) found = false;
             }
         }
         // (typeid(x) became *(const type_info *)... when the probe checked it: a dereference too.)
@@ -4193,6 +4319,19 @@ private:
             a->ival = 0;
             braceToTemp(*a, *want);
         }
+        if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "__builtin___clear_cache" && e.kids.size() == 3 &&
+            e.kids[1] && e.kids[2]) {
+            // GCC's builtin that makes new code bytes in [begin, end) visible to instruction fetch:
+            // nothing to do on x86-64, whose instruction cache follows stores (Intel SDM vol. 3,
+            // 11.6 "self-modifying code"). The operands are still evaluated: (void)(begin, end).
+            auto both = eCommaNode(std::move(e.kids[1]), std::move(e.kids[2]), e);
+            e.kind = Expr::Kind::Cast;
+            e.text.clear();
+            e.kids.clear();
+            e.kids.push_back(std::move(both));
+            e.ty = prim(Type::Kind::Void);
+            return checkExprBody(e);
+        }
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "typeid") return checkTypeid(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "dyncast") return checkDyncast(e);
         if (e.kids[0]->kind == Expr::Kind::Name && e.kids[0]->text == "\x01" "zero:" && e.kids.size() == 2 &&
@@ -4687,6 +4826,31 @@ private:
                 e.kids.push_back(std::move(seq));
                 e.kids.push_back(mkE(Expr::Kind::Int, e));
                 return checkExprBody(e);
+            }
+            if (cands.empty() && e.kids.size() == 3 && e.kids[1] && e.kids[2] && it != canonStructs().end() && it->second) {
+                // T(e) or T x(e) for a class without constructors and e of a class with a
+                // conversion function to T (explicit ones too: a direct-initialization,
+                // [dcl.init] p17.6.3, [over.match.copy] p1.2, [expr.type.conv] p2): *obj = (T)e.
+                ++quiet_;
+                ET a = checkExpr(*e.kids[2]);
+                --quiet_;
+                const Type* at = a.bad || !a.type ? nullptr : a.type.get();
+                if (at && at->kind == Type::Kind::Reference && at->inner) at = at->inner.get();
+                if (at && (at->kind == Type::Kind::Struct || at->kind == Type::Kind::Union)) {
+                    auto cast = mkE(Expr::Kind::Cast, e);
+                    auto ct = prim(Type::Kind::Struct);
+                    ct->tag = tag;
+                    cast->ty = std::move(ct);
+                    cast->kids.push_back(std::move(e.kids[2]));
+                    auto as = eAssignNode(eUnary("*", std::move(e.kids[1]), e), std::move(cast), e);
+                    e.kind = Expr::Kind::Comma;
+                    e.text.clear();
+                    e.ival = 0;
+                    e.kids.clear();
+                    e.kids.push_back(std::move(as));
+                    e.kids.push_back(mkE(Expr::Kind::Int, e));
+                    return checkExprBody(e);
+                }
             }
             if (cands.empty()) {
                 err(e.line, e.col, "'" + tag + "' has no constructor");
@@ -6783,6 +6947,18 @@ private:
             const bool cnst = t->cnst;
             std::unique_ptr<Type> in = std::move(t->inner);
             if (!in || !resolveDecltype(in)) return false;
+            if (op.compare(0, 7, "member:") == 0) {
+                // L::A (the parser's lateMemberType): the member type A of the class L is
+                // ([class.qual], [temp.res] p3).
+                if (in->kind == Type::Kind::Reference && in->inner) in = std::move(in->inner);
+                std::unique_ptr<Type> m;
+                if (in->kind != Type::Kind::Struct || in->tag.empty() || !lateMemberLookup() ||
+                    !lateMemberLookup()(in->tag + "::" + op.substr(7), m, nullptr) || !m)
+                    return false;
+                if (cnst) m->cnst = true;
+                t = std::move(m);
+                return true;
+            }
             auto unref = [&] {
                 if (in->kind == Type::Kind::Reference && in->inner) in = std::move(in->inner);
             };
@@ -7233,6 +7409,23 @@ private:
 
     // ---- Deduced return types of functions that take a lambda ----
     std::map<std::string, Decl*> deferredAuto_;
+    // Every closure class fn takes has its call operator: its lambda has been checked (or it is a
+    // generic lambda, whose instances are made at each call).
+    bool closuresReady(const Type& fn) {
+        for (const Param& p : fn.params) {
+            const Type* t = p.type.get();
+            while (t && (t->kind == Type::Kind::Reference || t->kind == Type::Kind::Pointer) && t->inner) t = t->inner.get();
+            if (!t || t->kind != Type::Kind::Struct || t->tag.compare(0, 10, "__closure_") != 0) continue;
+            if (generic_.count(t->tag)) continue;
+            const Type* c = canonOf(t);
+            bool call = false;
+            if (c)
+                for (const Param& f : c->params)
+                    if (f.name == "operator()" && !f.mangled.empty()) call = true;
+            if (!call) return false;
+        }
+        return true;
+    }
     static bool takesClosure(const Type& fn) {
         for (const Param& p : fn.params) {
             const Type* t = p.type.get();

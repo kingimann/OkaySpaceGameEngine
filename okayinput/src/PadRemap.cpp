@@ -1,7 +1,7 @@
 // OkayInput: controller remapping profiles (okay/Input/PadRemap.hpp). Our own code, written from the file description in
 // that header and Input's stick model; no other project's remapping format or code.
 #include "okay/Input/PadRemap.hpp"
-#include "okay/Core/Paths.hpp"
+#include "okay/Input/InputHost.hpp"   // the per-user folder comes from the host's storage (stage 4)
 #include "okay/Core/StringUtil.hpp"
 #include <cmath>
 #include <cstdio>
@@ -111,8 +111,7 @@ std::string KeyToken(char key) {
 }
 
 std::string padremap::SharedUserFile() {
-    const std::string dir = Paths::ConfigDirFor(Paths::CurrentPlatform(), Paths::Env::Current(), "OkaySpace");
-    return dir.empty() ? std::string() : Paths::Join(dir, kUserFile);
+    return okayinput::GetStorage().UserConfigFile(kUserFile);   // the engine: Paths::ConfigDirFor(..., "OkaySpace") joined with it
 }
 
 const PadRemapEntry* PadRemapProfile::Find(const DeviceIdentity& d) const {

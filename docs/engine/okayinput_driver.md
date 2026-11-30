@@ -7,8 +7,8 @@
 >
 > **Status: designed, not built; blocked on signing.** No driver code exists. What exists in code is the user-mode
 > seam: the `VirtualPad` interface with an "unavailable" default and an in-memory fake
-> (`engine/include/okay/Input/VirtualPad.hpp`), the protocol message layouts with every validation rule
-> (`engine/include/okay/Input/VirtualPadProtocol.hpp`), and their test `okayinput_driver` (Linux, headless). Nothing
+> (`okayinput/include/okay/Input/VirtualPad.hpp`), the protocol message layouts with every validation rule
+> (`okayinput/include/okay/Input/VirtualPadProtocol.hpp`), and their test `okayinput_driver` (Linux, headless). Nothing
 > here has been run on Windows.
 >
 > **Last checked:** 2026-11-29.
@@ -118,7 +118,7 @@ crashing removes the devices at once.
 OkayInput.exe / OkayEngine tools (user mode, normal rights)
   remapping engine --> output sinks: engine actions | SendInput keyboard and mouse | VirtualPad
                                                                                        |
-  VirtualPadBackend (engine/include/okay/Input/VirtualPad.hpp)                         |
+  VirtualPadBackend (okayinput/include/okay/Input/VirtualPad.hpp)                         |
     UnavailableVirtualPadBackend (default, says why)                                   |
     FakeVirtualPadBackend (tests, UI work)                                             |
     DriverVirtualPadBackend (later, Windows only) -- protocol 1 over DeviceIoControl --+
@@ -168,7 +168,7 @@ app include `VirtualPad.hpp`.
 
 ## 5. Communication interface (protocol 1.0)
 
-Defined in `engine/include/okay/Input/VirtualPadProtocol.hpp`, which is written to compile inside the driver too (only
+Defined in `okayinput/include/okay/Input/VirtualPadProtocol.hpp`, which is written to compile inside the driver too (only
 `<stdint.h>` and `<stddef.h>`, no exceptions, no allocation; checked with a freestanding compile).
 
 ### 5.1 Transport

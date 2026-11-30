@@ -32,6 +32,7 @@ off_t lseek(int fd, off_t off, int whence);
 int fsync(int fd);
 int ftruncate(int fd, off_t len);
 int unlink(const char *path);
+int symlink(const char *target, const char *linkpath);  // (lib/sys.c)
 int rmdir(const char *path);
 ssize_t readlink(const char *path, char *buf, size_t n);
 int access(const char *path, int mode);

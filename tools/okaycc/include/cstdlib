@@ -1,6 +1,6 @@
 // <cstdlib> for okay-cc (ISO/IEC 14882 [cstdlib.syn], ISO C 7.22). Our own header: the memory and
 // number functions of lib/alloc.c, lib/exit.c, lib/str.c and lib/extra.c (atoi, atol, atoll, the strtol
-// family, strtod, strtof, atof), getenv, rand and srand (lib/extra.c) and abs for the integer types.
+// family, strtod, strtof, atof), getenv, rand and srand (lib/extra.c), system and mkdtemp (lib/sys.c) and abs for the integer types.
 #pragma once
 #define RAND_MAX 32767
 extern "C" {
@@ -26,6 +26,8 @@ int setenv(const char *name, const char *value, int overwrite);  // POSIX (lib/e
 int unsetenv(const char *name);
 int rand(void);
 void srand(unsigned int seed);
+int system(const char *command);  // (lib/sys.c)
+char *mkdtemp(char *tmpl);         // POSIX (lib/sys.c)
 }
 namespace std {
 extern "C" {
@@ -51,6 +53,7 @@ int setenv(const char *name, const char *value, int overwrite);  // POSIX (lib/e
 int unsetenv(const char *name);
 int rand(void);
 void srand(unsigned int seed);
+int system(const char *command);
 }
 typedef unsigned long size_t;
 inline int abs(int x) { return x < 0 ? -x : x; }

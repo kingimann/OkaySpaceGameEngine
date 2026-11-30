@@ -1,6 +1,6 @@
 // <thread> for okay-cc (ISO/IEC 14882 [thread.threads]). Our own header. A program compiled by
-// okay-cc has one thread of execution (lib/alloc.c, errno, thread_local and the exception records are
-// not made for more), so a std::thread here does not run beside the code that made it: its function
+// okay-cc has one thread of execution (lib/alloc.c, errno and the exception records are not made for
+// more; a thread_local variable is one object per std::thread, lib/sys.c), so a std::thread here does not run beside the code that made it: its function
 // waits until somebody has to wait for it, and then runs to the end on the one thread:
 //  - join() runs it (if it has not run yet), detach() runs it at once;
 //  - a condition_variable wait whose condition is false runs the threads that are still waiting
@@ -16,6 +16,10 @@
 #include <functional>
 #include <utility>
 extern "C" int nanosleep(struct timespec *req, struct timespec *rem);
+// The thread running now (1 is the program's own) and the end of a thread's thread-local objects:
+// the C library's (lib/sys.c), shared with the code okay-cc writes for thread_local.
+extern "C" unsigned long __okay_thread_current;
+extern "C" void __okay_tls_thread_exit(unsigned long thread);
 namespace std {
 struct __okay_thread_rec {
     function<void()> __fn;
@@ -25,7 +29,6 @@ struct __okay_thread_rec {
 };
 inline __okay_thread_rec *__okay_threads_waiting = nullptr;
 inline unsigned long __okay_thread_next_id = 2;  // 1 is the program's own thread
-inline unsigned long __okay_thread_current = 1;
 // Run one thread to the end (it leaves the waiting list first, so it is run once).
 inline void __okay_thread_run(__okay_thread_rec *r) {
     if (r->__done) return;
@@ -36,6 +39,7 @@ inline void __okay_thread_run(__okay_thread_rec *r) {
     unsigned long outer = __okay_thread_current;
     __okay_thread_current = r->__id;
     r->__fn();
+    __okay_tls_thread_exit(r->__id);  // its thread_local objects end with it ([basic.stc.thread] p2)
     __okay_thread_current = outer;
 }
 // Run the thread that has waited longest; false if none is waiting.

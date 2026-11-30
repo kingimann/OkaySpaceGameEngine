@@ -190,6 +190,27 @@ inline double frexp(double x, int *exp) {
     return __okay_join(__okay_bits(x) & 9223372036854775808UL, m, 1022);
 }
 inline float frexp(float x, int *exp) { return (float)frexp((double)x, exp); }
+// ilogb and logb (C 7.12.6.5, 7.12.6.11): the exponent e of x = m * 2^e with 1 <= |m| < 2, one less
+// than frexp's (whose m is in [0.5, 1)). ilogb(0) and ilogb(NaN) are FP_ILOGB0 and FP_ILOGBNAN, here
+// both INT_MIN, and ilogb(+-infinity) is INT_MAX; logb gives -infinity, NaN and +infinity.
+#define FP_ILOGB0 (-2147483647 - 1)
+#define FP_ILOGBNAN (-2147483647 - 1)
+inline int ilogb(double x) {
+    if (x == 0) return FP_ILOGB0;
+    if (!(x == x)) return FP_ILOGBNAN;
+    if (!(x - x == 0)) return 2147483647;
+    int e = 0;
+    frexp(x, &e);
+    return e - 1;
+}
+inline int ilogb(float x) { return ilogb((double)x); }
+inline double logb(double x) {
+    if (x == 0) return -1.0 / (x * x);  // -infinity
+    if (!(x == x)) return x;
+    if (!(x - x == 0)) return x < 0 ? -x : x;
+    return (double)ilogb(x);
+}
+inline float logb(float x) { return (float)logb((double)x); }
 // cbrt (C 7.12.7.1): |x| = m * 2^(3q) with m in [0.5, 4); the cube root of m by Newton's method
 // (y -= (y^3 - m) / 3y^2, from a straight-line first guess; six steps are past double precision),
 // times 2^q, with the sign of x.

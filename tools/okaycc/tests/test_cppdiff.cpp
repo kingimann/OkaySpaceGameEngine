@@ -264,6 +264,37 @@ static void expectStaticAssert() {
     ++gOk;
 }
 
+// Round 42: programs that must be refused (tests/progs_cpp_err). The first line of each is
+// "// expect: <text>": okay-cc must fail with that text in its message, and g++ must refuse it too.
+static void expectErrors() {
+    DIR* dir = opendir("tests/progs_cpp_err");
+    if (!dir) return;
+    while (dirent* ent = readdir(dir)) {
+        std::string name = ent->d_name;
+        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".cpp") != 0) continue;
+        std::string path = "tests/progs_cpp_err/" + name;
+        std::string src = readFile(path);
+        const std::string tag = "// expect: ";
+        std::string want = src.compare(0, tag.size(), tag) == 0 ? src.substr(tag.size(), src.find('\n') - tag.size()) : "";
+        okaycc::Diagnostics d;
+        okaycc::compileToObject(src, d, path, {"include"});
+        if (want.empty() || d.ok() || d.format().find(want) == std::string::npos) {
+            std::fprintf(stderr, "FAIL %s should be refused with '%s', gave: %s\n", name.c_str(), want.c_str(),
+                         d.format().c_str());
+            ++okaycc_test::gFail;
+            continue;
+        }
+        std::string gcc = "g++ -std=c++17 -fsyntax-only " + path + " >/dev/null 2>&1";
+        if (std::system(gcc.c_str()) == 0) {
+            std::fprintf(stderr, "FAIL %s: g++ accepts it\n", name.c_str());
+            ++okaycc_test::gFail;
+            continue;
+        }
+        ++gOk;
+    }
+    closedir(dir);
+}
+
 // Round 27: a chain of operators is checked in time that grows with its length, not twice over per
 // link (chain27.cpp took 65 seconds with round 26's okay-cc built with -O2; now well under one).
 static void compileTime() {
@@ -313,6 +344,7 @@ int main() {
         linkTwo();
         expectNewArrayError();
         expectStaticAssert();
+        expectErrors();
         compileTime();
         engineDiff("tests/progs_cpp_engine/font_main.cpp", "../../engine/src/Graphics/Font.cpp");
         engineDiff("tests/progs_cpp_engine/focus_main.cpp", "../../engine/src/UI/FocusGraph.cpp");
@@ -348,6 +380,8 @@ int main() {
         engineDiff("tests/progs_cpp_multi/link41_main.cpp", "tests/progs_cpp_multi/link41_b.cpp");
         // Round 41: a class of one name in the unnamed namespace of each of two files (internal linkage).
         engineDiff("tests/progs_cpp_multi/anon41_main.cpp", "tests/progs_cpp_multi/anon41_b.cpp");
+        // Round 42: inline static data members of class type and a thread_local shared by two files.
+        engineDiff("tests/progs_cpp_multi/inl42_main.cpp", "tests/progs_cpp_multi/inl42_b.cpp");
         // Round 40: four of the engine's own unit tests, with the engine files each needs (the closure
         // tools/okaycc/enginetests.py found); test_browser_css guards the conditional-lvalue fix.
         engineDiffFiles({"../../tests/test_base64.cpp"});

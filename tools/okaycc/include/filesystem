@@ -445,6 +445,13 @@ inline file_status symlink_status(const path &p, error_code &ec) {
     ec.clear();
     return file_status(__type_of(st.mode), (perms)(st.mode & 07777));
 }
+// [fs.op.symlink.status] p6: the throwing form (a missing file is not an error: not_found).
+inline file_status symlink_status(const path &p) {
+    error_code ec;
+    file_status s = symlink_status(p, ec);
+    if (s.type() == file_type::none) throw filesystem_error("symlink_status", p, ec);
+    return s;
+}
 inline bool status_known(file_status s) { return s.type() != file_type::none; }
 inline bool exists(file_status s) { return status_known(s) && s.type() != file_type::not_found; }
 inline bool is_regular_file(file_status s) { return s.type() == file_type::regular; }
@@ -542,6 +549,22 @@ inline file_time_type last_write_time(const path &p) {
     file_time_type t = last_write_time(p, ec);
     if (ec) throw filesystem_error("cannot get file time", p, ec);
     return t;
+}
+// [fs.op.last.write.time] p3-p4: set the file's modification time (lib/sys.c, utimensat(2)).
+extern "C" long __okay_set_mtime(const char *path, long sec, long nsec);
+inline void last_write_time(const path &p, file_time_type t, error_code &ec) {
+    long ns = t.time_since_epoch().count();
+    long sec = ns / 1000000000L, rem = ns % 1000000000L;
+    if (rem < 0) {
+        rem += 1000000000L;
+        sec -= 1;
+    }
+    __set(ec, __okay_set_mtime(p.c_str(), sec, rem));
+}
+inline void last_write_time(const path &p, file_time_type t) {
+    error_code ec;
+    last_write_time(p, t, ec);
+    if (ec) throw filesystem_error("cannot set file time", p, ec);
 }
 inline bool equivalent(const path &a, const path &b, error_code &ec) {
     __stat x, y;
@@ -648,6 +671,24 @@ inline bool create_directory(const path &p) {
     bool made = create_directory(p, ec);
     if (ec) throw filesystem_error("cannot create directory", p, ec);
     return made;
+}
+// [fs.op.create.symlink], [fs.op.create.dir.symlk]: a symbolic link new_link that names target
+// (symlink(2), system call 88 on x86-64 Linux); the two are the same call there.
+inline void create_symlink(const path &target, const path &new_link, error_code &ec) {
+    __set(ec, syscall(88, (long)target.c_str(), (long)new_link.c_str(), 0));
+}
+inline void create_symlink(const path &target, const path &new_link) {
+    error_code ec;
+    create_symlink(target, new_link, ec);
+    if (ec) throw filesystem_error("cannot create symlink", target, new_link, ec);
+}
+inline void create_directory_symlink(const path &target, const path &new_link, error_code &ec) {
+    create_symlink(target, new_link, ec);
+}
+inline void create_directory_symlink(const path &target, const path &new_link) {
+    error_code ec;
+    create_symlink(target, new_link, ec);
+    if (ec) throw filesystem_error("cannot create directory symlink", target, new_link, ec);
 }
 inline bool create_directories(const path &p, error_code &ec) {
     ec.clear();

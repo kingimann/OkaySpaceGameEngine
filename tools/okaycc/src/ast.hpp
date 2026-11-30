@@ -374,6 +374,9 @@ bool plainConstant(const Expr& e);
 // The symbols of the constructors and conversion functions declared explicit ([class.conv.ctor]
 // p1, [class.conv.fct] p2) in the current round: they make no implicit conversion.
 std::set<std::string>& explicitMembers();
+// The symbols of the special members declared or defined as deleted ([dcl.fct.def.delete]) in the
+// current round (the parser's deletedFns_): a call of one is refused.
+std::set<std::string>& deletedMembers();
 // The classes E for which the file writes an explicit specialization std::tuple_size<E>: tuple-like
 // classes, whose structured bindings call get<i> ([dcl.struct.bind] p4).
 std::set<std::string>& tupleLikeTags();

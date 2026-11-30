@@ -36,6 +36,7 @@
 #include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's version (Play page details)
 #include "ProjectCreate.hpp"  // Create page: template list, name and version checks
+#include "NotificationFeed.hpp"   // the bell's feed and notifications.cfg (okay::feed::Feed, shared with OkayConsole)
 #include "SavedSecret.hpp"    // the Tenor GIF key: its own protected file in the per-user folder, not a line in launcher.cfg
 #include "CommandLine.hpp"    // the Projects page's Git buttons: git with an argument list, no shell (RunGitSteps)
 #include "BrowserPage.hpp"   // the Browser page (sidebar > Browser): the browser program's browser inside the launcher
@@ -2399,112 +2400,38 @@ bool g_partyFollow = true;    // party members follow the leader into games (per
 // A unified notifications feed behind a bell button in the sidebar. Items are
 // synthesized from live signals (friend requests, unread DMs, finished updates,
 // release news) and keyed so the unread count stays stable across frames.
-struct Notif {
-    std::string key;      // stable identity (de-dup / mark-read)
-    std::string title;
-    std::string body;
-    int    kind = 0;      // 0 system, 1 friend, 2 message, 3 update
-    std::uint32_t time = 0;
-    bool   read = false;
-    int    gotoTab = -1;  // clicking jumps here (-1 = none)
-    long   wall = 0;      // unix time it arrived (so ages survive a restart)
-};
-std::vector<Notif> g_notifs;        // newest first
-// Saved across launches (notifications.cfg beside the launcher): the feed itself,
-// which notifications were read, and which were cleared — so a relaunch doesn't
-// bring cleared ones back or mark everything unread again. Keyed by "key\nbody",
-// so a notification whose text changes (2 -> 3 friend requests) counts as new.
-std::set<std::string> g_notifReadSigs, g_notifGoneSigs;
-static std::string NotifSig(const Notif& n) { return n.key + "\n" + n.body; }
-static std::string NotifEsc(const std::string& v) {
-    std::string o; o.reserve(v.size());
-    for (char c : v) { if (c == '\\') o += "\\\\"; else if (c == '\t') o += "\\t"; else if (c == '\n') o += "\\n"; else if (c != '\r') o += c; }
-    return o;
-}
-static std::string NotifUnesc(const std::string& v) {
-    std::string o; o.reserve(v.size());
-    for (std::size_t i = 0; i < v.size(); ++i) {
-        if (v[i] == '\\' && i + 1 < v.size()) { const char c = v[++i]; o += c == 't' ? '\t' : c == 'n' ? '\n' : c; }
-        else o += v[i];
-    }
-    return o;
-}
+// The feed, its read / cleared marks and notifications.cfg are okay::feed::Feed (shared/NotificationFeed.hpp, shared
+// with OkayConsole); these names keep the launcher's code as it was. Saved across launches beside the launcher, keyed by
+// "key\nbody", so a relaunch doesn't bring cleared ones back or mark everything unread again.
+using Notif = okay::feed::Item;
+okay::feed::Feed g_notifFeed;
+std::vector<Notif>& g_notifs = g_notifFeed.items;   // newest first
+std::set<std::string>& g_notifReadSigs = g_notifFeed.readSigs;
+std::set<std::string>& g_notifGoneSigs = g_notifFeed.goneSigs;
+static std::string NotifSig(const Notif& n) { return okay::feed::Feed::Sig(n); }
 void SaveNotifs() {
-    std::ofstream f(fs::path(g_exeDir) / "notifications.cfg", std::ios::trunc);
-    if (!f) return;
-    for (const auto& n : g_notifs) {
-        if (n.key.rfind("dyn:", 0) == 0 || n.key.rfind("demo:", 0) == 0) continue;   // live counts are rebuilt each run
-        f << "n\t" << NotifEsc(n.key) << '\t' << n.kind << '\t' << n.gotoTab << '\t' << (n.read ? 1 : 0) << '\t'
-          << n.wall << '\t' << NotifEsc(n.title) << '\t' << NotifEsc(n.body) << '\n';
-    }
-    // Keep the read / cleared lists bounded, dropping ones no longer in the feed first
-    // (sets are sorted by text, not age, so never evict a live notification's mark).
-    auto trim = [](std::set<std::string>& sigs) {
-        if (sigs.size() <= 400) return;
-        std::set<std::string> live;
-        for (const auto& n : g_notifs) live.insert(NotifSig(n));
-        for (auto it = sigs.begin(); it != sigs.end() && sigs.size() > 400;)
-            it = live.count(*it) ? std::next(it) : sigs.erase(it);
-    };
-    trim(g_notifReadSigs); trim(g_notifGoneSigs);
-    for (const auto& sg : g_notifReadSigs) f << "r\t" << NotifEsc(sg) << '\n';
-    for (const auto& sg : g_notifGoneSigs) f << "x\t" << NotifEsc(sg) << '\n';
+    g_notifFeed.unsavedPrefixes = {"dyn:", "demo:"};   // live counts are rebuilt each run
+    g_notifFeed.Save((fs::path(g_exeDir) / "notifications.cfg").u8string());
 }
 void LoadNotifs() {
-    std::ifstream f(fs::path(g_exeDir) / "notifications.cfg");
-    if (!f) return;
-    const long nowW = (long)std::time(nullptr);
-    const std::uint32_t t0 = okay::platform::TicksMs32();
-    std::string line;
-    while (std::getline(f, line)) {
-        std::vector<std::string> c;
-        std::size_t st = 0;
-        for (std::size_t i = 0; i <= line.size(); ++i)
-            if (i == line.size() || line[i] == '\t') { c.push_back(line.substr(st, i - st)); st = i + 1; }
-        if (c.size() == 2 && c[0] == "r") g_notifReadSigs.insert(NotifUnesc(c[1]));
-        else if (c.size() == 2 && c[0] == "x") g_notifGoneSigs.insert(NotifUnesc(c[1]));
-        else if (c.size() == 8 && c[0] == "n" && g_notifs.size() < 50) {
-            Notif n; n.key = NotifUnesc(c[1]); n.kind = std::atoi(c[2].c_str()); n.gotoTab = std::atoi(c[3].c_str());
-            n.read = c[4] == "1"; n.wall = std::atol(c[5].c_str()); n.title = NotifUnesc(c[6]); n.body = NotifUnesc(c[7]);
-            if (n.title.rfind("What's new in vv", 0) == 0) n.title.erase(14, 1);   // saved by an older launcher with a doubled "v"
-            const long age = std::clamp(nowW - n.wall, 0L, 40L * 86400L);   // ticks wrap after ~49 days
-            n.time = t0 - (std::uint32_t)age * 1000u;                              // ages are (now - time) mod 2^32
-            g_notifs.push_back(n);
-        }
-    }
-    g_notifs.erase(std::remove_if(g_notifs.begin(), g_notifs.end(),
-                                  [](const Notif& n) { return g_notifGoneSigs.count(NotifSig(n)) != 0; }), g_notifs.end());
+    if (!g_notifFeed.Load((fs::path(g_exeDir) / "notifications.cfg").u8string(), okay::platform::TicksMs32(), (long)std::time(nullptr))) return;
+    for (auto& n : g_notifs)
+        if (n.title.rfind("What's new in vv", 0) == 0) n.title.erase(14, 1);   // saved by an older launcher with a doubled "v"
 }
 std::set<std::string> g_notifFresh; // UI: keys that were unread when the panel opened (shown as new)
 ImVec2 g_notifBellMin, g_notifBellMax;   // UI: sidebar bell row (clicks there toggle, not "outside")
 
-int NotifUnread() { int c = 0; for (auto& n : g_notifs) if (!n.read && !g_notifGoneSigs.count(NotifSig(n))) ++c; return c; }
+int NotifUnread() { return g_notifFeed.Unread(); }
 
 // Upsert a notification by key (new ones land at the top, unread). Returns true
 // if a brand-new notification was created (so a toast can be shown once).
 bool UpsertNotif(const std::string& key, const std::string& title,
                  const std::string& body, int kind, int gotoTab) {
-    const std::string sig = key + "\n" + body;
-    for (auto it = g_notifs.begin(); it != g_notifs.end(); ++it)
-        if (it->key == key) {
-            if (g_notifGoneSigs.count(sig)) { g_notifs.erase(it); return false; }   // this text was cleared before
-            if (it->body != body) it->read = g_notifReadSigs.count(sig) != 0;
-            it->title = title; it->body = body; it->gotoTab = gotoTab; return false;
-        }
-    if (g_notifGoneSigs.count(sig)) return false;   // cleared: don't bring it back
-    Notif n; n.key = key; n.title = title; n.body = body; n.kind = kind;
-    n.time = okay::platform::TicksMs32(); n.wall = (long)std::time(nullptr); n.gotoTab = gotoTab;
-    n.read = g_notifReadSigs.count(sig) != 0;      // already seen in an earlier session
-    g_notifs.insert(g_notifs.begin(), n);
-    if (g_notifs.size() > 50) g_notifs.pop_back();
-    return true;
+    return g_notifFeed.Upsert(key, title, body, kind, gotoTab, okay::platform::TicksMs32(), (long)std::time(nullptr));
 }
 // Drop a dynamic notification whose condition no longer holds (e.g. the last
 // friend request was accepted).
-void RemoveNotif(const std::string& key) {
-    for (auto it = g_notifs.begin(); it != g_notifs.end(); ++it)
-        if (it->key == key) { g_notifs.erase(it); return; }
-}
+void RemoveNotif(const std::string& key) { g_notifFeed.Remove(key); }
 
 // ---- Editor crash reports --------------------------------------------------
 // The editor's crash handler writes okay_crashlog.txt beside the editor; the launcher

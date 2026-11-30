@@ -25,6 +25,7 @@ struct Host {
     float textScale = 1.0f;  ///< Settings > Display > Text size
     std::string libraryNote; ///< the Library's order and filter in words ("Recently played  ·  All games")
     int unread = 0;          ///< notifications not read yet (a pill in the top bar)
+    float escapeProgress = 0.0f;   ///< 0..1 while Guide / Back + Start / Esc is held to return to the desktop (console/system EscapeDetector)
     bool padActive = false;  ///< a controller was used last: hints show its buttons, else the keyboard's keys
     okay::GlyphStyle padStyle = okay::GlyphStyle::Generic;
 };

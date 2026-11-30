@@ -2,7 +2,7 @@
 # controller-first home for a TV, its own program beside the launcher. Drawn by OkayUI on our own platform layer through the same
 # frame loop as the browser and OkayInstaller (shared/OkayUIFrameLoop.hpp). It shares the launcher's library, covers and sign-in
 # code (shared/GameLibrary.cpp, shared/CoverArt.cpp, shared/AccountSetup.hpp): no second copy. Built with the launcher.
-if(NOT TARGET okay_ui OR NOT TARGET okay_ui_soft OR NOT TARGET okay::engine)
+if(NOT TARGET okay_ui OR NOT TARGET okay_ui_soft OR NOT TARGET okay::engine OR NOT TARGET okayconsole_system)
     return()
 endif()
 
@@ -21,7 +21,7 @@ target_include_directories(okayconsole PRIVATE
     ${CMAKE_SOURCE_DIR}/tools/okay-cli
     ${CMAKE_SOURCE_DIR}/engine/include
     ${CMAKE_SOURCE_DIR}/okayui/include)
-target_link_libraries(okayconsole PRIVATE okay_ui okay_ui_soft okay::engine)
+target_link_libraries(okayconsole PRIVATE okay_ui okay_ui_soft okay::engine okayconsole_system)   # console/system: power, start at sign-in, escape holds
 target_compile_features(okayconsole PRIVATE cxx_std_17)
 target_compile_definitions(okayconsole PRIVATE ${OKAY_VERSION_DEFINE})
 if(OKAY_ENABLE_TEST_HOOKS)   # scripted input and pictures for headless runs (shared/TestHooks.hpp); never in a release

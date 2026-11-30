@@ -23,6 +23,11 @@
 #include "OkayTheme.hpp"
 #include "Process.hpp"           // tools/okay-cli: the one place that starts a program
 #include "okay/Input/PlatformGamepad.hpp"   // okay::PadSet
+#include "okayconsole/system/Escape.hpp"     // console/system: the holds that always return to the desktop
+#include "okayconsole/system/Power.hpp"      // console/system: the power list and its confirmation step
+#include "okayconsole/system/Startup.hpp"    // console/system: start at sign-in
+#include "okayconsole/system/SystemHost.hpp" // console/system: the Windows calls (none elsewhere)
+#include "okayinstall/win/Registry.hpp"      // OkayInstaller's registry (start at sign-in's Run value)
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Achievements.hpp"   // okay::Achievements::Dir: where the launcher keeps playtime.txt
 #include "okay/UI/OkayUIDesign.hpp"
@@ -97,6 +102,9 @@ public:
         m_account.reset(new okay::account::AccountService(okay::account::DefaultConfigDir(m_dir),
                                                           okay::account::detail::ChooseServerUrl(url, OKAY_DEFAULT_ACCOUNT_URL), key));
         m_pads.OpenAll();
+        m_sys = okay::console::sys::MakeHostSystem();
+        m_reg = okayinstall::win::MakeHostRegistry();   // null off Windows: start at sign-in is shown as not available
+        m_exe = self.string();
         Rescan();
         C::WindowRect r; r.w = 1; r.h = 1;   // OkayConsole is fullscreen from the start: nothing to give back
         m_model.Enter(r);
@@ -117,7 +125,19 @@ public:
         }
         Fill();
         C::Input pad = PadInput();
+        // The holds that always get back to the desktop (console/system): Guide, Back + Start, or Esc for 3 s; a short Guide is the menu.
+        {
+            okay::console::sys::EscapeInput ei;
+            for (const okay::DeviceIdentity& d : okay::DeviceRegistry::Gamepads()) ei.padButtons |= okay::DeviceRegistry::Live(d.slot).buttons;
+            ei.keyEscape = ImGui::IsKeyDown(ImGuiKey_Escape);
+            const float dt = ImGui::GetIO().DeltaTime;
+            const okay::console::sys::EscapeEvent ev = m_escape.Update(ei, dt);
+            if (ev == okay::console::sys::EscapeEvent::GuideTap) pad.menu = true;
+            else if (ev == okay::console::sys::EscapeEvent::ReturnToDesktop) ReturnToDesktop();
+        }
+        m_power.Tick((double)okay::platform::TicksMs() / 1000.0);   // a question nobody answered closes
         C::Host host = MakeHost();
+        host.escapeProgress = m_escape.Progress();
         const C::Command c = C::Draw(m_model, host, pad);
         Act(c);
     }
@@ -184,8 +204,23 @@ private:
         if (pads.empty()) pads.push_back({"nopad", "No controller connected", "", false});
         cats.push_back({"Controllers", pads});
         cats.push_back({"Notifications", {}});
-        cats.push_back({"Power", {}});
-        cats.push_back({"Start-up", {}});
+        {   // Power: the battery as Windows reports it (console/system); the actions are in the menu
+            okay::console::sys::PowerStatus ps;
+            std::vector<C::SettingRow> rows;
+            if (m_sys && m_sys->ReadPower(ps) && ps.known)
+                rows.push_back({"battery", "Power", ps.onMains ? std::string("Plugged in") : std::string("On battery"), false});
+            else rows.push_back({"battery", "Power", "Not known here", false});
+            rows.push_back({"sleep", "Sleep", m_sys && m_sys->CanSleep() ? "Available" : "Not available", false});
+            cats.push_back({"Power", rows});
+        }
+        {   // Start-up: start OkayConsole at Windows sign-in (off by default; console/system writes the Run value)
+            std::string err;
+            const okay::console::sys::StartupState st = m_reg ? okay::console::sys::QueryStartup(*m_reg, m_exe, nullptr, err)
+                                                              : okay::console::sys::StartupState::Unknown;
+            const bool known = st != okay::console::sys::StartupState::Unknown;
+            cats.push_back({"Start-up", {{"startup", "Start OkayConsole when I sign in",
+                                          !known ? std::string("Windows only") : st == okay::console::sys::StartupState::On ? std::string("On") : std::string("Off"), known}}});
+        }
         cats.push_back({"Account", {{"user", "Signed in as", m_account->IsLoggedIn() ? m_account->CurrentSession().username : std::string("Not signed in"), false}}});
         cats.push_back({"About", {{"ver", "OkaySpace", "v" OKAY_ENGINE_VERSION, false}}});
         m_model.SetSettings(cats);
@@ -207,7 +242,7 @@ private:
         C::Input in;
         in.up = nav.up; in.down = nav.down; in.left = nav.left; in.right = nav.right;
         in.accept = nav.accept; in.back = nav.back; in.prevTab = nav.prevTab; in.nextTab = nav.nextTab;
-        in.menu = edge[0] || edge[1]; in.options = edge[2]; in.sort = edge[3]; in.filter = edge[4];
+        in.menu = edge[0]; in.options = edge[2]; in.sort = edge[3]; in.filter = edge[4];   // Guide: console/system's tap (below)
         return in;
     }
 
@@ -269,7 +304,13 @@ private:
             case C::Cmd::OpenOptions:
                 if (t) m_model.ShowOptions(c.tile, {{t->action == C::TileAction::PlayWeb ? "Play in browser" : "Play", 1, C::ActionPressable(t->action)}});
                 break;
-            case C::Cmd::Option: if (t && c.option == 1) Play(*t); break;
+            case C::Cmd::Option:
+                if (c.option == 399 || c.option == 299) m_power.Cancel();   // Cancel / OK
+                else if (c.option >= 200 && c.option < 210) PowerChosen((okay::console::sys::PowerAction)(c.option - 200));
+                else if (c.option >= 300 && c.option < 310) PowerConfirmed();
+                else if (t && c.option == 1) Play(*t);
+                break;
+            case C::Cmd::Power: ShowPowerList(); break;
             case C::Cmd::Sort: m_sort = (m_sort + 1) % 4; break;
             case C::Cmd::Filter: m_filter = (m_filter + 1) % (int)PL::PlayShelf::Count; break;
             case C::Cmd::Setting:
@@ -277,6 +318,11 @@ private:
                     int i = 0; while (i < 4 && kUiScales[i] != m_settings.uiScalePct) ++i;
                     m_settings.uiScalePct = kUiScales[(i + 1) % 4];
                 } else if (c.setting == "text") m_settings.textSize = (m_settings.textSize + 1) % 3;
+                else if (c.setting == "startup" && m_reg) {
+                    std::string err;
+                    const bool on = okay::console::sys::QueryStartup(*m_reg, m_exe, nullptr, err) == okay::console::sys::StartupState::On;
+                    if (!okay::console::sys::SetStartup(*m_reg, !on, m_exe, err)) std::fprintf(stderr, "[okayconsole] start at sign-in: %s\n", err.c_str());
+                }
                 SaveSettings(m_dir / "console.cfg", m_settings);
                 break;
             case C::Cmd::Leave: ReturnToDesktop(); break;
@@ -284,9 +330,53 @@ private:
         }
     }
 
-    // Return to desktop. The system part of OkayConsole (console/system: power, start at sign-in, the safe way back to the desktop)
-    // takes this over; until then OkayConsole simply ends, and the desktop (and the launcher, if it is open) is what is left.
-    void ReturnToDesktop() { m_quit = true; }
+    // Return to desktop: console/system minimises OkayConsole and brings the desktop forward (it keeps running, so it comes back
+    // as it was); where that cannot be done (not on Windows) OkayConsole ends instead.
+    void ReturnToDesktop() {
+        std::string err;
+        if (!m_sys || !m_sys->ShowDesktop(err)) m_quit = true;
+        m_escape.Reset();
+    }
+
+    // ---- Power (console/system's PowerMenu): the list, then its confirmation step, then the Windows call ----
+    okay::console::sys::Situation PowerSituation() const {
+        okay::console::sys::Situation s;
+        s.gameRunning = !m_games.empty();
+        s.canSleep = m_sys && m_sys->CanSleep();
+        return s;
+    }
+    void ShowPowerList() {
+        using okay::console::sys::PowerAction;
+        const bool sleep = m_sys && m_sys->CanSleep();
+        m_model.ShowOptions(-1, {{"Sleep", 200 + (int)PowerAction::Sleep, sleep}, {"Restart", 200 + (int)PowerAction::Restart, true},
+                                 {"Shut down", 200 + (int)PowerAction::ShutDown, true}, {"Sign out", 200 + (int)PowerAction::SignOut, true},
+                                 {"Lock", 200 + (int)PowerAction::Lock, true}},
+                            "Power", "What should the PC do?");
+    }
+    void PowerChosen(okay::console::sys::PowerAction a) {
+        std::string reason;
+        const double now = (double)okay::platform::TicksMs() / 1000.0;
+        switch (m_power.Request(a, PowerSituation(), now, &reason)) {
+            case okay::console::sys::PowerMenu::Step::Go: Perform(a); break;
+            case okay::console::sys::PowerMenu::Step::Ask: {
+                const okay::console::sys::Prompt& p = m_power.Current();
+                m_model.ShowOptions(-1, {{p.confirmLabel, 300 + (int)a, true}, {p.cancelLabel, 399, true}}, p.title, p.body);
+                break;
+            }
+            case okay::console::sys::PowerMenu::Step::Refused:
+                m_model.ShowOptions(-1, {{"OK", 299, true}}, "Not possible", reason);
+                break;
+        }
+    }
+    void PowerConfirmed() {
+        okay::console::sys::PowerAction a;
+        if (m_power.Confirm((double)okay::platform::TicksMs() / 1000.0, a)) Perform(a);
+    }
+    void Perform(okay::console::sys::PowerAction a) {
+        std::string err;
+        if (!m_sys || !m_sys->Perform(a, err))
+            m_model.ShowOptions(-1, {{"OK", 299, true}}, "Couldn't do that", err.empty() ? std::string("Not available here.") : err);
+    }
 
     void Play(const C::Tile& t) {
         std::vector<std::string> argv;
@@ -322,6 +412,11 @@ private:
     int m_sort = 0, m_filter = 0;
     std::uint32_t m_lastScan = 0, m_lastPadScan = 0;
     bool m_quit = false;
+    std::unique_ptr<okay::console::sys::SystemHost> m_sys;
+    std::unique_ptr<okayinstall::win::Registry> m_reg;
+    std::string m_exe;
+    okay::console::sys::EscapeDetector m_escape;
+    okay::console::sys::PowerMenu m_power;
 };
 
 }  // namespace

@@ -79,12 +79,13 @@ struct Option { std::string label; int id = 0; bool enabled = true; };
 
 enum class Row : int { Tabs, Tiles, Actions, Cards };
 enum class Overlay : int { None, Menu, Options };
-enum class MenuItem : int { Resume, Settings, Desktop, Count };
+enum class MenuItem : int { Resume, Settings, Power, Desktop, Count };
 inline MenuItem MenuItemAt(int i) { return (i >= 0 && i < (int)MenuItem::Count) ? (MenuItem)i : MenuItem::Resume; }
 inline const char* MenuLabel(MenuItem m) {
     switch (m) {
         case MenuItem::Resume: return "Back to Home";
         case MenuItem::Settings: return "Settings";
+        case MenuItem::Power: return "Power";
         case MenuItem::Desktop: return "Return to desktop";
         default: return "";
     }
@@ -100,7 +101,7 @@ struct Input {
 };
 
 /// What the host should do after a press. Moved / Section only say the picture changed.
-enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting };
+enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting, Power };
 struct Command {
     Cmd cmd = Cmd::None; int tile = -1, option = -1, card = -1;
     std::string setting;   ///< Cmd::Setting: the row's key
@@ -191,10 +192,14 @@ public:
     }
 
     /// The host's answer to Cmd::OpenOptions: the list for that tile. An empty list opens nothing.
-    void ShowOptions(int tile, std::vector<Option> opts) {
+    /// `title` / `note`: the sheet's own heading and a line under it (the Power list, a confirmation); "" = the tile's title.
+    void ShowOptions(int tile, std::vector<Option> opts, std::string title = {}, std::string note = {}) {
         if (opts.empty()) return;
         options_ = std::move(opts); optionsTile_ = tile; overlay_ = Overlay::Options; overlayIndex_ = 0;
+        sheetTitle_ = std::move(title); sheetNote_ = std::move(note);
     }
+    const std::string& SheetTitle() const { return sheetTitle_; }
+    const std::string& SheetNote() const { return sheetNote_; }
     void OpenMenu() { overlay_ = Overlay::Menu; overlayIndex_ = 0; }
     void CloseOverlay() { overlay_ = Overlay::None; options_.clear(); optionsTile_ = -1; }
 
@@ -366,6 +371,7 @@ private:
             switch (m) {
                 case MenuItem::Resume: return Command{Cmd::Moved};
                 case MenuItem::Settings: section_ = Section::Settings; row_ = Row::Tiles; setCol_ = 0; FixRow(); return Command{Cmd::Section};
+                case MenuItem::Power: return Command{Cmd::Power};   // the host shows the power list (console/system's PowerMenu)
                 case MenuItem::Desktop: return Command{Cmd::Leave};
                 default: return {};
             }
@@ -391,6 +397,7 @@ private:
     std::vector<Option> options_;
     int optionsTile_ = -1;
     bool autoRow_ = false;
+    std::string sheetTitle_, sheetNote_;
     std::vector<SettingCategory> settings_;
     int setCol_ = 0, setCat_ = 0, setRow_ = 0;   ///< the focus is on the tabs / cards only because the section had no tiles (it goes to them when they come)
 };
@@ -606,7 +613,7 @@ inline std::vector<L::Rect> OverlayRows(const Layout& lo, int n) {
     const L::Rect p = OverlayPanel(lo), hd = OverlayHeader(lo);
     const float pad = std::round(32 * lo.s.u), rowH = OverlayRowH(lo), gap = std::round(8 * lo.s.u);
     std::vector<L::Rect> rows;
-    float y = hd.B() + std::round(32 * lo.s.u);
+    float y = hd.B() + std::round(lo.s.bodyPx * 1.5f) + std::round(24 * lo.s.u);   // room for a line under the heading
     for (int i = 0; i < n; ++i) {
         if (y + rowH > p.B() - std::round(96 * lo.s.u)) break;
         rows.push_back({p.x + pad, y, p.w - 2 * pad, rowH});

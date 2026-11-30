@@ -426,7 +426,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     ImGui::End();
     // ---- The menu / the options: a sheet on the right over a darkened screen, in a window of its own above the home screen ----
     // (OkayUI draws a window's text after its shapes, so in the same window the words underneath showed through the sheet.)
-    if (overlayOpen) {
+    if (overlayOpen || host.escapeProgress > 0.0f) {
         ImGui::SetNextWindowPos(vp->Pos);
         ImGui::SetNextWindowSize(vp->Size);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -438,13 +438,17 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(3);
         dl = ImGui::GetWindowDrawList();
+        if (overlayOpen) {
         dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), okaytheme::Shade(150));
         const L::Rect panel = Off(OverlayPanel(lo), o), hd = Off(OverlayHeader(lo), o);
         dl->AddRectFilled(P(panel), Q(panel), okaytheme::U32(okaytheme::kRaised, 1.0f));
         dl->AddLine(P(panel), ImVec2(panel.x, panel.B()), okaytheme::OnColorU32(0.12f), std::max(1.0f, s.u));
         const bool menu = m.CurrentOverlay() == Overlay::Menu;
-        const std::string head = menu ? std::string("Menu") : (m.OptionsTile() >= 0 && m.OptionsTile() < (int)tiles.size() ? tiles[(std::size_t)m.OptionsTile()].title : std::string("Options"));
+        const std::string head = menu ? std::string("Menu") : !m.SheetTitle().empty() ? m.SheetTitle()
+                               : (m.OptionsTile() >= 0 && m.OptionsTile() < (int)tiles.size() ? tiles[(std::size_t)m.OptionsTile()].title : std::string("Options"));
         pen.Text(dl, s.titlePx * 0.8f, P(hd), okaytheme::OnColorU32(1.0f), head, hd.w);
+        if (!menu && !m.SheetNote().empty())   // the line under the heading (what a power action will do), in the gap above the rows
+            pen.Text(dl, s.bodyPx, ImVec2(hd.x, hd.B() + std::round(4 * s.u)), okaytheme::OnColorU32(0.75f), m.SheetNote(), hd.w);
         const float otp = OverlayTextPx(lo);
         const int n = menu ? (int)MenuItem::Count : (int)m.Options().size();
         const std::vector<L::Rect> rows = OverlayRows(lo, n);
@@ -467,6 +471,25 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         // A click outside the sheet closes it.
         if (ImGui::IsMouseClicked(0) && out.cmd == Cmd::None && !ImGui::IsMouseHoveringRect(P(panel), Q(panel)) && m.CurrentOverlay() != Overlay::None) {
             m.CloseOverlay(); out = Command{Cmd::Moved};
+        }
+        }   // overlayOpen
+        if (host.escapeProgress > 0.0f) {   // holding to return to the desktop: a ring that fills, in a card in the middle
+            const float cw = std::round(620 * s.u), ch = std::round(260 * s.u);
+            const ImVec2 ca(o.x + (W - cw) * 0.5f, o.y + (H - ch) * 0.5f), cb(ca.x + cw, ca.y + ch);
+            dl->AddRectFilled(ca, cb, okaytheme::U32(okaytheme::kRaised, 1.0f), s.rounding);
+            const float R = std::round(54 * s.u), th = std::max(4.0f, std::round(10 * s.u));
+            const ImVec2 c(ca.x + std::round(40 * s.u) + R, (ca.y + cb.y) * 0.5f);
+            dl->AddCircle(c, R, okaytheme::OnColorU32(0.18f), 48, th);
+            const int n = 2 + (int)(46 * std::clamp(host.escapeProgress, 0.0f, 1.0f));
+            std::vector<ImVec2> pts;
+            for (int k = 0; k < n; ++k) {
+                const float ang = -1.5707963f + 6.2831853f * std::clamp(host.escapeProgress, 0.0f, 1.0f) * (float)k / (float)(n - 1);
+                pts.push_back(ImVec2(c.x + std::cos(ang) * R, c.y + std::sin(ang) * R));
+            }
+            dl->AddPolyline(pts.data(), (int)pts.size(), okaytheme::U32(acc), false, th);
+            const float tx = c.x + R + std::round(32 * s.u), tw = cb.x - tx - std::round(32 * s.u);
+            pen.Text(dl, s.bodyPx, ImVec2(tx, c.y - s.bodyPx * 1.35f), okaytheme::OnColorU32(1.0f), "Keep holding", tw);
+            pen.Text(dl, s.smallPx, ImVec2(tx, c.y + s.bodyPx * 0.1f), okaytheme::OnColorU32(0.75f), "to return to the desktop", tw);
         }
         ImGui::SetWindowFontScale(1.0f);
         ImGui::End();

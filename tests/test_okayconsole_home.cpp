@@ -155,6 +155,15 @@ void TestMenuAndOptions() {
     m.Step(Press("start")); m.Step(Press("down"));
     CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Settings);
     CHECK(m.Step(Press("a")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings && m.CurrentOverlay() == C::Overlay::None);
+    // Power: the host shows the power list as a sheet with its own heading.
+    m.Step(Press("start")); m.Step(Press("down")); m.Step(Press("down"));
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Power);
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Power && m.CurrentOverlay() == C::Overlay::None);
+    m.ShowOptions(-1, {{"Sleep", 201, true}, {"Shut down", 203, true}}, "Power", "Choose what the PC does");
+    CHECK(m.CurrentOverlay() == C::Overlay::Options && m.SheetTitle() == "Power" && m.SheetNote() == "Choose what the PC does");
+    m.Step(Press("down"));
+    C::Command pw = m.Step(Press("a"));
+    CHECK(pw.cmd == C::Cmd::Option && pw.option == 203 && pw.tile == -1);
     // Return to desktop: Leave (the last item; up from the first wraps to it).
     m.Step(Press("start")); m.Step(Press("up"));
     CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);

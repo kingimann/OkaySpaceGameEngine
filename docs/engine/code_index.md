@@ -38,6 +38,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Scene | 29 | 152 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
 | engine-Script | 1 | 12 | [code_index/engine-Script.md](code_index/engine-Script.md) |
 | engine-Scripting | 7 | 89 | [code_index/engine-Scripting.md](code_index/engine-Scripting.md) |
+| engine-Stream | 8 | 57 | [code_index/engine-Stream.md](code_index/engine-Stream.md) |
 | engine-Testing | 5 | 43 | [code_index/engine-Testing.md](code_index/engine-Testing.md) |
 | engine-Texture | 8 | 75 | [code_index/engine-Texture.md](code_index/engine-Texture.md) |
 | engine-UI | 15 | 71 | [code_index/engine-UI.md](code_index/engine-UI.md) |

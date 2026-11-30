@@ -1,6 +1,7 @@
 // okay-winrun test program (tools/okaywinrun/crt_tests.sh): starting other programs (CreateProcessW with its command
 // line rules, standard handles on a pipe, exit codes, TerminateProcess, job objects, _spawnv, _cwait, system,
-// the standard environment variables), compared with Wine. The program starts copies of itself with "child"
+// the standard environment variables; round 7: CREATE_SUSPENDED and ResumeThread, PeekNamedPipe copying the bytes it
+// reports, a named mutex seen from another process), compared with Wine. The program starts copies of itself with "child"
 // arguments. Our own test.
 #include <windows.h>
 #include <process.h>
@@ -11,6 +12,14 @@ static int child(int argc, char** argv) {
   if (!strcmp(argv[2], "exit")) return atoi(argv[3]);
   if (!strcmp(argv[2], "env")) { const char* v = getenv("OKWR_TEST"); printf("env=%s\n", v ? v : "(none)"); return 0; }
   if (!strcmp(argv[2], "sleep")) { Sleep(20000); return 9; }
+  if (!strcmp(argv[2], "mutex")) {
+    SetLastError(0); HANDLE m = CreateMutexW(NULL, TRUE, L"Local\\okwr-cross"); DWORD e = GetLastError();
+    HANDLE o = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\okwr-cross");
+    HANDLE n = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\okwr-cross-none"); DWORD e2 = GetLastError();
+    printf("child mutex=%d err=%lu open=%d none=%d err=%lu", m != NULL, e, o != NULL, n != NULL, e2);
+    return 0;
+  }
+  if (!strcmp(argv[2], "say")) { printf("said"); fflush(stdout); return 4; }
   if (!strcmp(argv[2], "cwd")) { char b[MAX_PATH]; GetCurrentDirectoryA(MAX_PATH, b); const char* l = strrchr(b, '\\'); printf("cwd ends %s\n", l ? l + 1 : b); return 0; }
   return 100;
 }
@@ -66,6 +75,33 @@ int main(int argc, char** argv) {
   printf("system null=%d exit3=%d exit0=%d\n", system(NULL) != 0, system("exit 3"), system("exit 0"));
   const char* names[] = {"USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "SystemRoot", "windir", "USERNAME", "COMPUTERNAME", "OS"};
   for (int i = 0; i < 10; ++i) printf("%s=%d ", names[i], getenv(names[i]) != NULL); printf("\n");
+  {  // round 7: a suspended child writes nothing until ResumeThread; PeekNamedPipe then shows its bytes and leaves them
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE}; HANDLE pr, pw;
+    CreatePipe(&pr, &pw, &sa, 0); SetHandleInformation(pr, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW s2 = {0}; s2.cb = sizeof s2; s2.dwFlags = STARTF_USESTDHANDLES; s2.hStdOutput = pw; s2.hStdError = pw; s2.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    swprintf(cmd, 512, L"\"%ls\" child say", self);
+    ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &s2, &pi);
+    CloseHandle(pw);
+    DWORD avail = 99, got = 99; char peek[16] = {0};
+    DWORD waited = WaitForSingleObject(pi.hProcess, 500);
+    BOOL pk = PeekNamedPipe(pr, peek, sizeof peek, &got, &avail, NULL);
+    printf("suspended ok=%d wait=%lu peek=%d avail=%lu\n", ok, waited, pk, avail);
+    DWORD before = ResumeThread(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD again = ResumeThread(pi.hThread);
+    pk = PeekNamedPipe(pr, peek, 3, &got, &avail, NULL);
+    printf("resumed before=%lu again=%lu peek=%d got=%lu avail=%lu [%.*s]\n", before, again, pk, got, avail, (int)got, peek);
+    DWORD n = 0; char all[16] = {0}; ReadFile(pr, all, sizeof all - 1, &n, NULL);
+    GetExitCodeProcess(pi.hProcess, &st);
+    printf("then read n=%lu [%s] code=%lu\n", n, all, st);
+    CloseHandle(pr); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+  }
+  {  // round 7: another process sees that a named mutex exists
+    HANDLE m = CreateMutexW(NULL, TRUE, L"Local\\okwr-cross");
+    swprintf(cmd, 512, L"\"%ls\" child mutex", self); code = run(cmd, out, sizeof out, NULL, NULL); printf("mutex code=%lu out=%s\n", code, out);
+    CloseHandle(m);
+    swprintf(cmd, 512, L"\"%ls\" child mutex", self); code = run(cmd, out, sizeof out, NULL, NULL); printf("mutex gone code=%lu out=%s\n", code, out);
+  }
   SIZE_T size = 0; ok = InitializeProcThreadAttributeList(NULL, 1, 0, &size); printf("attr size ok=%d err=%lu big=%d\n", ok, GetLastError(), size > 0);
   return 0;
 }

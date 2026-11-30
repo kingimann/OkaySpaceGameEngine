@@ -19,7 +19,9 @@
 // standard handles. Anything else (a Linux program, a .bat file) fails with ERROR_BAD_EXE_FORMAT (193), as a file
 // that is not a Windows program does on Windows. Exit codes are Linux's, so only the low 8 bits arrive (a program's
 // 0xC0000005 is 5). There is no cmd.exe: system() runs its command with Linux's /bin/sh instead (below).
-// CREATE_SUSPENDED starts the program at once (the thread handle cannot resume it).
+// CREATE_SUSPENDED (round 7): the new okay-winrun waits before it starts the program until ResumeThread is called on
+// the thread handle CreateProcess gave (a byte on a pipe); a child never resumed ends (exit code 1) once its process
+// handle is closed, where Windows would keep it suspended.
 #include "files.hpp"
 #include "handles.hpp"
 #include "msvcrt.hpp"
@@ -65,6 +67,10 @@ constexpr DWORD kErrorFileNotFound = 2, kErrorAccessDenied = 5, kErrorBadExeForm
 // A process this one started. The reaper thread waits for it and keeps its exit code.
 struct ChildProcess : KernelObject {
     int pid = 0;
+    int goFd = -1;               // CREATE_SUSPENDED: the pipe end whose byte lets the child start
+    ~ChildProcess() override {
+        if (goFd >= 0) close(goFd);
+    }
     bool done = false;           // under WaitLock
     DWORD exitCode = kStillActive;
     std::atomic<bool> terminated{false};
@@ -80,6 +86,25 @@ std::map<int, std::weak_ptr<ChildProcess>>& Children() {
     static std::map<int, std::weak_ptr<ChildProcess>> c;
     return c;
 }
+
+// The thread handle of a started process: waits end with the process; ResumeThread starts a suspended one.
+struct ChildThread : ResumableObject {
+    std::shared_ptr<ChildProcess> child;
+    uint32_t suspendCount = 0;
+    bool Signalled() const override { return child->done; }
+    uint32_t ResumeOnce() override {
+        std::lock_guard<std::mutex> lock(WaitLock());
+        const uint32_t before = suspendCount;
+        if (suspendCount > 0 && --suspendCount == 0 && child->goFd >= 0) {
+            const char go = 1;
+            ssize_t r;
+            do r = write(child->goFd, &go, 1); while (r < 0 && errno == EINTR);
+            close(child->goFd);
+            child->goFd = -1;
+        }
+        return before;
+    }
+};
 
 void Reap(std::shared_ptr<ChildProcess> child) {
     int status = 0;
@@ -201,7 +226,8 @@ std::string SelfPath() {
 // Starts `exe` (a Linux path to a Windows program) under a new okay-winrun with `args` (args[0] the program name).
 // stdio: three descriptors for the child (-1: keep this process's). Returns the child, or null with the last error set.
 std::shared_ptr<ChildProcess> Start(const std::string& exe, const std::vector<std::string>& args,
-                                    const std::vector<std::string>* env, const std::string& cwd, const int stdio[3]) {
+                                    const std::vector<std::string>* env, const std::string& cwd, const int stdio[3],
+                                    bool suspended = false) {
     if (!IsWindowsProgram(exe)) { SetLastErrorValue(kErrorBadExeFormat); return nullptr; }
     const std::string self = SelfPath();
     if (self.empty()) { SetLastErrorValue(kErrorFileNotFound); return nullptr; }
@@ -222,12 +248,22 @@ std::shared_ptr<ChildProcess> Start(const std::string& exe, const std::vector<st
         for (char** e = environ; e && *e; ++e) envp.push_back(*e);
     }
     envp.push_back(nullptr);
+    int go[2] = {-1, -1};
+    if (suspended && pipe2(go, O_CLOEXEC) != 0) { SetLastErrorValue(8); return nullptr; }
     const pid_t pid = fork();
     if (pid < 0) {
+        if (suspended) { close(go[0]); close(go[1]); }
         SetLastErrorValue(8);  // ERROR_NOT_ENOUGH_MEMORY
         return nullptr;
     }
     if (pid == 0) {
+        if (suspended) {  // CREATE_SUSPENDED: wait for ResumeThread's byte; the parent gone without it: end
+            close(go[1]);
+            char c = 0;
+            ssize_t r;
+            do r = read(go[0], &c, 1); while (r < 0 && errno == EINTR);
+            if (r != 1) _exit(1);
+        }
         sigset_t none;
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, nullptr);
@@ -240,6 +276,10 @@ std::shared_ptr<ChildProcess> Start(const std::string& exe, const std::vector<st
     }
     auto child = std::make_shared<ChildProcess>();
     child->pid = pid;
+    if (suspended) {
+        close(go[0]);
+        child->goFd = go[1];
+    }
     {
         std::lock_guard<std::mutex> lock(ChildrenLock());
         Children()[pid] = child;
@@ -297,11 +337,15 @@ BOOL CreateProcessCommon(const std::string* appName, const std::u16string& comma
             }
         }
     }
-    auto child = Start(exe, args, envBlock ? &env : nullptr, cwd ? *cwd : std::string(), stdio);
+    const bool suspended = (flags & 0x4) != 0;  // CREATE_SUSPENDED
+    auto child = Start(exe, args, envBlock ? &env : nullptr, cwd ? *cwd : std::string(), stdio, suspended);
     if (devNull >= 0) close(devNull);
     if (!child) return 0;
+    auto thread = std::make_shared<ChildThread>();
+    thread->child = child;
+    thread->suspendCount = suspended ? 1 : 0;
     if (info) {  // PROCESS_INFORMATION: hProcess, hThread, dwProcessId, dwThreadId
-        HANDLE hp = NewHandle(child), ht = NewHandle(child);
+        HANDLE hp = NewHandle(child), ht = NewHandle(thread);
         const DWORD id = static_cast<DWORD>(child->pid);
         std::memcpy(info, &hp, 8);
         std::memcpy(info + 8, &ht, 8);
@@ -381,10 +425,10 @@ BOOL WINAPI CreatePipe(HANDLE* readEnd, HANDLE* writeEnd, void* /*security*/, DW
     return 1;
 }
 
-// PeekNamedPipe: how many bytes wait (FIONREAD). Linux cannot copy out of a pipe without taking the bytes, so a buffer
-// gets nothing (bytesRead 0) and the program reads them with ReadFile. The writer gone and nothing left:
-// ERROR_BROKEN_PIPE, as documented.
-BOOL WINAPI PeekNamedPipe(HANDLE h, void* /*buffer*/, DWORD /*size*/, DWORD* bytesRead, DWORD* available, DWORD* left) {
+// PeekNamedPipe: how many bytes wait (FIONREAD), and up to `size` of them copied into `buffer` without taking them from
+// the pipe (Linux's tee(2) duplicates a pipe's bytes into a second pipe, which is then read). The writer gone and
+// nothing left: ERROR_BROKEN_PIPE, as documented. lpBytesLeftThisMessage is 0 (a byte pipe has no messages).
+BOOL WINAPI PeekNamedPipe(HANDLE h, void* buffer, DWORD size, DWORD* bytesRead, DWORD* available, DWORD* left) {
     const int fd = FdOfHandle(h);
     if (fd < 0) { SetLastErrorValue(kErrorInvalidHandle); return 0; }
     int n = 0;
@@ -393,7 +437,21 @@ BOOL WINAPI PeekNamedPipe(HANDLE h, void* /*buffer*/, DWORD /*size*/, DWORD* byt
         pollfd p{fd, POLLIN, 0};
         if (poll(&p, 1, 0) == 1 && (p.revents & POLLHUP)) { SetLastErrorValue(kErrorBrokenPipe); return 0; }
     }
-    if (bytesRead) *bytesRead = 0;
+    DWORD copied = 0;
+    if (buffer && size > 0 && n > 0) {
+        int tmp[2];
+        if (pipe2(tmp, O_CLOEXEC | O_NONBLOCK) == 0) {
+            const size_t want = static_cast<size_t>(n) < size ? static_cast<size_t>(n) : size;
+            const ssize_t t = tee(fd, tmp[1], want, SPLICE_F_NONBLOCK);
+            if (t > 0) {
+                const ssize_t r = read(tmp[0], buffer, static_cast<size_t>(t));
+                if (r > 0) copied = static_cast<DWORD>(r);
+            }
+            close(tmp[0]);
+            close(tmp[1]);
+        }
+    }
+    if (bytesRead) *bytesRead = copied;
     if (available) *available = static_cast<DWORD>(n);
     if (left) *left = 0;
     return 1;

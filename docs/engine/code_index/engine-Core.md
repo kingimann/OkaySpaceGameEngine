@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 85 headers, 549 names.
+Back to the [code index](../code_index.md). 86 headers, 555 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -200,6 +200,15 @@ Back to the [code index](../code_index.md). 85 headers, 549 names.
 ## `engine/include/okay/Core/DebugOverlay.hpp`
 
 - `DebugOverlay` class, line 20: Builds the text lines of an in-game debug overlay (FPS, frame time, object count,
+
+## `engine/include/okay/Core/DeviceStatus.hpp`
+
+- `Status` struct, line 16
+- `Current` function, line 31: The values now (the host writes them; scripts read them).
+- `Reset` function, line 33: Back to "unknown" (the simulator turned off); pending events are dropped.
+- `Event` struct, line 37: An event for the game's scripts: 'name' is the script handler ("on_application_pause"), 'arg' its argument as text
+- `Post` function, line 38
+- `TakeEvents` function, line 40: The events posted since the last call, oldest first.
 
 ## `engine/include/okay/Core/DisplayModes.hpp`
 

@@ -957,6 +957,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | scrolling with a finger does not work | [12.4](12-ingame-ui.md#124-lists-tabs-modals-context-menu-tooltips-scroll-views) Lists, tabs, modals, context menu, tooltips, scroll views |
 | seams not where expected | [3.4](03-modeling-import.md#34-uv-tools) UV tools |
 | sections missing until `forum_sections.sql` is run | [17.5](17-launcher-platform.md#175-forums) Forums |
+| security_incident` rows in the admin log | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
 | see 18.8 | [41.7](41-build-tools-infra.md#417-steam-upload-kit) Steam upload kit |
 | selection jumps | [15.1](15-editor.md#151-hierarchy) Hierarchy |
 | server is full | [16.5](16-networking.md#165-dedicated-server-export-relay) Dedicated server, export, relay |
@@ -1393,3 +1394,5 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | wrong move speed after attaching a model | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | wrong theme or text size | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
 | Xbox (exp.)" in Build Settings | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
+| {"error":"rate_limited"}` with `Retry-After | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
+| {"error":"revoked_api_key"} | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |

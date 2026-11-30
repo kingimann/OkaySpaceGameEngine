@@ -9,10 +9,13 @@
 > headless test on Linux with fake devices, unless the row says otherwise. No input code has been run on Windows with a
 > real controller.
 >
-> **Last checked:** 2026-11-29 (extended the same day for the OkayInput platform request).
+> **Last checked:** 2026-11-30 (stage 3 and remapping profiles, section 13.2; first written 2026-11-29).
 >
 > **Stage 2 (device model) built 2026-11-30** on branch `claude2/okayinput-2` (not merged): see section 13.1. Tested
 > headless on Linux with fake pads; the Windows parts compile with MinGW only; no real controller has touched it.
+>
+> **Stage 3 (capture and replay) and remapping profiles built 2026-11-30** on branch `claude2/okayinput-3` (on top of
+> stage 2, not merged): see section 13.2. Tested headless on Linux with fake pads; nothing run on Windows.
 
 **Name.** The system is called **OkayInput** (owner approved the Okay names, 2026-11-29). It is one core library used
 by the engine, exported games and a small standalone app, `OkayInput.exe` (name to confirm, decision 10).
@@ -342,9 +345,9 @@ Docs updated in the same PR (this page, input.md, feature map section 8, `docs/s
 |---|---|---|---|---|
 | 1 | Keyboard and mouse regressions and the focus fix | OS-key-to-action tests for every named key (Windows scan and VK tables, X11, web); no keys fed while unfocused; release all on focus loss; editor Play gets 5 buttons and the sideways wheel | `input_keyboard_mouse`, `platform_win32_pure` keys section | Playground station A; hold W, click another window: the player stops |
 | 2 | Device model (**built, section 13.1**) | Identity and capabilities in `platform::Gamepad`, appended buttons and axes, keyboard/mouse/touch as devices, XInput ids via Raw Input, battery | `device_model` | Editor Input panel lists each pad's maker, model, ids, bus, battery |
-| 3 | Capture and replay | HID report capture (`OKAY_HID_CAPTURE`), replay backend, fake devices, player `--replay` tied to scene and seed | `hid_replay`, `input_replay_determinism` | Record a pad session, send the file; replay a run in the player |
+| 3 | Capture and replay (**built, section 13.2**, except the raw HID bytes) | Controller capture (`.okaypadcap`), replay pads that go through `PadSet` like real ones, player `--pad-capture` / `--pad-replay` tied to scene and seed; raw HID report capture (`OKAY_HID_CAPTURE`) moves to stage 10 | `pad_capture`, `input_replay_determinism` | Record a pad session, send the file; replay a run in the player |
 | 4 | Core library split | `okayinput/` with `okay_input`; storage and accessibility seams; pad backend interface; include rule in `branch_lint` | every existing input suite unchanged, a link test without `okay_engine` | Nothing changes for players (a regression stage); the release still plays the input playground |
-| 5 | Remapping engine | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
+| 5 | Remapping engine (the in-engine profiles are **built early, section 13.2**) | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
 | 6 | Keyboard and mouse virtual output | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
 | 7 | App shell, tray and live view | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
 | 8 | Per-app profiles | Foreground tracking, profile files, import and export, switch without restart, compatibility list | `app_profiles` (matching, switch releases keys) | Make a profile for Notepad mapping A to Space; focus Notepad: A types a space; focus another app: it stops |
@@ -383,6 +386,29 @@ row above, the launcher and editor pages, the toasts. Known limits: a slot whose
 is announced as "Xbox controller" and renamed a moment later; two different Xbox models connected within the same
 moment may be paired the wrong way round (the pairing says "guess"); Steam, when running, can hide PlayStation and
 Switch pads behind virtual Xbox pads (section 6.3).
+
+### 13.2 Stage 3 status, and remapping profiles (2026-11-30, branch `claude2/okayinput-3`)
+
+Built on top of stage 2. Order: stage 3 as planned. Stage 4 (the core library split) is a move of files with no new
+behaviour, so it was left for later; the engine half of stage 5 (remapping a controller before the game's actions see
+it) was built now, because it needs no output sink and no app. The other half of stage 5 (pad to keys or mouse, layers)
+and stage 6 (virtual output to other programs) are not started: no `SendInput`, no virtual device.
+
+| Part | Where | State |
+|---|---|---|
+| Capture file `.okaypadcap` (text, version 1): per controller a connect record (ids, bus, type, raw counts, battery, name; never the serial), a state record only when something changed (six axes, 15 buttons, battery, raw axes, buttons, hats), unplug, end; frame number and milliseconds on every record; a reader that refuses bad or oversized files with the line number | `engine/include/okay/Input/PadCapture.hpp`, `engine/src/Input/PadCapture.cpp` (`PadCapture`, `PadRecorder`) | Built, tested (`pad_capture`) |
+| Replay: `ReplayGamepad` (a `platform::Gamepad`, bus "virtual") fed by `PadReplay`, attached to and removed from the same `PadSet` as real pads, so slots, the device model, Controller Setup mappings, remapping, Input and actions all run as live; by frame (deterministic) or by milliseconds | `PadCapture.hpp` (`ReplayGamepad`, `PadReplay`) | Built, tested: a replay matches the live run bit for bit on every frame (`input_replay_determinism`) |
+| Player: `--pad-capture FILE` (or `OKAY_PAD_CAPTURE`) writes the capture every 5 seconds and on exit, with `note scene=<path>` and the random seed it sets; `--pad-replay FILE` (or `OKAY_PAD_REPLAY`) seeds `Random::Shared()` with the capture's seed, ignores real controllers, warns when the scene differs and logs when it ends | `PadStreamSession` in `PadCapture.hpp`, `player/main.cpp` | Compiles; not run in a window or on Windows |
+| Remapping profile `.okayremap` (text, version 1): device blocks (any, type, USB id, name, one device's stable id; the most exact wins), button to button, swap, off, triggers as buttons and buttons as triggers, swapped sticks, inverted axes, per stick or trigger dead zone, outer zone, curve, sensitivity, radial or axial | `engine/include/okay/Input/PadRemap.hpp`, `engine/src/Input/PadRemap.cpp` | Built, tested (`pad_remap`) |
+| Applied before Input: `FeedPadAt` runs a pad that has a block through `ProcessRemapped` (the block's numbers replace the player's `GamepadSettings` for that stick or trigger); a pad without a block is fed exactly as before (tested equal value for value) | `Input/PlatformGamepad.hpp` | Built, tested |
+| Per game and per player: the game's `Assets/input.okayremap` (shipped by the export, read by the player and by the editor's Play) and the player's `<saves>/input.okayremap` or `OKAY_PAD_REMAP=<file>`; a player block wins | `PadRemaps`, `player/main.cpp`, `editor/EditorState.cpp` (`Play`), `editor/BuildGame.cpp` | Loading tested; the export copy and the editor path compile only |
+
+Not done: raw HID report capture (`OKAY_HID_CAPTURE`): the bytes are only useful with the protocol drivers that read them,
+so it moves to stage 10. No screen to edit a remapping profile yet (the file is written by hand; the Controllers page
+and the Controls screen are the places for it, stage 9 or 12). No capture or replay button in the editor or the
+launcher. Keyboard and mouse are not in the capture (the older `InputRecorder`, `okayinputrec 1`, still records the
+finished keyboard, mouse and pad state per frame). Unverified: everything on Windows, the player switches in a real run,
+the export copying the profile, and any real controller.
 
 Stages 1 to 6 need no hardware. Stages 10, 11, 13 and 14 stay "unverified" until the owner sends captures. Stage 17
 waits for signing.
@@ -430,7 +456,9 @@ waits for signing.
 
 ## 16. Written from
 
-This page was written from the engine's own code and docs (paths above), Microsoft's public documentation of XInput,
+This page was written from the engine's own code and docs (paths above); the stage 3 capture format and the remapping
+profile format are our own designs, written from this page and the `platform::Gamepad` and `Input::StickSettings`
+interfaces; Microsoft's public documentation of XInput,
 Raw Input, the HID functions, `WM_POINTER`, Windows.Gaming.Input, `SendInput`, low-level hooks, `SetWinEventHook`,
 `Shell_NotifyIcon`, the Run registry key and the Windows Driver Kit and driver signing pages, the USB HID specification and usage tables, and
 public descriptions of the PlayStation and Nintendo pad report layouts. No code was read from or copied out of any

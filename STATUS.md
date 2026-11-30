@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1456)
+Last updated: 2026-11-30 (after #1472) - OkayInstaller stage 1 on `claude2/okayinstaller-1`
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -85,6 +85,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayEditor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |
 | OkayInput (input): controllers recognised like Steam does | stage 2 of 17 on branch `claude2/okayinput-2` (not merged): maker and model, USB / Bluetooth, battery, toasts, launcher Settings > Controllers and editor Project Settings > Input with a live test, prompts per pad, menu navigation with a controller; tested on Linux with fake pads, Windows compile-only, no real controller tried | stage 1 (keys and focus) merges; then stage 3, capture and replay ([input_plan.md](docs/engine/input_plan.md)) |
 | OkayInput (input): capture, replay and remapping profiles | stage 3 on branch `claude2/okayinput-3` (not merged, on top of stage 2): record controllers to a file and replay it in the player with the same seed (`--pad-capture` / `--pad-replay`); remap buttons, invert axes, set dead zones and curves per controller in `input.okayremap`; tested on Linux with fake pads only, never run on Windows | a screen to edit profiles; raw HID capture with stage 10 ([input_plan.md](docs/engine/input_plan.md) section 13.2) |
+| OkayInstaller (our own installer; will replace the NSIS Setup) | stage 1 of 6 on branch `claude2/okayinstaller-1` (not merged): the installation core (journal with roll-back and crash recovery, install / repair / modify / update / uninstall, side-by-side versions, resumable downloads); tested on Linux, Windows compile-only, no program or window yet | stage 2, the Windows parts ([okayinstaller_plan.md](docs/engine/okayinstaller_plan.md)) |
 | Splitting `editor/main.cpp` into files | about 58.8k lines left | next move ([modularization_plan.md](docs/engine/modularization_plan.md)) |
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |

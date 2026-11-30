@@ -32,6 +32,7 @@ option(OKAY_BUILD_SANDBOX  "Build the sandbox demo game"       ON)
 option(OKAY_BUILD_TESTS    "Build the unit tests"              ON)
 option(OKAY_BUILD_LAUNCHER "Build the self-updating launcher"  ON)
 option(OKAY_BUILD_EDITOR   "Build the desktop GUI editor" OFF)
+option(OKAY_BUILD_INSTALLER "Build OkayInstaller's installation core (installer/core: a library and its tests; no engine link; docs/engine/okayinstaller_plan.md)" ON)
 option(OKAY_ENABLE_TEST_HOOKS "Compile scripted input and screenshots (OKAY_TEST_SCRIPT, shared/TestHooks.hpp) into the launcher and editor for headless test runs. Never for a release." OFF)
 option(OKAY_BUILD_PLAYER   "Build the standalone game player runtime" OFF)
 option(OKAY_USE_SODIUM     "Authenticated packet encryption via libsodium"     ON)
@@ -294,6 +295,11 @@ endif()
 # Test shards (-DOKAY_TEST_SHARD=K/N, CI only): included before the first folder that adds tests. Empty (default): does nothing.
 include(${CMAKE_SOURCE_DIR}/cmake/OkayTestShard.cmake)
 add_subdirectory(okayscript)
+# ---- OkayInstaller: the installation core (manifest, journal and transactions, detection, preflight, downloads) ----
+# Independent of the engine, launcher and editor (docs/engine/okayinstaller_plan.md).
+if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)   # (the web build has no installs)
+    add_subdirectory(installer/core)
+endif()
 
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 okay_modules_read()

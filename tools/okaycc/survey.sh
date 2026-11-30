@@ -12,7 +12,7 @@ CC="${OKAYCC:-$HERE/build/okay-cc}"     # OKAYCC=path picks another build of oka
 INC="${OKAYINC:-tools/okaycc/include}"  # and OKAYINC its headers
 # The include folders CMake gives okay_engine: its own, and okayscript_lang's PUBLIC one
 # (engine/CMakeLists.txt links okayscript_lang; okayscript/CMakeLists.txt).
-ENGINC=(-I engine/include -I okayscript/include)
+ENGINC=(-I engine/include -I okayinput/include -I okayscript/include)
 mkdir -p "$S"
 cd "$ROOT"
 

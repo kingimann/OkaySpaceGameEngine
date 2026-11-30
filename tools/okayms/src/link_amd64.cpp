@@ -54,7 +54,7 @@ RelocationResult amd64_apply(uint16_t type, uint8_t* field, const RelocationValu
             return v.absolute ? RelocationResult::done : RelocationResult::done_absolute;
         case kRelAmd64Addr32: {
             const uint64_t sum = static_cast<uint64_t>(get32(field)) + v.target_va;
-            if (sum > 0xFFFFFFFFu) return RelocationResult::overflow;
+            if (sum > 0xFFFFFFFFu && !v.truncate) return RelocationResult::overflow;
             put32(field, static_cast<uint32_t>(sum));
             return RelocationResult::done;
         }
@@ -86,8 +86,8 @@ RelocationResult amd64_apply(uint16_t type, uint8_t* field, const RelocationValu
         const int64_t addend = static_cast<int32_t>(get32(field));
         const int64_t result =
             addend + (static_cast<int64_t>(v.target_va) - (static_cast<int64_t>(v.site_va) + 4 + extra));
-        if (!fits_signed32(result)) return RelocationResult::overflow;
-        put32(field, static_cast<uint32_t>(static_cast<int32_t>(result)));
+        if (!fits_signed32(result) && !v.truncate) return RelocationResult::overflow;
+        put32(field, static_cast<uint32_t>(static_cast<uint64_t>(result)));
         return RelocationResult::done;
     }
     return RelocationResult::unsupported;

@@ -148,6 +148,7 @@ json::Value ManifestValue(const Manifest& m, const char* kind) {
     o.Set("channel", json::Value::Str(ChannelName(m.channel)));
     if (!m.package.empty()) o.Set("package", json::Value::Str(m.package));
     if (!m.packageRoot.empty()) o.Set("packageRoot", json::Value::Str(m.packageRoot));
+    if (!m.installFolder.empty()) o.Set("installFolder", json::Value::Str(m.installFolder));
     json::Value comps = json::Value::Arr();
     for (const Component& c : m.components) {
         json::Value cv = json::Value::Obj();
@@ -206,6 +207,7 @@ bool ParseManifestValue(const json::Value& root, Manifest& m, std::string& err) 
     } else {
         if (const std::string* s = Str(root, "product")) m.product = *s;
         if (const std::string* s = Str(root, "name")) m.displayName = *s;
+        if (const std::string* s = Str(root, "installFolder")) m.installFolder = *s;
         if (const std::string* s = Str(root, "channel")) {
             if (!ParseChannel(*s, m.channel)) return Fail(err, "unknown channel \"" + s->substr(0, 40) + "\"");
         }
@@ -222,6 +224,9 @@ bool ValidateManifest(const Manifest& m, std::string& err) {
     if (!IsShownText(m.displayName, 200)) return Fail(err, "the display name is too long or has control characters");
     if (!IsVersionText(m.version)) return Fail(err, "the version is not 1 to 4 numbers separated by dots");
     if (!m.package.empty() && !IsSafeRelative(m.package)) return Fail(err, "unsafe package name");
+    if (!m.installFolder.empty() && (m.installFolder.find('/') != std::string::npos || !IsSafeRelative(m.installFolder) ||
+                                     m.installFolder.size() > 100))
+        return Fail(err, "the install folder must be one plain folder name (no '/', ':' or other characters Windows refuses)");
     if (m.components.empty() || m.components.size() > kMaxComponents) return Fail(err, "1 to 256 components are needed");
     std::set<std::string> ids;
     for (const Component& c : m.components) {

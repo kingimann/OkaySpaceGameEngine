@@ -33,7 +33,7 @@ int RunInstallerWindow(ProgramState& state, int maxFrames) {
     std::unique_ptr<InstallerWindow> app;
     okayuihost::platform::ProgramDesc desc;
     desc.tag = "okayinstaller";
-    desc.window.title = "OkayInstaller";
+    desc.window.title = state.source.brand.has ? state.source.brand.branding.productName + " Setup" : std::string("OkayInstaller");
     desc.window.width = 820;
     desc.window.height = 600;
     desc.window.resizable = true;
@@ -41,10 +41,20 @@ int RunInstallerWindow(ProgramState& state, int maxFrames) {
     desc.maxFrames = maxFrames;
     int exitCode = kExitOk;
     okayuihost::platform::ProgramHooks hooks;
-    hooks.start = [&](okay::platform::Backend&, okay::platform::Painter&) {
+    hooks.start = [&](okay::platform::Backend&, okay::platform::Painter& painter) {
         OkayUI::design::FollowUserFile();   // the person's design (appearance.json), shared with the launcher and the editor
         OkayUI::UseLauncherLook(true);      // the launcher's and the editor's look (the proportional UI font)
         app.reset(new InstallerWindow(state));
+        // A game's logo and background (stage 4) become textures of this window's painter.
+        okay::platform::Painter* p = &painter;
+        app->SetTextureMaker([p](int w, int h, const std::uint8_t* rgba) -> OkayUI::Tex {
+            okay::platform::TextureDesc d;
+            d.width = w;
+            d.height = h;
+            d.scale = okay::platform::ScaleMode::Linear;
+            return p->CreateTexture(d, rgba);
+        });
+        if (state.source.brand.has) std::fprintf(stderr, "[okayinstaller] branding: %s\n", state.source.brand.branding.productName.c_str());
         std::fprintf(stderr, "[okayinstaller] page %s, source %s%s%s\n", PageName(app->model().page()), SourceKindName(state.source.kind),
                      state.source.Has() ? " " : "", state.source.where.c_str());
         return true;

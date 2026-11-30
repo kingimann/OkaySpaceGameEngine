@@ -156,7 +156,7 @@ int main() {
             "file.new2d", "file.new3d", "file.open", "file.recent", "---",
             "file.save", "file.saveas", "file.saveproject", "---",
             "file.newproject", "file.openproject", "file.upgrade", "---",
-            "file.import", "file.merge", "---", "file.autosave", "file.build", "---", "file.exit"}));
+            "file.import", "file.merge", "---", "file.autosave", "file.build", "file.installer", "---", "file.exit"}));
         CHECK(FindId(FileMenu(s), "file.open")->label == "Open Scene...");
         CHECK(FindId(FileMenu(s), "file.open")->shortcut == "Ctrl+O");
         CHECK(FindId(FileMenu(s), "file.save")->shortcut == "Ctrl+S");

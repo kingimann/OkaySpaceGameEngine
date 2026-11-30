@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1648 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1668 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -255,6 +255,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `anim_state_time` | `Fn.anim_state_time` |
 | `anim_trigger` | `Fn.anim_trigger` |
 | `any_fn` | `Fn.any_fn` |
+| `app_paused` | `Fn.app_paused` |
 | `apply_force` | `Fn.apply_force` |
 | `apply_impulse` | `Fn.apply_impulse` |
 | `apply_ui_theme` | `Fn.apply_ui_theme` |
@@ -271,6 +272,8 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `axis_y` | `Fn.axis_y` |
 | `base64_decode` | `Fn.base64_decode` |
 | `base64_encode` | `Fn.base64_encode` |
+| `battery_charging` | `Fn.battery_charging` |
+| `battery_level` | `Fn.battery_level` |
 | `begin_display_confirm` | `Fn.begin_display_confirm` |
 | `bit_and` | `Fn.bit_and` |
 | `bit_clear` | `Fn.bit_clear` |
@@ -394,6 +397,9 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `destroy_obj` | `Fn.destroy_obj` |
 | `destroy_self` | `Fn.destroy_self` |
 | `detach` | `Fn.detach` |
+| `device_acceleration` | `Fn.device_acceleration` |
+| `device_gyro` | `Fn.device_gyro` |
+| `device_volume` | `Fn.device_volume` |
 | `dialogue_active` | `Fn.dialogue_active` |
 | `die` | `Fn.die` |
 | `dist` | `Fn.dist` |
@@ -655,6 +661,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `key_pressed` | `Fn.key_pressed` |
 | `key_released` | `Fn.key_released` |
 | `key_up` | `Fn.key_up` |
+| `keyboard_height` | `Fn.keyboard_height` |
 | `kick_spread` | `Fn.kick_spread` |
 | `language_name` | `Fn.language_name` |
 | `languages` | `Fn.languages` |
@@ -692,6 +699,10 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `load_text` | `Fn.load_text` |
 | `load_value` | `Fn.load_value` |
 | `loc` | `Fn.loc` |
+| `location_accuracy` | `Fn.location_accuracy` |
+| `location_enabled` | `Fn.location_enabled` |
+| `location_latitude` | `Fn.location_latitude` |
+| `location_longitude` | `Fn.location_longitude` |
 | `log` | `Fn.log` |
 | `log10` | `Fn.log10` |
 | `log2` | `Fn.log2` |
@@ -934,6 +945,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `net_user_id` | `Fn.net_user_id` |
 | `net_violations` | `Fn.net_violations` |
 | `net_was_kicked` | `Fn.net_was_kicked` |
+| `network_reachability` | `Fn.network_reachability` |
 | `noise` | `Fn.noise` |
 | `now` | `Fn.now` |
 | `now_ms` | `Fn.now_ms` |
@@ -1129,6 +1141,10 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `rumble` | `Fn.rumble` |
 | `run_action` | `Fn.run_action` |
 | `run_from` | `Fn.run_from` |
+| `safe_area_h` | `Fn.safe_area_h` |
+| `safe_area_w` | `Fn.safe_area_w` |
+| `safe_area_x` | `Fn.safe_area_x` |
+| `safe_area_y` | `Fn.safe_area_y` |
 | `save` | `Fn.save` |
 | `save_ago` | `Fn.save_ago` |
 | `save_audio_settings` | `Fn.save_audio_settings` |
@@ -1153,8 +1169,11 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `scene_index` | `Fn.scene_index` |
 | `scene_name` | `Fn.scene_name` |
 | `score` | `Fn.score` |
+| `screen_dark_mode` | `Fn.screen_dark_mode` |
+| `screen_dpi` | `Fn.screen_dpi` |
 | `screen_h` | `Fn.screen_h` |
 | `screen_height` | `Fn.screen_height` |
+| `screen_orientation` | `Fn.screen_orientation` |
 | `screen_w` | `Fn.screen_w` |
 | `screen_width` | `Fn.screen_width` |
 | `seat_prompt` | `Fn.seat_prompt` |
@@ -1425,6 +1444,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `sum` | `Fn.sum` |
 | `swatch_value` | `Fn.swatch_value` |
 | `swipe_direction` | `Fn.swipe_direction` |
+| `system_language` | `Fn.system_language` |
 | `tab_value` | `Fn.tab_value` |
 | `tag` | `Fn.tag` |
 | `tag_of` | `Fn.tag_of` |

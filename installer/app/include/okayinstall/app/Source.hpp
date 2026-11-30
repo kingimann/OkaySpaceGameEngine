@@ -11,6 +11,12 @@
 // None of them: no source. The installer can still repair-check (Verify), uninstall, recover and list, which need no files.
 //
 // The licence shown on the licence page is LICENCE.txt from the payload when it has one, else a short built-in text.
+//
+// Branding (stage 4, Branding.hpp): installer-branding.json and its pictures, read from the same place as the files (the
+// appended container, a payload file or folder), else from next to the program (installer-branding.json and branding/).
+// A container appended to the program with a branding but no manifest is an ONLINE installer: its branding's onlineUrl is
+// used as --source-url and its manifestSha256 as --manifest-sha256 (the command line still wins when given). A branding
+// that is refused never stops an install: the plain look is used and the reason is kept in `brand.problem`.
 // Our own design.
 #include <memory>
 #include <string>
@@ -20,6 +26,7 @@
 #include "okayinstall/Manifest.hpp"
 #include "okayinstall/Operations.hpp"
 #include "okayinstall/app/Args.hpp"
+#include "okayinstall/app/Branding.hpp"
 #include "okayinstall/app/Container.hpp"
 
 namespace okayinstall::app {
@@ -37,6 +44,7 @@ struct Source {
     Container container;        ///< Embedded / ContainerFile
     fs::path folder;            ///< Folder
     std::string baseUrl;        ///< Online, without a trailing '/'
+    LoadedBranding brand;       ///< the game's branding (stage 4); brand.has false = the plain OkaySpace look
     bool Has() const { return kind != SourceKind::None; }
 };
 

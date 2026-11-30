@@ -81,7 +81,7 @@ Options OptionsForJob(const JobRequest& j, const Options& cli) {
 }  // namespace
 
 InstallerWindow::InstallerWindow(ProgramState& st) : st_(st) {
-    model_.Start(st.options, st.source.Has() ? &st.source : nullptr, *st.platform, DetectInstalls(st.env), st.elevated);
+    model_.Start(st.options, &st.source, *st.platform, DetectInstalls(st.env), st.elevated);   // (no files: only its branding is used)
     if (!st.sourceError.empty() && model_.page() == Page::Error) {
         JobResult r;
         r.exitCode = kExitSource;
@@ -99,7 +99,10 @@ InstallerWindow::~InstallerWindow() {
     }
 }
 
-std::string InstallerWindow::WindowTitle() const { return "OkayInstaller - " + model_.Title(); }
+std::string InstallerWindow::WindowTitle() const {
+    if (const Branding* b = model_.branding()) return b->productName + " Setup - " + model_.Title();
+    return "OkayInstaller - " + model_.Title();
+}
 
 bool InstallerWindow::JobRunning() const { return thread_ != nullptr; }
 
@@ -150,18 +153,42 @@ void InstallerWindow::PollJob() {
 
 void InstallerWindow::Frame(float X, float Y, float W, float H) {
     okayuiapp::FollowDesignColours();
+    // The game's look (stage 4): its colours over the design's, its pictures made into textures once.
+    const Branding* brand = model_.branding();
+    if (brand && !picturesTried_ && makeTex_) {
+        picturesTried_ = true;
+        const LoadedBranding& lb = *model_.loadedBranding();
+        std::string why;
+        logo_ = LoadBrandPicture(lb.logoPng, makeTex_, &why);
+        if (!lb.logoPng.empty() && !logo_.tex) std::fprintf(stderr, "[okayinstaller] the logo is not shown: %s\n", why.c_str());
+        background_ = LoadBrandPicture(lb.backgroundPng, makeTex_, &why);
+        if (!lb.backgroundPng.empty() && !background_.tex) std::fprintf(stderr, "[okayinstaller] the background is not shown: %s\n", why.c_str());
+    }
+    look_ = LookFor(brand);
+    look_.logo = logo_;
+    look_.background = background_;
+    rects_ = BrandRects();
+    if (brand && brand->hasAccent) {
+        okayuiapp::kAccent = look_.accent;   // links, the folder line, the progress bar's fill
+        unsigned char* a = UI::Style().accent;
+        a[0] = (unsigned char)((brand->accent >> 16) & 0xff);
+        a[1] = (unsigned char)((brand->accent >> 8) & 0xff);
+        a[2] = (unsigned char)(brand->accent & 0xff);
+        a[3] = 255;
+    }
     if (model_.HasJob()) StartJob();
     PollJob();
     std::string why;
 
     if (okayuiapp::BeginFilled("##okayinstaller", X, Y, W, H, okayuiapp::kBack)) {
         const auto& dl = UI::GetWindowDrawList();
-        // The header: the page's title over the design's raised surface, an accent line under it.
-        dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + kHeader), kPanel);
-        dl->AddRectFilled(UI::Vec2(X, Y + kHeader - 3), UI::Vec2(X + W, Y + kHeader), kAccent);
-        dl->AddText(UI::Vec2(X + kPad, Y + 16), kText, model_.Title().c_str());
-        const std::string sub = model_.page() == Page::Welcome || model_.page() == Page::Options ? model_.ProductLine() : "OkayInstaller";
-        dl->AddText(UI::Vec2(X + kPad, Y + 40), kDim, sub.c_str());
+        // The header: the page's title over the design's raised surface (or the game's header colour and logo), an accent
+        // line under it (BrandLook.cpp; the editor's preview draws the same).
+        const std::string sub = model_.page() == Page::Welcome || model_.page() == Page::Options ? model_.ProductLine()
+                                : brand ? brand->productName : "OkayInstaller";
+        if (model_.page() == Page::Welcome)   // the game's background picture behind the Welcome page, under a veil
+            DrawBrandBackground(dl, X, Y + kHeader, W, H - kHeader - kFooter, look_, (okayuiapp::kBack & 0x00ffffffu) | (150u << 24), &rects_);
+        DrawBrandHeader(dl, X, Y, W, model_.Title(), sub, look_, &rects_);
         dl->AddLine(UI::Vec2(X, Y + H - kFooter), UI::Vec2(X + W, Y + H - kFooter), kLine);
 
         // The body: a scrolling region between the header and the footer.
@@ -171,6 +198,7 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
         switch (page) {
             case Page::Welcome: {
                 Wrapped(model_.source() ? model_.ProductLine() : "");
+                for (const std::string& l : model_.BrandLines()) Dim(l);   // a game's description, publisher and website
                 UI::Spacing(8.0f);
                 UI::Text("It will be installed for you only, in:");
                 Colored(kAccent, model_.folder);
@@ -183,7 +211,8 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 Wrapped("By clicking Install you accept the licence.");
                 if (UI::TextLink("Read the licence")) model_.Go(Page::Licence);
                 UI::Spacing(10.0f);
-                if (UI::TextLink("Options: folder, for everyone, components, shortcuts, channel")) model_.Go(Page::Options);
+                if (UI::TextLink(brand ? "Options: folder, for everyone, components, shortcuts"
+                                       : "Options: folder, for everyone, components, shortcuts, channel")) model_.Go(Page::Options);
                 break;
             }
             case Page::Options: {
@@ -231,6 +260,7 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 UI::SameLine(0.0f, 24.0f);
                 UI::Checkbox("Desktop", &model_.desktop);
 
+                if (!brand) {   // a game has one channel: the section is OkaySpace's own
                 Heading("Channel");
                 int ch = model_.channel == Channel::Beta ? 2 : model_.channel == Channel::Experimental ? 3 : model_.lts ? 1 : 0;
                 const int before = ch;
@@ -247,6 +277,7 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 }
                 const std::string note = model_.ChannelNote();
                 if (!note.empty()) Dim(note);
+                }
 
                 Heading("Licence");
                 UI::Checkbox("I accept the licence", &model_.licenceAccepted);

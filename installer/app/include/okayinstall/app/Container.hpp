@@ -27,9 +27,11 @@
 // Stored entries are copied in 1 MiB pieces, so a 1 GB release never sits in memory; a deflated entry is inflated in
 // memory (at most kMaxDeflatedEntry).
 //
-// The writer here stores entries (no compression); scripts/okayinstaller_pack.py writes the same format and can deflate.
+// The writer here stores entries, or deflates them through a compressor the caller passes (the editor passes the engine's);
+// scripts/okayinstaller_pack.py writes the same format with Python's zlib.
 // Our own design, written from RFC 1951 for the method and nothing else.
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -43,6 +45,9 @@ inline constexpr const char* kContainerEnd = "OKPKEND1";
 inline constexpr std::size_t kTrailerBytes = 64;
 inline constexpr std::size_t kMaxIndexBytes = 64u << 20;
 inline constexpr std::uint64_t kMaxDeflatedEntry = 512ull << 20;
+/// The writer compresses entries up to this size only (a whole entry and the encoder's tables sit in memory: about five times
+/// its size); larger ones are stored. Game data that large is usually compressed already.
+inline constexpr std::uint64_t kMaxCompressedWrite = 64ull << 20;
 /// The manifest's name inside a container and inside a payload folder.
 inline constexpr const char* kManifestName = "install-manifest.json";
 /// The licence text's name (optional; the installer shows a short default when there is none).
@@ -88,9 +93,16 @@ struct WriteEntry {
     std::string name;
     fs::path from;          ///< a file on the disk
 };
-/// Write a container (entries stored) to `out`, or appended to a copy of `prefix` when it is not empty (an offline
-/// installer: prefix = the installer program). False with a reason.
-bool WriteContainer(const fs::path& out, const std::vector<WriteEntry>& entries, std::string& err, const fs::path& prefix = {});
+/// Raw DEFLATE (RFC 1951) of a whole entry. The installer library has no compressor of its own: the editor passes the
+/// engine's (okay::ImageWrite::Deflate, our own LZ77 + Huffman encoder).
+using CompressFn = std::function<std::vector<std::uint8_t>(const std::uint8_t* data, std::size_t size)>;
+/// Called after each entry is written: (entries done, entries in all, the entry's name).
+using WriteProgressFn = std::function<void(std::size_t done, std::size_t total, const std::string& name)>;
+/// Write a container to `out`, or appended to a copy of `prefix` when it is not empty (an offline installer: prefix = the
+/// installer program). Entries are stored; with `compress`, an entry of at most kMaxDeflatedEntry bytes is deflated when
+/// that makes it smaller (the reader inflates and checks it). False with a reason.
+bool WriteContainer(const fs::path& out, const std::vector<WriteEntry>& entries, std::string& err, const fs::path& prefix = {},
+                    const CompressFn& compress = {}, const WriteProgressFn& progress = {});
 
 /// Copy the first `bytes` bytes of `from` to `to` (the program without its payload, for the maintenance copy).
 bool CopyPrefix(const fs::path& from, std::uint64_t bytes, const fs::path& to, std::string& err);

@@ -14,7 +14,11 @@
 #  endif
 #  include <windows.h>
 #endif
-#include <GL/gl.h>          // GL 1.1 types + enums only
+#if defined(__ANDROID__)
+#  include <GLES3/gl3.h>    // Android (platform/android): OpenGL ES 3.0 types, enums and the core entry points the 1.1 header gave
+#else
+#  include <GL/gl.h>          // GL 1.1 types + enums only
+#endif
 #include <cmath>
 #include <cstring>
 #include <string>

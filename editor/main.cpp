@@ -27,6 +27,7 @@
 #include "MenuEntriesUI.hpp"          // draws those lists with Dear ImGui
 #include "ProjectState.hpp"           // project settings + build settings: the files inside the project folder
 #include "BuildSettingsWindow.hpp"     // the Build Settings window: pages, search, summary, checks, history (own files)
+#include "AndroidBuild.hpp"            // Build Settings > Android: the APK build, Build and Run, Debug (platform/android)
 #include "BuildGame.hpp"               // Build Game: the game, Web / Android / Xbox data and dedicated server exports (builder::)
 #include "Updater.hpp"                 // the self-updater and runtime fetcher (updater::)
 #include "WorkerCall.hpp"              // one call on its own thread: the update check and download (never inside a frame)
@@ -11832,6 +11833,8 @@ void DrawFileDialogs(EditorState& ed) {
         for (const BuildScene& bs : g_build.scenes) if (bs.on) ++bctx.enabledScenes;
         bctx.estimateBytes = g_buildDryBytes;
         bctx.openFolder = [](const std::string& p) { extide::RevealInFiles(p); };
+        static int s_androidThen = -1;   // the Android page's Build APK (0) / Build and Run (1) / Debug (2): export, then the APK build
+        bctx.androidBuild = [](int then) { s_androidThen = then; };
         if (g_buildPlatform == 3) ImGui::TextDisabled("Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts");
         else ImGui::TextDisabled("Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)");
         ImGui::Spacing();
@@ -11910,23 +11913,24 @@ void DrawFileDialogs(EditorState& ed) {
 #if defined(OKAY_XBOX_UWP_EXPORT)
         if (g_xboxRunner) g_xboxRunner->Tick();   // keep the one-click Xbox build moving whichever page is shown
 #endif
+        oked::andr::Tick();   // keep the Android build (and its logcat) moving whichever page is shown
         // ---- Target platform first ----
         // Target platform: Desktop ships a Windows .exe; Web/Android export a
         // ready-to-build project (the editor can't run Emscripten / the Android NDK
         // itself, so it lays down the data + build script + instructions).
         #if defined(OKAY_XBOX_UWP_EXPORT)
         const int kPlatCount = 5;
-        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (project)", "Dedicated Server", "Xbox One (experimental, Developer Mode)"};
+        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (APK)", "Dedicated Server", "Xbox One (experimental, Developer Mode)"};
 #else
         const int kPlatCount = 4;
-        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (project)", "Dedicated Server"};
+        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (APK)", "Dedicated Server"};
 #endif
         {   // Segmented platform picker (clearer than a dropdown for a few options).
             const char* platShort[] = {"Desktop", "Web", "Android", "Server", "Xbox (exp.)"};
             const char* platTip[] = {
                 "Build a runnable Windows .exe right here.",
                 "Export game data + an Emscripten build script/README;\nfinish the build with Emscripten (WebGL / WASM).",
-                "Export an Android Studio project;\nfinish the build with Android Studio + NDK.",
+                "Build an Android APK with the Android SDK and NDK (Get the Android tools on the Android page),\nsign it, and install and start it on a phone or emulator.",
                 "A headless multiplayer server for Linux or Windows: the game runs with no window\n"
                 "and players connect to it. Comes with server.cfg, start scripts, a one-command\n"
                 "deploy to a Linux VPS, a Dockerfile and a README.",
@@ -11988,7 +11992,7 @@ void DrawFileDialogs(EditorState& ed) {
         // ---- Sections: a sidebar on the left, the chosen page on the right ----
         static int s_buildSec = 0;
         if (const char* e = std::getenv("OKAY_UI_BUILDSEC")) { static bool once = false; if (!once) { once = true; s_buildSec = std::atoi(e); } }
-        if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : 0;
+        if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : g_buildPlatform == 2 ? oked::bsm::kAndroid : 0;
         float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + 150.0f;   // 150 = the summary panel
         if (!g_vsBuildErrors.empty() || !g_buildWarnings.empty())   // room for the Problems block above the buttons
             buildFooterH += kVsErrListH + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 3.0f + 16.0f;
@@ -12453,7 +12457,7 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::SameLine();
         // Footer buttons, right-aligned (dialog convention): Cancel, then the
         // green primary Build/Export in the corner.
-        const char* buildLabel = (g_buildPlatform == 0 || g_buildPlatform == 3) ? "Build" : (g_buildPlatform == 4 ? "Build Xbox package" : "Export");
+        const char* buildLabel = (g_buildPlatform == 0 || g_buildPlatform == 3) ? "Build" : g_buildPlatform == 4 ? "Build Xbox package" : g_buildPlatform == 2 ? "Build APK" : "Export";
         const float bw = 120.0f;
         const bool  desktop = (g_buildPlatform == 0);
         // Cancel, [Build & Run], Build/Export — right-aligned. Build & Run only
@@ -12463,6 +12467,16 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - footW);
         if (ImGui::Button("Cancel", ImVec2(bw, 0))) ImGui::CloseCurrentPopup();
         bool doBuild = false, doRun = false;
+        int androidThen = -1;   // Android: 0 build, 1 build and run, 2 debug
+        if (s_androidThen >= 0 && g_buildPlatform == 2) { doBuild = true; androidThen = s_androidThen; doRun = androidThen > 0; }
+        s_androidThen = -1;
+        if (g_buildPlatform == 2) {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(oked::andr::Current().running);
+            if (ImGui::Button("Build and Run", ImVec2(bw, 0))) { doBuild = true; doRun = true; androidThen = 1; }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Build the APK, install it on the phone or emulator, start it and show its log in the Console.");
+        }
         if (desktop) {
             ImGui::SameLine();
             if (ImGui::Button("Dry Run", ImVec2(bw, 0))) { doBuild = true; g_buildDryRun = true; }
@@ -12544,6 +12558,19 @@ void DrawFileDialogs(EditorState& ed) {
             g_buildReport = builder::BuildReport{};
             g_buildStatus = builder::ExportForPlatform(ed, g_buildDirBuf, g_buildNameBuf, wo, g_buildPlatform);
             ConsoleLog("Export (" + std::string(plats[g_buildPlatform]) + "): " + g_buildStatus);
+            if (g_buildPlatform == 2) {   // Android: the data is exported; now the APK (and Run / Debug) moves on in oked::andr::Tick, shown on the Android page
+                const std::string outDir = okayproj::layout::ResolveInProject(ed.projectDir(), g_buildDirBuf);
+                std::error_code aec;
+                if (std::filesystem::exists(std::filesystem::path(outDir) / "assets" / "game.okayscene", aec)) {
+                    oked::andr::StartRequest ar;
+                    ar.settings = g_build; ar.productName = g_buildNameBuf; ar.exportDir = outDir;
+                    ar.editorDir = oked::andr::EditorDir(); ar.home = oked::andr::Home();
+                    ar.then = androidThen == 2 ? oked::andr::Then::Debug : (doRun || androidThen == 1) ? oked::andr::Then::Run : oked::andr::Then::Nothing;
+                    std::string aerr;
+                    if (!oked::andr::StartBuild(ar, aerr)) { g_buildStatus += " The APK build did not start: " + aerr; ConsoleLog("Android: " + aerr, 2); }
+                }
+                s_buildSec = oked::bsm::kAndroid;   // the page shows the progress and the log; the window stays open
+            }
 #if defined(OKAY_XBOX_UWP_EXPORT)
             if (g_buildPlatform == 4) {   // one click: SDK check, export, compile, shaders, pack, sign, (install). The popup stays open and shows the log.
                 namespace xb = okay::xbox;
@@ -12567,13 +12594,15 @@ void DrawFileDialogs(EditorState& ed) {
                     g_xboxRunner.reset(new xb::BuildRunner(xb::PlanBuild(pi), *g_xboxHost));
                     g_xboxRunner->Start(); g_xboxShowRunner = true; s_buildSec = 7;
                 }
-            } else {
+            } else if (g_buildPlatform != 2) {   // Android stays open on its page (progress, log)
                 g_openBuildResult = true;
                 ImGui::CloseCurrentPopup();
             }
 #else
-            g_openBuildResult = true;
-            ImGui::CloseCurrentPopup();
+            if (g_buildPlatform != 2) {   // Android stays open on its page (progress, log)
+                g_openBuildResult = true;
+                ImGui::CloseCurrentPopup();
+            }
 #endif
           } else {
             builder::Options o = builder::OptionsFromSettings(g_build, g_project);

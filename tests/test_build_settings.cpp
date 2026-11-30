@@ -299,5 +299,93 @@ int main() {
         BuildProfile q; CHECK(ReadProfileFile(WriteProfileFile(p), q));
         CHECK(WriteBuildProfileBlockText(q.settings) == WriteBuildProfileBlockText(s));
     }
+    {
+        RUN_SUITE("Android page: settings, tools, buttons, summary, checks and fixes (editor/AndroidBuildModel.hpp)");
+        namespace oa = okay::android;
+        CHECK(PageShown(kAndroid, 2) && !PageShown(kAndroid, 0) && !PageShown(kAndroid, 4) && PageShown(kPlayer, 2));
+        CHECK(std::string(PageName(kAndroid)) == "Android");
+        BuildSettings s;
+        std::snprintf(s.bundleId, sizeof s.bundleId, "%s", "com.acme.moon_game");
+        std::snprintf(s.version, sizeof s.version, "%s", "1.2.3");
+        std::snprintf(s.androidPermissions, sizeof s.androidPermissions, "%s", "VIBRATE; INTERNET,,CAMERA ");
+        s.androidOrientation = 2; s.developmentBuild = true;
+        const oa::AppSettings a = andr::AppSettingsFrom(s, "Moon Game");
+        CHECK(a.packageId == "com.acme.moon_game" && a.label == "Moon Game" && a.versionName == "1.2.3" && oa::EffectiveVersionCode(a) == 10203);
+        CHECK(a.permissions.size() == 3 && a.permissions[2] == "CAMERA" && a.orientation == oa::Orientation::Portrait && a.debuggable);
+        CHECK(andr::AppSettingsFrom(s, "").label == "OkaySpace Game");
+        CHECK(andr::PermissionList("").empty() && andr::PermissionList(" ; ,").empty());
+        CHECK(andr::AbisFrom(s).size() == 1 && andr::AbisFrom(s)[0] == oa::Abi::Arm64);
+        s.androidX86_64 = true; CHECK(andr::AbisFrom(s).size() == 2);
+        // Signing: debug uses the per-user debug keystore; release takes the project's file and alias and only the variable NAMES.
+        oa::SigningConfig dbg = andr::SigningFrom(s, "/home/u");
+        CHECK(!dbg.release && dbg.keystorePath == "/home/u/.okayspace/android/debug.keystore");
+        s.androidRelease = true;
+        std::snprintf(s.androidKeystore, sizeof s.androidKeystore, "%s", "/k/up.jks"); std::snprintf(s.androidKeyAlias, sizeof s.androidKeyAlias, "%s", "upload");
+        oa::SigningConfig rel = andr::SigningFrom(s, "/home/u");
+        CHECK(rel.release && rel.keystorePath == "/k/up.jks" && rel.keyAlias == "upload" && rel.storePassEnv == "OKAY_ANDROID_KEYSTORE_PASS");
+        auto noEnv = [](const char*) -> const char* { return nullptr; };
+        auto haveEnv = [](const char*) -> const char* { return "x"; };
+        std::set<std::string> files = {"/k/up.jks"};
+        auto ex = [&](const std::string& p) { return files.count(p) > 0; };
+        auto probs = andr::SettingsProblems(s, "Moon Game", "/home/u", noEnv, ex);
+        CHECK(probs.size() == 2);   // the two password variables are not set
+        CHECK(andr::SettingsProblems(s, "Moon Game", "/home/u", haveEnv, ex).empty());
+        s.androidArm64 = s.androidX86_64 = false;
+        CHECK(andr::SettingsProblems(s, "Moon Game", "/home/u", haveEnv, ex).size() == 1);
+        // Package id suggestion.
+        CHECK(andr::SuggestPackageId("Acme Games!", "Moon - Game 2") == "com.acme_games.moon_game_2");
+        CHECK(andr::SuggestPackageId("", "123") == "com.studio.game");
+        CHECK(oa::CheckPackageId(andr::SuggestPackageId("9 Lives", "--")).empty());
+        // Tools: the project folder, then ANDROID_SDK_ROOT, ANDROID_HOME, then the download cache.
+        andr::ToolsInput ti; ti.home = "/home/u"; ti.envAndroidHome = "/opt/android";
+        oa::SdkLayout full; full.root = "/home/u/android-sdk-cache/sdk";
+        std::set<std::string> have = {"/opt/android", full.root, full.Aapt2(), full.Zipalign(), full.Apksigner(), full.AndroidJar(), full.Adb(), full.NdkToolchainFile()};
+        auto hx = [&](const std::string& p) { return have.count(p) > 0; };
+        andr::ToolsStatus t = andr::FindTools(ti, hx);
+        CHECK(t.Ready() && t.root == full.root && t.from.find("Get the Android tools") != std::string::npos);
+        have.erase(full.NdkToolchainFile());
+        t = andr::FindTools(ti, hx);
+        CHECK(!t.Ready() && t.root == "/opt/android" && !t.missing.empty());   // the first folder that exists, with what it lacks
+        andr::ToolsInput none; none.home = "/nowhere";
+        t = andr::FindTools(none, hx);
+        CHECK(!t.Ready() && t.root.empty() && t.missing.size() == 1 && t.missing[0].find("Get the Android tools") != std::string::npos);
+        // Buttons.
+        andr::ToolsStatus ready; ready.root = "/sdk";
+        CHECK(andr::DecideButtons(ready, {}, false, true).build && andr::DecideButtons(ready, {}, false, true).run);
+        CHECK(!andr::DecideButtons(ready, {}, true, true).build && andr::DecideButtons(ready, {}, true, true).why.find("running") != std::string::npos);
+        CHECK(!andr::DecideButtons(t, {}, false, true).build && !andr::DecideButtons(t, {}, false, true).why.empty());
+        CHECK(!andr::DecideButtons(ready, {"bad id"}, false, true).build && andr::DecideButtons(ready, {"bad id"}, false, true).why == "bad id");
+        CHECK(!andr::DecideButtons(ready, {}, false, false).build);
+        // The download command and the prebuilt libraries.
+        const oa::Command gl = andr::GetToolsCommand("/e/tools", "/home/u/android-sdk-cache", false, false);
+        CHECK(gl.size() == 3 && gl[0] == "bash" && gl[1] == "/e/tools/get_android_sdk.sh");
+        CHECK(andr::GetToolsCommand("/e/tools", "/c", false, true).back() == "--accept-license");
+        CHECK(andr::GetToolsCommand("C:/e/tools", "C:/c", true, true)[0] == "powershell" && andr::GetToolsCommand("C:/e/tools", "C:/c", true, true).back() == "-AcceptLicense");
+        const auto libs = andr::PrebuiltLibs("/e", {oa::Abi::Arm64, oa::Abi::X86_64});
+        CHECK(libs.size() == 2 && libs[1].second == "/e/android/x86_64/libokayplayer.so");
+        // Summary and checks.
+        BuildSettings v;
+        SummaryInput si; si.s = v; si.platform = 2; si.productName = "Moon"; si.outputDir = "/out";
+        const auto sum = BuildSummary(si);
+        CHECK(!sum.empty() && sum[0].find("Moon.apk") != std::string::npos && sum[0].find("arm64-v8a") != std::string::npos && sum[1].find("debug key") != std::string::npos);
+        ValidateInput vi; vi.s = v; vi.platform = 2; vi.productName = "Moon Game"; vi.outputDir = "/out";
+        std::snprintf(vi.s.bundleId, sizeof vi.s.bundleId, "%s", "moon");
+        vi.s.androidArm64 = false; vi.s.androidMinSdk = 21;
+        std::vector<Issue> iss = Validate(vi);
+        int androidErrors = 0; bool fixPid = false, fixAbi = false, fixMin = false;
+        for (const Issue& i : iss) if (i.page == kAndroid && i.sev == Severity::Error) { ++androidErrors; fixPid |= i.fix == Fix::AndroidPackageId; fixAbi |= i.fix == Fix::AndroidArm64; fixMin |= i.fix == Fix::AndroidMinSdk; }
+        CHECK(androidErrors == 3 && fixPid && fixAbi && fixMin);
+        std::string pn = vi.productName;
+        CHECK(ApplyFix(Fix::AndroidPackageId, vi.s, pn) && std::string(vi.s.bundleId) == "com.okayspace.moon_game");
+        CHECK(ApplyFix(Fix::AndroidArm64, vi.s, pn) && vi.s.androidArm64);
+        CHECK(ApplyFix(Fix::AndroidMinSdk, vi.s, pn) && vi.s.androidMinSdk == 26);
+        iss = Validate(vi);
+        CHECK(!HasErrors(iss));
+        vi.s.androidRelease = true;
+        CHECK(HasErrors(Validate(vi)));   // release without a keystore and alias
+        // The Android settings are on the Android page and a page reset puts them back.
+        BuildSettings r; r.androidMinSdk = 30; std::snprintf(r.androidDevice, sizeof r.androidDevice, "%s", "emulator-5554");
+        CHECK(PageChanged(kAndroid, r) && ResetPage(kAndroid, r) == 2 && r.androidMinSdk == 26 && !r.androidDevice[0]);
+    }
     TEST_MAIN_RESULT();
 }

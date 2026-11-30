@@ -20,6 +20,7 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     NavigationWindow.cpp                                               # the Navigation window (navmesh bake + overlays)
     BuildSettingsWindow.cpp                                            # the Build Settings window: page list + search, Game and Advanced pages, summary, checks, history
     BuildGame.cpp                                                      # Build Game: export the game, Web / Android / Xbox data, the dedicated server (builder::)
+    AndroidBuild.cpp AndroidBuildPage.cpp                              # Build Settings > Android: the APK build, Build and Run, Debug (platform/android, docs/platform/android.md)
     Updater.cpp                                                        # the self-updater and runtime fetcher (updater::): check, download with checksums, install
     ScriptAssist.cpp                                                   # Scripting Reference window; the Script Editor's completion, signatures, docs, C# members, palette
     ScriptAssistBindings.cpp                                           # Script assist from the engine's binding table: component members, argument hints, docs
@@ -76,10 +77,14 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp                          # open / save / folder dialogs: system dialogs or the built-in browser (model)
     ${CMAKE_SOURCE_DIR}/shared/FileDialogUI.cpp)                       # the built-in browser's window
 target_compile_definitions(okay-editor PRIVATE ${OKAY_VERSION_DEFINE} OKAY_UI_DEFAULT_BACKEND_OKAYUI=1)
+# The Android build starts the SDK tools through okay's one process starter (tools/okay-cli/Process.cpp). It comes with
+# okay_cli_lib when the okay program is built; otherwise the editor compiles it itself.
+target_sources(okay-editor PRIVATE $<$<NOT:$<TARGET_EXISTS:okay_cli_lib>>:${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp>)
+target_compile_definitions(okay-editor PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")   # AndroidBuild.cpp: the checkout to compile the Android player from
 target_compile_features(okay-editor PRIVATE cxx_std_17)
 target_include_directories(okay-editor BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's
 target_include_directories(okay-editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher   # editor/: shared/ScriptIdeApp.hpp includes ScriptIde.hpp
-    ${CMAKE_SOURCE_DIR}/okayui/include ${CMAKE_SOURCE_DIR}/okayui/screens ${CMAKE_SOURCE_DIR}/okayui/soft)
+    ${CMAKE_SOURCE_DIR}/okayui/include ${CMAKE_SOURCE_DIR}/okayui/screens ${CMAKE_SOURCE_DIR}/okayui/soft ${CMAKE_SOURCE_DIR}/tools/okay-cli)
 target_link_libraries(okay-editor PRIVATE okay::engine okay_ui okay_ui_screens okay_ui_soft)
 # View > Panels > Command Line (shared/CommandLinePanel.hpp): okay's commands run inside the editor. okay_cli_panel is made after
 # this folder (top CMakeLists.txt, with okay_cli_lib), so it is named through generator expressions; without it the panel is absent.

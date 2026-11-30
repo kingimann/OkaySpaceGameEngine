@@ -2,6 +2,7 @@
 // Advanced pages, the summary and checks, the profile extras and the history. The logic is BuildSettingsModel.hpp.
 #include "BuildSettingsWindow.hpp"
 #include "ConsolePanel.hpp"   // ConsoleLog
+#include "AndroidBuildPage.hpp"   // Build Settings > Android
 
 #include <algorithm>
 #include <cstdio>
@@ -94,6 +95,7 @@ void DrawBuildPageHeader(BuildWindowCtx& c, int page) {
 
 bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
     BuildSettings& b = *c.settings;
+    if (page == kAndroid) { DrawAndroidPage(c); return true; }
     if (page == kGame) {
         Header("Speed and physics");
         ImGui::SetNextItemWidth(220);

@@ -26,15 +26,16 @@
 #endif
 #include "okay/Core/BuildConfigExtra.hpp"
 #include "ProjectState.hpp"
+#include "AndroidBuildModel.hpp"   // Build Settings > Android (platform/android)
 
 namespace oked::bsm {
 
 // ---- pages -------------------------------------------------------------------------------------------------
 // The ids are the ones the window already used (kBuildSecs in main.cpp), plus two new pages at the end.
-enum Page { kScenes = 0, kPlayer = 1, kDisplay = 2, kGraphics = 3, kAudioInput = 4, kOutput = 5, kServer = 6, kXbox = 7, kGame = 8, kAdvanced = 9, kPageCount = 10 };
+enum Page { kScenes = 0, kPlayer = 1, kDisplay = 2, kGraphics = 3, kAudioInput = 4, kOutput = 5, kServer = 6, kXbox = 7, kGame = 8, kAdvanced = 9, kAndroid = 10, kPageCount = 11 };
 
 inline const char* PageName(int p) {
-    static const char* n[kPageCount] = {"Scenes", "Player", "Display", "Graphics", "Audio & Input", "Output", "Server", "Xbox", "Game", "Advanced"};
+    static const char* n[kPageCount] = {"Scenes", "Player", "Display", "Graphics", "Audio & Input", "Output", "Server", "Xbox", "Game", "Advanced", "Android"};
     return p >= 0 && p < kPageCount ? n[p] : "";
 }
 inline const char* PageTip(int p) {
@@ -48,7 +49,8 @@ inline const char* PageTip(int p) {
         "Name, port, players, password, public listing and anti-cheat (written to server.cfg).",
         "Xbox One Developer Mode package (experimental).",
         "How the game runs: speed, starting language and volumes, logging, environment variables.",
-        "Commands before and after the build, version control file, build history."};
+        "Commands before and after the build, version control file, build history.",
+        "The Android app: package, versions, screen, permissions, devices, signing, and the Android tools."};
     return p >= 0 && p < kPageCount ? t[p] : "";
 }
 /// platform: 0 Desktop, 1 Web, 2 Android, 3 Server, 4 Xbox. The order is the order of the left list.
@@ -62,6 +64,7 @@ inline std::vector<int> PagesFor(int platform) {
     switch (platform) {
         case 3: return {kScenes, kServer, kOutput};
         case 4: return {kScenes, kPlayer, kXbox};
+        case 2: return {kScenes, kPlayer, kAndroid};   // the Android export writes the scenes, the Player values and these (not the desktop pages yet)
         case 0: return {kScenes, kPlayer, kDisplay, kGraphics, kAudioInput, kGame, kOutput, kAdvanced};
         default: return {kScenes, kPlayer, kDisplay, kGraphics, kAudioInput, kOutput};
     }
@@ -183,6 +186,20 @@ inline const std::vector<SettingInfo>& Registry() {
         OKAY_BS_FIELD("Server max speed", kServer, "anti-cheat movement", srvMaxSpeed),
         OKAY_BS_FIELD("Server message limit", kServer, "rate flood", srvRateLimit),
         OKAY_BS_FIELD("Server kick after", kServer, "rejected moves", srvKickAfter),
+        OKAY_BS_FIELD("Android version code", kAndroid, "versioncode play store number", androidVersionCode),
+        OKAY_BS_FIELD("Lowest Android version", kAndroid, "minsdk api level old phones", androidMinSdk),
+        OKAY_BS_FIELD("Target Android version", kAndroid, "targetsdk api level", androidTargetSdk),
+        OKAY_BS_FIELD("Screen orientation", kAndroid, "landscape portrait rotate turn", androidOrientation),
+        OKAY_BS_FIELD("Android permissions", kAndroid, "vibrate internet camera microphone location", androidPermissions),
+        OKAY_BS_FIELD("Phones and tablets (arm64-v8a)", kAndroid, "abi arm device", androidArm64),
+        OKAY_BS_FIELD("Emulator (x86_64)", kAndroid, "abi intel avd", androidX86_64),
+        OKAY_BS_FIELD("Sign with your release key", kAndroid, "keystore play store upload signing", androidRelease),
+        OKAY_BS_FIELD("Keystore file", kAndroid, "jks signing release", androidKeystore),
+        OKAY_BS_FIELD("Key alias", kAndroid, "signing release name", androidKeyAlias),
+        OKAY_BS_FIELD("Keystore password variable", kAndroid, "environment signing secret", androidStorePassEnv),
+        OKAY_BS_FIELD("Key password variable", kAndroid, "environment signing secret", androidKeyPassEnv),
+        OKAY_BS_FIELD("Android SDK folder", kAndroid, "ndk tools adb path", androidSdk),
+        OKAY_BS_FIELD("Android device", kAndroid, "phone emulator adb serial run", androidDevice),
         OKAY_BS_FIELD("Allow build commands", kAdvanced, "safety scripts run", allowBuildCommands),
         OKAY_BS_FIELD("Command before the build", kAdvanced, "pre-build script", preBuildCommand),
         OKAY_BS_FIELD("Command after the build", kAdvanced, "post-build script upload", postBuildCommand),
@@ -346,8 +363,17 @@ inline std::vector<std::string> BuildSummary(const SummaryInput& in) {
     if (in.platform == 3) {
         L.push_back("Makes a game server for " + std::string(s.srvTarget == 0 ? "Linux" : "Windows") + " called " + (s.srvName[0] ? std::string(s.srvName) : name + " Server") +
                     ", on port " + std::to_string(s.srvPort) + " for up to " + std::to_string(s.srvMaxPlayers) + " players.");
+    } else if (in.platform == 2) {
+        const okay::android::AppSettings a = andr::AppSettingsFrom(s, in.productName);
+        std::string abis;
+        for (okay::android::Abi ab : andr::AbisFrom(s)) abis += std::string(abis.empty() ? "" : " and ") + okay::android::AbiName(ab);
+        L.push_back("Makes " + name + ".apk for Android " + std::to_string(a.minSdk) + "+ (API level), package " + a.packageId + ", version " + a.versionName +
+                    " (code " + std::to_string(okay::android::EffectiveVersionCode(a)) + "), for " + (abis.empty() ? std::string("no device yet") : abis) + ".");
+        L.push_back(s.androidRelease ? "It is signed with your release key; the passwords come from the environment variables you named."
+                                     : "It is signed with the debug key, which is fine for testing but not for Google Play.");
+        L.push_back("Build and Run installs it on the connected phone or emulator, starts it and shows its log in the Console.");
     } else if (in.platform != 0) {
-        L.push_back(std::string("Exports the game data and a project for ") + (in.platform == 1 ? "the web" : in.platform == 2 ? "Android" : "Xbox") + ". You finish the build with that platform's own tools.");
+        L.push_back(std::string("Exports the game data and a project for ") + (in.platform == 1 ? "the web" : "Xbox") + ". You finish the build with that platform's own tools.");
     } else {
         L.push_back("Makes " + name + " version " + (s.version[0] ? s.version : "1.0.0") + " (build " + std::to_string(s.buildNumber) + ") for Windows.");
         const char* mode = s.fullscreen ? "full screen" : s.borderless ? "a borderless window" : "a window";
@@ -380,7 +406,8 @@ inline std::vector<std::string> BuildSummary(const SummaryInput& in) {
 
 // ---- validation --------------------------------------------------------------------------------------------
 enum class Severity { Info, Warning, Error };
-enum class Fix { None, CleanName, DefaultVersion, DropBorderless, RaiseMinSize, ClearIcon, ClearSplash, ResetTimeScale, ClearZipAlso, ClearLogLevel, DropBadEnv, RaiseSize };
+enum class Fix { None, CleanName, DefaultVersion, DropBorderless, RaiseMinSize, ClearIcon, ClearSplash, ResetTimeScale, ClearZipAlso, ClearLogLevel, DropBadEnv, RaiseSize,
+                 AndroidPackageId, AndroidArm64, AndroidMinSdk };
 struct Issue { Severity sev = Severity::Warning; std::string text; Fix fix = Fix::None; const char* fixLabel = ""; int page = -1; };
 struct ValidateInput {
     BuildSettings s;
@@ -418,6 +445,16 @@ inline std::vector<Issue> Validate(const ValidateInput& in) {
     else if (NameHasBadChars(in.productName)) add(Severity::Error, kPlayer, "The name has characters Windows files cannot have ( < > : \" / \\ | ? * ). They are replaced by _ in file names.", Fix::CleanName, "Clean the name");
     if (in.outputDir.empty()) add(Severity::Error, kOutput, "No output folder is chosen. Pick one on the Output page.");
     if (in.platform == 3 || in.platform == 4) return v;
+    if (in.platform == 2) {   // Android: the package id, the API levels, the devices and the signing details (the passwords' variables are checked on the page)
+        namespace oa = okay::android;
+        const std::string pid = oa::CheckPackageId(s.bundleId);
+        if (!pid.empty()) add(Severity::Error, kAndroid, "Android: " + pid + ".", Fix::AndroidPackageId, "Make one from the name");
+        if (s.androidMinSdk < 26) add(Severity::Error, kAndroid, "Android: the lowest Android version must be API 26 (Android 8.0) or later.", Fix::AndroidMinSdk, "Use API 26");
+        if (s.androidTargetSdk < s.androidMinSdk) add(Severity::Error, kAndroid, "Android: the target Android version is lower than the lowest one.");
+        if (andr::AbisFrom(s).empty()) add(Severity::Error, kAndroid, "Android: no kind of device is ticked.", Fix::AndroidArm64, "Build for phones");
+        if (s.androidRelease && (!s.androidKeystore[0] || !s.androidKeyAlias[0])) add(Severity::Error, kAndroid, "Android: release signing needs the keystore file and the key alias.");
+        if (!s.androidRelease) add(Severity::Info, kAndroid, "Android: the APK is signed with the debug key (fine for testing; Google Play needs your release key).");
+    }
     if (in.enabledScenes == 0 && !s.includeAllProjectScenes && !in.openSceneSaved)
         add(Severity::Error, kScenes, "There are no scenes to ship. Save the open scene, or tick scenes on the Scenes page.");
     if (!s.version[0] || !LooksLikeVersion(s.version)) add(Severity::Warning, kPlayer, "The version is not in the form 1.2.3.", Fix::DefaultVersion, "Use 1.0.0");
@@ -454,6 +491,9 @@ inline bool ApplyFix(Fix f, BuildSettings& s, std::string& productName) {
         case Fix::ClearZipAlso: s.zipAfter = false; return true;
         case Fix::ClearLogLevel: s.logLevel[0] = '\0'; return true;
         case Fix::RaiseSize: s.width = 1280; s.height = 720; return true;
+        case Fix::AndroidPackageId: std::snprintf(s.bundleId, sizeof s.bundleId, "%s", andr::SuggestPackageId(s.company, productName).c_str()); return true;
+        case Fix::AndroidArm64: s.androidArm64 = true; return true;
+        case Fix::AndroidMinSdk: s.androidMinSdk = 26; if (s.androidTargetSdk < 26) s.androidTargetSdk = 34; return true;
         case Fix::DropBadEnv: {
             std::string keep;
             for (const auto& kv : okay::buildpipe::ParseEnvList(s.envVars)) keep += (keep.empty() ? "" : ";") + kv.first + "=" + kv.second;

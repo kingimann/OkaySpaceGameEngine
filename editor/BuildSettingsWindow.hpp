@@ -22,6 +22,7 @@ struct BuildWindowCtx {
     bool   openSceneSaved = true;
     std::string projectDir;
     std::function<void(const std::string&)> openFolder;   // "Open output folder"
+    std::function<void(int then)> androidBuild;           // Android page: export, then Build APK (0), Build and Run (1) or Debug (2)
 };
 
 /// The left list: a search box, then the pages (a dot marks a page with changed settings) or the search results.

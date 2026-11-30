@@ -143,6 +143,22 @@ struct BuildSettings {
     char  liveKeys[160] = "";              // the PUBLIC key(s) updates must be signed with (64 hex, two with a comma when rotating)
     int   liveApply = 0;                   // when an update shows if its publisher says nothing: 0 next start, 1 immediately, 2 next scene load, 3 between matches
     int   liveCheckMinutes = 10;           // minutes between checks while the game runs (0 = only at start)
+    // ---- Android (Build Settings > Android; platform/android, docs/platform/android.md). The package id is bundleId, the
+    // version is version, the icon is icon. Passwords are never stored: only the NAMES of the environment variables. ----
+    int   androidVersionCode = 0;          // 0 = worked out from version (1.2.3 -> 10203)
+    int   androidMinSdk = 26;              // lowest Android (API level); 26 = Android 8.0
+    int   androidTargetSdk = 34;
+    int   androidOrientation = 3;          // 0 any, 1 landscape, 2 portrait, 3 landscape either way, 4 portrait either way
+    char  androidPermissions[512] = "VIBRATE";   // ';'-separated: VIBRATE;INTERNET;ACCESS_NETWORK_STATE
+    bool  androidArm64 = true;             // arm64-v8a (phones and tablets)
+    bool  androidX86_64 = false;           // x86_64 (the emulator on a PC)
+    bool  androidRelease = false;          // sign with your own key (else the debug key)
+    char  androidKeystore[260] = "";       // release: the keystore file
+    char  androidKeyAlias[64] = "";        // release: the key's alias
+    char  androidStorePassEnv[64] = "OKAY_ANDROID_KEYSTORE_PASS";   // the variable holding the keystore password
+    char  androidKeyPassEnv[64] = "OKAY_ANDROID_KEY_PASS";          // the variable holding the key password ("" = the same)
+    char  androidSdk[260] = "";            // the Android SDK folder ("" = ANDROID_SDK_ROOT, ANDROID_HOME, or where Get the Android tools put it)
+    char  androidDevice[64] = "";          // the adb serial for Build and Run ("" = the only device connected)
 };
 // ---- Build profiles -------------
 // Persist the full Build Settings under named profiles in the project's
@@ -238,6 +254,12 @@ inline void WriteBuildProfileBlock(std::ostream& o, const BuildProfile& p) {
     o << "exclude=" << EscapeProfileValue(b.excludeList) << "\n";
     o << "liveUrl=" << EscapeProfileValue(b.liveUrl) << "\n" << "liveGame=" << EscapeProfileValue(b.liveGame) << "\n";
     o << "liveKeys=" << EscapeProfileValue(b.liveKeys) << "\n" << "liveApply=" << b.liveApply << "\n" << "liveCheck=" << b.liveCheckMinutes << "\n";
+    o << "andVersionCode=" << b.androidVersionCode << "\n" << "andMinSdk=" << b.androidMinSdk << "\n" << "andTargetSdk=" << b.androidTargetSdk << "\n";
+    o << "andOrientation=" << b.androidOrientation << "\n" << "andPermissions=" << EscapeProfileValue(b.androidPermissions) << "\n";
+    o << "andArm64=" << b.androidArm64 << "\n" << "andX86_64=" << b.androidX86_64 << "\n" << "andRelease=" << b.androidRelease << "\n";
+    o << "andKeystore=" << EscapeProfileValue(b.androidKeystore) << "\n" << "andKeyAlias=" << EscapeProfileValue(b.androidKeyAlias) << "\n";
+    o << "andStorePassEnv=" << EscapeProfileValue(b.androidStorePassEnv) << "\n" << "andKeyPassEnv=" << EscapeProfileValue(b.androidKeyPassEnv) << "\n";
+    o << "andSdk=" << EscapeProfileValue(b.androidSdk) << "\n" << "andDevice=" << EscapeProfileValue(b.androidDevice) << "\n";
     for (const BuildScene& sc : b.scenes) o << "scene=" << (sc.on ? 1 : 0) << "|" << EscapeProfileValue(sc.path) << "\n";
 }
 
@@ -343,6 +365,20 @@ inline void ApplyBuildProfileKV(BuildProfile& p, const std::string& k, const std
     else if (k == "liveCheck") b.liveCheckMinutes = std::max(0, std::min(100000, I()));
     else if (k == "sampleRate") b.sampleRate = I();
     else if (k == "exclude")   S(b.excludeList, sizeof(b.excludeList));
+    else if (k == "andVersionCode") b.androidVersionCode = std::max(0, std::min(2100000000, I()));
+    else if (k == "andMinSdk") b.androidMinSdk = std::max(1, std::min(99, I()));
+    else if (k == "andTargetSdk") b.androidTargetSdk = std::max(1, std::min(99, I()));
+    else if (k == "andOrientation") b.androidOrientation = std::max(0, std::min(4, I()));
+    else if (k == "andPermissions") S(b.androidPermissions, sizeof(b.androidPermissions));
+    else if (k == "andArm64") b.androidArm64 = B();
+    else if (k == "andX86_64") b.androidX86_64 = B();
+    else if (k == "andRelease") b.androidRelease = B();
+    else if (k == "andKeystore") S(b.androidKeystore, sizeof(b.androidKeystore));
+    else if (k == "andKeyAlias") S(b.androidKeyAlias, sizeof(b.androidKeyAlias));
+    else if (k == "andStorePassEnv") S(b.androidStorePassEnv, sizeof(b.androidStorePassEnv));
+    else if (k == "andKeyPassEnv") S(b.androidKeyPassEnv, sizeof(b.androidKeyPassEnv));
+    else if (k == "andSdk") S(b.androidSdk, sizeof(b.androidSdk));
+    else if (k == "andDevice") S(b.androidDevice, sizeof(b.androidDevice));
 }
 
 

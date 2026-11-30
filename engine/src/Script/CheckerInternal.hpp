@@ -98,7 +98,7 @@ private:
     void CheckLifecycleSignature(MethodDecl& m, int);
 
     // ---- Conversions ----
-    static bool Convertible(const Type& from, const Type& to);
+    bool Convertible(const Type& from, const Type& to) const;
     std::string ConvertError(const Type& from, const Type& to, const std::string& what);
     // Check `e` can be used as `to`; mark int->float promotion.
     void Expect(Expr& e, const Type& to, const std::string& what);
@@ -224,7 +224,7 @@ private:
 
     void CheckUnary(Expr& e);
 
-    static bool CanBeNull(const Type& t);
+    bool CanBeNull(const Type& t) const;
     static std::string Article(const std::string& n);
     // ?. only on something that might be null: an object or an array.
     bool BadNullCond(Expr& e, int receiverKind);
@@ -246,22 +246,82 @@ private:
     /// The C# names of built-in types (double, IEnumerator, Collider, WaitForSeconds...): true and `out` set when
     /// `name` is one (an error type when it is a C# type that isn't supported yet, after an error).
     bool CSharpType(const TypeRef& t, Type& out);
-    /// OnTriggerEnter(Collider other) and the other engine events: marks `m` (an event or not).
-    bool CSharpEventSignature(MethodDecl& m);
+    /// OnUpdate(float dt), OnOverlapBegin(GameObject other) and the other hooks: marks `m` (a hook or not).
+    bool CSharpHookSignature(MethodDecl& m);
     /// Marks every statement holding a yield (Stmt::yields); true when `s` holds one.
     static bool MarkYields(Stmt& s);
     /// StartCoroutine / StopCoroutine / StopAllCoroutines / print / typeof...: true when `e` was one of them.
     bool CheckCSharpCall(Expr& e);
     /// new WaitForSeconds(x) and the other waits: true when `e` was one of them.
     bool CheckCSharpNew(Expr& e);
-    /// KeyCode.Space and the like: true when `e` was one (it becomes the key's name as text).
-    bool CheckKeyCode(Expr& e);
     /// `e` (a name or member already resolved to class `k`) is property `name` of `k`: bind it to the getter.
     bool BindProperty(Expr& e, ClassDecl& k, bool viaObject);
     /// `prop = value` / `prop += value` on a property with code: a call of its setter.
     void AssignProperty(Expr& e);
     /// The yield statement and coroutine rules.
     bool CheckYield(Stmt& s);
+
+    // ---- C# classes: inheritance, interfaces, structs, static classes, generics (CheckerCSharpClasses.cpp) ----
+    /// Bases, interfaces, type parameters, field layout and statics of every class, before members are declared.
+    void ResolveClasses();
+    /// After every member is declared: overrides, abstract members, interfaces implemented, the vtables.
+    void CheckOverrides();
+    /// The field `name` of class `cls` or a base class (global index in the object, owner class), or nullptr.
+    FieldDecl* FindField(int cls, const std::string& name, int* globalIndex = nullptr, int* owner = nullptr);
+    /// The field at `globalIndex` of an object of class `cls`.
+    FieldDecl& FieldAt(int cls, int globalIndex);
+    /// The method `name` of class `cls` or a base class (not a constructor), or -1; `owner` gets its class.
+    int FindMethod(int cls, const std::string& name, int& owner);
+    /// The property `name` of class `cls` or a base class, or -1; `owner` gets its class.
+    int FindProp(int cls, const std::string& name, int& owner);
+    /// Can code in the current class use a member of class `owner` with this access?
+    bool CanAccess(int owner, bool isPublic, bool isProtected) const;
+    std::string AccessError(const std::string& name, int owner, bool isProtected) const;
+    /// The class's own type (with its own type parameters as arguments when it is generic).
+    Type SelfType(int cls);
+    /// The type arguments class `owner` (an ancestor of the receiver's class) sees for receiver type `recv`.
+    std::vector<Type> ArgsAt(const Type& recv, int owner);
+    /// `t` with class `owner`'s type parameters replaced by `classArgs` and the method's by `methodArgs`.
+    Type Subst(const Type& t, int owner, const std::vector<Type>& classArgs, const std::vector<int>& methodParams = {},
+               const std::vector<Type>& methodArgs = {});
+    /// A member's declared type seen through receiver type `recv` (generic classes: Box<int>.value is an int).
+    Type MemberType(const Type& recv, int owner, const Type& declared);
+    /// Class `ci` given type arguments `args` (checks how many).
+    Type GenericClassType(const TypeRef& t, int ci);
+    /// A type parameter visible here by that name, or -1.
+    int TypeParamNamed(const std::string& n) const;
+    /// What a value of type `t` offers members as (a constrained type parameter as its constraint).
+    Type MemberView(const Type& t) const;
+    std::vector<int> tparamScope_;          ///< type parameters visible now (class, then method)
+    /// A call of a script method `m` (of class `owner`, receiver type `recv`): generic arguments worked out, named and
+    /// default values put in place, params gathered, out / ref checked. False after an error.
+    bool BindMethodArgs(Expr& e, MethodDecl& m, int owner, const Type& recv);
+    /// Can `from` be used where `to` is wanted, counting classes and interfaces?
+    bool ClassConvertible(const Type& from, const Type& to) const;
+    /// The script's static fields: assigned a slot each.
+    void AssignStaticSlots();
+
+    // ---- C# statements and expressions (CheckerCSharpLang.cpp) ----
+    bool CheckTry(Stmt& s);
+    bool CheckThrow(Stmt& s);
+    void CheckTypeTest(Expr& e);
+    /// typeof(T), default(T), default, nameof(x): true when `e` was one of them.
+    bool CheckCSharpSpecialCall(Expr& e);
+    /// e.name used as a value names a method: make it a method group (a delegate where one is expected). False if not one.
+    bool MethodGroup(Expr& e, int cls, ExprPtr receiver);
+    /// A method group used as `to` (a Func / Action / delegate): checks the method fits.
+    void BindMethodGroup(Expr& e, const Type& to, const std::string& what);
+    /// x.ToString(), x.GetType(), x.Equals(y) and the members of strings, chars and numbers: true when `e` was one.
+    bool CheckValueCall(Expr& e, const Type& ot);
+    bool CheckValueMember(Expr& e, const Type& ot);
+    /// int.Parse, string.Join, char.IsDigit...: the static members of the built-in value types. Returns the value api type or -1.
+    int ValueTypeNamed(const std::string& n) const;
+    int ValueApiOf(const Type& t) const;
+    /// The exception class names: true for Exception and the classes derived from it.
+    bool IsExceptionClass(int cls) const;
+    int catchDepth_ = 0;   ///< inside a catch block (throw; works there)
+    int finallyDepth_ = 0; ///< inside a finally block (no return / break out of it)
+    int exceptionCls_ = -1;
 };
 
 } // namespace okay::script::checker_detail

@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+namespace okay::script { class Instance; }
+
 namespace okay {
 
 class Scene;
@@ -55,6 +57,8 @@ public:
     int ErrorCount() const { return m_errorCount; }
     /// C# coroutines still running on this object (StartCoroutine); 0 for the typed OkayScript.
     int RunningCoroutines() const;
+    /// The running script object (null before a successful Load): C#'s hot reload carries its values through it.
+    script::Instance* RunningInstance() const;
 
 protected:
     /// The same pipeline reading C# (CSharpScriptVM, language "csharp").
@@ -71,6 +75,7 @@ private:
     std::string m_lastError;
     int m_errorCount = 0;
     bool RunMethod(const std::string& name);
+    bool RunHook(const std::string& hook, bool givesDt);
 };
 
 } // namespace okay

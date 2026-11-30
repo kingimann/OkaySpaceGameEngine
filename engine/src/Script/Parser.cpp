@@ -67,9 +67,8 @@ const std::unordered_map<std::string, const char*>& CSharpNotYet() {
 // The namespaces a C# script may name with `using`: their types are the engine's own here (the
 // script API is the binding table), so the line is accepted and does nothing.
 bool KnownCSharpNamespace(const std::string& n) {
-    static const char* known[] = {"UnityEngine", "UnityEngine.UI", "UnityEngine.SceneManagement", "UnityEngine.Events",
-                                  "System", "System.Collections", "System.Collections.Generic", "System.Linq",
-                                  "System.Text", "System.Math", "OkaySpace", "Okay"};
+    static const char* known[] = {"System", "System.Collections", "System.Collections.Generic", "System.Linq",
+                                  "System.Text", "Okay"};
     for (const char* k : known) if (n == k) return true;
     return false;
 }
@@ -134,9 +133,11 @@ private:
         const SrcLoc nameLoc = toks_[pos_ - 1].loc;
         while (Match(T::Dot)) name += "." + Expect(T::Ident, "a name after '.'").text;
         Expect(T::Semicolon, "';'");
-        if (!KnownCSharpNamespace(name))
-            prog_.diags.push_back({nameLoc.line, "Namespace '" + name + "' isn't known here: only the engine's own types "
-                                   "(the Engine API reference) are available to C# scripts. This line does nothing", 1, nameLoc.col});
+        if (name.rfind("UnityEngine", 0) == 0)
+            Error(nameLoc, "'" + name + "' is not part of the OkayEngine API; use 'Okay' (using Okay;)");
+        else if (!KnownCSharpNamespace(name))
+            prog_.diags.push_back({nameLoc.line, "Namespace '" + name + "' isn't known here: C# scripts reach the engine through "
+                                   "Okay (the OkayEngine API). This line does nothing", 1, nameLoc.col});
     }
 
     const Token& Peek(std::size_t o = 0) const {
@@ -718,6 +719,8 @@ private:
             d.type = type;
             d.loc = Peek().loc;
             d.name = Expect(T::Ident, "a variable name").text;
+            if (cs_ && (Is(T::LParen) || Is(T::Lt)) && s->locals.empty())
+                throw ParseError{Peek().loc, "C# feature 'local functions' isn't supported yet: make " + d.name + " a method of the class"};
             if (Match(T::Assign)) d.init = Initializer();
             else if (type.name == "var") throw ParseError{d.loc, "`var` needs a value to work out its type: var " + d.name + " = ...;"};
             s->locals.push_back(std::move(d));
@@ -1060,6 +1063,11 @@ private:
                 lhs = std::move(e);
                 continue;
             }
+            if (cs_ && ((Is(T::Lt) && Is(T::Lt, 1) && Peek(1).loc.col == Peek().loc.col + 1) ||
+                        (Is(T::Gt) && Is(T::Gt, 1) && Peek(1).loc.col == Peek().loc.col + 1)))
+                throw ParseError{Peek().loc, std::string("C# feature '") + (Is(T::Lt) ? "<<" : ">>") + "' (bit shifts) isn't supported yet: multiply or divide by 2"};
+            if (cs_ && IsWord("switch")) throw ParseError{Peek().loc, "C# feature 'switch expressions' isn't supported yet: use a switch statement or ?:"};
+            if (cs_ && IsWord("with")) throw ParseError{Peek().loc, "C# feature 'with expressions' isn't supported yet"};
             int p = Prec(Peek().type);
             if (p < 0 || p <= minPrec - 1 || p < minPrec) break;
             if (++operators_ > kMaxOperators)

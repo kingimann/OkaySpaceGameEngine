@@ -35,10 +35,10 @@ namespace okay::script {
 struct SrcLoc { int line = 0, col = 0; };
 
 /// Which language the pipeline reads. OkayScript is the typed `okayscript-next`; CSharp is the
-/// `csharp` language (C# as a game script, written from ECMA-334: `using` lines, namespaces,
-/// MonoBehaviour, private / protected fields, [SerializeField], properties, coroutines with
-/// IEnumerator and yield, KeyCode, OnTriggerEnter(Collider)...). Both share the lexer, parser,
-/// checker and interpreter; the C# parts are switched on by this.
+/// `csharp` language (C# as a game script, written from ECMA-334: namespaces, classes and inheritance,
+/// interfaces, structs, generics, properties, delegates and events, exceptions; a script class derives
+/// from Script and reaches the engine through the OkayEngine API, Okay.<Area>). Both share the lexer,
+/// parser, checker and interpreter; the C# parts are switched on by this.
 enum class Dialect : std::uint8_t { OkayScript, CSharp };
 
 // ---- Types -----------------------------------------------------------------
@@ -159,6 +159,16 @@ struct FuncObj {
 };
 
 std::string ValueToString(const Value& v);
+/// Run a script function value (a lambda or a method used as a delegate) from engine code, e.g. a timer's handler.
+/// It runs as code of the script object that made it. Throws RuntimeError (also when that object is gone).
+Value InvokeFunction(const FuncRef& f, std::vector<Value>& args, SrcLoc loc);
+/// C#: a number written with format `spec` ("F2", "N0", "D3", "P1", "E2", "X4", "G", "0.00", "#,##0" or ""): true and
+/// `out` set, or false when the format isn't one scripts know (EngineApi_CSharpText.cpp).
+bool FormatNumber(const Value& v, const std::string& spec, std::string& out);
+/// What is wrong with a number format for an int (forInt) or a float, or "" when it is fine.
+std::string FormatProblem(const std::string& spec, bool forInt);
+/// C#: a char code as UTF-8 text.
+std::string CharText(std::int32_t code);
 
 /// A runtime failure inside a script (destroyed object, division by zero, ...),
 /// reported with the line it happened on.
@@ -174,6 +184,13 @@ struct RuntimeError : std::runtime_error {
     bool fatal = false;
     /// The script calls it went through, innermost first ("Enemy.Hit() line 12").
     std::vector<std::string> stack;
+    bool debuggerSaw = false;   ///< the debugger was already told about it (ScriptDebugger::AtError)
+    /// "message" and then the stack, one call per line (what the log shows).
+    std::string Describe() const {
+        std::string s = what();
+        for (const std::string& f : stack) s += "\n    at " + f;
+        return s;
+    }
 };
 
 // ---- Engine bindings -------------------------------------------------------
@@ -206,6 +223,9 @@ struct ApiMethod {
     /// No side effects (maths, queries): the visual-script node generated from it
     /// is a value node instead of a step in the flow.
     bool pure = false;
+    /// C#: bit i set = parameter i is `out` (int.TryParse(text, out n)): the call's value must be written `out x`,
+    /// and what `fn` leaves in args[i] is stored into it after the call.
+    unsigned outMask = 0;
 };
 struct ApiType {
     std::string name;
@@ -223,11 +243,13 @@ struct ApiType {
 struct EngineApi {
     std::vector<ApiType> types;
     int gameObject = -1, transform = -1, vector3 = -1, rigidbody = -1;
-    int collider = -1;   ///< C# table only: Collider (what OnTriggerEnter gets)
+    /// C# table only: the members of values that aren't objects - string, int, float, bool, char - and Math
+    /// (s.Length, x.ToString("F2"), string.Join, int.Parse, char.IsDigit, Math.Max). -1 in the shared table.
+    int valueTypes[6] = {-1, -1, -1, -1, -1, -1};
     int Find(const std::string& name) const;
     static const EngineApi& Get();
-    /// The table C# scripts use: Get()'s types at the same indexes, plus a few C# names (Random,
-    /// Collider, GameObject.SetActive / CompareTag, Mathf.Deg2Rad...) appended. Built once.
+    /// The table C# scripts use: Get()'s types at the same indexes (the OkayEngine API among them), plus the members of
+    /// C#'s own values (string, int, float, bool, char) and Math appended. Built once.
     static const EngineApi& CSharp();
 };
 
@@ -482,6 +504,9 @@ struct MethodDecl {
     std::string vkey;                         ///< checked: "Name/arity", how overrides find each other
     bool hasOutParams = false;                ///< checked: some parameter is out or ref (copied back after the call)
     std::string ownerName;                    ///< checked: the class's name (stack traces)
+    /// checked: every local and parameter by name, its slot and the line it is declared on (the debugger's locals)
+    struct LocalName { std::string name; int slot; int line; };
+    std::vector<LocalName> localNames;
 };
 /// C#: a property with a body (get / set code), turned into methods get_Name / set_Name.
 struct PropertyDecl {
@@ -592,12 +617,14 @@ void Check(Program& prog);
 /// The lifecycle methods the engine calls, by name.
 struct Lifecycle { const char* name; const char* when; };
 const std::vector<Lifecycle>& LifecycleMethods();
-/// C#: the engine events a script may handle with one optional parameter (OnTriggerEnter(Collider other)...).
-const std::vector<Lifecycle>& CSharpEventMethods();
-/// C#: the engine's key name for KeyCode.<name> ("Space" -> "space", "W" -> "w", "LeftShift" -> "lshift"), or "".
-std::string CSharpKeyName(const std::string& keyCode);
-/// C#: the KeyCode names CSharpKeyName knows (for "did you mean" and completion).
-const std::vector<std::string>& CSharpKeyCodes();
+/// C#: the OkayEngine API's hooks in C#'s spelling (docs/scripting/okay_api.md): the engine event, the hook a script
+/// defines, what it gets (0 nothing, 1 the seconds `float dt`, 2 the other object `GameObject other`) and when it runs.
+struct CSharpHook { const char* event; const char* hook; int arg; const char* when; };
+const std::vector<CSharpHook>& CSharpHooks();
+/// The hook for an engine event ("Update" -> OnUpdate, "on_trigger_enter" and its 2D form -> OnOverlapBegin), or null.
+const CSharpHook* CSharpHookForEvent(const std::string& event);
+/// The hook with this name, or null.
+const CSharpHook* CSharpHookNamed(const std::string& name);
 
 std::string TypeName(const Type& t);
 

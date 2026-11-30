@@ -31,9 +31,12 @@ void Checker::CheckExpr(Expr& e) {
         case EK::This:
             if (InComponent()) { Error(e.loc, "`this` on its own isn't a value here: use this.field or this.Method()"); return; }
             if (inFieldInit_) { Error(e.loc, "A field's starting value can't use `this`"); return; }
+            if (method_ && method_->isStatic) { Error(e.loc, "A static method has no `this`"); return; }
             UsesSelf();
-            e.type = Type{TK::Class, ClassId()};
+            e.type = cs_ ? SelfType(ClassId()) : Type{TK::Class, ClassId()};
             return;
+        case EK::CharLit: e.type = Type::Of(TK::Char); return;
+        case EK::TypeTest: CheckTypeTest(e); return;
         case EK::Name: CheckName(e); return;
         case EK::Member: CheckMember(e); return;
         case EK::Call: CheckCall(e); return;
@@ -67,6 +70,15 @@ void Checker::CheckExpr(Expr& e) {
         case EK::Format: {
             CheckExpr(*e.lhs);
             const std::string& f = e.sval;
+            if (cs_) {   // C#: every number format ({x:F2}, {n:N0}, {n:D3}, {p:P1}, {n:X}, {x:0.00}) and alignment-free text
+                if (e.lhs->type.kind == TK::Error) return;
+                if (!e.lhs->type.IsNumeric()) { Error(e.loc, "{value:" + f + "} formats a number, not " + TypeName(e.lhs->type)); return; }
+                const std::string why = FormatProblem(f, e.lhs->type.kind == TK::Int);
+                if (!why.empty()) { Error(e.loc, why); return; }
+                e.ival = -1;   // the C# formatter (FormatNumber) does it
+                e.type = Type::Of(TK::String);
+                return;
+            }
             const bool digits = f.size() >= 2 && f.size() <= 3 && std::all_of(f.begin() + 1, f.end(), [](char ch) { return std::isdigit((unsigned char)ch); });
             if ((f.empty() || (f[0] != 'F' && f[0] != 'f')) || (f.size() > 1 && !digits)) {
                 Error(e.loc, "Only :F formats work here, like {time:F1} (F and the number of decimals)");
@@ -223,6 +235,12 @@ void Checker::CheckIndex(Expr& e) {
         e.type = Gen(at).b;
         return;
     }
+    if (cs_ && at.kind == TK::String) {   // s[i]: the char at i
+        if (e.lhs->type.kind != TK::Int && e.lhs->type.kind != TK::Error) Error(e.lhs->loc, "A text index must be an int, not " + TypeName(e.lhs->type));
+        e.bind = Bind::CharAt;
+        e.type = Type::Of(TK::Char);
+        return;
+    }
     if (at.kind != TK::Array && at.kind != TK::List) { Error(e.loc, TypeName(at) + " values can't be indexed with [ ]"); return; }
     if (e.lhs->type.kind != TK::Int && e.lhs->type.kind != TK::Error)
         Error(e.lhs->loc, std::string(at.kind == TK::List ? "A list" : "An array") + " index must be an int, not " + TypeName(e.lhs->type));
@@ -261,21 +279,31 @@ bool Checker::IsOwnClass(const Expr& e) {
 bool Checker::BindOwnMember(Expr& e) {
     int fi = FieldIndex(e.name);
     if (fi >= 0) {
-        if (inFieldInit_) { Error(e.loc, "A field's starting value can't use another field: set '" + e.name + "' up in Start()"); return true; }
-        FieldDecl& f = cls_->fields[(std::size_t)fi];
+        FieldDecl& f = FieldAt(ClassId(), fi);
+        if (cs_ && fi < cls_->fieldOffset) {   // a base class's field: private ones stay private
+            int owner = -1;
+            FindField(cls_->baseClass, e.name, nullptr, &owner);
+            if (owner >= 0 && !CanAccess(owner, f.isPublic, f.isProtected)) { Error(e.loc, AccessError(e.name, owner, f.isProtected)); return true; }
+        }
+        if (inFieldInit_ && !(cs_ && (f.isConst || f.isStatic))) { Error(e.loc, "A field's starting value can't use another field: set '" + e.name + "' up in Start()"); return true; }
         if (!f.isStatic && !f.isConst && RejectInStatic(e.name, e.loc)) return true;
         f.read = true;
         if (!f.isStatic && !f.isConst) UsesSelf();
-        e.bind = f.isStatic ? Bind::StaticField : Bind::Field; e.slot = fi; e.type = f.resolved;
+        const bool shared = f.isStatic || (cs_ && f.isConst);
+        e.bind = shared ? Bind::StaticField : Bind::Field; e.slot = shared ? f.staticSlot : fi; e.type = f.resolved;
         return true;
     }
-    if (cs_)
-        for (const PropertyDecl& p : cls_->props)
-            if (p.name == e.name) {
-                if (inFieldInit_) { Error(e.loc, "A field's starting value can't use the property '" + e.name + "': set it up in Start()"); return true; }
-                return BindProperty(e, *cls_, false);
-            }
-    if (!IsSelfMemberName(e.name)) return false;
+    if (cs_) {
+        int owner = -1;
+        const int pi = FindProp(ClassId(), e.name, owner);
+        if (pi >= 0) {
+            if (inFieldInit_) { Error(e.loc, "A field's starting value can't use the property '" + e.name + "': set it up in Start()"); return true; }
+            const PropertyDecl& p = prog_.classes[(std::size_t)owner].props[(std::size_t)pi];
+            if (!CanAccess(owner, p.isPublic, prog_.classes[(std::size_t)owner].methods[(std::size_t)p.getter].isProtected)) { Error(e.loc, AccessError(e.name, owner, true)); return true; }
+            return BindProperty(e, prog_.classes[(std::size_t)owner], false);
+        }
+    }
+    if (cs_ || !IsSelfMemberName(e.name)) return false;   // C#: the object's things are reached through Okay.Objects, Okay.Transform...
     if (RejectOutsideComponent(e.name, e.loc)) return true;
     if (inFieldInit_) { Error(e.loc, "A field's starting value can't use '" + e.name + "' (the object isn't ready yet): set it in Start()"); return true; }
     if (RejectInStatic(e.name, e.loc)) return true;
@@ -298,6 +326,7 @@ void Checker::CheckName(Expr& e) {
         v->used = true; e.bind = v->captured ? Bind::Captured : Bind::Local; e.slot = v->slot; e.type = v->type; return;
     }
     if (BindOwnMember(e)) return;
+    if (cs_ && MethodGroup(e, ClassId(), nullptr)) return;
     if (MethodIdx(e.name) >= 0) { Error(e.loc, "'" + e.name + "' is a method: call it with " + e.name + "()"); return; }
     if (ClassIndex(e.name) >= 0) { Error(e.loc, "'" + e.name + "' is a class: make one with new " + e.name + "(...)"); return; }
     if (EnumIndex(e.name) >= 0) { Error(e.loc, "'" + e.name + "' is an enum: use one of its values, like " + e.name + "." +
@@ -320,9 +349,20 @@ int Checker::Receiver(Expr& obj, int& typeId) {
         if (method_ && method_->isStatic) { Error(obj.loc, "A static method has no `this`: use the static member directly"); return -1; }
         return 2;
     }
-    if (IsOwnClass(obj)) return 4;
-    if (obj.kind == EK::Name && !FindLocal(obj.name) && FieldIndex(obj.name) < 0 && !IsSelfMemberName(obj.name)) {
+    if (IsOwnClass(obj) && !(cs_ && !InComponent())) return 4;
+    if (cs_ && obj.kind == EK::Name && obj.name == "base" && !FindLocal("base")) {
+        if (inFieldInit_ || (method_ && method_->isStatic)) { Error(obj.loc, "`base` only works inside an object's own methods"); return -1; }
+        if (cls_->baseClass < 0) { Error(obj.loc, cls_->name + " has no base class: `base` names the class it derives from"); return -1; }
+        UsesSelf();
+        typeId = cls_->baseClass;
+        return 6;
+    }
+    if (obj.kind == EK::Name && !FindLocal(obj.name) && FieldIndex(obj.name) < 0 && (cs_ || !IsSelfMemberName(obj.name))) {
         if (int ei = EnumIndex(obj.name); ei >= 0) { typeId = ei; return 3; }
+        if (cs_) {
+            if (int ci = ClassIndex(obj.name); ci >= 0 && (ci != prog_.component || !InComponent())) { typeId = ci; return 5; }
+            if (int vt = ValueTypeNamed(obj.name); vt >= 0) { obj.bind = Bind::StaticType; obj.slot = vt; obj.isStaticRecv = true; typeId = vt; return 1; }
+        }
         int ti = api_.Find(obj.name);
         if (ti >= 0) { obj.bind = Bind::StaticType; obj.slot = ti; obj.isStaticRecv = true; typeId = ti; return 1; }
     }
@@ -332,7 +372,6 @@ int Checker::Receiver(Expr& obj, int& typeId) {
 }
 
 void Checker::CheckMember(Expr& e) {
-    if (cs_ && CheckKeyCode(e)) return;
     int typeId = -1;
     int r = Receiver(*e.object, typeId);
     if (r < 0 || BadNullCond(e, r)) return;
@@ -342,9 +381,49 @@ void Checker::CheckMember(Expr& e) {
         if (f && !f->isStatic && !f->isConst) { Error(e.loc, "'" + e.name + "' isn't static: use it without " + cls_->name + "."); return; }
         if (!f && MethodIdx(e.name) < 0) { Error(e.loc, cls_->name + " has no '" + e.name + "'"); return; }
     }
+    if (r == 5 || r == 6) {   // C#: Util.Max (a static member of any class), base.x (the base class's member)
+        const int ci = typeId;
+        ClassDecl& k = prog_.classes[(std::size_t)ci];
+        int g = -1, owner = -1;
+        if (FieldDecl* f = FindField(ci, e.name, &g, &owner)) {
+            const bool shared = f->isStatic || f->isConst;
+            if (r == 5 && !shared) { Error(e.loc, "'" + e.name + "' isn't static: it belongs to each " + k.name + " (use an object, not the class name)"); return; }
+            if (!CanAccess(owner, f->isPublic, f->isProtected)) { Error(e.loc, AccessError(e.name, owner, f->isProtected)); return; }
+            if (inFieldInit_ && !shared) { Error(e.loc, "A field's starting value can't use another field"); return; }
+            f->read = true;
+            e.object.reset();
+            e.bind = shared ? Bind::StaticField : Bind::Field; e.slot = shared ? f->staticSlot : g; e.type = f->resolved;
+            return;
+        }
+        int powner = -1;
+        const int pi = FindProp(ci, e.name, powner);
+        if (pi >= 0) {
+            ClassDecl& pk = prog_.classes[(std::size_t)powner];
+            const PropertyDecl& p = pk.props[(std::size_t)pi];
+            if (r == 5 && !p.isStatic) { Error(e.loc, "'" + e.name + "' isn't static: it belongs to each " + k.name); return; }
+            if (!CanAccess(powner, p.isPublic, pk.methods[(std::size_t)p.getter].isProtected)) { Error(e.loc, AccessError(e.name, powner, true)); return; }
+            e.object.reset();
+            BindProperty(e, pk, false);
+            if (r == 6) e.noVirtual = true;
+            e.member = powner;
+            return;
+        }
+        int mowner = -1;
+        if (FindMethod(ci, e.name, mowner) >= 0) {
+            if (MethodGroup(e, ci, nullptr)) return;
+            Error(e.loc, "'" + e.name + "' is a method: call it with " + e.name + "(...)");
+            return;
+        }
+        std::vector<std::string> opts;
+        for (auto& f : k.fields) if (f.isStatic || f.isConst || r == 6) opts.push_back(f.name);
+        for (auto& m : k.methods) if (!m.isCtor) opts.push_back(m.name);
+        Error(e.loc, k.name + " has no " + (r == 5 ? "static " : "") + "'" + e.name + "'" + Suggest(e.name, opts));
+        return;
+    }
     if (r == 2 || r == 4) {   // this.x, T.x: a member, never a local of the same name
         e.object.reset();
         if (BindOwnMember(e)) return;
+        if (cs_ && MethodGroup(e, ClassId(), nullptr)) return;
         if (MethodIdx(e.name) >= 0) { Error(e.loc, "'" + e.name + "' is a method: call it with " + e.name + "()"); return; }
         Error(e.loc, cls_->name + " has no '" + e.name + "'" + Suggest(e.name, Names(cls_->fields)));
         return;
@@ -375,7 +454,45 @@ void Checker::CheckMember(Expr& e) {
         Error(e.loc, t.name + " has no '" + e.name + "'" + Suggest(e.name, opts));
         return;
     }
-    const Type& ot = e.object->type;
+    const Type ot = cs_ ? MemberView(e.object->type) : e.object->type;
+    if (cs_ && CheckValueMember(e, ot)) return;
+    if (ot.kind == TK::Class && cs_) {
+        ClassDecl& k = prog_.classes[(std::size_t)ot.id];
+        int g = -1, owner = -1;
+        if (FieldDecl* f = FindField(ot.id, e.name, &g, &owner)) {
+            if (!CanAccess(owner, f->isPublic, f->isProtected)) { Error(e.loc, AccessError(e.name, owner, f->isProtected)); return; }
+            if (f->isStatic || f->isConst) { Error(e.loc, "'" + e.name + "' is static: use it through the class, " + prog_.classes[(std::size_t)owner].name + "." + e.name); return; }
+            f->read = true;
+            e.bind = Bind::ObjField; e.slot = g; e.type = MemberType(ot, owner, f->resolved);
+            return;
+        }
+        int powner = -1;
+        const int pi = FindProp(ot.id, e.name, powner);
+        if (pi >= 0) {
+            ClassDecl& pk = prog_.classes[(std::size_t)powner];
+            const PropertyDecl& p = pk.props[(std::size_t)pi];
+            if (!CanAccess(powner, p.isPublic, pk.methods[(std::size_t)p.getter].isProtected)) { Error(e.loc, AccessError(e.name, powner, true)); return; }
+            BindProperty(e, pk, true);
+            e.member = powner;
+            e.type = MemberType(ot, powner, e.type);
+            return;
+        }
+        int mowner = -1;
+        if (FindMethod(ot.id, e.name, mowner) >= 0) {
+            ExprPtr recv = std::move(e.object);
+            if (MethodGroup(e, ot.id, std::move(recv))) return;
+            Error(e.loc, e.name + " is a method: call it with " + e.name + "(...)");
+            return;
+        }
+        std::vector<std::string> opts;
+        for (int kk = ot.id; kk >= 0; kk = prog_.classes[(std::size_t)kk].baseClass) {
+            for (auto& f : prog_.classes[(std::size_t)kk].fields) if (f.name[0] != '<') opts.push_back(f.name);
+            for (auto& p : prog_.classes[(std::size_t)kk].props) opts.push_back(p.name);
+            for (auto& m : prog_.classes[(std::size_t)kk].methods) if (!m.isCtor) opts.push_back(m.name);
+        }
+        Error(e.loc, k.name + " has no '" + e.name + "'" + Suggest(e.name, opts));
+        return;
+    }
     if (ot.kind == TK::Class) {
         ClassDecl& k = prog_.classes[(std::size_t)ot.id];
         for (std::size_t i = 0; i < k.fields.size(); ++i) {
@@ -430,7 +547,7 @@ void Checker::CheckMember(Expr& e) {
         return;
     }
     if (ot.kind == TK::List || ot.kind == TK::Dict || ot.kind == TK::Pair) { CheckCollectionMember(e, ot); return; }
-    if (ot.kind == TK::String && e.name == "Length") { Error(e.loc, "Text length isn't supported yet"); return; }
+    if (ot.kind == TK::String && e.name == "Length" && !cs_) { Error(e.loc, "Text length isn't supported yet"); return; }
     Error(e.loc, TypeName(ot) + " values have no members");
 }
 

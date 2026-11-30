@@ -553,6 +553,280 @@ static void Fuzz() {
     CHECK(n == 200);
 }
 
+
+// ---- the C# language (ECMA-334): classes and inheritance, interfaces, structs, static classes, generics ----
+// Each script keeps its results in public fields; the test plays a frame and reads them.
+static std::string Lang(const std::string& classes, const std::string& start, const std::string& fields) {
+    return classes + "\n" + Mono(fields + "\n    void Start()\n    {\n" + start + "\n    }\n");
+}
+static bool RunsTo(const std::string& src, const char* field, const std::string& want) {
+    if (!Clean(src)) return false;
+    World w(src);
+    if (!w.loaded) return false;
+    w.Frames(1);
+    const std::string got = w.S(field);
+    if (got != want) { std::printf("    %s = '%s', wanted '%s'\n", field, got.c_str(), want.c_str()); return false; }
+    return true;
+}
+
+static void Inheritance() {
+    const std::string shapes =
+        "public interface INamed { string Label { get; } }\n"
+        "public abstract class Shape : INamed\n"
+        "{\n"
+        "    protected int sides;\n"
+        "    public Shape(int s) { sides = s; }\n"
+        "    public abstract float Area();\n"
+        "    public virtual string Describe() => Label + \" with \" + sides + \" sides\";\n"
+        "    public string Label { get { return GetType().Name; } }\n"
+        "}\n"
+        "public class Square : Shape\n"
+        "{\n"
+        "    public float size;\n"
+        "    public Square(float s) : base(4) { size = s; }\n"
+        "    public override float Area() => size * size;\n"
+        "}\n"
+        "public class Triangle : Shape\n"
+        "{\n"
+        "    float b, h;\n"
+        "    public Triangle(float b, float h) : base(3) { this.b = b; this.h = h; }\n"
+        "    public override float Area() => b * h / 2;\n"
+        "    public override string Describe() => \"pointy \" + base.Describe();\n"
+        "}\n";
+    // virtual calls through the base type, base calls, protected fields, an interface property, GetType().Name
+    CHECK(RunsTo(Lang(shapes,
+        "        var all = new List<Shape> { new Square(2), new Triangle(4, 3) };\n"
+        "        float total = 0;\n"
+        "        foreach (Shape s in all) total += s.Area();\n"
+        "        INamed n = all[1];\n"
+        "        result = total + \"|\" + all[0].Describe() + \"|\" + all[1].Describe() + \"|\" + n.Label;\n",
+        "    public string result;"), "result", "10|Square with 4 sides|pointy Triangle with 3 sides|Triangle"));
+    // is / as / casts, is with a new variable, is null
+    CHECK(RunsTo(Lang(shapes,
+        "        Shape s = new Triangle(1, 1);\n"
+        "        Square q = s as Square;\n"
+        "        string a = q == null ? \"not square\" : \"square\";\n"
+        "        if (s is Triangle t) a += \" tri \" + t.Area();\n"
+        "        Shape none = null;\n"
+        "        if (none is null) a += \" none\";\n"
+        "        if (s is not Square) a += \" notsq\";\n"
+        "        Triangle back = (Triangle)s;\n"
+        "        a += \" \" + (back == s);\n"
+        "        result = a;\n",
+        "    public string result;"), "result", "not square tri 0.5 none notsq True"));
+    // a wrong cast is an InvalidCastException that a catch gets
+    CHECK(RunsTo(Lang(shapes,
+        "        Shape s = new Triangle(1, 1);\n"
+        "        try { Square q = (Square)s; result = \"no\"; }\n"
+        "        catch (InvalidCastException e) { result = \"caught: \" + e.Message; }\n",
+        "    public string result;"), "result", "caught: Can't turn this Triangle into Square"));
+    // errors: making an abstract class, a missing override, override of nothing, a sealed base
+    CHECK(ErrorAt(Lang(shapes, "        var s = new Shape(3);\n", ""), "Shape is abstract", 31, 17));
+    CHECK(ErrorAt("public abstract class A { public abstract int F(); }\npublic class B : A { }\n" + Mono("void Start() { }"),
+                  "B must override the abstract A.F()", 2, 14));
+    CHECK(ErrorAt("public class A { }\npublic class B : A { public override int F() => 1; }\n" + Mono("void Start() { }"),
+                  "F() overrides nothing", 2, 42));
+    CHECK(ErrorAt("public sealed class A { }\npublic class B : A { }\n" + Mono("void Start() { }"), "A is sealed", 2, 18));
+    CHECK(ErrorAt("public class A { int secret; }\npublic class B : A { public int F() => secret; }\n" + Mono("void Start() { }"),
+                  "'secret' is private to A", 2, 40));
+    CHECK(ErrorAt("public interface I { void Go(); }\npublic class C : I { }\n" + Mono("void Start() { }"),
+                  "C must have a public Go() to implement I", 2, 14));
+}
+
+static void Structs() {
+    // a struct is copied when it is stored; a class is shared
+    CHECK(RunsTo(Lang(
+        "public struct Point { public int x, y; public Point(int x, int y) { this.x = x; this.y = y; } public int Sum() => x + y; }\n"
+        "public class Box { public int x; }\n",
+        "        Point a = new Point(1, 2);\n"
+        "        Point b = a;\n"
+        "        b.x = 10;\n"
+        "        Box c = new Box(); Box d = c; d.x = 10;\n"
+        "        Point[] ps = new Point[2];\n"
+        "        ps[1].y = 5;\n"
+        "        Point z = default;\n"
+        "        result = a.x + \" \" + b.x + \" \" + c.x + \" \" + ps[0].y + ps[1].y + \" \" + a.Sum() + \" \" + z.x;\n",
+        "    public string result;"), "result", "1 10 10 05 3 0"));
+    CHECK(ErrorAt("public struct P { public int x = 3; }\n" + Mono("void Start() { }"), "A struct's field can't have a starting value", 1, 34));
+}
+
+static void StaticClasses() {
+    CHECK(RunsTo(Lang(
+        "public static class Score\n"
+        "{\n"
+        "    public const int Bonus = 5;\n"
+        "    static int total;\n"
+        "    public static void Add(int n) { total += n * 2; }\n"
+        "    public static int Total => total + Bonus;\n"
+        "}\n",
+        "        Score.Add(3);\n"
+        "        Score.Add(1);\n"
+        "        result = \"\" + Score.Total + \" \" + Score.Bonus;\n",
+        "    public string result;"), "result", "13 5"));
+    CHECK(ErrorAt("public static class U { public int x; }\n" + Mono("void Start() { }"), "U is a static class, so 'x' must be static too", 1, 36));
+    CHECK(ErrorAt("public static class U { }\n" + Mono("void Start() { var u = new U(); }"), "U is a static class", 6, 33));
+}
+
+static void Generics() {
+    const std::string box =
+        "public class Box<T>\n"
+        "{\n"
+        "    public T value;\n"
+        "    List<T> history = new List<T>();\n"
+        "    public Box(T v) { value = v; history.Add(v); }\n"
+        "    public void Set(T v) { value = v; history.Add(v); }\n"
+        "    public int Changes => history.Count;\n"
+        "    public T Empty() => default(T);\n"
+        "}\n"
+        "public class Pair<A, B> { public A first; public B second; public Pair(A a, B b) { first = a; second = b; } }\n";
+    CHECK(RunsTo(Lang(box,
+        "        var b = new Box<int>(3);\n"
+        "        b.Set(b.value + 4);\n"
+        "        Box<string> s = new Box<string>(\"hi\");\n"
+        "        var p = new Pair<string, float>(\"pi\", 3.5f);\n"
+        "        int doubled = b.value * 2;\n"
+        "        result = doubled + \" \" + b.Changes + \" \" + s.value.ToUpper() + \" \" + p.first + p.second + \" [\" + b.Empty() + s.Empty() + \"]\" + Pick(1, 2) + Pick(\"x\", \"y\");\n",
+        "    public string result;\n"
+        "    static T Pick<T>(T a, T b) => b;"), "result", "14 2 HI pi3.5 [0]2y"));
+    // a generic method with a lambda: the result type comes from the lambda
+    CHECK(RunsTo(Lang("",
+        "        var names = Map(new List<int> { 1, 2, 3 }, n => \"#\" + n);\n"
+        "        result = string.Join(\",\", names.ToArray());\n",
+        "    public string result;\n"
+        "    static List<R> Map<T, R>(List<T> xs, Func<T, R> f) { var o = new List<R>(); foreach (var x in xs) o.Add(f(x)); return o; }"),
+        "result", "#1,#2,#3"));
+    // constraints: members of the constraint's interface
+    CHECK(RunsTo(Lang(
+        "public interface IScore { int Points(); }\n"
+        "public class Coin : IScore { public int Points() => 5; }\n"
+        "public class Gem : IScore { public int Points() => 50; }\n"
+        "public class Bag<T> where T : IScore { List<T> items = new List<T>(); public void Put(T x) { items.Add(x); } public int Sum() { int s = 0; foreach (var x in items) s += x.Points(); return s; } }\n",
+        "        var bag = new Bag<IScore>();\n"
+        "        bag.Put(new Coin()); bag.Put(new Gem()); bag.Put(new Coin());\n"
+        "        result = \"\" + bag.Sum();\n",
+        "    public string result;"), "result", "60"));
+    CHECK(ErrorAt(box + Mono("void Start() { var b = new Box<int, int>(1); }"), "Box takes 1 type argument", 15, 37));
+    CHECK(ErrorAt(Mono("static T Pick<T>(T a) => a;\nvoid Start() { var x = Pick(null); }"), "Can't tell what T is", 7, 24));
+}
+
+static void DelegatesAndEvents() {
+    CHECK(RunsTo(Lang(
+        "public delegate int Op(int a, int b);\n"
+        "public class Door\n"
+        "{\n"
+        "    public event Action<string> Opened;\n"
+        "    public void Open(string who) { Opened?.Invoke(who); }\n"
+        "}\n",
+        "        Op add = Add;\n"
+        "        Op mul = (a, b) => a * b;\n"
+        "        var door = new Door();\n"
+        "        door.Opened += Note;\n"
+        "        door.Opened += w => log += \"!\";\n"
+        "        door.Open(\"Ann\");\n"
+        "        door.Opened -= Note;\n"
+        "        door.Open(\"Bob\");\n"
+        "        result = add(2, 3) + \" \" + mul(2, 3) + \" \" + log;\n",
+        "    public string result;\n"
+        "    string log = \"\";\n"
+        "    int Add(int a, int b) => a + b;\n"
+        "    void Note(string who) { log += who; }"), "result", "5 6 Ann!!"));
+    CHECK(ErrorAt("public class D { public event Action Went; }\n" + Mono("void Start() { var d = new D(); d.Went(); }"),
+                  "only D can raise it", 6, 34));
+    CHECK(ErrorAt(Mono("void Start() { Action<int> a = Jump; }\nvoid Jump() { }"), "Jump() doesn't fit Action<int>", 6, 32));
+}
+
+static void Parameters() {
+    CHECK(RunsTo(Lang("",
+        "        int q, r;\n"
+        "        Divide(17, 5, out q, out r);\n"
+        "        int n = 1;\n"
+        "        Twice(ref n); Twice(ref n);\n"
+        "        bool ok = int.TryParse(\"42\", out int parsed);\n"
+        "        bool bad = int.TryParse(\"4x\", out var nope);\n"
+        "        result = q + \" \" + r + \" \" + n + \" \" + Sum(1, 2, 3) + \" \" + Sum() + \" \" + Greet(\"Ann\") + \" \" + Greet(\"Bo\", punct: \"?\") + \" \" +\n"
+        "                 Greet(punct: \".\", who: \"Cy\") + \" \" + ok + parsed + bad + nope;\n",
+        "    public string result;\n"
+        "    static void Divide(int a, int b, out int q, out int r) { q = a / b; r = a % b; }\n"
+        "    static void Twice(ref int x) { x *= 2; }\n"
+        "    static int Sum(params int[] xs) { int s = 0; foreach (int x in xs) s += x; return s; }\n"
+        "    static string Greet(string who, string greeting = \"hi\", string punct = \"!\") => greeting + \" \" + who + punct;"),
+        "result", "3 2 4 6 0 hi Ann! hi Bo? hi Cy. True42False0"));
+    CHECK(ErrorAt(Mono("static void F(out int x) { x = 1; }\nvoid Start() { int y = 0; F(y); }"), "'x' is an out parameter", 6, 30));
+    CHECK(ErrorAt(Mono("static void F(int a, int b = 2) { }\nvoid Start() { F(b: 1); }"), "F() needs a value for 'a'", 6, 16));
+    CHECK(ErrorAt(Mono("static void F(int a) { }\nvoid Start() { F(c: 1); }"), "F() has no parameter called 'c'", 6, 18));
+}
+
+static void Exceptions() {
+    const std::string err = "public class OutOfAmmo : Exception { public int needed; public OutOfAmmo(int n) : base(\"need \" + n) { needed = n; } }\n";
+    CHECK(RunsTo(Lang(err,
+        "        string s = \"\";\n"
+        "        try { Fire(0); s += \"fired\"; }\n"
+        "        catch (OutOfAmmo e) { s += \"ammo:\" + e.Message + \":\" + e.needed; }\n"
+        "        catch (Exception e) { s += \"other\"; }\n"
+        "        finally { s += \" done\"; }\n"
+        "        try { int z = 0; int x = 5 / z; } catch (DivideByZeroException) { s += \" div\"; }\n"
+        "        try { List<int> l = null; l.Add(1); } catch (NullReferenceException e) { s += \" null\"; }\n"
+        "        try { var l = new List<int>(); int y = l[3]; } catch (Exception e) { s += \" \" + e.GetType().Name; }\n"
+        "        try { int.Parse(\"zz\"); } catch (FormatException e) { s += \" format\"; }\n"
+        "        try { try { throw new InvalidOperationException(\"inner\"); } catch (Exception e) { s += \" again\"; throw; } }\n"
+        "        catch (InvalidOperationException e) { s += \" \" + e.Message; }\n"
+        "        s += \" \" + Early();\n"
+        "        result = s + \" \" + log;\n",
+        "    public string result;\n"
+        "    string log = \"\";\n"
+        "    void Fire(int ammo) { if (ammo == 0) throw new OutOfAmmo(3); }\n"
+        "    int Early() { try { return 1; } finally { log += \"fin\"; } }"),
+        "result", "ammo:need 3:3 done div null ArgumentOutOfRangeException format again inner 1 fin"));
+    // an exception nobody catches stops that call with an error naming the line and the calls it went through
+    {
+        g_errs.clear();
+        const std::string src = err + Mono("void Start() { Outer(); }\nvoid Outer() { Inner(); }\nvoid Inner() { throw new OutOfAmmo(2); }");
+        World w(src);
+        CHECK(w.loaded);
+        w.Frames(1);
+        CHECK(ErrHas("OutOfAmmo: need 2"));
+        CHECK(ErrHas("at T.Inner() line 9"));
+        CHECK(ErrHas("at T.Outer() line 8"));
+    }
+    CHECK(ErrorAt(Mono("void Start() { throw; }"), "only works inside a catch", 6, 16));
+    CHECK(ErrorAt(Mono("void Start() { throw 5; }"), "throw needs an exception", 6, 22));
+    CHECK(ErrorAt(Mono("void Start() { try { } catch (Exception) { } catch (FormatException) { } }"), "This catch can never run", 6, 46));
+    CHECK(ErrorAt(Mono("int F() { try { return 1; } finally { return 2; } }\nvoid Start() { F(); }"), "A finally block can't return", 6, 39));
+}
+
+static void TextAndChars() {
+    CHECK(RunsTo(Lang("",
+        "        string s = \"  Hello, World  \".Trim();\n"
+        "        string[] parts = s.Split(',');\n"
+        "        char c = s[0];\n"
+        "        int letters = 0;\n"
+        "        foreach (char ch in s) if (char.IsLetter(ch)) letters++;\n"
+        "        char next = (char)(c + 1);\n"
+        "        result = s.Length + \" \" + s.ToUpper() + \" \" + parts[1].Trim() + \" \" + s.Substring(7, 5) + \" \" + s.IndexOf(\"World\") + \" \" +\n"
+        "                 s.Contains(\"lo\") + \" \" + s.Replace(\"l\", \"L\") + \" \" + c + next + \" \" + (int)'A' + \" \" + letters + \" \" +\n"
+        "                 string.Join(\"-\", parts) + \" \" + string.Format(\"{0}={1:F1}\", \"x\", 2.25f) + \" \" + string.IsNullOrEmpty(\"\");\n",
+        "    public string result;"),
+        "result", "12 HELLO, WORLD World World 7 True HeLLo, WorLd HI 65 10 Hello- World x=2.3 True"));
+    CHECK(RunsTo(Lang("",
+        "        float f = 1234.5678f;\n"
+        "        int n = 7;\n"
+        "        result = $\"{f:F2} {f:N1} {n:D3} {0.25f:P0} {255:X} {f:0.0} {n.ToString(\"D2\")} {f.ToString(\"F0\")} {int.Parse(\" 12 \") + 1} {float.Parse(\"2.5\") * 2}\";\n",
+        "    public string result;"),
+        "result", "1234.57 1,234.6 007 25% FF 1234.6 07 1235 13 5"));
+    CHECK(ErrorAt(Mono("void Start() { char c = 'ab'; }"), "A char holds one letter", 6, 25));
+    CHECK(ErrorAt(Mono("void Start() { float f = 1; string s = $\"{f:Q4}\"; }"), "isn't a number format", 6, 44));
+    CHECK(ErrorAt(Mono("void Start() { string s = \"x\"; int n = s.Lenght; }"), "Did you mean 'Length'", 6, 42));
+}
+
+static void MoreLanguageErrors() {
+    // what still isn't supported is an error at its line and column, never silently skipped
+    CHECK(ErrorAt(Mono("async void Start() { }"), "C# feature 'async' isn't supported yet", 6, 1));
+    CHECK(ErrorAt(Mono("public static int operator +(int a, int b) => a;"), "operator", 6, 19));
+    CHECK(ErrorAt(Mono("void Start() { int x = 5; x = x << 1; }"), "C# feature '<<'", 6, 33));
+    CHECK(ErrorAt("public class B<T> { public T Make() => new T(); }\n" + Mono("void Start() { }"), "C# feature 'new T()'", 1, 40));
+    CHECK(ErrorAt(Mono("void Start() { object o = 1; }"), "C# type 'object' isn't supported yet", 6, 16));
+}
+
 int main() {
     RUN_SUITE("csharp_script");
     Log::sink = [](Log::Level l, const std::string& m) {
@@ -568,6 +842,15 @@ int main() {
     EditorData();
     NewScriptTemplates();
     Fuzz();
+    Inheritance();
+    Structs();
+    StaticClasses();
+    Generics();
+    DelegatesAndEvents();
+    Parameters();
+    Exceptions();
+    TextAndChars();
+    MoreLanguageErrors();
     Log::sink = nullptr;
     TEST_MAIN_RESULT();
 }

@@ -74,7 +74,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 
 | What | How far | Next |
 |---|---|---|
-| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 45: 536 of 541 engine files compile; 264 of 409 engine unit tests compile, 43 linked and run | test_jobs still needs a bigger stack than 1 MB; wrong code at /O2 in test_wind_field; link more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
+| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 46 (branch `claude2/okayms-46`): 540 of 544 engine files compile; 53 engine unit tests linked and run with output equal to g++'s | test_jobs still needs a bigger stack than 1 MB; eleven more engine tests link but differ; link more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
 | OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 40 (branch `claude2/okaycc-40`): 543 of 544 engine files compile; of 272 pure-logic engine unit tests, 139 link and run and 84 match g++; not in the build | the 55 tests that run differently, more tests compiling ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 6 (branch `claude2/okay-winrun-6`, not merged): the editor runs and draws, opens and plays an example scene; 495 of 1,094 engine tests run, all that build pass but one that fails under Wine too | the launcher, Direct3D 11, the other 599 tests ([okay_winrun.md](docs/platform/okay_winrun.md)) |

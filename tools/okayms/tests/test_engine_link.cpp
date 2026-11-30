@@ -114,7 +114,30 @@ struct Program {
     // Round 44: only standard output is compared (a test that writes to both streams: MinGW's library keeps std::cout's
     // text until the end and okay-ms's does not, so the two streams interleave differently when both go to one file).
     bool stdout_only = false;
+    // Round 46: a line the test prints when it skips cases the system cannot run (test_path_safety's symbolic links).
+    // MinGW's library never makes links; okay-ms's runtime makes them where the system does (okay-winrun from its round
+    // 7; Wine 9 does not). When only the g++ build printed this line, the okay-ms build ran the extra cases: the line
+    // and both "N checks, M failures" lines are left out of the comparison, and the okay-ms build must still report
+    // 0 failures, so a failing extra case still fails (its FAIL line is in the compared text too).
+    std::string skip_marker{};
+    // Round 46: the test prints the framework's "N checks, M failures" line (tests/test_framework.hpp). False for a test
+    // with its own output (test_bmp_writer prints "bmp_writer OK"): then the exit code and the equal text are the checks.
+    bool summary = true;
 };
+
+// The text without the test framework's "N checks, M failures" summary line.
+std::string drop_summary(const std::string& text) {
+    std::string out;
+    size_t from = 0;
+    while (from < text.size()) {
+        size_t end = text.find('\n', from);
+        end = end == std::string::npos ? text.size() : end + 1;
+        const std::string line = text.substr(from, end - from);
+        if (!(line.find(" checks, ") != std::string::npos && line.find(" failures") != std::string::npos)) out += line;
+        from = end;
+    }
+    return out;
+}
 
 // The text without the lines that hold `marker` (none taken out when it is empty).
 std::string drop_lines(const std::string& text, const std::string& marker) {
@@ -169,7 +192,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
             reference_text =
                 drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
             CHECK(tally, code == 0);
-            CHECK(tally, reference_text.find(" 0 failures") != std::string::npos);
+            CHECK(tally, !program.summary || reference_text.find(" 0 failures") != std::string::npos);
             if (code != 0) std::fprintf(stderr, "  %s: g++ exit %d\n%s\n", program.name, code, reference_text.c_str());
             have_reference = true;
         } else {
@@ -210,7 +233,15 @@ void check_program(Tally& tally, const std::string& root, const Program& program
             drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
         CHECK(tally, code == 0);
         if (code != 0) std::fprintf(stderr, "  %s /O%d: exit %d\n%s\n", program.name, level, code, text.c_str());
-        if (have_reference) {
+        if (have_reference && !program.skip_marker.empty() && reference_text.find(program.skip_marker) != std::string::npos &&
+            text.find(program.skip_marker) == std::string::npos) {
+            const std::string ref = drop_summary(drop_lines(reference_text, program.skip_marker));
+            const std::string own = drop_summary(text);
+            CHECK(tally, own == ref && text.find(" 0 failures") != std::string::npos);
+            if (own != ref || text.find(" 0 failures") == std::string::npos)
+                std::fprintf(stderr, "  %s /O%d: output differs from g++ (link cases run by okay-ms only)\n--- okay-cl\n%s--- g++\n%s",
+                             program.name, level, text.c_str(), reference_text.c_str());
+        } else if (have_reference) {
             CHECK(tally, text == reference_text);
             if (text != reference_text)
                 std::fprintf(stderr, "  %s /O%d: output differs from g++\n--- okay-cl\n%s--- g++\n%s", program.name, level,
@@ -330,7 +361,11 @@ int main(int argc, char** argv) {
         // readers (sscanf without std::, atol; the chat test found the range-for record bug and the public-name test the
         // missing string::erase(iterator), r45 found_while_linking).
         check_program(tally, root, {"link_round45", {}, true});
-        check_program(tally, root, {"link_path_safety", {}, true, "tests/test_path_safety.cpp"});
+        {
+            Program paths{"link_path_safety", {}, true, "tests/test_path_safety.cpp"};
+            paths.skip_marker = "symbolic links not available here";
+            check_program(tally, root, paths);
+        }
         check_program(tally, root, {"link_friends_json", {}, true, "tests/test_friends_json.cpp"});
         check_program(tally, root, {"link_member_moderation", {}, true, "tests/test_member_moderation.cpp"});
         check_program(tally, root, {"link_chat_json", {}, true, "tests/test_chat_json.cpp"});
@@ -356,7 +391,9 @@ int main(int argc, char** argv) {
         for (const char* t : {"wind_field", "lightmap", "project_list", "user_reports", "account_data", "bmp_writer",
                               "platform_bmp_writer", "official_game", "official_publish", "project_delete"}) {
             const std::string name = std::string("link_") + t;
-            check_program(tally, root, {name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"});
+            Program p{name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"};
+            p.summary = std::string(t).find("bmp_writer") == std::string::npos;
+            check_program(tally, root, p);
         }
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.

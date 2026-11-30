@@ -2,6 +2,9 @@
 // Moved out of compile.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "compile_internal.hpp"
 
+#include <cmath>
+#include <cstring>
+
 #include <cstdlib>
 
 namespace okayms {
@@ -329,10 +332,81 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
                 }
                 exp10 = exp_neg ? -e : e;
             }
+            // A hexadecimal floating literal (Round 44; [lex.fcon] 1, C++17: 0x1.8p3, 0x1p-762): hexadecimal digits with
+            // an optional point, then p and a decimal power of two (required). The first 16 significant hexadecimal
+            // digits make a 64-bit integer (a digit after them only marks the value as inexact), the host's conversion
+            // of that integer to double rounds it to nearest, and ldexp applies the power. Own simplification: a value
+            // that is subnormal after the power can be rounded twice (once to 53 bits, once by ldexp).
+            bool hex_real = false;
+            double hex_value = 0.0;
+            if (base == 16 && j < text.size() && (text[j] == '.' || text[j] == 'p' || text[j] == 'P') && suf_l == 0 &&
+                !suf_u) {
+                uint64_t mant = 0;
+                int shift = 0;  // a power of two to apply for digits that did not fit or that were after the point
+                int kept = 0;
+                bool sticky = false;
+                bool lead = true;
+                bool frac_part = false;
+                size_t k = i + 2;
+                for (; k < text.size(); ++k) {
+                    const char d = text[k];
+                    if (d == '\'') continue;
+                    if (d == '.' && !frac_part) {
+                        frac_part = true;
+                        continue;
+                    }
+                    int digit = -1;
+                    if (d >= '0' && d <= '9') digit = d - '0';
+                    else if (d >= 'a' && d <= 'f') digit = d - 'a' + 10;
+                    else if (d >= 'A' && d <= 'F') digit = d - 'A' + 10;
+                    else break;
+                    if (lead && digit == 0) {
+                        if (frac_part) shift -= 4;
+                        continue;
+                    }
+                    lead = false;
+                    if (kept < 16) {
+                        mant = (mant << 4) | static_cast<uint64_t>(digit);
+                        ++kept;
+                        if (frac_part) shift -= 4;
+                    } else {
+                        if (digit != 0) sticky = true;
+                        if (!frac_part) shift += 4;
+                    }
+                }
+                if (k < text.size() && (text[k] == 'p' || text[k] == 'P')) {
+                    ++k;
+                    bool neg = false;
+                    if (k < text.size() && (text[k] == '+' || text[k] == '-')) {
+                        neg = text[k] == '-';
+                        ++k;
+                    }
+                    int e = 0;
+                    bool edigits = false;
+                    while (k < text.size() && std::isdigit(static_cast<unsigned char>(text[k]))) {
+                        if (e < 100000) e = e * 10 + (text[k] - '0');
+                        edigits = true;
+                        ++k;
+                    }
+                    if (!edigits) {
+                        *error = "bad number";
+                        return {};
+                    }
+                    if (sticky) mant |= 1;  // below the 53 bits a double keeps, so it only breaks a tie
+                    hex_value = std::ldexp(static_cast<double>(mant), (neg ? -e : e) + shift);
+                    hex_real = true;
+                    real = true;
+                    j = k;
+                }
+            }
             bool as_float = false;
             if (j < text.size() && (text[j] == 'f' || text[j] == 'F')) {
                 real = true;
                 as_float = true;
+                ++j;
+            } else if (real && j < text.size() && (text[j] == 'l' || text[j] == 'L')) {
+                // A long double literal (Round 44, 0.5L): long double is double on Microsoft's x64 (8 bytes, the same
+                // representation, as its documentation of the fundamental types says).
                 ++j;
             }
             if (!any && !real) {
@@ -340,7 +414,19 @@ std::vector<Token> lex(const std::string& text, std::string* error) {
                 return {};
             }
             tok.kind = TNumber;
-            if (real) {
+            if (hex_real) {
+                tok.real = as_float ? 5 : 6;
+                if (as_float) {
+                    const float f = static_cast<float>(hex_value);
+                    uint32_t bits = 0;
+                    std::memcpy(&bits, &f, sizeof bits);
+                    tok.number = bits;
+                } else {
+                    uint64_t bits = 0;
+                    std::memcpy(&bits, &hex_value, sizeof bits);
+                    tok.number = bits;
+                }
+            } else if (real) {
                 // The significand from the literal's digits again, every one of them (Round 40; Round 34 kept 38 and
                 // before that 19), and the power of ten that goes with it.
                 std::string sig;

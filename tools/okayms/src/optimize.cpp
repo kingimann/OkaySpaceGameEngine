@@ -9,6 +9,11 @@ bool address_taken(const Node& node, const std::string& name) {
     if (node.kind == Node::Unary && node.op == TAmp && !node.kids.empty() && node.kids[0].kind == Node::Name &&
         node.kids[0].text == name)
         return true;
+    // &(e, a) (Round 44): the address of a.
+    if (node.kind == Node::Unary && node.op == TAmp && !node.kids.empty() && node.kids[0].kind == Node::Binary &&
+        node.kids[0].op == TComma && node.kids[0].kids.size() == 2 && node.kids[0].kids[1].kind == Node::Name &&
+        node.kids[0].kids[1].text == name)
+        return true;
     for (const Node& kid : node.kids)
         if (address_taken(kid, name)) return true;
     return false;
@@ -17,7 +22,12 @@ bool address_taken(const Node& node, const std::string& name) {
 // The locals a conditional lvalue can name when it is assigned or incremented: `(c ? a : b) += 1` changes a or b
 // through its address ([expr.cond] 4; Round 41, tests/test_brotli.cpp: /O2 put the constant of a in its place, "not an
 // address: a constant").
+// Round 44: the right operand of a comma too (`(f(), x) = 7`, [expr.comma] 1).
 bool ternary_target_names(const Node& target, const std::string& name) {
+    if (target.kind == Node::Binary && target.op == TComma && target.kids.size() == 2) {
+        const Node& side = target.kids[1];
+        return (side.kind == Node::Name && side.text == name) || ternary_target_names(side, name);
+    }
     if (target.kind != Node::Ternary || target.kids.size() != 3) return false;
     for (size_t i = 1; i < 3; ++i) {
         const Node& side = target.kids[i];
@@ -26,6 +36,11 @@ bool ternary_target_names(const Node& target, const std::string& name) {
     return false;
 }
 void forget_ternary_targets(const Node& target, std::map<std::string, uint64_t>* known) {
+    if (target.kind == Node::Binary && target.op == TComma && target.kids.size() == 2) {
+        if (target.kids[1].kind == Node::Name) known->erase(target.kids[1].text);
+        forget_ternary_targets(target.kids[1], known);
+        return;
+    }
     if (target.kind != Node::Ternary || target.kids.size() != 3) return;
     for (size_t i = 1; i < 3; ++i) {
         if (target.kids[i].kind == Node::Name) known->erase(target.kids[i].text);
@@ -166,9 +181,28 @@ void prop_node(Node* node, std::map<std::string, uint64_t>* known, const std::se
         return;
     }
     if (node->kind == Node::Unary && node->op == TAmp && !node->kids.empty() && node->kids[0].kind == Node::Name) return;
+    if (node->kind == Node::Unary && node->op == TAmp && !node->kids.empty() && node->kids[0].kind == Node::Binary &&
+        node->kids[0].op == TComma && node->kids[0].kids.size() == 2) {
+        // &(e, a) (Round 44, `int& r = (f(), y);`): e is read, a keeps its name.
+        prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        Node* right = &node->kids[0].kids[1];
+        if (right->kind == Node::Name) known->erase(right->text);
+        else prop_node(right, known, shadowed, ltypes);
+        return;
+    }
     if (changes_target(*node) && !node->kids.empty() && node->kids[0].kind == Node::Ternary && node->kids[0].kids.size() == 3) {
         // (c ? a : b) op= e: only the condition and e are read; a and b keep their names and are forgotten.
         prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        for (size_t i = 1; i < node->kids.size(); ++i) prop_node(&node->kids[i], known, shadowed, ltypes);
+        forget_ternary_targets(node->kids[0], known);
+        return;
+    }
+    if (changes_target(*node) && !node->kids.empty() && node->kids[0].kind == Node::Binary && node->kids[0].op == TComma &&
+        node->kids[0].kids.size() == 2) {
+        // (e, a) op= v (Round 44): e and v are read; a keeps its name (it is assigned through its address) and is forgotten.
+        prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        if (node->kids[0].kids[1].kind != Node::Name)
+            prop_node(&node->kids[0].kids[1], known, shadowed, ltypes);
         for (size_t i = 1; i < node->kids.size(); ++i) prop_node(&node->kids[i], known, shadowed, ltypes);
         forget_ternary_targets(node->kids[0], known);
         return;

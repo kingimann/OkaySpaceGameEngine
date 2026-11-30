@@ -130,7 +130,8 @@ static void test_printf_two_f(Tally& tally, const std::string& cl, const std::st
     const auto lib = okayms::write_archive(archive);
     CHECK(tally, lib.ok() && write_bytes(dir + "/okayrt.lib", lib.value));
     okayms::Archive kernel;
-    for (const char* name : {"ExitProcess", "GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "HeapFree"}) {
+    for (const char* name : {"ExitProcess", "GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "HeapFree",
+                             "GetCommandLineA"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;

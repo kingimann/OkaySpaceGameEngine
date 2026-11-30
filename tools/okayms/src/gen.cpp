@@ -218,6 +218,13 @@ bool Gen::gen_addr(const Node& node) {
         if (!gen_expr(node)) return false;
         return gen_addr(node.kids[0]);
     }
+    if (node.kind == Node::Binary && node.op == TComma && node.kids.size() == 2) {
+        // (a, b) as an lvalue ([expr.comma] 1: the result is the right operand, an lvalue when it is one; Round 44,
+        // tests/test_browser_script.cpp's `const std::string t = (f(), g(), lines.back().text);`, before "not an
+        // address: a binary operator"): the left operand for its effects, then the right one's address.
+        if (!gen_expr(node.kids[0])) return false;
+        return gen_addr(node.kids[1]);
+    }
     // What the operand was, for the message (Round 30): the survey's "not an address" lines then say where to look.
     std::string what;
     switch (node.kind) {

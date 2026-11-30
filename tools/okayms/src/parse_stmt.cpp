@@ -1737,8 +1737,19 @@ bool Parser::parse_condition(Node* cond, Node* decl, bool* scoped, std::vector<L
                 --depth;
             } else if (depth == 0 && k == TAssign && assign == 0) assign = rp;
         }
-        if (assign > at && tokens[assign - 1].kind == TIdent && rp < tokens.size() && tokens[rp].kind == TRParen) {
-            const std::string name = tokens[assign - 1].text;
+        // The name declared: the word before '=', or the name in `(*name)` of a pointer to a function (Round 44,
+        // shared/OkayThreads.hpp's `if (void (*hook)() = ThreadFinishedHook().load())`; before "expected an expression").
+        std::string fn_ptr_name;
+        if (assign > at && tokens[assign - 1].kind == TRParen)
+            for (size_t k = at; k + 3 < assign; ++k)
+                if (tokens[k].kind == TLParen && tokens[k + 1].kind == TStar && tokens[k + 2].kind == TIdent &&
+                    tokens[k + 3].kind == TRParen) {
+                    fn_ptr_name = tokens[k + 2].text;
+                    break;
+                }
+        if (assign > at && (tokens[assign - 1].kind == TIdent || !fn_ptr_name.empty()) && rp < tokens.size() &&
+            tokens[rp].kind == TRParen) {
+            const std::string name = fn_ptr_name.empty() ? tokens[assign - 1].text : fn_ptr_name;
             *scoped = true;
             push_scope();
             dscopes.emplace_back();

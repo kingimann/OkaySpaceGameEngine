@@ -551,6 +551,24 @@ private:
                 out = sizeOf(e.kids[0]->checked.get());
                 return out > 0;
             }
+            if (e.text == "&" && e.kids.size() == 1 && e.kids[0] && e.kids[0]->kind == Expr::Kind::Member &&
+                e.kids[0]->text == "->" && e.kids[0]->kids.size() == 2 && e.kids[0]->kids[0] && e.kids[0]->kids[1]) {
+                // &((C *)0)->m, the offset of member m (the parser's pointer to data member, T C::*,
+                // kept as offset + 1, [expr.unary.op] p3): a constant, as in a global table
+                // {"maxSpeed", &DetectSettings::maxSpeed}.
+                const Expr* base = e.kids[0]->kids[0].get();
+                const Type* pt = base->kind == Expr::Kind::Cast ? base->ty.get() : nullptr;
+                while (base->kind == Expr::Kind::Cast && !base->kids.empty() && base->kids[0]) base = base->kids[0].get();
+                std::int64_t zero = 1;
+                if (!pt || pt->kind != Type::Kind::Pointer || !pt->inner || !constInt(*base, zero) || zero != 0)
+                    return false;
+                for (const FieldOff& f : layoutOf(pt->inner.get()))
+                    if (f.name == e.kids[0]->kids[1]->text) {
+                        out = f.offset;
+                        return true;
+                    }
+                return false;
+            }
             if (e.kids.empty() || !e.kids[0] || !constInt(*e.kids[0], v)) return false;
             if (e.text == "-") out = static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(v));
             else if (e.text == "+") out = v;
@@ -576,7 +594,14 @@ private:
         }
         case Expr::Kind::Cast: {
             std::int64_t v = 0;
-            if (e.kids.empty() || !e.kids[0] || !e.ty || !isIntish(*e.ty) || !constInt(*e.kids[0], v)) return false;
+            // (also to a pointer to data member, T C::*, which is a number here: offset + 1)
+            const bool memberPtr = e.ty && e.ty->kind == Type::Kind::Pointer && !e.ty->memberOf.empty();
+            if (e.kids.empty() || !e.kids[0] || !e.ty || (!isIntish(*e.ty) && !memberPtr) || !constInt(*e.kids[0], v))
+                return false;
+            if (memberPtr) {
+                out = v;
+                return true;
+            }
             int w = sizeOf(e.ty.get());
             if (e.ty->kind == Type::Kind::Bool) v = v != 0;
             else if (w > 0 && w < 8) {
@@ -839,7 +864,7 @@ private:
                  init->kids[0]->kind == Expr::Kind::Int)
             val = -static_cast<std::int64_t>(init->kids[0]->ival);
         else if (!constInt(*init, val)) {  // (char)27, static_cast<char>('A' + 2): integer constant expressions
-            err(init->line, init->col, "global initializer is not supported");
+            err(init->line, init->col, "global initializer is not supported" + (std::getenv("OKDBG") ? " " + exprStr(*init) : std::string()));
             return;
         }
         putAt(b, off, val, sizeOf(t));
@@ -1732,14 +1757,14 @@ private:
                 return o;
             }
             if (a.op.kind == Operand::Kind::Imm && a.op.imm != std::numeric_limits<std::int64_t>::min())
-                return Val{Operand::number(-a.op.imm), 0, 0};
+                return fit32(Val{Operand::number(-a.op.imm), 0, 0}, e.checked.get(), "neg");
             int dst = fresh();
             Inst in;
             in.op = Inst::Op::Neg;
             in.dst = dst;
             in.a = a.op;
             emit(in);
-            return Val{Operand::vreg(dst), 0, 0};
+            return fit32(Val{Operand::vreg(dst), 0, 0}, e.checked.get(), "neg");
         }
         if (e.text == "!") {
             if (a.op.kind == Operand::Kind::Imm) return Val{Operand::number(a.op.imm == 0 ? 1 : 0), 0, 0};
@@ -1748,14 +1773,14 @@ private:
             return Val{Operand::vreg(dst), 0, 0};
         }
         if (e.text == "~") {
-            if (a.op.kind == Operand::Kind::Imm) return Val{Operand::number(~a.op.imm), 0, 0};
+            if (a.op.kind == Operand::Kind::Imm) return fit32(Val{Operand::number(~a.op.imm), 0, 0}, e.checked.get(), "~");
             int dst = fresh();
             Inst in;
             in.op = Inst::Op::Not;
             in.dst = dst;
             in.a = a.op;
             emit(in);
-            return Val{Operand::vreg(dst), 0, 0};
+            return fit32(Val{Operand::vreg(dst), 0, 0}, e.checked.get(), "~");
         }
         err(e.line, e.col, "not lowered");
         return {};
@@ -1899,7 +1924,27 @@ private:
         return cvtFp(v, v.fpw, -(iw > 8 ? 8 : iw));
     }
 
+    // A value of a 32-bit integer type as its 64-bit register holds it: sign-extended for int,
+    // zero-extended for unsigned int. Arithmetic on such a value is done in 64 bits, so its upper
+    // half is made right here; a later widening (to long or long long, [conv.integral] p2) then
+    // needs nothing: unsigned a = 1, b = 2; long long d = a - b; is 4294967295 ([basic.fundamental]
+    // p2: unsigned arithmetic is modulo 2^32).
+    // Only where the 64-bit result can differ: for unsigned int after +, -, *, <<, ~ and negation
+    // (a carry or borrow past bit 31); for int after << only (1 << 31 is INT_MIN, [expr.shift] p2;
+    // a signed +, - or * whose result fits is already sign-extended, and one that does not fit is
+    // undefined, [expr.pre] p4). &, |, ^, / and >> of extended operands stay extended.
+    Val fit32(Val v, const Type* t, const std::string& op) {
+        if (!t || v.step != 0 || v.fpw || !isIntish(*t) || t->kind == Type::Kind::Long || sizeOf(t) != 4) return v;
+        const bool wraps = op == "+" || op == "-" || op == "*" || op == "<<" || op == "~" || op == "neg";
+        if (!wraps || (!t->unsign && op != "<<")) return v;
+        v.op = narrow(v.op, 4, t->unsign);
+        return v;
+    }
     Val lowerBin(Expr& e) {
+        Val r = lowerBin0(e);
+        return fit32(r, e.checked.get(), e.text);
+    }
+    Val lowerBin0(Expr& e) {
         if (e.kids.size() < 2 || !e.kids[0] || !e.kids[1]) return {};
         Val a = lowerExpr(*e.kids[0]);
         Val b = lowerExpr(*e.kids[1]);

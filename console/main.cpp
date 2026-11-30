@@ -146,7 +146,8 @@ public:
         Fill();
         C::Input pad = PadInput();
         // The on-screen keyboard takes every press while it is open (the screen under it gets none).
-        if (m_kb.IsOpen()) { KeyboardInput(pad); pad = C::Input(); }
+        m_kbThisFrame = m_kb.IsOpen();   // the screen under it reads no keys this frame, even when Done closed it just now
+        if (m_kbThisFrame) { KeyboardInput(pad); pad = C::Input(); }
         // The holds that always get back to the desktop (console/system): Guide, Back + Start, or Esc for 3 s; a short Guide is the menu.
         {
             okay::console::sys::EscapeInput ei;
@@ -321,7 +322,7 @@ private:
         if (const std::tm* lt = std::localtime(&t)) std::strftime(hm, sizeof(hm), "%H:%M", lt);
         host.clock = hm;
         host.unread = m_notes->Unread();
-        host.modal = m_kb.IsOpen();
+        host.modal = m_kb.IsOpen() || m_kbThisFrame;
         host.pageHints = PageHints();
         host.drawPage = [this](ImDrawList* dl, const C::Layout& lo, ImVec2 o, bool focused) {
             C::PageResult r;
@@ -552,6 +553,7 @@ private:
             if (!c.group) { long& v = m_seen.dm[key.substr(2)]; if (c.lastId <= v) return; v = c.lastId; }
             else { long& v = m_seen.group[std::atol(key.c_str() + 2)]; if (c.lastId <= v) return; v = c.lastId; }
             SyncSeen(true);
+            m_notes->MarkRead(okay::console::sys::NotificationKey(okay::feed::Message, key + ":" + std::to_string(c.lastId)));   // no toast for what is on the screen
             const long lastId = c.lastId;
             const bool group = c.group;
             const std::string peer = key.substr(2);
@@ -711,6 +713,7 @@ private:
             C::QueueRow r; r.id = d.id; r.title = d.title; r.status = (int)d.status; r.progress = d.Fraction();
             r.detail = d.total > 0 ? okaydl::HumanBytes(d.received) + " of " + okaydl::HumanBytes(d.total) : okaydl::HumanBytes(d.received);
             if (d.status == okaydl::Status::Downloading) { const std::string left = okaydl::TimeLeftText(okaydl::SecondsLeft(d.received, d.total, d.bytesPerSec)); if (!left.empty()) r.detail += "  \xC2\xB7  " + left; }
+            if (d.status == okaydl::Status::Queued) { const int at = m_queue->PlaceInLine(d.id); r.detail = at == 1 ? "Waiting: next in line" : "Waiting: " + std::to_string(at) + " in line"; }
             if (d.status == okaydl::Status::Done) r.detail = "Ready to play from Home";
             if (d.status == okaydl::Status::Failed) r.detail = "The download stopped. Try again.";
             rows.push_back(r);
@@ -782,6 +785,7 @@ private:
                     case C::QueueAct::Resume: case C::QueueAct::Retry: m_queue->Resume(r.id); m_queueTold.erase(r.id); break;
                     case C::QueueAct::Cancel: m_queue->Cancel(r.id); break;
                     case C::QueueAct::Remove: m_queue->Remove(r.id); break;
+                    case C::QueueAct::MoveToFront: m_queue->MoveToFront(r.id); break;
                 }
                 break;
             default: break;
@@ -1013,6 +1017,7 @@ private:
     C::StorePage m_store;
     C::PageResult m_click;
     okaykb::PadKeyboard m_kb;
+    bool m_kbThisFrame = false;
     enum class KbFor { None, AddFriend, Message } m_kbFor = KbFor::None;
     std::string m_kbKey, m_confirmId;
     std::unique_ptr<C::SocialSync> m_social;

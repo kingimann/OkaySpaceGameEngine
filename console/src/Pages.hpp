@@ -263,7 +263,7 @@ struct QueueRow {
     std::string detail;       ///< "12.4 MB of 35.0 MB · About 3 min left"
 };
 /// The queue's buttons on a row.
-enum class QueueAct : int { Pause, Resume, Cancel, Retry, Remove };
+enum class QueueAct : int { Pause, Resume, Cancel, Retry, Remove, MoveToFront };
 inline const char* QueueActLabel(QueueAct a) {
     switch (a) {
         case QueueAct::Pause: return "Pause";
@@ -271,13 +271,16 @@ inline const char* QueueActLabel(QueueAct a) {
         case QueueAct::Cancel: return "Cancel";
         case QueueAct::Retry: return "Try again";
         case QueueAct::Remove: return "Clear";
+        case QueueAct::MoveToFront: return "Next up";
     }
     return "";
 }
 /// The buttons a row has for its status (okaydl::Status: 0 queued, 1 downloading, 2 done, 3 failed, 4 canceled, 5 paused).
+/// Only a running download can be paused; a waiting one can go first in line ("Next up").
 inline std::vector<QueueAct> QueueActsFor(int status) {
     switch (status) {
-        case 0: case 1: return {QueueAct::Pause, QueueAct::Cancel};
+        case 0: return {QueueAct::MoveToFront, QueueAct::Cancel};
+        case 1: return {QueueAct::Pause, QueueAct::Cancel};
         case 5: return {QueueAct::Resume, QueueAct::Cancel};
         case 3: case 4: return {QueueAct::Retry, QueueAct::Remove};
         default: return {QueueAct::Remove};

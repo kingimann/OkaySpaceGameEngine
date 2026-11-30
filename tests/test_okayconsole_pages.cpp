@@ -141,6 +141,7 @@ int main() {
         s.Step(Press("up")); s.Step(Press("up")); CHECK(s.OnSwitch());
         CHECK(s.Step(Press("left")).cmd == C::PageCmd::SwitchView && s.CurrentView() == C::StorePage::Browse);
         CHECK(C::QueueActsFor(2).size() == 1 && C::QueueActsFor(2)[0] == C::QueueAct::Remove);
+        CHECK(C::QueueActsFor(0)[0] == C::QueueAct::MoveToFront && C::QueueActsFor(0)[1] == C::QueueAct::Cancel);   // only a running one pauses
         CHECK(std::string(C::QueueStatusText(5)) == "Paused");
     }
 

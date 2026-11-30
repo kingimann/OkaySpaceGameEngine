@@ -80,6 +80,12 @@ int main() {
         CHECK(WaitFor(q, a, D::Status::Downloading) && WaitFor(q, b, D::Status::Downloading));
         q.Pump(100.0);
         CHECK(StatusOf(q, c) == D::Status::Queued);   // only two at once; C waits its turn
+        {   // another waits behind C, then goes first in line
+            const int w = q.Add("https://h/w.zip", "Game W");
+            CHECK(q.PlaceInLine(c) == 1 && q.PlaceInLine(w) == 2 && q.PlaceInLine(a) == 0);
+            CHECK(q.MoveToFront(w) && q.PlaceInLine(w) == 1 && q.PlaceInLine(c) == 2 && !q.MoveToFront(a));
+            CHECK(q.MoveToFront(c) && q.Cancel(w) && StatusOf(q, w) == D::Status::Cancelled);
+        }
         // A finishes: the file is in place, C starts.
         fake.Set("https://h/a.zip", 1);
         CHECK(WaitFor(q, a, D::Status::Done));

@@ -78,6 +78,9 @@ public:
     bool Pause(int id);    ///< Queued or Downloading -> Paused
     bool Resume(int id);   ///< Paused / Failed / Cancelled -> Queued (from the beginning)
     bool Remove(int id);   ///< forget a finished or paused one (waits for its worker)
+    bool MoveToFront(int id);   ///< a waiting one goes first in line (it starts when a place is free)
+    /// A waiting item's place in line (1 = next), 0 when it is not waiting.
+    int PlaceInLine(int id) const;
     void ClearFinished();
     std::vector<View> Items() const;
     bool Find(int id, View& out) const;

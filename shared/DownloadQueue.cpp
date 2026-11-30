@@ -282,6 +282,28 @@ bool Queue::Remove(int id) {
     if (th) okay::thr::WaitThread(th, nullptr);
     return true;
 }
+bool Queue::MoveToFront(int id) {
+    Lock l(mutex_);
+    for (auto it = items_.begin(); it != items_.end(); ++it) {
+        if ((*it)->v.id != id) continue;
+        if ((*it)->v.status != Status::Queued) return false;
+        auto d = *it;
+        items_.erase(it);
+        items_.insert(items_.begin(), d);   // Pump starts waiting items in list order
+        return true;
+    }
+    return false;
+}
+int Queue::PlaceInLine(int id) const {
+    Lock l(mutex_);
+    int n = 0;
+    for (const auto& d : items_) {
+        if (d->v.status != Status::Queued) continue;
+        ++n;
+        if (d->v.id == id) return n;
+    }
+    return 0;
+}
 void Queue::ClearFinished() {
     std::vector<okay::thr::Thread*> wait;
     {

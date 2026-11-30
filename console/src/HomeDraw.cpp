@@ -402,7 +402,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     }
 
     // ---- The hints ----
-    for (std::size_t i = 0; i < lo.hintItems.size() && i < hints.size(); ++i) {
+    for (std::size_t i = 0; !host.modal && i < lo.hintItems.size() && i < hints.size(); ++i) {   // the keyboard shows only its own hints
         const L::Rect r = Off(lo.hintItems[i], o);
         DrawHint(dl, pen, host, hints[i], P(r), r.h, s.hintPx, true);
     }

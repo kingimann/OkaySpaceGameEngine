@@ -33,7 +33,7 @@ void Avatar(ImDrawList* dl, const Pen& pen, ImVec2 c, float d, const std::string
     const ImVec4 col = okaycover::NameColor(name);
     dl->AddCircleFilled(c, d * 0.5f, okaytheme::U32(col), 40);
     const std::string ini = okayfriends::Initials(name);
-    pen.Text(dl, px, ImVec2(c.x - pen.Width(ini, px) * 0.5f, c.y - px * 0.6f), okaytheme::OnColorU32(1.0f), ini);
+    pen.Text(dl, px, ImVec2(c.x - pen.Width(ini, px) * 0.5f, c.y - px * 0.6f), OnAccent(col), ini);   // dark letters on a light colour
 }
 ImU32 PresenceU32(okayfriends::Presence p) {
     switch (p) {
@@ -335,8 +335,8 @@ PageResult DrawStore(ImDrawList* dl, const Layout& lo, ImVec2 o, StorePage& page
     page.SetColumns(g.cols);
     // The switch: Browse | Downloads (n)
     {
-        int active = 0; for (const QueueRow& q : page.Queue()) if (q.status == 0 || q.status == 1 || q.status == 5) ++active;
-        const std::string dlLabel = active ? "Downloads  \xC2\xB7  " + std::to_string(active) : std::string("Downloads");
+        const int rows = (int)page.Queue().size();   // the number of rows the Downloads list shows
+        const std::string dlLabel = rows ? "Downloads  \xC2\xB7  " + std::to_string(rows) : std::string("Downloads");
         const L::Rect rs[2] = {g.browse, g.downloads};
         const std::string labels[2] = {"Browse", dlLabel};
         for (int i = 0; i < 2; ++i) {

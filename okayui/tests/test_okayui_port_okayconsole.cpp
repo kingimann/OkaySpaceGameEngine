@@ -168,7 +168,7 @@ int main() {
         items[1].state = C::ItemState::Downloading; items[1].progress = 0.35f; items[3].state = C::ItemState::Installed; items[4].state = C::ItemState::Update;
         sp.SetItems(items);
         C::QueueRow q1; q1.id = 1; q1.title = "Crystal Caverns"; q1.status = 1; q1.progress = 0.35f; q1.detail = "13.0 MB of 36.7 MB  \xC2\xB7  About 1 min left";
-        C::QueueRow q2; q2.id = 2; q2.title = "Neon Drift"; q2.status = 0; q2.detail = "--";
+        C::QueueRow q2; q2.id = 2; q2.title = "Neon Drift"; q2.status = 0; q2.detail = "Waiting: next in line";
         C::QueueRow q3; q3.id = 3; q3.title = "Tiny Farm"; q3.status = 5; q3.progress = 0.4f; q3.detail = "4.2 MB of 9.8 MB";
         C::QueueRow q4; q4.id = 4; q4.title = "Sky Courier"; q4.status = 3; q4.progress = 0.1f; q4.detail = "The download stopped. Try again.";
         sp.SetQueue({q1, q2, q3, q4});
@@ -215,6 +215,7 @@ int main() {
             Sim s(sz.first, sz.second);
             s.Move(-10, -10);
             C::ResetAnimations();
+            fp.FocusLine(0); mp.FocusConversation(0);   // each size starts from the top of the lists
             m.FocusPage(C::Section::Friends);
             s.Frames(3, ui2);
             CHECK(press2("down", s).cmd == C::PageCmd::Moved);   // the request

@@ -2729,6 +2729,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - keyframes (15.5)
 - KeyFromName (8.1)
 - Keys (8.1.1)
+- Keys only from our own window (OkayInput stage 1, 2026-11-29) (8.1.6)
 - kick (16.6, 17.4, 17.8, 39.1)
 - Kick filing (39.1.6)
 - Kick reports (16.5.4)

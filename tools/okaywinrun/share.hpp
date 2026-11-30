@@ -40,9 +40,16 @@ void ShareRemove(uint64_t token);
 void ShareLockAcquire();
 void ShareLockRelease();
 struct ShareGuard {
-    ShareGuard() { ShareLockAcquire(); }
-    ~ShareGuard() { ShareLockRelease(); }
+    explicit ShareGuard(bool take = true) : held(take) { if (held) ShareLockAcquire(); }
+    ~ShareGuard() { if (held) ShareLockRelease(); }
+    ShareGuard(const ShareGuard&) = delete;
+    ShareGuard& operator=(const ShareGuard&) = delete;
+    bool held;
 };
+// Whether an open of `path` takes part in sharing and may hold ShareLock() while it opens: a file, a folder, or a name
+// that is not there yet. Not a device or a FIFO, whose open can wait for another thread (that would then wait for the
+// lock).
+bool ShareablePath(const char* path);
 // Whether the file at `path` (not following a final link) may be deleted or renamed: no open of it withholds
 // FILE_SHARE_DELETE. True for a file that is not there.
 bool ShareAllowsDelete(const char* path);

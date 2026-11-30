@@ -317,7 +317,7 @@ HANDLE OpenFile(const std::string& path, DWORD access, DWORD share, DWORD dispos
     const bool wantWrite = access & (kGenericWrite | kGenericAll | kFileWriteData | kFileAppendData);
     const bool deleteOnClose = (flags & kFlagDeleteOnClose) != 0;
     const uint32_t shareAccess = ShareAccessOf(access) | (deleteOnClose ? kShareDelete : 0);
-    ShareGuard guard;  // no other thread opens this file between the sharing check and the record
+    ShareGuard guard(ShareablePath(path.c_str()));  // no other thread opens this file between the check and the record
     struct stat st;
     if ((flags & kFlagOpenReparsePoint) && lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
         // The link itself: a descriptor that names it (for its information, times and deleting), not one to read.

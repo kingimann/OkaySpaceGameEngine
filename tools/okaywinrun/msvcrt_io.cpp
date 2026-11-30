@@ -107,7 +107,7 @@ int OpenFd(const std::string& linuxPath, int msFlags, int permission, int shflag
     const mode_t mode = (permission & 0x80) ? 0666 : 0444;
     const uint32_t access = (msFlags & 3) == kOWrOnly ? kShareWrite : (msFlags & 3) == kORdWr ? kShareRead | kShareWrite : kShareRead;
     const uint32_t share = ShareOfMsvcrtFlag(shflag);
-    ShareGuard guard;  // the sharing check, the open and its record together
+    ShareGuard guard(ShareablePath(linuxPath.c_str()));  // the sharing check, the open and its record together
     struct stat st;
     if (!(msFlags & kOExcl) && stat(linuxPath.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
         !ShareFits(st.st_dev, st.st_ino, access, share)) {

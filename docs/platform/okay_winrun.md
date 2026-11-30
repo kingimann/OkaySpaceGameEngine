@@ -19,6 +19,16 @@ CreateProcess, STARTUPINFO and PROCESS_INFORMATION, "Parsing C command-line argu
 RtlGetVersion and OSVERSIONINFOEXW, GetVolumePathName, GetDriveType, GetTempFileName, GetKeyState, VkKeyScanEx,
 MapVirtualKeyEx and "Virtual-Key Codes", "Recognized environment variables", and "Format specification fields: scanf and
 wscanf functions"; for the Linux side the man pages of fork, execve, waitpid, pipe2, close_range and process_vm_readv.
+Round 7 added, from the same kind of source: Microsoft's pages "Creating and Opening Files" (the sharing table) and
+CreateFileW's dwShareMode and FILE_FLAG_OPEN_REPARSE_POINT, DeleteFileW, MoveFileExW (MOVEFILE_COPY_ALLOWED,
+MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_WRITE_THROUGH), ReplaceFileW and its ERROR_UNABLE_TO_* codes, _sopen / _wsopen and
+the _SH_* share flags, LockFile, LockFileEx, UnlockFile, UnlockFileEx and OVERLAPPED, ReadFile / WriteFile ("Considerations
+for working with synchronous file handles", "Testing for the End of a File"), CreateSymbolicLinkW, FILE_ATTRIBUTE_REPARSE_POINT,
+IO_REPARSE_TAG_SYMLINK and WIN32_FIND_DATAW's dwReserved0, GetFinalPathNameByHandleW (FILE_NAME_* and VOLUME_NAME_*),
+RmStartSession, RmRegisterResources, RmGetList, RM_PROCESS_INFO and RmEndSession, WinVerifyTrust, WINTRUST_DATA,
+WINTRUST_FILE_INFO and the TRUST_E_* values, ShellExecuteExW and SHELLEXECUTEINFOW, WinHttpAddRequestHeaders, CreateMutex's
+named objects, CREATE_SUSPENDED and ResumeThread, PeekNamedPipe; "PE Format" (the certificate table, data directory 4);
+for the Linux side the man pages of fcntl (open file description locks), tee, readlink and symlink, and proc(5).
 
 ## Use it
 
@@ -181,6 +191,15 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   the 0xE0 prefix for them (Wine gives 0x48).
 - `system()` runs its command with Linux's `/bin/sh -c` (there is no `cmd.exe`; Wine runs its own). Simple commands
   (`exit 3`, running a program) mean the same; `cmd.exe`'s own commands and quoting do not.
+- (Round 7) Byte-range locks keep other handles' `ReadFile` and `WriteFile` out (`ERROR_LOCK_VIOLATION`), as Microsoft
+  documents; Wine 9 does not enforce them. Unlocking a range that was not locked gives `ERROR_NOT_LOCKED` (Wine:
+  `ERROR_LOCK_VIOLATION`).
+- (Round 7) `ReplaceFileW` without a backup name replaces the file (Wine 9 fails it).
+- (Round 7) `CreateSymbolicLinkW` makes a real link (a Linux symbolic link), and `GetFileAttributesW`, `FindFirstFileW` and
+  `FILE_FLAG_OPEN_REPARSE_POINT` show it as one; Wine 9 reports success and makes nothing.
+- (Round 7) The Restart Manager lists the processes that hold a file (read from Linux's `/proc`); Wine 9's lists none and
+  gives an empty session key.
+- (Round 7) `MOVEFILE_DELAY_UNTIL_REBOOT` is refused with `ERROR_NOT_SUPPORTED`: there is no restart to do it at.
 - When the Linux environment lacks them, okay-winrun sets Windows' standard variables at start: `USERPROFILE` (the home
   folder), `APPDATA` (`~/.config`), `LOCALAPPDATA` (`~/.local/share`), `TEMP` / `TMP`, `SystemRoot`, `windir`,
   `USERNAME`, `COMPUTERNAME`, `OS`. Wine points them at folders in its prefix (`C:\users\NAME\AppData\...`).
@@ -471,10 +490,18 @@ Not started: nothing of this is written yet. The shader translator is the larges
 - The C runtime has no locales other than "C". A program that calls a missing function stops with the "does not have
   yet" message. A wide stream in Unicode mode (`_O_U16TEXT`) is read one byte per character by `fwscanf`.
 - Processes (round 6): only Windows programs start (a Linux program or a `.bat` file gets `ERROR_BAD_EXE_FORMAT`);
-  exit codes keep only their low 8 bits (Linux's); `CREATE_SUSPENDED` starts the program at once; only the three
-  standard handles reach a child; `PeekNamedPipe` gives the byte count but no bytes; process attribute lists are
-  accepted and ignored; `system` uses `/bin/sh`, not `cmd.exe`. Named mutexes are not shared between processes, and an
-  owner that ends without releasing is not detected (no `WAIT_ABANDONED`).
+  exit codes keep only their low 8 bits (Linux's); only the three standard handles reach a child; process attribute
+  lists are accepted and ignored; `system` uses `/bin/sh`, not `cmd.exe`. Round 7: `CREATE_SUSPENDED` now waits for
+  `ResumeThread` (a suspended child whose handles are all closed ends, where Windows would keep it suspended);
+  `PeekNamedPipe` copies the bytes; that a named mutex exists is seen by other okay-winrun processes, but owning and
+  waiting on it are not shared between processes, and an owner that ends without releasing is not detected (no
+  `WAIT_ABANDONED`).
+- File sharing (round 7): share modes and `FILE_SHARE_DELETE` are checked between the handles and C runtime descriptors
+  of one process only; another okay-winrun process does not see them (byte-range locks it does see). Locks keep out
+  `ReadFile` and `WriteFile` but not the C runtime's `_read` / `_write` / `fread` / `fwrite`. A Linux symbolic link has
+  no kind of its own, so a link is a folder link when it points at a folder, whatever `SYMBOLIC_LINK_FLAG_DIRECTORY`
+  said. `WinVerifyTrust` never says a file is trusted: an unsigned program gets `TRUST_E_NOSIGNATURE`, a signed one
+  `TRUST_E_PROVIDER_UNKNOWN` (there is no Authenticode check). `RmShutdown` / `RmRestart` are not there.
 - Fibers (round 6): a fiber's floating-point state beyond MXCSR and the x87 control word is not switched; fiber local
   storage (`FlsAlloc`) is not tied to fibers.
 - The editor (round 6), not done or unverified: only on Xvfb with software OpenGL (about 5 frames a second); Ctrl+A in

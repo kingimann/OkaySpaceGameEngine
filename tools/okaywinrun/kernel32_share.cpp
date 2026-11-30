@@ -97,6 +97,12 @@ uint32_t ShareAccessOf(uint32_t m) {
     return a;
 }
 
+bool ShareablePath(const char* path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return true;
+    return S_ISREG(st.st_mode) || S_ISDIR(st.st_mode);
+}
+
 void ShareLockAcquire() { ShareMutex().lock(); }
 void ShareLockRelease() { ShareMutex().unlock(); }
 

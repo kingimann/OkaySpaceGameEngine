@@ -344,6 +344,8 @@ int main() {
         engineDiff("tests/progs_cpp_multi/later25_main.cpp", "tests/progs_cpp_multi/later25_def.cpp");
         // Round 40: static locals of functions in two files, one in an inline function of a header.
         engineDiff("tests/progs_cpp_multi/statics40_main.cpp", "tests/progs_cpp_multi/statics40_b.cpp");
+        // Round 41: namespace-scope constants of a header two files include (internal linkage).
+        engineDiff("tests/progs_cpp_multi/link41_main.cpp", "tests/progs_cpp_multi/link41_b.cpp");
         // Round 40: four of the engine's own unit tests, with the engine files each needs (the closure
         // tools/okaycc/enginetests.py found); test_browser_css guards the conditional-lvalue fix.
         engineDiffFiles({"../../tests/test_base64.cpp"});
@@ -352,6 +354,10 @@ int main() {
         engineDiffFiles({"../../tests/test_browser_css.cpp", "../../engine/src/Browser/Html.cpp",
                          "../../engine/src/Browser/Encoding.cpp", "../../engine/src/Browser/Layout.cpp",
                          "../../engine/src/Browser/Css.cpp"});
+        // Round 41: two that crashed with round 40 (a pair<std::string, Value> member built by
+        // assignment inside json::Value; a switch condition's temporary in AccountService).
+        engineDiffFiles({"../../tests/test_chat_json.cpp"});
+        engineDiffFiles({"../../tests/test_blocks_privacy.cpp"});
     }
     if (files == 0) {
         std::fprintf(stderr, "FAIL no programs\n");

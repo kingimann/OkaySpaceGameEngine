@@ -1,0 +1,9 @@
+#include "link41.hpp"
+
+int FromB() {
+    Counter() += 10;
+    Pool<int>::live += 5;
+    Pool<int>::label += "+b";
+    return Counter() + (int)geo::scene_build::kName.size() + (int)geo::scene_build::kTable[2];
+}
+float PiB() { return geo::scene_build::kPi * 2.0f; }

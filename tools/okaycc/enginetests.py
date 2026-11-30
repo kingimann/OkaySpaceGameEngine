@@ -187,12 +187,10 @@ def main():
         work = tempfile.mkdtemp(prefix='okayet_', dir=out)
         try:
             tobj = os.path.join(work, 't.o')
-            # The definition CMake gives the tests that read the repository's files (tests/CMakeLists.txt),
-            # through a wrapper both compilers read (okay-cc has no -D yet).
-            wrap = os.path.join(work, name + '.cpp')
-            with open(wrap, 'w') as w:
-                w.write('#define OKAY_SOURCE_DIR "%s"\n#include "%s"\n' % (ROOT, os.path.join(ROOT, test)))
-            rc, _, err = run([a.okaycc, '--obj', tobj] + INC + ['-I', a.okayinc, wrap], cpu=a.cpu)
+            # The definition CMake gives the tests that read the repository's files (tests/CMakeLists.txt).
+            define = ['-D', 'OKAY_SOURCE_DIR="%s"' % ROOT]
+            wrap = os.path.join(ROOT, test)
+            rc, _, err = run([a.okaycc, '--obj', tobj] + define + INC + ['-I', a.okayinc, wrap], cpu=a.cpu)
             if rc != 0:
                 first = err.decode('utf-8', 'replace').strip().splitlines()[:1]
                 report('COMPILE', test, first[0] if first else 'exit %d (time or memory)' % rc)
@@ -245,7 +243,7 @@ def main():
                 report('GCC', test, gfail)
                 return
             gccb = os.path.join(work, 'gccb')
-            rc, _, err = run(['g++', '-std=c++17', '-O0', '-w', '-o', gccb] + INC + [wrap] + gobjs + ['-lm', '-lpthread'],
+            rc, _, err = run(['g++', '-std=c++17', '-O0', '-w', '-o', gccb] + define + INC + [wrap] + gobjs + ['-lm', '-lpthread'],
                              cpu=600, mem=0)
             if rc != 0:
                 report('GCC', test, err.decode('utf-8', 'replace').strip().splitlines()[-1][:200] if err else 'link')

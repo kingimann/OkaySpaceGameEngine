@@ -7812,6 +7812,21 @@ private:
 
     std::set<std::string> voidRv_;  // hidden return values (__rvN) of a void call: dropped
     int stmtLine_ = 0;  // the line of the statement being checked (for OKDBG messages)
+    // The cases of a switch, in order: one default at most, integer case values, each body.
+    void checkCases(std::vector<std::unique_ptr<Stmt>>& cases) {
+        bool sawDef = false;
+        for (auto& cs : cases) {
+            if (!cs || cs->kind != Stmt::Kind::Case) continue;
+            if (!cs->expr) {
+                if (sawDef) err(cs->line, cs->col, "more than one default");
+                sawDef = true;
+            } else {
+                ET v = checkExpr(*cs->expr);
+                if (!v.bad && (!v.type || !isIntish(*v.type))) err(cs->line, cs->col, "case value is not an integer");
+            }
+            if (cs->body) checkStmt(*cs->body);
+        }
+    }
     void checkStmt(Stmt& s) {
         stmtLine_ = s.line;
         // Kept results (memo_) are only for the statement being checked.
@@ -8138,21 +8153,58 @@ private:
             break;
         case Stmt::Kind::Switch: {
             if (!s.expr) break;
+            std::vector<TempInfo> outer = std::move(temps_);
+            temps_.clear();
             ET c = decay(checkExpr(*s.expr));
+            std::vector<TempInfo> condTemps = std::move(temps_);
+            temps_ = std::move(outer);
             if (!c.bad && (!c.type || !isIntish(*c.type))) err(s.line, s.col, "switch value is not an integer");
-            ++switches_;
-            bool sawDef = false;
-            for (auto& cs : s.stmts) {
-                if (!cs || cs->kind != Stmt::Kind::Case) continue;
-                if (!cs->expr) {
-                    if (sawDef) err(cs->line, cs->col, "more than one default");
-                    sawDef = true;
-                } else {
-                    ET v = checkExpr(*cs->expr);
-                    if (!v.bad && (!v.type || !isIntish(*v.type))) err(cs->line, cs->col, "case value is not an integer");
-                }
-                if (cs->body) checkStmt(*cs->body);
+            if (!condTemps.empty() && !c.bad && c.type) {
+                // The condition's temporaries (switch (Load(dir).kind)) die at the end of the
+                // condition, a full-expression ([stmt.select] p2, [class.temporary] p4), before any
+                // case runs: { decls; T c = cond; dtors; switch (c) .. }. They were left to the
+                // statement around the switch, so a return inside it skipped them (an exception
+                // record left on the stack) and a break destroyed them twice.
+                Expr at;
+                at.line = s.line;
+                at.col = s.col;
+                at.file = s.file;
+                auto inner = std::make_unique<Stmt>();
+                inner->kind = Stmt::Kind::Switch;
+                inner->line = s.line;
+                inner->col = s.col;
+                inner->file = s.file;
+                std::string cv = "__cc" + std::to_string(tempN_++);
+                inner->expr = mkName(cv, at);
+                inner->expr->checked = cloneType(*c.type);
+                inner->stmts = std::move(s.stmts);
+                std::vector<std::unique_ptr<Stmt>> parts;
+                declareTemps(parts, condTemps);
+                auto d = std::make_unique<Decl>();
+                d->name = cv;
+                d->line = s.line;
+                d->col = s.col;
+                d->file = s.file;
+                d->type = cloneType(*c.type);
+                d->init = std::move(s.expr);
+                auto ds = std::make_unique<Stmt>();
+                ds->kind = Stmt::Kind::Decl;
+                ds->line = s.line;
+                ds->col = s.col;
+                ds->decl = std::move(d);
+                parts.push_back(std::move(ds));
+                for (auto& dt : dtorStmts(condTemps, s.line, s.col, s.file)) parts.push_back(std::move(dt));
+                ++switches_;
+                checkCases(inner->stmts);
+                --switches_;
+                parts.push_back(std::move(inner));
+                s.kind = Stmt::Kind::Block;
+                s.stmts = std::move(parts);
+                s.expr.reset();
+                break;
             }
+            ++switches_;
+            checkCases(s.stmts);
             --switches_;
             break;
         }

@@ -144,8 +144,14 @@ private:
         return m ? off + (al - m) : off;
     }
 
+    // A type's alignment; alignas(N) written on a declaration (Type::alignAs, [dcl.align] p5) makes
+    // it stricter, never weaker.
     static int alignOf(const Type* t) {
         if (!t) return 1;
+        const int a = alignOfType(t);
+        return t->alignAs > a ? t->alignAs : a;
+    }
+    static int alignOfType(const Type* t) {
         switch (t->kind) {
         case Type::Kind::Char: return 1;
         case Type::Kind::Short: return 2;

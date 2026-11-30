@@ -229,6 +229,20 @@ int main() {
         check("expansion bomb", bomb, "", "macro expansion is too long");
     }
 
+    {
+        // Round 41: -D and -U (okay-cc's command line): object-like macros defined before the file,
+        // value 1 when none is given; -U removes one (here a predefined one). A #define in the
+        // file of the same name with the same replacement list is no redefinition error.
+        okaycc::setCommandLineMacros({{"OKAY_SOURCE_DIR", "\"/src/okay\""}, {"LEVEL", "2 + 3"}, {"FLAG", "1"}},
+                                     {"__linux__"});
+        check("-D and -U",
+              "#define LEVEL 2 + 3\nconst char *d = OKAY_SOURCE_DIR; int l = LEVEL; int f = FLAG;\n"
+              "#ifdef __linux__\nint linux;\n#endif\n",
+              "const char * d = \"/src/okay\" ; int l = 2 + 3 ; int f = 1 ;\n", nullptr);
+        okaycc::setCommandLineMacros({}, {});
+        check("no -D after", "#ifdef FLAG\nint f;\n#endif\nint g;\n", "int g ;\n", nullptr);
+    }
+
     okaycc_test::gPass += gOk;
     std::printf("preproc: %d passed, %d failed\n", okaycc_test::gPass, okaycc_test::gFail);
     return okaycc_test::gFail == 0 ? 0 : 1;

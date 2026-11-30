@@ -75,8 +75,8 @@ int main() {
         Time::Step(2.0f);                       // the process has run for two seconds before this Play
         Game::BeginSession();                   // what the editor's Play, the player's scene start and GameLoop::BeginSession call
         Okay o("float st; float sut; float sfc; float tm; float udt; float ut; float fd; float dl;\n"
-               "void Update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount; tm = Time.time;\n"
-               "                udt = Time.unscaledDeltaTime; ut = Time.unscaledTime; fd = Time.fixedDeltaTime; dl = Time.deltaTime; }");
+               "void on_update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount; tm = Okay.Time.since_start();\n"
+               "                udt = Okay.Time.real_delta(); ut = Time.unscaledTime; fd = Okay.Time.step_delta(); dl = Okay.Time.delta(); }");
         CHECK(o.ok);
         Time::SetTimeScale(0.5f);
         o.Frame(0.25f);
@@ -111,7 +111,7 @@ int main() {
         Fresh();
         Game::BeginSession();
         Okay o("float r1; float r2; float r3; float r4; float r5; bool r6; float r7;\n"
-               "void Update() { r1 = session_time(); r2 = session_unscaled_time(); r3 = session_frame_count(); r4 = unscaled_dt(); r5 = fps(); r6 = is_paused(); r7 = hitch_count(); }");
+               "void on_update() { r1 = session_time(); r2 = session_unscaled_time(); r3 = session_frame_count(); r4 = unscaled_dt(); r5 = fps(); r6 = is_paused(); r7 = hitch_count(); }");
         CHECK(o.ok);
         Time::SetTimeScale(0.25f);
         o.Frame(0.1f);
@@ -136,7 +136,7 @@ int main() {
         GameLoop loop(opt);
         loop.BeginSession();
         CHECK(GameLoop::Current() != &loop);        // nothing has run on this one yet
-        Okay o("float fp; float hc;\nvoid Update() { fp = Time.fps; hc = Time.hitchCount; }");
+        Okay o("float fp; float hc;\nvoid on_update() { fp = Time.fps; hc = Time.hitchCount; }");
         CHECK(o.ok);
         loop.OnUpdate = [&](float) { o.scene.Update(Time::DeltaTime()); };
         for (int i = 0; i < 40; ++i) loop.BeginFrame(0.02);
@@ -160,9 +160,9 @@ int main() {
         Game::BeginSession();
         Okay o("bool a; bool b; bool c;\n"
                "void Dialogue() { push_pause(\"dialogue\"); }\n"
-               "void Shop() { Time.PushPause(\"shop\"); }\n"
-               "void CloseDialogue() { a = pop_pause(\"dialogue\"); b = is_paused_by(\"shop\"); c = Time.PopPause(\"nothing\"); }\n"
-               "void CloseShop() { Time.PopPause(\"shop\"); }");
+               "void Shop() { push_pause(\"shop\"); }\n"
+               "void CloseDialogue() { a = pop_pause(\"dialogue\"); b = is_paused_by(\"shop\"); c = pop_pause(\"nothing\"); }\n"
+               "void CloseShop() { pop_pause(\"shop\"); }");
         CHECK(o.ok);
         o.sc->VM()->CallEvent("Dialogue");
         o.sc->VM()->CallEvent("Shop");
@@ -178,8 +178,8 @@ int main() {
         CHECK(!Game::Paused());
 
         Typed t("    public bool held; public bool popped;\n"
-                "    public void Open() { Time.PushPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n"
-                "    public void Close() { popped = Time.PopPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n");
+                "    public void Open() { push_pause(\"menu\"); held = is_paused_by(\"menu\"); }\n"
+                "    public void Close() { popped = pop_pause(\"menu\"); held = is_paused_by(\"menu\"); }\n");
         CHECK(t.ok);
         Game::PushPause("cutscene");
         t.sc->VM()->CallEvent("Open");
@@ -194,12 +194,12 @@ int main() {
     {
         Fresh();
         Game::BeginSession();
-        Okay o("void Start() { hit_stop(0.2); }\n"
-               "void Update() { }\n"
+        Okay o("void on_start() { hit_stop(0.2); }\n"
+               "void on_update() { }\n"
                "void Slow() { slow_motion(0.25, 3); }\n"
                "void Ramp() { ramp_timescale(0.5, 2); }\n"
                "void Hit2() { hit_stop(0.1, 0.5); }\n"
-               "void Dotted() { Time.HitStop(0.3, 0.1); Time.SlowMotion(0.5, 4); Time.RampTimeScale(2, 1); }");
+               "void Dotted() { Okay.Time.hit_stop(0.3, 0.1); slow_motion(0.5, 4); ramp_timescale(2, 1); }");
         CHECK(o.ok);
         CHECK(Time::HitStopActive());                      // hit_stop(0.2): a freeze frame
         CHECK_NEAR(Time::HitStopRemaining(), 0.2, 1e-6);
@@ -235,12 +235,12 @@ int main() {
         const std::string src =
             "    public float st; public float sut; public int sfc; public float udt; public float ut; public float fps;\n"
             "    public bool paused; public int hitches; public float tm;\n"
-            "    void Update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
-            "                    udt = Time.unscaledDeltaTime; ut = Time.unscaledTime; fps = Time.fps; paused = Time.paused;\n"
-            "                    hitches = Time.hitchCount; tm = Time.time; }\n"
-            "    public void Hit() { Time.HitStop(0.2, 0.0); }\n"
-            "    public void Slow() { Time.SlowMotion(0.25, 3.0); }\n"
-            "    public void Ramp() { Time.RampTimeScale(0.5, 2.0); }\n";
+            "    void on_update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
+            "                    udt = Okay.Time.real_delta(); ut = Time.unscaledTime; fps = Time.fps; paused = Time.paused;\n"
+            "                    hitches = Time.hitchCount; tm = Okay.Time.since_start(); }\n"
+            "    public void Hit() { Okay.Time.hit_stop(0.2, 0.0); }\n"
+            "    public void Slow() { slow_motion(0.25, 3.0); }\n"
+            "    public void Ramp() { ramp_timescale(0.5, 2.0); }\n";
         NextScriptVM vm;
         const auto diags = vm.ValidateAll("class T : Behaviour {\n" + src + "\n}\n");
         int errors = 0;
@@ -290,8 +290,8 @@ int main() {
 
     // ---- the binding table lists them (this is what the visual-script nodes and docs/engine_api.md are generated from) --------
     {
-        for (const char* n : {"Time.sessionTime", "Time.sessionUnscaledTime", "Time.sessionFrameCount", "Time.unscaledDeltaTime", "Time.unscaledTime",
-                              "Time.fps", "Time.hitchCount", "Time.paused", "Time.time", "Time.HitStop/2", "Time.SlowMotion/2", "Time.RampTimeScale/2", "Time.PushPause/1", "Time.PopPause/1", "Time.IsPausedBy/1"}) {
+        for (const char* n : {"Time.sessionTime", "Time.sessionUnscaledTime", "Time.sessionFrameCount", "Okay.Time.real_delta()", "Time.unscaledTime",
+                              "Time.fps", "Time.hitchCount", "Time.paused", "Okay.Time.since_start()", "Time.HitStop/2", "Time.SlowMotion/2", "Time.RampTimeScale/2", "Time.PushPause/1", "Time.PopPause/1", "Time.IsPausedBy/1"}) {
             const vs::VsApiEntry* e = vs::VsApiFind(n);
             CHECK(e != nullptr);
             if (!e) std::printf("  no node %s\n", n);

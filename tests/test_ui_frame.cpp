@@ -492,7 +492,7 @@ int main() {
         ConvertToUIFrame(g);
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         ctrl->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  ui_set_rotation(\"Panel\", 90);\n"
             "  ui_set_scale(\"Panel\", 2, 0.5);\n"
             "  rot = ui_get_rotation(\"Panel\");\n"

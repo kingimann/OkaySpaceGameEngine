@@ -3,6 +3,7 @@
 #include "okay/Testing/ObjectPath.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include <algorithm>
 #include "okay/Physics/Collider2D.hpp"
 #include "okay/Physics/Collider3D.hpp"
@@ -117,16 +118,21 @@ void ScriptComponent::Update(float dt) {
     m_fixedAcc = std::min(m_fixedAcc + dt, kFixedStep * 5.0f);
     if (m_fixedAcc >= kFixedStep) {
         m_host.deltaTime = kFixedStep;
+        okayapi::SetScriptDelta(kFixedStep);   // Okay.Time.delta inside on_step
         while (m_fixedAcc >= kFixedStep) { m_fixedAcc -= kFixedStep; m_vm->CallEvent("on_fixed_update"); }
     }
     m_host.deltaTime = dt;
+    okayapi::SetScriptDelta(dt);
     m_vm->CallUpdate(dt);
+    okayapi::SetScriptDelta(-1.0f);
 }
 
-void ScriptComponent::LateUpdate(float) {
+void ScriptComponent::LateUpdate(float dt) {
     if (m_vm && !m_startDeferred && ScriptsRun(gameObject)) {
         ConsoleSourceScope scope(ScriptLogSource(gameObject, Path()));
+        okayapi::SetScriptDelta(dt);
         m_vm->CallEvent("on_late_update");
+        okayapi::SetScriptDelta(-1.0f);
     }
 }
 
@@ -176,6 +182,7 @@ void ScriptComponent::FireWithObject(const char* event, GameObject* other) {
 void ScriptComponent::SetContact(const Vec3& point, const Vec3& normal, float impactSpeed,
                                  GameObject* other) {
     if (!m_vm) return;
+    okayapi::SetContact(point, normal, impactSpeed);   // Okay.Physics.contact_point & co. (every language)
     m_vm->SetGlobal("contact_point", vs::VsValue(point));
     m_vm->SetGlobal("contact_normal", vs::VsValue(normal));
     m_vm->SetGlobal("contact_x", vs::VsValue(point.x));

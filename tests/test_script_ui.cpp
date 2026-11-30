@@ -36,7 +36,7 @@ int main() {
         "var clicked = false;\n"
         "var hp = 50;\n"
         "var snd = false;\n"
-        "function update(dt) {\n"
+        "function on_update(dt) {\n"
         "    ui_begin(\"HUD\", 10, 10, 200, 100);\n"
         "    ui_text(\"Hello\");\n"
         "    if (ui_button(\"Hit\")) { clicked = true; }\n"
@@ -94,7 +94,7 @@ int main() {
         std::string kerr;
         const bool kok = kc->LoadSource(
             "var tab = 0; var picked = \"\"; var name = \"Maya\"; var ready = false;\n"
-            "function update(dt) {\n"
+            "function on_update(dt) {\n"
             "    ui_style(\"launcher\");\n"
             "    ui_caption(\"NOW PLAYING\");\n"
             "    ui_heading(\"Star Arena\");\n"

@@ -394,7 +394,7 @@ static void ScriptTests() {
     CHECK(sc->LoadSource(
         "var vib = 0\nvar status = \"\"\nvar kind = \"\"\nvar result = \"\"\nvar heat = \"\"\n"
         "function on_permission_result(r) { result = r }\n"
-        "function start() {\n"
+        "function on_start() {\n"
         "  if (device_vibrate(25, 0.5)) { vib = 1 }\n"
         "  status = device_permission(\"camera\")\n"
         "  device_request_permission(\"camera\")\n"
@@ -416,8 +416,8 @@ static void ScriptTests() {
     CHECK(sim.vibrations.size() == 1 && sim.vibrations[0].pattern[0] == 25 && sim.allowedOrientations == m::kOrientPortrait);
 
     // The PascalCase handler names work too (like OnCollisionEnter beside on_collision_enter).
-    CHECK(sc->LoadSource("var p = 0\nvar low = 0\nvar r = \"\"\nfunction OnApplicationPause(x) { if (x) { p = 1 } }\nfunction OnLowMemory() { low = 1 }\n"
-                         "function OnPermissionResult(s) { r = s }\n"));
+    CHECK(sc->LoadSource("var p = 0\nvar low = 0\nvar r = \"\"\nfunction on_application_pause(x) { if (x) { p = 1 } }\nfunction on_low_memory() { low = 1 }\n"
+                         "function on_permission_result(s) { r = s }\n"));
     s.Start(); s.Update(1.0f / 60.0f);
     device::Post("on_application_pause", "true"); device::Post("on_low_memory"); m::PostPermissionResult(m::Permission::Photos, m::PermissionStatus::Denied);
     DispatchDeviceEvents(s, device::TakeEvents());

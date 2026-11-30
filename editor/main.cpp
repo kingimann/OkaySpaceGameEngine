@@ -485,8 +485,8 @@ static int RunSelfTest() {
         GameObject* mover = ped.scene().CreateGameObject("Mover");
         auto* sc = mover->AddComponent<ScriptComponent>("okayscript");
         std::string serr;
-        check(sc->LoadSource("update(dt) { set_pos(1, 0); }\n", &serr), "old script loads");
-        SetCodeBuffer(sc, "update(dt) { set_pos(9, 0); }\n");
+        check(sc->LoadSource("on_update(dt) { set_pos(1, 0); }\n", &serr), "old script loads");
+        SetCodeBuffer(sc, "on_update(dt) { set_pos(9, 0); }\n");
         CompileOpenScriptBuffers(ped.scene());
         ped.Play();
         ped.Tick(1.0f / 60.0f);

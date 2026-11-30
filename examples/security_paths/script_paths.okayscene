@@ -24,7 +24,7 @@ gameobject 2 "Path Tester"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function start() {
+  script "okayscript" "function on_start() {
   print(\"Each line below is one file name a script tries to write. 'true' means it was allowed, 'false' means it was refused.\");
   print(\"NUL (a Windows device)          ->\", save(\"k\", 1, \"NUL\"));
   print(\"con.txt (a Windows device)      ->\", save(\"k\", 1, \"con.txt\"));

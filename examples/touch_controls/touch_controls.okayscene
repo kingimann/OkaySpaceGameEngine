@@ -21,14 +21,14 @@ gameobject 2 "Marker"
   transform 0 0.6 0 0 0 0 1 0.8 0.8 0.8
     mesh "Cube" 0.35 0.62 0.95 1 0 "" 0
     material 0 0 0 0 8 1 "" 1 1
-    script "okayscript" "function update(dt) { walk(action_x(\"move\"), action_y(\"move\"), 4); }"
+    script "okayscript" "function on_update(dt) { walk(action_x(\"move\"), action_y(\"move\"), 4); }"
 end
 gameobject 3 "Readout"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
     text "Touch the controls. A tap, swipe, pinch or twist is named here." 1 1 1 1 2 1 24 28
-    script "okayscript" "function update(dt) { if (gesture(\"tap\")) set_text(\"Tap\"); if (gesture(\"double tap\")) set_text(\"Double tap\"); if (gesture(\"long press\")) set_text(\"Long press\"); if (gesture(\"swipe\")) set_text(swipe_direction()); if (gesture(\"pinch\")) set_text(\"Pinch\"); if (gesture(\"rotate\")) set_text(\"Rotate\"); }"
+    script "okayscript" "function on_update(dt) { if (gesture(\"tap\")) set_text(\"Tap\"); if (gesture(\"double tap\")) set_text(\"Double tap\"); if (gesture(\"long press\")) set_text(\"Long press\"); if (gesture(\"swipe\")) set_text(swipe_direction()); if (gesture(\"pinch\")) set_text(\"Pinch\"); if (gesture(\"rotate\")) set_text(\"Rotate\"); }"
     visualscript ""
     visualscriptpath "touch_controls.okayvs"
 end

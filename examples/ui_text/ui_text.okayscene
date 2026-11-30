@@ -182,7 +182,7 @@ gameobject 22 "Director"
   transform 0 0 0 0 0 0 1 1 1 1
   script "okayscript" "var t = 0;
 var hits = 0;
-function update(dt) {
+function on_update(dt) {
   t = t + dt;
   if (key_down(\"1\")) { hurt(\"Goblin Scout\", 8); }
   if (key_down(\"2\")) { hurt(\"Orc Chief\", 12); }

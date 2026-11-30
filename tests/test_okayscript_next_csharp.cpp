@@ -32,8 +32,20 @@ static bool Clean(const std::string& src) {
     return true;
 }
 
+// The same source in classic OkayScript: its hooks have the OkayEngine API names (docs/scripting/okay_api.md), so the
+// typed language's Start / Update are renamed for that run (the rest of the source is the same).
+static std::string ForLanguage(std::string src, const char* language) {
+    if (std::string(language) != "okayscript") return src;
+    for (const auto& r : {std::pair<const char*, const char*>{"void Start(", "void on_start("}, {"void Update(", "void on_update("}}) {
+        for (std::size_t at = src.find(r.first); at != std::string::npos; at = src.find(r.first, at + 1))
+            src.replace(at, std::string(r.first).size(), r.second);
+    }
+    return src;
+}
+
 struct World : typedtest::World {
-    explicit World(const std::string& src, const char* language = NextScriptVM::kLanguage) : typedtest::World(src, language) {}
+    explicit World(const std::string& src, const char* language = NextScriptVM::kLanguage)
+        : typedtest::World(ForLanguage(src, language), language) {}
 };
 
 static void Enums() {
@@ -361,7 +373,7 @@ static std::vector<float> RunMany(const std::string& src, int objects, const cha
     for (int i = 0; i < objects; ++i) {
         auto* sc = scene.CreateGameObject("O" + std::to_string(i))->AddComponent<ScriptComponent>(language);
         std::string err;
-        if (!sc->LoadSource(src, &err)) std::printf("    load failed: %s\n", err.c_str());
+        if (!sc->LoadSource(ForLanguage(src, language), &err)) std::printf("    load failed: %s\n", err.c_str());
         scs.push_back(sc);
     }
     scene.Start();

@@ -27,8 +27,8 @@ int main() {
     g->AddComponent<TextRenderer>();
     auto* sc = g->AddComponent<ScriptComponent>();
     std::string err;
-    CHECK(sc->LoadSource(R"(function start() { ia_use_default(); }
-function update(dt) {
+    CHECK(sc->LoadSource(R"(function on_start() { ia_use_default(); }
+function on_update(dt) {
   var s = "scheme " + ia_scheme() + " players " + ia_players() + "\n";
   s = s + "move " + to_fixed(ia_x("Move"), 2) + "," + to_fixed(ia_y("Move"), 2) + " jump " + ia_down("Jump") + " pressed " + ia_pressed("Jump") + " performed " + ia_performed("Jump") + "\n";
   s = s + "phase " + ia_phase("Jump") + " label " + ia_label("Jump") + " ev " + ia_event() + "\n";
@@ -49,7 +49,7 @@ function update(dt) {
     GameObject* g2 = scene.CreateGameObject("T2");
     g2->AddComponent<TextRenderer>();
     auto* sc2 = g2->AddComponent<ScriptComponent>();
-    sc2->LoadSource(R"(function update(dt) {
+    sc2->LoadSource(R"(function on_update(dt) {
   if (key_down("u")) { ia_map("UI", true); }
   if (key_down("r")) { ia_rebind("Jump", 0, 0, "key:j"); }
   set_text("move " + to_fixed(ia_y("Move"), 1) + " nav " + to_fixed(ia_y("Navigate"), 1) + " jump " + ia_down("Jump") + " " + ia_label("Jump"));
@@ -69,11 +69,11 @@ function update(dt) {
         a->AddComponent<LocalPlayerInput>()->device = LocalPlayerInput::Device::Keyboard;
         auto* sa = a->AddComponent<ScriptComponent>();
         std::string e2;
-        CHECK(sa->LoadSource(R"(function update(dt) { set_text("me " + ia_my_player() + " x " + to_fixed(ia_x("Move", ia_my_player()), 1)); })", &e2));
+        CHECK(sa->LoadSource(R"(function on_update(dt) { set_text("me " + ia_my_player() + " x " + to_fixed(ia_x("Move", ia_my_player()), 1)); })", &e2));
         GameObject* b2 = s3.CreateGameObject("U");
         b2->AddComponent<TextRenderer>();
         auto* sb = b2->AddComponent<ScriptComponent>();
-        CHECK(sb->LoadSource(R"(function update(dt) { set_text("none " + ia_my_player() + ""); })", &e2));
+        CHECK(sb->LoadSource(R"(function on_update(dt) { set_text("none " + ia_my_player() + ""); })", &e2));
         s3.Start();
         Step(s3, {'d'});
         CHECK(Has(Text(s3, "T"), "me 0 x 1.0"));

@@ -81,7 +81,7 @@ int main() {
         GameObject* enemy = scene.CreateGameObject("Enemy");
         auto* sc = enemy->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {"
+            "function on_start() {"
             "  var d = dist_to(\"Player\");" // distance from origin to (3,4) = 5
             "  set_z(d);"
             "  set_x(obj_x(\"Player\"));"    // -> 3
@@ -99,7 +99,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("T");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { after(0.5, \"boom\"); every(0.2, \"tick\"); }\n"
+            "function on_start() { after(0.5, \"boom\"); every(0.2, \"tick\"); }\n"
             "function boom() { set_x(1); }\n"
             "function tick() { move(0, 1); }\n"));   // y += 1 per tick
         scene.Start();
@@ -142,7 +142,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("C");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { every(0.1, \"tick\"); }\n"
+            "function on_start() { every(0.1, \"tick\"); }\n"
             "function tick() { move(1, 0); cancel_timers(); }\n"));  // fire once then stop
         scene.Start();
         for (int i = 0; i < 10; ++i) scene.Update(0.1f);

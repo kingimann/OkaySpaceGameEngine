@@ -1,4 +1,5 @@
 #include "OkayScriptVMInternal.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include "okayscript/detail/Eval.ipp"   // the core's definitions, instantiated below for the engine's value
 
 // The OkayScript language itself (parser, syntax tree, interpreter) is the engine-independent core in okayscript/.
@@ -430,7 +431,7 @@ EngineHooks g_engineHooks;   // stateless: one for every VM
 void InitEngineRuntime(Runtime& rt) {
     rt.hooks = &g_engineHooks;
     rt.limits.runtimeErrorLines = true;           // runtime errors carry their line ("line 12: ..."), see ErrorText
-    rt.namedArgBuiltins.insert("StartCoroutine"); // StartCoroutine(Blink(delay: 0.2)) passes the names on
+    rt.namedArgBuiltins.insert("start_routine"); // start_routine(blink(delay: 0.2)) passes the names on
     rt.canonEvent = CanonEvent;
 }
 
@@ -498,6 +499,29 @@ void OkayScriptVM::Impl::RegisterBuiltins() {
         RegisterObjectLifecycleBuiltins(c);
         RegisterComponentAccessBuiltins(c);
         CheckSharedApis();
+        // The other engine's names are not part of the OkayEngine API (docs/scripting/okay_api.md): none of them is a
+        // builtin, whichever file registered it. The checker in Load reports a script that uses one.
+        // A builtin goes when its name, or a dotted start of it (Mathf for Mathf.Sin), is a removed name.
+        for (auto it = rt.builtins.begin(); it != rt.builtins.end();) {
+            bool gone = false;
+            for (std::size_t dot = 0; !gone;) {
+                dot = it->first.find('.', dot + 1);
+                const std::string head = it->first.substr(0, dot);
+                gone = FindRemovedApiName(head, "name", "okayscript") != nullptr;
+                if (dot == std::string::npos) break;
+            }
+            it = gone ? rt.builtins.erase(it) : std::next(it);
+        }
+}
+
+namespace {
+// The first use of a name that is not part of the OkayEngine API, as a load error ("line 3, column 5: ..."), or "".
+std::string RemovedNameError(const std::string& source) {
+    if (okayscript::IsBytecode(source)) return "";
+    const std::vector<ScriptDiagnostic> d = FindRemovedApiUses(source, "okayscript");
+    if (d.empty()) return "";
+    return "line " + std::to_string(d[0].line) + ", column " + std::to_string(d[0].column) + ": " + d[0].message;
+}
 }
 
 OkayScriptVM::OkayScriptVM() : m_impl(std::make_unique<Impl>()) {
@@ -523,7 +547,14 @@ bool OkayScriptVM::Load(const std::string& source, std::string* error) {
         m_impl->program = std::make_unique<okayscript::Program>();
         // Source, or a precompiled bytecode file (.okbc, okayscript/include/okayscript/BytecodeFile.hpp: checked by the
         // verifier before anything runs). As before, a syntax error or a refused file leaves nothing loaded.
-        okayscript::LoadProgram(source, *m_impl->program);
+        okayscript::LoadProgram(source, *m_impl->program);   // syntax errors first, then the API's removed names
+        if (const std::string removed = RemovedNameError(source); !removed.empty()) {
+            m_impl->program.reset();
+            if (error) *error = removed;
+            Log::Error("OkayScript: ", removed);
+            m_impl->loaded = false;
+            return false;
+        }
         if (m_impl->program->fromBytecode) Log::Info("OkayScript: running precompiled bytecode (", source.size(), " bytes)");
         for (auto& kv : m_impl->program->functions) m_impl->rt.functions[kv.first] = &kv.second;
         m_impl->rt.BumpCalls();   // cached call targets in bytecode are stale
@@ -600,6 +631,10 @@ bool OkayScriptVM::Validate(const std::string& source, std::string* error) {
     try {
         okayscript::Program throwaway;
         okayscript::LoadProgram(source, throwaway);   // a bytecode file is read and verified, not run
+        if (const std::string removed = RemovedNameError(source); !removed.empty()) {
+            if (error) *error = removed;
+            return false;
+        }
         return true;
     } catch (const ScriptError& e) {
         if (error) {
@@ -630,6 +665,8 @@ std::vector<ScriptDiagnostic> OkayScriptVM::ValidateAll(const std::string& sourc
     }
     for (const okayscript::Diagnostic& d : okayscript::ValidateSource(source))
         diags.push_back({d.line, d.message, d.severity, d.column});
+    for (const ScriptDiagnostic& d : FindRemovedApiUses(source, "okayscript")) diags.push_back(d);
+    std::stable_sort(diags.begin(), diags.end(), [](const ScriptDiagnostic& a, const ScriptDiagnostic& b) { return a.line < b.line; });
     return diags;
 }
 
@@ -663,9 +700,10 @@ void CallFirst(Runtime& rt, std::initializer_list<const char*> names,
 void OkayScriptVM::CallStart() {
     if (!m_impl->loaded) return;
     std::vector<Value> none;
-    CallFirst(m_impl->rt, {"Awake", "awake"}, none, "Awake");   // Awake, then OnEnable, then Start
-    CallFirst(m_impl->rt, {"OnEnable", "on_enable"}, none, "OnEnable");
-    CallFirst(m_impl->rt, {"Start", "start"}, none, "Start");
+    // The OkayEngine hooks (docs/scripting/okay_api.md): on_create, then on_switch_on, then on_start.
+    CallFirst(m_impl->rt, {"on_create"}, none, "on_create");
+    CallFirst(m_impl->rt, {"on_switch_on"}, none, "on_switch_on");
+    CallFirst(m_impl->rt, {"on_start"}, none, "on_start");
 }
 
 void OkayScriptVM::CallUpdate(float deltaTime) {
@@ -685,8 +723,7 @@ void OkayScriptVM::CallUpdate(float deltaTime) {
             catch (const std::exception& e) { Log::Error("OkayScript (bare): ", ErrorText(m_impl->rt, e)); }
         }
     }
-    CallFirst(m_impl->rt, {"Update", "update"}, args, "Update");
-    CallFirst(m_impl->rt, {"LateUpdate", "late_update"}, args, "LateUpdate");
+    CallFirst(m_impl->rt, {"on_update"}, args, "on_update");   // on_after_update runs in the engine's after-update pass
     // Scheduled after()/every() callbacks tick even without an update().
     if (!m_impl->rt.timers.empty()) {
         try { m_impl->rt.TickTimers(deltaTime); }
@@ -715,80 +752,25 @@ void OkayScriptVM::CallUpdate(float deltaTime) {
 }
 
 void OkayScriptVM::CallEvent(const std::string& function) {
+    // on_step(dt) and on_after_update(dt) get the step the engine is in (ScriptComponent keeps it on the host).
+    if ((function == "on_fixed_update" || function == "on_late_update") && m_impl->rt.host) {
+        CallEventWith(function, vs::VsValue(m_impl->rt.host->deltaTime));
+        return;
+    }
     CallEventWith(function, vs::VsValue{});
 }
 
 namespace {
+// The hook a script defines for an engine event (docs/scripting/okay_api.md): on_fixed_update -> on_step,
+// on_collision_enter -> on_hit_begin, on_trigger_enter -> on_overlap_begin ... from the one hook table every
+// language uses (OkayApiHooks). Any other engine event (on_item_added, on_language_changed ...) is its own name.
 const std::unordered_map<std::string, std::vector<std::string>>& EventAliases() {
-    static const std::unordered_map<std::string, std::vector<std::string>> kAliases = {
-        // Inventory events (C#-style handler names work too).
-        {"on_item_added",       {"OnItemAdded"}},
-        {"on_item_removed",     {"OnItemRemoved"}},
-        {"on_inventory_full",   {"OnInventoryFull"}},
-        {"on_item_used",        {"OnItemUsed"}},
-        {"on_item_dropped",     {"OnItemDropped"}},
-        {"on_item_picked_up",   {"OnItemPickedUp"}},
-        {"on_equip",            {"OnEquip"}},
-        {"on_unequip",          {"OnUnequip"}},
-        {"on_craft",            {"OnCraft"}},
-        {"on_craft_failed",     {"OnCraftFailed"}},
-        {"on_chest_opened",     {"OnChestOpened"}},
-        {"on_chest_closed",     {"OnChestClosed"}},
-        // Physics — distinct enter/stay/exit. The legacy on_trigger/on_collision
-        // are accepted as enter handlers so older scripts keep working.
-        {"on_trigger_enter",   {"OnTriggerEnter", "OnTriggerEnter2D", "on_trigger"}},
-        {"on_trigger_stay",    {"OnTriggerStay",  "OnTriggerStay2D"}},
-        {"on_trigger_exit",    {"OnTriggerExit",  "OnTriggerExit2D"}},
-        {"on_collision_enter", {"OnCollisionEnter", "OnCollisionEnter2D", "on_collision"}},
-        {"on_collision_stay",  {"OnCollisionStay", "OnCollisionStay2D"}},
-        {"on_collision_exit",  {"OnCollisionExit", "OnCollisionExit2D"}},
-        {"on_collision", {"OnCollisionEnter", "OnCollisionEnter2D"}},
-        {"on_trigger",   {"OnTriggerEnter",   "OnTriggerEnter2D"}},
-        // Pointer / mouse.
-        {"on_mouse_enter", {"OnMouseEnter", "OnPointerEnter"}},
-        {"on_mouse_exit",  {"OnMouseExit",  "OnPointerExit"}},
-        {"on_mouse_over",  {"OnMouseOver"}},
-        {"on_mouse_down",  {"OnMouseDown"}},
-        {"on_mouse_up",    {"OnMouseUp", "OnMouseUpAsButton"}},
-        {"on_click",     {"OnClick", "OnMouseClick", "OnMouseUpAsButton", "OnPointerClick"}},
-        {"on_modal_close", {"OnModalClose"}},   // grok/ui-toast
-        {"on_change",    {"OnValueChanged"}},
-        {"on_submit",    {"OnSubmit"}},
-        {"on_tab_close", {"OnTabClose"}},
-        {"on_toggle",    {"OnToggle", "OnValueChanged"}},
-        {"on_drop",      {"OnDrop"}},
-        {"on_receive",   {"OnReceive"}},
-        {"on_drag",      {"OnDrag"}},
-        {"on_drag_start",{"OnBeginDrag"}},
-        // Lifecycle the ScriptComponent drives.
-        {"on_fixed_update", {"FixedUpdate", "fixed_update"}},
-        {"on_enable",       {"OnEnable"}},
-        {"on_disable",      {"OnDisable"}},
-        {"on_destroy",      {"OnDestroy"}},
-        // Build mode / logic links (BuildMode, LogicTarget).
-        {"on_object_placed",  {"OnObjectPlaced"}},
-        {"on_object_removed", {"OnObjectRemoved"}},
-        {"on_logic_signal",   {"OnLogicSignal"}},
-        // Anti-cheat (AntiCheatConfig raises these on the host).
-        {"on_cheat_detected", {"OnCheatDetected"}},
-        {"on_validate_rpc",   {"OnValidateRpc"}},
-        {"on_validate_hit",   {"OnValidateHit"}},
-        // Cutscenes (SequencePlayer).
-        {"on_sequence_event",    {"OnSequenceEvent"}},
-        {"on_sequence_started",  {"OnSequenceStarted"}},
-        {"on_sequence_finished", {"OnSequenceFinished"}},
-        // Localization (the player picked another language).
-        {"on_language_changed",  {"OnLanguageChanged"}},
-        // Splines (SplineFollower: "end" or "start").
-        {"on_spline_end",        {"OnSplineEnd"}},
-        // The device (okay/Core/DeviceStatus.hpp, okay/Platform/Mobile.hpp): the app's pause, low memory, buttons, a permission's answer.
-        {"on_application_pause", {"OnApplicationPause"}},
-        {"on_low_memory",        {"OnLowMemory"}},
-        {"on_device_button",     {"OnDeviceButton"}},
-        {"on_permission_result", {"OnPermissionResult"}},
-        {"on_orientation_changed", {"OnOrientationChanged"}},
-        {"on_safe_area_changed",   {"OnSafeAreaChanged"}},
-    };
+    static const std::unordered_map<std::string, std::vector<std::string>> kAliases = [] {
+        std::unordered_map<std::string, std::vector<std::string>> m;
+        for (const OkayApiHook& h : OkayApiHooks())
+            if (std::string(h.event) != h.hook) m[h.event] = {h.hook};
+        return m;
+    }();
     return kAliases;
 }
 

@@ -226,7 +226,7 @@ int main() {
         auto* sc = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var missed = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  missed = ui_set_focus(\"missing\");\n"
             "  ui_set_focus(\"row9\");\n"
             "}\n"));

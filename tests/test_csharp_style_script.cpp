@@ -15,7 +15,7 @@ int main() {
         GameObject* go = s.CreateGameObject("Player");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    transform.position = new Vector3(3, 4, 0);\n"
             "}\n"));
         s.Start();
@@ -30,8 +30,8 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "float speed = 2f;\n"
-            "void Update() {\n"
-            "    transform.position.x = transform.position.x + speed * Time.deltaTime;\n"
+            "void on_update() {\n"
+            "    transform.position.x = transform.position.x + speed * Okay.Time.delta();\n"
             "}\n"));
         s.Start();
         for (int i = 0; i < 10; ++i) s.Update(0.1f);   // 1.0s * 2 = 2.0
@@ -46,7 +46,7 @@ int main() {
         CHECK(sc->LoadSource(
             "public class Counter : OkaySource {\n"
             "    int total = 0;\n"
-            "    void Start() {\n"
+            "    void on_start() {\n"
             "        for (int i = 0; i < 5; i++) { total = total + i; }\n"  // 0+1+2+3+4 = 10
             "        transform.position.y = total;\n"
             "    }\n"
@@ -63,7 +63,7 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "public class Compat : Component {\n"
-            "    void Start() { transform.position.x = 3; }\n"
+            "    void on_start() { transform.position.x = 3; }\n"
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 3.0f, 0.001f);
@@ -75,9 +75,9 @@ int main() {
         GameObject* go = s.CreateGameObject("Hero");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
-            "    transform.position.x = Mathf.Abs(-7);\n"
-            "    transform.Translate(0, 1);\n"          // move
+            "void on_start() {\n"
+            "    transform.position.x = abs(-7);\n"
+            "    move(0, 1);\n"          // move
             "    if (gameObject.name == \"Hero\") { transform.position.z = 9; }\n"
             "}\n"));
         s.Start();
@@ -94,13 +94,13 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "public class Adv : OkaySource {\n"
-            "    [SerializeField] float total = 0f;\n"
-            "    [Header(\"Stats\")]\n"
+            "    float total = 0f;\n"
+            "    \n"
             "    int hits = 0;\n"
-            "    void Start() {\n"
+            "    void on_start() {\n"
             "        var nums = [10, 20, 30];\n"
             "        foreach (var n in nums) { total = total + n; }\n"   // 60
-            "        if (GetComponent<SpriteRenderer>()) { hits = 1; }\n"
+            "        if (Okay.Objects.component(\"SpriteRenderer\")) { hits = 1; }\n"
             "        transform.position.x = total;\n"
             "        transform.position.y = hits;\n"
             "    }\n"
@@ -116,10 +116,10 @@ int main() {
         GameObject* go = s.CreateGameObject("Q");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
-            "    transform.rotation = Quaternion.Euler(0, 0, 90);\n"
-            "    transform.position.y = transform.eulerAngles.z;\n"   // read it back
-            "    if (AddComponent<Rigidbody2D>()) { transform.position.x = 1; }\n"
+            "void on_start() {\n"
+            "    Okay.Transform.set_rotation(vec3(0, 0, 90));\n"
+            "    transform.position.y = Okay.Transform.rotation().z;\n"   // read it back
+            "    if (Okay.Objects.add_component(\"Rigidbody2D\")) { transform.position.x = 1; }\n"
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 1.0f, 0.001f);    // component added
@@ -133,7 +133,7 @@ int main() {
         GameObject* go = s.CreateGameObject("Friendly");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "    place_at(3, 4);\n"
             "    set_position_x(position_x() + 1);\n"      // 3 -> 4
             "    set_position_y(position_y() + 6);\n"      // 4 -> 10
@@ -150,7 +150,7 @@ int main() {
         go->AddComponent<TextRenderer>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    int score = 42;\n"
             "    set_text($\"Score: {score} ({score + 8})\");\n"
             "}\n"));
@@ -164,7 +164,7 @@ int main() {
         GameObject* go = s.CreateGameObject("Sw");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    int kind = 2;\n"
             "    switch (kind) {\n"
             "        case 1: transform.position.x = 10; break;\n"
@@ -182,10 +182,10 @@ int main() {
         GameObject* go = s.CreateGameObject("M");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
-            "    transform.position.x = Mathf.Clamp01(2.5);\n"        // 1
-            "    transform.position.y = Mathf.Repeat(7, 3);\n"        // 1
-            "    transform.position.z = Mathf.InverseLerp(0, 10, 4);\n"  // 0.4
+            "void on_start() {\n"
+            "    transform.position.x = clamp01(2.5);\n"        // 1
+            "    transform.position.y = math_repeat(7, 3);\n"        // 1
+            "    transform.position.z = inverse_lerp(0, 10, 4);\n"  // 0.4
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 1.0f, 0.001f);
@@ -199,7 +199,7 @@ int main() {
         GameObject* go = s.CreateGameObject("V");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    var v = new Vector3(3, 4, 0);\n"
             "    v.x = v.x + 1;\n"                       // 4
             "    var w = vec_add(v, new Vector3(0, 1, 0));\n"  // (4,5,0)
@@ -219,12 +219,12 @@ int main() {
         GameObject* go = s.CreateGameObject("VP");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    var v = new Vector3(3, 4, 0);\n"
             "    transform.position.x = v.magnitude;\n"      // 5
             "    var n = v.normalized;\n"
             "    transform.position.y = n.x;\n"              // 0.6
-            "    transform.position.z = Mathf.PerlinNoise(5, 5);\n"  // in [0,1]
+            "    transform.position.z = noise(5, 5);\n"  // in [0,1]
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 5.0f, 0.001f);
@@ -240,7 +240,7 @@ int main() {
         auto* tr = go->AddComponent<TextRenderer>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    set_color(Color.red);\n"
             "    set_text(format(\"HP {0}/{1}\", 3, 10) + \" #\" + pad_left(\"7\", 3, \"0\"));\n"
             "}\n"));
@@ -258,11 +258,11 @@ int main() {
         auto* sr = go->AddComponent<SpriteRenderer>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
-            "    transform.position.x = Mathf.InverseLerp(10, 20, 15);\n"   // 0.5
-            "    transform.position.y = Mathf.DeltaAngle(350, 10);\n"       // 20
-            "    transform.position.z = Mathf.Repeat(7, 3);\n"             // 1
-            "    set_color(Color.Lerp(Color.black, Color.white, 0.5));\n"  // gray 0.5
+            "void on_start() {\n"
+            "    transform.position.x = inverse_lerp(10, 20, 15);\n"   // 0.5
+            "    transform.position.y = delta_angle(350, 10);\n"       // 20
+            "    transform.position.z = math_repeat(7, 3);\n"             // 1
+            "    set_color(lerp_color(Color.black, Color.white, 0.5));\n"  // gray 0.5
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 0.5f, 0.001f);
@@ -277,12 +277,12 @@ int main() {
         GameObject* go = s.CreateGameObject("L");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    var word = \"hello\";\n"
             "    var items = [1, 2, 3, 4];\n"
             "    transform.position.x = word.Length;\n"      // 5
             "    transform.position.y = items.Count;\n"      // 4
-            "    transform.position.z = Vector3.Angle(new Vector3(1,0,0), new Vector3(0,1,0));\n" // 90
+            "    transform.position.z = vec_angle(new Vector3(1,0,0), new Vector3(0,1,0));\n" // 90
             "}\n"));
         s.Start();
         CHECK_NEAR(go->transform->Position().x, 5.0f, 0.001f);
@@ -296,7 +296,7 @@ int main() {
         GameObject* go = s.CreateGameObject("D");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "void Start() {\n"
+            "void on_start() {\n"
             "    int n = 0;\n"
             "    do { n = n + 1; } while (n < 5);\n"
             "    transform.position.x = n;\n"            // 5
@@ -310,7 +310,7 @@ int main() {
         Scene s("ULegacy"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Old");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_x(5); }\n"));
+        CHECK(sc->LoadSource("function on_start() { set_x(5); }\n"));
         s.Start();
         CHECK_NEAR(go->transform->localPosition.x, 5.0f, 0.001f);
     }
@@ -325,7 +325,7 @@ int main() {
         CHECK(sc->LoadSource(
             "var speed = 1;\n"
             "var title = \"none\";\n"
-            "function start() { set_x(speed); }\n"));
+            "function on_start() { set_x(speed); }\n"));
         // Override is applied over the script's default after compile.
         CHECK_NEAR(sc->VM()->GetGlobal("speed").AsFloat(), 9.0f, 0.001f);
         CHECK(sc->VM()->GetGlobal("title").AsString() == "Boss");
@@ -337,10 +337,10 @@ int main() {
     {
         Scene s("Multi"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Player");
-        go->AddComponent<ScriptComponent>("okayscript")->LoadSource("function start(){ set_x(1); }");
+        go->AddComponent<ScriptComponent>("okayscript")->LoadSource("function on_start(){ set_x(1); }");
         auto* b = go->AddComponent<ScriptComponent>("okayscript");
         b->fields["hp"] = "42";
-        b->LoadSource("public var hp = 1;\nfunction start(){ set_y(2); }");
+        b->LoadSource("public var hp = 1;\nfunction on_start(){ set_y(2); }");
         CHECK(go->GetComponents<ScriptComponent>().size() == 2);
 
         std::string text = SceneSerializer::Serialize(s);

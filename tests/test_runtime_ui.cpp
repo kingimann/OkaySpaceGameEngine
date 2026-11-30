@@ -868,7 +868,7 @@ int main() {
         CHECK(tr->DisplayText() == "x");                                   // the tags take no room on world text either
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         auto* scr = s.CreateGameObject("S")->AddComponent<TextRenderer>(); scr->screenSpace = true; scr->text = "[b]y[/b]";
-        ctrl->LoadSource("var done = 0; function update() { if (done == 0) { done = 1; ui_set_rich(\"S\", true); ui_set_rich(\"W\", true); } }\n");
+        ctrl->LoadSource("var done = 0; function on_update() { if (done == 0) { done = 1; ui_set_rich(\"S\", true); ui_set_rich(\"W\", true); } }\n");
         tr->richText = false;
         s.Start(); s.Update(0.016f);
         CHECK(scr->richText && scr->DisplayText() == "y");                // the script turned it on for screen text
@@ -922,7 +922,7 @@ int main() {
         auto* th = root->AddComponent<UITheme>(); th->ApplyPreset((int)UITheme::Preset::Light);
         UIButton* btn = MakeButton(s, "B", {0, 0}, {100, 40}, root);
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
-        ctrl->LoadSource("var ok = -1; function update() { if (ok < 0) { ok = ui_load_theme(\"" + std::string(path) + "\"); } }\n");
+        ctrl->LoadSource("var ok = -1; function on_update() { if (ok < 0) { ok = ui_load_theme(\"" + std::string(path) + "\"); } }\n");
         s.Start(); s.Update(0.016f); s.Update(0.016f);
         CHECK_NEAR(ctrl->VM()->GetGlobal("ok").AsFloat(), 1.0f, 1e-4f);
         CHECK(th->preset == a.preset);
@@ -1047,7 +1047,7 @@ int main() {
         // picking Glass in Play (the dropdown runs ui_theme_preset) also shows the glass blobs and the dark-blue backdrop
         CHECK(!s.Find("SwatchBlobA")->active);
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
-        ctrl->LoadSource("var n = 0;\nfunction update() { n = n + 1; if (n == 1) { ui_theme_preset(\"Glass\"); } }\n");
+        ctrl->LoadSource("var n = 0;\nfunction on_update() { n = n + 1; if (n == 1) { ui_theme_preset(\"Glass\"); } }\n");
         s.Start(); s.Update(0.016f); s.Update(0.016f);
         CHECK(s.Find("SwatchBlobA")->active && s.Find("SwatchBlobB")->active);
         auto* bd = s.Find("SwatchBackdrop")->GetComponent<UIPanel>();
@@ -1101,7 +1101,7 @@ int main() {
         CHECK(tb && tb->clickFunction == "Restart" && tb->clickTarget == "DialogueBox");
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         ctrl->LoadSource("var open0 = -1; var open1 = -1; var n = 0;\n"
-                         "function update() { n = n + 1; if (n == 1) { open0 = ui_dialogue_open(); } if (n == 3) { open1 = ui_dialogue_open(); } }\n");
+                         "function on_update() { n = n + 1; if (n == 1) { open0 = ui_dialogue_open(); } if (n == 3) { open1 = ui_dialogue_open(); } }\n");
         s.Start();
         CHECK(!db->IsOpen());                                           // the sample line is on the page but not "open"
         s.Update(0.016f);
@@ -1252,7 +1252,7 @@ int main() {
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         ctrl->LoadSource(
             "var q = -2; var ok = 0;\n"
-            "function update() {\n"
+            "function on_update() {\n"
             "  if (ok == 0) {\n"
             "    ok = ui_set_variant(\"Secondary\", \"danger\");\n"
             "    ui_set_radio(\"High\");\n"

@@ -256,7 +256,7 @@ int main() {
         const auto lt = TemplatesFor("lua");
         CHECK(lt.size() >= 3 && lt[0].body.find("function Script:Start()") != std::string::npos);
         const auto ot = TemplatesFor("okayscript");
-        CHECK(ot.size() >= 3 && ot[0].body.find("void Update()") != std::string::npos);
+        CHECK(ot.size() >= 3 && ot[0].body.find("function on_update(dt)") != std::string::npos);
         CHECK(FillTemplate("// {Name} {Name}", "Door") == "// Door Door");
         // C# (our own interpreter): .cs files are C#, New Script makes a MonoBehaviour named after the file
         const auto ct = TemplatesFor("csharp");

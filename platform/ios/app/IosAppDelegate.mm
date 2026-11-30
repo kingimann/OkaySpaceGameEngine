@@ -53,11 +53,11 @@
     (void)session; (void)options;
     if (![scene isKindOfClass:[UIWindowScene class]]) return;
     UIWindowScene* ws = (UIWindowScene*)scene;
+    okay::ios::AppLifecycle(okay::ios::UiEvent::SceneWillConnect);   // first, so the backend exists for the first layout
     self.window = [[UIWindow alloc] initWithWindowScene:ws];
     OkayViewController* vc = [[OkayViewController alloc] init];
     self.window.rootViewController = vc;
     [self.window makeKeyAndVisible];
-    okay::ios::AppLifecycle(okay::ios::UiEvent::SceneWillConnect);
     [vc loadViewIfNeeded];
     if (!okay::ios::AppStart((__bridge void*)[vc metalLayer], (__bridge void*)vc))
         NSLog(@"OkaySpace: the game did not start (see the log above)");

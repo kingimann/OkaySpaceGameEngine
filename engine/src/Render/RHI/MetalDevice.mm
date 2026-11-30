@@ -101,6 +101,11 @@ MTLColorWriteMask WriteMask(std::uint8_t m) {
     if (m & 8) w |= MTLColorWriteMaskAlpha;
     return w;
 }
+MTLViewport Mtl(const ViewportM& v) {
+    MTLViewport m;
+    m.originX = v.originX; m.originY = v.originY; m.width = v.width; m.height = v.height; m.znear = v.znear; m.zfar = v.zfar;
+    return m;
+}
 NSString* Ns(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()]; }
 std::string Str(NSString* s) { return s ? std::string([s UTF8String]) : std::string(); }
 
@@ -335,7 +340,7 @@ public:
                     if (!enc) return fail("the device refused a render pass");
                     [enc setFrontFacingWinding:kFrontFaceClockwise ? MTLWindingClockwise : MTLWindingCounterClockwise];
                     const ViewportM v = ToViewport(0, 0, w, h);
-                    [enc setViewport:(MTLViewport){v.originX, v.originY, v.width, v.height, v.znear, v.zfar}];
+                    [enc setViewport:Mtl(v)];
                     pipe = nullptr; indexBuf = nil;
                     ++m_stats.passes;
                     break;
@@ -345,7 +350,7 @@ public:
                     break;
                 case CommandList::Op::Viewport: {
                     const ViewportM v = ToViewport((int)c.a, (int)c.b, (int)c.c, (int)c.d);
-                    [enc setViewport:(MTLViewport){v.originX, v.originY, v.width, v.height, v.znear, v.zfar}];
+                    [enc setViewport:Mtl(v)];
                     break;
                 }
                 case CommandList::Op::Pipeline: {

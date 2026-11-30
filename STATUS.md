@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1482) - OkayInstaller stage 6 (hardening; Verify files and the Versions page on the core) on `claude2/okayinstaller-6`
+Last updated: 2026-11-30 (after #1482) - #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -31,6 +31,8 @@ when one is done and we take it off.
      `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
    - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
      ([voice-server.md](docs/audio/voice-server.md));
+   - the installer is over 100 MB: raise the project's upload limit to 500 MB in Supabase > Settings > Storage. Until
+     then the publish leaves `OkaySpace-Setup.exe` out with a warning and the launcher offers Repair (#1501);
    - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run
      `select public.ac_purge_old();` by hand).
 5. **Try the next test build on Windows.** Since SDL2 and Dear ImGui were removed (2026-11-27), the editor and the

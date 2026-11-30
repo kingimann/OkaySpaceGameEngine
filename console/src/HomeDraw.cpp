@@ -28,34 +28,9 @@ struct Anim {
 };
 Anim& A() { static Anim a; return a; }
 
-float Ease(float now, float target, float dt, float rate) {
-    const float t = now + (target - now) * std::min(1.0f, dt * rate);
-    return std::fabs(t - target) < 0.002f ? target : t;
-}
 
-// Text at a pixel size: the window font scaled (as the launcher's pages do it), shortened to maxW when given.
-struct Pen {
-    float base = 17.0f;
-    void Size(float px) const { ImGui::SetWindowFontScale(px / base); }
-    float Width(const std::string& s, float px) const { Size(px); return ImGui::CalcTextSize(s.c_str()).x; }
-    void Text(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const std::string& s, float maxW = 0.0f) const {
-        Size(px);
-        const std::string t = maxW > 0.0f ? okaytext::FitText(s, maxW) : s;
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p, col, t.c_str());
-    }
-};
 
-ImVec2 P(const L::Rect& r) { return ImVec2(r.x, r.y); }
-ImVec2 Q(const L::Rect& r) { return ImVec2(r.R(), r.B()); }
-L::Rect Off(const L::Rect& r, ImVec2 o) { return L::Rect{r.x + o.x, r.y + o.y, r.w, r.h}; }
-L::Rect Grow(const L::Rect& r, float d) { return L::Rect{r.x - d, r.y - d, r.w + 2 * d, r.h + 2 * d}; }
 
-// The focus ring: a bright outline with a soft accent halo, `d` outside the box.
-void Ring(ImDrawList* dl, const L::Rect& r, float d, float rounding, float thick, const ImVec4& accent) {
-    const L::Rect g = Grow(r, d);
-    dl->AddRect(P(Grow(g, thick)), Q(Grow(g, thick)), okaytheme::U32(accent, 0.35f), rounding + d + thick, 0, thick * 1.6f);
-    dl->AddRect(P(g), Q(g), okaytheme::OnColorU32(0.95f), rounding + d, 0, thick);
-}
 
 // One hint: the button's picture(s) and the words after it. Returns the width (draw = false only measures).
 struct Hint { std::vector<int> pad; std::vector<std::string> keys; std::string words; };
@@ -83,8 +58,6 @@ float DrawHint(ImDrawList* dl, const Pen& pen, const Host& host, const Hint& h, 
     return x + tw - at.x;
 }
 
-// Text on an accent fill: white on a dark accent, the deep surface colour on a light one.
-ImU32 OnAccent(const ImVec4& acc) { return okaytheme::Luminance(acc) > 0.55f ? okaytheme::U32(okaytheme::kDeep) : okaytheme::OnColorU32(1.0f); }
 
 // Three dots (the options button's mark).
 void Dots(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
@@ -92,6 +65,20 @@ void Dots(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
 }
 
 }  // namespace
+
+// The drawing kit the pages share (HomeDraw.hpp).
+// The focus ring: a bright outline with a soft accent halo, `d` outside the box.
+void Ring(ImDrawList* dl, const L::Rect& r, float d, float rounding, float thick, const ImVec4& accent) {
+    const L::Rect g = Grow(r, d);
+    dl->AddRect(P(Grow(g, thick)), Q(Grow(g, thick)), okaytheme::U32(accent, 0.35f), rounding + d + thick, 0, thick * 1.6f);
+    dl->AddRect(P(g), Q(g), okaytheme::OnColorU32(0.95f), rounding + d, 0, thick);
+}
+ImU32 OnAccent(const ImVec4& acc) { return okaytheme::Luminance(acc) > 0.55f ? okaytheme::U32(okaytheme::kDeep) : okaytheme::OnColorU32(1.0f); }
+void Pen::Text(ImDrawList* dl, float px, ImVec2 p, ImU32 col, const std::string& s, float maxW) const {
+    Size(px);
+    const std::string t = maxW > 0.0f ? okaytext::FitText(s, maxW) : s;
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p, col, t.c_str());
+}
 
 void ResetAnimations() { A() = Anim(); }
 
@@ -101,8 +88,8 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     const float dt = std::clamp(io.DeltaTime, 0.0f, 0.1f);
 
     // ---- Input: the pad's presses, plus the keyboard's (arrows, Enter, Backspace, Tab, Escape) ----
-    Input in = padIn;
-    if (!io.WantTextInput) {
+    Input in = host.modal ? Input() : padIn;
+    if (!io.WantTextInput && !host.modal) {
         in.up = in.up || ImGui::IsKeyPressed(ImGuiKey_UpArrow);
         in.down = in.down || ImGui::IsKeyPressed(ImGuiKey_DownArrow);
         in.left = in.left || ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
@@ -164,6 +151,13 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         }
         if (!overlay) hints.push_back(Hint{{okay::Input::PadLB, okay::Input::PadRB}, {"Tab"}, "Sections"});
         hints.push_back(Hint{{okay::Input::PadStart}, {"Esc"}, overlay ? "Close" : "Menu"});
+        if (!overlay && SectionIsPage(sec) && m.CurrentRow() != Row::Tabs && !host.pageHints.empty()) {   // the page's own
+            std::vector<Hint> page;
+            for (const Host::PageHint& h : host.pageHints) page.push_back(Hint{h.pad, h.keys, h.words});
+            page.push_back(Hint{{okay::Input::PadLB, okay::Input::PadRB}, {"Tab"}, "Sections"});
+            page.push_back(Hint{{okay::Input::PadStart}, {"Esc"}, "Menu"});
+            hints = page;
+        }
         if (!host.padActive) hints.erase(std::remove_if(hints.begin(), hints.end(), [](const Hint& h) { return h.keys.empty(); }), hints.end());
     }
     LayoutIn li;
@@ -210,7 +204,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     const bool overlayOpen = m.CurrentOverlay() != Overlay::None;
     // A box the mouse can point at: hovering (after the mouse moved) focuses it, a click does what A does.
     auto pointer = [&](const char* id, int n, const L::Rect& r, const std::function<void()>& focus) {
-        if (overlayOpen || r.w <= 0 || r.h <= 0) return;
+        if (overlayOpen || host.modal || r.w <= 0 || r.h <= 0) return;
         ImGui::PushID(id); ImGui::PushID(n);
         ImGui::SetCursorScreenPos(ImVec2(o.x + r.x, o.y + r.y));
         const bool clicked = ImGui::InvisibleButton("##hit", ImVec2(r.w, r.h));
@@ -363,17 +357,8 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
         }
     }
 
-    // ---- Store, Friends, Messages: stage 2. Say so plainly, and where it is today ----
-    if (SectionIsPlaceholder(sec) && tiles.empty()) {
-        const char* what = sec == Section::Store ? "Browse and get games from the Marketplace and the Workshop."
-                         : sec == Section::Friends ? "Your friends, who is online and what they play."
-                         : "Your conversations and group chats, with an on-screen keyboard for the controller.";
-        const float y0 = o.y + lo.tilesRow.y + std::round(40 * s.u);
-        pen.Text(dl, s.titlePx, ImVec2(o.x + s.margin, y0), okaytheme::OnColorU32(1.0f), SectionName(sec));
-        pen.Text(dl, s.bodyPx, ImVec2(o.x + s.margin, y0 + s.titlePx * 1.4f), okaytheme::OnColorU32(0.85f), what, W - 2 * s.margin);
-        pen.Text(dl, s.bodyPx, ImVec2(o.x + s.margin, y0 + s.titlePx * 1.4f + s.bodyPx * 1.6f), okaytheme::OnColorU32(0.6f),
-                 "Coming to OkayConsole next. Until then it is in the launcher on the desktop.", W - 2 * s.margin);
-    }
+    // ---- Store, Friends, Messages: their pages (console/src/Pages.hpp, drawn by the host) ----
+    if (SectionIsPage(sec) && host.drawPage) host.drawPage(dl, lo, o, m.CurrentRow() != Row::Tabs && !overlayOpen && !host.modal);
 
     // ---- The Library's order and filter, where Home has its cards' label ----
     if (sec == Section::Library && !host.libraryNote.empty())
@@ -417,7 +402,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     }
 
     // ---- The hints ----
-    for (std::size_t i = 0; i < lo.hintItems.size() && i < hints.size(); ++i) {
+    for (std::size_t i = 0; !host.modal && i < lo.hintItems.size() && i < hints.size(); ++i) {   // the keyboard shows only its own hints
         const L::Rect r = Off(lo.hintItems[i], o);
         DrawHint(dl, pen, host, hints[i], P(r), r.h, s.hintPx, true);
     }

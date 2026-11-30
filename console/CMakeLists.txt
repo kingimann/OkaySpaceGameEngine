@@ -9,6 +9,10 @@ endif()
 add_executable(okayconsole
     main.cpp
     src/HomeDraw.cpp                                 # the home screen drawn (its model is src/Home.hpp, tested by okayconsole_home)
+    src/PagesDraw.cpp                                # Friends, Messages, Store, the keyboard, the toasts drawn (models: src/Pages.hpp, okayconsole_pages)
+    src/SocialSync.cpp                               # the account server's lists on a worker (okay::Friends / Messages / Workshop)
+    ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp     # the download queue: Store's Get and the install queue (the launcher's)
+    ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp          # which messages were read (the launcher's chat_seen file)
     ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp       # the game library, play history and playtime (the launcher's)
     ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp          # covers and the no-cover art (the launcher's)
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)  # okay's one place that starts a program (the player; no shell)

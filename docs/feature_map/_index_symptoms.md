@@ -242,6 +242,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a primitive has the wrong winding | [2.2](02-rendering-world.md#22-materials-and-textures) Materials and textures |
 | a primitive is dark or inside out | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | a problem does not select its object | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
+| a program is using these files | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | a project is missing from the list | [17.12](17-launcher-platform.md#1712-create-page-projects-templates-and-git) Create page: projects, templates and Git |
 | a Project panel row without a type or a wrong Used By count | [1.12](01-core-scene.md#112-asset-database) Asset database |
 | a proxy `version.dll` next to the exe is flagged | [39.4](39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) Client integrity: signed manifest and launch check |
@@ -295,6 +296,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
 | a shared ball kicks players | [16.6](16-networking.md#166-anti-cheat-server-side) Anti-cheat (server side) |
+| a shortcut left behind after uninstall | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | a site does not load or looks broken in our browser and nobody knows which fix helps most sites | [17.20](17-launcher-platform.md#1720-site-check-real-sites-through-our-own-browser-failures-ranked) Site check: real sites through our own browser, failures ranked |
 | a skinned character is slow | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | a slid loop stretches the texture | [3.2](03-modeling-import.md#32-edge-and-loop-tools) Edge and loop tools |
@@ -831,6 +833,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
+| OkaySpace missing from Apps & features | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
 | old project opens with missing pieces | [25.3](20-35-planned.md#253-migration) Migration |
 | old save will not load after an update | [35.4](20-35-planned.md#354-versioned-save-data) Versioned save data |
@@ -1229,6 +1232,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the tracker overlaps the minimap | [10.4](10-story-cinematics.md#104-story-ui-dialogue-box-quest-tracker-and-journal) Story UI: dialogue box, quest tracker and journal |
 | the tracker shows the wrong quest | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | the tree restarts every frame | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
+| the UAC prompt on a per-user install | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | the UI is invisible in the Scene view | [12.10](12-ingame-ui.md#1210-ui-editing-in-the-editor) UI editing in the editor |
 | the update prompt loops | [15.15](15-editor.md#1515-editor-shell-startup-and-lifecycle) Editor shell, startup and lifecycle |
 | the volume slider changes nothing | [7.4](07-audio.md#74-saved-volume-settings) Saved volume settings |
@@ -1274,6 +1278,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | two kinds of saves in the folder | [35.1](20-35-planned.md#351-save-slots) Save slots |
 | two launchers open | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
 | two objects pass through each other (or collide) unexpectedly | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
+| two OkaySpace entries after an update from the old Setup | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | two people edited the same scene | [28.4](20-35-planned.md#284-merge-conflict-tools) Merge conflict tools |
 | two players after adding a premade one | [4.12](04-characters-cameras.md#412-premade-players) Premade players |
 | two players after Make Playable | [3.7](03-modeling-import.md#37-rigging-and-playable-setup) Rigging and playable setup |

@@ -551,6 +551,24 @@ private:
                 out = sizeOf(e.kids[0]->checked.get());
                 return out > 0;
             }
+            if (e.text == "&" && e.kids.size() == 1 && e.kids[0] && e.kids[0]->kind == Expr::Kind::Member &&
+                e.kids[0]->text == "->" && e.kids[0]->kids.size() == 2 && e.kids[0]->kids[0] && e.kids[0]->kids[1]) {
+                // &((C *)0)->m, the offset of member m (the parser's pointer to data member, T C::*,
+                // kept as offset + 1, [expr.unary.op] p3): a constant, as in a global table
+                // {"maxSpeed", &DetectSettings::maxSpeed}.
+                const Expr* base = e.kids[0]->kids[0].get();
+                const Type* pt = base->kind == Expr::Kind::Cast ? base->ty.get() : nullptr;
+                while (base->kind == Expr::Kind::Cast && !base->kids.empty() && base->kids[0]) base = base->kids[0].get();
+                std::int64_t zero = 1;
+                if (!pt || pt->kind != Type::Kind::Pointer || !pt->inner || !constInt(*base, zero) || zero != 0)
+                    return false;
+                for (const FieldOff& f : layoutOf(pt->inner.get()))
+                    if (f.name == e.kids[0]->kids[1]->text) {
+                        out = f.offset;
+                        return true;
+                    }
+                return false;
+            }
             if (e.kids.empty() || !e.kids[0] || !constInt(*e.kids[0], v)) return false;
             if (e.text == "-") out = static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(v));
             else if (e.text == "+") out = v;
@@ -576,7 +594,14 @@ private:
         }
         case Expr::Kind::Cast: {
             std::int64_t v = 0;
-            if (e.kids.empty() || !e.kids[0] || !e.ty || !isIntish(*e.ty) || !constInt(*e.kids[0], v)) return false;
+            // (also to a pointer to data member, T C::*, which is a number here: offset + 1)
+            const bool memberPtr = e.ty && e.ty->kind == Type::Kind::Pointer && !e.ty->memberOf.empty();
+            if (e.kids.empty() || !e.kids[0] || !e.ty || (!isIntish(*e.ty) && !memberPtr) || !constInt(*e.kids[0], v))
+                return false;
+            if (memberPtr) {
+                out = v;
+                return true;
+            }
             int w = sizeOf(e.ty.get());
             if (e.ty->kind == Type::Kind::Bool) v = v != 0;
             else if (w > 0 && w < 8) {
@@ -839,7 +864,7 @@ private:
                  init->kids[0]->kind == Expr::Kind::Int)
             val = -static_cast<std::int64_t>(init->kids[0]->ival);
         else if (!constInt(*init, val)) {  // (char)27, static_cast<char>('A' + 2): integer constant expressions
-            err(init->line, init->col, "global initializer is not supported");
+            err(init->line, init->col, "global initializer is not supported" + (std::getenv("OKDBG") ? " " + exprStr(*init) : std::string()));
             return;
         }
         putAt(b, off, val, sizeOf(t));

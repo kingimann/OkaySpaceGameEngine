@@ -371,6 +371,8 @@ std::set<std::string>& explicitMembers();
 // The classes E for which the file writes an explicit specialization std::tuple_size<E>: tuple-like
 // classes, whose structured bindings call get<i> ([dcl.struct.bind] p4).
 std::set<std::string>& tupleLikeTags();
+// The classes with a constructor declared by the program (the parser's userCtors_).
+std::set<std::string>& userCtorTags();
 // The names (Type::enumOf) of the scoped enumerations, enum class E ([dcl.enum] p2): their values
 // convert to no other type implicitly ([conv.prom] p3 is for unscoped ones only).
 std::set<std::string>& scopedEnums();

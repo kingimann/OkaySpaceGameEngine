@@ -97,6 +97,10 @@ OpReport Modify(const fs::path& root, const Manifest& full, const std::vector<st
 OpReport Update(const fs::path& root, const Manifest& next, Context& ctx);
 OpReport Uninstall(const fs::path& root, Context& ctx);
 
+/// The folder does not exist, or holds nothing but the installer's own folder with no record in it (left by an install
+/// that never finished): a fresh install would make it (the installer program asks this before it starts one).
+bool NothingInstalledIn(const fs::path& root);
+
 /// Read the record of the install at `root`. False with a reason.
 bool ReadRecordAt(const fs::path& root, Record& out, std::string& err);
 

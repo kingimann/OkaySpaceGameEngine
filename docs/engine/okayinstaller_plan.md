@@ -5,10 +5,12 @@
 >
 > **Status:** stage 1 (the installation core) is built and tested on Linux. Stage 2 (the Windows backend) is built,
 > tested on Linux, and its Win32 calls were run under Wine and partly under okay-winrun; it was never run on Windows.
-> Stages 3 to 6 are not started.
+> Stage 3 (the program, `OkayInstaller.exe`) is built and tested on Linux, its command line run under Wine, its window drawn
+> headless only; never run on Windows, and not the published Setup ([okayinstaller_app.md](okayinstaller_app.md)).
+> Stages 4 to 6 are not started.
 >
-> **Last checked:** 2026-11-30. Stage 1: branch `claude2/okayinstaller-1` (PR #1475). Stage 2: branch
-> `claude2/okayinstaller-2`, on top of stage 1.
+> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: branch
+> `claude2/okayinstaller-3`.
 
 ## Contents
 
@@ -76,7 +78,7 @@ minutes (it also scans open branches). The audit above was done by hand with `gr
 installer/
   core/          the installation core: a library, no engine / launcher / editor link   (stage 1, built)
   windows/       Windows-only steps: Apps & features, shortcuts, elevation, WinHTTP, Restart Manager   (stage 2, built)
-  app/           OkayInstaller.exe: the window (OkayUI) and the command line   (stage 3)
+  app/           OkayInstaller.exe: the window (OkayUI) and the command line   (stage 3, built)
   sdk/           the SDK manager: providers that detect and point to SDKs   (stage 5)
 editor/          the installer builder page in Build Settings   (stage 4, with the Build window's owner)
 ```
@@ -145,6 +147,21 @@ tested; "unverified" means not run on the platform it is for.
   nightly Windows job.
 - **Needs external:** the owner's code-signing certificate to sign `OkayInstaller.exe` (unsigned it works but SmartScreen
   warns); a Windows run by the owner.
+- **Done (2026-11-30, branch `claude2/okayinstaller-3`; details in [okayinstaller_app.md](okayinstaller_app.md)):** the
+  program with its window on OkayUI (Recovery, Welcome, Options, Licence, Maintenance, Modify, Uninstall, Progress with
+  pause / resume / cancel, Done, Error); per-user or for everyone (the elevated copy only then); components with sizes;
+  shortcuts; channels (stable = latest, lts, beta = latest until the server has one, experimental = dev); Modify, Repair,
+  Verify, Update (offered, never forced), Uninstall keeping the person's files, another version side by side; crash
+  recovery at start (finish or undo); the command line with exit codes 0 to 12 (`--dir` is the plan's `--root`, both
+  work; `--scope machine` is `system`); offline installers (our OKPK container appended to the program, or next to it)
+  and online installs (each file downloaded and checked); `scripts/okayinstaller_pack.py` writes the schema 2 manifest and
+  the container; `scripts/build-windows-dist.sh` makes `OkayInstaller.exe` and `OkaySpace-Offline-Installer.exe` next to
+  the NSIS Setup. Tests: `installer_app`, `installer_app_ui`, `installer_program_e2e` on Linux; MinGW `-Wall -Wextra`;
+  the command line under Wine.
+- **Not done in stage 3:** NSIS is not replaced (owner approval; section 7); the online installer cannot install the real
+  release yet (the server publishes no file tree or payload) and does not read the signed `versions.json`; the launcher's
+  Verify files and Versions page are not on the core yet (follow-ups 2 and 3); `install_manifest.py` still writes schema 1
+  for the release (the launcher reads only that), the schema 2 manifest is the packer's.
 
 ### Stage 4: the installer builder in the editor
 
@@ -416,12 +433,24 @@ The owner can change any of these.
 10. **The NSIS install is taken over in place** (stage 2), and the NSIS keys and `Uninstall.exe` are removed only after
     our install of that folder succeeded.
 11. **Downloads use https only** (stage 2); plain http only to this computer, for tests.
+12. **Channels map to the server's folders** (stage 3): stable is `latest`, stable with `--channel lts` is `lts`,
+    experimental is `dev`; beta reads `latest` until the server has a beta channel, and the page says so.
+13. **The maintenance copy lives outside the install** (stage 3), next to the list of installs, so an uninstall never runs
+    from the folder it removes.
+14. **Payload files are named by their install path** (stage 3), so a release folder is a payload as it is; the
+    manifest's `source` stays the launcher's name in the bucket.
+15. **The Welcome page's Install accepts the licence** (stage 3: it says so next to the button); Options needs the box ticked;
+    `--quiet --install` needs `--accept-licence`.
 
 ## 12. Follow-ups
 
 1. Fold `okayofficial::SafeRelPath` (`shared/OfficialGame.hpp`) and `okayinstall::IsSafeRelative` into one function in
    a small header both can include (OfficialGame.hpp pulls in the account service, which the core may not).
-2. Verify files (`launcher/InstallVerify.cpp`) onto `okayinstall::Repair` (stage 3), so there is one repair.
-3. The launcher's Versions page install and remove onto core transactions (stage 3).
+2. Verify files (`launcher/InstallVerify.cpp`) onto `okayinstall::Repair`, so there is one repair. Stage 3 gave the core a
+   read-only Verify (`okayinstall::app::VerifyInstall`) for installs with a record; the launcher's own Verify files still
+   serves NSIS and zip installs. Not done.
+3. The launcher's Versions page install and remove onto core transactions. Not done.
+6. The online installer against the real release: publish the release tree (or the OKPK payload) to the bucket, and check
+   the signed `versions.json` before trusting the manifest (section 5).
 4. A Windows-portable core test, so the nightly Windows job runs it (stage 2).
 5. Post the claim and the SDK seam on #422 for `claude/mobile-1` to agree.

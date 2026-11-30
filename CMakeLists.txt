@@ -366,6 +366,13 @@ if(NOT EMSCRIPTEN)
     add_subdirectory(visualscript)
 endif()
 
+# ---- OkayInstaller, the program ----------------------------------------
+# OkayInstaller.exe (docs/engine/okayinstaller_plan.md stage 3): the window on OkayUI and the unattended command line, over the
+# core and the Windows backend above. After OkayUI, which its window needs (without OkayUI only its library and tests build).
+if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)
+    add_subdirectory(installer/app)
+endif()
+
 # ---- Standalone game player ------------------------------------------
 # The editor's "Build Game" ships this runtime, so build it alongside the editor.
 if(OKAY_BUILD_PLAYER OR OKAY_BUILD_EDITOR)

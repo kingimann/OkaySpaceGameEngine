@@ -1200,8 +1200,14 @@ struct Parser {
         std::string name;
         int sid = -1;
         int count = 0;  // above 0: an array of that many objects
-        int kind = 0;   // 0 object, 1 try frame (popped), 2 handler (ended)
+        // 0 object, 1 try frame (popped), 2 handler (ended), 3 the record of a statement's by-value argument or temporary,
+        // ended with __okay_eh_end_arg (Round 46: a range for's begin(C) and end(C) argument copies, see parse_range_for)
+        int kind = 0;
         std::string rec{};  // its exception record, given back at the end of its block (Round 45; empty: none known)
+        // Round 46: its record is taken off the runtime's list by name, not as the top one: a range for's temporaries
+        // and iterators are recorded before the statement's by-value arguments (begin(C) and end(C) taking the range by
+        // value), whose records stay on the list until the statement ends.
+        bool unlink = false;
     };
     // A global or static object whose destructor runs when the program ends.
     struct GlobalObj {
@@ -2211,6 +2217,10 @@ struct Parser {
             const std::vector<DObj>& list = dscopes[sc];
             for (size_t i = list.size(); i-- > 0;) {
                 Node call;
+                if (list[i].kind == 3) {
+                    out->push_back(eh_call("__okay_eh_end_arg", {node_name(list[i].rec)}));
+                    continue;
+                }
                 if (list[i].kind != 0) {
                     out->push_back(eh_call(list[i].kind == 1 ? "__okay_eh_pop" : "__okay_eh_end", {}));
                     continue;
@@ -2225,7 +2235,10 @@ struct Parser {
                     if (!special_call(list[i].sid, "<dtor>", node_addr(node_name(list[i].name)), {}, &call)) return false;
                     out->push_back(std::move(call));
                 }
-                if (eh_) out->push_back(eh_call("__okay_eh_pop", {}));
+                if (eh_ && list[i].unlink && !list[i].rec.empty())
+                    out->push_back(eh_call("__okay_eh_unlink", {node_name(list[i].rec)}));
+                else if (eh_)
+                    out->push_back(eh_call("__okay_eh_pop", {}));
             }
         }
         return true;
@@ -2236,7 +2249,7 @@ struct Parser {
     void close_dscope(const std::vector<Local>* locals) {
         if (dscopes.empty()) return;
         for (const DObj& d : dscopes.back())
-            if (d.kind == 0) eh_free_record(locals, d.rec);
+            if (d.kind == 0 || d.kind == 3) eh_free_record(locals, d.rec);
         dscopes.pop_back();
     }
     // The record eh_push_object gave for the object it just recorded, or empty when it gave none.
@@ -4643,6 +4656,47 @@ struct Parser {
     // `auto x = e;` and `for (T x : array)`: the initializer was read before the declaration, to learn its type;
     // the declaration then takes it from here, where it would have read `= e` (or `: e`).
     bool has_preset = false;
+    // A namespace-scope `auto x = e;` (Round 46): the initializer was read to learn x's type; parse_init gives this node
+    // back when it is asked again at the same token, so the initializer is read once.
+    size_t ginit_preset_at_ = static_cast<size_t>(-1);
+    size_t ginit_preset_end_ = 0;
+    Node ginit_preset_{};
+
+    // auto x = e; at namespace scope ([dcl.spec.auto] 4, [dcl.type.auto.deduct] 2.2: the type is deduced from e as for a
+    // function parameter: no reference, no top-level const, an array or function becomes a pointer). Before Round 46 the
+    // placeholder stayed int: `auto f = 2.5f;` was the int 2, and a namespace-scope lambda (`const auto kAlways =
+    // [](...) { return true; };`, tests/test_lightmap.cpp) was an int that std::function took as its null pointer.
+    // A function's placeholder result (`auto f() ...`) is left alone: only a name followed by '=' is a variable here.
+    bool deduce_global_auto(Type* type) {
+        size_t k = at;
+        while (k < tokens.size() && (tokens[k].kind == TAmp || tokens[k].kind == TAndAnd || tokens[k].kind == TStar ||
+                                     tokens[k].kind == TConst))
+            ++k;
+        if (!(k + 1 < tokens.size() && tokens[k].kind == TIdent && tokens[k + 1].kind == TAssign)) return true;
+        const size_t at_declarator = at;
+        at = k + 2;
+        const size_t init_at = at;
+        Node init;
+        if (!parse_init(&init)) return false;
+        Type t;
+        if (init.kind == Node::Block || !static_type(init, &t)) {
+            error = "cannot work out the type of the auto variable";
+            return false;
+        }
+        t.is_ref = false;
+        t.rref = false;
+        t.pconst = false;
+        if (t.is_array()) t = array_decay(t);
+        if (tokens[at_declarator].kind == TStar && t.pointers > 0) t.pointers -= 1;
+        t.is_const = type->is_const;
+        t.deduce = 0;
+        *type = t;
+        ginit_preset_at_ = init_at;
+        ginit_preset_end_ = at;
+        ginit_preset_ = std::move(init);
+        at = at_declarator;
+        return true;
+    }
     Node preset_init{};
     size_t preset_end = 0;
     bool range_decl = false;
@@ -5094,6 +5148,23 @@ struct Parser {
         comma.kids.push_back(std::move(value));
         return comma;
     }
+    // True when `value` is a pointer, an array or a string literal and `to` an arithmetic type other than bool (Round 46):
+    // no implicit conversion turns a pointer into a number ([conv.integral], [conv.fpint] and [conv.bool]: only to bool;
+    // [expr.reinterpret.cast] 4 needs a cast written out). Before, okay-cl took the address as the number:
+    // `s.erase(s.begin())` reached string::erase(size_t) with the pointer as the position (Round 45).
+    bool ptr_to_number(const Node& value, const Type& to, std::string* what) const {
+        if (to.is_ref || to.pointers != 0 || to.is_array() || to.func_id >= 0 || to.memptr >= 0 || to.memfn >= 0 ||
+            to.is_bool || to.tpat != -1 || !(to.base == 1 || to.base == 2 || to.base == 4 || to.base == 5 || to.base == 6))
+            return false;
+        if (value.kind == Node::IntLit) return false;
+        Type from;
+        if (!static_type(value, &from)) return false;
+        from.is_ref = false;
+        if (from.tpat != -1 || from.memptr >= 0 || from.memfn >= 0) return false;
+        if (from.pointers == 0 && !from.is_array()) return false;
+        *what = "a pointer where a number is wanted (no implicit conversion; a cast is needed)";
+        return true;
+    }
     // True when `value` is a pointer (or an array) to one arithmetic type and `to` a pointer to another, so no implicit
     // conversion exists ([conv.ptr]: only a null pointer constant, to void*, and to a base class; [conv.qual] adds
     // const only). `const char*` for `const wchar_t*` (here unsigned short) or `const int*` is ill-formed (Round 37:
@@ -5101,6 +5172,7 @@ struct Parser {
     // path compiled). Only pointers to arithmetic types are compared; enumerations, classes, functions and member
     // pointers are left to the other rules. *what names the two types for the message.
     bool arith_ptr_mismatch(const Node& value, const Type& to, std::string* what) const {
+        if (ptr_to_number(value, to, what)) return true;
         if (to.is_ref || to.pointers < 1 || to.is_array() || to.func_id >= 0 || to.memptr >= 0 || to.memfn >= 0)
             return false;
         if (value.kind == Node::IntLit) return false;  // 0, NULL, nullptr: a null pointer constant
@@ -6376,6 +6448,18 @@ struct Parser {
                 }
                 std::string what;
                 if (arith_ptr_mismatch(arg, pt, &what)) {
+                    error = what;
+                    return false;
+                }
+            }
+            if (!from_braces) {
+                // A pointer for a number parameter (Round 46, [conv.integral]): no conversion. An int& given a pointer is
+                // the same mistake.
+                Type want = pt;
+                want.is_ref = false;
+                want.rref = false;
+                std::string what;
+                if (ptr_to_number(arg, want, &what)) {
                     error = what;
                     return false;
                 }
@@ -11962,11 +12046,18 @@ struct Parser {
     }
     // After an object of class sid is built (count elements when count > 0): record it so that
     // unwinding destroys it. The nodes go to 'out'.
-    bool eh_push_object(std::vector<Node>* out, Node obj_addr, int sid, int count, std::vector<Local>* locals) {
+    // `given`: a record taken before (Round 46: one that must be placed before a loop body is read, so the body's own
+    // locals and temporaries do not share its bytes while it is on the list), else a new one.
+    bool eh_push_object(std::vector<Node>* out, Node obj_addr, int sid, int count, std::vector<Local>* locals,
+                        const std::string& given = std::string()) {
         if (!eh_ || locals == nullptr) return true;
         const Method* dm = find_method(sid, "<dtor>", 0);
         if (dm == nullptr) return true;
-        const std::string rec = eh_record_local(locals, count > 0 ? 6 : 4);
+        if (!given.empty()) {
+            ++eh_records_given_;
+            last_eh_record_ = given;
+        }
+        const std::string rec = !given.empty() ? given : eh_record_local(locals, count > 0 ? 6 : 4);
         out->push_back(rec_store(rec, 1, int_node(count > 0 ? 1 : 0)));
         out->push_back(rec_store(rec, 2, std::move(obj_addr)));
         out->push_back(rec_store(rec, 3, node_name(dm->qname)));
@@ -12188,7 +12279,19 @@ struct Parser {
         top.kids.push_back(std::move(chain));
         block.kids.push_back(std::move(top));
         *out = std::move(block);
+        // After the whole statement neither the frame nor the handlers' records are read again: their bytes go back to
+        // the function's free space, where any later local can take them (Round 46; before, only a later try frame or
+        // handler record could, and Core/Jobs.cpp's Execute kept 176 bytes of them below its later locals while it ran a
+        // job; every level of tests/test_jobs.cpp's jobs that wait inside jobs goes through Execute).
         for (const std::string& r : done_handlers) eh_free_record(locals, r);
+        done_handlers.push_back(tr);
+        FrameSpace& fs = frame_space(locals);
+        for (const std::string& r : done_handlers) {
+            for (std::vector<std::string>& pool : fs.records)
+                for (size_t i = pool.size(); i-- > 0;)
+                    if (pool[i] == r) pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(i));
+            release_named(locals, r);
+        }
         return true;
     }
 
@@ -13101,6 +13204,7 @@ struct Parser {
             bool exported = false;
             Type type;
             if (!parse_type(&type, &imported, &exported)) return false;
+            if (!is_typedef && type.deduce == 1 && !deduce_global_auto(&type)) return false;
             {
                 // T* C::f() and `const char* const* C::f()` (Round 37, Mcp.cpp's McpServer::SupportedVersions): the
                 // stars, and the const after a star, of a member function's result written outside the class. The
@@ -13398,6 +13502,20 @@ struct Parser {
                       (typedefs.count(tokens[at + 2].text) > 0 || class_name_text(tokens[at + 2].text) ||
                        find_struct(tokens[at + 2].text) >= 0)));  // `Vec3 f(PlainStruct& s)` is a function too
                 const bool template_type_start = after == TIdent && is_template_name_at(at + 2);  // `Foo(vector<int>& n)`
+                // `Input::StickSettings StickWith(Input::StickSettings s, ...)` (Round 46, Input/PadRemap.cpp): a class
+                // nested in a class, named with its class, starts a parameter too when a name, `&`, `&&`, `*`, `,` or
+                // `)` follows it ([dcl.ambig.res] 1). Before, the declaration was read as an object made with
+                // arguments ("expected '('").
+                bool nested_type_start = false;
+                if (after == TIdent && at + 5 < tokens.size() && tokens[at + 3].kind == TColonColon &&
+                    tokens[at + 4].kind == TIdent) {
+                    const Tok then = tokens[at + 5].kind;
+                    const int outer = find_struct(tokens[at + 2].text);
+                    if (outer >= 0 && (then == TIdent || then == TAmp || then == TAndAnd || then == TStar ||
+                                       then == TComma || then == TRParen))
+                        for (const StructDef& nested : structs)
+                            if (nested.parent == outer && nested.name == tokens[at + 4].text) nested_type_start = true;
+                }
                 // `std::string Text(js::Runtime&, js::HostObj* h)`: a type name followed by `&`, `&&` or `*` and then `,`
                 // or `)`, or by `,` or `)` itself, is an unnamed parameter ([dcl.ambig.res] 1: what can be a
                 // declaration is one; Round 33, JavaScriptVM.cpp).
@@ -13409,7 +13527,7 @@ struct Parser {
                     (((tokens[at + 3].kind == TAmp || tokens[at + 3].kind == TAndAnd || tokens[at + 3].kind == TStar) &&
                       at + 4 < tokens.size() && (tokens[at + 4].kind == TComma || tokens[at + 4].kind == TRParen)) ||
                      tokens[at + 3].kind == TComma || tokens[at + 3].kind == TRParen);
-                if (!type_start && !named_type_start && !template_type_start && !unnamed_param_start) {
+                if (!type_start && !named_type_start && !template_type_start && !unnamed_param_start && !nested_type_start) {
                     // C g(args); a global object, the arguments go to a constructor.
                     decl.name = cur().text;
                     decl.type = type;

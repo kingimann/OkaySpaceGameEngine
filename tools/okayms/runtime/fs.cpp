@@ -674,39 +674,92 @@ bool next_in_frame(DirFrame* frame, error_code& ec) {
 }
 
 struct RecState {
+    int refs;  // the iterators that share this state (Round 46)
     std::vector<DirFrame> frames;
     bool pending;
 };
 
+// directory_iterator's state: one open directory and the iterators that share it.
+struct DirState {
+    int refs;
+    DirFrame frame;
+};
+
+void close_frame(DirFrame* frame) {
+    if (frame->find != nullptr) {
+        FindClose(frame->find);
+        frame->find = nullptr;
+    }
+}
+void release_dir(void* state) {
+    DirState* ds = static_cast<DirState*>(state);
+    if (ds != nullptr && --ds->refs == 0) {
+        close_frame(&ds->frame);
+        delete ds;
+    }
+}
+void release_rec(void* state) {
+    RecState* rs = static_cast<RecState*>(state);
+    if (rs != nullptr && --rs->refs == 0) {
+        for (size_t i = 0; i < rs->frames.size(); ++i) close_frame(&rs->frames[i]);
+        delete rs;
+    }
+}
+void* share_dir(void* state) {
+    if (state != nullptr) ++static_cast<DirState*>(state)->refs;
+    return state;
+}
+void* share_rec(void* state) {
+    if (state != nullptr) ++static_cast<RecState*>(state)->refs;
+    return state;
+}
+
 }  // namespace
 
-// directory_iterator: state_ is a DirFrame, or null at the end (the end iterator compares equal to any other at its end).
-directory_iterator::directory_iterator(const path& p, error_code& ec) : state_(nullptr) {
-    DirFrame* frame = new DirFrame();
-    if (open_frame(p, frame, ec)) state_ = frame;
-    else delete frame;
+// directory_iterator: state_ is a DirState, or null at the end (the end iterator compares equal to any other at its end).
+namespace {
+void* open_dir_state(const path& p, error_code& ec) {
+    DirState* ds = new DirState();
+    ds->refs = 1;
+    ds->frame.find = nullptr;
+    if (open_frame(p, &ds->frame, ec)) return ds;
+    delete ds;
+    return nullptr;
 }
+}  // namespace
+directory_iterator::directory_iterator(const path& p, error_code& ec) : state_(open_dir_state(p, ec)) {}
 directory_iterator::directory_iterator(const path& p) : state_(nullptr) {
     error_code ec;
-    DirFrame* frame = new DirFrame();
-    if (open_frame(p, frame, ec)) state_ = frame;
-    else delete frame;
+    state_ = open_dir_state(p, ec);
 }
-directory_iterator::directory_iterator(const path& p, directory_options, error_code& ec) : state_(nullptr) {
-    DirFrame* frame = new DirFrame();
-    if (open_frame(p, frame, ec)) state_ = frame;
-    else delete frame;
+directory_iterator::directory_iterator(const path& p, directory_options, error_code& ec) : state_(open_dir_state(p, ec)) {}
+directory_iterator::directory_iterator(const directory_iterator& o) : state_(share_dir(o.state_)) {}
+directory_iterator::directory_iterator(directory_iterator&& o) : state_(o.state_) { o.state_ = nullptr; }
+directory_iterator& directory_iterator::operator=(const directory_iterator& o) {
+    void* kept = share_dir(o.state_);
+    release_dir(state_);
+    state_ = kept;
+    return *this;
 }
-const directory_entry& directory_iterator::operator*() const { return static_cast<DirFrame*>(state_)->entry; }
-const directory_entry* directory_iterator::operator->() const { return &static_cast<DirFrame*>(state_)->entry; }
+directory_iterator& directory_iterator::operator=(directory_iterator&& o) {
+    if (this != &o) {
+        release_dir(state_);
+        state_ = o.state_;
+        o.state_ = nullptr;
+    }
+    return *this;
+}
+directory_iterator::~directory_iterator() { release_dir(state_); }
+const directory_entry& directory_iterator::operator*() const { return static_cast<DirState*>(state_)->frame.entry; }
+const directory_entry* directory_iterator::operator->() const { return &static_cast<DirState*>(state_)->frame.entry; }
 directory_iterator& directory_iterator::increment(error_code& ec) {
-    DirFrame* frame = static_cast<DirFrame*>(state_);
-    if (frame == nullptr) {
+    DirState* ds = static_cast<DirState*>(state_);
+    if (ds == nullptr) {
         ec.clear();
         return *this;
     }
-    if (!next_in_frame(frame, ec)) {
-        delete frame;
+    if (!next_in_frame(&ds->frame, ec)) {
+        release_dir(ds);
         state_ = nullptr;
     }
     return *this;
@@ -721,6 +774,7 @@ recursive_directory_iterator::recursive_directory_iterator(const path& p, error_
     DirFrame frame;
     if (!open_frame(p, &frame, ec)) return;
     RecState* rs = new RecState();
+    rs->refs = 1;
     rs->pending = true;
     rs->frames.push_back(frame);
     state_ = rs;
@@ -730,6 +784,7 @@ recursive_directory_iterator::recursive_directory_iterator(const path& p) : stat
     DirFrame frame;
     if (!open_frame(p, &frame, ec)) return;
     RecState* rs = new RecState();
+    rs->refs = 1;
     rs->pending = true;
     rs->frames.push_back(frame);
     state_ = rs;
@@ -739,10 +794,31 @@ recursive_directory_iterator::recursive_directory_iterator(const path& p, direct
     DirFrame frame;
     if (!open_frame(p, &frame, ec)) return;
     RecState* rs = new RecState();
+    rs->refs = 1;
     rs->pending = true;
     rs->frames.push_back(frame);
     state_ = rs;
 }
+recursive_directory_iterator::recursive_directory_iterator(const recursive_directory_iterator& o)
+    : state_(share_rec(o.state_)) {}
+recursive_directory_iterator::recursive_directory_iterator(recursive_directory_iterator&& o) : state_(o.state_) {
+    o.state_ = nullptr;
+}
+recursive_directory_iterator& recursive_directory_iterator::operator=(const recursive_directory_iterator& o) {
+    void* kept = share_rec(o.state_);
+    release_rec(state_);
+    state_ = kept;
+    return *this;
+}
+recursive_directory_iterator& recursive_directory_iterator::operator=(recursive_directory_iterator&& o) {
+    if (this != &o) {
+        release_rec(state_);
+        state_ = o.state_;
+        o.state_ = nullptr;
+    }
+    return *this;
+}
+recursive_directory_iterator::~recursive_directory_iterator() { release_rec(state_); }
 const directory_entry& recursive_directory_iterator::operator*() const {
     return static_cast<RecState*>(state_)->frames.back().entry;
 }
@@ -775,7 +851,7 @@ recursive_directory_iterator& recursive_directory_iterator::increment(error_code
         if (ec) return *this;
         rs->frames.pop_back();
     }
-    delete rs;
+    release_rec(rs);
     state_ = nullptr;
     return *this;
 }

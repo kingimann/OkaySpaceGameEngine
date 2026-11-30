@@ -1,0 +1,11 @@
+; Import library source for okay-lib (Round 46): the data protection and base64 functions of crypt32.dll the engine's
+; account code reaches (CryptProtectData, CryptUnprotectData), as Microsoft's reference pages name them ("DLL
+; Crypt32.dll"). Names only. Make it with: okay-lib /DEF:crypt32.def /OUT:crypt32.lib
+LIBRARY crypt32.dll
+EXPORTS
+    CryptBinaryToStringA
+    CryptBinaryToStringW
+    CryptProtectData
+    CryptStringToBinaryA
+    CryptStringToBinaryW
+    CryptUnprotectData

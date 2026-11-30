@@ -5932,3 +5932,14 @@ endforeach()
 add_executable(test_mobile test_mobile.cpp)
 target_link_libraries(test_mobile PRIVATE okay::engine)
 add_test(NAME mobile COMMAND test_mobile)
+
+# OkayConsole's system services (console/system, docs/platform/okayconsole.md "System services"): power actions and
+# their confirmation, battery state, the idle timer, start at sign-in through a fake registry, the boot-loop guard, the
+# escape holds with fake time and pads, and the notifications (okay::feed::Feed, shared/NotificationFeed.hpp, also the
+# launcher's bell). Headless; no Win32.
+if(TARGET okayconsole_system AND NOT WIN32)
+    add_executable(test_okayconsole_system test_okayconsole_system.cpp)
+    target_link_libraries(test_okayconsole_system PRIVATE okayconsole_system)
+    add_test(NAME okayconsole_system COMMAND test_okayconsole_system)
+    set_tests_properties(okayconsole_system PROPERTIES TIMEOUT 60)
+endif()

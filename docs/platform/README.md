@@ -6,6 +6,7 @@
 >
 > **Last checked:** 2026-11-29 (every page listed exists; the one-line descriptions against the pages' current state).
 
+- [OkayConsole](okayconsole.md): Internal design note for the full-screen TV program; "System services" (power, start at sign-in, the boot-loop guard, return to the desktop, notifications) is feature map 17.22.
 - [Browser plan](browser_plan.md): Internal design note for our own browser (feature map 17.18): step 1 page engine done, native OkaySpace web games next.
 - [Our own crypto (okay::crypto): stage 1, side by side, off by default](crypto.md): **UNREVIEWED. NOT THE DEFAULT.** This code was written from the RFCs by the engine team.
 - [okay::crypto: package for an outside security review](crypto_review_package.md): **Status: UNREVIEWED, off by default.** This is what a reviewer needs to work from.

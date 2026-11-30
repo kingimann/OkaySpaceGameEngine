@@ -3251,6 +3251,9 @@ private:
     // parameter of this template, [temp.deduct.call]/3) given an lvalue deduces T as an lvalue
     // reference, so std::forward<T> collapses back to T& ([dcl.ref]/6).
     bool deduceArg(const Type& pat, const ET& a, const TemplateSig& sig, std::vector<std::unique_ptr<Type>>& bound) {
+        // (also for a forwarding reference: emplace_back(nullptr) of a vector of pointers; <functional>
+        // takes the void * that a forwarded nullptr then is, make_shared<C>(nullptr) for a C made from
+        // a std::function)
         if (a.nullptrLit) {
             // nullptr for T or const T& ([temp.deduct.call] p1): T is std::nullptr_t, which converts
             // to every pointer type ([conv.ptr] p1); here a void * stands for it, so

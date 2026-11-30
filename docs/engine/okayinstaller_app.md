@@ -1,14 +1,15 @@
-# OkayInstaller, the program (stage 3)
+# OkayInstaller, the program (stage 3) and installers for games (stage 4)
 
 > **What this is:** how `OkayInstaller.exe` works: its pages, its command line and exit codes, its offline and online
-> payloads, how it is built next to the NSIS Setup, how it was tested, and what is not done. Internal record (rule 5).
+> payloads, how it is built next to the NSIS Setup, how it was tested, and what is not done (sections 1 to 9). Section 10
+> is for game developers: making a branded installer for a game exported from OkayEngine (stage 4). Internal record (rule 5).
 > The plan and stages 1 and 2 are in [okayinstaller_plan.md](okayinstaller_plan.md).
 >
 > **Status:** built and tested on Linux; its command line built with MinGW and run under Wine; its window drawn headless
 > only. **Never run on a real Windows PC (unverified).** **Not the published Setup:** the NSIS Setup stays the one
 > `release.yml` publishes until the owner approves the switch (plan section 7).
 >
-> **Last checked:** 2026-11-30, branch `claude2/okayinstaller-3`.
+> **Last checked:** 2026-11-30. Stage 3 merged (#1478); stage 4 (section 10) on branch `claude2/okayinstaller-4`.
 
 ## 1. What it is
 
@@ -184,3 +185,154 @@ and UBSan. The crash hook (`OKAY_INSTALLER_FAULT`) exists only in the Linux test
   launcher's own Verify files still serves installs made by NSIS or a zip, and folding them needs launcher work (not small).
 - Repair does not re-make a missing shortcut or entry when no file is damaged (stage 2's note).
 - The window's Browse... uses the system folder dialog on Windows and our own built-in browser where there is none.
+
+## 10. Installers for your game (stage 4)
+
+> **For game developers.** Status: built and tested on Linux; a produced Setup's command line run under Wine; the editor
+> window drawn headless only. **Never run on a real Windows PC (unverified).**
+
+### 10.1 What you get
+
+Your game's installer is OkayInstaller itself with your game inside it, so everything in sections 2 to 6 works for your
+players too: a simple Install page with an Options link, for one person or for everyone, optional parts, shortcuts, Modify,
+Repair and Uninstall from Windows' Apps & features (the player's saves and other files they made are kept), pause and cancel
+(everything put back), crash recovery, and the unattended command line with exit codes. What changes is the look: your
+game's name, logo, colours, background picture and description instead of OkaySpace's.
+
+| File | What it is |
+|---|---|
+| `<Game>-Setup.exe` | the offline installer: everything in one file |
+| `<Game>-Setup-Online.exe` | optional: a small installer that downloads the files from your website |
+| `online/` | optional: the files to upload to that address (the game's files at their install paths, `install-manifest.json`, `LICENCE.txt`) |
+
+### 10.2 Making one in the editor
+
+1. Build your game for **Desktop** (File > Build Settings..., Build).
+2. Open **File > Game Installer...**. The name, version, company and output folder come from the Build window.
+3. Fill in the simple part: name, publisher, version, description, a logo and a background picture (PNG files), the accent
+   and header colours, and the licence text (or a .txt file). The preview on the right is the installer's first page, drawn
+   by the installer's own code.
+4. Press **Build installer**. The files go to `Builds/Installer/` in your project. The window says where they are, the
+   command line that installs with no window, and what to upload for the online installer.
+
+The settings are saved with the project in `ProjectSettings/installer.json` (`.okay/installer.json` in an older project)
+as you change them.
+
+**Advanced** has: the product id (keep it the same in every version: it is how the installer finds your installed game for
+updates, Modify and Uninstall), the install folder's name, "for everyone" as the default, a website line, optional parts,
+shortcuts, the online installer, compression and the output folder.
+
+### 10.3 Pictures
+
+- **Logo:** a PNG, at most 1024 x 1024 and 8 MB. It is scaled to the header's height (about 52 pixels), keeping its shape.
+- **Background:** a PNG, at most 4096 x 4096 and 8 MB, shown behind the Welcome page, cropped to fill it, under a dark veil so
+  the text stays readable. About 820 x 470 pixels fills it exactly.
+- Anything else is refused with one sentence, in the window and in the build: a JPEG, BMP or GIF renamed to `.png`, a damaged
+  PNG, a picture larger than the limits, or a PNG the engine's own decoder cannot read. Save it as PNG first.
+- Colours: `#rrggbb`. The header text is white or near-black, whichever reads better on the header colour (WCAG contrast).
+
+### 10.4 Optional parts
+
+A part is a group of exported files the player can leave out (movies, a soundtrack, high-resolution textures). Files in no
+part are the game itself, always installed. Patterns are matched against the path inside the exported folder, `/` between
+folders, without case:
+
+| Pattern | Matches |
+|---|---|
+| `Movies/` | everything in the Movies folder |
+| `*.mp4` | .mp4 files at the top of the export |
+| `**/*.ogg` | .ogg files anywhere |
+| `Data/?.pak` | `Data/a.pak`, not `Data/ab.pak`; `*` and `?` never cross a `/`, `**` does |
+
+A file belongs to the first part with a matching pattern. A part with no files is left out of the installer. Each part has
+"Always installed" and "Ticked by default".
+
+### 10.5 Shortcuts
+
+With none listed, the installer makes one shortcut named after the game to the first program (`.exe`) at the top of the
+export. You can list up to 8, each with a name, its program (a path inside the export) and Start menu / Desktop. Players
+untick them on the Options page; "Desktop shortcut ticked by default" sets that box. With `--quiet`, the Start menu
+shortcut is made unless `--no-start-menu`, and the desktop one only with `--desktop-shortcut` (stage 3's rules).
+
+### 10.6 The online installer
+
+Tick "Also an online installer" and give the address where you will upload the `online/` folder (https; `{channel}` in it
+becomes `latest`). Upload everything in `online/` there, as it is. The online Setup carries only the program, your branding
+and the address; it downloads each file and checks its SHA-256. With "Accept only this exact build" (on by default) it also
+refuses a hosted `install-manifest.json` other than the one it was built with, so build it again after uploading a new
+version.
+
+### 10.7 Installing with no window (for your players, IT departments and stores)
+
+The produced Setup takes OkayInstaller's command line unchanged (section 3), exit codes included:
+
+```
+StarMiner-Setup.exe --install --quiet --accept-licence
+StarMiner-Setup.exe --install --quiet --accept-licence --dir "D:\Games\Star Miner" --components movies,music
+StarMiner-Setup.exe --install --quiet --accept-licence --scope machine        (everyone; asks for administrator rights once)
+StarMiner-Setup.exe --list
+StarMiner-Setup.exe --verify --quiet --dir "D:\Games\Star Miner"            (12 = files missing or changed)
+StarMiner-Setup.exe --repair --quiet --dir "D:\Games\Star Miner"
+StarMiner-Setup.exe --uninstall --quiet --dir "D:\Games\Star Miner"         (the player's saves are kept)
+```
+
+`--components none` installs the game alone. The ids of your parts are shown in the window's Advanced section. `--log <file>`
+writes the log where you want it. `--help` lists everything.
+
+### 10.8 Signing your installer
+
+Windows SmartScreen warns about unsigned installers. Sign `<Game>-Setup.exe` (and the online one) with **your own**
+code-signing certificate after building, for example `signtool sign /fd sha256 /tr <timestamp server> /td sha256
+StarMiner-Setup.exe`. OkaySpace never stores or asks for your certificate. Signing adds the signature after the game files;
+the installer still finds them (it looks before the certificate table; tested with a made-up signature, not with signtool).
+The copy the installer keeps for Modify and Uninstall is the program part only, so it is unsigned.
+
+### 10.9 How it is built (for engine developers)
+
+| Part | Files | Written from |
+|---|---|---|
+| Branding block | `installer/app/include/okayinstall/app/Branding.hpp`, `src/Branding.cpp` | our design; PNG specification (2nd edition) sections 5.2 and 11.2.2 for the header check |
+| The builder | `GameInstaller.hpp`, `src/GameInstaller.cpp` | our design over the core's manifest (`Manifest.hpp`, new optional `installFolder`) and stage 3's container writer (`WriteContainer`, now with an optional compressor: the editor passes the engine's own `okay::ImageWrite::Deflate`) |
+| The look | `installer/app/ui/BrandLook.hpp`, `ui/BrandLook.cpp` | OkayUI's draw list; WCAG 2 relative luminance for the header text; pictures decoded by `okay::DecodeImage` |
+| Reading the branding | `src/Source.cpp` (container, payload folder, beside the program; an appended container with a branding and no manifest is an online installer), `src/Program.cpp` (publisher, shortcuts, default scope, the `Branding:` line, the branding written beside the maintenance copy), `ui/InstallerUI.cpp`, `main.cpp` (textures from the window's painter) | our design |
+| Signed programs | `src/Container.cpp` (`PeCertificateTable`) | Microsoft "PE Format": optional header data directory 4 (the certificate table, a file offset), "Attribute Certificate Table" (8-byte aligned, at the end) |
+| The editor window | `editor/InstallerBuilderHook.hpp` (main.cpp's only include), `InstallerBuilderModel.*` (no drawing), `InstallerBuilderPanel.cpp`, `InstallerBuilderStub.cpp` (a build without OkayInstaller) | our design on OkayUI's calls |
+| The command-line builder | `installer/app/tools/game_installer_tool.cpp` (`okay-game-installer build ...`, `check-image`) | our code; the end-to-end test runs it; not shipped yet |
+
+The editor's hook into its own code is three lines in `editor/main.cpp` (the include, `file.installer` calling
+`oked::instbuild::Open()`, and `oked::instbuild::DrawWindow(...)` once per frame) and one item in `editor/MenuBarModel.hpp`.
+The Build Settings window and `Core/BuildPipeline` are not changed (they are the coordinator's). `OkayInstaller.exe` is
+copied into the release's `Tools/` folder by `scripts/build-windows-dist.sh`, beside the editor, which finds it there.
+
+No code was copied, ported or closely followed from NSIS, Inno Setup, WiX, Squirrel, Advanced Installer or any other
+installer builder. No library was added; no font or picture was added (the tests make their own pictures).
+
+### 10.10 Tests and results (2026-11-30)
+
+| Where | What ran | Result |
+|---|---|---|
+| Linux, g++ 13 | `installer_game`: the branding's round trip and 13 refusals (format, colours, picture names, unsafe shortcut target, a shortcut name Windows refuses, plain http, a bad pin, scope, version, empty and control-character names); PNG checks (a real PNG, JPEG / BMP / GIF / text named .png, truncated, a bad bit depth, too large); the settings file's round trip and checks; the patterns; a container found after a made-up Authenticode certificate table and the maintenance copy's cleared entry; a fake game built (offline, deflated by the engine's encoder; online stub and tree) and read back as the program reads itself; the page model with the branding; an install with the components the person chose, Modify, Uninstall keeping a save; the maintenance copy's branding and its Maintenance page in the game's look; the online stub through a fake fetch, a changed hosted manifest refused by the pin, `--source-url` keeping the look; builds refused for a JPEG logo, a missing export, a program that already carries files, a game file named like the installer's own, a licence given twice, and an `online/` folder not made by the builder | 98 checks, 0 failed (run 3 times) |
+| Linux | `installer_builder_model`: the editor window's model: defaults from the Build window, problems (no export, picture problems), the lists, the preview folder, saved and read back (`ProjectSettings/`, and `.okay/` in an older project), a damaged file kept until a change, finding the program, a build and its result lines | 35 checks, 0 failed (3 runs) |
+| Linux | `installer_brand_ui`: the real window's Welcome, Options and Licence pages branded (header colour, accent line, logo, background, title and window title), the plain look without a branding, the editor's Game Installer window with its live preview, Build installer, a JPEG logo refused; textures drawn by the test itself (the software renderer skips them) | 23 checks, 0 failed (3 runs) |
+| Linux | `installer_game_e2e`: `okay-game-installer` builds the Setup on the real `okay-installer`; the Setup with `--quiet`: exit 3 without the licence, components chosen, the `Branding:` line, `--list`, `--modify`, `--verify` 12, `--repair`, `--components none`, uninstall; the maintenance copy (the plain program with the branding beside it) uninstalling while a save stays; the online stub from `range_server.py` on 127.0.0.1; a changed hosted manifest refused; a JPEG logo refused | 21 checks, 0 failed (3 runs) |
+| Linux, Xvfb | the real window of a produced Setup (`--frames 5`, software painter): opens on Welcome with the branding, both pictures made into textures | ran, no errors |
+| Linux | stage 1 to 3 tests after the change: `installer_core` 1378, `installer_windows` 1432, `installer_download` 15, `installer_app` 248, `installer_app_ui` 39 checks, `installer_program_e2e`, `installer_program_window_starts`, both no-engine checks | all pass |
+| MinGW (`x86_64-w64-mingw32-g++-win32`, `-Wall -Wextra`) | `installer/app/tools/build_cli_mingw.sh`: the command-line program with the branding and builder code, statically linked; `-fsyntax-only` of `ui/BrandLook.cpp`, the editor's `InstallerBuilderModel.cpp`, `InstallerBuilderPanel.cpp` (as the editor compiles it) and `InstallerBuilderStub.cpp`, and the tool | no warnings, no errors |
+| Wine 64-bit (own prefix, `LANG=C.UTF-8`, the `wine` wrapper script) | `installer_game_e2e.py` with `WINE=<wrapper>`: the Setup built on that MinGW program by the Linux `okay-game-installer`, then the same steps as on Linux, plus the HKCU Apps & features entry with the game's name and publisher and the game's own Start menu shortcut (`Star Miner.lnk`); the online stub through WinHTTP | 21 checks, 0 failed |
+
+Pictures of the branded pages and of the editor window (headless OkayUI) were saved outside the repository for the owner.
+
+**Not run:** the editor itself with the window open (only drawn headless, compiled with the editor's flags; `editor/main.cpp`
+syntax-checked by precheck); anything on a real Windows PC; signtool on a real Setup; the new tests under ASan and UBSan.
+
+### 10.11 Not done, and what needs someone else
+
+- **Unverified on real Windows: all of it.** The branded window on Windows (drawn headless on Linux only), the shortcuts and
+  Apps & features entry with the game's publisher, signtool on a produced Setup.
+- **The game developer's certificate:** signing their Setup (section 10.8).
+- **The Setup's icon and version resource** are still OkayInstaller's: Explorer shows OkayInstaller's icon and "OkaySpace
+  Installer" in the file's properties. Needs our own PE resource writer (plan follow-up 8).
+- **Not built after every export by itself:** press Build installer after building the game. Wiring it into the Build window
+  (one call after a successful Desktop build) is for the Build window's owner (plan follow-up 7).
+- **`okay-game-installer` is not shipped** in the release (plan follow-up 9).
+- The online installer has no "check for updates" for the game; a new version is a new Setup (Update is offered by it).

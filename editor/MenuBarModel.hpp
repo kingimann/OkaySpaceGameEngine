@@ -266,6 +266,9 @@ inline std::vector<Entry> FileMenu(const State& s) {
     m.push_back(Sep());
     m.push_back(SlotMenu("file.autosave", "Autosave"));
     m.push_back(Item("file.build", "Build Settings...", key::Build));
+    m.push_back(Item("file.installer", "Game Installer...", "",
+                     "Make a Setup.exe for your exported game, with its own name, logo and colours (OkayInstaller).\n"
+                     "Build the game for Desktop first."));
     m.push_back(Sep());
     m.push_back(Item("file.exit", "Exit"));
     return m;

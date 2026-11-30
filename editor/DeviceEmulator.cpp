@@ -1213,8 +1213,15 @@ void DevEmuDrawAppLayer(ImDrawList* dl, bool hovered) {
         const float w = std::min(sc.w * 0.78f, 320.0f), pad = 14.0f, fs = std::max(11.0f, std::min(16.0f, sc.w * 0.04f));
         ImFont* f = ImGui::GetFont();
         const float textW = w - pad * 2.0f;
-        const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, textW, pr.title.c_str());
-        const ImVec2 bs = pr.body.empty() ? ImVec2(0, 0) : f->CalcTextSizeA(fs * 0.85f, 1e9f, textW, pr.body.c_str());
+        // Wrapped heights: the one-line width over the room gives the line count (rounded up a little for word breaks).
+        auto wrapped = [&](float size, const std::string& t) {
+            if (t.empty()) return ImVec2(0, 0);
+            const ImVec2 one = f->CalcTextSizeA(size, 1e9f, 0.0f, t.c_str());
+            const int lines = std::max(1, (int)std::ceil(one.x * 1.08f / std::max(1.0f, textW)));
+            return ImVec2(std::min(one.x, textW), one.y * (float)lines);
+        };
+        const ImVec2 ts = wrapped(fs, pr.title);
+        const ImVec2 bs = wrapped(fs * 0.85f, pr.body);
         const float btnH = fs * 2.4f;
         const float h = pad * 2.0f + ts.y + (pr.body.empty() ? 0.0f : bs.y + pad * 0.6f) + btnH * (ios ? 1.0f : 2.0f) + pad;
         const ImVec2 a(sc.x + (sc.w - w) * 0.5f, sc.y + (sc.h - h) * 0.5f), b(a.x + w, a.y + h);

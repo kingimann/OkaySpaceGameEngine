@@ -799,8 +799,23 @@ std::vector<ScriptTemplate> TemplatesFor(const std::string& language) {
                        "    self.transform.position = self.transform.position + Vector3.new(self.speed * dt, 0, 0)\nend\n\nreturn Script\n"});
         return out;
     }
-    if (language == "csharp") {
-        out.push_back({"empty", "Empty class", "public class {Name}\n{\n}\n"});
+    if (language == "csharp") {   // our own C# interpreter (CSharpScriptVM): every template compiles and runs there
+        out.push_back({"empty", "Empty", "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n}\n"});
+        out.push_back({"trigger", "Trigger zone",
+                       "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n"
+                       "    // Runs when another object enters this object's trigger.\n"
+                       "    void OnTriggerEnter(Collider other)\n    {\n        Debug.Log($\"{other.name} entered {gameObject.name}\");\n    }\n\n"
+                       "    // Runs when it leaves.\n    void OnTriggerExit(Collider other)\n    {\n    }\n}\n"});
+        out.push_back({"mover", "Mover (moves every frame)",
+                       "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n"
+                       "    [Range(0, 20)] public float speed = 2f;   // settings show in the Inspector\n\n"
+                       "    void Update()\n    {\n        transform.position += Vector3.right * speed * Time.deltaTime;\n    }\n}\n"});
+        out.push_back({"coroutine", "Coroutine (waits and repeats)",
+                       "using UnityEngine;\nusing System.Collections;\n\npublic class {Name} : MonoBehaviour\n{\n"
+                       "    public float interval = 1f;\n\n"
+                       "    // IEnumerator Start() runs as a coroutine: it can wait with yield return.\n"
+                       "    IEnumerator Start()\n    {\n        while (true)\n        {\n"
+                       "            Debug.Log(\"tick\");\n            yield return new WaitForSeconds(interval);\n        }\n    }\n}\n"});
         return out;
     }
     out.push_back({"empty", "Empty", "// {Name}\n"});
@@ -1030,13 +1045,13 @@ const std::vector<Snippet>& BuiltinSnippets() {
             {"Coroutine",         "IEnumerator Routine()\n{\n    yield return new WaitForSeconds(1f);\n}\n"},
             {"Trigger Handler",   "void OnTriggerEnter2D(Collider2D other)\n{\n    if (other.CompareTag(\"Player\"))\n    {\n    }\n}\n"},
             {"Collision Handler", "void OnCollisionEnter(Collision other)\n{\n    Debug.Log(other.name);\n}\n"},
-            {"GetComponent",      "var rb = GetComponent<Rigidbody2D>();\n"},
+            {"GetComponent",      "var rb = GetComponent<Rigidbody>();\n"},
             {"List",              "List<int> items = new List<int>();\n"},
             {"Dictionary",        "Dictionary<string, int> scores = new Dictionary<string, int>();\n"},
             {"foreach Loop",      "foreach (var item in items)\n{\n}\n"},
             {"Enum",              "public enum State { Idle, Run, Jump }\n"},
             {"Auto Property",     "public int Lives { get; set; } = 3;\n"},
-            {"Repeating Timer",   "InvokeRepeating(\"Tick\", 1f, 1f);\n"},
+            {"Repeating Timer",   "IEnumerator Tick()\n{\n    while (true)\n    {\n        yield return new WaitForSeconds(1f);\n    }\n}\n"},
     };
     static const std::vector<Snippet> all = [] {
         std::vector<Snippet> v;

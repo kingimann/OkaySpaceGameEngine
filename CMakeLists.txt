@@ -313,6 +313,9 @@ if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)   # (the web build has no installs)
     add_subdirectory(installer/windows)
     # The SDK and dependency manager (stage 5): providers that detect development tools and point to their official pages.
     add_subdirectory(installer/sdk)
+    # OkayConsole's system services (docs/platform/okayconsole.md "System services"): power, start at sign-in, the
+    # boot-loop guard, the escape holds and notifications. Builds on the installer's registry and command-line code.
+    add_subdirectory(console/system)
 endif()
 
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
@@ -335,6 +338,7 @@ endif()
 # ---- Self-updating launcher ------------------------------------------
 if(OKAY_BUILD_LAUNCHER)
     add_subdirectory(launcher)
+    add_subdirectory(console)   # OkayConsole: the fullscreen, controller-first home for a TV, shipped beside the launcher
     if(OKAY_AC_TRUSTED_KEYS AND TARGET okayspace-launcher)
         target_compile_definitions(okayspace-launcher PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_TRUSTED_KEYS}")
     endif()

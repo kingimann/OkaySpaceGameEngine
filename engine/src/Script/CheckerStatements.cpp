@@ -27,6 +27,10 @@ bool Checker::CheckStmt(Stmt& s) {
         case SK::Expr: {
             CheckExpr(*s.expr);
             EK k = s.expr->kind;
+            if (cs_ && k == EK::Call && s.expr->type.kind == TK::Enumerator && s.expr->bind != Bind::StartCoroutine) {
+                Error(s.expr->loc, "Calling " + s.expr->name + "() on its own doesn't run the coroutine: write StartCoroutine(" + s.expr->name + "())");
+                return true;
+            }
             if (k != EK::Assign && k != EK::IncDec && k != EK::Call && !(k == EK::NullCond && s.expr->lhs->kind == EK::Call))
                 Error(s.expr->loc, "This line does nothing: it works out a value but doesn't use it");
             return true;
@@ -93,9 +97,15 @@ bool Checker::CheckStmt(Stmt& s) {
             PopScope();
             return !( !s.expr && !ContainsBreak(*s.loopBody));
         }
+        case SK::Yield: case SK::YieldBreak: return CheckYield(s);
         case SK::Return: {
             if (lambda_) return CheckLambdaReturn(s);
             const Type& rt = method_->retType;
+            if (method_->isCoroutine) {
+                if (s.expr) CheckExpr(*s.expr);
+                Error(s.loc, "A coroutine can't use return: write yield break; to end it");
+                return false;
+            }
             if (s.expr && method_->isCtor) { CheckExpr(*s.expr); Error(s.loc, "A constructor can't return a value"); return false; }
             if (s.expr) {
                 CheckExpr(*s.expr);

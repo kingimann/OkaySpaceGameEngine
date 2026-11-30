@@ -63,7 +63,9 @@ const scripteditor::LanguageWords& OkayScriptLanguageWords();
 const scripteditor::LanguageWords& LuaLanguageWords();
 // The same for JavaScript scripts (language "javascript"): reserved words, // and /* */ comments, the bound engine names.
 const scripteditor::LanguageWords& JavaScriptLanguageWords();
-// The words for a script's language id (Lua, JavaScript, else OkayScript).
+// The same for C# scripts (language "csharp"): C# keywords, // and /* */ comments, the engine names C# scripts reach.
+const scripteditor::LanguageWords& CSharpLanguageWords();
+// The words for a script's language id (Lua, JavaScript, C#, else OkayScript).
 const scripteditor::LanguageWords& LanguageWordsFor(const std::string& language);
 
 } // namespace oked

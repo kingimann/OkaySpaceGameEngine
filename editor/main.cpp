@@ -29,6 +29,7 @@
 #include "BuildSecrets.hpp"           // the game server passwords: per user, outside the project folder (protected file)
 #include "BuildSettingsWindow.hpp"     // the Build Settings window: pages, search, summary, checks, history (own files)
 #include "AndroidBuild.hpp"            // Build Settings > Android: the APK build, Build and Run, Debug (platform/android)
+#include "InstallerBuilderHook.hpp"    // File > Game Installer...: OkayInstaller's builder for exported games (own files, stage 4)
 #include "BuildGame.hpp"               // Build Game: the game, Web / Android / Xbox data and dedicated server exports (builder::)
 #include "Updater.hpp"                 // the self-updater and runtime fetcher (updater::)
 #include "WorkerCall.hpp"              // one call on its own thread: the update check and download (never inside a frame)
@@ -6787,6 +6788,7 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
                                   [edp](const std::string& p) { MergeSceneIntoCurrent(*edp, p); });
     }
     else if (id == "file.build") g_showBuildGame = true;
+    else if (id == "file.installer") oked::instbuild::Open();
     else if (id == "file.exit") g_quitRequested = true;
     // Edit (undo, redo, the clipboard, duplicate, delete and select are MenuActions.cpp's)
     else if (id == "edit.darkmode" || id == "edit.lightmode") {   // the design's dark or light scheme (Edit > Appearance has the rest)
@@ -11851,6 +11853,7 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::EndPopup();
     }
 
+    oked::instbuild::DrawWindow({{ed.projectDir(), g_buildNameBuf, g_build.version, g_build.company, g_buildDirBuf}, OkayExeDir()});   // File > Game Installer...
     if (g_showBuildGame) {
         ImGui::OpenPopup("Build Settings"); g_showBuildGame = false;
         // Load this project's saved build profiles the first time the dialog opens.

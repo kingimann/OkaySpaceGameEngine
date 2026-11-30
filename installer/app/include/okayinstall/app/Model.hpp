@@ -52,6 +52,12 @@ public:
     std::string Title() const;                       ///< "Install OkaySpace 2.905.0"
     std::string ProductLine() const;                 ///< "OkaySpace 2.905.0 (stable)"
     const Source* source() const { return source_; }
+    /// The game's branding (stage 4), or null for the plain OkaySpace look.
+    /// The maintenance copy has no files but keeps the game's branding beside it, so this also works without a source.
+    const Branding* branding() const { return brandFrom_ && brandFrom_->brand.has ? &brandFrom_->brand.branding : nullptr; }
+    const LoadedBranding* loadedBranding() const { return brandFrom_ && brandFrom_->brand.has ? &brandFrom_->brand : nullptr; }
+    /// The Welcome page's lines under the product: the branding's description, then "By <publisher>" and the website.
+    std::vector<std::string> BrandLines() const;
     std::string folder;                              ///< the folder field (UTF-8)
     Scope scope = Scope::PerUser;
     std::vector<ComponentRow> components;            ///< Options / Modify
@@ -108,6 +114,7 @@ private:
 
     Options cli_;
     const Source* source_ = nullptr;
+    const Source* brandFrom_ = nullptr;   // the source object even when it has no files (its branding)
     const Platform* platform_ = nullptr;
     bool elevated_ = false;
     std::vector<Installation> installs_;

@@ -44,7 +44,7 @@ public:
 /// The backend for the machine this runs on.
 std::unique_ptr<Platform> MakeHostPlatform();
 
-/// The folder an install goes into by default: <programs>/<displayName>, or with `sideBySide` (one folder per engine
+/// The folder an install goes into by default: <programs>/<installFolder, else displayName>, or with `sideBySide` (one folder per engine
 /// version, owner request 2026-11-30 "multiple engine versions installed simultaneously")
 /// <programs>/<displayName>/<version>.
 fs::path DefaultRoot(const Platform& p, Scope scope, const Manifest& m, bool sideBySide);

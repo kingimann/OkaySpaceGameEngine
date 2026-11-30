@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "okayinstall/Detect.hpp"
@@ -44,6 +45,9 @@ struct Environment {
     FaultHook fault;                               ///< tests: a failure or a crash at a named point
     fs::path selfExe;                              ///< this program (copied as the maintenance program; "" = no copy)
     std::uint64_t selfBytes = 0;                   ///< the program's own bytes (without an appended payload); 0 = the whole file
+    /// Files written next to the maintenance copy (name, bytes): a game's branding (stage 4), so Modify and Uninstall from
+    /// Apps & features show the game's look too. The folder is removed with the copy.
+    std::vector<std::pair<std::string, std::string>> maintenanceFiles;
     fs::path logFolder;                            ///< where logs go when --log is not given
     TransferFn transfer;                           ///< online downloads (default: PlatformTransfer())
     DownloadOptions downloadOptions;               ///< retries and waits (tests make them short)

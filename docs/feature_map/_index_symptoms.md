@@ -961,6 +961,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | slow motion and hit stop do nothing in the editor's Play mode | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
 | slow motion or pause does not stop something | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
 | slow rebuilds after a one-line editor change | [15.10](15-editor.md#1510-splitting-editormaincpp-into-panel-files-45k-lines) Splitting `editor/main.cpp` into panel files (~45k lines) |
+| SmartScreen warns about my Setup (unsigned) | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | snags on stairs or sills | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |
 | some letters show as boxes | [1.8](01-core-scene.md#18-localization) Localization |
 | sound plays from the start every time it should resume | [7.3](07-audio.md#73-audio-sources-and-music-player) Audio sources and music player |
@@ -1132,6 +1133,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the Inspector is slow with many components | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
 | the installer asks for administrator rights for a per-user install | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | the installer asks to close OkaySpace | [18.1](18-build-export-release.md#181-windows-build-and-installer) Windows build and installer |
+| the installer shows OkaySpace instead of my game (no branding: the plain look) | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the Issues tab shows missing waypoints | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | the item does not snap to the zone | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
 | the item list does not refresh | [15.13](15-editor.md#1513-content-editors-and-tool-windows) Content editors and tool windows |
@@ -1144,6 +1146,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the Linux server asset is missing | [18.4](18-build-export-release.md#184-release-workflow) Release workflow |
 | the loading bar jumps from 0 to 100 | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | the loading screen never ends or flashes | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
+| The logo is a JPEG file, not a PNG | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the match won't start | [16.12](16-networking.md#1612-rooms-lobby-and-match-flow) Rooms, lobby and match flow |
 | the menu bar is missing | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | the mesh is missing near a doorway | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
@@ -1161,6 +1164,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the object sinks into the chest | [5.9](05-animation-ik.md#59-object-holding) Object holding |
 | the official game card is missing | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | the okayui test targets are missing from a build | [40.6](40-okayui-library.md#406-headless-software-backend-and-test-harness) Headless software backend and test harness |
+| the online installer says the manifest does not match the one it was built for | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the Open button does nothing | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |

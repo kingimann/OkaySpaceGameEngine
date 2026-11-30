@@ -1,0 +1,56 @@
+// Player (OkayScript, the OkayEngine script API). Every part of the engine a game script usually touches, once:
+// it falls onto the ground and counts the hits, moves with the Right arrow key, spins, plays its sound, drives its
+// animation's "speed", writes the score on screen, has the camera follow it, uses a timer, sends "ping" to Target,
+// crafts a torch, saves and loads, adds a crate from a prefab and loads a part of the level over a few frames.
+// setting group="Movement" range=0..20 unit="m/s" tip="How fast the Right arrow key moves the player"
+var speed = 3
+var hits = 0
+var score = 0
+var ticks = 0
+var timer_fired = false
+var part_loaded = false
+var saved = false
+var loaded = false
+var crate = 0
+
+function on_start() {
+    Okay.log("Player (OkayScript) starts")
+    Okay.Camera.follow(Okay.Objects.self())
+    Okay.Audio.play()
+    Okay.Inventory.add("wood", 2)
+    Okay.Inventory.add("cloth", 1)
+    Okay.Inventory.craft("torch")
+    Okay.Timer.after(0.5, "on_timer")
+    saved = Okay.Save.save("example_okayscript", "OkayScript example")
+    loaded = Okay.Save.load("example_okayscript")
+    crate = Okay.Objects.from_prefab("crate.okayprefab", vec3(3, 4, 0))
+    Okay.Scenes.add("part.okayscene", vec3(0, 0, 8), "on_part_loaded")
+}
+
+function on_update(dt) {
+    ticks = ticks + 1
+    Okay.Transform.turn_by(vec3(0, 45 * dt, 0))
+    if (Okay.Input.key_held("right")) {
+        Okay.Transform.move_by(vec3(speed * dt, 0, 0))
+    }
+    Okay.Animation.set_number("speed", speed)
+    Okay.UI.set_text("Score: " + score, "Score")
+    if (ticks % 10 == 0) {
+        Okay.Events.send("ping", ticks, "Target")
+    }
+}
+
+function on_hit_begin(other) {
+    hits = hits + 1
+    score = score + 10
+    Okay.Audio.play()
+}
+
+function on_timer() {
+    timer_fired = true
+    score = score + 1
+}
+
+function on_part_loaded() {
+    part_loaded = true
+}

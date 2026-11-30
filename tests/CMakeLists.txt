@@ -5977,3 +5977,10 @@ endif()
 add_executable(test_script_debug_reload test_script_debug_reload.cpp)
 target_link_libraries(test_script_debug_reload PRIVATE okay::engine)
 add_test(NAME script_debug_reload COMMAND test_script_debug_reload)
+
+# The scripting example scenes (examples/scripting/<language>/) opened by the engine's loader alone, as an exported game opens
+# them, run 150 frames, and the engine state each script changed is checked (tests/test_scripting_examples.cpp).
+add_executable(test_scripting_examples test_scripting_examples.cpp)
+target_link_libraries(test_scripting_examples PRIVATE okay::engine)
+target_compile_definitions(test_scripting_examples PRIVATE OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
+add_test(NAME scripting_examples COMMAND test_scripting_examples)

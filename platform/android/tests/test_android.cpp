@@ -250,7 +250,7 @@ static void TestCommands() {
     const Command link = Aapt2Link(s, "/st/AndroidManifest.xml", "/ex/assets", "/w/u.apk", 26, 34, 10203, "1.2.3");
     CHECK(link[1] == "link" && HasArg(link, "-I") && HasArg(link, "/sdk/platforms/android-34/android.jar") && HasArg(link, "-A") && HasArg(link, "10203"));
     const Command za = ZipalignApk(s, "in.apk", "out.apk");
-    CHECK(za[1] == "-P" && za[2] == "16" && za[3] == "-f" && za[4] == "4");
+    CHECK(za[1] == "-p" && za[2] == "-f" && za[3] == "4" && za[4] == "in.apk");
     SigningConfig dbg; dbg.keystorePath = "/d.ks";
     const Command sd = ApksignerSign(s, dbg, "a.apk", "s.apk");
     CHECK(sd[0] == "java" && sd[1] == "-jar" && HasArg(sd, "androiddebugkey") && HasArg(sd, "pass:android") && sd.back() == "a.apk" && HasArg(sd, "s.apk"));

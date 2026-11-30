@@ -4,8 +4,7 @@
 // tool/okay_apk.cpp run the lists through a Runner.
 //
 // Written by us from Google's documentation of each tool's command line: aapt2 (compile / link: -o, -I android.jar,
-// --manifest, -A assets, --min-sdk-version, --target-sdk-version, --version-code, --version-name), zipalign (-P 16 -f 4,
-// -c to check), apksigner (sign --ks --ks-key-alias --ks-pass env:NAME --key-pass env:NAME --out, verify), keytool
+// --manifest, -A assets, --min-sdk-version, --target-sdk-version, --version-code, --version-name), zipalign (-p -f 4, -c to check), apksigner (sign --ks --ks-key-alias --ks-pass env:NAME --key-pass env:NAME --out, verify), keytool
 // (-genkeypair -keystore -alias -keyalg RSA -keysize 2048 -validity -dname -storepass -keypass), adb (devices -l,
 // -s SERIAL, install -r, shell am start -n PKG/android.app.NativeActivity [-D], shell am force-stop, shell pidof,
 // logcat --pid, logcat -s), and the NDK's lldb documentation (lldb-server in the app's folder, run-as).
@@ -96,11 +95,12 @@ inline Command Aapt2Link(const SdkLayout& s, const std::string& manifest, const 
 inline Command Aapt2Compile(const SdkLayout& s, const std::string& resFile, const std::string& outDir) {
     return {s.Aapt2(), "compile", resFile, "-o", outDir};
 }
-/// 4-byte alignment for everything and 16 KB pages for the .so files (-P 16: Android 15's 16 KB page devices).
+/// 4-byte alignment for everything, and page alignment for uncompressed .so files (-p; build-tools 34's zipalign has no
+/// -P <KB> option, the libraries are linked with 16 KB pages instead: platform/android/CMakeLists.txt).
 inline Command ZipalignApk(const SdkLayout& s, const std::string& in, const std::string& out) {
-    return {s.Zipalign(), "-P", "16", "-f", "4", in, out};
+    return {s.Zipalign(), "-p", "-f", "4", in, out};
 }
-inline Command ZipalignCheck(const SdkLayout& s, const std::string& apk) { return {s.Zipalign(), "-c", "-P", "16", "4", apk}; }
+inline Command ZipalignCheck(const SdkLayout& s, const std::string& apk) { return {s.Zipalign(), "-c", "-p", "4", apk}; }
 
 /// The debug keystore, made once (the documented debug certificate values).
 inline Command KeytoolDebugKeystore(const std::string& keytool, const std::string& keystore) {

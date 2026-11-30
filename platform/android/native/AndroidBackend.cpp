@@ -634,7 +634,8 @@ private:
     long long mouseFinger_ = -1;
     bool textInput_ = false;
     std::string error_, clip_;
-    uint64_t start_ = 0, deviceAt_ = 0;
+    uint64_t start_ = 0;
+    [[maybe_unused]] uint64_t deviceAt_ = 0;   // PollDevice (only with DeviceStatus.hpp)
 };
 
 } // namespace

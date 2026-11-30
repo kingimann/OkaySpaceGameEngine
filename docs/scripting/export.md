@@ -1,5 +1,9 @@
 # Scripts in exported games, and the scripting examples
 
+> **Unfinished (2026-11-30):** the scripts, prefabs, sounds and level parts are in `examples/scripting/`, but the scene files
+> (`<language>.okayscene`) are not made yet, so nothing there runs and the Windows build does not check for them.
+> `scripting_examples` prints NOT RUN for each until they exist. Next step: build each scene with the engine and save it.
+
 > **What this is:** how an exported game runs its scripts without the editor, and the example scenes (one per language and
 > one mixed) that show and test it.
 > **Last checked:** 2026-11-30 (branch `claude2/script-tools-1`).

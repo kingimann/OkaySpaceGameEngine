@@ -1,5 +1,8 @@
 # Loading bars in the Script Editor and the Visual Script editor
 
+> **Status (2026-11-30):** written and syntax-checked (Linux and MinGW); the tests `okayui_script_ide_work` and
+> `okayui_visual_script_work` were NOT built or run yet, so the goldens of the app tests are also unverified.
+
 > **What this is:** the bars at the bottom of both editors while long work runs. Each counts real items done, can be
 > cancelled, and does its work a few milliseconds per frame (or on a worker thread), so the window keeps drawing.
 > **Last checked:** 2026-11-30 (branch `claude2/script-tools-1`).

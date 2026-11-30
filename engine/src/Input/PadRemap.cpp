@@ -578,7 +578,7 @@ PadFedFrame ProcessRemapped(const PadRemapEntry& e, const Input::PadSettings& pl
     return ProcessWithOutputs(e, player, raw, 0.0f).fed;
 }
 
-// ---- What the controllers send to the game's keys and mouse ------------------------------------------------------------
+// ---- What the controllers send to the game ----
 
 namespace {
 struct Outputs { std::vector<char> keys; unsigned mouse = 0; Vec2 move; };

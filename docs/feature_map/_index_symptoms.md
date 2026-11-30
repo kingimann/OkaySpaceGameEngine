@@ -106,6 +106,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a downloaded game tries to write outside its folder | [39.9](39-security-anticheat.md#399-script-and-file-path-safety) Script and file path safety |
 | a downloaded mod could read my files | [47.2](43-proposals.md#472-mod-scripting-sandbox) Mod scripting sandbox |
 | a dropdown list draws under other widgets or lets clicks through | [12.3](12-ingame-ui.md#123-input-widgets-slider-toggle-input-field-dropdown-stepper-keybind) Input widgets: slider, toggle, input field, dropdown, stepper, keybind |
+| a dropdown's rows run past its edge or off the bottom of the screen | [40.1](40-okayui-library.md#401-core-widgets-and-auto-layout) Core widgets and auto-layout |
 | a duplicated child lands at the scene root | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a face model has dozens of sliders and I want presets | [30.4](20-35-planned.md#304-morph-targets) Morph targets |
 | a failed load leaves no reason | [1.17](01-core-scene.md#117-scene-hierarchy-search-and-validation) Scene hierarchy, search and validation |

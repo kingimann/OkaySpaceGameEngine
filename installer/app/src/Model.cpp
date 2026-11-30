@@ -20,6 +20,7 @@ const char* PageName(Page p) {
         case Page::Progress: return "progress";
         case Page::Done: return "done";
         case Page::Error: return "error";
+        case Page::Tools: return "tools";
     }
     return "";
 }
@@ -28,11 +29,12 @@ void Model::Start(const Options& cli, const Source* source, const Platform& plat
                   bool elevated) {
     cli_ = cli;
     source_ = source && source->Has() ? source : nullptr;
+    brandFrom_ = source;
     platform_ = &platform;
     elevated_ = elevated;
     scope = cli.scope;
     startMenu = cli.startMenu;
-    desktop = cli.desktop;
+    desktop = cli.desktop || (source && source->Has() && source->brand.has && source->brand.branding.desktopShortcut);
     channel = source_ && !cli.channelGiven ? source_->manifest.channel : cli.channel;
     lts = cli.lts;
     sideBySide = cli.sideBySide;
@@ -132,14 +134,26 @@ std::string Model::Title() const {
         case Page::Progress: return JobTitle();
         case Page::Done: return "Done";
         case Page::Error: return "That did not work";
+        case Page::Tools: return "Development tools";
         case Page::Welcome: break;
     }
     return source_ ? "Install " + name + " " + source_->manifest.version : "Install " + name;
 }
 
+std::vector<std::string> Model::BrandLines() const {
+    std::vector<std::string> out;
+    const Branding* b = branding();
+    if (!b) return out;
+    if (!b->description.empty()) out.push_back(b->description);
+    if (!b->publisher.empty()) out.push_back("By " + b->publisher);
+    if (!b->website.empty()) out.push_back(b->website);
+    return out;
+}
+
 std::string Model::ProductLine() const {
     if (!source_) return "";
     const Manifest& m = source_->manifest;
+    if (branding()) return m.displayName + " " + m.version;   // a game has no release channels to show
     return m.displayName + " " + m.version + " (" + ChannelName(m.channel) + ")";
 }
 

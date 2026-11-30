@@ -86,6 +86,16 @@ target_link_libraries(okay-editor PRIVATE okay::engine okay_ui okay_ui_screens o
 # this folder (top CMakeLists.txt, with okay_cli_lib), so it is named through generator expressions; without it the panel is absent.
 target_link_libraries(okay-editor PRIVATE $<TARGET_NAME_IF_EXISTS:okay_cli_panel>)
 target_compile_definitions(okay-editor PRIVATE $<$<TARGET_EXISTS:okay_cli_panel>:OKAY_HAVE_CLI_PANEL=1>)
+# File > Game Installer... (OkayInstaller stage 4, docs/engine/okayinstaller_app.md section 10): its own window file, on the
+# installer's library and its look (installer/app, added before this folder). Without OkayInstaller (OKAY_BUILD_INSTALLER=OFF)
+# a stub keeps the menu item and says so.
+if(TARGET okayinstall_app_ui)
+    target_sources(okay-editor PRIVATE InstallerBuilderModel.cpp InstallerBuilderPanel.cpp)
+    set_source_files_properties(InstallerBuilderPanel.cpp PROPERTIES COMPILE_DEFINITIONS OKAY_INSTBUILD_IN_EDITOR=1)
+    target_link_libraries(okay-editor PRIVATE okayinstall_app_ui)
+else()
+    target_sources(okay-editor PRIVATE InstallerBuilderStub.cpp)
+endif()
 if(WIN32)
     # Embed the OkaySpace app icon so OkayEngine.exe shows a real taskbar /
     # Explorer / shortcut icon (same icon as the launcher, so they match).

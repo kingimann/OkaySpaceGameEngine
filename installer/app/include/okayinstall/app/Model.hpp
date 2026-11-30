@@ -13,6 +13,8 @@
 //   Modify       the components of the chosen install.
 //   Uninstall    a confirmation that says what is kept (projects, settings, the person's own files).
 //   Progress     the job running: a bar, what it is doing, Pause / Resume, Cancel (a cancel puts everything back).
+//   Tools        "Development tools" (stage 5): the SDKs for the platforms the person makes games for (ToolsModel.hpp);
+//                reached from a link on Welcome, Maintenance, Done and Error, and left with Back.
 //   Done / Error the result, with the log's location; an error says plainly what happened and that nothing was changed
 //                when that is true.
 // Our own design.
@@ -27,7 +29,7 @@
 
 namespace okayinstall::app {
 
-enum class Page { Recovery, Welcome, Options, Licence, Maintenance, Modify, Uninstall, Progress, Done, Error };
+enum class Page { Recovery, Welcome, Options, Licence, Maintenance, Modify, Uninstall, Progress, Done, Error, Tools };
 const char* PageName(Page p);
 
 struct ComponentRow {
@@ -52,6 +54,12 @@ public:
     std::string Title() const;                       ///< "Install OkaySpace 2.905.0"
     std::string ProductLine() const;                 ///< "OkaySpace 2.905.0 (stable)"
     const Source* source() const { return source_; }
+    /// The game's branding (stage 4), or null for the plain OkaySpace look.
+    /// The maintenance copy has no files but keeps the game's branding beside it, so this also works without a source.
+    const Branding* branding() const { return brandFrom_ && brandFrom_->brand.has ? &brandFrom_->brand.branding : nullptr; }
+    const LoadedBranding* loadedBranding() const { return brandFrom_ && brandFrom_->brand.has ? &brandFrom_->brand : nullptr; }
+    /// The Welcome page's lines under the product: the branding's description, then "By <publisher>" and the website.
+    std::vector<std::string> BrandLines() const;
     std::string folder;                              ///< the folder field (UTF-8)
     Scope scope = Scope::PerUser;
     std::vector<ComponentRow> components;            ///< Options / Modify
@@ -108,6 +116,7 @@ private:
 
     Options cli_;
     const Source* source_ = nullptr;
+    const Source* brandFrom_ = nullptr;   // the source object even when it has no files (its branding)
     const Platform* platform_ = nullptr;
     bool elevated_ = false;
     std::vector<Installation> installs_;

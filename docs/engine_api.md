@@ -552,6 +552,8 @@ Keyboard, mouse and gamepad.
 | `Input.pinchScale` | `Input.pinchScale` | value | - | pinchScale (Number) | How far apart two fingers are compared with where the pinch began. 1 means unchanged. Greater than 1 means they moved apart. |
 | `Input.twistDegrees` | `Input.twistDegrees` | value | - | twistDegrees (Number) | How far two fingers have twisted, in degrees. Positive is counter-clockwise. |
 | `Input.touchScreen` | `Input.touchScreen` | value | - | touchScreen (Bool) | True once a touch screen has been used or reported. |
+| `Input.acceleration` | `Input.acceleration` | value | - | acceleration (Vector3) | Gravity as the device feels it, in g (upright: 0, -1, 0; flat face up: 0, 0, -1; no sensor: 0, 0, 0). |
+| `Input.gyroRate` | `Input.gyroRate` | value | - | gyroRate (Vector3) | How fast the device is turning, radians a second about its x (across the screen), y (up) and z (out of the screen) axes; 0 with no gyroscope. |
 | `Input.GetAxis(axis)` | `Input.GetAxis/1` | value | axis (Text) | Result (Number) | "Horizontal" (A/D, left/right, stick) or "Vertical" (W/S, up/down, stick): -1 to 1. |
 | `Input.GetMouseButton(button)` | `Input.GetMouseButton/1` | value | button (Number) | Result (Bool) | True while the mouse button is held (0 left, 1 right, 2 middle). |
 | `Input.GetMouseButtonDown(button)` | `Input.GetMouseButtonDown/1` | value | button (Number) | Result (Bool) | True on the frame the mouse button is pressed. |
@@ -959,6 +961,47 @@ Maths helpers.
 | In a script | Node | Kind | Inputs | Gives | What it does |
 |---|---|---|---|---|---|
 | `Automation.Call(command, params)` | `Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
+
+## Screen
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Screen.width` | `Screen.width` | value | - | width (Number) | The screen's width in pixels. |
+| `Screen.height` | `Screen.height` | value | - | height (Number) | The screen's height in pixels. |
+| `Screen.dpi` | `Screen.dpi` | value | - | dpi (Number) | Screen pixels per inch (96 on a desktop): a button of dpi / 2.54 pixels is one centimetre wide. |
+| `Screen.orientation` | `Screen.orientation` | value | - | orientation (Text) | "portrait", "landscape_left", "portrait_upside_down" or "landscape_right". |
+| `Screen.safeAreaX` | `Screen.safeAreaX` | value | - | safeAreaX (Number) | Left edge of the safe area (the part no notch, rounded corner or home bar covers), in pixels. |
+| `Screen.safeAreaY` | `Screen.safeAreaY` | value | - | safeAreaY (Number) | Top edge of the safe area, in pixels from the top. |
+| `Screen.safeAreaWidth` | `Screen.safeAreaWidth` | value | - | safeAreaWidth (Number) | Width of the safe area in pixels. |
+| `Screen.safeAreaHeight` | `Screen.safeAreaHeight` | value | - | safeAreaHeight (Number) | Height of the safe area in pixels (the on-screen keyboard, when shown, is outside it). |
+| `Screen.darkMode` | `Screen.darkMode` | value | - | darkMode (Bool) | True when the device is set to its dark appearance. |
+| `Screen.keyboardHeight` | `Screen.keyboardHeight` | value | - | keyboardHeight (Number) | Height in pixels of the on-screen keyboard covering the bottom of the screen (0 when hidden). |
+
+## Device
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Device.batteryLevel` | `Device.batteryLevel` | value | - | batteryLevel (Number) | Battery charge 0..1, or -1 when unknown (a desktop). |
+| `Device.batteryCharging` | `Device.batteryCharging` | value | - | batteryCharging (Bool) | True while the device is plugged in and charging. |
+| `Device.networkReachability` | `Device.networkReachability` | value | - | networkReachability (Text) | The connection: "none", "cellular", "wifi" or "unknown". |
+| `Device.systemLanguage` | `Device.systemLanguage` | value | - | systemLanguage (Text) | The device's language code ("en", "fr", "pt-BR"), or "" when unknown. |
+| `Device.volume` | `Device.volume` | value | - | volume (Number) | The device's volume 0..1, or -1 when unknown. The volume buttons also call on_device_button("volume_up" / "volume_down"). |
+| `Device.appPaused` | `Device.appPaused` | value | - | appPaused (Bool) | True while the app is in the background, the screen is locked or a call is on (on_application_pause(true) ran). |
+
+## Location
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Location.enabled` | `Location.enabled` | value | - | enabled (Bool) | True when the location service is on and has a position. |
+| `Location.latitude` | `Location.latitude` | value | - | latitude (Number) | Latitude in degrees (north positive); 0 when there is no position. |
+| `Location.longitude` | `Location.longitude` | value | - | longitude (Number) | Longitude in degrees (east positive); 0 when there is no position. |
+| `Location.accuracy` | `Location.accuracy` | value | - | accuracy (Number) | How far off the position may be, in metres. |
 
 ## LiveUpdate
 

@@ -53,10 +53,10 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
     // alloc_nothrow.cpp and free_array.cpp go through it), one per member so that a program replacing one gets no second
     // definition.
     for (const char* name : {"string", "printf", "startup", "mem", "eh", "env", "file", "stdio", "time", "process", "fs",
-                             "eh_ptr", "alloc_single", "alloc_array", "alloc_nothrow", "free_array", "putenv"}) {
+                             "eh_ptr", "alloc_single", "alloc_array", "alloc_nothrow", "free_array", "putenv", "fs_links"}) {
         const std::string obj = std::string(kDir) + "/rt_" + name + ".obj";
         const std::string nm = name;
-        const bool cxx = nm == "fs" || nm == "eh_ptr" || nm == "alloc_single" || nm == "alloc_array" ||
+        const bool cxx = nm == "fs" || nm == "fs_links" || nm == "eh_ptr" || nm == "alloc_single" || nm == "alloc_array" ||
                          nm == "alloc_nothrow" || nm == "free_array";
         const int rc = run(cl + " /I" + rt + (cxx ? " /I" + root + "/tools/okayms/stdinc" : std::string()) + " /c /Fo" +
                                obj + " " + rt + "/" + name + (cxx ? ".cpp" : ".c"),
@@ -101,7 +101,9 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
                              // Round 42: Core/Jobs.cpp's waits
                              "SleepConditionVariableCS", "InitializeConditionVariable",
                              // Round 44: _putenv_s (runtime/putenv.c) and the engine tests' LoadLibraryW / GetProcAddress
-                             "SetEnvironmentVariableA", "LoadLibraryW", "GetProcAddress", "FreeLibrary"}) {
+                             "SetEnvironmentVariableA", "LoadLibraryW", "GetProcAddress", "FreeLibrary",
+                             // Round 45: runtime/fs_links.cpp (symbolic links, canonical and weakly_canonical)
+                             "CreateSymbolicLinkW", "GetFinalPathNameByHandleW"}) {
         okayms::ArchiveMember member;
         member.name = name;
         member.is_import = true;
@@ -351,6 +353,28 @@ int main(int argc, char** argv) {
             Program sandbox{"link_sandbox", {}, true, "tests/test_sandbox.cpp"};
             sandbox.stdout_only = true;
             check_program(tally, root, sandbox);
+        }
+        // Round 45: the C library's names at global scope, atoi with spaces and a sign, atol, canonical and
+        // weakly_canonical through GetFinalPathNameByHandleW, then more of the engine's unit tests, unchanged: the path
+        // rules (symbolic links: Wine 9 makes none, so both builds skip the link cases), the chat, friends and moderation
+        // readers (sscanf without std::, atol; the chat test found the range-for record bug and the public-name test the
+        // missing string::erase(iterator), r45 found_while_linking).
+        check_program(tally, root, {"link_round45", {}, true});
+        check_program(tally, root, {"link_path_safety", {}, true, "tests/test_path_safety.cpp"});
+        check_program(tally, root, {"link_friends_json", {}, true, "tests/test_friends_json.cpp"});
+        check_program(tally, root, {"link_member_moderation", {}, true, "tests/test_member_moderation.cpp"});
+        check_program(tally, root, {"link_chat_json", {}, true, "tests/test_chat_json.cpp"});
+        check_program(tally, root, {"link_public_name", {}, true, "tests/test_public_name.cpp"});
+        // Round 45: twenty more of the engine's unit tests that need no engine source file, unchanged (a scan of the tests
+        // that compile and that MinGW g++ links on their own; test_crash_context.cpp found the sizeof bug of a captured
+        // array, r45 found_while_linking).
+        for (const char* t : {"crash_context", "crash_reports", "crash_scrub", "crash_upload", "inventory_arbiter",
+                              "inventory_textfit", "launch_file", "library_scan", "net_crypto", "net_packet_layout",
+                              "own_switches", "platform_tray", "platform_xdnd", "project_version", "reader_numparse",
+                              "renderer_features", "shader_compile_cache", "triangle_span", "vehicle_controls",
+                              "vehicle_seat_fit"}) {
+            const std::string name = std::string("link_") + t;
+            check_program(tally, root, {name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"});
         }
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.

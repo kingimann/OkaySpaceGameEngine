@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "okayinstall/HardwareFacts.hpp"
+#include "okayinstall/sdk/Host.hpp"   // --sdks (stage 5)
 #include "okayinstall/win/Elevation.hpp"
 #include "okayinstall/win/Registry.hpp"
 #include "okayinstall/win/Shortcuts.hpp"
@@ -128,6 +129,20 @@ bool PrepareProgram(const std::vector<std::string>& args, const fs::path& selfEx
         if (st.sourceError.empty()) st.sourceError = "the installer's files could not be read";
     }
     if (st.source.kind == SourceKind::Embedded) env.selfBytes = st.source.container.Start();
+    // An online installer (a container with only the branding) keeps its program part for the maintenance copy too.
+    if (st.source.kind == SourceKind::Online && st.source.brand.has && !selfExe.empty()) {
+        Container probe;
+        std::string why;
+        if (probe.Open(selfExe, why)) env.selfBytes = probe.Start();
+    }
+    if (st.source.brand.has) {   // the game's look stays with the maintenance copy (Modify / Uninstall from Apps & features)
+        const LoadedBranding& b = st.source.brand;
+        env.maintenanceFiles.emplace_back(kBrandingName, WriteBranding(b.branding));
+        if (!b.logoPng.empty()) env.maintenanceFiles.emplace_back(kBrandLogoName, std::string(b.logoPng.begin(), b.logoPng.end()));
+        if (!b.backgroundPng.empty()) env.maintenanceFiles.emplace_back(kBrandBackgroundName, std::string(b.backgroundPng.begin(), b.backgroundPng.end()));
+    }
+    // A game's branding may choose "for everyone" as the default; --scope still wins.
+    if (st.source.brand.has && st.source.brand.branding.scopeSet && !st.options.scopeGiven) st.options.scope = st.source.brand.branding.scope;
 
 #ifdef _WIN32
     st.registry = win::MakeHostRegistry();
@@ -138,7 +153,20 @@ bool PrepareProgram(const std::vector<std::string>& args, const fs::path& selfEx
     ws.shell = st.shell.get();
     ws.folders = win::HostShellFolders();
     ws.publisher = "OkaySpace";
-    if (st.source.Has()) {
+    const Branding* brand = st.source.brand.has ? &st.source.brand.branding : nullptr;
+    if (brand && !brand->publisher.empty()) ws.publisher = brand->publisher;
+    if (brand && !brand->shortcuts.empty()) {
+        for (const BrandShortcut& b : brand->shortcuts) {   // the game's own shortcuts (the developer's list)
+            win::ShortcutWish w;
+            w.name = b.name;
+            w.target = b.target;
+            w.description = brand->productName;
+            w.startMenu = b.startMenu;
+            w.desktop = b.desktop;
+            ws.shortcuts.push_back(w);
+            if (ws.iconRel.empty()) ws.iconRel = b.target;
+        }
+    } else if (st.source.Has()) {
         for (const std::string& t : ShortcutTargets(st.source.manifest)) {
             win::ShortcutWish w;
             w.name = st.source.manifest.displayName;
@@ -185,6 +213,27 @@ int RelaunchElevatedIfNeeded(const ProgramState& st, const Options& o) {
 #endif
 }
 
+sdk::Report CheckDevelopmentTools(const fs::path& userData, unsigned targets) {
+    const std::unique_ptr<sdk::HostView> host = sdk::MakeHostView(userData);
+    return sdk::MakeStandardRegistry(host->view).Check(targets);
+}
+
+std::string SdksText(const ProgramState& st, const Options& o) {
+    const fs::path userData = st.platform->Paths().userData;
+    const unsigned targets = o.sdkTargets ? o.sdkTargets : sdk::LoadTargets(userData);
+    const sdk::Report r = CheckDevelopmentTools(userData, targets);
+    if (o.json) {
+        std::string j = sdk::ReportJson(r);
+        while (!j.empty() && j.back() == '\n') j.pop_back();
+        return j;
+    }
+    std::string t = sdk::ReportText(r, o.details);
+    if (!o.sdkTargets)
+        t += "(The targets are the ones chosen on the Development tools page, Windows when none were chosen; --targets changes them for one run.)\n";
+    while (!t.empty() && t.back() == '\n') t.pop_back();
+    return t;
+}
+
 JobRequest JobFromOptions(const Options& o) {
     JobRequest j;
     j.action = o.action;
@@ -221,6 +270,7 @@ int RunUnattended(ProgramState& st) {
                 PathText(in.entry.root));
         return kExitOk;
     }
+    if (o.action == Action::Sdks) { Out(SdksText(st, o)); return kExitOk; }
     const bool needsSource = o.action == Action::Install || o.action == Action::Modify || o.action == Action::Update;
     if (!st.sourceError.empty()) {
         Err("The installer's files: " + st.sourceError);
@@ -237,6 +287,12 @@ int RunUnattended(ProgramState& st) {
     if (st.source.Has()) {
         Out("Source: " + std::string(SourceKindName(st.source.kind)) + " " + st.source.where + " (" + st.source.manifest.displayName +
             " " + st.source.manifest.version + ")");
+        if (st.source.brand.has) {
+            const Branding& b = st.source.brand.branding;
+            Out("Branding: " + b.productName + (b.publisher.empty() ? "" : " by " + b.publisher) + (b.logo.empty() ? "" : ", logo") +
+                (b.background.empty() ? "" : ", background"));
+        }
+        if (!st.source.brand.problem.empty()) Out("Branding refused (the plain look is used): " + st.source.brand.problem);
         if (!st.source.note.empty()) Out(st.source.note);
     }
     if (o.scope == Scope::AllUsers) {

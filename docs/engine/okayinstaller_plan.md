@@ -672,14 +672,17 @@ okay-winrun answers "unsigned". Unverified on Windows.
 
 | Test | Result |
 |---|---|
-| `installer_hardening` (the shared decisions added) | all pass, 0 failed |
-| `installer_windows` (`TestLongPaths` added) | 0 failed |
-| `installer_app` (`TestLongFolders` added) | 0 failed |
-| `install_verify`, `launcher_versions` (a long-folder block each) | 0 failed |
+| `installer_hardening` (the shared decisions added) | 16975 checks, 0 failed |
+| `installer_windows` (`TestLongPaths` added) | 1463 checks, 0 failed |
+| `installer_app` (`TestLongFolders` added) | 410 checks, 0 failed |
+| `install_verify`, `launcher_versions` (a long-folder block each) | 271 and 15914 checks, 0 failed |
+| `installer_core`, `installer_download`, `installer_sdk`, `installer_fuzz_formats`, `self_update`, `update_signature`, `update_security`, `dev_channel`, both include checks | all pass (15 of 15 ctest tests) |
 | the probe under Wine (own prefix, `LANG=C.UTF-8`), all sections plus the new `longpath` section | 47 passed, 0 failed |
 | the probe under okay-winrun, all sections | 47 passed, 1 failed: `locks` (okay-winrun does not keep a file shared between two processes; not touched by this stage) |
 
-Counts for each test are in the stage 8 PR text. New checks: `installer_hardening` (the shared decisions),
+Not run (they need the full engine build, which did not fit on the disk here): `installer_app_ui`, `installer_brand_ui`,
+`okayui_port_versions`, `installer_program_e2e`, `installer_game`, `installer_game_e2e`, `installer_builder_model`,
+`installer_sdks_cli`, `installer_program_window_starts`. New checks: `installer_hardening` (the shared decisions),
 `installer_windows` (`TestLongPaths`: what a shortcut and the entry store, which values are past MAX_PATH, the five step notes,
 install / update / repair / uninstall with shortcuts and the entry under a folder of over 300 characters), `installer_app`
 (`TestLongFolders`), `install_verify` and `launcher_versions` (a block each under such a folder).

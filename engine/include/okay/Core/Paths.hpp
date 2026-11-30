@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace okay {
 
@@ -13,18 +14,25 @@ namespace okay {
 ///             cache  $XDG_CACHE_HOME/App (~/.cache)        logs   $XDG_STATE_HOME/App/logs (~/.local/state)
 ///   macOS     data   ~/Library/Application Support/App    config  .../Application Support/App/config
 ///             cache  ~/Library/Caches/App                  logs    ~/Library/Logs/App
+///   Android   data   filesDir (Context.getFilesDir)       config  filesDir/config
+///             cache  cacheDir (Context.getCacheDir)       logs    filesDir/logs       (no App folder: the app's own sandbox)
+///   iOS       data   home/Library/Application Support      config  .../Application Support/config
+///             cache  home/Library/Caches                   logs    home/Library/Caches/logs   (home = the app's sandbox)
 ///
 /// The folders are only computed here; EnsureDir() creates one. Separators are
 /// always '/', which every platform accepts.
 class Paths {
 public:
-    enum class Platform { Windows, Linux, MacOS };
+    enum class Platform { Windows, Linux, MacOS, Android, IOS };
 
     /// The environment the per-user folders are derived from. Current() reads the real one;
     /// tests (or a tool laying out another platform's folders) can fill their own.
     struct Env {
         std::string home, appData, localAppData;
         std::string xdgData, xdgConfig, xdgCache, xdgState;
+        /// Android: Context.getFilesDir() and getCacheDir() (the backend fills them through SetEnvOverride); when empty, home + "/files"
+        /// and home + "/cache". Unused elsewhere.
+        std::string filesDir, cacheDir;
         static Env Current();
     };
     /// Make Env::Current() return `*e` instead of the process environment (nullptr = back to the real one). Used by the Xbox UWP app, whose
@@ -76,6 +84,34 @@ public:
     /// Call `fn(newDir)` now and on every later SetAssetBaseDir. Returns an id for RemoveAssetBaseDirListener.
     static int  AddAssetBaseDirListener(std::function<void(const std::string&)> fn);
     static void RemoveAssetBaseDirListener(int id);
+
+    // ---- reading shipped game files through a platform's own store ----
+    /// Read-only access to the game's shipped files. On a desktop they are plain files (FileAssetReader). A platform whose files
+    /// sit inside its package installs its own: Android reads them from the APK's assets with AAssetManager, iOS from the app
+    /// bundle. `relative` is relative to the asset folder ('/' separators); an absolute path is read as a plain file by every reader.
+    class AssetReader {
+    public:
+        virtual ~AssetReader() = default;
+        virtual const char* Name() const { return "files"; }
+        virtual bool Exists(const std::string& relative) = 0;
+        /// The whole file into `bytes` (cleared first). False when it is missing or cannot be read.
+        virtual bool Read(const std::string& relative, std::string& bytes) = 0;
+        /// The names (files and folders, no path) directly inside `folder`, sorted. False when the folder is missing.
+        virtual bool List(const std::string& folder, std::vector<std::string>& names) { (void)folder; names.clear(); return false; }
+    };
+    /// The desktop reader: Resolve(relative) as a plain file, through std::filesystem (what every loader did before this seam).
+    class FileAssetReader : public AssetReader {
+    public:
+        bool Exists(const std::string& relative) override;
+        bool Read(const std::string& relative, std::string& bytes) override;
+        bool List(const std::string& folder, std::vector<std::string>& names) override;
+    };
+    /// Install a platform's reader (null = back to the FileAssetReader). The caller keeps it alive.
+    static void SetAssetReader(AssetReader* reader);
+    static AssetReader& Assets();
+    /// Shortcuts through Assets().
+    static bool ReadAsset(const std::string& relative, std::string& bytes);
+    static bool AssetExists(const std::string& relative);
 };
 
 } // namespace okay

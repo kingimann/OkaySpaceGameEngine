@@ -618,5 +618,60 @@ int main() {
         std::remove(path.c_str());
     }
 
+    {   // The simulator as a stand-in phone for the shared Mobile layer (okay/Platform/Mobile.hpp, Lifecycle.hpp, Hardware.hpp).
+        namespace mo = okay::mobile;
+        namespace hw = okay::hw;
+        using ET = okay::platform::EventType;
+        // Every device: its tier comes from Hardware's one quality pick, and its insets fit inside the screen in every turn.
+        int counted = 0;
+        for (const DeviceSpec& d : Devices()) {
+            hw::Snapshot s;
+            FillHardware(d, s);
+            CHECK(hw::IsMobile(s.device.form) && s.device.model == d.name && s.memory.totalBytes > 0);
+            const hw::Profile p = hw::PickProfile(s).profile;
+            CHECK(p == hw::Profile::Low || p == hw::Profile::Medium || p == hw::Profile::High);
+            if (d.tier == Tier::Low) CHECK(p == hw::Profile::Low);
+            for (int o = 0; o < 4; ++o) {
+                int w = 0, h = 0; ScreenPixels(d, (Orientation)o, w, h);
+                const Insets in = SafeInsetsPx(d, (Orientation)o);
+                CHECK(in.left >= 0 && in.right >= 0 && in.top >= 0 && in.bottom >= 0 && in.left + in.right < w && in.top + in.bottom < h);
+            }
+            ++counted;
+        }
+        CHECK(counted == (int)Devices().size());
+        // A fast phone with 8 GB is High, the table's budget phone Low.
+        const DeviceSpec* pro = FindDevice("iphone-16-pro");
+        if (pro) { hw::Snapshot s; FillHardware(*pro, s); CHECK(hw::PickProfile(s).profile == hw::Profile::High && s.device.notch); }
+        // Rotation: the device and the game's allow-list both decide.
+        const DeviceSpec* ph = FindDevice("pixel-8");
+        CHECK(ph != nullptr);
+        if (ph) {
+            CHECK(RotateAllowed(*ph, Orientation::LandscapeLeft, mo::kOrientSensor));
+            CHECK(!RotateAllowed(*ph, Orientation::LandscapeLeft, mo::kOrientPortrait));
+            CHECK(!RotateAllowed(*ph, Orientation::PortraitUpsideDown, mo::kOrientAll) || ph->upsideDown);
+        }
+        // The lifecycle events the buttons raise, in a phone's order.
+        AppEvent pause; pause.kind = AppEvent::Kind::Pause;
+        AppEvent resume; resume.kind = AppEvent::Kind::Resume;
+        AppEvent low; low.kind = AppEvent::Kind::LowMemory;
+        AppEvent btn; btn.kind = AppEvent::Kind::Button;
+        CHECK((PlatformEventsFor(pause) == std::vector<ET>{ET::AppWillSuspend, ET::AppSuspended}));
+        CHECK((PlatformEventsFor(resume) == std::vector<ET>{ET::AppWillResume, ET::AppResumed}));
+        CHECK((PlatformEventsFor(low) == std::vector<ET>{ET::AppLowMemory}) && PlatformEventsFor(btn).empty());
+        // The permission dialog's words.
+        const PermissionPrompt ip = MakePermissionPrompt(Platform::Ios, mo::Permission::Camera, "Racer", "To scan cards");
+        CHECK(ip.title == "\"Racer\" would like to access the camera" && ip.body == "To scan cards" && ip.allow == "Allow" && ip.deny == "Don't Allow");
+        CHECK(MakePermissionPrompt(Platform::Ios, mo::Permission::Location, "Racer", "").body.find("no usage text") != std::string::npos);
+        const PermissionPrompt ap = MakePermissionPrompt(Platform::Android, mo::Permission::Microphone, "Racer", "ignored");
+        CHECK(ap.title == "Allow Racer to record audio?" && ap.body.empty() && ap.allow == "While using the app" && ap.deny == "Don't allow");
+        for (int i = 0; i < (int)mo::Permission::Count; ++i) CHECK(!MakePermissionPrompt(Platform::Android, (mo::Permission)i, "", "").title.empty());
+        // The vibration shake: only while it plays, and fading.
+        CHECK(VibrationShake(1.0, 0.5, 1.0f, 0.9) == 0.0f && VibrationShake(1.0, 0.5, 1.0f, 1.6) == 0.0f);
+        float peak = 0.0f; for (int k = 0; k < 50; ++k) peak = std::max(peak, std::fabs(VibrationShake(1.0, 0.5, 1.0f, 1.0 + k * 0.01)));
+        CHECK(peak > 1.0f && peak <= 4.0f);
+        CHECK(VibrationShake(1.0, 0.5, 0.0f, 1.01) == 0.0f);
+        CHECK(std::string(ThermalLabel(hw::ThermalState::Serious)) == "serious");
+    }
+
     TEST_MAIN_RESULT();
 }

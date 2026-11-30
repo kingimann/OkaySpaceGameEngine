@@ -161,7 +161,7 @@ int main() {
         if (g_covered != DeclaredFields(header, "ProjectSettings")) {
             for (const auto& f : DeclaredFields(header, "ProjectSettings")) if (!g_covered.count(f)) std::cerr << "    ProjectSettings." << f << " has no line in this test\n";
         }
-        CHECK(sizeof(ProjectSettings) == 544);   // 508 bytes of fixed fields, padded to 512, + std::string modules (32, libstdc++). A new field changes this: add it to the writer, the reader and this test
+        CHECK(sizeof(ProjectSettings) == 544 + sizeof(okay::mobile::Settings));   // 508 bytes of fixed fields, padded to 512, + std::string modules (32, libstdc++), + the Mobile settings (round-tripped in tests/test_mobile.cpp). A new field changes this: add it to the writer, the reader and this test
 
         // The lists came back too.
         CHECK(Tags::Custom().size() == tagsBefore && Tags::Contains("Boss") && Tags::Contains("Pickup Spot"));

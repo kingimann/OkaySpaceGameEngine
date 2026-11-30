@@ -10,10 +10,9 @@
 // software painter has no UWP present path wired. Audio: the mixer is not started by this file (the shell opens a platform AudioDevice).
 #include "XboxGameConfig.hpp"
 #include "XboxPaths.hpp"
-#include "XboxPendingSave.hpp"
 #include "XboxRecovery.hpp"
 #include "XboxSplash.hpp"
-#include "XboxSuspend.hpp"
+#include "okay/Platform/SuspendSave.hpp"   // the shared suspend saving (was XboxSuspend.hpp, XboxPendingSave.hpp)
 #include "XboxTextEntry.hpp"
 #include "XboxTitleSafe.hpp"
 #include "okay/Core/Game.hpp"
@@ -46,6 +45,21 @@
 #include <sstream>
 
 namespace okay::xbox {
+
+// Suspend saving is the engine's shared code (okay/Platform/SuspendSave.hpp); these names keep the Xbox code and tests unchanged.
+using platform::SaveLayout;
+using platform::SaveLayoutFor;
+using platform::SuspendRemainingMs;
+using platform::FlushBudgetMs;
+using platform::kSuspendFallbackMs;
+using platform::kSuspendMaxMs;
+using platform::SuspendStepResult;
+using platform::SuspendReport;
+using platform::SuspendFlush;
+using platform::PendingOutcome;
+using platform::PendingResult;
+using platform::PendingReport;
+using platform::PendingSaves;
 
 /// The engine's key characters for the keys held right now (letters by the layout, digits, space, modifiers, arrows as themselves and as
 /// WASD, editing keys, F1-F12 and the navigation keys). Written for this file from Input.hpp's key constants; the player does the same

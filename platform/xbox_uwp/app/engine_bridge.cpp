@@ -1,6 +1,6 @@
 // Engine side of the Xbox app, compiled as C++17 and linked with okay_engine_uwp (see engine_bridge.hpp for why it is separate from the shell).
 // Holds the UwpBackend, the D3D11 renderer, the swap-chain presenter, WASAPI and the game runtime. EXPERIMENTAL, UNCOMPILED, UNVERIFIED:
-// never through MSVC; the decisions it makes are in the pure headers tested on Linux (XboxLifecycle, XboxDisplay, XboxInput, XboxPaths, XboxAudio,
+// never through MSVC; the decisions it makes are in the pure headers tested on Linux (okay/Platform/Lifecycle.hpp, XboxDisplay, XboxInput, XboxPaths, XboxAudio,
 // XboxUwpBackend, XboxGameConfig). All #includes first, no using-directives.
 #include "engine_bridge.hpp"
 
@@ -9,7 +9,7 @@
 #include "XboxLog.hpp"
 #include "XboxOverlay.hpp"
 #include "XboxRecovery.hpp"
-#include "XboxSuspend.hpp"
+#include "okay/Platform/SuspendSave.hpp"
 #include "XboxTextEntry.hpp"
 #include "XboxSoftPainter.hpp"
 #include "XboxPresent.hpp"
@@ -102,7 +102,7 @@ struct Engine {
     xb::DeviceRecovery recovery;      // GPU device loss: rebuild with backoff, give up after a few tries
     xb::FileLog log;                  // LocalState\\logs\\okayspace.log: what the owner reads from the Device Portal
     xb::PadSync padSync;              // pads by stable key -> hub slots (when the shell gives padKeys)
-    std::uint64_t suspendBudgetMs = 4000;   // what the current suspend leaves for saving (XboxSuspend.hpp FlushBudgetMs)
+    std::uint64_t suspendBudgetMs = 4000;   // what the current suspend leaves for saving (okay/Platform/SuspendSave.hpp FlushBudgetMs)
 };
 
 namespace {
@@ -216,7 +216,7 @@ bool Run(Engine* e, std::string& err) {
         return true;
     };
     if (!buildGpu()) return fail("The Direct3D 11 renderer or the swap chain could not start (see the log). package\\Shaders must hold shaders.manifest and the .cso files.");
-    e->runtime.SetLocalDir(e->roots.local);   // saves, settings (Prefs) and the suspend snapshot (XboxSuspend.hpp SaveLayoutFor)
+    e->runtime.SetLocalDir(e->roots.local);   // saves, settings (Prefs) and the suspend snapshot (okay/Platform/SuspendSave.hpp SaveLayoutFor)
     // Text from CharacterReceived (a USB keyboard) and from the on-screen keyboard reaches UI input fields only while text input is on;
     // the desktop player turns it on for the whole run. Before 2026-11-22 nothing here did, so every typed character was dropped.
     e->backend->StartTextInput();

@@ -186,7 +186,7 @@ bool Container::Open(const fs::path& file, std::string& err) {
         e.name = n->string;
         std::string why;
         if (!IsSafeRelative(e.name, &why)) return Fail(err, "payload entry \"" + e.name + "\": " + why);
-        if (names[okay::str::LowerAscii(e.name)]++) return Fail(err, "payload entry \"" + e.name + "\" is there twice");
+        if (names[FoldNameCase(e.name)]++) return Fail(err, "payload entry \"" + e.name + "\" is there twice");
         if (!IsHex64(h->string)) return Fail(err, "payload entry \"" + e.name + "\" has no valid SHA-256");
         e.sha256 = okay::str::LowerAscii(h->string);
         if (m->string == "store") e.method = Method::Store;
@@ -208,9 +208,9 @@ bool Container::Open(const fs::path& file, std::string& err) {
 }
 
 const ContainerEntry* Container::Find(const std::string& name) const {
-    const std::string l = okay::str::LowerAscii(name);
+    const std::string l = FoldNameCase(name);   // as Windows compares names (stage 6, bug 4)
     for (const ContainerEntry& e : entries_)
-        if (okay::str::LowerAscii(e.name) == l) return &e;
+        if (FoldNameCase(e.name) == l) return &e;
     return nullptr;
 }
 
@@ -324,7 +324,7 @@ bool WriteContainer(const fs::path& outPath, const std::vector<WriteEntry>& entr
             if (!ok) break;
             std::string why;
             if (!IsSafeRelative(w.name, &why)) { ok = Fail(err, "\"" + w.name + "\": " + why); break; }
-            if (names[okay::str::LowerAscii(w.name)]++) { ok = Fail(err, "\"" + w.name + "\" is listed twice"); break; }
+            if (names[FoldNameCase(w.name)]++) { ok = Fail(err, "\"" + w.name + "\" is listed twice"); break; }
             FilePtr in = OpenRead(w.from);
             const std::uint64_t n = fs::file_size(w.from, ec);
             if (!in || ec) { ok = Fail(err, "cannot read " + PathText(w.from)); break; }

@@ -7,6 +7,9 @@
 #include "InstallVerify.hpp"
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the same one the launcher checks downloads with)
 #include "ZipLite.hpp"        // the CRC-32 for the hand-made test zip
+#include "okayinstall/Durable.hpp"       // WriteDurable: a hand-made install record
+#include "okayinstall/Transaction.hpp"   // HasPending: the journal a cut-off repair leaves
+#include "okayinstall/Verify.hpp"        // the core's repair, run with a power cut to leave a journal behind
 
 #include <chrono>
 #include <fstream>
@@ -465,6 +468,104 @@ int main() {
         CHECK(okayversions::TakeHandoff(note, 1000, &back) && back.verify && back.version == "2.905.0");
         CHECK(okayversions::WriteHandoff(note, okayversions::ParseLauncherArgs({"--versions"}), 1000));
         CHECK(okayversions::TakeHandoff(note, 1000, &back) && !back.verify);   // (and an old note without the word reads as before)
+    }
+
+    // ---- the core underneath: a repair cut off by a power cut is put back first; the installer's folder goes again ----------------
+    {
+        TempDir t;
+        Install(t.path, Release());
+        Write(t.path / "OkaySpace.exe", "MZ damaged launcher");
+        Write(t.path / "Tools/OkaySpacePlayer.exe", "MZ damaged player");
+        const Expected e = Parse(ManifestFor(Release()));
+        const Report r = Scan(t.path, e);
+        CHECK(r.bad.size() == 2);
+        // The core's own repair of the same files, stopped half-way through moving the first one (as a power cut would).
+        std::vector<okayinstall::FileEntry> files;
+        for (const ExpectedFile& f : e.files) {
+            okayinstall::FileEntry c;
+            c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
+            files.push_back(c);
+        }
+        okayinstall::FileRepairOptions o;
+        o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+        o.keepOldAt = [](const fs::path& p) { fs::path b = p; if (p.filename() == "OkaySpace.exe") b += ".old"; else b.clear(); return b; };
+        o.fault = [](const std::string& pt) { return pt == "op1:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
+        std::vector<std::size_t> which;
+        for (const FileCheck& c : r.bad) which.push_back(c.index);
+        CHECK(okayinstall::RepairFiles(t.path, files, which, o).crashed);
+        CHECK(okayinstall::HasPending(t.path) && !fs::exists(t.path / "OkaySpace.exe"));   // moved aside, the new one not in yet
+        // The next Verify files: its repair puts the cut-off step back first, then repairs both files.
+        FakeServer server;
+        RepairIO rio;
+        rio.fetch = server.Fn();
+        rio.backupFor = [](const fs::path& p) { fs::path b = p; b += ".old"; return b; };
+        rio.keepBackup = [](const fs::path& p) { return p.filename() == "OkaySpace.exe"; };
+        const RepairResult rr = Repair(t.path, e, Scan(t.path, e), rio);
+        CHECK(rr.ok() && rr.repaired.size() == 2 && Scan(t.path, e).bad.empty());
+        CHECK(Read(t.path / "OkaySpace.exe.old") == "MZ damaged launcher");
+        CHECK(!okayinstall::HasPending(t.path) && !fs::exists(t.path / ".okayinstall"));   // an install without a record keeps nothing there
+        // A step that cannot finish (the staged copy is gone and the journal says it was half-way): RecoverFolder rolls it back.
+        Write(t.path / "VERSION.txt", "2.904.0\n");
+        o.fault = [](const std::string& pt) { return pt == "op0:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
+        const std::size_t ver = [&] { for (std::size_t i = 0; i < files.size(); ++i) if (files[i].path == "VERSION.txt") return i; return files.size(); }();
+        CHECK(okayinstall::RepairFiles(t.path, files, {ver}, o).crashed);
+        const okayinstall::RecoverResult rec = okayinstall::RecoverFolder(t.path);
+        CHECK(rec.found && rec.outcome == okayinstall::Outcome::RolledBack && Read(t.path / "VERSION.txt") == "2.904.0\n");
+        CHECK(!fs::exists(t.path / ".okayinstall"));
+    }
+
+    // ---- an editor version the Versions page installed is checked against its install record ------------------------------------------
+    {
+        TempDir t;
+        const fs::path root = t.path / "Versions" / "2.905.0";
+        Write(root / "Tools/OkayEngine.exe", Release()["Tools/OkayEngine.exe"]);
+        Write(root / "Tools/OkaySpacePlayer.exe", Release()["Tools/OkaySpacePlayer.exe"]);
+        Write(root / "Tools/SDL2.dll", "sdl bytes");
+        okayinstall::Record rec;
+        rec.manifest.product = "okayspace-editor";
+        rec.manifest.displayName = "OkaySpace editor";
+        rec.manifest.version = "2.905.0";
+        rec.manifest.components = {{"editor", "Editor", "", true, true}};
+        for (const char* n : {"Tools/OkaySpacePlayer.exe", "Tools/SDL2.dll", "Tools/OkayEngine.exe"}) {
+            okayinstall::FileEntry f;
+            f.path = n;
+            const std::string body = std::string(n) == "Tools/SDL2.dll" ? std::string("sdl bytes") : Release()[n];
+            f.size = body.size(); f.sha256 = Sha(body); f.component = "editor";
+            f.source = std::string(n) == "Tools/SDL2.dll" ? "SDL2.dll" : fs::path(n).filename().string();
+            rec.manifest.files.push_back(f);
+        }
+        rec.selected = {"editor"};
+        std::string err;
+        CHECK(okayinstall::WriteDurable(root / ".okayinstall" / "record.json", okayinstall::WriteRecord(rec), err));
+        okayversions::Entry entry;
+        entry.version = "2.905.0";
+        for (const auto& kv : kSources) entry.files[kv.second] = {Release()[kv.first].size(), Sha(Release()[kv.first])};
+        const Expected side = ChooseExpected(entry, true, root, nullptr, "");
+        CHECK(side.full && side.files.size() == 3 && side.note.empty());   // SDL2.dll too, which versions.json may not list
+        CHECK(Scan(root, side).bad.empty() && ScanSummary(Scan(root, side)).find("All 3 files OK.") == 0);
+        Write(root / "Tools/SDL2.dll", "sdl bytez");
+        CHECK(Scan(root, side).bad.size() == 1);
+        // A record that disagrees with the signed index is not trusted: the programs from versions.json instead.
+        okayversions::Entry other = entry;
+        other.files["OkayEngine.exe"].sha256 = std::string(64, 'e');
+        const Expected fallback = ChooseExpected(other, true, root, nullptr, "");
+        CHECK(fallback.files.size() == 2);
+        // No record (an older version, or one put there by hand): the programs from versions.json, as before.
+        TempDir t2;
+        CHECK(ChooseExpected(entry, true, t2.path, nullptr, "").files.size() == 2);
+    }
+
+    // ---- install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused --------------------
+    {
+        const Expected e = Parse(ManifestFor(Release()));
+        for (const ExpectedFile& f : e.files) CHECK(f.part == (f.path.rfind("Tools/", 0) == 0 ? "editor" : "launcher"));
+        Expected x; std::string err;
+        const std::string sha(64, 'a');
+        CHECK(!ParseManifest("{\"schema\": 1, \"kind\": \"okayspace-install\", \"version\": \"2.905.0\", \"files\": ["
+                             "{\"path\": \"\u00c9t\u00e9.txt\", \"size\": 1, \"sha256\": \"" + sha + "\"},"
+                             "{\"path\": \"\u00e9t\u00e9.txt\", \"size\": 1, \"sha256\": \"" + sha + "\"}]}", x, err));   // one file on Windows
+        CHECK(!ParseManifest("{\"schema\": 1, \"kind\": \"something-else\", \"version\": \"2.905.0\", \"files\": ["
+                             "{\"path\": \"a\", \"size\": 1, \"sha256\": \"" + sha + "\"}]}", x, err));
     }
 
     TEST_MAIN_RESULT();

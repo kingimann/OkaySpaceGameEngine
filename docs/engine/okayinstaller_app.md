@@ -184,9 +184,10 @@ and UBSan. The crash hook (`OKAY_INSTALLER_FAULT`) exists only in the Linux test
   signature check through `shared/UpdateSignature.hpp`.
 - **Owner's approval:** replacing the NSIS Setup (plan section 7); a beta channel on the release server.
 - **Owner's certificate:** signing `OkayInstaller.exe` and the offline installer (unsigned, SmartScreen warns).
-- **Not moved onto the core yet:** the launcher's Verify files repair (`launcher/InstallVerify.cpp`) and the Versions page
-  (plan follow-ups 2 and 3). The program's `--verify` is Verify files on the core for installs that have a record; the
-  launcher's own Verify files still serves installs made by NSIS or a zip, and folding them needs launcher work (not small).
+- **One check and one repair (stage 6):** the program's `--verify`, the launcher's Verify files and the core's Repair use the
+  same check, `okayinstall::CheckFiles` (`installer/core/include/okayinstall/Verify.hpp`); the launcher's repair of an install
+  without a record (NSIS or zip) is `okayinstall::RepairFiles`, journaled per file. The launcher's Versions page installs editor
+  versions through the core too, with a record per version (plan section 10c).
 - Repair does not re-make a missing shortcut or entry when no file is damaged (stage 2's note).
 - The window's Browse... uses the system folder dialog on Windows and our own built-in browser where there is none.
 

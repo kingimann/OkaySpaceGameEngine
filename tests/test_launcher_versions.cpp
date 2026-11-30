@@ -9,7 +9,9 @@
 #include "VersionsNet.hpp"
 #include "UpdaterCore.hpp"   // the self-updater rules: checksum required, stage then swap, reasons
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the same one the launcher checks downloads with)
-#include "versions_list_fixture.hpp"   // version lists for the Versions page tests (shared with okayui/tests/test_okayui_port_versions.cpp)
+#include "versions_list_fixture.hpp"
+#include "okayinstall/Manifest.hpp"      // the install record OkayInstaller's core keeps for each version
+#include "okayinstall/Transaction.hpp"   // HasPending: a journal that a crash left   // version lists for the Versions page tests (shared with okayui/tests/test_okayui_port_versions.cpp)
 
 #include <algorithm>
 #include <chrono>
@@ -1695,6 +1697,95 @@ int main() {
         const fs::path kept = okayver::VersionsDir(launcher) / "2.909.0" / "Tools";
         CHECK(fs::is_regular_file(kept / kTools[0]) && !fs::exists(kept / kTools[1]) && fs::is_regular_file(kept / kTools[2]));
         CHECK(FindCurrentInstall(t.path / "none").tools.empty());
+    }
+
+    // ---- installing through OkayInstaller's core: the record, a crash at every point, the next start's recovery -------------------
+    {
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.856.0");
+        const Index idx = ParseIndex(IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.850.0", "latest", true)}, "2.856.0", "2.850.1"));
+        Server srv;
+        srv.AddRelease("2.850.1", true, false);
+        srv.AddRelease("2.850.0", true, false);
+        CHECK(Install(launcher, PlanFor(idx, "2.850.0", launcher), {}, MakeIO(srv)).ok());
+        const fs::path v0 = okayver::VersionsDir(launcher) / "2.850.0";
+        // The record lists every file with its size, SHA-256 and the name it is published under; the editor is put in place last.
+        okayinstall::Record rec;
+        std::string err;
+        CHECK(okayinstall::ParseRecord(Get(v0 / ".okayinstall" / "record.json"), rec, err));
+        CHECK(rec.manifest.version == "2.850.0" && rec.manifest.files.size() == 3 && rec.manifest.product == "okayspace-editor");
+        CHECK(!rec.manifest.files.empty() && rec.manifest.files.back().path == std::string("Tools/") + okayver::EditorExeName() &&
+              rec.manifest.files.back().source == "OkayEngine.exe" && rec.manifest.files.back().sha256 == Sha(EditorOf("2.850.0")));
+        CHECK(!okayinstall::HasPending(v0) && !fs::exists(v0 / ".okayinstall" / "staging") && !fs::exists(v0 / ".okayinstall" / "txn"));
+        const auto others = Snapshot(v0);
+
+        // Every point of the journal where a power cut can land, and then the next start.
+        std::vector<std::string> points;
+        {
+            TempDir t2;
+            const fs::path l2 = MakeLauncher(t2.path, "2.856.0");
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { points.push_back(p); return false; };
+            CHECK(Install(l2, PlanFor(idx, "2.850.1", l2), {}, io).ok());
+        }
+        CHECK(points.size() > 10);
+        int rolledBack = 0, finished = 0;
+        for (const std::string& at : points) {
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { return p == at; };
+            const Result r = Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io);
+            CHECK(!r.ok());
+            const fs::path v1 = okayver::VersionsDir(launcher) / "2.850.1";
+            CHECK(okayinstall::HasPending(v1));
+            // Until the next start the cut-off version is not listed, even when its editor is already in place.
+            for (const Installed& i : ListInstalled(launcher)) CHECK(i.version != "2.850.1");
+            CleanStale(launcher);   // the Versions page opens again
+            CHECK(!okayinstall::HasPending(v1) && NoScratch(launcher));
+            if (Complete(launcher, "2.850.1")) {   // the crash came after the commit: finished
+                ++finished;
+                CHECK(fs::exists(v1 / ".okayinstall" / "record.json"));
+                CHECK(Remove(launcher, "2.850.1", RemoveGuards{}).ok());
+            } else {                               // rolled back: nothing is left of it
+                ++rolledBack;
+                CHECK(!fs::exists(v1));
+            }
+            CHECK(Snapshot(v0) == others && okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
+            if (!(Snapshot(v0) == others)) std::cerr << "    (crash at " << at << ")\n";
+        }
+        CHECK(rolledBack > 0 && finished > 0);
+        // A crash, then the same install again without a restart in between: it recovers first and goes through.
+        {
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { return p == points[points.size() / 2]; };
+            CHECK(!Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io).ok());
+            CHECK(Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, MakeIO(srv)).ok() && Complete(launcher, "2.850.1"));
+            CHECK(!okayinstall::HasPending(okayver::VersionsDir(launcher) / "2.850.1"));
+        }
+        // Keeping the current editor goes through the core too: its copy has a record, and a crash in it is recovered the same way.
+        TempDir t3;
+        const fs::path l3 = MakeLauncher(t3.path, "2.855.0");
+        IO kio;
+        kio.availableSpace = [](const fs::path&, std::error_code& ec) { ec.clear(); return (std::uintmax_t)64 * 1024 * kMiB; };
+        kio.crash = [](const std::string& p) { return p == "op2:mid"; };
+        CHECK(!KeepCurrent(l3, "2.855.0", FindCurrentInstall(l3), 1, true, kio).ok());
+        CHECK(ListInstalled(l3).empty());
+        CHECK(CleanStale(l3) == 1 && !fs::exists(okayver::VersionsDir(l3) / "2.855.0"));
+        kio.crash = {};
+        CHECK(KeepCurrent(l3, "2.855.0", FindCurrentInstall(l3), 1, true, kio).outcome == Outcome::Installed);
+        CHECK(fs::exists(okayver::VersionsDir(l3) / "2.855.0" / ".okayinstall" / "record.json") && ListInstalled(l3).size() == 1);
+        // A copy cut short (the source changes while it is copied, as a full disk would cut it): refused by the core's check, nothing kept.
+        TempDir t4;
+        const fs::path l4 = MakeLauncher(t4.path, "2.855.0");
+        IO cut = kio;
+        cut.fail = [&](const std::string& s) {
+            if (s == "keep-copy:OkaySpacePlayer.exe") Put(l4 / "Tools" / "OkaySpacePlayer.exe", "changed under the copy");
+            return false;
+        };
+        const Result kr = KeepCurrent(l4, "2.855.0", FindCurrentInstall(l4), 1, true, cut);
+        CHECK(!kr.ok() && !fs::exists(okayver::VersionsDir(l4) / "2.855.0") && ListInstalled(l4).empty());
     }
 
     TEST_MAIN_RESULT();

@@ -154,9 +154,9 @@ struct Change {
 OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
     OpReport rep;
     rep.outcome = Outcome::Ok;
-    std::map<std::string, const FileEntry*> oldFiles, newFiles;   // by lower-case path
-    if (ch.old) for (const FileEntry& f : ch.old->manifest.files) oldFiles[okay::str::LowerAscii(f.path)] = &f;
-    if (ch.next) for (const FileEntry* f : ch.next->FilesOf(ch.selection)) newFiles[okay::str::LowerAscii(f->path)] = f;
+    std::map<std::string, const FileEntry*> oldFiles, newFiles;   // by FoldNameCase(path): one key per file Windows stores (stage 6, bug 3)
+    if (ch.old) for (const FileEntry& f : ch.old->manifest.files) oldFiles[FoldNameCase(f.path)] = &f;
+    if (ch.next) for (const FileEntry* f : ch.next->FilesOf(ch.selection)) newFiles[FoldNameCase(f->path)] = f;
 
     std::vector<const FileEntry*> puts;
     std::vector<std::string> removes;
@@ -169,7 +169,7 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
             need = !SameSizeAndHash(target, *f, true);
             if (need) rep.badFiles.push_back(f->path);
         } else {
-            auto o = oldFiles.find(okay::str::LowerAscii(f->path));
+            auto o = oldFiles.find(FoldNameCase(f->path));
             const bool sameAsRecorded = o != oldFiles.end() && o->second->sha256 == f->sha256;
             need = !SameSizeAndHash(target, *f, !sameAsRecorded);   // unchanged files are only size-checked (Repair hashes all)
         }
@@ -243,8 +243,8 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
     std::set<std::string> made;
     for (const FileEntry* f : puts)
         for (const std::string& d : ParentsOf(f->path)) {
-            if (made.count(okay::str::LowerAscii(d))) continue;
-            made.insert(okay::str::LowerAscii(d));
+            if (made.count(FoldNameCase(d))) continue;
+            made.insert(FoldNameCase(d));
             if (!fs::exists(root / RelPath(d), ec)) {
                 Op op;
                 op.kind = OpKind::MakeDir;

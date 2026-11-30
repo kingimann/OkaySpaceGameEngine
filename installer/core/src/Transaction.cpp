@@ -484,6 +484,19 @@ TxnResult Apply(const Plan& plan, TxnHooks& hooks) {
     t.ops = plan.ops;
     Runner run{plan.root, t, hooks};
     std::error_code ec;
+    // Leftovers of an earlier change whose clean-up could not finish (on Windows a backup that was still open cannot be
+    // deleted). A stale backup/<N> would be taken for this change's own backup of step N, and a roll-back would "put it
+    // back" over a new file (stage 6, bug 1). The journal is gone, so they belong to nothing: removed, or this change waits.
+    if (fs::exists(TxnFolder(plan.root), ec)) {
+        run.Cleanup(false);
+        if (fs::exists(BackupFolder(plan.root), ec) && !fs::is_empty(BackupFolder(plan.root), ec)) {
+            r.outcome = Outcome::Busy;
+            r.error = "files left by an earlier change in " + PathText(BackupFolder(plan.root)) +
+                      " cannot be removed yet (is one of them open?); nothing was changed";
+            return r;
+        }
+    }
+    if (hooks.planned) hooks.planned(plan);
     fs::create_directories(BackupFolder(plan.root), ec);
     if (ec) { r.outcome = Outcome::RolledBack; r.error = "cannot create " + PathText(TxnFolder(plan.root)); return r; }
     run.Log(LogLevel::Info, std::string(TxnKindName(plan.kind)) + " started in " + PathText(plan.root) + ": " +

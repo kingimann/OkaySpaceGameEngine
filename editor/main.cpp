@@ -971,6 +971,7 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "InputDebugger.hpp"       // View > Panels > Input: live keys, axes, actions, events, curves
 #include "InputActionsWindow.hpp" // View > Editors & Tools > Input Actions: author a .okayinput asset, live view
 #include "TemplateTable.hpp"        // template title -> scene builder (New Project)
+#include "MobileSettingsPanel.hpp"  // Project Settings > Mobile
 #include "ModulesPanelUI.hpp"      // Project Settings > Modules: which engine modules the project uses
 #include "AutoPerf.hpp"           // Auto for anti-aliasing and VSync (best value for this PC; tested)
 #include "EditorWidgets.hpp"       // accent, category tints, toolbar icons, icon/search buttons
@@ -980,6 +981,7 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "SceneManagerPanel.hpp"   // Scene Manager window + build-list bridge
 #include "NetSimPanel.hpp"         // net simulator + per-object traffic
 #include "DeviceEmulator.hpp"      // the Game view's device emulator (phones and tablets)
+#include "okay/Platform/Mobile.hpp"   // SafeAreaFromFractions: the UI view's safe-area outline on a picked phone
 #include "AntiCheatSetupUi.hpp"    // easy anti-cheat: presets, Add Anti-Cheat, checklist (logic: AntiCheatSetup.hpp)
 #include "UIPreviewPainter.hpp"    // the engine UI renderer drawn into ImGui (UI preview)
 #include "okay/UI/UIRenderer.hpp"
@@ -3026,6 +3028,7 @@ void LoadProjectSettingsFrom(const std::string& dir) {
     okay::Scene::SetProjectPhysicsRate(g_project.physicsHz, g_project.smoothPhysics);
     DevEmuLoadProject(dir);   // the Game view's device emulator: <project>/ProjectSettings/device_emulator.cfg
 }
+std::string CurrentGameName() { return okay::devemu::GameDisplayName(g_buildNameBuf, g_settingsProjectDir); }
 // Give a layer a name (empty = back to the default), save the project file, or say why not in `err`. Shared by the
 // right-click rename in the layer lists and the Tags and Layers section of Project Settings.
 static bool TryRenameLayer(int layer, const std::string& name, std::string& err) {
@@ -13458,7 +13461,13 @@ static void DrawTagsAndLayersSettings(EditorState& ed) {
 // quick "apply to current scene" for physics/rendering.
 void DrawProjectSettings(EditorState& ed) {
     if (!g_showProjectSettings) return;
-    if (std::getenv("OKAY_UI_PROJECT")) {
+    const char* uiProject = std::getenv("OKAY_UI_PROJECT");
+    const bool mobileShot = uiProject && std::string(uiProject) == "mobile";   // dev screenshot hook: only the Mobile section, open
+    if (mobileShot) {
+        ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(760, 740), ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+    } else if (uiProject) {
         // A floating window becomes its own viewport and is missing from a
         // renderer screenshot. Dock it into the Inspector, which is on screen.
         if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
@@ -13472,6 +13481,7 @@ void DrawProjectSettings(EditorState& ed) {
         ImGui::TextWrapped("Defaults a new build/scene inherits. Saved with the project as you change it.");
         ImGui::PopStyleColor();
         // Player, Physics, Rendering and Tags and Layers are drawn by OkayUI only (editor/OkayPanels.cpp); the rules are here.
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::PlayerSettingsModel pm;
             pm.company = g_project.company; pm.companySize = sizeof(g_project.company);
@@ -13480,6 +13490,7 @@ void DrawProjectSettings(EditorState& ed) {
             okaypanels::PlayerSettingsIntent pin;
             oked::DrawPlayerSettingsOkayUI(pm, pin);   // edited in place; saved with the project when it changes
         }
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::PhysicsSettingsModel pm;
             pm.gravity2D = g_project.gravity2D; pm.gravity3D = g_project.gravity3D;
@@ -13512,6 +13523,7 @@ void DrawProjectSettings(EditorState& ed) {
                 ed.dirty = true; ConsoleLog("Applied project physics to the scene");
             }
         }
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::RenderingSettingsModel rm;
             rm.ambient = &g_project.ambient; rm.skybox = &g_project.skybox;
@@ -13544,6 +13556,10 @@ void DrawProjectSettings(EditorState& ed) {
         if (ImGui::CollapsingHeader("Modules")) {   // engine modules this project uses (editor/ModulesPanelUI.hpp)
             static std::string modulesNote;
             if (okaymod::DrawModulesSettings(g_project.modules, ed.scene(), modulesNote)) SaveProjectSettings();
+        }
+        if (const char* pv = std::getenv("OKAY_UI_PROJECT"); pv && std::string(pv) == "mobile") ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // dev screenshot hook
+        if (ImGui::CollapsingHeader("Mobile")) {   // Android and iOS: orientation, battery, tiers, ids, permissions, signing (okay/Platform/MobileSettings.hpp)
+            if (oked::DrawMobileProjectSettings(g_project.mobile)) SaveProjectSettings();
         }
         if (ImGui::CollapsingHeader("Loading screen")) {   // drawn by OkayUI only (editor/OkayPanels.cpp); edited in place
             okaypanels::LoadingScreenModel lm;
@@ -32894,10 +32910,15 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::SliderFloat("Opacity##cv", &cv->opacity, 0.0f, 1.0f)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Master fade for this canvas's UI (drive at runtime for fade in/out).");
             ImGui::Separator();
-            const char* modes[] = {"Constant Pixel Size", "Scale With Screen Size"};
+            const char* modes[] = {"Constant Pixel Size", "Scale With Screen Size", "Constant Physical Size"};
             int m = (int)cv->scaleMode;
-            if (ImGui::Combo("UI Scale Mode##cv", &m, modes, 2)) { cv->scaleMode = (Canvas::ScaleMode)m; ed.dirty = true; }
+            if (ImGui::Combo("UI Scale Mode##cv", &m, modes, 3)) { cv->scaleMode = (Canvas::ScaleMode)m; ed.dirty = true; }
             oked::FieldTip("UI Scale Mode##cv");
+            if (cv->scaleMode == Canvas::ScaleMode::ConstantPhysicalSize) {   // the same size under the thumb on every phone
+                if (ImGui::DragFloat("Reference DPI##cv", &cv->referenceDpi, 1.0f, 1.0f, 2000.0f, "%.0f")) ed.dirty = true;
+                oked::FieldTip("Reference DPI##cv");
+                ImGui::TextDisabled("A design pixel is 1/%.0f inch on a phone or tablet; a desktop draws it 1:1.", cv->referenceDpi);
+            }
 
             if (cv->scaleMode == Canvas::ScaleMode::ScaleWithScreenSize) {
                 float ref[2] = {cv->referenceResolution.x, cv->referenceResolution.y};
@@ -32983,7 +33004,7 @@ void DrawInspector(EditorState& ed) {
                 } else {
                     ImGui::TextDisabled("Safe Area: \"%s\" keeps its widgets clear of notches.", safe->name.c_str());
                 }
-                if (!DevEmuActive()) ImGui::TextDisabled("Pick a phone in the Game view to preview it.");
+                if (!DevEmuActive()) ImGui::TextDisabled("Pick a phone in the UI view or the Game view to preview it.");
             }
 
             // Live readout of the resulting scale for the current view.
@@ -33003,6 +33024,8 @@ void DrawInspector(EditorState& ed) {
             SectionHeader("Pointer");
             if (ImGui::DragFloat("Drag Threshold##es", &es->dragThreshold, 0.5f, 0.0f, 200.0f, "%.0f px")) ed.dirty = true;
             oked::FieldTip("Drag Threshold##es");
+            if (ImGui::DragFloat("Min Touch Target##es", &es->minTouchTarget, 0.5f, 0.0f, 120.0f, "%.0f dp")) ed.dirty = true;
+            oked::FieldTip("Min Touch Target##es");
             if (ImGui::Checkbox("Block World Clicks##es", &es->blockWorldClicks)) ed.dirty = true;
             oked::FieldTip("Block World Clicks##es");
             SectionHeader("Keyboard and Gamepad");
@@ -41736,11 +41759,20 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         ImGui::SameLine();
         if (oked::TipButton("Zoom in", "+##uizp", ImVec2(ImGui::GetFrameHeight(), 0))) g_uiEditZoom = Mathf::Clamp(g_uiEditZoom + 0.1f, 0.25f, 4.0f);
         ImGui::PopStyleVar();
-        ImGui::SameLine();
+        // The row wraps instead of running off a narrow view: each later control goes on the next line when it does not fit.
+        auto rowNext = [&](float w) {
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
+        };
+        auto textW = [&](const char* t) { return ImGui::CalcTextSize(t).x + vst.FramePadding.x * 2.0f; };
+        rowNext(150.0f + ImGui::GetFrameHeight() + vst.ItemSpacing.x);   // the device dropdown (and Rotate)
         // The screen the UI is laid out against = the SAME resolution the Game view
-        // renders at, so the UI editor and the Game tab always agree.
-        ImGui::SetNextItemWidth(140);
-        {
+        // renders at, so the UI editor and the Game tab always agree. A picked phone
+        // (the device simulator) wins: its dropdown and rotate button replace the screen list.
+        const bool uiDevice = DevEmuUIEditToolbar();
+        if (!uiDevice) {
+            rowNext(140.0f);
+            ImGui::SetNextItemWidth(140);
             int gi = g_gameResPreset; if (gi < 0 || gi >= kGameResCount) gi = 0;
             if (ImGui::BeginCombo("##uiscreen", kGameResPresets[gi].name)) {
                 for (int i = 0; i < kGameResCount; ++i) {
@@ -41750,17 +41782,17 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
                 ImGui::EndCombo();
             }
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "The game screen the UI is laid out against (same as the Game view).\nWidgets that run off-screen are outlined red. 'Free Aspect' uses the whole panel.");
-        if (g_gameResPreset == kGameResCustomIdx) {   // custom W/H, mirrored from the Game tab
-            ImGui::SameLine(); ImGui::SetNextItemWidth(64);
+        if (!uiDevice && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "The game screen the UI is laid out against (same as the Game view).\nWidgets that run off-screen are outlined red. 'Free Aspect' uses the whole panel.");
+        if (!uiDevice && g_gameResPreset == kGameResCustomIdx) {   // custom W/H, mirrored from the Game tab
+            rowNext(64.0f); ImGui::SetNextItemWidth(64);
             if (ImGui::DragInt("##uicw", &g_gameCustomW, 1.0f, 16, 8192, "W %d")) SaveSettings();
-            ImGui::SameLine(); ImGui::SetNextItemWidth(64);
+            rowNext(64.0f); ImGui::SetNextItemWidth(64);
             if (ImGui::DragInt("##uich", &g_gameCustomH, 1.0f, 16, 8192, "H %d")) SaveSettings();
             g_gameCustomW = g_gameCustomW < 16 ? 16 : g_gameCustomW;
             g_gameCustomH = g_gameCustomH < 16 ? 16 : g_gameCustomH;
         }
         // Overlays (guides, bounds, safe area, subdivision grid) in one dropdown.
-        ImGui::SameLine();
+        rowNext(textW("Overlays"));
         bool anyOverlay = g_uiShowGuides || g_uiShowAllBounds || g_uiShowSafeArea || g_uiShowSubdiv;
         if (AccentToggleButton("Overlays", anyOverlay)) ImGui::OpenPopup("##uioverlays");
         if (ImGui::BeginPopup("##uioverlays")) {
@@ -41768,7 +41800,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             ImGui::Checkbox("All bounds", &g_uiShowAllBounds);
             // NOTE: pass text containing '%' via "%s" (a bare "5%" as a format crashes MinGW's CRT).
             ImGui::Checkbox("Safe area", &g_uiShowSafeArea);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Show a 5% safe-area inset (TV overscan / phone notch margin)");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Outline the safe area: the picked phone's (clear of its notch, rounded corners and home bar),\nor a 5% inset (TV overscan) with no device.");
             if (ImGui::Checkbox("Subdivide screen", &g_uiShowSubdiv)) SaveSettings();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Divide the game screen into an even grid of cells (with Snap on, UI edges/centers snap to it).");
             if (g_uiShowSubdiv) {
@@ -41786,7 +41818,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         if (ed.selected()) {
             UIRect ar = GetUIRect(ed.selected());
             if (ar.anchorPtr && ar.position) {
-                ImGui::SameLine();
+                rowNext(textW("Anchor"));
                 if (ImGui::Button("Anchor")) ImGui::OpenPopup("##anchorpreset");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap this UI element to a canvas anchor (corner / edge / center)");
                 if (ImGui::BeginPopup("##anchorpreset")) {
@@ -41818,7 +41850,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         // Align & distribute the multi-selection (Ctrl/Shift-click widgets to build it).
         if (ed.MultiSelection().size() >= 2) {
-            ImGui::SameLine();
+            rowNext(textW("Align"));
             if (ImGui::Button("Align")) ImGui::OpenPopup("##uialign");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Align, distribute, match sizes, stack into a row / column, or wrap the selected widgets in a panel");
             if (ImGui::BeginPopup("##uialign")) {
@@ -41965,6 +41997,14 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     // from the zoomed canvas size; Constant-Pixel-Size ones need it here. Reset at the end
     // of the UI-Only branch so the scale never leaks into the Scene 3D/2D draw.
     okay::UIResolutionScale() = uiResScale * (uiOnly ? g_uiEditZoom : 1.0f);
+    // A picked phone: its safe area, density, orientation and theme are the screen facts while this view edits and draws the UI
+    // (DevEmuUIEditBegin, DeviceEmulator.cpp), at the zoomed screen; DevEmuUIEditEnd below puts the Game view's back.
+    bool uiDeviceOn = false;
+    if (uiOnly) {
+        ImVec2 zp = uiCanvasPos, zs = uiCanvasSize;
+        ApplyUIEditZoom(zp, zs);
+        uiDeviceOn = DevEmuUIEditBegin(zp, ImVec2(zp.x + zs.x, zp.y + zs.y));
+    }
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(canvasPos, canvasEnd, ed.InPrefabMode() ? IM_COL32(16, 38, 58, 255) : IM_COL32(15, 15, 30, 255));   // prefab mode: a blue-green ground and frame, so you know you are not in the scene
@@ -42097,6 +42137,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         // Dark backdrop over the whole panel; the letterbox margins OUTSIDE the game
         // screen are darkened so it's obvious what is off-screen (not part of the game).
         dl->AddRectFilled(canvasPos, canvasEnd, IM_COL32(12, 12, 16, 255));
+        if (uiDeviceOn) DevEmuUIEditBody(dl);   // the phone's body around its screen
         // The game "screen" rect: this is exactly what the player sees. UI is edited
         // against it, so anything you place inside it is guaranteed visible in-game.
         dl->AddRectFilled(viewPos, uiEnd, IM_COL32(28, 28, 32, 255));
@@ -42128,6 +42169,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         OKAY_BREADCRUMB(uiPanel ? "UItab:overlay" : "UIonly:overlay");
         DrawUIOverlay(ed, dl, uiCanvasPos, uiCanvasSize, /*gameView=*/false);
+        if (uiDeviceOn) DevEmuUIEditOverlay(dl);   // over the UI: its corners, cut-out, bars and the parts they cover
         // Outline every UI element's rect so the whole layout is visible at a glance.
         // A widget outside the screen rect is flagged in RED — that's UI that runs off
         // screen in the built game (so "is my UI visible?" is answerable at a glance).
@@ -42158,10 +42200,18 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         // viewPos/viewSize the screen rect above uses, so it's a uniform border. To make
         // that unmistakable, the margin BETWEEN the screen edge and the safe area is
         // tinted (like a TV-overscan mask) and the inset is a bright dashed green box.
+        // With a picked phone it is the phone's own safe area (UISafeInsets, set by DevEmuUIEditBegin), the same rect a Safe
+        // Area container fills, so the outline shows exactly where the notch, corners and home bar stop.
         if (g_uiShowSafeArea) {
             float mx = viewSize.x * 0.05f, my = viewSize.y * 0.05f;
             ImVec2 sa0(viewPos.x + mx, viewPos.y + my);      // safe-area top-left
             ImVec2 sa1(uiEnd.x - mx,  uiEnd.y - my);         // safe-area bottom-right
+            if (uiDeviceOn) {
+                const okay::UISafeInsetFractions& f = okay::UISafeInsets();
+                const okay::mobile::SafeArea sa = okay::mobile::SafeAreaFromFractions(viewSize.x, viewSize.y, f.left, f.top, f.right, f.bottom);
+                sa0 = ImVec2(viewPos.x + sa.x, viewPos.y + sa.y);
+                sa1 = ImVec2(sa0.x + sa.w, sa0.y + sa.h);
+            }
             // Tint the four margin bands (screen edge -> safe area) so the unsafe zone reads.
             ImU32 mask = IM_COL32(70, 200, 120, 30);
             dl->AddRectFilled(viewPos, ImVec2(uiEnd.x, sa0.y), mask);            // top band
@@ -42197,6 +42247,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     } else {
         DrawScene2D(ed, dl, canvasPos, canvasSize, canvasEnd, hovered, io);
     }
+    if (uiDeviceOn) DevEmuUIEditEnd();   // the Game view's screen facts again
     okay::UIResolutionScale() = 1.0f;   // never leak the UI-Only preview scale past this view
 
     drawAxisGizmo();
@@ -45674,6 +45725,7 @@ int main(int argc, char** argv) {
             }
             NavigationDevHooks(ed);   // OKAY_UI_NAV / NAVBAKE / NAVAGENT / NAVSEND / NAVDEST
             InspectAllDevHook(ed);    // OKAY_UI_INSPECTALL
+            DevEmuDevHook();          // OKAY_UI_SIM: the Simulator with a device, turned, a permission dialog
             if (std::getenv("OKAY_UI_TIMERS")) {
                 g_showTimers = true;
                 if (s_focusFrames == 40) {
@@ -45706,6 +45758,10 @@ int main(int argc, char** argv) {
                 ed.Play(); g_paused = false; ConsoleLog("Play");
                 g_playTextHandoff = true; ImGui::ClearActiveID();
             }
+            // OKAY_UI_DEMO=mobileui with OKAY_UI_PLAY: the text field takes the focus once playing (the keyboard picture).
+            if (const char* dm = std::getenv("OKAY_UI_DEMO"); dm && std::string(dm) == "mobileui" && ed.isPlaying() && s_focusFrames == 75)
+                if (GameObject* fg = ed.scene().Find("Name Field"))
+                    if (auto* in = fg->GetComponent<UIInputField>()) in->BeginEdit();
             // OKAY_UI_UIADD=Lobby: the UI editing view with that prebuilt screen added
             // (screenshots of the UI editor and its "+ Add" menu).
             if (const char* ua = std::getenv("OKAY_UI_UIADD"); ua && s_focusFrames == 32) {
@@ -45855,6 +45911,50 @@ int main(int argc, char** argv) {
                         pip->transform->localRotation = Quat::Identity;   // looks down -Z, at the blue sphere
                     }
                     if (ed.scene().mainCamera == oc && mainCam) ed.scene().mainCamera = mainCam;
+                } else if (which == "mobileui") {
+                    // The UI view laid out on a phone (headless pictures of the device preview): a full-bleed background, a
+                    // Safe Area holding a top bar and a bottom row of buttons, and one button put straight on the canvas at
+                    // the top-left (under the notch: what the safe area is for). Pick the phone with okay_settings.txt's
+                    // "gamedevice2" and "gamedeviceland" lines; OKAY_UI_FOCUS=Scene brings the view to the front.
+                    GameObject* root = ed.scene().CreateGameObject("Canvas");
+                    auto* cv = root->AddComponent<Canvas>();
+                    cv->scaleMode = Canvas::ScaleMode::ConstantPhysicalSize;   // one dp per design pixel on the phone
+                    auto panel = [&](GameObject* parent, const char* name, UIAnchor a, okay::Vec2 pos, okay::Vec2 size, okay::Color c) {
+                        GameObject* g = ed.scene().CreateGameObject(name);
+                        g->transform->SetParent(parent->transform, false);
+                        auto* pn = g->AddComponent<UIPanel>();
+                        pn->anchor = a; pn->position = pos; pn->size = size; pn->color = c;
+                        return g;
+                    };
+                    panel(root, "Background", UIAnchor::StretchFull, {0, 0}, {0, 0}, okay::Color(0.10f, 0.14f, 0.22f, 1.0f));
+                    GameObject* safe = ed.scene().CreateGameObject("Safe Area");
+                    safe->AddComponent<UISafeArea>();
+                    safe->transform->SetParent(root->transform, false);
+                    GameObject* bar = panel(safe, "Top Bar", UIAnchor::StretchHorizontal, {0, 0}, {0, 56}, okay::Color(0.20f, 0.45f, 0.85f, 1.0f));
+                    for (int i = 0; i < 3; ++i) {
+                        GameObject* b = ed.scene().CreateGameObject(i == 0 ? "Play" : i == 1 ? "Shop" : "Settings");
+                        b->transform->SetParent(safe->transform, false);
+                        auto* ub = b->AddComponent<UIButton>();
+                        ub->anchor = i == 0 ? UIAnchor::BottomLeft : i == 1 ? UIAnchor::BottomCenter : UIAnchor::BottomRight;
+                        ub->position = {i == 0 ? 12.0f : i == 1 ? 0.0f : -12.0f, -8.0f};
+                        ub->size = {100, 48};
+                        ub->label = b->name;
+                        ub->fontScale = 1.5f;
+                    }
+                    {   // a text field low on the screen: with OKAY_UI_PLAY it gets the focus, the keyboard opens and it moves above it
+                        GameObject* fg = ed.scene().CreateGameObject("Name Field");
+                        fg->transform->SetParent(root->transform, false);
+                        auto* in = fg->AddComponent<UIInputField>();
+                        in->anchor = UIAnchor::TopLeft; in->position = {40, 640}; in->size = {300, 44};
+                    }
+                    GameObject* risky = ed.scene().CreateGameObject("Not In Safe Area");
+                    risky->transform->SetParent(root->transform, false);
+                    auto* rb = risky->AddComponent<UIButton>();
+                    rb->anchor = UIAnchor::TopLeft; rb->position = {0, 0}; rb->size = {90, 40}; rb->label = "Menu"; rb->fontScale = 1.5f;
+                    rb->color = okay::Color(0.85f, 0.30f, 0.25f, 1.0f);
+                    g_uiOnlyMode = true;
+                    g_uiShowSafeArea = true;
+                    ed.Select(bar);
                 } else if (which == "lod") {
                     GameObject* prop = ed.scene().CreateGameObject("LOD Near");
                     prop->transform->localPosition = {-1.2f, 1.0f, 6};

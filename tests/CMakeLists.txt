@@ -4548,7 +4548,9 @@ add_test(NAME editor_layout COMMAND test_editor_layout)
 # the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the
 # Simulator window's model: performance caps and throttle, touch in every turn and zoom, sensors, location, network timing, the
 # app lifecycle events, custom devices, the AVI recording file, and the engine's device status queue (okay/Core/DeviceStatus.hpp).
-add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/DeviceStatus.cpp)
+# Since the Mobile layer (2026-11-30) the model also calls okay::mobile and okay::hw (the permission prompt text, the device's hardware facts and tier), so it links the engine.
+add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp)
+target_link_libraries(test_device_emulator PRIVATE okay::engine)
 target_include_directories(test_device_emulator PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_features(test_device_emulator PRIVATE cxx_std_17)
 add_test(NAME device_emulator COMMAND test_device_emulator)
@@ -5894,3 +5896,10 @@ foreach(_okl events sim parser rules viewers hub stress)
     target_link_libraries(test_okaylive_${_okl} PRIVATE okay_stream_testlib)
     add_test(NAME okaylive_${_okl} COMMAND test_okaylive_${_okl})
 endforeach()
+
+# The shared Mobile layer (feature map 37.10): app lifecycle and run state, platform events into DeviceStatus, the services seam and
+# its desktop defaults, orientation / permission / vibration / safe-area rules, the phone tier in okay::hw, the Mobile settings and
+# their checks, the battery rule, phone folders, the asset reader seam and the Device.* script calls.
+add_executable(test_mobile test_mobile.cpp)
+target_link_libraries(test_mobile PRIVATE okay::engine)
+add_test(NAME mobile COMMAND test_mobile)

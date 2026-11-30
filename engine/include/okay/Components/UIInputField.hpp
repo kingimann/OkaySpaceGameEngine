@@ -4,6 +4,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIToLocal
+#include "okay/Components/UITouchScroll.hpp"    // UIWidgetPointer: the mouse or this widget\'s own finger
 #include "okay/UI/UIShape.hpp"
 #include "okay/Render/Color.hpp"
 #include "okay/Math/Vec2.hpp"
@@ -11,9 +12,25 @@
 #include "okay/Core/Clipboard.hpp"
 #include "okay/Core/Localization.hpp"
 #include "okay/Core/Utf8.hpp"
+#include "okay/Platform/Mobile.hpp"   // ShowKeyboard / HideKeyboard: the phone keyboard follows the focused field
 #include <string>
 
 namespace okay {
+
+/// A phone's on-screen keyboard follows the game's text focus: when a field takes the focus the keyboard is shown, when no field
+/// has it any more it is hidden (okay::mobile::ShowKeyboard / HideKeyboard: Android's InputMethodManager, iOS's first responder,
+/// the editor simulator's keyboard; a desktop does nothing). Only the changes are sent, so a script's own Device.ShowKeyboard is
+/// left alone while no field is focused. The player calls Step once a frame after Input::SetTextFocused.
+struct UIKeyboardFollower {
+    bool last = false;
+    /// True when it asked the platform this frame.
+    bool Step(bool textFocused) {
+        if (textFocused == last) return false;
+        last = textFocused;
+        if (textFocused) mobile::ShowKeyboard(); else mobile::HideKeyboard();
+        return true;
+    }
+};
 
 /// A screen-space text input box. Click it to focus, then
 /// type — characters come from the OS text-input event so uppercase, symbols
@@ -246,7 +263,18 @@ public:
     }
 
     void Update(float dt) override {
-        if (Input::GetMouseButtonDown(0)) {
+        // The mouse focuses on press; a finger (this field's own, with the touch-target margin) on lift without dragging, so a
+        // scroll that starts on the field does not open the keyboard. A finger landing elsewhere takes the focus away.
+        m_ptr.Update(this, [this](const Vec2& p) { return Contains(p); },
+                     [this](const Vec2& p) { return UITouchNearRect(gameObject, anchor, position, size, p); }, /*dragCancels*/ true);
+        if (m_ptr.finger) {
+            if (m_ptr.tap) {
+                if (!focused) m_blink = 0.0f;
+                focused = true;
+            } else if (Input::GetMouseButtonDown(0) && !m_ptr.pressed && !m_ptr.down) {
+                focused = false;
+            }
+        } else if (Input::GetMouseButtonDown(0)) {
             bool was = focused;
             focused = Contains(Input::MousePosition());
             if (focused && !was) m_blink = 0.0f;            // solid caret on focus
@@ -296,6 +324,7 @@ public:
     }
 
 private:
+    UIWidgetPointer m_ptr;   // the mouse or this field's own finger
     bool m_navFocused = false;
     static bool IsContinuation(char c) { return ((unsigned char)c & 0xC0) == 0x80; }
     /// How many times a held key acts this frame: once when it goes down, then after `repeatDelay`

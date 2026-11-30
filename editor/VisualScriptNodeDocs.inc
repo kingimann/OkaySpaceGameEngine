@@ -17193,6 +17193,96 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
+        d.type = "OnApplicationPause";
+        d.title = "On App Paused Or Resumed";
+        d.description = "Runs when the app goes to the background, is covered or comes back (a phone's home button, a call, the screen lock). Event Value is true when it paused, false when it is back.";
+        d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
+        d.component = "";
+        d.example = "Drop On App Paused Or Resumed into the graph and wire it the way its pins describe.";
+        d.related = "";
+        d.keywords = "on app paused or resumed";
+        d.setting = "";
+        d.settingDefault = "";
+        d.pins.push_back({false, true, "", "Flow", "After On App Paused Or Resumed finishes, the flow continues from here to the next step.", ""});
+        add(std::move(d));
+    }
+    {
+        VsNodeDoc d;
+        d.type = "OnLowMemory";
+        d.title = "On Low Memory";
+        d.description = "Runs when the phone is short of memory: free what the game can rebuild.";
+        d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
+        d.component = "";
+        d.example = "Drop On Low Memory into the graph and wire it the way its pins describe.";
+        d.related = "";
+        d.keywords = "on low memory";
+        d.setting = "";
+        d.settingDefault = "";
+        d.pins.push_back({false, true, "", "Flow", "After On Low Memory finishes, the flow continues from here to the next step.", ""});
+        add(std::move(d));
+    }
+    {
+        VsNodeDoc d;
+        d.type = "OnDeviceButton";
+        d.title = "On Device Button";
+        d.description = "Runs when a hardware button is pressed. Event Name is the button: volume_up, volume_down, home or lock.";
+        d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
+        d.component = "";
+        d.example = "Drop On Device Button into the graph and wire it the way its pins describe.";
+        d.related = "";
+        d.keywords = "on device button";
+        d.setting = "";
+        d.settingDefault = "";
+        d.pins.push_back({false, true, "", "Flow", "After On Device Button finishes, the flow continues from here to the next step.", ""});
+        add(std::move(d));
+    }
+    {
+        VsNodeDoc d;
+        d.type = "OnPermissionResult";
+        d.title = "On Permission Answered";
+        d.description = "Runs when the player answers a permission request (Device.RequestPermission). Event Name is the permission and the answer, like camera:granted.";
+        d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
+        d.component = "";
+        d.example = "Drop On Permission Answered into the graph and wire it the way its pins describe.";
+        d.related = "";
+        d.keywords = "on permission answered";
+        d.setting = "";
+        d.settingDefault = "";
+        d.pins.push_back({false, true, "", "Flow", "After On Permission Answered finishes, the flow continues from here to the next step.", ""});
+        add(std::move(d));
+    }
+    {
+        VsNodeDoc d;
+        d.type = "OnOrientationChanged";
+        d.title = "On Screen Turned";
+        d.description = "Runs when the screen turns. Event Name is the new orientation: portrait, landscape_left, landscape_right or portrait_upside_down.";
+        d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
+        d.component = "";
+        d.example = "Drop On Screen Turned into the graph and wire it the way its pins describe.";
+        d.related = "";
+        d.keywords = "on screen turned";
+        d.setting = "";
+        d.settingDefault = "";
+        d.pins.push_back({false, true, "", "Flow", "After On Screen Turned finishes, the flow continues from here to the next step.", ""});
+        add(std::move(d));
+    }
+    {
+        VsNodeDoc d;
+        d.type = "OnSafeAreaChanged";
+        d.title = "On Safe Area Changed";
+        d.description = "Runs when the safe area changes (the screen turned, a keyboard opened): lay the UI out again.";
+        d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
+        d.component = "";
+        d.example = "Drop On Safe Area Changed into the graph and wire it the way its pins describe.";
+        d.related = "";
+        d.keywords = "on safe area changed";
+        d.setting = "";
+        d.settingDefault = "";
+        d.pins.push_back({false, true, "", "Flow", "After On Safe Area Changed finishes, the flow continues from here to the next step.", ""});
+        add(std::move(d));
+    }
+    {
+        VsNodeDoc d;
         d.type = "Noise";
         d.title = "Perlin Noise";
         d.description = "Smooth random (Perlin) noise for X, Y. Nearby inputs give similar values; good for wobble and terrain.";

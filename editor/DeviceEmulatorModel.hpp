@@ -12,6 +12,9 @@
 // layout documentation (iOS safe-area insets in points, Android status / navigation bar heights in dp); every number in
 // the table is our own reading of those, rounded. No simulator or SDK code, frames or pictures: the frame is drawn by our
 // own vector code from these numbers.
+#include "okay/Platform/Hardware.hpp"   // the simulated device as okay::hw facts (tier)
+#include "okay/Platform/Mobile.hpp"     // orientation allow-list, permissions, vibration
+#include "okay/Platform/Platform.hpp"   // the lifecycle events a button raises
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -62,7 +65,28 @@ struct DeviceSpec {
     int ramMB = 4096;                  // the device's memory (the makers' published figure, rounded)
     int refreshHz = 60;                // the screen's top refresh rate
     Tier tier = Tier::Mid;             // our own rough speed class (not a benchmark)
+    // Who made it and when (the makers' announcements); 0 / "" for a custom device.
+    std::string maker;                 // "Apple", "Google", "Samsung" ... ("Generic" for the stand-in rows)
+    int year = 0, month = 0;           // release (first sale) year and month
+    float inches = 0.0f;               // the screen's diagonal
+    std::string osAtLaunch;            // "iOS 18", "Android 14"
+    std::uint32_t estimated = 0;       // which values are our own estimate, not a published figure (kEst... bits)
 };
+/// The `estimated` bits: a value the maker does not publish, worked out from what it does publish (the screen resolution, the
+/// cut-out's size in its pictures, the platform's bar heights). Shown as "estimated" in the simulator.
+enum EstimatedBits : std::uint32_t {
+    kEstCorner = 1u,     // the screen's corner radius
+    kEstInsets = 2u,     // the safe-area insets (Android makers publish none; iOS documents them per model)
+    kEstCutout = 4u,     // the camera cut-out's size
+    kEstMemory = 8u,     // the memory (Apple publishes none)
+    kEstDate = 16u,      // a stand-in device ("Generic"): a typical year, not one model's
+};
+/// "corner, insets" for the bits that are set ("" for none).
+std::string EstimatedText(std::uint32_t bits);
+/// The device picker's list: the table's devices grouped by maker (Apple, Google, Samsung, OnePlus, Xiaomi, Motorola, Nothing, Sony,
+/// then other makers A-Z, the Generic stand-ins last), newest first in each group (by year and month, then name). `search`
+/// keeps the devices whose name, maker, id or year contains every word of it (any case); "" keeps all.
+std::vector<const DeviceSpec*> PickerOrder(const std::string& search);
 
 /// The built-in devices. The first 24 are in the order of the old list (okay_settings.txt "gamedevice2" 1..24).
 const std::vector<DeviceSpec>& Devices();
@@ -382,6 +406,34 @@ void ParseSettings(const std::string& text, Settings& s);
 /// The old editor-wide keys in okay_settings.txt (frozen names): gamedevice, gamedevice2, gamedeviceland, gamesafearea.
 /// True when `key` was one of them.
 bool ApplyLegacySetting(Settings& s, const std::string& key, int value);
+// ---- the shared Mobile layer (okay/Platform/Mobile.hpp, Lifecycle.hpp, Hardware.hpp): the simulator as a stand-in phone ------------
+/// The simulator's orientation number as the engine's (the same order: portrait, landscape left, upside down, landscape right).
+inline okay::mobile::Orientation ToMobile(Orientation o) { return (okay::mobile::Orientation)(int)o; }
+/// May the screen turn to `o`? The device must allow it (upside down only where `upsideDown`) and the game's allow-list
+/// (the project's Mobile setting, narrowed by a script's Device.LockOrientation) must have it.
+bool RotateAllowed(const DeviceSpec& d, Orientation o, std::uint32_t allowedMask);
+/// The platform lifecycle events a simulated app event raises, in order, as a phone's system would send them: Pause -> AppWillSuspend,
+/// AppSuspended; Resume -> AppWillResume, AppResumed; LowMemory -> AppLowMemory; a button -> none (it stays on_device_button).
+std::vector<okay::platform::EventType> PlatformEventsFor(const AppEvent& e);
+/// The device as okay::hw facts, so Hardware's one quality pick gives its tier: form (phone / tablet), maker and model, memory,
+/// cores and GPU class from the speed class (High: 8 cores, High GPU; Mid: 8 cores, Mid GPU; Low: 4 cores, Low GPU - our own rough
+/// stand-ins, not the real chips), the portrait screen, its density and whether a camera cut-out takes part of it. The rest of `s`
+/// (the PC's CPU name, drives) is left as it was.
+void FillHardware(const DeviceSpec& d, okay::hw::Snapshot& s);
+/// A permission dialog as the device's system would word it. iOS: "Allow "Game" to use your camera?" with the project's usage text
+/// (NS...UsageDescription) as its body, buttons "Allow" / "Don't Allow". Android: "Allow Game to take pictures and record video?" and
+/// "While using the app" / "Don't allow"; the usage text is not shown by Android (the game shows its own rationale first).
+struct PermissionPrompt { std::string title, body, allow, deny; };
+/// The game's name for a system dialog: the build's product name when the person set one (not the default "MyGame"), else the
+/// project folder's name (trailing separators ignored), else "" (the dialog then says "the game").
+std::string GameDisplayName(const std::string& buildName, const std::string& projectDir);
+PermissionPrompt MakePermissionPrompt(Platform p, okay::mobile::Permission perm, const std::string& gameName, const std::string& usage);
+/// How far the frame is pushed sideways `now` seconds into a vibration that started at `start` and lasts `seconds` (strength 0..1):
+/// a 30 Hz wobble of up to 4 view units, fading out; 0 outside it.
+float VibrationShake(double start, double seconds, float strength, double now);
+/// The thermal states the panel offers, as hw::ThermalState names.
+const char* ThermalLabel(okay::hw::ThermalState t);
+
 /// The project file's name inside ProjectSettings/ and its place in an older project.
 inline const char* kSettingsFile = "device_emulator.cfg";
 inline const char* kLegacySettingsFile = ".okay/device_emulator.cfg";

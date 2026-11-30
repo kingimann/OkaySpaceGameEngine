@@ -3,6 +3,7 @@
 // (price filter, level range, volume window). Written from the plain idea of a
 // two-thumb slider; it shares only our own helpers (UIWidgetUtil, UIShape).
 #include "okay/Components/UIWidgetUtil.hpp"
+#include "okay/Components/UITouchScroll.hpp"    // UIWidgetPointer: the mouse or this widget's own finger
 #include "okay/UI/UIShape.hpp"
 #include "okay/Render/Color.hpp"
 #include "okay/Math/Mathf.hpp"
@@ -149,24 +150,27 @@ public:
     }
 
     void Update(float) override {
-        if (!enabled || !interactable) { m_dragging = false; return; }
+        if (!enabled || !interactable) { m_dragging = false; m_ptr.Reset(); return; }
         Vec2 trackO, trackSz;
         UIControlRect(anchor, position, size, trackO, trackSz);
         if (trackSz.x <= 0.0f || trackSz.y <= 0.0f) return;
-        const Vec2 m = Input::MousePosition();
-        const Vec2 lm = UIToLocal(gameObject, trackO, trackSz, m);
+        // The mouse, or this slider's own finger (two fingers drag two sliders; a thin one takes a finger near it).
+        m_ptr.Update(this,
+                     [this](const Vec2& sp) {
+                         Vec2 o, sz;
+                         const Vec2 p = UIControlPoint(gameObject, anchor, position, size, sp, o, sz);
+                         return p.x >= o.x && p.y >= o.y && p.x <= o.x + sz.x && p.y <= o.y + sz.y;
+                     },
+                     [this](const Vec2& sp) { return UITouchNearRect(gameObject, anchor, position, size, sp); }, /*dragCancels*/ false);
+        const Vec2 lm = UIToLocal(gameObject, trackO, trackSz, m_ptr.pos);
         const float frac = Mathf::Clamp01((lm.x - trackO.x) / trackSz.x);
-        if (Input::GetMouseButtonDown(0)) {
-            Vec2 o, sz;
-            const Vec2 p = UIControlPoint(gameObject, anchor, position, size, m, o, sz);
-            if (p.x >= o.x && p.y >= o.y && p.x <= o.x + sz.x && p.y <= o.y + sz.y) PressAtFraction(frac);
-        } else if (m_dragging && Input::GetMouseButton(0)) {
-            DragToFraction(frac);
-        }
-        if (!Input::GetMouseButton(0)) m_dragging = false;
+        if (m_ptr.pressed) PressAtFraction(frac);
+        else if (m_dragging && m_ptr.down) DragToFraction(frac);
+        if (!m_ptr.down) m_dragging = false;
     }
 
 private:
+    UIWidgetPointer m_ptr;
     int m_active = 0;
     bool m_dragging = false;
     bool m_focused = false;

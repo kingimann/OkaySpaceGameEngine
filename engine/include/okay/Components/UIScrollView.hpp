@@ -116,15 +116,23 @@ public:
 
         // Scrollbar drag: grab anywhere in a bar's strip, then track the pointer
         // (clamped); clicking the track also jumps the thumb to that spot.
-        bool onBar = ScrollsY() && m.x >= o.x + view.x - barWidth - 4.0f && m.x <= o.x + view.x &&
-                     m.y >= o.y && m.y <= o.y + view.y;
-        bool onBarX = ScrollsX() && m.y >= o.y + view.y - barWidth - 4.0f && m.y <= o.y + view.y &&
-                      m.x >= o.x && m.x <= o.x + view.x;
-        if (Input::GetMouseButtonDown(0)) {
-            if (onBar && ScrollMax() > 0.0f) m_dragBar = true;
-            else if (onBarX && ScrollMaxX() > 0.0f) m_dragBarX = true;
+        // The pointer is the mouse or the bar's own finger. A finger grabs a bar within the touch-target size of the
+        // edge (a thin bar is hard to hit), and that strip is kept out of the content's finger scrolling below.
+        const float touchGrab = std::max(barWidth + 4.0f, UIMinTouchTargetDp() * UIScreenPxPerDp() * 0.5f);
+        auto barAt = [&](const Vec2& p, float w, bool& yBar, bool& xBar) {
+            yBar = ScrollsY() && ScrollMax() > 0.0f && p.x >= o.x + view.x - w && p.x <= o.x + view.x && p.y >= o.y && p.y <= o.y + view.y;
+            xBar = !yBar && ScrollsX() && ScrollMaxX() > 0.0f && p.y >= o.y + view.y - w && p.y <= o.y + view.y && p.x >= o.x && p.x <= o.x + view.x;
+            return yBar || xBar;
+        };
+        m_barPtr.Update(this, [&](const Vec2& sp) { bool a, b; return barAt(ToLocal(sp), barWidth + 4.0f, a, b); },
+                        [&](const Vec2& sp) { bool a, b; return barAt(ToLocal(sp), touchGrab, a, b); }, /*dragCancels*/ false);
+        if (m_barPtr.pressed) {
+            bool yBar = false, xBar = false;
+            barAt(ToLocal(m_barPtr.finger ? m_barPtr.touch.start : m_barPtr.pos), m_barPtr.finger ? touchGrab : barWidth + 4.0f, yBar, xBar);
+            m_dragBar = yBar; m_dragBarX = xBar;
         }
-        if (!Input::GetMouseButton(0)) m_dragBar = m_dragBarX = false;
+        if (m_barPtr.finger || m_dragBar || m_dragBarX) m = ToLocal(m_barPtr.pos);   // the bar follows its own pointer
+        if (!m_barPtr.down && !m_barPtr.pressed) m_dragBar = m_dragBarX = false;
         if (m_dragBar && view.y > 0.0f) {
             float thumb = view.y * (contentHeight > 1.0f ? view.y / contentHeight : 1.0f);
             float t = Mathf::Clamp01((m.y - o.y - thumb * 0.5f) / Mathf::Max(1.0f, view.y - thumb));
@@ -139,7 +147,7 @@ public:
         // A finger dragging the content (not a scrollbar) scrolls it, and a flick glides.
         m_touch.scrollX = ScrollsX(); m_touch.scrollY = ScrollsY();
         const Vec2 d = m_touch.Step(dt,
-            [&](const Vec2& sp) { Vec2 p = ToLocal(sp); return LocalContains(p) && !onBars(p); },
+            [&](const Vec2& sp) { Vec2 p = ToLocal(sp); bool a, b; return LocalContains(p) && !onBars(p) && !barAt(p, touchGrab, a, b); },
             [&](const Vec2& sp) { return ToLocal(sp); });
         if (d.x != 0.0f || d.y != 0.0f) {
             const Vec2 before = Offset();
@@ -171,6 +179,7 @@ public:
         }
         if (m_dragBar || m_dragBarX) m_barHold = 0.75f;
         else if (m_barHold > 0.0f) m_barHold -= dt;
+        if (!m_barPtr.down) m_dragBar = m_dragBarX = false;   // a tap inside one frame moved the thumb once
     }
 
     bool IsTouchDragging() const { return m_touch.tracking && m_touch.dragging; }
@@ -199,6 +208,7 @@ private:
     float m_velY = 0.0f, m_velX = 0.0f;
     float m_barHold = 0.0f;
     UITouchScroll m_touch;
+    UIWidgetPointer m_barPtr;   // the mouse or the finger dragging a scroll bar
 };
 
 } // namespace okay

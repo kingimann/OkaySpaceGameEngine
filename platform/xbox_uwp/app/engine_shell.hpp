@@ -182,7 +182,7 @@ private:
     void OnSuspending(wf::IInspectable const&, winrt::Windows::ApplicationModel::SuspendingEventArgs const& a) {
         auto deferral = a.SuspendingOperation().GetDeferral();
         if (m_engine) bridge::Log(m_engine, "Xbox app: suspending (the system gives about 5 seconds).");
-        // The real deadline (DateTime, 100 ns ticks) instead of a fixed guess; the engine keeps 1 s back for the trim (XboxSuspend.hpp).
+        // The real deadline (DateTime, 100 ns ticks) instead of a fixed guess; the engine keeps 1 s back for the trim (okay/Platform/SuspendSave.hpp).
         const long long deadline = a.SuspendingOperation().Deadline().time_since_epoch().count();
         const long long now = winrt::clock::now().time_since_epoch().count();
         if (m_engine) bridge::Suspending(m_engine, deadline, now);   // stops rumble, saves settings + game state, trims, synchronously

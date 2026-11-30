@@ -519,7 +519,9 @@ bool Checker::BindMethodArgs(Expr& e, MethodDecl& m, int owner, const Type& recv
             // a lambda's result can fix the last ones: Map(xs, x => x.name)
             for (std::size_t i = 0; i < placed.size(); ++i) {
                 if (!placed[i] || placed[i]->kind != EK::Lambda) continue;
-                const Type pt = Subst(m.params[i].resolved, owner, classArgs, m.typeParamIds, margs);
+                std::vector<Type> known = margs;   // the ones not worked out yet stay type parameters
+                for (std::size_t k = 0; k < known.size(); ++k) if (known[k].kind == TK::Error) known[k] = Type{TK::TypeParam, m.typeParamIds[k], -1};
+                const Type pt = Subst(m.params[i].resolved, owner, classArgs, m.typeParamIds, known);
                 if (pt.kind != TK::Func) continue;
                 const Program::FuncSig sig = prog_.funcs[(std::size_t)pt.id];
                 bool paramsKnown = true;

@@ -35,6 +35,7 @@ NextScriptVM::~NextScriptVM() = default;
 std::vector<std::string> NextScriptVM::BuiltinNames() const {
     std::set<std::string> names;
     for (const ApiType& t : (m_csharp ? EngineApi::CSharp() : EngineApi::Get()).types) {
+        if (!t.name.empty() && t.name[0] == '#') continue;   // C#: a type its scripts can't reach (EngineApi_CSharp.cpp)
         names.insert(t.name);
         for (auto& p : t.props) names.insert(p.name);
         for (auto& p : t.staticProps) names.insert(p.name);

@@ -177,7 +177,7 @@ bool Checker::Assignable(Expr& e) {
                 int owner = kci;
                 FindField(kci, f.name, nullptr, &owner);
                 ClassDecl& k = prog_.classes[(std::size_t)owner];
-                if (cs_ && f.isEvent && &k != cls_) { Error(e.loc, "'" + f.name + "' is an event: other classes can only use += and -= on it"); return false; }
+                if (cs_ && f.isEvent && &k != cls_ && !addingHandler_) { Error(e.loc, "'" + f.name + "' is an event: other classes can only use += and -= on it"); return false; }
                 if (f.isReadonly && !(method_ && method_->isCtor && &k == cls_)) {
                     Error(e.loc, "'" + f.name + "' is " + (f.isProperty ? "a property without set" : "readonly") +
                                  ", so only its starting value or " + k.name + "'s constructor can set it");
@@ -247,7 +247,10 @@ void Checker::CheckAssign(Expr& e) {
     if (e.lhs->prop >= 0) { AssignProperty(e); return; }   // C#: a property with code
     CheckExpr(*e.rhs);
     if (e.lhs->type.kind == TK::Error) return;
-    if (!Assignable(*e.lhs)) return;
+    addingHandler_ = e.op == T::PlusEq || e.op == T::MinusEq;   // (an event of another class takes += and -=)
+    const bool assignable = Assignable(*e.lhs);
+    addingHandler_ = false;
+    if (!assignable) return;
     const Type lt = e.lhs->type;
     e.type = lt;
     if (e.op == T::Assign) { Expect(*e.rhs, lt, "The value"); return; }

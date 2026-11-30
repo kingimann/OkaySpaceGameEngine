@@ -323,6 +323,7 @@ private:
     int catchDepth_ = 0;   ///< inside a catch block (throw; works there)
     int finallyDepth_ = 0; ///< inside a finally block (no return / break out of it)
     int exceptionCls_ = -1;
+    bool addingHandler_ = false;   ///< checking the target of += / -= (an event of another class takes those)
 };
 
 } // namespace okay::script::checker_detail

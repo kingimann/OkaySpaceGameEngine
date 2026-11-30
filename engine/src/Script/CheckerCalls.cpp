@@ -13,6 +13,7 @@ namespace okay::script::checker_detail {
 // OkayEngine API's rule: "a target is an object reference or an object's name in quotes").
 bool Checker::ApiArgFits(const Type& from, const Type& to) const {
     if (Convertible(from, to)) return true;
+    if (to == Type::ApiStrings()) return from.kind == TK::Array && from.id >= 0 && prog_.arrays[(std::size_t)from.id].kind == TK::String;
     return cs_ && from.kind == TK::String && to.kind == TK::Object && to.id == api_.gameObject;
 }
 
@@ -66,7 +67,7 @@ void Checker::BindArgs(Expr& e, const ApiMethod& m) {
             continue;
         }
         if (cs_ && e.args[i]->type.kind == TK::String && m.params[i].kind == TK::Object && m.params[i].id == api_.gameObject) continue;   // an object by its name
-        Expect(*e.args[i], m.params[i], m.paramNames[i]);
+        Expect(*e.args[i], FromApi(m.params[i]), m.paramNames[i]);
         if (m.checkLiteral && e.args[i]->kind == EK::StringLit) {
             std::string msg = m.checkLiteral((int)i, e.args[i]->sval);
             if (!msg.empty()) Error(e.args[i]->loc, msg);

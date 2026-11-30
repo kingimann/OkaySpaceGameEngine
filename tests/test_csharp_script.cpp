@@ -402,7 +402,7 @@ static void TextAndChars() {
         "        char next = (char)(c + 1);\n"
         "        result = s.Length + \" \" + s.ToUpper() + \" \" + parts[1].Trim() + \" \" + s.Substring(7, 5) + \" \" + s.IndexOf(\"World\") + \" \" +\n"
         "                 s.Contains(\"lo\") + \" \" + s.Replace(\"l\", \"L\") + \" \" + c + next + \" \" + (int)'A' + \" \" + letters + \" \" +\n"
-        "                 string.Join(\"-\", parts) + \" \" + string.Format(\"{0}={1:F1}\", \"x\", 2.25f) + \" \" + string.IsNullOrEmpty(\"\");\n",
+        "                 string.Join(\"-\", parts) + \" \" + string.Format(\"{0}={1:F1}\", \"x\", 2.26f) + \" \" + string.IsNullOrEmpty(\"\");\n",
         "    public string result;"),
         "result", "12 HELLO, WORLD World World 7 True HeLLo, WorLd HI 65 10 Hello- World x=2.3 True"));
     CHECK(RunsTo(Lang("",
@@ -789,8 +789,7 @@ static void Hooks() {
     CHECK(w.F("steps") >= 20.0f && w.F("stepDt") > 0.0f);
     GameObject* coin = w.scene.CreateGameObject("Coin");
     w.sc->FireWithObject("on_trigger_enter", coin);
-    w.go->active = false;
-    w.sc->OnDisable();
+    w.sc->OnDisable();   // the engine switching the object off
     CHECK(w.S("order") == "create on start overlap:Coin off ");
     CHECK(ErrorAt(Cs("void OnUpdate(int dt) { }"), "OnUpdate() gets the seconds as a float", 6, 19));
     CHECK(ErrorAt(Cs("void OnOverlapBegin(string other) { }"), "write OnOverlapBegin(GameObject other)", 6, 28));

@@ -1175,8 +1175,8 @@ private:
                 throw RuntimeError("An array of " + std::to_string(n) + " items is too big (the most is " + std::to_string(kMaxArrayLength) + ")", e.loc);
         }
         arr->items.reserve((std::size_t)n);
-        for (auto& a : e.args) arr->items.push_back(Eval(*a));
-        while ((std::int64_t)arr->items.size() < n) arr->items.push_back(DefaultFor(elem));
+        for (auto& a : e.args) arr->items.push_back(EvalCopy(*a));
+        while ((std::int64_t)arr->items.size() < n) arr->items.push_back(DefaultOfType(elem));   // a struct of zeros each (C#)
         return Value{std::move(arr)};
     }
 

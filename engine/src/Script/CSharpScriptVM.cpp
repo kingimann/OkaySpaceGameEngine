@@ -194,10 +194,12 @@ std::string CSharpScriptVM::CompletionDoc(const std::string& name) {
     }
     if (int idx = api.Find(name); idx >= 0) return "engine type " + name + ": " + api.types[(std::size_t)idx].doc;
     for (const ApiType& t : api.types) {
+        if (!t.name.empty() && t.name[0] == '#') continue;   // not reachable from C#
         for (const auto& p : t.props) if (p.name == name) return TypeWord(p.type) + " " + t.name + "." + p.name + ": " + p.doc;
         for (const auto& f : t.methods) if (f.name == name) return Signature(t, f, false) + ": " + f.doc;
     }
     for (const ApiType& t : api.types) {
+        if (!t.name.empty() && t.name[0] == '#') continue;
         for (const auto& p : t.staticProps) if (p.name == name) return TypeWord(p.type) + " " + t.name + "." + p.name + ": " + p.doc;
         for (const auto& f : t.staticMethods) if (f.name == name) return Signature(t, f, true) + ": " + f.doc;
     }

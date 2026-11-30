@@ -517,6 +517,53 @@ int main() {
         CHECK(!fs::exists(t.path / ".okayinstall"));
     }
 
+    // ---- stage 7, follow-up 13: a repair cut off, then its journal damaged beyond reading -------------------------------------------------
+    // The same steps VerifyFilesJob runs: RecoverFolder says "damaged" with the file (the page shows the button), nothing is touched; then
+    // "Set the damaged journal aside and check all files": the journal is renamed (kept), every file is scanned and the bad ones repaired with
+    // the launcher's rules, and the owed full check is cleared. A crash during the set-aside is safe at each point.
+    for (const char* crashAt : {"", "set-aside:begin", "set-aside:marked", "set-aside:moved"}) {
+        TempDir t;
+        Install(t.path, Release());
+        Write(t.path / "OkaySpace.exe", "MZ damaged launcher");
+        Write(t.path / "Tools/OkaySpacePlayer.exe", "MZ damaged player");
+        Write(t.path / "Projects/mine.okayscene", "the person's scene");
+        const Expected e = Parse(ManifestFor(Release()));
+        std::vector<okayinstall::FileEntry> files;
+        for (const ExpectedFile& f : e.files) {
+            okayinstall::FileEntry c;
+            c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
+            files.push_back(c);
+        }
+        okayinstall::FileRepairOptions o;
+        o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+        o.fault = [](const std::string& pt) { return pt == "op0:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
+        std::vector<std::size_t> which;
+        for (const FileCheck& c : Scan(t.path, e).bad) which.push_back(c.index);
+        CHECK(okayinstall::RepairFiles(t.path, files, which, o).crashed);
+        Write(okayinstall::JournalPath(t.path), "{\"schema\": 1, \"id\": \"0011");   // the plan, damaged
+        const okayinstall::RecoverResult rec = okayinstall::RecoverFolder(t.path);
+        CHECK(rec.outcome == okayinstall::Outcome::RollbackFailed && rec.damaged && rec.journalFile == okayinstall::JournalPath(t.path));
+        CHECK(okayinstall::HasPending(t.path) && Read(t.path / "Tools/OkaySpacePlayer.exe") == "MZ damaged player");
+        // The person clicks the button; maybe the power goes during it.
+        okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(t.path, [crashAt](const std::string& pt) {
+            return pt == crashAt ? okayinstall::Fault::Crash : okayinstall::Fault::None; });
+        if (!sa.ok && okayinstall::HasPending(t.path)) sa = okayinstall::SetAsideDamagedJournal(t.path);   // the next click
+        CHECK(!okayinstall::HasPending(t.path) && okayinstall::FullCheckOwed(t.path));
+        CHECK(okayinstall::RecoverFolder(t.path).outcome == okayinstall::Outcome::Ok);   // nothing left to recover
+        const Report r = Scan(t.path, e);
+        CHECK(r.bad.size() >= 1 && r.extra.empty());   // (the set-aside journal is not a file the list looks at)
+        FakeServer server;
+        const RepairResult rr = Repair(t.path, e, r, LauncherRepair(server));
+        CHECK(rr.ok() && Scan(t.path, e).bad.empty());
+        CHECK(okayinstall::ClearFullCheckOwed(t.path) && !okayinstall::FullCheckOwed(t.path));
+        CHECK(Read(t.path / "Projects/mine.okayscene") == "the person's scene");
+        int kept = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(t.path / ".okayinstall", ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".damaged") { ++kept; CHECK(Read(it->path() / "plan.json") == "{\"schema\": 1, \"id\": \"0011"); }
+        CHECK(kept == 1);
+    }
+
     // ---- an editor version the Versions page installed is checked against its install record ------------------------------------------
     {
         TempDir t;

@@ -33,6 +33,7 @@
 10. [Stage 1 in detail](#10-stage-1-in-detail)
 10b. [Stage 2 in detail](#10b-stage-2-in-detail)
 10c. [Stage 6 in detail](#10c-stage-6-in-detail)
+10d. [Stage 7 in detail](#10d-stage-7-in-detail)
 11. [Decisions taken (safe defaults)](#11-decisions-taken-safe-defaults)
 12. [Follow-ups](#12-follow-ups)
 
@@ -234,6 +235,15 @@ tested; "unverified" means not run on the platform it is for.
   `sdks.json`; a soak test of install, update, modify, repair and uninstall with random crashes; long paths and unusual
   names; every core, app and SDK test under ASan and UBSan. Four bugs found and fixed, each with a test that failed first.
   Not done: the code-signature check of downloads (needs signed releases) and the owner's real-PC runs.
+
+### Stage 7: long paths, a damaged journal, recovery at launcher start
+
+- **Delivers:** stage 6's follow-ups 12, 13 and 14 (section 10d): paths over 260 characters on Windows through the core's
+  own extended-length form and the programs' `longPathAware` manifest entry; an explicit, safe way out of a journal damaged
+  beyond reading ("Set the damaged journal aside and check all files"); recovery of cut-off version installs at launcher
+  start, off the UI thread, with no list showing a half-installed version.
+- **Done (2026-11-30, branch `claude2/okayinstaller-7`):** all three, with tests on Linux (also under ASan and UBSan).
+  Not run on Windows: the `\\?\` form, the manifest entry and the directory rename (`MoveFileExW` on a folder) are unverified there.
 
 ## 5. Security
 
@@ -524,6 +534,60 @@ cannot be read at all, and recovery then keeps them and touches nothing (follow-
 warning. Nothing was run on Windows; the nightly Windows tests (`windows-tests.yml`, not run on pull requests) run `install_verify` and `launcher_versions`, which now run the core's
 Windows file code (MoveFileExW, the lock) for the first time.
 
+## 10d. Stage 7 in detail
+
+### Long paths (follow-up 12)
+
+- **What changed.** `installer/core/include/okayinstall/LongPath.hpp`, `src/LongPath.cpp` (new), written from Microsoft's
+  "Naming Files, Paths, and Namespaces" and "Maximum Path Length Limitation" pages. `ToExtendedLength` is a pure function:
+  `C:\a` or `C:/a` becomes `\\?\C:\a`, `\\server\share\a` becomes `\\?\UNC\server\share\a`, an already prefixed path is
+  kept; relative, drive-relative (`C:a`) and rooted-without-drive (`\a`) paths, devices (`\\.\`), `.` and `..` parts, parts
+  ending in a dot or space, and NUL are refused. `SysPath` gives the operating system that form on Windows for absolute
+  paths of 240 characters or more (after `lexically_normal`); shorter paths are handed over exactly as before, so normal
+  installs behave as they did. Every file call of the core goes through it (std::filesystem calls, `CreateFileW`,
+  `MoveFileExW`, `_wfopen`, the streams, the payload's destination); `MakeDirs` replaces `create_directories` and makes
+  each folder with its own extended path. `PathText` strips the prefix, so no message, log or record ever shows it.
+- **The manifest.** `cmake/okayspace.exe.manifest` (shared by OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe,
+  OkayInstaller.exe and the other programs through `okay_win_version`) declares `longPathAware`. That only takes effect when
+  the PC's own LongPathsEnabled setting is on; we never change that setting. The core does not depend on it.
+- **Not covered:** the Windows backend (`installer/windows`: shortcuts, Apps & features, elevation) and the launcher's own
+  file code outside the core still use ordinary paths; with the system setting on, the manifest covers them.
+
+### A journal damaged beyond reading (follow-up 13)
+
+- **The state.** `InspectJournal` (Transaction.hpp) reads the journal without changing anything: damaged means the plan or
+  the state cannot be parsed, is larger than any journal we write, is not a file, names an unsafe path, belongs to another
+  change, or a state says "in the middle" without its plan. A file that cannot be read right now (a lock, a permission) is
+  not called damaged. `Recover` sets `RecoverResult::damaged` and the file; `OpReport` and Detect's `Installation` carry it.
+- **The way out, always explicit.** `SetAsideDamagedJournal` takes the folder's lock, refuses a readable journal, writes a
+  "full check owed" marker (`.okayinstall/full-check-owed`), then renames the whole `txn` folder (plan, state, backups) to
+  `.okayinstall/txn-<UTC date and time>.damaged` in one step. Nothing is ever deleted or undone from it. Then every file is
+  checked against the manifest or record and the bad ones repaired; `ClearFullCheckOwed` removes the marker only when that
+  check was complete. A crash before the rename leaves the damaged journal (asking again works); after it, the marker says
+  the check is still owed. An uninstall keeps set-aside journals; only the person deletes them.
+- **Where the person finds it.** The launcher's Verify files says the journal is damaged, with its path, and offers "Set the
+  damaged journal aside and check all files" (the repair then starts by itself); a version folder in that state is shown on
+  the Versions page under "Needs a full check". OkayInstaller: the Recovery page (Finish and Undo are replaced by the
+  button), the Maintenance page, and `--repair --set-aside-damaged-journal`; any other action on such a folder ends with
+  exit code 13 and the command to run.
+
+### Recovery at launcher start (follow-up 14)
+
+- `okayversionsui::BeginStartupRecovery` runs before the first frame. `CutOffInstalls` costs one file check per version
+  folder; when none has a journal (the usual case) nothing else happens. Otherwise `RecoverCutOffInstalls` (the second half
+  of `CleanStale`, moved out) runs on an `okay::thr` worker thread; `Tick` collects it, and the page's own clean-up waits for
+  it. Meanwhile, and always, `okayver::InstalledVersions` (which the editor's "Open with" and every launcher list read) skips a
+  folder with an open journal or an owed full check (`okayver::HasOpenChange`, header-only; the test checks its file names
+  against the core's).
+
+### Tests and results (2026-11-30, Linux, g++ 13.3)
+
+| Test | What it checks | Result |
+|---|---|---|
+| `installer_hardening` | stage 6's checks, plus: the extended form (drive, UNC, mixed slashes, already prefixed, 19 refusals, back again); `MakeDirs`; install, check, repair with and without a record, a crash during a repair and its recovery, and uninstall under a folder of more than 300 characters (files over 450); damaged plans and states, an unsafe path, a state without its plan; nothing touched by Recover, Repair, Update or RecoverFolder; the set-aside with a failure and a crash at each of its three points, then the full repair; a held lock; two set-asides in one second; every fuzzed journal that recovery keeps is either damaged and set aside, or refused | 16957 checks, 0 failed |
+| `installer_app` | the option and exit 13; Repair, Verify, Update and Recover on a damaged journal (exit 13, the path, nothing changed); the Recovery page's button; a crash at each set-aside point, then the job again; files back to the record's version, the person's file kept, the journal kept | 398 checks, 0 failed |
+| `launcher_versions` | a cut-off version is never listed by `okayver::InstalledVersions` (6 checks failed before the fix), the recovery at start on its thread for half of the crash points, no thread when nothing is cut off, a damaged version folder left alone and listed by `VersionsNeedingCheck` until its check | 15905 checks, 0 failed |
+
 ## 11. Decisions taken (safe defaults)
 
 The owner can change any of these.
@@ -582,14 +646,17 @@ The owner can change any of these.
    build and run, which this change did not do.
 11. A .NET SDK provider (okay-cli's check) for C# scripting, and the MSVC provider checking the UWP parts the Xbox page needs
    (today the Xbox row checks the compiler and the editor's Xbox page checks the UWP parts).
-12. Long paths on Windows (stage 6): paths over 260 characters fail on Windows, because neither the core nor the programs use
+12. **Done in stage 7** (section 10d). Long paths on Windows (stage 6): paths over 260 characters fail on Windows, because neither the core nor the programs use
    the `\\?\` prefix or declare `longPathAware` in their manifest. The core then fails cleanly and rolls back (tested on Linux
    with a name the file system refuses), but such an install cannot finish. Needs: the prefix in the core's Windows file
    calls, or the manifest entry and the system setting, and a run on Windows.
-13. A damaged journal (stage 6 fuzzing): when `plan.json` or `state.json` is damaged beyond reading, recovery refuses to touch
+13. **Done in stage 7** (section 10d). A damaged journal (stage 6 fuzzing): when `plan.json` or `state.json` is damaged beyond reading, recovery refuses to touch
    anything and keeps the journal, so every later change to that folder answers "could not be put back". Safe, but the person
    is stuck until the folder is removed by hand. `WriteDurable` makes this unlikely (a journal is never half-written); a
    "discard the journal" action in the program's maintenance page would end it.
-14. Recovery of a version folder runs when the Versions page opens (`CleanStale`), not at launcher start; until then
+14. **Done in stage 7** (section 10d). Recovery of a version folder runs when the Versions page opens (`CleanStale`), not at launcher start; until then
    `okayver::InstalledVersions` (which the editor's "Open with" reads) can list a cut-off version whose editor is already in
    place. The Versions page itself never lists it.
+15. Long paths outside the core (stage 7): the Windows backend (shortcuts, Apps & features) and the launcher's own file code
+   use ordinary paths; they work beyond 260 characters only when the PC's LongPathsEnabled setting is on (the manifest says
+   `longPathAware`). Moving them onto `SysPath` would close it. And a run on Windows of the `\\?\` form itself.

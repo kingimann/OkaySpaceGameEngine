@@ -9,6 +9,7 @@
 #include "TestBuild.hpp"
 #include "VersionsNet.hpp"   // the real download (WinHTTP / our own client)
 #include "okayinstall/Verify.hpp"   // RecoverFolder: a repair that was cut off is put back before anything is checked
+#include "okayinstall/Transaction.hpp"   // InspectJournal / SetAsideDamagedJournal / ClearFullCheckOwed (stage 7)
 
 namespace okayverifyjob {
 namespace fs = std::filesystem;
@@ -98,10 +99,29 @@ int VerifyWorker(void* p) {
         }
     }
     // A repair that was cut off (a crash, a power cut) left its journal in <root>/.okayinstall: put back first, so the check sees whole files.
+    // A journal damaged beyond reading is never guessed at: only when the person asked for it, it is set aside (renamed, kept) and every file
+    // is checked below (stage 7, follow-up 13).
+    if (r.setAsideJournal && okayinstall::InspectJournal(r.root).damaged) {
+        SetStep(j, "Setting the damaged journal aside");
+        const okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(r.root);
+        if (!sa.ok) {
+            j.error = "The damaged journal could not be set aside: " + sa.error + ".";
+            j.done = true;
+            return 0;
+        }
+        j.setAsideTo = okayinstall::PathText(sa.movedTo);
+    }
     SetStep(j, "Finishing an earlier repair");
     const okayinstall::RecoverResult recovered = okayinstall::RecoverFolder(r.root);
     if (recovered.outcome == okayinstall::Outcome::RollbackFailed) {
-        j.error = "An earlier repair of these files was cut off and could not be undone (" + recovered.error + "). Reinstall this version.";
+        if (recovered.damaged) {
+            j.damagedJournal = okayinstall::PathText(recovered.journalFile);
+            j.error = "An earlier repair or install of these files was cut off, and its journal (" + j.damagedJournal + ") is damaged and cannot be "
+                      "read, so nothing can be undone from it. Set it aside and check all files: the journal is kept (renamed), then every file "
+                      "is checked and the wrong ones are downloaded again.";
+        } else {
+            j.error = "An earlier repair of these files was cut off and could not be undone (" + recovered.error + "). Reinstall this version.";
+        }
         j.done = true;
         return 0;
     }
@@ -121,6 +141,8 @@ int VerifyWorker(void* p) {
         SetStep(j, "Checking " + pr.path);
     };
     j.report = Scan(r.root, j.expected, io);
+    // Every file was right after a damaged journal was set aside: the full check it owed is done (only a complete list counts).
+    if (!j.report.cancelled && j.report.bad.empty() && (j.expected.full || r.sideBySide)) okayinstall::ClearFullCheckOwed(r.root);
     j.done = true;
     return 0;
 }
@@ -181,6 +203,7 @@ int RepairWorker(void* p) {
     io.backupFor = [self](const fs::path& f) { return SamePath(f, self) ? okay::selfupdate::BackupPath(f) : fs::path(); };
     io.keepBackup = [self](const fs::path& f) { return SamePath(f, self); };
     j.repair = Repair(r.root, j.expected, j.report, io);
+    if (j.repair.ok() && (j.expected.full || r.sideBySide)) okayinstall::ClearFullCheckOwed(r.root);   // checked in full and repaired
     for (const std::string& rel : j.repair.repaired)
         if (SamePath(r.root / fs::u8path(rel), self)) j.launcherReplaced = true;
     j.done = true;

@@ -11,7 +11,8 @@
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the same one the launcher checks downloads with)
 #include "versions_list_fixture.hpp"
 #include "okayinstall/Manifest.hpp"      // the install record OkayInstaller's core keeps for each version
-#include "okayinstall/Transaction.hpp"   // HasPending: a journal that a crash left   // version lists for the Versions page tests (shared with okayui/tests/test_okayui_port_versions.cpp)
+#include "okayinstall/Transaction.hpp"   // HasPending, InspectJournal, SetAsideDamagedJournal (stage 7)
+#include "ProjectVersion.hpp"   // okayver::HasOpenChange: a journal that a crash left   // version lists for the Versions page tests (shared with okayui/tests/test_okayui_port_versions.cpp)
 
 #include <algorithm>
 #include <chrono>
@@ -1741,8 +1742,9 @@ int main() {
             CHECK(Install(l2, PlanFor(idx, "2.850.1", l2), {}, io).ok());
         }
         CHECK(points.size() > 10);
-        int rolledBack = 0, finished = 0;
-        for (const std::string& at : points) {
+        int rolledBack = 0, finished = 0, editorInPlace = 0, atStart = 0;
+        for (std::size_t k = 0; k < points.size(); ++k) {
+            const std::string& at = points[k];
             Server s2 = srv.Clone();
             IO io = MakeIO(s2);
             io.crash = [&](const std::string& p) { return p == at; };
@@ -1750,9 +1752,22 @@ int main() {
             CHECK(!r.ok());
             const fs::path v1 = okayver::VersionsDir(launcher) / "2.850.1";
             CHECK(okayinstall::HasPending(v1));
-            // Until the next start the cut-off version is not listed, even when its editor is already in place.
+            // Until the next start the cut-off version is not listed, even when its editor is already in place: not by the Versions page,
+            // and not by okayver::InstalledVersions, which the editor's "Open with" reads (stage 7, follow-up 14).
             for (const Installed& i : ListInstalled(launcher)) CHECK(i.version != "2.850.1");
-            CleanStale(launcher);   // the Versions page opens again
+            if (okayver::IsInstalled(launcher, "2.850.1")) ++editorInPlace;
+            CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
+            CHECK(okayver::HasOpenChange(v1));
+            CHECK(CutOffInstalls(launcher) == std::vector<fs::path>{v1});
+            if (k % 2 == 0) {
+                CleanStale(launcher);   // the Versions page opens again
+            } else {                    // the launcher starts: the recovery runs on its own thread before any list is shown
+                ++atStart;
+                StartupRecovery* sr = StartStartupRecovery(launcher);
+                CHECK(sr != nullptr);
+                FinishStartupRecovery(sr);
+                CHECK(StartupRecoveryDone(nullptr));
+            }
             CHECK(!okayinstall::HasPending(v1) && NoScratch(launcher));
             if (Complete(launcher, "2.850.1")) {   // the crash came after the commit: finished
                 ++finished;
@@ -1765,7 +1780,40 @@ int main() {
             CHECK(Snapshot(v0) == others && okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
             if (!(Snapshot(v0) == others)) std::cerr << "    (crash at " << at << ")\n";
         }
-        CHECK(rolledBack > 0 && finished > 0);
+        CHECK(rolledBack > 0 && finished > 0 && editorInPlace > 0 && atStart > 0);
+        // With nothing cut off, the start-up recovery does nothing at all (no thread).
+        CHECK(StartStartupRecovery(launcher) == nullptr && CutOffInstalls(launcher).empty() && FinishStartupRecovery(nullptr) == 0);
+        // okayver::HasOpenChange (header-only, used by the editor) names the core's own files.
+        {
+            const fs::path vx = okayver::VersionsDir(launcher) / "9.9.9";
+            CHECK(okayinstall::JournalPath(vx) == vx / ".okayinstall" / "txn" / "plan.json");
+            CHECK(okayinstall::TxnFolder(vx) == vx / ".okayinstall" / "txn");
+            CHECK(okayinstall::FullCheckMarker(vx) == vx / ".okayinstall" / "full-check-owed");
+        }
+        // A version whose journal is damaged beyond reading (stage 7, follow-up 13): the start-up recovery and CleanStale leave it as it is;
+        // no list shows it; VersionsNeedingCheck does, until it is set aside and fully checked.
+        {
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { return p == points[points.size() / 2]; };
+            CHECK(!Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io).ok());
+            const fs::path v1 = okayver::VersionsDir(launcher) / "2.850.1";
+            Put(okayinstall::JournalPath(v1), "{\"id\": broken");
+            const auto before = Snapshot(v1);
+            FinishStartupRecovery(StartStartupRecovery(launcher));
+            CleanStale(launcher);
+            CHECK(Snapshot(v1) == before && okayinstall::HasPending(v1));
+            CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
+            std::vector<NeedsCheck> nc = VersionsNeedingCheck(launcher);
+            CHECK(nc.size() == 1 && nc[0].version == "2.850.1" && nc[0].damagedJournal && nc[0].journalFile == okayinstall::JournalPath(v1));
+            const okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(v1);
+            CHECK(sa.ok && !okayinstall::HasPending(v1) && okayinstall::FullCheckOwed(v1));
+            nc = VersionsNeedingCheck(launcher);
+            CHECK(nc.size() == 1 && !nc[0].damagedJournal);
+            CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});   // still not listed: the check is owed
+            CHECK(okayinstall::ClearFullCheckOwed(v1) && VersionsNeedingCheck(launcher).empty());
+            fs::remove_all(v1);
+        }
         // A crash, then the same install again without a restart in between: it recovers first and goes through.
         {
             Server s2 = srv.Clone();

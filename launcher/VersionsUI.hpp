@@ -77,5 +77,9 @@ const std::vector<std::string>& InstalledVersionsCached(const std::filesystem::p
 void InvalidateInstalled();
 /// Cancels a running download and joins the threads. Call before the launcher closes.
 void Shutdown();
+/// At launcher start, before the first frame (stage 7, follow-up 14): recover version installs a crash or a power cut cut off. Nothing at all
+/// when no version folder has a journal; otherwise the recovery runs on a worker thread, Tick collects it, and until then every list skips
+/// those folders.
+void BeginStartupRecovery(const std::filesystem::path& launcherDir);
 
 }  // namespace okayversionsui

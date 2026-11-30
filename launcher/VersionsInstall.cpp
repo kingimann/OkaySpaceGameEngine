@@ -19,6 +19,7 @@
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
 #include "okayinstall/Operations.hpp"   // OkayInstaller's core: an editor version is installed by one journaled transaction
 #include "okayinstall/Verify.hpp"       // RecoverFolder: a version folder whose install was cut off is put back
+#include "OkayThreads.hpp"               // the start-up recovery's worker thread (no std::thread in the launcher)
 
 namespace okayversions {
 namespace {
@@ -390,6 +391,7 @@ std::vector<Installed> ListInstalled(const fs::path& launcherDir) {
     std::vector<Installed> out;
     for (const std::string& v : okayver::InstalledVersions(launcherDir)) {
         if (okayinstall::HasPending(VersionsRoot(launcherDir) / v)) continue;   // an install that was cut off: not there until recovered
+        // (InstalledVersions already skips a folder whose full check is owed: okayver::HasOpenChange.)
         Installed i;
         i.version = v;
         i.dir = VersionsRoot(launcherDir) / v;
@@ -424,13 +426,23 @@ int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor, fs::fi
         fs::remove_all(p, e2);
         if (!e2) ++removed;
     }
-    // A version folder whose install (through OkayInstaller's core) was cut off by a crash or a power cut: its journal puts it back. One
-    // that another install is still working on is locked and left alone. What is left without an editor never finished: removed.
-    ec.clear();
-    std::vector<fs::path> pending;
+    return removed + RecoverCutOffInstalls(launcherDir);
+}
+
+std::vector<fs::path> CutOffInstalls(const fs::path& launcherDir) {
+    std::vector<fs::path> out;
+    std::error_code ec;
     for (fs::directory_iterator it(VersionsRoot(launcherDir), ec), end; !ec && it != end; it.increment(ec))
-        if (okayinstall::HasPending(it->path())) pending.push_back(it->path());
-    for (const fs::path& p : pending) {
+        if (okayinstall::HasPending(it->path())) out.push_back(it->path());
+    return out;
+}
+
+int RecoverCutOffInstalls(const fs::path& launcherDir) {
+    // A version folder whose install (through OkayInstaller's core) was cut off by a crash or a power cut: its journal puts it back. One
+    // that another install is still working on is locked and left alone, and one whose journal is damaged is left as it is (the Versions
+    // page offers "Set the damaged journal aside and check all files"). What is left without an editor never finished: removed.
+    int removed = 0;
+    for (const fs::path& p : CutOffInstalls(launcherDir)) {
         const okayinstall::RecoverResult rr = okayinstall::RecoverFolder(p);
         if (rr.outcome != okayinstall::Outcome::Ok && rr.outcome != okayinstall::Outcome::RolledBack) continue;
         const std::string v = p.filename().u8string();
@@ -441,6 +453,64 @@ int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor, fs::fi
         }
     }
     return removed;
+}
+
+std::vector<NeedsCheck> VersionsNeedingCheck(const fs::path& launcherDir) {
+    std::vector<NeedsCheck> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(VersionsRoot(launcherDir), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().u8string();
+        if (okayver::NormalizeVersion(name) != name) continue;
+        const okayinstall::JournalCheck jc = okayinstall::InspectJournal(it->path());
+        const bool owed = okayinstall::FullCheckOwed(it->path());
+        if (!jc.damaged && !(owed && !jc.pending)) continue;
+        NeedsCheck n;
+        n.version = name;
+        n.dir = it->path();
+        n.damagedJournal = jc.damaged;
+        n.journalFile = jc.file;
+        n.why = jc.damaged ? jc.why : "a damaged journal was set aside; the full check has not finished";
+        out.push_back(std::move(n));
+    }
+    std::sort(out.begin(), out.end(), [](const NeedsCheck& a, const NeedsCheck& b) { return okayver::CompareVersions(a.version, b.version) > 0; });
+    return out;
+}
+
+// ---- recovery at launcher start (stage 7, follow-up 14) -------------------------------------------------------------------------
+
+struct StartupRecovery {
+    fs::path launcherDir;
+    okay::thr::Thread* th = nullptr;
+    std::atomic<bool> done{false};
+    int removed = 0;
+};
+
+namespace {
+int StartupRecoveryWorker(void* p) {
+    StartupRecovery& r = *static_cast<StartupRecovery*>(p);
+    r.removed = RecoverCutOffInstalls(r.launcherDir);
+    r.done = true;
+    return 0;
+}
+}  // namespace
+
+StartupRecovery* StartStartupRecovery(const fs::path& launcherDir) {
+    if (CutOffInstalls(launcherDir).empty()) return nullptr;   // the usual case: one stat per version folder, no thread
+    auto* r = new StartupRecovery;
+    r->launcherDir = launcherDir;
+    r->th = okay::thr::CreateThread(StartupRecoveryWorker, "okay-recover", r);
+    if (!r->th) StartupRecoveryWorker(r);   // no thread: do it here (the lists already skip those folders meanwhile)
+    return r;
+}
+
+bool StartupRecoveryDone(StartupRecovery* r) { return !r || r->done.load(); }
+
+int FinishStartupRecovery(StartupRecovery* r) {
+    if (!r) return 0;
+    if (r->th) okay::thr::WaitThread(r->th, nullptr);
+    const int n = r->removed;
+    delete r;
+    return n;
 }
 
 Result Remove(const fs::path& launcherDir, const std::string& versionIn, const RemoveGuards& g, const IO& io) {

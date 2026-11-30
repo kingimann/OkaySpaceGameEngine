@@ -553,8 +553,18 @@ inline bool IsInstalled(const fs::path& launcherDir, const std::string& version)
     std::error_code ec;
     return !p.empty() && fs::is_regular_file(p, ec);
 }
+/// True when a change to the version folder `dir` is still open: OkayInstaller's journal is there (an install that a crash or
+/// a power cut cut off, not yet recovered), or a damaged journal was set aside and the full check of the folder has not
+/// finished (installer/core Transaction.hpp: .okayinstall/txn/plan.json, txn/state.json, full-check-owed; the launcher's
+/// launcher_versions test checks these names against the core's). Such a folder may hold a half-installed version, so no list
+/// shows it (stage 7, follow-up 14). Three file checks, no read: cheap enough for every list.
+inline bool HasOpenChange(const fs::path& dir) {
+    std::error_code ec;
+    const fs::path meta = dir / ".okayinstall";
+    return fs::exists(meta / "txn" / "plan.json", ec) || fs::exists(meta / "txn" / "state.json", ec) || fs::exists(meta / "full-check-owed", ec);
+}
 /// The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-/// or that has no editor in it, is not listed).
+/// that has no editor in it, or whose install is not finished (HasOpenChange), is not listed).
 inline std::vector<std::string> InstalledVersions(const fs::path& launcherDir) {
     std::vector<std::string> out;
     std::error_code ec;
@@ -563,7 +573,7 @@ inline std::vector<std::string> InstalledVersions(const fs::path& launcherDir) {
         if (!it->is_directory(e2)) continue;
         const std::string name = it->path().filename().string();
         const std::string v = NormalizeVersion(name);
-        if (v.empty() || v != name || !IsInstalled(launcherDir, v)) continue;
+        if (v.empty() || v != name || !IsInstalled(launcherDir, v) || HasOpenChange(it->path())) continue;
         out.push_back(v);
     }
     std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) { return CompareVersions(a, b) > 0; });

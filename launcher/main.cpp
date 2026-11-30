@@ -13726,6 +13726,9 @@ int main(int argc, char** argv) {
     if (const char* dt = std::getenv("OKAY_UI_DEMO_TAB")) tab = std::atoi(dt);   // dev screenshot hook
     if (launchArgs.versions) { okayversionsui::RequestPage(launchArgs.version); tab = 15; }
     if (launchArgs.verify) okayversionsui::RequestVerify(launchArgs.version);   // --verify-files (the editor's Help > Verify Files)
+    // Version installs a crash or a power cut cut off are recovered now, before any list or "Open with" is drawn (off this thread; the lists
+    // skip those folders until it is done). Nothing runs when no version folder has a journal.
+    okayversionsui::BeginStartupRecovery(LauncherDirPath());
     bool focusSearch = false;     // Ctrl+F jumps to the current tab's search box
     StartupUpdateBegin();   // check at start-up (default on; OKAY_UPDATE_ON_LAUNCH=0 / the Settings toggle turn it off) and show the start-up screen
     if (std::getenv("OKAY_CHAT_DEMO")) g_chatWinOpen = true;   // dev screenshot hook: open the chat

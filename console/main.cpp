@@ -488,6 +488,11 @@ private:
 
     // ======== Stage 2: Friends, Messages, Store, the keyboard, notifications, play history ========
 
+    // A notification, posted once per key in this run (Post saves the file; the lists are read again every few seconds).
+    void Note(int kind, const std::string& id, const std::string& title, const std::string& body, int page, std::uint32_t ticks, long wall) {
+        if (!m_posted.insert(std::to_string(kind) + ":" + id + "\n" + body).second) return;
+        m_notes->Post(kind, id, title, body, page, ticks, wall);
+    }
     static double NowSec() { return (double)okay::platform::TicksMs() / 1000.0; }
     C::PageStyle Style() const {
         C::PageStyle st;
@@ -565,7 +570,7 @@ private:
         if (!m_social) return;
         C::SocialSnapshot got;
         if (!m_social->Take(got, m_snap.revision)) return;
-        for (const std::string& said : got.said) m_notes->Post(okay::feed::System, "said:" + std::to_string(++m_saidCount), said, "", -1,
+        for (const std::string& said : got.said) Note(okay::feed::System, "said:" + std::to_string(++m_saidCount), said, "", -1,
                                                              (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
         got.said.clear();
         m_snap = std::move(got);
@@ -597,10 +602,10 @@ private:
             const bool online = p.kind == okayfriends::Kind::Friend && p.presence() != okayfriends::Presence::Offline;
             auto was = m_wasOnline.find(f.id);
             if (!m_firstFriends && online && (was == m_wasOnline.end() || !was->second))
-                m_notes->Post(okay::feed::FriendOnline, f.id + ":" + std::to_string(wall / 600), p.name + " is online", f.playing.empty() ? "Say hello in Messages" : f.playing, (int)C::Section::Friends, ticks, wall);
+                Note(okay::feed::FriendOnline, f.id + ":" + std::to_string(wall / 600), p.name + " is online", f.playing.empty() ? "Say hello in Messages" : f.playing, (int)C::Section::Friends, ticks, wall);
             m_wasOnline[f.id] = online;
             if (p.kind == okayfriends::Kind::Incoming)
-                m_notes->Post(okay::feed::Friend, f.id, p.name + " wants to be your friend", "Accept or decline in Friends", (int)C::Section::Friends, ticks, wall);
+                Note(okay::feed::Friend, f.id, p.name + " wants to be your friend", "Accept or decline in Friends", (int)C::Section::Friends, ticks, wall);
         }
         if (!m_snap.friends.empty() || m_snap.signedIn) m_firstFriends = false;
         m_friends.SetPeople(people, profiles);
@@ -628,7 +633,7 @@ private:
         std::stable_sort(convs.begin(), convs.end(), [](const C::Conversation& a, const C::Conversation& b) { return a.when > b.when; });
         for (const C::Conversation& c : convs)   // a new message (not in the conversation being read)
             if (c.unread > 0 && !(c.key == m_messages.OpenKey() && m_model.CurrentSection() == C::Section::Messages))
-                m_notes->Post(okay::feed::Message, c.key + ":" + std::to_string(c.lastId), "New message from " + c.title, c.preview, (int)C::Section::Messages, ticks, wall);
+                Note(okay::feed::Message, c.key + ":" + std::to_string(c.lastId), "New message from " + c.title, c.preview, (int)C::Section::Messages, ticks, wall);
         m_messages.SetConversations(convs);
         if (!m_snap.threadKey.empty() && m_snap.threadKey == m_messages.OpenKey()) {
             m_messages.SetThread(m_snap.threadKey, m_snap.thread);
@@ -696,7 +701,7 @@ private:
                 else if (d.status == okaydl::Status::Failed && !installed) it.state = C::ItemState::Failed;
             }
             if (it.state == C::ItemState::Update && !m_demo)
-                m_notes->Post(okay::feed::Update, std::to_string(w.id) + ":" + okaydl::FileNameFromUrl(w.url, "file"), "Update ready", w.title,
+                Note(okay::feed::Update, std::to_string(w.id) + ":" + okaydl::FileNameFromUrl(w.url, "file"), "Update ready", w.title,
                               (int)C::Section::Home, (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
             items.push_back(it);
         }
@@ -719,7 +724,7 @@ private:
             auto in = m_installs.find(w.id);   // an update goes into the folder it is installed in
             if (id && in != m_installs.end() && !in->second.folder.empty()) m_installTo[id] = in->second.folder;
             if (m_social) m_social->Run([wid = w.id, dls = w.downloads](okay::account::AccountService& a) { okay::Workshop(a).NoteDownload(wid, dls); return std::string(); });
-            m_notes->Post(okay::feed::Download, "queued:" + std::to_string(id), "Added to your downloads", w.title, (int)C::Section::Store,
+            Note(okay::feed::Download, "queued:" + std::to_string(id), "Added to your downloads", w.title, (int)C::Section::Store,
                           (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
             return;
         }
@@ -732,9 +737,9 @@ private:
             const std::uint32_t ticks = (std::uint32_t)okay::platform::TicksMs();
             const long wall = (long)std::time(nullptr);
             if (d.status == okaydl::Status::Failed)
-                m_notes->Post(okay::feed::Download, std::to_string(d.id), "Download failed", d.title, (int)C::Section::Store, ticks, wall);
+                Note(okay::feed::Download, std::to_string(d.id), "Download failed", d.title, (int)C::Section::Store, ticks, wall);
             if (d.status != okaydl::Status::Done) continue;
-            if (!d.IsZip()) { m_notes->Post(okay::feed::Download, std::to_string(d.id), "Download finished", d.title, (int)C::Section::Store, ticks, wall); continue; }
+            if (!d.IsZip()) { Note(okay::feed::Download, std::to_string(d.id), "Download finished", d.title, (int)C::Section::Store, ticks, wall); continue; }
             auto to = m_installTo.find(d.id);
             const fs::path folder = to != m_installTo.end() ? to->second : m_dir / "community" / fs::path(d.dest).stem();
             const std::string zip = d.dest, title = d.title;
@@ -742,8 +747,8 @@ private:
                 return okaydl::ExtractZip(zip, folder.string()) ? title + " is installed" : "Couldn't install " + title;
             };
             if (m_social) m_social->Run([install](okay::account::AccountService&) { return install(); });   // off the screen's thread
-            else m_notes->Post(okay::feed::Download, std::to_string(d.id), install(), "", (int)C::Section::Home, ticks, wall);
-            m_notes->Post(okay::feed::Download, std::to_string(d.id), "Download finished", title + " is being installed", (int)C::Section::Home, ticks, wall);
+            else Note(okay::feed::Download, std::to_string(d.id) + ":installed", install(), "", (int)C::Section::Home, ticks, wall);
+            Note(okay::feed::Download, std::to_string(d.id), "Download finished", title + " is being installed", (int)C::Section::Home, ticks, wall);
             m_lastScan = 0;   // look for the new game soon
         }
     }
@@ -974,7 +979,7 @@ private:
         m_queue->AddForDemo(d4);
         m_queueTold = {1, 2, 3, 4};
         const std::uint32_t ticks = (std::uint32_t)okay::platform::TicksMs();
-        m_notes->Post(okay::feed::FriendOnline, "u1", "Maya Chen is online", "Playing Orbit Hopper", (int)C::Section::Friends, ticks, now);
+        Note(okay::feed::FriendOnline, "u1", "Maya Chen is online", "Playing Orbit Hopper", (int)C::Section::Friends, ticks, now);
         FillSocial();
         m_firstFriends = false;
     }
@@ -1026,6 +1031,7 @@ private:
     std::uint32_t m_seenNext = 0;
     std::set<std::string> m_blocked;
     std::map<std::string, bool> m_wasOnline;
+    std::set<std::string> m_posted;
     bool m_firstFriends = true;
     std::map<std::string, std::vector<C::ChatLine>> m_demoThreads;
 };

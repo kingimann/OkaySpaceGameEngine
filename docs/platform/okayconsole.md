@@ -19,8 +19,7 @@ section, added by the UI work; this file starts with the system services.
 - Sync files (both programs read and write): `launcher.cfg` `recent=` / `stat=` (OkayConsole rewrites only those lines;
   the launcher merges before it writes), `playtime.txt` (read, add, write), `chat_seen_<account>.cfg` (merged, newer
   id wins). A write by one program between the other's read and write can still be lost (no lock across programs).
-- Packaging: `OkayConsole.exe` sits beside `OkaySpace.exe` (`scripts/build-windows-dist.sh`, required); it finds the
-  player in `Tools/`. Not yet in the Supabase publish or the launcher's updater.
+- OkayConsole finds the player beside it or in `Tools/`.
 
 ## System services
 

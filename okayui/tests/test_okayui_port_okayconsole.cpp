@@ -81,11 +81,14 @@ int main() {
     C::Input pad;
     C::Command last;
     auto ui = [&] { last = C::Draw(m, host, pad); pad = C::Input(); };
-    auto press = [&](const char* what, Sim& s) {
+    auto setPad = [&](const char* what) {
         const std::string w = what;
         pad.up = w == "up"; pad.down = w == "down"; pad.left = w == "left"; pad.right = w == "right"; pad.accept = w == "a";
         pad.back = w == "b"; pad.menu = w == "start"; pad.options = w == "y"; pad.nextTab = w == "rb"; pad.prevTab = w == "lb";
         pad.sort = w == "x"; pad.filter = w == "view";
+    };
+    auto press = [&](const char* what, Sim& s) {
+        setPad(what);
         s.Frame(ui);
         return last;
     };
@@ -193,8 +196,7 @@ int main() {
             if (kb.IsOpen()) C::DrawKeyboard(kb, pageLo, st);
         };
         auto press2 = [&](const char* what, Sim& s) {
-            const std::string w = what;
-            pad.up = w == "up"; pad.down = w == "down"; pad.left = w == "left"; pad.right = w == "right"; pad.accept = w == "a"; pad.back = w == "b"; pad.sort = w == "x";
+            setPad(what);
             got = C::PageResult(); s.Frame(ui2);
             return got;
         };

@@ -5983,3 +5983,16 @@ if(TARGET okay::engine AND NOT WIN32)
     add_test(NAME download_queue COMMAND test_download_queue)
     set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
 endif()
+
+# The script debugger shared by every language (breakpoints, stepping by call depth, watches, error stops, the visual-script
+# bridge) and script hot reload on a real OkayScript component (values kept, a broken save keeps the old version, the file watch).
+add_executable(test_script_debug_reload test_script_debug_reload.cpp)
+target_link_libraries(test_script_debug_reload PRIVATE okay::engine)
+add_test(NAME script_debug_reload COMMAND test_script_debug_reload)
+
+# The scripting example scenes (examples/scripting/<language>/) opened by the engine's loader alone, as an exported game opens
+# them, run 150 frames, and the engine state each script changed is checked (tests/test_scripting_examples.cpp).
+add_executable(test_scripting_examples test_scripting_examples.cpp)
+target_link_libraries(test_scripting_examples PRIVATE okay::engine)
+target_compile_definitions(test_scripting_examples PRIVATE OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
+add_test(NAME scripting_examples COMMAND test_scripting_examples)

@@ -1,0 +1,15 @@
+okayscene 3
+name "Level part"
+gameobject 0 "Part Floor"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 6 1 6
+  mesh "Cube" 0.4 0.55 0.75 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+end
+gameobject 1 "Part Camera"
+  active 1
+  parent -1
+  transform 0 7 14 -0.2334454 0 0 0.9723699 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end

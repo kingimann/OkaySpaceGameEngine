@@ -9,6 +9,7 @@
 // what is on screen through the code buffers). Drawn by OkayUI only (DrawAppWindowOkayUI).
 #include "EditorState.hpp"
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,5 +46,15 @@ bool ScriptEditorHasDocument();
 /// Screenshot hooks (OKAY_UI_SCRIPTNEW, OKAY_UI_IDE_POPUP): New Script, Go to File, the commands, Search Everywhere,
 /// Rename, the quick fixes.
 void ScriptEditorDemo(const std::string& what);
+
+/// The script debugger's editor side (okay/Scripting/ScriptDebug.hpp, docs/scripting/debugging.md): main.cpp installs it once
+/// with how to freeze the game tick (editor/GameFiber.hpp). A stop then opens the script at the line in the Script Editor, marks
+/// the line, fills its Debugger panel (call stack, locals, watches) and freezes the game until Continue or a Step. The gutter's
+/// breakpoints (a click or F9) go to the debugger; a script saved during Play is hot-reloaded into the running objects.
+void ScriptDebuggerInstall(std::function<bool()> inFiber, std::function<void()> yieldToEditor);
+/// Continue or a Step was asked while frozen: true once (main.cpp then resumes the frozen tick).
+bool ScriptDebuggerTakeResume();
+/// A script is stopped at a breakpoint, a step, a pause or an error.
+bool ScriptDebuggerStopped();
 
 } // namespace oked

@@ -1,0 +1,188 @@
+// okay-ms own internal header (Round 43): the nodes that std::map, multimap, set, unordered_map and unordered_set keep
+// their elements in, and their iterator. Written from ISO/IEC 14882 [associative.reqmts.general] 6 and 9 (iterators
+// are bidirectional and stay valid until their own element is erased), [unord.req.general] 9 and
+// [bidirectional.iterators]. Own design: each element has its own allocation (a node); the container keeps an array of
+// node pointers in its own order (sorted for map and set, so it can search by halves; dense for a hash table) and links
+// the same nodes in a ring with a head node of their own, which is the end position. Not from any other library.
+#pragma once
+#include <cstddef>
+#include <iterator>
+#include <utility>
+#include <vector>
+namespace std {
+// The links of a node in its container's ring (Round 43). The head node of the ring is the end position.
+struct __okay_link {
+    __okay_link* prev__;
+    __okay_link* next__;
+};
+// A node: its links first (so a pointer to the links is a pointer to the node), then the element.
+template <typename N>
+struct __okay_node {
+    __okay_link link__;
+    N value__;
+    __okay_node(const N& v) : value__(v) {}
+};
+// The iterator of map, multimap, set, unordered_map and unordered_set (Round 43): a pointer to a node's links. N is the
+// element type, P is N or const N (what * gives). A bidirectional iterator ([bidirectional.iterators]): ++ and --
+// follow the ring, and the head node is the end.
+template <typename N, typename P>
+class __okay_node_iter {
+public:
+    __okay_link* at__;
+    typedef N value_type;
+    typedef long long difference_type;
+    typedef P* pointer;
+    typedef P& reference;
+    typedef bidirectional_iterator_tag iterator_category;
+    __okay_node_iter() : at__(0) {}
+    explicit __okay_node_iter(__okay_link* at) : at__(at) {}
+    // An iterator converts to the const iterator ([container.reqmts] 5).
+    template <typename Q>
+    __okay_node_iter(const __okay_node_iter<N, Q>& o) : at__(o.at__) {}
+    P& operator*() const { return reinterpret_cast<__okay_node<N>*>(at__)->value__; }
+    P* operator->() const { return &reinterpret_cast<__okay_node<N>*>(at__)->value__; }
+    __okay_node_iter& operator++() {
+        at__ = at__->next__;
+        return *this;
+    }
+    __okay_node_iter operator++(int) {
+        __okay_node_iter old = *this;
+        at__ = at__->next__;
+        return old;
+    }
+    __okay_node_iter& operator--() {
+        at__ = at__->prev__;
+        return *this;
+    }
+    __okay_node_iter operator--(int) {
+        __okay_node_iter old = *this;
+        at__ = at__->prev__;
+        return old;
+    }
+    bool operator==(const __okay_node_iter& o) const { return at__ == o.at__; }
+    bool operator!=(const __okay_node_iter& o) const { return at__ != o.at__; }
+};
+// The nodes of one container (Round 43, from Round 42's array of entry pointers): an array of node pointers in the
+// container's order (sorted, or the hash table's dense order), and the same nodes linked in a ring with a head node of
+// their own. Each node is made with new and destroyed with delete; a copy copies the elements; a move takes the nodes
+// and leaves the source an empty ring.
+template <typename N>
+class __okay_node_list {
+public:
+    vector<__okay_node<N>*> items_;
+    __okay_link* head_;
+    void make_head() {
+        head_ = new __okay_link;
+        head_->prev__ = head_;
+        head_->next__ = head_;
+    }
+    // Puts node n into the ring before `before`.
+    static void link_before(__okay_link* n, __okay_link* before) {
+        n->next__ = before;
+        n->prev__ = before->prev__;
+        before->prev__->next__ = n;
+        before->prev__ = n;
+    }
+    static void unlink(__okay_link* n) {
+        n->prev__->next__ = n->next__;
+        n->next__->prev__ = n->prev__;
+    }
+    void copy_from(const __okay_node_list& o) {
+        items_.reserve(o.items_.size());
+        for (size_t i = 0; i < o.items_.size(); ++i) {
+            __okay_node<N>* n = new __okay_node<N>(o.items_[i]->value__);
+            items_.push_back(n);
+        }
+        // The ring in the source's order (for a hash table it can differ from the array's order).
+        for (__okay_link* p = o.head_->next__; p != o.head_; p = p->next__)
+            link_before(&items_[o.index_of(p)]->link__, head_);
+    }
+    __okay_node_list() { make_head(); }
+    __okay_node_list(const __okay_node_list& o) {
+        make_head();
+        copy_from(o);
+    }
+    __okay_node_list(__okay_node_list&& o) : items_(std::move(o.items_)), head_(o.head_) {
+        o.items_.clear();
+        o.make_head();
+    }
+    __okay_node_list& operator=(const __okay_node_list& o) {
+        if (this == &o) return *this;
+        free_all();
+        copy_from(o);
+        return *this;
+    }
+    __okay_node_list& operator=(__okay_node_list&& o) {
+        if (this == &o) return *this;
+        swap(o);
+        o.free_all();
+        return *this;
+    }
+    ~__okay_node_list() {
+        free_all();
+        delete head_;
+    }
+    void free_all() {
+        for (size_t i = 0; i < items_.size(); ++i) {
+            __okay_node<N>* e = items_[i];
+            delete e;
+        }
+        items_.clear();
+        head_->prev__ = head_;
+        head_->next__ = head_;
+    }
+    void swap(__okay_node_list& o) {
+        items_.swap(o.items_);
+        __okay_link* h = head_;
+        head_ = o.head_;
+        o.head_ = h;
+    }
+    N& at(size_t i) { return items_[i]->value__; }
+    const N& at(size_t i) const { return items_[i]->value__; }
+    size_t size() const { return items_.size(); }
+    // The position of the i-th node in the array (the end when i is the size).
+    __okay_link* pos(size_t i) const { return i < items_.size() ? &items_[i]->link__ : head_; }
+    __okay_link* first() const { return head_->next__; }
+    __okay_link* end() const { return head_; }
+    // A sorted container: the new node goes into the array at i and into the ring before the node that follows it.
+    __okay_link* insert_at(size_t i, const N& entry) {
+        __okay_node<N>* n = new __okay_node<N>(entry);
+        link_before(&n->link__, pos(i));
+        items_.insert(items_.begin() + (long long)i, n);
+        return &n->link__;
+    }
+    // A hash table: the new node goes to the end of the array and of the ring.
+    __okay_link* append(const N& entry) {
+        __okay_node<N>* n = new __okay_node<N>(entry);
+        link_before(&n->link__, head_);
+        items_.push_back(n);
+        return &n->link__;
+    }
+    void erase_at(size_t i) {
+        __okay_node<N>* e = items_[i];
+        unlink(&e->link__);
+        items_.erase(items_.begin() + (long long)i);
+        delete e;
+    }
+    // A hash table: the last node pointer moves into the hole (the nodes themselves stay where they are).
+    void erase_swap(size_t i) {
+        __okay_node<N>* e = items_[i];
+        unlink(&e->link__);
+        if (i + 1 < items_.size()) items_[i] = items_.back();
+        items_.pop_back();
+        delete e;
+    }
+    // The array index of the node at position p (the size for the end).
+    size_t index_of(const __okay_link* p) const {
+        for (size_t i = 0; i < items_.size(); ++i)
+            if (&items_[i]->link__ == p) return i;
+        return items_.size();
+    }
+    bool same(const __okay_node_list& o) const {
+        if (items_.size() != o.items_.size()) return false;
+        for (size_t i = 0; i < items_.size(); ++i)
+            if (!(items_[i]->value__ == o.items_[i]->value__)) return false;
+        return true;
+    }
+};
+}

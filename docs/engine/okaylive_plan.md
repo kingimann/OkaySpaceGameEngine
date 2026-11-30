@@ -1,9 +1,11 @@
 # OkayLive: stream overlay games (plan)
 
 > **What this is:** The plan for OkayLive, so OkaySpace users can make small games that sit on top of a livestream and
-> that viewers play through chat and stream events. Internal record (rule 5). Nothing here is built yet.
+> that viewers play through chat and stream events. Internal record (rule 5). Round 1 is built; see section 7.
 >
-> **Status:** plan only. Owner approved the feature on 2026-11-29 ("yes"). Branch `claude2/okaylive-plan`.
+> **Status:** round 1 of 7 built (branch `claude2/okaylive-1`): events, simulator, command parser, cooldowns, viewer
+> table, hub; pure logic, tested on Linux, nothing a person can use yet. Owner approved the feature on 2026-11-29 ("yes").
+> Plan branch `claude2/okaylive-plan`.
 >
 > **Last checked:** 2026-11-29, against `origin/main` at `c30d99769`. The platform facts in section 3 are written from
 > memory of the platforms' public documentation. This session could not reach `dev.twitch.tv`, `developers.google.com` or
@@ -255,6 +257,19 @@ from (rule 19a).
 1. **Event model, simulator, command parser.** `okay::stream` events, `StreamProvider`, `SimProvider`, `StreamHub`,
    command parser, cooldowns, viewer table, moderation filter. Tests: parsing (prefix, case, arguments, empty, very long,
    control characters), cooldown timing with a fake clock, viewer join/leave, banned words, de-dup.
+   **Done (branch `claude2/okaylive-1`, 2026-11-29).** Module `stream` (`engine/modules/stream/module.okaymodule`),
+   `engine/include/okay/Stream/` and `engine/src/Stream/`: `StreamEvents` (the model, with emote ranges), `StreamText`
+   (clean text, safe names, simple case folding), `StreamProvider`, `SimProvider` (scripts, seeded crowds with okay::Rng,
+   status drops), `StreamCommands` (parser, `CommandBook` with aliases, cooldowns, roles, a global token-bucket cap and a
+   per-viewer rate limit), `StreamModeration` (ignore list, banned words), `ViewerTable` (session handles, idle leave,
+   maximum count) and `StreamHub` (the dispatcher: de-dup per source, listeners by hook in the `net.on` style, built-in
+   moderator pause/resume/clear, replies off by default and capped). Tests `okaylive_events`, `okaylive_sim`,
+   `okaylive_parser`, `okaylive_rules`, `okaylive_viewers`, `okaylive_hub`, `okaylive_stress` (100,000 messages).
+   Choices made here: moderators and the broadcaster skip the flood limits (not the cooldowns, unless a command says so);
+   a hidden (banned-word) message still runs its command unless the banned word is in the command's words; paid events
+   are never dropped for words, only hidden; de-dup ids are kept per provider. Not done in round 1: nothing fills emote
+   ranges yet (round 2), `persistViewers` has no save code, the script and node hooks are only names
+   (`VisualEntryName`, `ScriptFunctionName`) until round 3.
 2. **Twitch chat read, anonymous.** Our own WebSocket client from RFC 6455 (handshake, masking, framing,
    ping/pong, close; pure layer plus a POSIX transport over `OwnHttpNet.hpp`'s TLS, and WinHTTP's built-in WebSocket
    calls on Windows), SHA-1 from FIPS 180-4 for the accept check (risk R2), an IRC line parser from RFC 1459/2812 and

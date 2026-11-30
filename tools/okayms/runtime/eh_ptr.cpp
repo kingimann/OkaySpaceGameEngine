@@ -17,6 +17,12 @@ exception_ptr current_exception() noexcept {
     return p;
 }
 
-void rethrow_exception(exception_ptr p) { __okay_eh_rethrow_box(p.object__); }
+// The parameter's share of the exception passes to the exception in flight (Round 43): p is emptied first, so its
+// destructor (if unwinding runs it) lets go of nothing.
+void rethrow_exception(exception_ptr p) {
+    void* box = p.object__;
+    p.object__ = 0;
+    __okay_eh_rethrow_box(box);
+}
 
 }  // namespace std

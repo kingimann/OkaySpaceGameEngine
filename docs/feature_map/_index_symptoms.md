@@ -247,6 +247,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a public field is missing or reset in the Inspector | [13.4](13-scripting.md#134-script-components-and-script-ui) Script components and script UI |
 | a quest cannot be restarted | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | a quest never completes after collecting the items | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
+| a raid floods my game with commands | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | a ray hits the shooter's own body | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | a ray misses a rotated box | [36.6](36-math-geometry.md#366-geometry-helpers-elsewhere) Geometry helpers elsewhere |
 | a rebinding is forgotten after restart | [8.3](08-input.md#83-input-actions-and-rebinding-ui) Input actions and rebinding UI |
@@ -664,6 +665,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want a script to drive the editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an AI agent to build my level | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an example plugin to copy | [42.5](42-examples-samples.md#425-editor-plugin-examples) Editor plugin examples |
+| I want my stream chat to play a game on my overlay | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | I want players to design their character | [30.1](20-35-planned.md#301-customization) Customization |
 | I want to build without CMake | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
 | I want to change what a built-in node does | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |

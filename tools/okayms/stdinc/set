@@ -1,18 +1,22 @@
-// okay-ms own standard header: std::set and std::multiset, written from ISO/IEC 14882 [set] and [multiset]. Own
-// minimal version: the elements are kept in a sorted array (found by binary search), so iterators are plain pointers
-// and an insert or erase in the middle moves the elements after it (linear time, where the standard says
-// logarithmic). Iterators and references are invalidated by an insert or erase (the standard keeps them valid).
-// Ordering is by the comparator C (std::less<T>, operator< on the element type, unless another is given). No allocator, no exceptions.
+// okay-ms own standard header: std::set, written from ISO/IEC 14882 [set]. Own minimal version: the elements are found
+// by binary search in an array kept sorted, so an insert or erase in the middle moves the array after it (linear time,
+// where the standard says logarithmic). Round 43: each element has its own allocation (a node, <okay_nodes>) and the
+// array holds pointers to the nodes, which are also linked in order in a ring; an iterator points to a node, so
+// iterators, pointers and references stay valid until their own element is erased ([associative.reqmts.general] 9;
+// before, the elements were in the array and every insert or erase invalidated them). Iterators are bidirectional and
+// constant ([set.overview] 2: iterator and const_iterator both give const T&). Ordering is by the comparator C
+// (std::less<T>, operator< on the element type, unless another is given). No allocator, no multiset.
 #pragma once
 #include <cstddef>
 #include <initializer_list>
 #include <utility>
 #include <vector>
 #include <iterator>
+#include <okay_nodes>
 namespace std {
 template <typename T, typename C = less<T> >
 class set {
-    vector<T> items_;
+    __okay_node_list<T> items_;
     C cmp_;
 
     // The index of the first element that is not less than value.
@@ -21,18 +25,22 @@ class set {
         size_t hi = items_.size();
         while (lo < hi) {
             const size_t mid = lo + (hi - lo) / 2;
-            if (cmp_(items_[mid], value)) lo = mid + 1;
+            if (cmp_(items_.at(mid), value)) lo = mid + 1;
             else hi = mid;
         }
         return lo;
     }
+    bool found_at(size_t at, const T& value) const { return at < items_.size() && !cmp_(value, items_.at(at)); }
 
 public:
     typedef T key_type;
     typedef T value_type;
+    typedef C key_compare;
     typedef size_t size_type;
-    typedef const T* iterator;
-    typedef const T* const_iterator;
+    typedef __okay_node_iter<T, const T> iterator;
+    typedef __okay_node_iter<T, const T> const_iterator;
+    typedef std::reverse_iterator<__okay_node_iter<T, const T> > reverse_iterator;
+    typedef std::reverse_iterator<__okay_node_iter<T, const T> > const_reverse_iterator;
 
     set() {}
     set(initializer_list<T> list) {
@@ -44,50 +52,65 @@ public:
         for (; first != last; ++first) insert(*first);
     }
     size_t size() const { return items_.size(); }
-    bool empty() const { return items_.empty(); }
-    const T* begin() const { return items_.begin(); }
-    const T* end() const { return items_.end(); }
-    std::reverse_iterator<const T*> rbegin() const { return std::reverse_iterator<const T*>(items_.end()); }
-    std::reverse_iterator<const T*> rend() const { return std::reverse_iterator<const T*>(items_.begin()); }
-    void clear() { items_.clear(); }
+    bool empty() const { return items_.size() == 0; }
+    iterator begin() const { return iterator(items_.first()); }
+    iterator end() const { return iterator(items_.end()); }
+    iterator cbegin() const { return begin(); }
+    iterator cend() const { return end(); }
+    reverse_iterator rbegin() const { return reverse_iterator(end()); }
+    reverse_iterator rend() const { return reverse_iterator(begin()); }
+    void clear() { items_.free_all(); }
     void swap(set& other) { items_.swap(other.items_); }
-    size_t count(const T& value) const {
+    size_t count(const T& value) const { return found_at(lower(value), value) ? 1 : 0; }
+    bool contains(const T& value) const { return found_at(lower(value), value); }
+    iterator find(const T& value) const {
         const size_t at = lower(value);
-        return at < items_.size() && !cmp_(value, items_[at]) ? 1 : 0;
+        return found_at(at, value) ? iterator(items_.pos(at)) : end();
     }
-    const T* find(const T& value) const {
-        const size_t at = lower(value);
-        if (at < items_.size() && !cmp_(value, items_[at])) return items_.begin() + at;
-        return items_.end();
-    }
-    // The position of the value and whether it was new.
     // The elements of [first, last) ([associative.reqmts], [unord.req]; Round 34, LocCheck.cpp and Physics2DEngine.inl).
     template <typename It> void insert(It first, It last) {
         for (; first != last; ++first) insert(*first);
     }
-    pair<const T*, bool> insert(const T& value) {
+    // The position of the value and whether it was new.
+    pair<iterator, bool> insert(const T& value) {
         const size_t at = lower(value);
-        if (at < items_.size() && !cmp_(value, items_[at])) return pair<const T*, bool>(items_.begin() + at, false);
-        items_.insert(items_.begin() + at, value);
-        return pair<const T*, bool>(items_.begin() + at, true);
+        if (found_at(at, value)) return pair<iterator, bool>(iterator(items_.pos(at)), false);
+        return pair<iterator, bool>(iterator(items_.insert_at(at, value)), true);
     }
+    pair<iterator, bool> emplace(const T& value) { return insert(value); }
+    // Only the erased element's iterators become invalid; the result is the next one.
+    iterator erase(iterator pos) {
+        __okay_link* next = pos.at__->next__;
+        items_.erase_at(items_.index_of(pos.at__));
+        return iterator(next);
+    }
+    iterator erase(iterator first, iterator last) {
+        __okay_link* p = first.at__;
+        while (p != last.at__) {
+            __okay_link* next = p->next__;
+            items_.erase_at(items_.index_of(p));
+            p = next;
+        }
+        return iterator(p);
+    }
+    // Declared after erase(iterator): of two equally good conversions of a braced list (`s.erase({a, b})` for a set of
+    // pairs) okay-ms takes the later declaration, and this is the one the standard's overload rules pick
+    // ([over.ics.list]: the iterator has no constructor taking the list).
     size_t erase(const T& value) {
         const size_t at = lower(value);
-        if (at < items_.size() && !cmp_(value, items_[at])) {
-            items_.erase(items_.begin() + at);
-            return 1;
-        }
-        return 0;
+        if (!found_at(at, value)) return 0;
+        items_.erase_at(at);
+        return 1;
     }
-    const T* erase(const T* pos) {
-        const size_t at = (size_t)(pos - items_.begin());
-        items_.erase(items_.begin() + at);
-        return items_.begin() + at;
+    iterator lower_bound(const T& value) const { return iterator(items_.pos(lower(value))); }
+    iterator upper_bound(const T& value) const {
+        size_t at = lower(value);
+        if (found_at(at, value)) ++at;
+        return iterator(items_.pos(at));
     }
-    const T* lower_bound(const T& value) const { return items_.begin() + lower(value); }
     // [container.reqmts] == and != (Round 31): before, there were none and okay-ms compared the objects' bytes
     // (SaveFramework.hpp's `m_values == o.m_values` on a std::map).
-    bool operator==(const set& o) const { return items_ == o.items_; }
+    bool operator==(const set& o) const { return items_.same(o.items_); }
     bool operator!=(const set& o) const { return !(*this == o); }
 };
 }

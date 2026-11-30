@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "okayinstall/HardwareFacts.hpp"
+#include "okayinstall/sdk/Host.hpp"   // --sdks (stage 5)
 #include "okayinstall/win/Elevation.hpp"
 #include "okayinstall/win/Registry.hpp"
 #include "okayinstall/win/Shortcuts.hpp"
@@ -212,6 +213,27 @@ int RelaunchElevatedIfNeeded(const ProgramState& st, const Options& o) {
 #endif
 }
 
+sdk::Report CheckDevelopmentTools(const fs::path& userData, unsigned targets) {
+    const std::unique_ptr<sdk::HostView> host = sdk::MakeHostView(userData);
+    return sdk::MakeStandardRegistry(host->view).Check(targets);
+}
+
+std::string SdksText(const ProgramState& st, const Options& o) {
+    const fs::path userData = st.platform->Paths().userData;
+    const unsigned targets = o.sdkTargets ? o.sdkTargets : sdk::LoadTargets(userData);
+    const sdk::Report r = CheckDevelopmentTools(userData, targets);
+    if (o.json) {
+        std::string j = sdk::ReportJson(r);
+        while (!j.empty() && j.back() == '\n') j.pop_back();
+        return j;
+    }
+    std::string t = sdk::ReportText(r, o.details);
+    if (!o.sdkTargets)
+        t += "(The targets are the ones chosen on the Development tools page, Windows when none were chosen; --targets changes them for one run.)\n";
+    while (!t.empty() && t.back() == '\n') t.pop_back();
+    return t;
+}
+
 JobRequest JobFromOptions(const Options& o) {
     JobRequest j;
     j.action = o.action;
@@ -248,6 +270,7 @@ int RunUnattended(ProgramState& st) {
                 PathText(in.entry.root));
         return kExitOk;
     }
+    if (o.action == Action::Sdks) { Out(SdksText(st, o)); return kExitOk; }
     const bool needsSource = o.action == Action::Install || o.action == Action::Modify || o.action == Action::Update;
     if (!st.sourceError.empty()) {
         Err("The installer's files: " + st.sourceError);

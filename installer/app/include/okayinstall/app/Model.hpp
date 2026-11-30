@@ -13,6 +13,8 @@
 //   Modify       the components of the chosen install.
 //   Uninstall    a confirmation that says what is kept (projects, settings, the person's own files).
 //   Progress     the job running: a bar, what it is doing, Pause / Resume, Cancel (a cancel puts everything back).
+//   Tools        "Development tools" (stage 5): the SDKs for the platforms the person makes games for (ToolsModel.hpp);
+//                reached from a link on Welcome, Maintenance, Done and Error, and left with Back.
 //   Done / Error the result, with the log's location; an error says plainly what happened and that nothing was changed
 //                when that is true.
 // Our own design.
@@ -27,7 +29,7 @@
 
 namespace okayinstall::app {
 
-enum class Page { Recovery, Welcome, Options, Licence, Maintenance, Modify, Uninstall, Progress, Done, Error };
+enum class Page { Recovery, Welcome, Options, Licence, Maintenance, Modify, Uninstall, Progress, Done, Error, Tools };
 const char* PageName(Page p);
 
 struct ComponentRow {

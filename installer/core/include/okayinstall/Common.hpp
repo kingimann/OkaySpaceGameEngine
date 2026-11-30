@@ -27,8 +27,10 @@ bool IsHex64(std::string_view s);
 /// Lower-case hex of `n` bytes.
 std::string HexOf(const std::uint8_t* p, std::size_t n);
 /// SHA-256 of a file, as 64 lower-case hex digits, with the engine's one SHA-256 (okay/Crypto/Sha256.hpp; no new crypto).
-/// `cancelled` is asked between 1 MiB pieces. False when the file cannot be read, or on a cancel.
-bool HashFile(const fs::path& file, std::string& sha256, const std::function<bool()>& cancelled = {});
+/// `cancelled` is asked between 1 MiB pieces; `onBytes` is told how many bytes were read so far after each piece.
+/// False when the file cannot be read, or on a cancel.
+bool HashFile(const fs::path& file, std::string& sha256, const std::function<bool()>& cancelled = {},
+              const std::function<void(std::uint64_t)>& onBytes = {});
 /// A path as UTF-8 text (for logs, JSON and messages).
 std::string PathText(const fs::path& p);
 /// A UTF-8 relative path ("Tools/OkayEngine.exe") as a path (forward slashes become the platform's separator).

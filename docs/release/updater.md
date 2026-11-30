@@ -208,25 +208,36 @@ the check: a kept editor checks its own `Versions/<v>` folder, the main editor t
 - Without it (every release before the first one made with this change, and all test builds: dev-build.yml makes no zip), only the programs
   are checked, from `versions.json`, and the result says "Full check not available for this version" with a "Download the installer"
   button (the installer at `v<version>/OkaySpace-Setup.exe`).
-- An editor version under `Versions/<v>/` holds only its programs, so `versions.json` is its whole check.
+- An editor version under `Versions/<v>/` holds only its programs. One the Versions page installed (from the release after this change on)
+  has an install record, `Versions/<v>/.okayinstall/record.json`, with every file it put there and its SHA-256: it is checked against the
+  record (SDL2.dll included), when the record agrees with `versions.json`. Older ones are checked against `versions.json`'s programs.
 
-**Rules** (`launcher/InstallVerify.cpp`, tests `install_verify`): sizes first, then SHA-256 in pieces, on a worker thread with progress and
+**One repair, not two.** Since stage 6 of OkayInstaller ([okayinstaller_plan.md](../engine/okayinstaller_plan.md), follow-ups 2 and 3)
+the list is read, the files checked and the bad ones repaired by OkayInstaller's core (`installer/core`: `okayinstall::ParseManifest`,
+`CheckFiles` and `RepairFiles` in `Verify.hpp`), the same core the installer program uses. `launcher/InstallVerify.cpp` keeps the launcher's
+own rules (user data, where a program lives, what to check against, the words).
+
+**Rules** (`launcher/InstallVerify.cpp` over `installer/core/src/Verify.cpp`, tests `install_verify` and `installer_hardening`): sizes first, then SHA-256 in pieces, on a worker thread with progress and
 Cancel. Missing, changed and unreadable files are listed; extra files (in the folders the release has files in, never in user data) are only
 listed and never deleted, except our own `<file>.verify-new` left by a repair that did not finish. User data is never read as extra and never
 written, whatever a list says: `Versions/`, `Games/`, `Projects/`, saves, logs, dot-folders, and `.cfg`, `.ini`, `.log`, `.db`, `.sav` files.
-Repair downloads each bad file to `<file>.verify-new`, checks size and SHA-256 against the list, then swaps it in with the updater's
-`SwapFile` (old file moved aside, put back if the swap fails); a bad download is deleted and the installed file left alone. The six programs
+Repair downloads each bad file to `<file>.verify-new`, checks size and SHA-256 against the list, then puts it in place through the core's
+journal (`<install>/.okayinstall/txn`): the old file goes into the journal's backup and is deleted when the step is done, and a failure, a
+crash or a power cut half-way is rolled back (the next Verify files puts back a cut-off repair before it checks anything). One small
+transaction per file, so a file that cannot be replaced does not undo the others. A bad download is deleted and the installed file left
+alone. The installer's folder `.okayinstall` is removed again when the repair ends (this install has no record). The six programs
 come from `v<version>/<name>`; every other file comes out of the release zip `v<version>/OkaySpace-windows-v<version>.zip` (published by
 `publish-supabase-downloads.sh`), downloaded once per repair and read with the engine's own zip reader. A file of the editor is not replaced
 while that editor is open ("Close the editor first"); no repair while the launcher's own update runs. A repaired `OkaySpace.exe` (the
-running launcher) keeps its previous file as `OkaySpace.exe.old` and restarts through the self-update path (same helper, same start-up
+running launcher) keeps its previous file as `OkaySpace.exe.old` (a journaled step of its own, so a crash puts it back) and restarts through the self-update path (same helper, same start-up
 check and rollback). Results: "All 214 files OK.", "3 files were damaged and have been repaired.", and every file on its own line in
 `okay_update.log` (lines start with `verify files:`).
 
 **Note.** The in-app update replaces only the programs, so after an update the examples, the starter assets and `Tools/VERSION.txt` are
 still the older release's: Verify files reports them as changed and Repair brings them to the installed version. That is expected.
 
-**Not verified:** nothing ran on Windows or against the real release server; no release has published a per-file list yet (the first one
+**Not verified:** nothing ran on Windows or against the real release server (the core's journal on Windows, `MoveFileExW` and the lock,
+is compiled with MinGW and runs in the nightly Windows tests' `install_verify` and `launcher_versions` (`windows-tests.yml`), never on the owner's PC); no release has published a per-file list yet (the first one
 is the next release made with release.yml). The Versions page buttons were compiled, not clicked. Tested on Linux: the rules with a fake
 install folder and a fake download source, the generator's self-test, and the publish script's refusal of a list for another version.
 

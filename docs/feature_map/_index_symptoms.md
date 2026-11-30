@@ -130,6 +130,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a game shows old content after a publish | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | a game starts the wrong player | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
 | a game that only reads Xbox controllers does not see my remapped pad | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
+| a game with accented file names | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | a generated node's pins differ from the table | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | a golden image test fails | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | a graph loads with "custom node ... is missing | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -260,6 +261,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a remote player can be driven by my keys | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
 | a remote player's controller fights the network | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | a renamed item disappears from old saves | [11.2](11-gameplay-systems.md#112-items-and-loot) Items and loot |
+| a repair stopped by a power cut | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | a reused bullet keeps its old speed or state | [1.13](01-core-scene.md#113-object-pooling) Object pooling |
 | a rig's skeleton spikes during a walk | [19.3](19-docs-tests-health.md#193-qa-workflow-rig-sweep-test) QA workflow, rig sweep test |
 | a road has gaps | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
@@ -393,6 +395,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an edited file does not show until restart | [1.11](01-core-scene.md#111-asset-manager) Asset manager |
 | an edited mesh reverts after reopening the scene | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | an edited mesh updates a moment late | [38.9](38-render-backends.md#389-gpu-resources) GPU resources |
+| an editor version that was half installed after a crash | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | an effect object lingers | [11.10](11-gameplay-systems.md#1110-no-code-behaviours-move-spin-lifetime) No-code behaviours: move, spin, lifetime |
 | an enemy cannot climb a ladder | [9.6](09-ai-navigation.md#96-nav-areas-and-off-mesh-links) Nav areas and off-mesh links |
 | an enemy never notices the player or notices from behind | [9.5](09-ai-navigation.md#95-npcs-and-perception) NPCs and perception |
@@ -425,11 +428,13 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an old C# script does nothing and the Console says the language is no longer supported | [13.3](13-scripting.md#133-lua-scripts-our-own-interpreter-and-the-removed-c-mono-backend) Lua scripts (our own interpreter) and the removed C# (Mono) backend |
 | an old client can't join a server with replay protection | [39.2](39-security-anticheat.md#392-transport-security-encryption-replay-protection-sealed-join-host-keys) Transport security: encryption, replay protection, sealed join, host keys |
 | an old object with Actions behaves differently in the graph | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
+| an old Windows SDK | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | an option has no effect | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
 | an overlay is reported as an unknown module | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
 | an RPC is ignored (rate limited) | [16.11](16-networking.md#1611-rpc-syncvars-spawning-and-chat) RPC, SyncVars, spawning and chat |
 | an update never finishes | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | Android export gives no APK | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
+| Android shows "managed by the Android tools | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | animations are set by typing frame paths | [43.3](43-proposals.md#433-sprite-animation-tools) Sprite animation tools |
 | Apply bakes the wrong modifier | [3.3](03-modeling-import.md#33-modifiers) Modifiers |
 | Apply overwrote things I did not mean to | [21.4](20-35-planned.md#214-overrides) Overrides |
@@ -749,6 +754,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | messages missing or duplicated | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | metal looks like plastic | [26.4](20-35-planned.md#264-pbr) PBR |
 | MinGW configure can't find windres | [41.2](41-build-tools-infra.md#412-cmake-modules-windows-resources-and-toolchain) CMake modules, Windows resources and toolchain |
+| MinGW on PATH is 32-bit | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | minimap shows nothing or the wrong area | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
 | missing translation shows the key | [31.1](20-35-planned.md#311-translation-tables) Translation tables |
 | model dark, inside out or without textures | [2.2](02-rendering-world.md#22-materials-and-textures) Materials and textures |
@@ -1254,6 +1260,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the wrong camera renders after switching | [2.10](02-rendering-world.md#210-cameras-and-the-camera-stack) Cameras and the camera stack |
 | the wrong clip plays or two clips fight | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | the wrong widget gets the click | [12.12](12-ingame-ui.md#1212-ui-input-focus-and-navigation) UI input, focus and navigation |
+| the Xbox export says Visual Studio is missing | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | This installer has no files to install from | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | this wire can't work | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
 | thousands of objects drawn behind a wall | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
@@ -1325,6 +1332,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | V does not switch view or the camera pops | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | vague one-letter names | [19.4](19-docs-tests-health.md#194-splitting-the-largest-files-subsystem-boundaries-and-naming-engine-wide-modularization) Splitting the largest files, subsystem boundaries and naming (engine-wide modularization) |
 | values reset after editing | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| Verify files on an editor version | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | vibration cannot be turned off by the player | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | View as OkayScript names a node it cannot export | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | vignette drawn twice | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
@@ -1346,6 +1354,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | where do I get the headers to build a plugin | [24.4](20-35-planned.md#244-plugin-sdk) Plugin SDK |
 | where does the launcher talk to Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | which engine files does our compiler not compile yet | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
+| which tools do I need to export for Web? | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | which UI should I use | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | wind does not move particles | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | window size ignored in the built game | [25.2](20-35-planned.md#252-project-settings) Project settings |

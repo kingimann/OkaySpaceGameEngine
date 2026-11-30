@@ -38,6 +38,7 @@ std::string mangleType(const Type& t) {
     case Type::Kind::Double: return "d";
     // A const pointee is K<type> ([mangle.qualified-type]); top-level const is not mangled.
     case Type::Kind::Pointer:
+        if (t.nullT) return "Dn";  // std::nullptr_t ([mangle.builtin-type])
         if (!t.memberOf.empty() && t.inner) {
             // A pointer to member: M <class type> <member type> ([mangle.pointer-to-member-type]).
             Type cls;

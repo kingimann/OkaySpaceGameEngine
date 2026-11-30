@@ -7,12 +7,17 @@
 > tested on Linux, and its Win32 calls were run under Wine and partly under okay-winrun; it was never run on Windows.
 > Stage 3 (the program, `OkayInstaller.exe`) is built and tested on Linux, its command line run under Wine, its window drawn
 > headless only; never run on Windows, and not the published Setup ([okayinstaller_app.md](okayinstaller_app.md)).
-> Stage 4 (the installer builder for exported games: File > Game Installer... in the editor) is built and tested on Linux,
-> a produced Setup's command line run under Wine; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
-> section 10). Stages 5 and 6 are not started.
+> Stage 4 (the installer builder for exported games: File > Game Installer... in the editor) is merged (#1480): built and
+> tested on Linux, a produced Setup's command line run under Wine; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
+> section 10). Stage 5 (the SDK and dependency manager, `installer/sdk`) is built and tested on Linux, its command line run
+> under Wine with stand-in SDK folders, its page drawn headless only; never run on Windows ([okayinstaller_app.md](okayinstaller_app.md)
+> section 11). Stage 6 (hardening, and the launcher's Verify files and Versions page on the core) is built and tested on Linux,
+> also under ASan and UBSan (section 10c), on branch `claude2/okayinstaller-6`; its Windows half was compiled with MinGW, never
+> run on Windows.
 >
-> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: merged (#1478). Stage 4: branch
-> `claude2/okayinstaller-4`.
+> **Last checked:** 2026-11-30. Stage 1: merged (#1475). Stage 2: merged (#1477). Stage 3: merged (#1478). Stage 4: merged (#1480).
+> Stage 5: merged (#1482). Stage 6: branch `claude2/okayinstaller-6`.
+> Stage 5: branch `claude2/okayinstaller-5`.
 
 ## Contents
 
@@ -27,6 +32,7 @@
 9. [What needs something from outside](#9-what-needs-something-from-outside)
 10. [Stage 1 in detail](#10-stage-1-in-detail)
 10b. [Stage 2 in detail](#10b-stage-2-in-detail)
+10c. [Stage 6 in detail](#10c-stage-6-in-detail)
 11. [Decisions taken (safe defaults)](#11-decisions-taken-safe-defaults)
 12. [Follow-ups](#12-follow-ups)
 
@@ -81,7 +87,7 @@ installer/
   core/          the installation core: a library, no engine / launcher / editor link   (stage 1, built)
   windows/       Windows-only steps: Apps & features, shortcuts, elevation, WinHTTP, Restart Manager   (stage 2, built)
   app/           OkayInstaller.exe: the window (OkayUI) and the command line   (stage 3, built)
-  sdk/           the SDK manager: providers that detect and point to SDKs   (stage 5)
+  sdk/           the SDK manager: providers that detect and point to SDKs   (stage 5, built)
 editor/          the installer builder page in Build Settings   (stage 4, with the Build window's owner)
 ```
 
@@ -202,6 +208,18 @@ tested; "unverified" means not run on the platform it is for.
 - **Tests:** every provider with fake folders and fake command output on Linux.
 - **Needs external:** the SDKs themselves (installed by the person, from their vendors); Microsoft GDK only if the owner
   asks (section 6). Remote macOS builds for iOS are parked: the owner said on 2026-11-30 there is no iOS export.
+- **Done (2026-11-30, branch `claude2/okayinstaller-5`; details in [okayinstaller_app.md](okayinstaller_app.md) section
+  11):** the `okayinstall::sdk::Provider` interface and a registry of providers (`installer/sdk`); detection of the Windows
+  SDK (the registry's Installed Roots and the folders, every version), Visual Studio and the Build Tools with their MSVC
+  toolset (vswhere's JSON through `XboxVswhereJson.hpp`, reused), MinGW-w64 GCC on PATH, Emscripten (the Web target needs
+  it), and the Microsoft GDK as "detected / not detected" only; one table of minimum versions; the mobile seam's reader
+  (`sdks.json`, section 8); the platform choice (Windows, Web, Xbox, Android) saved per person; a "Development tools" page in
+  `OkayInstaller.exe` (beginner view and details); `OkayInstaller --sdks [--json] [--details] [--targets ...]`. "Get it"
+  only opens the vendor's page. Tests: `installer_sdk`, `installer_sdks_cli`, additions to `installer_app` and
+  `installer_app_ui`; MinGW `-Wall -Wextra`; `--sdks` under Wine.
+- **Changed from the first plan:** "Get it" never downloads, and no licence acceptance is recorded (section 6, owner's brief
+  2026-11-30). The .NET SDK (okay-cli's check) is not a provider yet, and the editor has no "Tools check" yet (follow-ups 10
+  and 11).
 
 ### Stage 6: hardening
 
@@ -209,6 +227,13 @@ tested; "unverified" means not run on the platform it is for.
   install); a code-signature check of downloads where the publisher signs them; the owner's real-PC runs.
 - **Tests:** fuzz targets under ASan and UBSan; the soak test.
 - **Needs external:** the owner's PC; signed releases.
+- **Done (2026-11-30, branch `claude2/okayinstaller-6`; details in section 10c):** one check and one repair: the launcher's
+  Verify files reads the list, checks and repairs through the core (`okayinstall::CheckFiles` and `RepairFiles`, journaled per
+  file, crash recovery included), and the Versions page installs and keeps editor versions through core transactions with an
+  install record each (follow-ups 2 and 3); fuzzing of the manifest, record, list of installs, journal, OKPK container and
+  `sdks.json`; a soak test of install, update, modify, repair and uninstall with random crashes; long paths and unusual
+  names; every core, app and SDK test under ASan and UBSan. Four bugs found and fixed, each with a test that failed first.
+  Not done: the code-signature check of downloads (needs signed releases) and the owner's real-PC runs.
 
 ## 5. Security
 
@@ -239,12 +264,16 @@ tested; "unverified" means not run on the platform it is for.
 
 ## 6. Licensing and SDKs
 
-- Every SDK comes from its official source and with its own licence. The SDK manager shows that licence and the person
-  accepts it before anything is downloaded. We record which licence was accepted.
+- **OkayInstaller never downloads, redistributes or installs a Microsoft SDK (or any other SDK) itself.** The person
+  installs it from the vendor, under the vendor's licence. The SDK manager only detects what is there; its "Get it" button
+  opens the vendor's official page in the browser, next to a link to the vendor's licence, and records nothing (stage 5,
+  2026-11-30). This replaces the first plan's "download after the licence is accepted, and record the acceptance".
+- Every SDK comes from its official source and with its own licence.
 - We redistribute nothing proprietary: no Android SDK, NDK, Windows SDK, GDK or Visual Studio files in our installer,
-  our repository or our releases. We point to them or download them from the vendor's own address.
+  our repository or our releases.
 - The Windows SDK and Visual Studio tools only through Microsoft's official channels (rule 24d). The Microsoft GDK only
-  through Microsoft and only if the owner approves (rule 24d says no GDK without asking).
+  through Microsoft and only if the owner approves (rule 24d says no GDK without asking). Until then the SDK manager shows the
+  GDK only as "detected" or "not detected", with its official page, and nothing more.
 - Android SDK and NDK: the mobile lane fetches them as build tools (`claude/mobile-android-1`); OkayInstaller only
   detects them and points to them (section 8).
 - Our own installer code is ours (rule 19a). Branded game installers carry the developer's licence text, which they
@@ -293,6 +322,13 @@ The mobile lane already plans to keep its tool paths in its own settings. The si
 `<user data>/OkaySpace/sdks.json`, written by the mobile tools when they install or find the Android SDK and NDK, and
 read by OkayInstaller's Android provider. The format is theirs to define; we read it. Until they agree, stage 5 shows
 "Android: managed by the Android tools" and nothing more.
+
+**Status: pending Agree from claude/mobile-1.** Stage 5 built the reader behind the Provider interface for a minimal,
+versioned format (version 1, documented in [okayinstaller_app.md](okayinstaller_app.md) section 11 and in
+`installer/sdk/include/okayinstall/sdk/MobileSeam.hpp`). A missing file, a damaged one, or any other format version is shown as
+"Managed by the Android tools", never guessed at. OkayInstaller writes no Android, NDK or iOS code and never writes the file.
+One field was added to `Sdk` for this, `managedBy` ("android-tools" when the state is not ours to judge); it is part of what
+claude/mobile-1 is asked to agree.
 
 ## 9. What needs something from outside
 
@@ -429,6 +465,65 @@ through a real proxy and https; the HKLM 64-bit view.
 shortcut or entry when no file is damaged (it returns "nothing to do" first); the core test is not yet portable for the
 nightly Windows job (follow-up 4).
 
+## 10c. Stage 6 in detail
+
+### What moved onto the core (follow-ups 2 and 3)
+
+- **Verify files.** `launcher/InstallVerify.cpp` keeps the launcher's rules (what is user data, where a program lives, what to
+  check against, the words) and nothing else. Reading `install-manifest.json` is `okayinstall::ParseManifest` (schema 1 as it is;
+  the launcher still refuses any other schema). Checking is `okayinstall::CheckFiles`; repairing is `okayinstall::RepairFiles`
+  (`installer/core/include/okayinstall/Verify.hpp`), which fetches each bad file to `<file>.verify-new`, checks its size and
+  SHA-256, and puts it in place by one small transaction per file through the journal. The running launcher's old file is kept
+  as `OkaySpace.exe.old` by a journaled custom step (`okayinstall.keep-old`), so a crash between the two moves is put back. The
+  next Verify files recovers a cut-off repair before it checks (`RecoverFolder`). The install has no record, so the installer's
+  folder `.okayinstall` is removed again at the end (`TidyMetaFolder`). The installer program's `--verify` uses `CheckFiles`
+  too: one check.
+- **The Versions page.** `launcher/VersionsInstall.cpp` (the store, moved out of `VersionsManager.cpp` so the version-list reader
+  that the editor and six tests compile stays free of the core): Install and KeepCurrent build a manifest for the version
+  (product `okayspace-editor`, the editor last) and run `okayinstall::Install` into `Versions/<v>`, with the launcher's own
+  download, URL order, messages and step names (the core's fault points are mapped onto them through `TxnHooks::planned`). Each
+  version gets a record, `Versions/<v>/.okayinstall/record.json`, and Verify files checks a version against its record when it
+  agrees with `versions.json`. `ListInstalled` skips a version whose journal is open; `CleanStale` rolls it back.
+- **Decision: Remove is not journaled.** It renames `Versions/<v>` away in one step and then deletes it, as before. One rename is
+  already all-or-nothing; a journaled uninstall would be many steps instead of one, with no added safety.
+- **Deleted:** the launcher's own manifest parser, scan, hash loop, swap-based repair (`okay::restart::SwapFile` is no longer used
+  by Verify files), and the scratch-folder install of Install and KeepCurrent (`ScratchGuard`).
+
+### Bugs found, each with a test that failed first
+
+1. **A stale backup was put back by a roll-back** (`Transaction.cpp`). When a change's clean-up could not delete a backup (on
+   Windows: a file still open), `txn/backup/<N>` stayed. The next change's step N, putting a new file where there was none,
+   wrote its "none" marker, and its roll-back found `backup/<N>`, took it for its own and moved the old file over the new one.
+   Fixed: `Apply` clears leftovers of a finished change first, and waits (Busy) when they cannot be removed.
+   Test: `installer_hardening` TestStaleBackup.
+2. **Two names Windows stores as one file were accepted** (`Manifest.cpp`). Duplicates were compared with ASCII lower case only,
+   so `Été.txt` and `été.txt` passed. Fixed: `FoldNameCase` (`SafePath.cpp`, written from the Unicode code charts: ASCII,
+   Latin-1, Latin Extended-A, Greek, basic Cyrillic, full-width Latin). Test: TestCaseFolding.
+3. **An update that only changed such a letter deleted the new file on Windows** (`Operations.cpp`). It planned "put été.txt"
+   and "remove Été.txt", which on Windows is the same file. Fixed: the plan's keys use `FoldNameCase`. Test: TestCaseFolding
+   (the plan, seen through `TxnHooks::planned`).
+4. **The OKPK container accepted the same pair of names** (`Container.cpp`), and found entries with ASCII lower case only.
+   Fixed the same way. Test: `installer_fuzz_formats`.
+
+### Tests and results (2026-11-30, Linux, g++ 13.3)
+
+| Test | What it checks | Result |
+|---|---|---|
+| `installer_hardening` (new) | the four bugs; `CheckFiles` (missing, changed, unreadable, extra, leftovers) and `RepairFiles` (a bad download refused, the kept old file, refused and running files), with a failure and a crash at each of the 14 fault points of a two-file repair, then recovery: each file old or new, never lost; long paths (over 260 characters) and unusual names (spaces, accents, CJK, emoji, punctuation, a 250-character part, 30 folders deep) through install, repair and uninstall, and a 255-character name; fuzzing (3000 manifests and records, 1000 lists of installs, 1000 damaged journals: nothing crashes, nothing outside the folder changes, what is accepted is valid and round-trips); a soak of 400 install / update / modify / repair / uninstall rounds with a crash at a random point and a random recovery, after each the folder exactly one valid state | 13021 checks, 0 failed |
+| `installer_fuzz_formats` (new) | 3000 damaged OKPK containers and 3000 with a damaged index (its SHA-256 recomputed so the JSON is reached), hostile trailers at the edges of 64 bits, a 512 MB inflate claim; 9000 damaged `sdks.json` files | 28811 checks, 0 failed |
+| `install_verify` | the earlier 169 checks unchanged; a repair cut off half-way then finished by the next one; a step that cannot finish rolled back; an editor version checked against its record (and not when the record disagrees with `versions.json`); schema 1 through the core | 198 checks, 0 failed |
+| `launcher_versions` | the earlier checks unchanged (13 named steps, a failure at each); the record; a crash at every journal point of an install, then the Versions page's recovery (rolled back, or finished after the commit), and the same for a kept copy; a copy changed under the copy refused | 15834 checks, 0 failed |
+| `installer_core`, `installer_download`, `installer_app`, `installer_windows`, `installer_sdk`, `install_manifest`, `update_security`, `installer_core_no_engine` | unchanged | all pass |
+| all of the above under ASan and UBSan (`-fsanitize=address,undefined`, leaks on, halt on error) | | 0 errors, 0 failed |
+
+A longer run under ASan and UBSan (`OKAY_FUZZ_ROUNDS=20000 OKAY_SOAK_ROUNDS=3000`): `installer_hardening` 20000 manifests and
+records, 6666 lists of installs, 6666 damaged journals and 3000 soak rounds (1066 of them crashed and recovered), 88900 checks, 0
+failed; `installer_fuzz_formats` 20000 rounds each way and 60000 `sdks.json` files, 182628 checks, 0 failed. Most damaged journals
+cannot be read at all, and recovery then keeps them and touches nothing (follow-up 13). MinGW
+(`x86_64-w64-mingw32-g++-win32 -Wall -Wextra`): every changed launcher and core file and the two launcher tests compile with no
+warning. Nothing was run on Windows; the nightly Windows tests (`windows-tests.yml`, not run on pull requests) run `install_verify` and `launcher_versions`, which now run the core's
+Windows file code (MoveFileExW, the lock) for the first time.
+
 ## 11. Decisions taken (safe defaults)
 
 The owner can change any of these.
@@ -467,15 +562,34 @@ The owner can change any of these.
 
 1. Fold `okayofficial::SafeRelPath` (`shared/OfficialGame.hpp`) and `okayinstall::IsSafeRelative` into one function in
    a small header both can include (OfficialGame.hpp pulls in the account service, which the core may not).
-2. Verify files (`launcher/InstallVerify.cpp`) onto `okayinstall::Repair`, so there is one repair. Stage 3 gave the core a
-   read-only Verify (`okayinstall::app::VerifyInstall`) for installs with a record; the launcher's own Verify files still
-   serves NSIS and zip installs. Not done.
-3. The launcher's Versions page install and remove onto core transactions. Not done.
+2. Verify files (`launcher/InstallVerify.cpp`) onto the core, so there is one repair. **Done in stage 6** (section 10c):
+   `okayinstall::CheckFiles` and `RepairFiles`; the program's `--verify` uses the same check. Left: the release zip reader
+   (`ExtractFromZip`, the engine's ZipLite) is still the launcher's, not a core payload.
+3. The launcher's Versions page install and remove onto core transactions. **Done in stage 6 for install and keep** (section
+   10c). Remove still renames the folder away in one step and deletes it: one rename is already all-or-nothing, so a journal
+   would add steps without adding safety (decision in section 10c).
 6. The online installer against the real release: publish the release tree (or the OKPK payload) to the bucket, and check
    the signed `versions.json` before trusting the manifest (section 5).
 4. A Windows-portable core test, so the nightly Windows job runs it (stage 2).
 5. Post the claim and the SDK seam on #422 for `claude/mobile-1` to agree.
+   Stage 5's reader and its version 1 format (`MobileSeam.hpp`) are what to agree; pending Agree from claude/mobile-1.
 7. Stage 4: build the game installer right after an export (a setting "Build the installer after each export" and one call,
    `oked::instbuild` after `builder::Build` in the Build window), with the Build window's owner.
 8. Stage 4: the Setup's own icon and version resource (the game's), with our own PE resource writer.
 9. Stage 4: ship `okay-game-installer` (the builder on the command line) in Tools/ for game developers' build scripts.
+10. The editor's "Tools check": Help > System Information is a place outside the Build window where the same list could be
+   shown (`okayinstall::sdk::ReportText`). Not done in stage 5: it needs `okayinstall_sdk` linked into the editor and an editor
+   build and run, which this change did not do.
+11. A .NET SDK provider (okay-cli's check) for C# scripting, and the MSVC provider checking the UWP parts the Xbox page needs
+   (today the Xbox row checks the compiler and the editor's Xbox page checks the UWP parts).
+12. Long paths on Windows (stage 6): paths over 260 characters fail on Windows, because neither the core nor the programs use
+   the `\\?\` prefix or declare `longPathAware` in their manifest. The core then fails cleanly and rolls back (tested on Linux
+   with a name the file system refuses), but such an install cannot finish. Needs: the prefix in the core's Windows file
+   calls, or the manifest entry and the system setting, and a run on Windows.
+13. A damaged journal (stage 6 fuzzing): when `plan.json` or `state.json` is damaged beyond reading, recovery refuses to touch
+   anything and keeps the journal, so every later change to that folder answers "could not be put back". Safe, but the person
+   is stuck until the folder is removed by hand. `WriteDurable` makes this unlikely (a journal is never half-written); a
+   "discard the journal" action in the program's maintenance page would end it.
+14. Recovery of a version folder runs when the Versions page opens (`CleanStale`), not at launcher start; until then
+   `okayver::InstalledVersions` (which the editor's "Open with" reads) can list a cut-off version whose editor is already in
+   place. The Versions page itself never lists it.

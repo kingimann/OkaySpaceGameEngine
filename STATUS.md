@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1482) - #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4)
+Last updated: 2026-11-30 (after #1501) - OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -45,6 +45,10 @@ when one is done and we take it off.
    - OkayGuard (anti-cheat) D2 to D9 and D11 (ban scope per game, retention 90 days, children's mode on, ...): defaults in
      [okay_anticheat.md section 9](docs/online/okay_anticheat.md#9-owner-decisions).
    - Later, yours: Windows code signing, a privacy text check by a lawyer, a patent check before anti-cheat goes wide.
+7. **Deploy OkayGateway** (our own API gateway: checked admin actions, developer API keys, rate limits, a security log;
+   branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
+   deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
+   chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
 
 ## Works today (try it)
 
@@ -91,6 +95,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
 | Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
+| OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |

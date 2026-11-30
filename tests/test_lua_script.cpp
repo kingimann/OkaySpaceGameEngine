@@ -468,8 +468,9 @@ return S
 
     // 16. The sandbox: game scripts have no file, process or module access.
     {
-        World w("names = {'io', 'require', 'dofile', 'loadfile', 'package', 'debug'}\n"
+        World w("names = {'io', 'require', 'dofile', 'loadfile', 'package'}\n"
                 "open = 0 for _, n in ipairs(names) do if _G[n] ~= nil then open = open + 1 end end\n"
+                "for k in pairs(debug) do if k ~= 'traceback' then open = open + 1 end end\n"
                 "for _, n in ipairs({'execute', 'exit', 'getenv', 'remove', 'rename', 'tmpname'}) do if os[n] ~= nil then open = open + 1 end end\n"
                 "safe = type(os.time()) == 'number' and type(os.clock()) == 'number'\n"
                 "bin = load('\\27Lua') == nil");

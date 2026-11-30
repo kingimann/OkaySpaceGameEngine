@@ -13,6 +13,8 @@
 #include "okay/JavaScript/JavaScriptVM.hpp"
 #include "JsInternal.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"      // the shared script debugger
+#include "okay/Scripting/ScriptHotReload.hpp"  // the state carrier for hot reload
 #include "../Script/ScriptInternal.hpp"
 #include "../Scripting/ScriptLanguageGlue.hpp"
 #include "okay/Core/Log.hpp"
@@ -770,6 +772,241 @@ void InstallBindings(Impl& I, bool quiet) {
 JavaScriptVM::JavaScriptVM() : m_impl(std::make_unique<Impl>()) { InstallBindings(*m_impl, false); }
 JavaScriptVM::~JavaScriptVM() = default;
 
+// ============================================================ the script debugger (okay/Scripting/ScriptDebug.hpp)
+namespace {
+
+scriptdbg::Variable DescribeJs(js::Runtime& rt, const std::string& name, const Value& v) {
+    scriptdbg::Variable out;
+    out.name = name;
+    Impl& I = Ctx(rt);
+    if (v.IsUndef()) { out.value = "undefined"; out.type = "undefined"; }
+    else if (v.IsNull()) { out.value = "null"; out.type = "null"; }
+    else if (v.IsBool()) { out.value = v.b ? "true" : "false"; out.type = "bool"; }
+    else if (v.IsNum()) { out.value = rt.Display(v); out.type = "number"; }
+    else if (v.IsStr()) { out.value = "\"" + U8(v.S()) + "\""; out.type = "text"; }
+    else if (IsHost(v, I.kVec) || IsHost(v, I.kObj) || IsHost(v, I.kComp)) {
+        const scriptdbg::ValueText t = scriptdbg::DescribeValue(ToVs(rt, v));
+        out.value = t.value;
+        out.type = t.type;
+    } else if (rt.IsArray(v)) {
+        const std::size_t n = static_cast<js::ArrayObj*>(v.O())->length;
+        out.value = "[" + std::to_string(n) + (n == 1 ? " item]" : " items]");
+        out.type = "list";
+    } else if (v.IsObj() && v.O()->IsCallable()) { out.value = "function"; out.type = "function"; }
+    else if (v.IsObj()) {
+        std::size_t n = 0;
+        for (const js::Prop& p : v.O()->props) if (p.flags & js::kEnumerable) ++n;
+        out.value = "{" + std::to_string(n) + (n == 1 ? " field}" : " fields}");
+        out.type = "object";
+    } else { out.value = rt.TypeOf(v); out.type = rt.TypeOf(v); }
+    return out;
+}
+
+class JsDebugTarget : public scriptdbg::IDebugTarget {
+public:
+    JsDebugTarget(Impl& i) : I(i) {}
+    const char* Language() const override { return "javascript"; }
+    std::vector<scriptdbg::StackFrame> CallStack() override {
+        std::vector<scriptdbg::StackFrame> out;
+        for (const js::Runtime::StackEntry& e : I.rt.CallStack())
+            out.push_back({e.function == "<script>" ? "(top level)" : e.function,
+                           e.chunk == "script" ? scriptdbg::ScriptDebugger::CurrentFile() : e.chunk, e.line});
+        return out;
+    }
+    std::vector<scriptdbg::Variable> Locals(int frame) override {
+        std::vector<scriptdbg::Variable> out;
+        for (const auto& kv : I.rt.Locals(frame)) out.push_back(DescribeJs(I.rt, kv.first, kv.second));
+        const Value self = I.rt.FrameThis(frame);
+        if (self.IsObj()) out.push_back(DescribeJs(I.rt, "this", self));
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        return out;
+    }
+    std::vector<scriptdbg::Variable> Globals() override {
+        std::vector<scriptdbg::Variable> out;
+        js::Runtime& rt = I.rt;
+        auto take = [&](js::Object* o, bool skipBuiltins) {
+            for (const js::Prop& p : o->props) {
+                if (p.key->kind != js::Kind::String || (p.flags & js::kAccessor) || p.v.IsEmpty()) continue;
+                if (o != rt.lexicals && !(p.flags & js::kEnumerable)) continue;
+                if (p.v.IsObj() && p.v.O()->IsCallable()) continue;
+                const std::string n = U8(static_cast<js::String*>(p.key));
+                if (glue::IsEngineSetName(n) || (skipBuiltins && I.builtinGlobals.count(n))) continue;
+                bool dup = false;
+                for (const auto& x : out) if (x.name == n) dup = true;
+                if (!dup) out.push_back(DescribeJs(rt, n, p.v));
+            }
+        };
+        if (I.style != 0) take(rt.GetRef(I.scriptRef).O(), false);
+        take(rt.lexicals, false);
+        take(rt.global, true);
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        return out;
+    }
+    // There is no eval in game scripts; the debugger compiles `export default function (locals...) { return (expr); }`
+    // itself and calls it with the frame's locals and `this`, so a watch reads exactly what the frame sees.
+    bool Evaluate(const std::string& expression, int frame, scriptdbg::Variable& out, std::string& error) override {
+        js::Runtime& rt = I.rt;
+        std::vector<std::pair<std::string, Value>> locals = rt.Locals(frame);
+        std::string params;
+        std::vector<Value> args;
+        for (const auto& kv : locals) {
+            bool ident = !kv.first.empty() && !std::isdigit((unsigned char)kv.first[0]);
+            for (char c : kv.first) if (!std::isalnum((unsigned char)c) && c != '_' && c != '$') ident = false;
+            if (!ident) continue;
+            params += (params.empty() ? "" : ", ") + kv.first;
+            args.push_back(kv.second);
+        }
+        Value fn;
+        js::SyntaxError se;
+        if (!rt.Compile("export default function (" + params + ") { return (" + expression + "\n); }", "watch", fn, &se)) {
+            error = se.message;
+            return false;
+        }
+        Value made, r;
+        std::string err;
+        if (!rt.CallHost(fn, Value(), {}, &made, &err) || !rt.IsCallable(made)) {
+            error = err.empty() ? "not an expression" : err;
+            return false;
+        }
+        if (!rt.CallHost(made, rt.FrameThis(frame), args, &r, &err)) {
+            error = err;
+            return false;
+        }
+        out = DescribeJs(rt, expression, r);
+        return true;
+    }
+    Impl& I;
+};
+
+void JsLineHook(js::Runtime& rt, int line) {
+    auto& dbg = scriptdbg::ScriptDebugger::Get();
+    if (!dbg.Active()) return;
+    std::vector<js::Runtime::StackEntry> st = rt.CallStack();
+    if (st.empty() || st[0].chunk != "script") return;   // the debugger's own watch functions
+    JsDebugTarget target(Ctx(rt));
+    dbg.AtLine(target, "", line, rt.Depth());
+}
+
+void JsErrorHook(js::Runtime& rt, const Value& exc) {
+    auto& dbg = scriptdbg::ScriptDebugger::Get();
+    if (!dbg.ErrorsActive()) return;
+    std::vector<js::Runtime::StackEntry> st = rt.CallStack();
+    if (st.empty() || st[0].chunk != "script") return;
+    std::string msg;
+    try { msg = rt.ExceptionText(exc); } catch (...) { msg = "uncaught exception"; }
+    JsDebugTarget target(Ctx(rt));
+    dbg.AtError(target, "", st[0].line, msg);
+}
+
+// Hot reload: a value of one script runtime rebuilt in another. Primitives, arrays, plain objects (cycles kept, depth
+// limited) and engine values cross; functions, class instances, Maps and other objects do not (undefined).
+Value CopyJs(js::Runtime& from, js::Runtime& to, const Value& v, std::unordered_map<js::Object*, js::Object*>& seen,
+             int depth) {
+    if (v.IsUndef() || v.IsNull() || v.IsBool() || v.IsNum()) return v;
+    if (v.IsStr()) return Value::Str(S(to, U8(v.S())));
+    if (!v.IsObj()) return Value();
+    Impl& A = Ctx(from);
+    if (IsHost(v, A.kVec) || IsHost(v, A.kObj) || IsHost(v, A.kComp)) return FromVs(to, ToVs(from, v));
+    if (auto it = seen.find(v.O()); it != seen.end()) return Value::Obj(it->second);
+    if (depth > 64) return Value();
+    if (from.IsArray(v)) {
+        js::ArrayObj* src = static_cast<js::ArrayObj*>(v.O());
+        js::ArrayObj* a = to.NewArray(src->elems.size());
+        seen[src] = a;
+        for (const Value& x : src->elems) a->elems.push_back(x.IsEmpty() ? Value() : CopyJs(from, to, x, seen, depth + 1));
+        a->length = (std::uint32_t)a->elems.size();
+        return Value::Obj(a);
+    }
+    js::Object* o = v.O();
+    if (o->cls != js::Cls::Ordinary || !o->proto || o->proto->proto) return Value();   // only plain { } objects
+    js::Object* n = to.NewObject();
+    seen[o] = n;
+    for (const js::Prop& p : o->props) {
+        if (p.key->kind != js::Kind::String || (p.flags & js::kAccessor) || !(p.flags & js::kEnumerable)) continue;
+        Value x = CopyJs(from, to, p.v, seen, depth + 1);
+        to.DefineData(n, to.Intern(static_cast<js::String*>(p.key)->s), x);
+    }
+    return Value::Obj(n);
+}
+
+const char* JsKind(js::Runtime& rt, const Value& v) {
+    Impl& I = Ctx(rt);
+    if (v.IsUndef() || v.IsNull()) return "null";
+    if (IsHost(v, I.kVec)) return "vector";
+    if (IsHost(v, I.kObj) || IsHost(v, I.kComp)) return "engine";
+    if (rt.IsArray(v)) return "list";
+    if (v.IsObj() && v.O()->IsCallable()) return "function";
+    return rt.TypeOf(v);
+}
+
+} // namespace
+
+void JavaScriptVM::CarryState(JavaScriptVM& fromVm, JavaScriptVM& toVm, HotReloadResult& result) {
+    if (!fromVm.m_impl->loaded || !toVm.m_impl->loaded) return;
+    Impl& A = *fromVm.m_impl;
+    Impl& B = *toVm.m_impl;
+    std::unordered_map<js::Object*, js::Object*> seen;
+    std::set<std::string> oldNames, newNames;
+    // the places a script keeps its state, each copied to the same place: the script object (styles 1 and 2), top-level
+    // let / const / class, and globals
+    struct Place { js::Object* a; js::Object* b; bool skipBuiltins; };
+    std::vector<Place> places;
+    if (A.style != 0 && B.style != 0) places.push_back({A.rt.GetRef(A.scriptRef).O(), B.rt.GetRef(B.scriptRef).O(), false});
+    else if (A.style != 0) places.push_back({A.rt.GetRef(A.scriptRef).O(), nullptr, false});
+    places.push_back({A.rt.lexicals, B.rt.lexicals, false});
+    places.push_back({A.rt.global, B.rt.global, true});
+    auto usable = [](Impl& X, js::Object* o, const js::Prop& p, bool skipBuiltins) {
+        if (p.key->kind != js::Kind::String || (p.flags & js::kAccessor) || !(p.flags & js::kWritable)) return false;
+        if (o != X.rt.lexicals && !(p.flags & js::kEnumerable)) return false;
+        if (p.v.IsEmpty() || (p.v.IsObj() && p.v.O()->IsCallable())) return false;
+        const std::string n = U8(static_cast<const js::String*>(p.key));
+        return !glue::IsEngineSetName(n) && !(skipBuiltins && X.builtinGlobals.count(n));
+    };
+    for (const Place& pl : places) {
+        std::vector<std::pair<std::string, Value>> items;
+        for (const js::Prop& p : pl.a->props)
+            if (usable(A, pl.a, p, pl.skipBuiltins)) items.emplace_back(U8(static_cast<const js::String*>(p.key)), p.v);
+        for (const auto& [n, val] : items) {
+            if (!oldNames.insert(n).second) continue;
+            js::Prop* q = pl.b ? pl.b->FindRaw(B.rt.Intern(js::Utf8To16(n))) : nullptr;
+            const bool ok = q && usable(B, pl.b, *q, pl.skipBuiltins) && std::string(JsKind(A.rt, val)) == JsKind(B.rt, q->v);
+            if (!ok) { result.dropped.push_back(n); continue; }
+            try {
+                q->v = CopyJs(A.rt, B.rt, val, seen, 0);
+                result.kept.push_back(n);
+            } catch (...) {   // the heap is full (or a copy threw): the new default stays
+                B.rt.exception = Value();
+                result.dropped.push_back(n);
+            }
+        }
+    }
+    std::vector<std::pair<js::Object*, bool>> pb;
+    if (B.style != 0) pb.push_back({B.rt.GetRef(B.scriptRef).O(), false});
+    pb.push_back({B.rt.lexicals, false});
+    pb.push_back({B.rt.global, true});
+    for (const auto& [o, skip] : pb)
+        for (const js::Prop& p : o->props)
+            if (usable(B, o, p, skip)) {
+                std::string n = U8(static_cast<const js::String*>(p.key));
+                if (!oldNames.count(n) && newNames.insert(n).second) result.added.push_back(n);
+            }
+    std::sort(result.kept.begin(), result.kept.end());
+    std::sort(result.dropped.begin(), result.dropped.end());
+    std::sort(result.added.begin(), result.added.end());
+}
+
+namespace {
+const bool kJsCarrier = (hotreload::RegisterStateCarrier(
+                             "javascript",
+                             [](IScriptVM& from, IScriptVM& to, HotReloadResult& r) {
+                                 auto* a = dynamic_cast<JavaScriptVM*>(&from);
+                                 auto* b = dynamic_cast<JavaScriptVM*>(&to);
+                                 if (a && b) JavaScriptVM::CarryState(*a, *b, r);
+                                 else hotreload::CarryGlobals(from, to, r);
+                             }),
+                         true);
+} // namespace
+
 void JavaScriptVM::SetMemoryLimit(std::size_t bytes) {
     m_memoryLimit = bytes;
     m_impl->rt.memoryLimit = bytes;
@@ -910,7 +1147,13 @@ bool JavaScriptVM::Run(const std::string& engineName, const std::vector<vs::VsVa
         else glue::ReportHandlerError(m_impl->ctx.self, used + "(): " + t.why);
         return true;
     }
-    if (m_impl->running == 0) rt.SetBudget(m_budget);
+    if (m_impl->running == 0) {
+        rt.SetBudget(m_budget);
+        // the debugger's hooks, only while it may stop (no cost in a game without breakpoints)
+        const auto& dbg = scriptdbg::ScriptDebugger::Get();
+        rt.lineHook = dbg.Active() ? JsLineHook : nullptr;
+        rt.errorHook = dbg.ErrorsActive() ? JsErrorHook : nullptr;
+    }
     ++m_impl->running;
     std::string err;
     Value r;

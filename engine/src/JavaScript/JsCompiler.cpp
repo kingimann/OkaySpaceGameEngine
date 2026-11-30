@@ -34,6 +34,7 @@ struct Var {
     bool captured;
     VarKind kind;
     bool initKnown;   ///< reads after this point in the same function can skip the not-initialized check
+    int dbg = -1;     ///< index into Proto::locals (debug information), -1 for none
 };
 
 struct Scope {
@@ -239,7 +240,11 @@ struct Compiler {
         fs->scopes.push_back(std::make_unique<Scope>());
         fs->scopes.back()->fnScope = fnScope;
     }
-    void PopScope() { fs->scopes.pop_back(); }
+    void PopScope() {
+        for (const Var& v : fs->scopes.back()->vars)   // their debug scope ends here
+            if (v.dbg >= 0) fs->p->locals[(std::size_t)v.dbg].endPc = (std::uint32_t)fs->p->code.size();
+        fs->scopes.pop_back();
+    }
     int NewSlot() { return fs->nslots++; }
 
     bool IsCaptured(const std::u16string& name) const { return fs->fi && fs->fi->innerRefs.count(name) > 0; }
@@ -271,6 +276,12 @@ struct Compiler {
         v.captured = IsCaptured(name) || (moduleFi && fs->fi == moduleFi && moduleCells.count(name) > 0);
         v.kind = kind;
         v.initKnown = !(kind == VK_Let || kind == VK_Const || kind == VK_Class);
+        // debug information: names a script wrote (not the compiler's hidden "%this", "#x:m", " key0", "*default*")
+        if (kind != VK_Hidden && !name.empty() && name[0] != u'%' && name[0] != u'#' && name[0] != u' ' && name[0] != u'*') {
+            v.dbg = (int)fs->p->locals.size();
+            fs->p->locals.push_back(Proto::LocalInfo{name, (std::uint32_t)v.slot, (std::uint32_t)fs->p->code.size(),
+                                                     0xffffffffu, v.captured});
+        }
         s->vars.push_back(v);
         return &s->vars.back();
     }
@@ -485,6 +496,8 @@ struct Compiler {
                 v.captured = IsCaptured(v.name);
                 v.kind = VK_Param;
                 v.initKnown = true;
+                v.dbg = (int)p->locals.size();
+                p->locals.push_back(Proto::LocalInfo{v.name, (std::uint32_t)v.slot, 0, 0xffffffffu, v.captured});
                 CurScope()->vars.push_back(v);
             }
         }

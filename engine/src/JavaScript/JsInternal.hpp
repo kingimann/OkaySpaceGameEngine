@@ -246,6 +246,10 @@ struct Proto : GcObj {
     std::string chunk;
     int line = 0;
     int length = 0;
+    /// Debug information for the debugger: each named variable, its slot and the code range where it is in scope
+    /// (startPc inclusive, endPc exclusive); `cell` when the slot holds a captured variable's cell.
+    struct LocalInfo { std::u16string name; std::uint32_t slot = 0, startPc = 0, endPc = 0xffffffffu; bool cell = false; };
+    std::vector<LocalInfo> locals;
     Proto() : GcObj(Kind::Proto) {}
     void Trace(Runtime& rt) override;
     std::size_t Bytes() const override {
@@ -557,6 +561,8 @@ struct Frame {
     Object* newTarget;
     GenObj* gen;            ///< the generator / async activation this frame belongs to
     Value extra;            ///< arguments past the declared parameters (an array) when the function needs them
+    int hookLine;           ///< the debugger line hook: the line it last reported for this frame (-1: none yet)
+    const Instr* hookPc;    ///< and the instruction it last saw (a jump back to the same line is a new line event)
 };
 
 struct Job {

@@ -12,6 +12,9 @@
 #include "okay/Lua/LuaScriptVM.hpp"
 #include "okay/Lua/Lua.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"   // the generated binding layer: every component, property and method
+#include "okay/Scripting/ScriptDebug.hpp"      // the shared script debugger (breakpoints, steps, locals, watches)
+#include "okay/Scripting/ScriptHotReload.hpp"  // the state carrier for hot reload
+#include "LuaCode.hpp"                         // Proto (the chunk a frame runs)
 #include "../Script/ScriptInternal.hpp"
 #include "../Script/CheckerInternal.hpp"   // EditDistance for the lint's "did you mean"
 #include "okay/Core/Log.hpp"
@@ -21,6 +24,7 @@
 #include <cctype>
 #include <cmath>
 #include <set>
+#include <unordered_map>
 
 namespace okay {
 
@@ -887,6 +891,224 @@ int CompToString(State& L, int n) {
 
 } // namespace
 
+// ---- the script debugger (okay/Scripting/ScriptDebug.hpp): Lua's side
+namespace {
+
+scriptdbg::Variable DescribeLua(State& L, const std::string& name, const LV& v) {
+    scriptdbg::Variable out;
+    out.name = name;
+    switch (v.t) {
+        case lua::Type::Nil: out.value = "nil"; out.type = "nil"; break;
+        case lua::Type::Bool: out.value = v.b ? "true" : "false"; out.type = "bool"; break;
+        case lua::Type::Int: case lua::Type::Float: out.value = L.ToStringBasic(v); out.type = "number"; break;
+        case lua::Type::String: out.value = "\"" + v.Str()->s + "\""; out.type = "text"; break;
+        case lua::Type::Table: {
+            std::size_t n = 0;
+            LV k, x;
+            while (v.Tab()->Next(L, k, x) && n < 100000) ++n;
+            out.value = "table (" + std::to_string(n) + (n == 1 ? " field)" : " fields)");
+            out.type = "table";
+            break;
+        }
+        case lua::Type::LFunc: case lua::Type::NFunc: out.value = "function"; out.type = "function"; break;
+        case lua::Type::Thread: out.value = "coroutine"; out.type = "coroutine"; break;
+        default: {
+            const scriptdbg::ValueText t = scriptdbg::DescribeValue(ToVs(v));
+            out.value = t.value;
+            out.type = t.type;
+        }
+    }
+    return out;
+}
+
+class LuaDebugTarget : public scriptdbg::IDebugTarget {
+public:
+    explicit LuaDebugTarget(LuaScriptVM::Impl& i) : I(i) {}
+    const char* Language() const override { return "lua"; }
+    std::vector<scriptdbg::StackFrame> CallStack() override {
+        std::vector<scriptdbg::StackFrame> out;
+        for (const State::StackEntry& e : I.L.CallStack())
+            out.push_back({e.function == "main chunk" ? "(top level)" : e.function,
+                           e.chunk == "script" ? scriptdbg::ScriptDebugger::CurrentFile() : e.chunk, e.line});
+        return out;
+    }
+    std::vector<scriptdbg::Variable> Locals(int frame) override {
+        std::vector<scriptdbg::Variable> out;
+        for (const auto& kv : I.L.Locals(frame)) out.push_back(DescribeLua(I.L, kv.first, kv.second));
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        return out;
+    }
+    std::vector<scriptdbg::Variable> Globals() override {
+        std::vector<scriptdbg::Variable> out;
+        State& L = I.L;
+        auto add = [&](lua::Table* t, bool skipBuiltins) {
+            LV k, v;
+            while (t->Next(L, k, v)) {
+                if (!k.IsString() || v.IsFunction()) continue;
+                const std::string& n = k.Str()->s;
+                if (skipBuiltins && I.builtinGlobals.count(n)) continue;
+                if (n == "gameObject" || n == "transform") continue;
+                bool dup = false;
+                for (const auto& o : out) if (o.name == n) dup = true;
+                if (!dup) out.push_back(DescribeLua(L, n, v));
+            }
+        };
+        if (I.tableStyle) add(L.GetRef(I.scriptRef).Tab(), false);
+        add(L.Globals(), true);
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        return out;
+    }
+    // `return <expression>` compiled with an environment holding the frame's locals, whose lookups fall back to the globals.
+    bool Evaluate(const std::string& expression, int frame, scriptdbg::Variable& out, std::string& error) override {
+        State& L = I.L;
+        const int top = L.Top();
+        lua::Table* env = L.NewTable();
+        L.Push(LV::Obj(env));
+        for (const auto& kv : L.Locals(frame)) env->Set(L, Str(L, kv.first), kv.second);
+        lua::Table* mt = L.NewTable();
+        env->meta = mt;
+        mt->Set(L, Str(L, "__index"), LV::Obj(L.Globals()));
+        lua::SyntaxError se;
+        if (!L.Load("return " + expression, "watch", &se, env)) {
+            error = se.bare;
+            L.SetTop(top);
+            return false;
+        }
+        std::string err;
+        const bool ok = L.PCallHost(0, 1, &err);
+        if (!ok) {
+            error = err;
+            L.SetTop(top);
+            return false;
+        }
+        out = DescribeLua(L, expression, L.At(-1));
+        L.SetTop(top);
+        return true;
+    }
+    LuaScriptVM::Impl& I;
+};
+
+// The hooks are set only for a call that starts while the debugger may stop, so a game without breakpoints pays nothing.
+void LuaLineHook(State& L, int line) {
+    auto& dbg = scriptdbg::ScriptDebugger::Get();
+    if (!dbg.Active()) return;
+    const lua::Frame& f = L.Current()->frames.back();
+    if (!f.cl || f.cl->p->chunk != "script") return;   // code a script made with load() has lines of its own text
+    LuaDebugTarget target(Ctx(L));
+    dbg.AtLine(target, "", line, L.LuaDepth());
+}
+
+void LuaErrorHook(State& L, const LV& err) {
+    auto& dbg = scriptdbg::ScriptDebugger::Get();
+    if (!dbg.ErrorsActive()) return;
+    std::vector<State::StackEntry> st = L.CallStack();
+    const int line = st.empty() ? 0 : st[0].line;
+    std::string msg = err.IsString() ? err.Str()->s : std::string("(error object is a ") + L.TypeName(err) + " value)";
+    LuaDebugTarget target(Ctx(L));
+    dbg.AtError(target, "", line, msg);
+}
+
+// Deep copy of a value from one script's interpreter to another's (hot reload): plain values, tables (cycles kept, depth
+// limited), vectors and engine objects. Functions and coroutines do not cross (nil): the new version brings its own code.
+LV CopyAcross(State& from, State& to, const LV& v, std::unordered_map<lua::Table*, lua::Table*>& seen, int depth) {
+    switch (v.t) {
+        case lua::Type::Nil: case lua::Type::Bool: case lua::Type::Int: case lua::Type::Float: return v;
+        case lua::Type::String: return Str(to, v.Str()->s);
+        case lua::Type::Table: {
+            if (auto it = seen.find(v.Tab()); it != seen.end()) return LV::Obj(it->second);
+            if (depth > 64) return LV();
+            lua::Table* t = to.NewTable();
+            to.Push(LV::Obj(t));
+            seen[v.Tab()] = t;
+            LV k, x;
+            while (v.Tab()->Next(from, k, x)) {
+                LV nk = CopyAcross(from, to, k, seen, depth + 1);
+                if (nk.IsNil()) continue;
+                to.Push(nk);
+                LV nx = CopyAcross(from, to, x, seen, depth + 1);
+                if (!nx.IsNil()) t->Set(to, nk, nx);
+                to.Pop();
+            }
+            to.Pop();
+            return LV::Obj(t);
+        }
+        case lua::Type::Userdata:
+            if (v.UD()->tag == kVecTag || v.UD()->tag == kObjTag || v.UD()->tag == kCompTag) {
+                lua::UData* u = to.NewUData();
+                *u = *v.UD();
+                u->meta = v.UD()->tag == kVecTag ? Ctx(to).vecMeta : v.UD()->tag == kObjTag ? Ctx(to).objMeta : Ctx(to).compMeta;
+                return LV::Obj(u);
+            }
+            return LV();
+        default: return LV();
+    }
+}
+
+} // namespace
+
+void LuaScriptVM::CarryState(LuaScriptVM& fromVm, LuaScriptVM& toVm, HotReloadResult& result) {
+    if (!fromVm.m_impl->loaded || !toVm.m_impl->loaded) return;
+    Impl& A = *fromVm.m_impl;
+    Impl& B = *toVm.m_impl;
+    std::unordered_map<lua::Table*, lua::Table*> seen;
+    std::set<std::string> oldNames;
+    auto carry = [&](lua::Table* src, lua::Table* dst, bool skipBuiltins) {
+        LV k, v;
+        std::vector<std::pair<std::string, LV>> items;
+        while (src->Next(A.L, k, v)) {
+            if (!k.IsString() || v.IsFunction() || v.t == lua::Type::Thread) continue;
+            const std::string& n = k.Str()->s;
+            if (IsEngineSet(n) || (skipBuiltins && A.builtinGlobals.count(n))) continue;
+            items.emplace_back(n, v);
+        }
+        for (const auto& [n, val] : items) {
+            if (!oldNames.insert(n).second) continue;
+            LV key = Str(B.L, n);
+            B.L.Push(key);
+            LV cur = dst->Get(key);
+            // the same kind of value (a vector stays a vector, a table a table)
+            const bool sameKind = !cur.IsNil() && (cur.t == val.t || (cur.IsNumber() && val.IsNumber())) &&
+                                  (cur.t != lua::Type::Userdata || cur.UD()->tag == val.UD()->tag);
+            if (sameKind) {
+                LV nv = CopyAcross(A.L, B.L, val, seen, 0);
+                dst->Set(B.L, key, nv);
+                result.kept.push_back(n);
+            } else result.dropped.push_back(n);
+            B.L.Pop();
+        }
+    };
+    if (A.tableStyle && B.tableStyle) carry(A.L.GetRef(A.scriptRef).Tab(), B.L.GetRef(B.scriptRef).Tab(), false);
+    carry(A.L.Globals(), B.L.Globals(), true);
+    // what only the new version has
+    auto added = [&](lua::Table* t, bool skipBuiltins) {
+        LV k, v;
+        while (t->Next(B.L, k, v)) {
+            if (!k.IsString() || v.IsFunction() || v.t == lua::Type::Thread) continue;
+            const std::string& n = k.Str()->s;
+            if (IsEngineSet(n) || (skipBuiltins && B.builtinGlobals.count(n)) || oldNames.count(n)) continue;
+            result.added.push_back(n);
+        }
+    };
+    if (B.tableStyle) added(B.L.GetRef(B.scriptRef).Tab(), false);
+    added(B.L.Globals(), true);
+    std::sort(result.kept.begin(), result.kept.end());
+    std::sort(result.dropped.begin(), result.dropped.end());
+    std::sort(result.added.begin(), result.added.end());
+    result.added.erase(std::unique(result.added.begin(), result.added.end()), result.added.end());
+}
+
+namespace {
+const bool kLuaCarrier = (hotreload::RegisterStateCarrier(
+                              "lua",
+                              [](IScriptVM& from, IScriptVM& to, HotReloadResult& r) {
+                                  auto* a = dynamic_cast<LuaScriptVM*>(&from);
+                                  auto* b = dynamic_cast<LuaScriptVM*>(&to);
+                                  if (a && b) LuaScriptVM::CarryState(*a, *b, r);
+                                  else hotreload::CarryGlobals(from, to, r);
+                              }),
+                          true);
+} // namespace
+
 LuaScriptVM::LuaScriptVM() : m_impl(std::make_unique<Impl>()) {
     m_impl->owner = this;
     m_impl->L.OpenLibs();
@@ -1383,9 +1605,16 @@ bool LuaScriptVM::Run(const std::string& engineName, const std::vector<vs::VsVal
     int nargs = 0;
     if (m_impl->tableStyle) { L.Push(holder); ++nargs; }
     for (const auto& a : args) { L.Push(FromVs(L, a)); ++nargs; }
-    if (m_impl->running == 0) L.SetBudget(m_budget);
+    if (m_impl->running == 0) {
+        L.SetBudget(m_budget);
+        // the debugger's hooks, only while it may stop (no cost in a game without breakpoints)
+        const auto& dbg = scriptdbg::ScriptDebugger::Get();
+        L.lineHook = dbg.Active() ? LuaLineHook : nullptr;
+        L.errorHook = dbg.ErrorsActive() ? LuaErrorHook : nullptr;
+    }
     ++m_impl->running;
     std::string err;
+    L.lastTraceback.clear();
     bool ok = L.PCallHost(nargs, 1, &err);
     --m_impl->running;
     LV r = ok ? L.At(-1) : LV();
@@ -1396,8 +1625,16 @@ bool LuaScriptVM::Run(const std::string& engineName, const std::vector<vs::VsVal
         if (error) { *error = msg; return true; }
         ++m_errorCount;
         m_lastError = err;
+        m_lastTraceback = L.lastTraceback;
         const GameObject* g = m_impl->ctx.self;
-        Log::Error("Script on '", g ? g->name : std::string("?"), "', ", msg);
+        // the file the Script component runs, in place of the chunk name, so the Console line points at the file
+        std::string where = msg, trace = m_lastTraceback;
+        const std::string& file = scriptdbg::ScriptDebugger::CurrentFile();
+        if (!file.empty())
+            for (std::string* t : {&where, &trace})
+                for (std::size_t at = 0; (at = t->find("script:", at)) != std::string::npos; at += file.size() + 1)
+                    t->replace(at, 6, file);
+        Log::Error("Script on '", g ? g->name : std::string("?"), "', ", where, trace.empty() ? "" : "\n", trace);
     }
     return true;
 }

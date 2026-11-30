@@ -801,6 +801,10 @@ add_executable(test_js_script test_js_script.cpp)
 target_link_libraries(test_js_script PRIVATE okay::engine)
 target_compile_definitions(test_js_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # tests/javascript/game_scripts
 add_test(NAME js_script COMMAND test_js_script)
+# Lua and JavaScript on the shared script debugger (breakpoints, steps, locals, watches, stop on errors) and hot reload.
+add_executable(test_lua_js_debug test_lua_js_debug.cpp)
+target_link_libraries(test_lua_js_debug PRIVATE okay::engine)
+add_test(NAME lua_js_debug COMMAND test_lua_js_debug)
 # C# scripts on our own interpreter (docs/scripting/csharp.md); with the Script Editor's model (editor/ScriptIde.cpp) so every
 # C# New Script template is compiled and run by the engine.
 add_executable(test_csharp_script test_csharp_script.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)

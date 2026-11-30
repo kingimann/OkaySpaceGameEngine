@@ -7,6 +7,8 @@
 
 namespace okay {
 
+struct HotReloadResult;
+
 namespace js { class Runtime; }
 
 /// JavaScript game scripts (language id "javascript", `.js` files) on our own
@@ -39,6 +41,10 @@ public:
     // dup-allow-begin: the statics every text-language backend gives the editor (LuaScriptVM declares the same set)
     /// The last runtime error ("script:12: TypeError: message"), empty if none.
     const std::string& LastError() const { return m_lastError; }
+    /// Hot reload (okay/Scripting/ScriptHotReload.hpp): copy the running script's state into a freshly loaded version: the
+    /// script object's fields, top-level let / const and globals the new version also has with the same kind of value;
+    /// arrays and plain objects are copied deeply. Registered as the carrier for "javascript".
+    static void CarryState(JavaScriptVM& from, JavaScriptVM& to, HotReloadResult& result);
     int ErrorCount() const { return m_errorCount; }
     /// Change the per-callback budget (tests).
     void SetBudget(std::uint64_t instructions) { m_budget = instructions; }

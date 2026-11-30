@@ -7,6 +7,8 @@
 
 namespace okay {
 
+struct HotReloadResult;
+
 /// Lua scripts (language id "lua", `.lua` files) on our own interpreter
 /// (okay::lua, engine/src/Lua). A script is a chunk that returns a table:
 ///
@@ -57,6 +59,13 @@ public:
 
     /// The last runtime error ("script:12: message"), empty if none.
     const std::string& LastError() const { return m_lastError; }
+    /// The Lua call stack when the last runtime error was raised ("stack traceback:\n\tscript:12: in function 'Hit'..."),
+    /// taken before the frames were unwound. Empty when the last error was not a script error.
+    const std::string& LastTraceback() const { return m_lastTraceback; }
+    /// Hot reload (okay/Scripting/ScriptHotReload.hpp): copy the running script's state into a freshly loaded version: every
+    /// field of the script table and every script global the new version also has with the same kind of value, tables
+    /// copied deeply. Registered as the carrier for "lua".
+    static void CarryState(LuaScriptVM& from, LuaScriptVM& to, HotReloadResult& result);
     int ErrorCount() const { return m_errorCount; }
     /// Change the per-callback instruction budget (tests).
     void SetBudget(std::uint64_t instructions) { m_budget = instructions; }
@@ -88,6 +97,7 @@ private:
     std::unique_ptr<Impl> m_impl;
     ScriptHost* m_host = nullptr;
     std::string m_lastError;
+    std::string m_lastTraceback;
     int m_errorCount = 0;
     std::uint64_t m_budget = kDefaultBudget;
     bool m_quiet = false;   ///< print() goes nowhere (the Inspector's throwaway runs)

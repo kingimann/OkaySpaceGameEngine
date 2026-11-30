@@ -177,6 +177,8 @@ struct Frame {
     std::uint8_t post = 0;    ///< a metamethod run inside the loop: 1 = its result becomes a boolean, 2 = the negated boolean,
                               ///< 3 = a method lookup (`o:m()`): the result and the object below it swap places
     int concatLeft = 0;       ///< a CONCAT of 3+ values paused for a Lua __concat: the values still to join when it runs again
+    int hookLine = -1;        ///< debugger line hook: the line it last reported for this frame
+    int hookPc = -1;          ///< and the pc it last ran (a jump back to the same line is a new line event)
 };
 
 enum class CoStatus : std::uint8_t { Suspended, Running, Normal, Dead };
@@ -321,6 +323,36 @@ public:
     /// Where print() output goes (default: stdout).
     std::function<void(const std::string&)> printSink;
 
+    // ---- debugging (the engine's script debugger, okay/Scripting/ScriptDebug.hpp, sits on these) ----
+    /// Called before the first instruction of each new source line a Lua function runs (and again when a loop jumps back
+    /// to a line it already ran). `line` is 1-based. Not called while a hook is running. nullptr (the default) costs one
+    /// test per instruction.
+    std::function<void(State&, int line)> lineHook;
+    /// Called when an error is raised that nothing in this State will catch (no pcall / xpcall of the script, not inside a
+    /// coroutine), before any frame is unwound: the faulting frame and its locals can still be read.
+    std::function<void(State&, const Value& err)> errorHook;
+    /// One Lua function on the call stack, innermost first.
+    struct StackEntry {
+        std::string function;   ///< "Update", "main chunk", "function <chunk:12>"
+        std::string chunk;
+        int line = 0;           ///< the line it is on
+        int frameIndex = 0;     ///< index into the running coroutine's frames
+    };
+    std::vector<StackEntry> CallStack();
+    /// How many Lua functions are running in the current coroutine (1 = the one the host called).
+    int LuaDepth() const;
+    /// The named locals in scope in a frame of CallStack() (`level` 0 = innermost), in declaration order; captured
+    /// locals are read through their cells. Empty for a level that does not exist.
+    std::vector<std::pair<std::string, Value>> Locals(int level);
+    /// "stack traceback:\n\tchunk:line: in function 'f'\n..." for the running Lua functions.
+    std::string Traceback();
+    /// The traceback taken when the last uncaught error was raised (before unwinding), "" when none.
+    std::string lastTraceback;
+    bool InHook() const { return inHook_; }
+    /// warn(): on by default ("@off" / "@on" switch it, manual 6.1); the text goes to warnSink, or printSink when unset.
+    bool warnings = true;
+    std::function<void(const std::string&)> warnSink;
+
     // ---- host roots: values the host keeps across calls ----
     int Ref(const Value& v);      ///< keep v alive; returns a handle
     Value GetRef(int ref) const;
@@ -415,6 +447,11 @@ private:
     GcObj* gcList_ = nullptr;
     Table* globals_ = nullptr;
     std::uint64_t budget_ = 0, used_ = 0;
+    bool inHook_ = false;
+    int protect_ = 0;       ///< PCall calls running (host or library)
+    int hostProtect_ = 0;   ///< protect_ inside the outermost PCallHost: deeper means a script's own pcall
+    bool ErrorIsCaught() const;
+    void RunLineHook(int line);
     std::size_t gcThreshold_ = 1u << 20;
     std::vector<int> freeRefs_;
     std::vector<GcObj*> finObjs_;      ///< marked for finalization, in marking order

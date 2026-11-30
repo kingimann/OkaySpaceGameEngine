@@ -310,6 +310,8 @@ void EnterClosure(Runtime& rt, Closure* fn, int argc, std::uint8_t flags, Object
     f.newTarget = newTarget;
     f.gen = nullptr;
     f.extra = extra;
+    f.hookLine = -1;
+    f.hookPc = nullptr;
 }
 
 Value CallNative(Runtime& rt, NativeFunc* f, Value* argv, int argc, const Value& thisv, Object* newTarget) {
@@ -524,6 +526,8 @@ Value ResumeGenerator(Runtime& rt, GenObj* g, int mode, const Value& v) {
     f.newTarget = g->newTarget;
     f.gen = g;
     f.extra = g->extra;
+    f.hookLine = -1;
+    f.hookPc = nullptr;
     for (const Handler& h : g->handlers) M.handlers.push_back(h);
     bool wasStart = g->state == GS_Start;
     g->saved.clear();
@@ -588,6 +592,26 @@ Value Execute(Runtime& rt, int entry) {
         try {
             for (;;) {
                 if (--left == 0) rt.BudgetOut();
+                if (rt.lineHook && !rt.inHook_) {
+                    const std::size_t at = (std::size_t)(pc - cl->code->code.data());
+                    const int ln = at < cl->code->lines.size() ? cl->code->lines[at] : 0;
+                    const bool fire = ln != f->hookLine || (f->hookPc && pc <= f->hookPc);
+                    f->hookLine = ln;
+                    f->hookPc = pc;
+                    if (fire && ln > 0) {
+                        f->pc = pc;
+                        rt.inHook_ = true;
+                        try {
+                            rt.lineHook(rt, ln);
+                        } catch (...) {
+                            rt.inHook_ = false;
+                            throw;
+                        }
+                        rt.inHook_ = false;
+                        LOAD();
+                        pc = f->pc;
+                    }
+                }
                 const Instr I = *pc;
                 f->pc = pc;
                 ++pc;

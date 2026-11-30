@@ -681,7 +681,97 @@ std::string State::Where(int level) {
 
 void State::ErrorValue(const Value& v) {
     errorValue = v;
+    if (!inHook_ && !ErrorIsCaught()) {
+        lastTraceback = Traceback();
+        if (errorHook) {
+            inHook_ = true;
+            struct Clear { bool& b; ~Clear() { b = false; } } clear{inHook_};
+            Value keep = v;
+            errorHook(*this, keep);
+            errorValue = keep;
+        }
+    }
     throw LuaError{};
+}
+
+// ------------------------------------------------------------------ debugging
+// Our own design on the frame stack the interpreter already keeps (manual 4.7 describes the debug interface's ideas: line
+// events, a call stack and the locals of each level; nothing of the reference implementation's code is used).
+bool State::ErrorIsCaught() const {
+    if (co_ != main_) return true;               // resume returns the error to its caller
+    if (protect_ > hostProtect_) return true;    // a library pcall (pcall of a native, a protected metamethod call)
+    for (const Frame& f : co_->frames)
+        if (f.pcallMark) return true;            // a pcall / xpcall of a Lua function in the loop
+    return false;
+}
+
+int State::LuaDepth() const {
+    int n = 0;
+    for (const Frame& f : co_->frames) if (f.cl) ++n;
+    return n;
+}
+
+std::vector<State::StackEntry> State::CallStack() {
+    std::vector<StackEntry> out;
+    const auto& fr = co_->frames;
+    for (std::size_t i = fr.size(); i-- > 0;) {
+        const Frame& f = fr[i];
+        if (!f.cl) continue;
+        const Proto* p = f.cl->p;
+        StackEntry e;
+        const int pc = f.pc > 0 ? f.pc - 1 : 0;
+        e.line = pc < (int)p->lines.size() ? p->lines[(std::size_t)pc] : p->lineDefined;
+        e.chunk = p->chunk;
+        if (p->lineDefined == 0) e.function = "main chunk";
+        else if (!p->name.empty()) {
+            // "function 'Update'" -> "Update"
+            std::size_t a = p->name.find('\''), b = p->name.rfind('\'');
+            e.function = a != std::string::npos && b > a ? p->name.substr(a + 1, b - a - 1) : p->name;
+        } else e.function = "function <" + p->chunk + ":" + std::to_string(p->lineDefined) + ">";
+        e.frameIndex = (int)i;
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::vector<std::pair<std::string, Value>> State::Locals(int level) {
+    std::vector<std::pair<std::string, Value>> out;
+    std::vector<StackEntry> st = CallStack();
+    if (level < 0 || level >= (int)st.size()) return out;
+    const Frame& f = co_->frames[(std::size_t)st[(std::size_t)level].frameIndex];
+    const Proto* p = f.cl->p;
+    const int pc = f.pc > 0 ? f.pc - 1 : 0;
+    for (const Proto::LocalInfo& li : p->locals) {
+        if (pc < li.startPc || pc >= li.endPc) continue;
+        const int idx = f.base + li.slot;
+        if (idx >= co_->top) continue;
+        Value v = co_->stack[(std::size_t)idx];
+        if (v.t == Type::Box) v = v.Bx()->v;
+        // a later local in the same slot (an inner block) hides an earlier one of the same name
+        bool replaced = false;
+        for (auto& kv : out) if (kv.first == li.name) { kv.second = v; replaced = true; }
+        if (!replaced) out.emplace_back(li.name, v);
+    }
+    return out;
+}
+
+std::string State::Traceback() {
+    std::string s = "stack traceback:";
+    std::vector<StackEntry> st = CallStack();
+    const std::size_t shown = std::min<std::size_t>(st.size(), 22);
+    for (std::size_t i = 0; i < shown; ++i) {
+        const StackEntry& e = st[i];
+        s += "\n\t" + e.chunk + ":" + std::to_string(e.line) + ": in " +
+             (e.function == "main chunk" ? std::string("main chunk") : "function '" + e.function + "'");
+    }
+    if (shown < st.size()) s += "\n\t... (" + std::to_string(st.size() - shown) + " more)";
+    return s;
+}
+
+void State::RunLineHook(int line) {
+    inHook_ = true;
+    struct Clear { bool& b; ~Clear() { b = false; } } clear{inHook_};
+    lineHook(*this, line);
 }
 
 void State::Error(const std::string& msg) {
@@ -1463,6 +1553,8 @@ bool State::PCall(int nargs, int nres) {
     Coroutine* co = co_;
     int func = co->top - nargs - 1;
     std::size_t nframes = co->frames.size();
+    ++protect_;
+    struct Down { int& p; ~Down() { --p; } } down{protect_};
     try {
         CallAt(func, nres);
         return true;
@@ -1487,6 +1579,10 @@ bool State::PCallHost(int nargs, int nres, std::string* errOut) {
     std::size_t nframes = co->frames.size();
     const int depth0 = cDepth, nest0 = co->nest;   // a host call may be nested inside running Lua code
     const std::size_t coDepth0 = coStack_.size();
+    // errors inside this call that only this host call catches are "uncaught" for the error hook
+    const int hostProtect0 = hostProtect_;
+    hostProtect_ = protect_ + 1;
+    struct Restore { int& h; int v; ~Restore() { h = v; } } restore{hostProtect_, hostProtect0};
     try {
         if (PCall(nargs, nres)) return true;
         Value e = Pop();
@@ -1841,6 +1937,14 @@ newframe:
 #define FR co->frames.back()
     for (;;) {
         if (budget_ && ++used_ > budget_) throw LuaFatal{"script ran too long (instruction budget exceeded; endless loop?)"};
+        if (lineHook && !inHook_) {
+            Frame& hf = FR;
+            const int ln = hf.pc < (int)p->lines.size() ? p->lines[(std::size_t)hf.pc] : 0;
+            const bool fire = ln != hf.hookLine || hf.pc <= hf.hookPc;
+            hf.hookLine = ln;
+            hf.hookPc = hf.pc;
+            if (fire && ln > 0) RunLineHook(ln);
+        }
         const Instr in = code[FR.pc++];
         switch (in.op) {
             case NOP: break;

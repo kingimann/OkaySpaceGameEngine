@@ -808,6 +808,8 @@ LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args) {
         } else if (a.rfind("--versions=", 0) == 0) {
             out.versions = true;
             out.version = okayver::NormalizeVersion(a.substr(11));
+        } else if (a == "--console") {   // start in console mode (the fullscreen home screen for a controller)
+            out.console = true;
         } else if (a == "--verify-files") {   // the editor's Help > Verify Files: the Versions page, checking that install's files
             out.versions = out.verify = true;
             if (i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0) out.version = okayver::NormalizeVersion(args[i + 1]);

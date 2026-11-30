@@ -48,7 +48,13 @@ WindowRef* GetTopMostPopupModal() {
     return nullptr;
 }
 namespace { bool g_barReserved = false; LayoutState g_barSavedLay; }   // a Window_MenuBar row in use: the layout to give back at EndMenuBar
-void ui_core::menuBarReset() { g_barReserved = false; }
+// The bottom of a menu bar drawn at the top of the display (this frame, and last frame's, which is what a combo's list uses): a list
+// opened above its box stays under it, as Dear ImGui keeps popups in the work area under the main menu bar.
+namespace { float g_topBarNow = 0.0f, g_topBarPrev = 0.0f; }
+void ui_core::menuBarReset(bool newFrame) {
+    g_barReserved = false;
+    g_topBarPrev = newFrame ? g_topBarNow : 0.0f; g_topBarNow = 0.0f;
+}
 
 // The menu bars' buttons, as drawn this frame and last frame, so a bar behaves as one control (standard menu-bar behaviour): while one
 // of its menus is open, moving the pointer onto another of its buttons switches to that menu without a click; Left / Right in an open menu
@@ -119,6 +125,7 @@ bool BeginMenuBar() {
     if (colorIsSet(Col_MenuBarBg)) quad(x, y, bw, h, pick(Col_MenuBarBg, g_theme.track));
     quad(x, y + h - 1.0f, bw, 1.0f, g_theme.border);   // a hairline under the bar
     g_inMenuBar = true; g_barX = x; g_barY = y; g_barH = h;
+    if (g_popupTop == 0 && y < 2.0f * h && y + h > g_topBarNow) g_topBarNow = y + h;   // a bar at the top of the display (see g_topBarPrev)
     return true;
 }
 
@@ -614,9 +621,20 @@ static bool selectableImpl(const char* label, bool selected, unsigned flags, Vec
     // and hit box reach half the item spacing past it on every side, so consecutive rows touch (Selectable_Header keeps its own box).
     const bool imguiRow = g_framedWidgets && !(flags & Selectable_Header);
     const float h = (size.y > 0.0f && std::isfinite(size.y)) ? size.y : (imguiRow ? textH() : rowH());
-    float w = (size.x > 0.0f && std::isfinite(size.x)) ? size.x : fullW();
+    const bool sized = size.x > 0.0f && std::isfinite(size.x);
+    float w = sized ? size.x : fullW();
+    const float reachBefore = g_lay.maxRight;
     float x, y; place(w, h, x, y);
     const float textX = x;                        // the label starts at the cell, even when the highlight spans the table
+    // A row right in a list that fits its rows (a combo's list, a popup; not a modal, not in a child or a table): its highlight fills the
+    // row, but the width it needs is its label's, with the gap the row draws around it (Dear ImGui's Selectable reports its label's size).
+    // The list then grows to its longest label (round 9: the Game view's Zoom list was as narrow as its "Fit" box, its long rows ran past
+    // its edge over the scene) and a full row never widens it.
+    if (!sized && g_popupTop > 0 && g_popupStack[g_popupTop - 1].natural && g_childTop == g_popupStack[g_popupTop - 1].childTop &&
+        (!g_tbl.active || g_tbl.id == g_popupStack[g_popupTop - 1].tblId)) {
+        const float gap = imguiRow ? g_lay.spacingX * 0.5f : (g_look ? 10.0f : 6.0f);
+        g_lay.maxRight = std::max(reachBefore, textX + (imguiRow ? 0.0f : gap) + visW(label) + gap);
+    }
     const float itemY = y, itemH = h;
     if ((flags & Selectable_SpanAllColumns) && g_tbl.active) {
         x = g_tbl.x0 - (g_tbl.scrollX ? g_tbl.sx : 0.0f); w = g_tbl.fullW;
@@ -684,6 +702,26 @@ void CloseCurrentPopup() {
     PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false); if (p) p->open = false;
 }
 
+namespace {
+// A popup box whose content is taller than the box drawn (a modal taller than the display, a combo's long list): the wheel over the box
+// scrolls it, kept between the top and the content's end. Returns how far it is scrolled (kept with the popup's id; navReveal moves it
+// to bring a row the keys walked to into view).
+float popupWheelScroll(int id, float px, float py, float w, float boxH, float padY, float contentH) {
+    float* sc = floatState(id ^ 0x9093, 0.0f);
+    if (g_in.wheel != 0.0f && !g_wheelUsed && pointIn(g_in.mouseX, g_in.mouseY, px, py, w, boxH + 2.0f * padY)) { *sc -= g_in.wheel * rowH() * 2.0f; g_wheelUsed = true; }
+    *sc = std::clamp(*sc, 0.0f, std::max(0.0f, contentH - boxH));
+    return *sc;
+}
+// Its bar: a track inside the right padding and a thumb as long as the share shown.
+void popupScrollBar(float px, float py, float w, float boxH, float padY, float contentH, float scroll) {
+    const float tx = px + w - 6.0f, ty = py + 6.0f, th = boxH + 2.0f * padY - 12.0f;
+    const float thumbH = std::max(24.0f, th * boxH / std::max(1.0f, contentH)), thumbY = ty + (th - thumbH) * (scroll / std::max(1.0f, contentH - boxH));
+    unsigned char tr[4], tb[4];
+    rrect(tx, ty, 3.0f, th, 1.5f, withAlpha(g_theme.ink, 0.06f, tr));
+    rrect(tx, thumbY, 3.0f, thumbH, 1.5f, withAlpha(g_theme.ink, 0.35f, tb));
+}
+} // namespace
+
 // Shared popup body setup: redirect layout into a floating overlay box at (px,py),
 // drawing the background using last frame's measured height. Returns true if open.
 bool ui_core::beginPopupBody(int id) {
@@ -719,15 +757,30 @@ bool ui_core::beginPopupBody(int id) {
     if (p->modal && g_dispW > 0.0f) { p->x = (g_dispW - w) * 0.5f; if (!p->fixedW) p->w = w; }
     p->shownW = w;   // a modal stays centred when it grew (and reports the width it has)
     float px = p->x, py = p->y;
+    float boxH = *hSlot, scroll = 0.0f;
+    bool scrolls = false;
     // A combo's list goes where Dear ImGui's documented combo placement puts it: under the box toward the right; if that does not fit
     // in the display, above the box toward the right; then under it toward the left (its right edge on the box's right edge); then
-    // above it toward the left. Only when none fits is it pushed inside like any popup.
+    // above it toward the left. Only when none fits is it pushed inside like any popup. Above the box it stays under a menu bar at the
+    // top of the display (Dear ImGui's work area).
     bool placed = false;
     if (p->combo && g_dispW > 0.0f && g_dispH > 0.0f) {
-        const float ph = *hSlot + padY * 2.0f;
-        const float cand[4][2] = {{p->x, p->y}, {p->x, p->boxTop - ph}, {p->boxRight - w, p->y}, {p->boxRight - w, p->boxTop - ph}};
-        for (const auto& c : cand)
-            if (c[0] >= 0.0f && c[1] >= 0.0f && c[0] + w <= g_dispW && c[1] + ph <= g_dispH) { px = c[0]; py = c[1]; placed = true; break; }
+        const float ph = *hSlot + padY * 2.0f, top = std::min(g_topBarPrev, p->boxTop);
+        const float roomBelow = g_dispH - p->y - 8.0f, roomAbove = p->boxTop - top - 8.0f;   // (8 px clear of the edge)
+        if (g_dispH > 64.0f && p->y + ph > g_dispH && p->boxTop - ph < top && std::max(roomBelow, roomAbove) > rowH() + 2.0f * padY) {
+            // Taller than the room on either side (round 9: the device picker's 160 rows ran off the display's bottom and were pushed up
+            // over the menu bar): on the side with more room, as tall as that room, and its rows scroll as a tall modal's do.
+            const bool below = roomBelow >= roomAbove;
+            boxH = (below ? roomBelow : roomAbove) - 2.0f * padY;
+            scrolls = true;
+            py = below ? p->y : p->boxTop - (boxH + 2.0f * padY);
+            px = p->x + w <= g_dispW ? p->x : std::max(0.0f, std::min(p->boxRight - w, g_dispW - w));
+            placed = true;
+        } else {
+            const float cand[4][2] = {{p->x, p->y}, {p->x, p->boxTop - ph}, {p->boxRight - w, p->y}, {p->boxRight - w, p->boxTop - ph}};
+            for (const auto& c : cand)
+                if (c[0] >= 0.0f && c[1] >= top && c[0] + w <= g_dispW && c[1] + ph <= g_dispH) { px = c[0]; py = c[1]; placed = true; break; }
+        }
     }
     // Kept inside the display (Input::displayW/H), as Dear ImGui keeps a popup inside its viewport: moved left and up as needed.
     if (!placed && g_framedWidgets && g_dispW > 0.0f && px + w > g_dispW) px = std::max(0.0f, g_dispW - w);
@@ -735,34 +788,26 @@ bool ui_core::beginPopupBody(int id) {
     // A modal taller than the display (round 7: the launcher's game details with its cover on a short window ran off the bottom, its
     // Close button out of reach): the box is as tall as the display allows (less 16 pixels), and its content scrolls with the wheel, cut
     // to the box, with a thin bar at the right showing where it is.
-    float boxH = *hSlot, scroll = 0.0f;
-    const bool scrolls = p->modal && !(p->fixedH > 0.0f) && g_dispH > 64.0f && *hSlot > g_dispH - 16.0f - 2.0f * padY + 0.5f;
-    if (scrolls) {
+    if (p->modal && !(p->fixedH > 0.0f) && g_dispH > 64.0f && *hSlot > g_dispH - 16.0f - 2.0f * padY + 0.5f) {
         boxH = g_dispH - 16.0f - 2.0f * padY;
-        float* sc = floatState(id ^ 0x9093, 0.0f);
-        if (g_in.wheel != 0.0f && !g_wheelUsed && pointIn(g_in.mouseX, g_in.mouseY, px, py, w, boxH + 2.0f * padY)) { *sc -= g_in.wheel * rowH() * 2.0f; g_wheelUsed = true; }
-        *sc = std::clamp(*sc, 0.0f, *hSlot - boxH);
-        scroll = *sc;
-        if (py + boxH + 2.0f * padY > g_dispH) py = std::max(0.0f, g_dispH - (boxH + 2.0f * padY));
+        scrolls = true;
+    }
+    if (scrolls) {
+        scroll = popupWheelScroll(id, px, py, w, boxH, padY, *hSlot);
+        if (p->modal && py + boxH + 2.0f * padY > g_dispH) py = std::max(0.0f, g_dispH - (boxH + 2.0f * padY));
     }
     // Frame (overlay so it sits above everything). Height is last frame's content.
     registerOverlay(px, py, w, boxH + padY * 2.0f, true);
     g_toOverlay = true;
     popoverBox(px, py, w, boxH + padY * 2.0f, pick(Col_PopupBg, pick(Col_WindowBg, g_theme.overlay)));
-    if (scrolls) {   // the bar: a track inside the right padding and a thumb as long as the share shown
-        const float tx = px + w - 6.0f, ty = py + 6.0f, th = boxH + 2.0f * padY - 12.0f;
-        const float thumbH = std::max(24.0f, th * boxH / std::max(1.0f, *hSlot)), thumbY = ty + (th - thumbH) * (scroll / std::max(1.0f, *hSlot - boxH));
-        unsigned char tr[4], tb[4];
-        rrect(tx, ty, 3.0f, th, 1.5f, withAlpha(g_theme.ink, 0.06f, tr));
-        rrect(tx, thumbY, 3.0f, thumbH, 1.5f, withAlpha(g_theme.ink, 0.35f, tb));
-    }
+    if (scrolls) popupScrollBar(px, py, w, boxH, padY, *hSlot, scroll);
     // Save parent layout; set up the popup's inner layout.
     PopupCtx& c = g_popupStack[g_popupTop++];
     c.lay = g_lay; c.id = id; c.x = px; c.y = py; c.w = w; c.hSlot = hSlot; c.wSlot = wSlot;
     // A popup is a top-level window: the clips of what it was opened over do not cut it; a child region inside it clips in the overlay.
     c.clipBase = g_clipBase; g_clipBase = g_clipTop; overlayClipOff();
     c.padX = padX; c.padY = padY; c.exact = g_popupPadY >= 0.0f; c.childTop = g_childTop; c.capped = capped && p->modal;
-    c.scrolls = scrolls; c.boxH = boxH; c.scroll = scroll;
+    c.scrolls = scrolls; c.boxH = boxH; c.scroll = scroll; c.natural = !p->modal; c.tblId = g_tbl.active ? g_tbl.id : 0;
     c.subX0 = c.subY0 = c.subX1 = c.subY1 = 0.0f;
     g_lay.active = true;
     g_lay.ox = px + padX; g_lay.oy = py + padY;
@@ -913,7 +958,8 @@ bool BeginPopupModal(const char* name, bool* open) {
 namespace { int g_comboCloseId = 0; }   // a press on an open combo's box: the release closes it instead of reopening it
 
 // A combo whose list is whatever the caller draws: the box shows `preview`; while it is open the content between
-// BeginCombo and EndCombo (usually Selectable rows) fills a popup under the box, as wide as the box.
+// BeginCombo and EndCombo (usually Selectable rows) fills a popup under the box, at least as wide as the box and as wide as its longest row
+// (Dear ImGui's combo; capped to the display), and as tall as its rows, or as the room beside the box with its rows scrolling.
 bool BeginCombo(const char* label, const char* preview) {
     if (!g_lay.active) return false;
     const int id = hashLabel(label);
@@ -982,6 +1028,8 @@ bool BeginPopupContextItem(const char* id) {
 namespace OkayUI {
 OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(g_barReserved),
+    OKAYUI_CTX_VAR(g_topBarNow),
+    OKAYUI_CTX_VAR(g_topBarPrev),
     OKAYUI_CTX_VAR(g_barPrev),
     OKAYUI_CTX_VAR(g_barNow),
     OKAYUI_CTX_VAR(g_barFrame),

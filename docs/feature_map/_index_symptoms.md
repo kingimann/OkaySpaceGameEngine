@@ -106,6 +106,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a downloaded game tries to write outside its folder | [39.9](39-security-anticheat.md#399-script-and-file-path-safety) Script and file path safety |
 | a downloaded mod could read my files | [47.2](43-proposals.md#472-mod-scripting-sandbox) Mod scripting sandbox |
 | a dropdown list draws under other widgets or lets clicks through | [12.3](12-ingame-ui.md#123-input-widgets-slider-toggle-input-field-dropdown-stepper-keybind) Input widgets: slider, toggle, input field, dropdown, stepper, keybind |
+| a dropdown's rows run past its edge or off the bottom of the screen | [40.1](40-okayui-library.md#401-core-widgets-and-auto-layout) Core widgets and auto-layout |
 | a duplicated child lands at the scene root | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a face model has dozens of sliders and I want presets | [30.4](20-35-planned.md#304-morph-targets) Morph targets |
 | a failed load leaves no reason | [1.17](01-core-scene.md#117-scene-hierarchy-search-and-validation) Scene hierarchy, search and validation |
@@ -690,6 +691,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want to commit from the editor | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | I want to make and build a game from a terminal | [41.14](41-build-tools-infra.md#4114-okay-command-line-with-git-underneath) okay command line (with Git underneath) |
 | I want to paint forests | [29.2](20-35-planned.md#292-vegetation-painting) Vegetation painting |
+| I want to play on my TV from the sofa | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | I want to run my own account server | [42.4](42-examples-samples.md#424-account-server-example) Account server example |
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
 | I want to test my game at 150 ms | [16.13](16-networking.md#1613-network-simulator-and-traffic-panel) Network simulator and traffic panel |
@@ -817,6 +819,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | no sound in a call | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | no sound until a click | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
 | no warning before building | [33.2](20-35-planned.md#332-scene-validation) Scene validation |
+| no way back to the desktop with only a controller | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | no way to add my own look | [26.3](20-35-planned.md#263-custom-shaders) Custom shaders |
 | no way to draw a level with my art | [43.1](43-proposals.md#431-tilemaps-and-tilesets) Tilemaps and tilesets |
 | no way to pass options to the player | [1.18](01-core-scene.md#118-core-runtime-utilities) Core runtime utilities |
@@ -845,6 +848,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | odd files named `x` or `map` at the repo root | [19.6](19-docs-tests-health.md#196-repository-hygiene) Repository hygiene |
 | okay mcp does not see my open editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
+| OkayConsole crashes at every sign-in | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
 | OkaySpace missing from Apps & features | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
@@ -996,6 +1000,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | step goes to the wrong node | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | steps run in the wrong order | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | stereo music sounds off-centre or one-sided (Pan on a stereo clip is a balance) | [7.2](07-audio.md#72-formats-and-clips) Formats and clips |
+| stuck in a full-screen console on the TV | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | subtitles ignore the language setting | [32.2](20-35-planned.md#322-subtitles) Subtitles |
 | subtitles too small or hard to read | [32.2](20-35-planned.md#322-subtitles) Subtitles |
 | sunrise does not change the sky | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
@@ -1154,6 +1159,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the item list does not refresh | [15.13](15-editor.md#1513-content-editors-and-tool-windows) Content editors and tool windows |
 | the journal does not open | [10.4](10-story-cinematics.md#104-story-ui-dialogue-box-quest-tracker-and-journal) Story UI: dialogue box, quest tracker and journal |
 | the launcher doesn't see a new version | [18.5](18-build-export-release.md#185-update-feed) Update feed |
+| the launcher is hard to use with a controller | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | the launcher is slow to fill in (curl per request) | [17.2](17-launcher-platform.md#172-accounts-and-sign-in) Accounts and sign-in |
 | the launcher shows an old version | [41.9](41-build-tools-infra.md#419-versioning-and-release-prep) Versioning and release prep |
 | the launcher shows editor crashes only | [48.1](43-proposals.md#481-crash-reports) Crash reports |
@@ -1194,6 +1200,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the part rig is duplicated after reload | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
 | the pause card is cut off on a tall screen | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
 | the pause menu does not freeze the game or free the mouse | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
+| the PC sleeps during a download | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | the phone gets hot and the battery drains | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the player can still walk during it | [10.1](10-story-cinematics.md#101-cutscene-sequences-and-sequence-player) Cutscene sequences and Sequence Player |
 | the player cannot crouch or go prone | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |

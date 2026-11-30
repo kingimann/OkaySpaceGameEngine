@@ -133,9 +133,71 @@ static int __okay_parse_v4(const char *s, unsigned char out[4]) {
     }
     return *s == 0;
 }
+/* IPv6 text (RFC 4291 section 2.2): eight groups of one to four hex digits separated by ':', at
+ * most one "::" standing for one or more zero groups, and the last 32 bits optionally written as a
+ * dotted IPv4 address. 16 bytes in network byte order. Returns 1, or 0 for text that is not one. */
+static int __okay_hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static int __okay_parse_v6(const char *s, unsigned char out[16]) {
+    unsigned char b[16];
+    int n = 0;      /* bytes written so far */
+    int gap = -1;   /* where "::" stands (a byte index), or -1 */
+    int i, k;
+    if (s[0] == ':') {
+        if (s[1] != ':') return 0;
+        gap = 0;
+        s += 2;
+        if (*s == 0) goto done;
+    }
+    for (;;) {
+        const char *start = s;
+        int v = 0, digits = 0;
+        while (__okay_hexval(*s) >= 0) {
+            v = v * 16 + __okay_hexval(*s);
+            ++s;
+            if (++digits > 4) return 0;
+        }
+        if (*s == '.') {
+            /* the dotted IPv4 tail: the last four bytes */
+            if (n + 4 > 16) return 0;
+            if (!__okay_parse_v4(start, b + n)) return 0;
+            n += 4;
+            break;
+        }
+        if (digits == 0) return 0;
+        if (n + 2 > 16) return 0;
+        b[n++] = (unsigned char)(v >> 8);
+        b[n++] = (unsigned char)(v & 255);
+        if (*s == 0) break;
+        if (*s != ':') return 0;
+        ++s;
+        if (*s == ':') {
+            if (gap >= 0) return 0; /* a second "::" */
+            gap = n;
+            ++s;
+            if (*s == 0) break;
+        }
+    }
+done:
+    if (gap < 0) {
+        if (n != 16) return 0;
+    } else {
+        if (n > 14) return 0; /* "::" stands for at least one group */
+        k = 16 - n;           /* zero bytes the gap stands for */
+        for (i = n - 1; i >= gap; --i) b[i + k] = b[i];
+        for (i = 0; i < k; ++i) b[gap + i] = 0;
+    }
+    for (i = 0; i < 16; ++i) out[i] = b[i];
+    return 1;
+}
 int inet_pton(int family, const char *text, void *out) {
+    if (family == AF_INET6) return __okay_parse_v6(text, (unsigned char *)out);
     if (family != AF_INET) {
-        *__okay_errno() = 97; /* EAFNOSUPPORT: IPv6 text is not done */
+        *__okay_errno() = 97; /* EAFNOSUPPORT */
         return -1;
     }
     return __okay_parse_v4(text, (unsigned char *)out);
@@ -145,21 +207,78 @@ in_addr_t inet_addr(const char *text) {
     if (!__okay_parse_v4(text, (unsigned char *)&a)) return INADDR_NONE;
     return a;
 }
+/* Four bytes as dotted decimal "a.b.c.d" (no terminating zero); returns the characters written. */
+static int __okay_put_v4(const unsigned char *b, char *out) {
+    int n = 0, i;
+    for (i = 0; i < 4; ++i) {
+        int v = b[i];
+        if (i) out[n++] = '.';
+        if (v >= 100) out[n++] = (char)('0' + v / 100);
+        if (v >= 10) out[n++] = (char)('0' + v / 10 % 10);
+        out[n++] = (char)('0' + v % 10);
+    }
+    return n;
+}
+/* IPv6 text in the recommended form (RFC 5952 section 4): lowercase hex, no leading zeros, the
+ * longest run of two or more zero groups (the first of equal runs) written "::", and an IPv4-mapped
+ * address (::ffff:0:0/96) with its last 32 bits dotted (section 5). */
+static const char *__okay_ntop6(const unsigned char *b, char *out, socklen_t size) {
+    char tmp[48];
+    int g[8];
+    int n = 0, i, best = -1, bestLen = 0;
+    static const char hex[] = "0123456789abcdef";
+    for (i = 0; i < 8; ++i) g[i] = (b[2 * i] << 8) | b[2 * i + 1];
+    for (i = 0; i < 8;) {
+        int j = i;
+        while (j < 8 && g[j] == 0) ++j;
+        if (j - i > bestLen) {
+            best = i;
+            bestLen = j - i;
+        }
+        i = j > i ? j : i + 1;
+    }
+    if (bestLen < 2) best = -1;
+    if (best == 0 && bestLen == 5 && g[5] == 0xffff) {
+        const char *p = "::ffff:";
+        while (*p) tmp[n++] = *p++;
+        n += __okay_put_v4(b + 12, tmp + n);
+    } else {
+        for (i = 0; i < 8; ++i) {
+            int shift, started = 0;
+            if (i == best) {
+                tmp[n++] = ':';
+                tmp[n++] = ':';
+                i += bestLen - 1;
+                continue;
+            }
+            if (i > 0 && !(best >= 0 && i == best + bestLen)) tmp[n++] = ':';
+            for (shift = 12; shift >= 0; shift -= 4) {
+                int d = (g[i] >> shift) & 15;
+                if (d || started || shift == 0) {
+                    tmp[n++] = hex[d];
+                    started = 1;
+                }
+            }
+        }
+    }
+    tmp[n++] = 0;
+    if ((socklen_t)n > size) {
+        *__okay_errno() = 28; /* ENOSPC */
+        return 0;
+    }
+    for (i = 0; i < n; ++i) out[i] = tmp[i];
+    return out;
+}
 const char *inet_ntop(int family, const void *addr, char *out, socklen_t size) {
     const unsigned char *b = (const unsigned char *)addr;
     char tmp[16];
     int n = 0, i;
+    if (family == AF_INET6) return __okay_ntop6(b, out, size);
     if (family != AF_INET) {
         *__okay_errno() = 97;
         return 0;
     }
-    for (i = 0; i < 4; ++i) {
-        int v = b[i];
-        if (i) tmp[n++] = '.';
-        if (v >= 100) tmp[n++] = (char)('0' + v / 100);
-        if (v >= 10) tmp[n++] = (char)('0' + v / 10 % 10);
-        tmp[n++] = (char)('0' + v % 10);
-    }
+    n += __okay_put_v4(b, tmp + n);
     tmp[n++] = 0;
     if ((socklen_t)n > size) {
         *__okay_errno() = 28; /* ENOSPC */

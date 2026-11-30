@@ -7,6 +7,7 @@
 // button that cycles views, a camera that swings back behind the car when you stop looking around, and one key that gets
 // in (a tap = driver, a short hold = passenger) and out. No code, constants or text from any game or engine.
 // Header only, free of <mutex>/<thread> (rule 21a).
+#include "okay/Input/TapHold.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -186,20 +187,9 @@ struct CameraRecentre {
 
 // ---- enter / exit key ------------------------------------------------------------------------------------------------ lint-allow: secret
 /// One key to get in and out: released before `holdTime` = driver (a tap); still held at `holdTime` = passenger. Each result
-/// is given once.
-struct EnterHold {
-    enum Result { Nothing, Driver, Passenger };
-    float held = 0.0f; bool down = false, fired = false;
-    Result Update(bool keyDown, float dt, float holdTime) {
-        Result r = Nothing;
-        if (keyDown) {
-            if (!down) { held = 0.0f; fired = false; }
-            held += dt;
-            if (!fired && held >= holdTime) { fired = true; r = Passenger; }
-        } else if (down && !fired) r = Driver;
-        down = keyDown;
-        return r;
-    }
+/// is given once. It is okay::TapHold (okay/Input/TapHold.hpp) with the vehicle's names for its two results.
+struct EnterHold : okay::TapHold {
+    static constexpr Result Driver = Tap, Passenger = Hold;
 };
 
 // ---- rebinding and conflicts -------------------------------------------------------------------------------------------

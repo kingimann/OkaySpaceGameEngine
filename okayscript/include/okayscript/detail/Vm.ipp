@@ -268,6 +268,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         }
                         if (selfClass.empty() && (scriptFunctionsFirst || !builtins.count(name)) && !natives.count(name)) {
                             auto f = functions.find(name);
+                            if (f != functions.end() && (std::size_t)argc > f->second->params.size()) {
+                                const std::size_t np = f->second->params.size();
+                                throw RuntimeError(name + "() takes " + std::to_string(np) + (np == 1 ? " value" : " values") +
+                                                   ", but this call gives it " + std::to_string(argc), in.d);
+                            }
                             if (f != functions.end()) {
                                 cc.fn = f->second;
                                 cc.epoch = callEpoch;

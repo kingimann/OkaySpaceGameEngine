@@ -919,11 +919,20 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             }
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
+            if (ok && !obj.IsObject() && base.find('.') == std::string::npos && Has(base)) {   // a script variable
+                V hostOut;
+                if (hooks && hooks->CallUnknown(*this, name, args, hostOut)) return hostOut;
+                throw RuntimeError("'" + method + "' isn't a method of " + base + " (" + detail::ValueKindName(obj) + ")", line);
+            }
         }
         if (Has(name)) {   // Action f = () => ...; f(); a local function; an event (`event Hit` ... Hit(3))
             const V held = Get(name);
             if (IsLambda(held)) return CallLambda(held, args, names);
             if (detail::IsCallableValue(held)) return CallValue(held, args, names);
+            V out;
+            if (!(hooks && hooks->CallUnknown(*this, name, args, out)))
+                throw RuntimeError("'" + name + "' is " + detail::ValueKindName(held) + ", not a function, so it can't be called", line);
+            return out;
         }
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;

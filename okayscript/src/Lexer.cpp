@@ -147,7 +147,25 @@ Token Lexer::InterpString() {
     Advance(); // '$'
     Advance(); // opening quote
     std::string s;
-    while (!AtEnd() && Peek() != '"') {
+    int hole = 0;   // inside a {expr}: text in quotes there belongs to the expression ($"{ok ? "yes" : "no"}")
+    while (!AtEnd() && (hole > 0 || Peek() != '"')) {
+        if (Peek() == '\n' && hole > 0) break;
+        if (hole > 0 && Peek() == '"') {   // a string inside the hole: copied as written, for the parser to read
+            s += Advance();
+            while (!AtEnd() && Peek() != '"' && Peek() != '\n') {
+                if (Peek() == '\\') s += Advance();
+                if (!AtEnd()) s += Advance();
+            }
+            if (AtEnd() || Peek() != '"') throw ScriptError("unterminated string", sl, sc);
+            s += Advance();
+            continue;
+        }
+        if (Peek() == '{') {
+            if (hole == 0 && Peek(1) == '{') { s += Advance(); s += Advance(); continue; }   // {{ stays literal
+            ++hole;
+        } else if (Peek() == '}' && hole > 0) {
+            --hole;
+        }
         char c = Advance();
         if (c == '\\' && !AtEnd()) {
             char e = Advance();

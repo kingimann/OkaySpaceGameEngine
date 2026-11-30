@@ -105,7 +105,7 @@ int main() {
     CHECK_EQ(Run("function early(n) { if (n > 0) { return \"pos\" } return \"not\" }\nprint(early(1), early(-1))"), std::string("pos not\n"));
     CHECK_EQ(Run("function f(a, b = 10) { return a + b }\nprint(f(1), f(1, 2))"), std::string("11 3\n"));
     CHECK_EQ(Run("function f(a, b) { return a - b }\nprint(f(b: 1, a: 10))"), std::string("9\n"));
-    CHECK_EQ(Run("function f(a) { return a }\nprint(f(1, 2, 3))"), std::string("1\n"));   // extra arguments are ignored
+    CHECK_EQ(Run("function f(a) { return a }\nprint(f(1, 2, 3))"), std::string("ERROR runtime 2: f() takes 1 value, but this call gives it 3"));   // extra arguments are an error (2026-11-30; they were ignored)
     CHECK_EQ(Run("function f(a, b) { return b }\nprint(f(1))"), std::string("0\n"));      // missing ones are 0
     CHECK_EQ(Run("function fact(n) { if (n <= 1) return 1; return n * fact(n - 1) }\nprint(fact(10))"), std::string("3628800\n"));
     CHECK_EQ(Run("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }\nprint(fib(20))"), std::string("6765\n"));

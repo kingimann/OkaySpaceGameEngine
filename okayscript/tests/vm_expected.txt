@@ -121,7 +121,7 @@ ERROR runtime 3: 'c' is const, so it can't change after it's set
 [c=1]
 #### error_line
 before
-ERROR runtime 3: call to undefined function 'x.Nope'
+ERROR runtime 3: 'Nope' isn't a method of x (a number)
 [s=0]
 #### throw_line
 1
@@ -313,7 +313,7 @@ none 0 0
 [s=ab]
 #### methods
 ABC bc
-ERROR runtime 3: call to undefined function 's.Nope'
+ERROR runtime 3: 'Nope' isn't a method of s (text)
 [s=abc]
 #### nested_lists
 [[1, 2], [3, [4, 5]]] 4 2

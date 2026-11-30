@@ -17,7 +17,7 @@ local Player = {
 function Player:on_start()
     Okay.log("Player (Lua) starts")
     Okay.Camera.follow(Okay.Objects.self())
-    Okay.Audio.play()
+    Okay.Audio.play("beep.wav")
     Okay.Inventory.add("wood", 2)
     Okay.Inventory.add("cloth", 1)
     Okay.Inventory.craft("torch")
@@ -44,7 +44,7 @@ end
 function Player:on_hit_begin(other)
     self.hits = self.hits + 1
     self.score = self.score + 10
-    Okay.Audio.play()
+    Okay.Audio.play("beep.wav")
 end
 
 function Player:on_timer()

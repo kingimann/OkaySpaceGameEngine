@@ -1,6 +1,6 @@
 # Player (visual script). On Start: camera follows, sound, wood + cloth, craft a torch, a timer (Delay), save and read back
-# a value, a crate from a prefab. On Update: count ticks, spin, Right arrow moves, animation "speed", the score on screen,
-# "ping" to Target every frame. On Collision: count the hits, add to the score, play the sound.
+# a value, a crate from a prefab, a part of the level added over a few frames. On Update: count ticks, spin, Right arrow
+# moves, animation "speed", the score on screen, "ping" to Target every frame. On Collision: count the hits, add to the score, play the sound.
 node 1 OnStart
 entry OnStart 1
 pos 1 40 40
@@ -32,8 +32,11 @@ default 10 0 3
 default 10 1 4
 default 10 2 0
 exec 9 0 10
+node 14 Fn.Okay.Scenes.add
+default 14 0 part.okayscene
+exec 10 0 14
 node 11 Delay 0.5
-exec 10 0 11
+exec 14 0 11
 node 12 Const true
 node 13 SetVar timer_fired
 exec 11 0 13

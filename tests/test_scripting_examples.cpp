@@ -21,6 +21,9 @@
 // The text scripts are written in the OkayEngine script API (docs/scripting/okay_api.md). A language whose build does not have
 // that API bound yet is reported as NOT RUN with the reason, plainly, and is not counted as a pass. The visual-script scene uses
 // the engine's own blocks and always runs.
+//
+// `test_scripting_examples --write-scenes` builds the six scene files with the engine (objects, components and the script files
+// of each folder) and saves them with SceneSerializer: the one place they are made, so they never drift from the scripts.
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "okay/Components/ScriptComponent.hpp"
@@ -30,12 +33,20 @@
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/TextRenderer.hpp"
 #include "okay/Components/Camera.hpp"
+#include "okay/Components/Crafting.hpp"
+#include "okay/Components/Light.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Physics/Collider3D.hpp"
+#include "okay/Physics/Rigidbody3D.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scripting/ScriptVM.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <functional>
+#include <sstream>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -127,11 +138,105 @@ void CheckPlayerScene(ExportedGame& g, const std::function<double(const char*)>&
     CHECK(g.scene.Find("Crate") != nullptr);         // an object from a prefab file
     CHECK(g.scene.Find("Part Floor") != nullptr);    // a scene part added over frames
 }
+
+// ---- --write-scenes: the scene files, built with the engine ----
+std::string ReadText(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+GameObject* Box(Scene& s, const char* name, Vec3 pos, Vec3 size, Color c) {
+    GameObject* g = s.CreateGameObject(name);
+    g->transform->SetPosition(pos);
+    g->transform->localScale = size;
+    auto* mr = g->AddComponent<MeshRenderer>();
+    mr->mesh = Mesh::FromName("Cube");
+    mr->color = c;
+    mr->wireframe = false;
+    return g;
+}
+// A script of the folder on an object: its text inside the scene (an exported game needs no script file) and its file name.
+void AddScript(GameObject* g, const fs::path& dir, const std::string& lang, const std::string& file) {
+    auto* sc = g->AddComponent<ScriptComponent>(lang);
+    std::string err;
+    if (!sc->LoadSource(ReadText(dir / file), &err)) std::fprintf(stderr, "  %s: %s\n", file.c_str(), err.c_str());
+    sc->SetPath(file);
+}
+void AddGraph(GameObject* g, const fs::path& dir, const std::string& file) {
+    auto* vc = g->AddComponent<VisualScriptComponent>();
+    std::string err;
+    if (!vc->LoadFromText(ReadText(dir / file), &err)) std::fprintf(stderr, "  %s: %s\n", file.c_str(), err.c_str());
+    vc->SetPath(file);
+}
+void AddWorld(Scene& s) {
+    GameObject* sun = s.CreateGameObject("Sun");
+    sun->transform->localRotation = Quat::Euler({50, -30, 0});
+    sun->AddComponent<Light>();
+    GameObject* cam = s.CreateGameObject("Main Camera");
+    cam->tag = "MainCamera";
+    cam->transform->SetPosition({0, 4, 12});
+    cam->transform->localRotation = Quat::Euler({-15, 0, 0});
+    cam->AddComponent<Camera>();
+    GameObject* ground = Box(s, "Ground", {0, -0.5f, 0}, {30, 1, 30}, {0.45f, 0.5f, 0.45f, 1});
+    ground->AddComponent<BoxCollider3D>();
+}
+bool WritePlayerScene(const fs::path& dir, const std::string& lang, const std::string& player, const std::string& target,
+                      const std::string& out) {
+    Scene s("Scripting example (" + lang + ")");
+    AddWorld(s);
+    GameObject* p = Box(s, "Player", {0, 2, 0}, {1, 1, 1}, {0.3f, 0.6f, 0.9f, 1});
+    p->AddComponent<Rigidbody3D>();
+    p->AddComponent<BoxCollider3D>();
+    p->AddComponent<AudioSource>()->clipPath = "beep.wav";
+    p->AddComponent<AnimStateMachine>();
+    p->AddComponent<Inventory>();
+    p->AddComponent<Crafting>()->AddRecipe("torch", 1, {{"wood", 1}, {"cloth", 1}});
+    GameObject* t = Box(s, "Target", {5, 0.5f, -2}, {1, 1, 1}, {0.9f, 0.4f, 0.3f, 1});
+    GameObject* score = s.CreateGameObject("Score");
+    score->transform->SetPosition({-4, 4, 0});
+    score->AddComponent<TextRenderer>()->text = "Score: 0";
+    if (lang == "visual") { AddGraph(p, dir, player); AddGraph(t, dir, target); }
+    else { AddScript(p, dir, lang, player); AddScript(t, dir, lang, target); }
+    std::string err;
+    const bool ok = SceneSerializer::SaveToFile(s, (dir / out).string(), &err);
+    std::printf("  wrote %s%s%s\n", (dir / out).string().c_str(), ok ? "" : ": ", err.c_str());
+    return ok;
+}
+bool WriteMixedScene(const fs::path& dir) {
+    Scene s("Scripting example (five languages)");
+    AddWorld(s);
+    struct R { const char* name; const char* lang; const char* file; };
+    float x = -6;
+    for (const R& r : {R{"Relay OkayScript", "okayscript", "relay.okay"}, R{"Relay Lua", "lua", "relay.lua"},
+                       R{"Relay JavaScript", "javascript", "relay.js"}, R{"Relay CSharp", "csharp", "Relay.cs"},
+                       R{"Relay Visual", "visual", "relay.okayvs"}}) {
+        GameObject* g = Box(s, r.name, {x, 0.5f, 0}, {1, 1, 1}, {0.5f, 0.5f, 0.8f, 1});
+        x += 3;
+        if (std::strcmp(r.lang, "visual") == 0) AddGraph(g, dir, r.file);
+        else AddScript(g, dir, r.lang, r.file);
+    }
+    std::string err;
+    const bool ok = SceneSerializer::SaveToFile(s, (dir / "mixed.okayscene").string(), &err);
+    std::printf("  wrote %s%s%s\n", (dir / "mixed.okayscene").string().c_str(), ok ? "" : ": ", err.c_str());
+    return ok;
+}
+int WriteScenes(const fs::path& root) {
+    bool ok = true;
+    ok &= WritePlayerScene(root / "okayscript", "okayscript", "player.okay", "target.okay", "okayscript.okayscene");
+    ok &= WritePlayerScene(root / "lua", "lua", "player.lua", "target.lua", "lua.okayscene");
+    ok &= WritePlayerScene(root / "javascript", "javascript", "player.js", "target.js", "javascript.okayscene");
+    ok &= WritePlayerScene(root / "csharp", "csharp", "Player.cs", "Target.cs", "csharp.okayscene");
+    ok &= WritePlayerScene(root / "visual", "visual", "player.okayvs", "target.okayvs", "visual.okayscene");
+    ok &= WriteMixedScene(root / "mixed");
+    return ok ? 0 : 1;
+}
 }
 
-int main() {
-    RUN_SUITE("scripting example scenes, run as an exported game (no editor) in every language");
+int main(int argc, char** argv) {
     const fs::path root = fs::path(OKAY_EXAMPLES_DIR) / "scripting";
+    if (argc > 1 && std::strcmp(argv[1], "--write-scenes") == 0) return WriteScenes(root);
+    RUN_SUITE("scripting example scenes, run as an exported game (no editor) in every language");
     int notRun = 0;
 
     struct Lang { const char* dir; const char* lang; };

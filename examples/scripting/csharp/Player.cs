@@ -18,7 +18,7 @@ public class Player
     {
         Okay.Log("Player (C#) starts");
         Okay.Camera.Follow(Okay.Objects.Self());
-        Okay.Audio.Play();
+        Okay.Audio.Play("beep.wav");
         Okay.Inventory.Add("wood", 2);
         Okay.Inventory.Add("cloth", 1);
         Okay.Inventory.Craft("torch");
@@ -45,7 +45,7 @@ public class Player
     {
         hits = hits + 1;
         score = score + 10;
-        Okay.Audio.Play();
+        Okay.Audio.Play("beep.wav");
     }
 
     void OnTimer()

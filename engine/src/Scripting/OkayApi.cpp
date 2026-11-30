@@ -42,8 +42,16 @@ std::vector<const ScriptApiEntry*> OkayApiEntries() {
 
 // ---- hooks ----
 std::string OkayApiHookFor(const std::string& ev, ApiCase c) {
+    std::string snake;
+    for (std::size_t i = 0; i < ev.size(); ++i) {   // "OnEnable" -> "on_enable"
+        const char ch = ev[i];
+        if (std::isupper((unsigned char)ch)) {
+            if (i > 0 && ev[i - 1] != '_') snake += '_';
+            snake += (char)std::tolower((unsigned char)ch);
+        } else snake += ch;
+    }
     for (const OkayApiHook& h : OkayApiHooks())
-        if (ev == h.event) return OkayApiCased(h.hook, c);
+        if (ev == h.event || snake == h.event) return OkayApiCased(h.hook, c);
     return ev;
 }
 
@@ -248,6 +256,18 @@ std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& src, const s
         }
     }
     return out;
+}
+
+bool RemovedApiNamesOk(const std::string& source, const std::string& language, std::string* error) {
+    const std::vector<ScriptDiagnostic> uses = FindRemovedApiUses(source, language);
+    if (uses.empty()) return true;
+    if (error) {
+        const ScriptDiagnostic& d = uses[0];
+        *error = "line " + std::to_string(d.line) + (d.column > 0 ? ", column " + std::to_string(d.column) : std::string()) +
+                 ": " + d.message;
+        if (uses.size() > 1) *error += " (and " + std::to_string(uses.size() - 1) + " more)";
+    }
+    return false;
 }
 
 // ---- setting lines ----

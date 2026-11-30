@@ -47,7 +47,8 @@ struct OkayApiHook {
 };
 const std::vector<OkayApiHook>& OkayApiHooks();
 /// The hook name a script defines for an engine event, in a language's case ("on_fixed_update" -> "on_step" /
-/// "OnStep" / "onStep"). For an event that is not in the table (a game's own event name), the name itself.
+/// "OnStep" / "onStep"); the event may also be written in PascalCase ("OnEnable" reads as "on_enable"). For an event
+/// that is not in the table (a game's own event name), the name itself.
 std::string OkayApiHookFor(const std::string& engineEvent, ApiCase c);
 /// True when `name` (in the language's case) is one of the API's hooks.
 bool IsOkayApiHook(const std::string& name, ApiCase c);
@@ -67,6 +68,8 @@ std::string RemovedApiMessage(const std::string& oldName, const OkayApiRemoved& 
 /// Scan a script's source (any of our languages: comments //, /* */, -- and --[[ ]], strings '', "", ``) for
 /// removed names and give one error per use with its line and column (1-based). `language` is the script language id.
 std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& source, const std::string& language);
+/// True when `source` uses no removed name; otherwise false with "line L, column C: <message> (and N more)" in `error`.
+bool RemovedApiNamesOk(const std::string& source, const std::string& language, std::string* error);
 
 /// A setting line ("// setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"..\" label=\"..\""), in the
 /// property registry's words. `ok` is false when the line is not a setting line.

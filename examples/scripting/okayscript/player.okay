@@ -16,7 +16,7 @@ var crate = 0
 function on_start() {
     Okay.log("Player (OkayScript) starts")
     Okay.Camera.follow(Okay.Objects.self())
-    Okay.Audio.play()
+    Okay.Audio.play("beep.wav")
     Okay.Inventory.add("wood", 2)
     Okay.Inventory.add("cloth", 1)
     Okay.Inventory.craft("torch")
@@ -43,7 +43,7 @@ function on_update(dt) {
 function on_hit_begin(other) {
     hits = hits + 1
     score = score + 10
-    Okay.Audio.play()
+    Okay.Audio.play("beep.wav")
 }
 
 function on_timer() {

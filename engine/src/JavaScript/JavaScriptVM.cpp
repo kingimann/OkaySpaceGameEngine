@@ -443,19 +443,7 @@ void InstallBindings(Impl& I, bool quiet) {
 
 // The hook a script defines for an engine event, camelCase ("Update" -> "onUpdate", "on_trigger_enter" ->
 // "onOverlapBegin"); a name that is no engine event (a message: Okay.Events.send("hurt", ...)) is used as it is.
-std::string HookFor(const std::string& event) {
-    std::string snake;
-    for (std::size_t i = 0; i < event.size(); ++i) {   // "OnEnable" -> "on_enable"
-        const char c = event[i];
-        if (std::isupper((unsigned char)c)) {
-            if (i > 0 && event[i - 1] != '_') snake += '_';
-            snake += (char)std::tolower((unsigned char)c);
-        } else snake += c;
-    }
-    for (const OkayApiHook& h : OkayApiHooks())
-        if (event == h.event || snake == h.event) return OkayApiCased(h.hook, ApiCase::Camel);
-    return event;
-}
+std::string HookFor(const std::string& event) { return OkayApiHookFor(event, ApiCase::Camel); }
 
 } // namespace
 
@@ -717,15 +705,7 @@ bool JavaScriptVM::Validate(const std::string& source, std::string* error) {
 }
 
 bool JavaScriptVM::RemovedNamesOk(const std::string& source, std::string* error) {
-    const std::vector<ScriptDiagnostic> uses = FindRemovedApiUses(source, kLanguage);
-    if (uses.empty()) return true;
-    if (error) {
-        const ScriptDiagnostic& d = uses[0];
-        *error = "line " + std::to_string(d.line) + (d.column > 0 ? ", column " + std::to_string(d.column) : std::string()) +
-                 ": " + d.message;
-        if (uses.size() > 1) *error += " (and " + std::to_string(uses.size() - 1) + " more)";
-    }
-    return false;
+    return RemovedApiNamesOk(source, kLanguage, error);
 }
 
 std::vector<ScriptDiagnostic> JavaScriptVM::ValidateAll(const std::string& source) {

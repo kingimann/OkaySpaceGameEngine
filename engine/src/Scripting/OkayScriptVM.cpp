@@ -3,7 +3,6 @@
 #include "okayscript/detail/Eval.ipp"   // the core's definitions, instantiated below for the engine's value
 #include "okay/Scripting/ScriptHotReload.hpp"
 #include "okayscript/Complete.hpp"
-#include <mutex>
 
 // The OkayScript language itself (parser, syntax tree, interpreter) is the engine-independent core in okayscript/.
 // This file instantiates it for vs::VsValue and adds what only the engine knows: scene names (Time.deltaTime,
@@ -591,8 +590,9 @@ std::vector<std::string> OkayScriptVM::CompletionsAt(const std::string& source, 
 }
 
 OkayScriptVM::OkayScriptVM() : m_impl(std::make_unique<Impl>()) {
-    static std::once_flag carrier;
-    std::call_once(carrier, [] { hotreload::RegisterStateCarrier("okayscript", CarryOkayScriptState); });
+    // once per process: a function-local static is initialised once (no <mutex>: MinGW win32 threads, rule 21a)
+    static const bool carrier = (hotreload::RegisterStateCarrier("okayscript", CarryOkayScriptState), true);
+    (void)carrier;
     m_impl->debugBridge.rt = &m_impl->rt;
     m_impl->RegisterBuiltins();
 }

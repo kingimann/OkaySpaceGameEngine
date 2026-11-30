@@ -15,7 +15,7 @@ var loaded = false;
 function onStart() {
     Okay.log("Player (JavaScript) starts");
     Okay.Camera.follow(Okay.Objects.self());
-    Okay.Audio.play();
+    Okay.Audio.play("beep.wav");
     Okay.Inventory.add("wood", 2);
     Okay.Inventory.add("cloth", 1);
     Okay.Inventory.craft("torch");
@@ -42,7 +42,7 @@ function onUpdate(dt) {
 function onHitBegin(other) {
     hits = hits + 1;
     score = score + 10;
-    Okay.Audio.play();
+    Okay.Audio.play("beep.wav");
 }
 
 function onTimer() {

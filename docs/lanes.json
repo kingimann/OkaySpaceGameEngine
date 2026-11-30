@@ -265,6 +265,7 @@
         "engine/src/UI/**",
         "engine/include/okay/Input/**",
         "engine/src/Input/**",
+        "okayinput/**",
         "engine/include/okay/Environment/**",
         "engine/include/okay/VisualScript/**",
         "engine/src/VisualScript/**",

@@ -1,7 +1,7 @@
 #include "okay/Input/Input.hpp"
 #include "okay/Math/Mathf.hpp"
 #include "okay/Input/Haptics.hpp"
-#include "okay/Core/Prefs.hpp"
+#include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
 #include <cctype>
 #include <cmath>
 
@@ -305,9 +305,9 @@ bool Input::TakeRumble(float& low, float& high, float& seconds, int player) {
 }
 
 namespace { int g_keysByPos = -1; }   // -1: not read from Prefs yet
-void Input::SetKeysByPosition(bool on) { g_keysByPos = on ? 1 : 0; Prefs::SetBool("input.keypos", on); }
+void Input::SetKeysByPosition(bool on) { g_keysByPos = on ? 1 : 0; okayinput::GetStorage().SetBool("input.keypos", on); }
 bool Input::KeysByPosition() {
-    if (g_keysByPos < 0) g_keysByPos = (Prefs::Has("input.keypos") && Prefs::GetBool("input.keypos")) ? 1 : 0;
+    if (g_keysByPos < 0) g_keysByPos = (okayinput::GetStorage().Has("input.keypos") && okayinput::GetStorage().GetBool("input.keypos")) ? 1 : 0;
     return g_keysByPos == 1;
 }
 

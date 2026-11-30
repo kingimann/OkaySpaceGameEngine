@@ -188,7 +188,7 @@ would help, nothing to rewrite). (`tests/ttf_refs.inc`, FreeType's rendering of 
   41 inputs compared).
 - Brand names used to describe a device or a service (DualShock, DualSense, Joy-Con, Xbox, Steam, PlayFab, Mixamo in
   import hints, Blender in import notes) are text only; no logo or controller button art was found (PlayStation
-  buttons are the words "Cross", "Circle", ... in `engine/src/Input/GamepadInfo.cpp:225`).
+  buttons are the words "Cross", "Circle", ... in `okayinput/src/GamepadInfo.cpp:225`).
 
 ### Method (2026-11-26)
 

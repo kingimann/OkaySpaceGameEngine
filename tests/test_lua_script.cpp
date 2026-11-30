@@ -532,7 +532,7 @@ return S
     CHECK(std::string(ScriptLanguageForExtension(".lua")) == "lua");
     CHECK(std::string(ScriptLanguageForExtension("LUA")) == "lua");
     CHECK(std::string(ScriptLanguageForExtension(".okay")) == "okayscript");
-    CHECK(std::string(ScriptLanguageForExtension(".cs")) == "cs");
+    CHECK(std::string(ScriptLanguageForExtension(".cs")) == "csharp");   // our own C# interpreter
 
     TEST_MAIN_RESULT();
 }

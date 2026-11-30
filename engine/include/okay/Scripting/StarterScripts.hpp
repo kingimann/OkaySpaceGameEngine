@@ -41,6 +41,25 @@ inline const char* StarterScriptSource(const std::string& lang) {
                "    Update(dt) {\n"
                "    }\n"
                "}\n";
+    // C# (our own interpreter on the typed pipeline, language "csharp"): a MonoBehaviour class; its
+    // public fields are the Inspector settings and the engine calls Start and Update by name.
+    if (lang == "csharp" || lang == "cs")
+        return "using UnityEngine;\n"
+               "\n"
+               "public class NewScript : MonoBehaviour\n"
+               "{\n"
+               "    public float speed = 1f;   // settings show in the Inspector\n"
+               "\n"
+               "    // Runs once, before the first frame.\n"
+               "    void Start()\n"
+               "    {\n"
+               "    }\n"
+               "\n"
+               "    // Runs every frame; Time.deltaTime is the time since the last frame.\n"
+               "    void Update()\n"
+               "    {\n"
+               "    }\n"
+               "}\n";
     return "// Runs once, before the first frame.\n"
            "void Start()\n"
            "{\n"

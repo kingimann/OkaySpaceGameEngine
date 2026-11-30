@@ -11,7 +11,7 @@
 #include "okay/Input/InputDebug.hpp"
 #include "okay/Input/Haptics.hpp"
 #include "okay/Input/Gestures.hpp"
-#include "okay/Core/Prefs.hpp"
+#include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
 #include "okay/Core/StringUtil.hpp"
 #include <algorithm>
 #include <cctype>
@@ -306,9 +306,9 @@ std::string GroupFor(const ActionSet& set, const InputBinding& b) {
 // "dead;curve;sensitivity;invertX;invertY", kept only when it differs from neutral.
 bool LoadResponse(const std::string& action, InputActions::Response& r) {
     const std::string key = "inputresp." + Lower(action);
-    if (!Prefs::Has(key)) return false;
+    if (!okayinput::GetStorage().Has(key)) return false;
     float v[3] = {0.0f, 1.0f, 1.0f}; int inv[2] = {0, 0};
-    const std::string t = Prefs::GetString(key);
+    const std::string t = okayinput::GetStorage().GetString(key);
     if (std::sscanf(t.c_str(), "%f;%f;%f;%d;%d", &v[0], &v[1], &v[2], &inv[0], &inv[1]) < 3) return false;
     r.deadzone = std::clamp(v[0], 0.0f, 0.95f); r.curve = std::clamp(v[1], 0.1f, 8.0f);
     r.sensitivity = std::clamp(v[2], 0.05f, 20.0f); r.invertX = inv[0] != 0; r.invertY = inv[1] != 0;
@@ -316,10 +316,10 @@ bool LoadResponse(const std::string& action, InputActions::Response& r) {
 }
 void SaveResponse(const std::string& action, const InputActions::Response& r) {
     const std::string key = "inputresp." + Lower(action);
-    if (r.deadzone == 0.0f && r.curve == 1.0f && r.sensitivity == 1.0f && !r.invertX && !r.invertY) { Prefs::Delete(key); return; }
+    if (r.deadzone == 0.0f && r.curve == 1.0f && r.sensitivity == 1.0f && !r.invertX && !r.invertY) { okayinput::GetStorage().Delete(key); return; }
     char buf[96];
     std::snprintf(buf, sizeof buf, "%g;%g;%g;%d;%d", r.deadzone, r.curve, r.sensitivity, r.invertX ? 1 : 0, r.invertY ? 1 : 0);
-    Prefs::SetString(key, buf);
+    okayinput::GetStorage().SetString(key, buf);
 }
 
 std::string Joined(const std::vector<InputBinding>& b) {
@@ -390,14 +390,14 @@ void LoadSaved(ActionSet& set, const std::string& only) {
     for (const ActionDef& d0 : set.Actions()) {
         if (!only.empty() && Lower(d0.name) != Lower(only)) continue;
         const std::string key = "input." + Lower(d0.name);
-        if (!Prefs::Has(key)) continue;
-        const std::vector<InputBinding> list = ParseList(Prefs::GetString(key));
+        if (!okayinput::GetStorage().Has(key)) continue;
+        const std::vector<InputBinding> list = ParseList(okayinput::GetStorage().GetString(key));
         if (list.empty()) continue;
         ApplyList(set, *set.FindNoCase(d0.name), list);
         fromOld.push_back(Lower(d0.name));
     }
-    if (!Prefs::Has("inputov.player0")) return;
-    const std::string text = Prefs::GetString("inputov.player0");
+    if (!okayinput::GetStorage().Has("inputov.player0")) return;
+    const std::string text = okayinput::GetStorage().GetString("inputov.player0");
     std::string mine;   // the lines this load applies
     std::size_t i = 0;
     while (i < text.size()) {
@@ -753,7 +753,7 @@ void InputActions::Reset(const std::string& name) {
     for (const ActionDef& d : t.Actions())
         if (name.empty() || Lower(d.name) == Lower(name)) {
             t.SetBindings(d.name, t.AuthoredBindings(d));
-            Prefs::Delete("input." + Lower(d.name));
+            okayinput::GetStorage().Delete("input." + Lower(d.name));
         }
     InputRuntime::SyncPlayer0();
     Save();
@@ -778,8 +778,8 @@ void InputActions::Save() {
         bool whole = true;
         for (const InputBinding& b : a.bindings) if (b.kind == InputBinding::Kind::None) whole = false;
         const std::string now = Joined(a.bindings);
-        if (!whole || now == Joined(a.defaults)) Prefs::Delete(key);
-        else Prefs::SetString(key, now);
+        if (!whole || now == Joined(a.defaults)) okayinput::GetStorage().Delete(key);
+        else okayinput::GetStorage().SetString(key, now);
     }
     InputRuntime::SyncPlayer0();
 }
@@ -809,15 +809,15 @@ bool InputActions::ImportBindings(const std::string& text) {
 }
 bool InputActions::SaveProfile(const std::string& profile) {
     if (profile.empty()) return false;
-    Prefs::SetString("inputprofile." + Lower(profile), ExportBindings());
+    okayinput::GetStorage().SetString("inputprofile." + Lower(profile), ExportBindings());
     return true;
 }
 bool InputActions::LoadProfile(const std::string& profile) {
     if (!HasProfile(profile)) return false;
-    return ImportBindings(Prefs::GetString("inputprofile." + Lower(profile)));
+    return ImportBindings(okayinput::GetStorage().GetString("inputprofile." + Lower(profile)));
 }
-bool InputActions::HasProfile(const std::string& profile) { return !profile.empty() && Prefs::Has("inputprofile." + Lower(profile)); }
-void InputActions::DeleteProfile(const std::string& profile) { Prefs::Delete("inputprofile." + Lower(profile)); }
+bool InputActions::HasProfile(const std::string& profile) { return !profile.empty() && okayinput::GetStorage().Has("inputprofile." + Lower(profile)); }
+void InputActions::DeleteProfile(const std::string& profile) { okayinput::GetStorage().Delete("inputprofile." + Lower(profile)); }
 
 bool InputActions::ApplyPreset(const std::string& preset) {
     const std::string p = Lower(preset);

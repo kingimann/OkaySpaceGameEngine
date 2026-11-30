@@ -235,7 +235,7 @@ Measurement (36 small files that use only `<cstdint>`, `<cstddef>`, `<cmath>`, `
 | `engine/include/okay/Components/Stance.hpp` | fails | not an address |
 | `engine/include/okay/Core/ClockCursor.hpp` | fails | okay/Core/ClockCursor.hpp:19: expected a type |
 | `engine/include/okay/Environment/Wind.hpp` | fails | okay/Math/Mathf.hpp:11: global initializer must be a constant |
-| `engine/include/okay/Input/InputBuffer.hpp` | fails | okay/Input/InputBuffer.hpp:14: expected ')' |
+| `okayinput/include/okay/Input/InputBuffer.hpp` | fails | okay/Input/InputBuffer.hpp:14: expected ')' |
 | `engine/include/okay/Math/Bounds.hpp` | fails | okay/Math/Mathf.hpp:11: global initializer must be a constant |
 | `engine/include/okay/Math/ColorSpace.hpp` | fails | cannot open include string |
 | `engine/include/okay/Math/Curves.hpp` | fails | cannot open include vector |
@@ -257,8 +257,8 @@ Measurement (36 small files that use only `<cstdint>`, `<cstddef>`, `<cmath>`, `
 | `engine/src/Crypto/ChaCha20.cpp` | fails | okay/Crypto/Sha256.hpp:62: expected ')' |
 | `engine/src/Crypto/Sha512.cpp` | fails | okay/Crypto/Sha256.hpp:62: expected ')' |
 | `engine/src/Crypto/Util.cpp` | fails | cannot open include CtAnnotate.hpp |
-| `engine/src/Input/GestureRecognizer.cpp` | fails | cannot open include string |
-| `engine/src/Input/PlayerInput.cpp` | fails | cannot open include array |
+| `okayinput/src/GestureRecognizer.cpp` | fails | cannot open include string |
+| `okayinput/src/PlayerInput.cpp` | fails | cannot open include array |
 | `engine/src/Optimize/LodGroup.cpp` | fails | cannot open include string |
 | `engine/src/Optimize/PortalCells.cpp` | fails | cannot open include string |
 | `engine/src/UI/FocusGraph.cpp` | fails | cannot open include vector |
@@ -310,7 +310,7 @@ Measurement, second run (the same 36 files as Round 18, same command, our own he
 | `engine/include/okay/Components/Stance.hpp` | compiles | (was "not an address") |
 | `engine/include/okay/Core/ClockCursor.hpp` | compiles | (was "expected a type") |
 | `engine/include/okay/Environment/Wind.hpp` | fails | `Vec2.hpp:15` `operator[]` |
-| `engine/include/okay/Input/InputBuffer.hpp` | compiles | (was "expected ')'", a default argument) |
+| `okayinput/include/okay/Input/InputBuffer.hpp` | compiles | (was "expected ')'", a default argument) |
 | `engine/include/okay/Math/Bounds.hpp` | fails | `Vec2.hpp:15` `operator[]` |
 | `engine/include/okay/Math/ColorSpace.hpp` | fails | cannot open include string |
 | `engine/include/okay/Math/Curves.hpp` | fails | cannot open include vector |
@@ -332,8 +332,8 @@ Measurement, second run (the same 36 files as Round 18, same command, our own he
 | `engine/src/Crypto/ChaCha20.cpp` | compiles | (was `Sha256.hpp:62` `volatile` cast) |
 | `engine/src/Crypto/Sha512.cpp` | compiles | (was `Sha256.hpp:62` `volatile` cast) |
 | `engine/src/Crypto/Util.cpp` | compiles | (was "cannot open include CtAnnotate.hpp": a quoted include in the main file is now looked up next to that file) |
-| `engine/src/Input/GestureRecognizer.cpp` | fails | cannot open include string |
-| `engine/src/Input/PlayerInput.cpp` | fails | cannot open include array |
+| `okayinput/src/GestureRecognizer.cpp` | fails | cannot open include string |
+| `okayinput/src/PlayerInput.cpp` | fails | cannot open include array |
 | `engine/src/Optimize/LodGroup.cpp` | fails | cannot open include string |
 | `engine/src/Optimize/PortalCells.cpp` | fails | cannot open include string |
 | `engine/src/UI/FocusGraph.cpp` | fails | cannot open include vector |
@@ -385,7 +385,7 @@ Measurement, third run (the same 36 files, same command, our own headers in `too
 | `engine/include/okay/Components/Stance.hpp` | compiles |  |
 | `engine/include/okay/Core/ClockCursor.hpp` | compiles |  |
 | `engine/include/okay/Environment/Wind.hpp` | compiles |  (new in Round 20) |
-| `engine/include/okay/Input/InputBuffer.hpp` | compiles |  |
+| `okayinput/include/okay/Input/InputBuffer.hpp` | compiles |  |
 | `engine/include/okay/Math/Bounds.hpp` | fails | okay/Math/Mat4.hpp:11: an aggregate default member initializer is not supported |
 | `engine/include/okay/Math/ColorSpace.hpp` | fails | cannot open include string |
 | `engine/include/okay/Math/Curves.hpp` | fails | cannot open include vector |
@@ -407,8 +407,8 @@ Measurement, third run (the same 36 files, same command, our own headers in `too
 | `engine/src/Crypto/ChaCha20.cpp` | compiles |  |
 | `engine/src/Crypto/Sha512.cpp` | compiles |  |
 | `engine/src/Crypto/Util.cpp` | compiles |  |
-| `engine/src/Input/GestureRecognizer.cpp` | fails | cannot open include string |
-| `engine/src/Input/PlayerInput.cpp` | fails | cannot open include array |
+| `okayinput/src/GestureRecognizer.cpp` | fails | cannot open include string |
+| `okayinput/src/PlayerInput.cpp` | fails | cannot open include array |
 | `engine/src/Optimize/LodGroup.cpp` | fails | cannot open include string |
 | `engine/src/Optimize/PortalCells.cpp` | fails | cannot open include string |
 | `engine/src/UI/FocusGraph.cpp` | fails | cannot open include vector |
@@ -482,7 +482,7 @@ Measurement, fourth run (the same 36 files, same command, our own headers in `to
 | `engine/include/okay/Components/Stance.hpp` | compiles |  |
 | `engine/include/okay/Core/ClockCursor.hpp` | compiles |  |
 | `engine/include/okay/Environment/Wind.hpp` | compiles |  |
-| `engine/include/okay/Input/InputBuffer.hpp` | compiles |  |
+| `okayinput/include/okay/Input/InputBuffer.hpp` | compiles |  |
 | `engine/include/okay/Math/Bounds.hpp` | compiles |  (new in Round 21) |
 | `engine/include/okay/Math/ColorSpace.hpp` | fails | unknown function Color (in ColorSpace::ParseHex/2) |
 | `engine/include/okay/Math/Curves.hpp` | compiles |  (new in Round 21) |
@@ -504,8 +504,8 @@ Measurement, fourth run (the same 36 files, same command, our own headers in `to
 | `engine/src/Crypto/ChaCha20.cpp` | compiles |  |
 | `engine/src/Crypto/Sha512.cpp` | compiles |  |
 | `engine/src/Crypto/Util.cpp` | compiles |  |
-| `engine/src/Input/GestureRecognizer.cpp` | fails | engine/src/Input/GestureRecognizer.cpp:45: expected a name |
-| `engine/src/Input/PlayerInput.cpp` | fails | cannot open include deque |
+| `okayinput/src/GestureRecognizer.cpp` | fails | okayinput/src/GestureRecognizer.cpp:45: expected a name |
+| `okayinput/src/PlayerInput.cpp` | fails | cannot open include deque |
 | `engine/src/Optimize/LodGroup.cpp` | fails | cannot open include cwctype |
 | `engine/src/Optimize/PortalCells.cpp` | fails | engine/src/Optimize/PortalCells.cpp:67: no matching constructor in vector<UVisPlane@@> |
 | `engine/src/UI/FocusGraph.cpp` | fails | okay/UI/FocusGraph.hpp:109: expected an expression |
@@ -537,7 +537,7 @@ Tried with `sh tools/okayms/build.sh` on branch `claude/okayms-3` (head 98e8a937
 How to try it by hand (host tool, POSIX; Wine only to run the result):
 
 1. `sh tools/okayms/build.sh` builds `tools/okayms/build/okay-cl` and runs every test (about 3 minutes). `test_round22` must print `tests 10, checks passed 168, failed 0` and `test_engine_link` must print `tests 2, checks passed 52, failed 0`.
-2. Compile one of the files that failed before: `printf '#include "okay/Math/ColorSpace.hpp"\n' > /tmp/w.cpp; tools/okayms/build/okay-cl /c /tmp/w.cpp /Fo/tmp/w.obj /I engine/include /I engine/src /I shared /I tools/okayms/stdinc`. No output and an object file means it compiled. The same for `shared/OkfDecode.hpp`, and for the `.cpp` files `engine/src/Input/GestureRecognizer.cpp`, `engine/src/Optimize/PortalCells.cpp`, `engine/src/UI/FocusGraph.cpp` (copy the file next to a temporary name if it includes a header by a quoted name).
+2. Compile one of the files that failed before: `printf '#include "okay/Math/ColorSpace.hpp"\n' > /tmp/w.cpp; tools/okayms/build/okay-cl /c /tmp/w.cpp /Fo/tmp/w.obj /I engine/include /I engine/src /I shared /I tools/okayms/stdinc`. No output and an object file means it compiled. The same for `shared/OkfDecode.hpp`, and for the `.cpp` files `okayinput/src/GestureRecognizer.cpp`, `engine/src/Optimize/PortalCells.cpp`, `engine/src/UI/FocusGraph.cpp` (copy the file next to a temporary name if it includes a header by a quoted name).
 3. Link and run a real engine file. After step 1 the test leaves `/tmp/okayms-el/okayrt.lib` and `/tmp/okayms-el/kernel32.lib`. Then: `for s in engine/src/Crypto/Sha512.cpp engine/src/Crypto/Blake2b.cpp engine/src/Crypto/ChaCha20.cpp engine/src/Crypto/Util.cpp tools/okayms/linktests/link_crypto.cpp; do tools/okayms/build/okay-cl /c /O2 /Fo/tmp/$(basename $s .cpp).obj $s /I tools/okayms/linktests /I engine/include /I engine/src /I shared /I tests /I tools/okayms/stdinc; done`, then `tools/okayms/build/okay-cl /ENTRY:mainCRTStartup /Fe/tmp/crypto.exe /tmp/Sha512.obj /tmp/Blake2b.obj /tmp/ChaCha20.obj /tmp/Util.obj /tmp/link_crypto.obj /tmp/okayms-el/okayrt.lib /tmp/okayms-el/kernel32.lib` and `wine /tmp/crypto.exe`. It prints the three digests and `23 checks, 0 failures`; the exit code is 0. The same program built by `x86_64-w64-mingw32-g++ -static` prints the same text.
 
 **The eight failures, one by one (cause found, then fixed, with a test):**
@@ -572,7 +572,7 @@ Measurement, fifth run (the same 36 files, same command, 2026-11-18). After Roun
 | `engine/include/okay/Components/Stance.hpp` | compiles |  |
 | `engine/include/okay/Core/ClockCursor.hpp` | compiles |  |
 | `engine/include/okay/Environment/Wind.hpp` | compiles |  |
-| `engine/include/okay/Input/InputBuffer.hpp` | compiles |  |
+| `okayinput/include/okay/Input/InputBuffer.hpp` | compiles |  |
 | `engine/include/okay/Math/Bounds.hpp` | compiles |  |
 | `engine/include/okay/Math/ColorSpace.hpp` | compiles |  |
 | `engine/include/okay/Math/Curves.hpp` | compiles |  |
@@ -598,8 +598,8 @@ Measurement, fifth run (the same 36 files, same command, 2026-11-18). After Roun
 | `engine/src/Crypto/ChaCha20.cpp` | compiles |  |
 | `engine/src/Crypto/Sha512.cpp` | compiles |  |
 | `engine/src/Crypto/Util.cpp` | compiles |  |
-| `engine/src/Input/GestureRecognizer.cpp` | compiles |  |
-| `engine/src/Input/PlayerInput.cpp` | fails | okay/Input/Input.hpp:367: global initializer must be a constant |
+| `okayinput/src/GestureRecognizer.cpp` | compiles |  |
+| `okayinput/src/PlayerInput.cpp` | fails | okay/Input/Input.hpp:367: global initializer must be a constant |
 | `engine/src/Optimize/LodGroup.cpp` | fails | cannot open include filesystem |
 | `engine/src/Optimize/PortalCells.cpp` | compiles |  |
 | `engine/src/UI/FocusGraph.cpp` | compiles |  |
@@ -1792,7 +1792,7 @@ Not done / unverified / differences (Round 45):
 - An implicit conversion from a pointer to an integer is accepted (how `s.erase(s.begin())` reached `erase(size_t)`); not changed this round.
 - The undeclared-call check is not made inside classes and template instances, and a call through ADL of a function declared after a template in another namespace is still "unknown function" (an older gap).
 - Found while scanning, not fixed: tests/test_wind_field.cpp fails one check at /O2 only (a wrong-code bug at /O2, not looked into); test_lightmap.cpp's colours are 0.7 off at every level; test_project_list.cpp finds a removed folder still there; test_user_reports.cpp crashes at exit at /O1 once; test_mesh_hash.cpp's speed check fails (okay-cl's code is slower); test_own_http.cpp's fuzz counts differ (random inputs); tests that need winhttp.dll, advapi32.dll or more kernel32 imports (test_account_data, the anticheat tests) were not linked (test_engine_link has no import libraries for them).
-- Main's compiler and this round's both fail engine/src/Input/PadRemap.cpp ("expected '('" at `Input::StickSettings StickWith(...)`, a nested class as a return type in an anonymous namespace) and Platform/OwnWin32.cpp (`XINPUT_CAPABILITIES` and `XINPUT_BATTERY_INFORMATION` missing from okay-ms's `<xinput.h>`); both files are new on main since Round 44.
+- Main's compiler and this round's both fail okayinput/src/PadRemap.cpp ("expected '('" at `Input::StickSettings StickWith(...)`, a nested class as a return type in an anonymous namespace) and Platform/OwnWin32.cpp (`XINPUT_CAPABILITIES` and `XINPUT_BATTERY_INFORMATION` missing from okay-ms's `<xinput.h>`); both files are new on main since Round 44.
 - Not run on Windows; only Wine. The suite was not run under okay-winrun.
 
 ### Running the test programs without Wine: okay-winrun (2026-11-29)

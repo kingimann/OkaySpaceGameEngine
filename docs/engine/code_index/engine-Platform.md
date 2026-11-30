@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 39 headers, 435 names.
+Back to the [code index](../code_index.md). 40 headers, 435 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -127,6 +127,12 @@ Back to the [code index](../code_index.md). 39 headers, 435 names.
 - `ReadPresence` function, line 163: ---- launcher side ---------------------------------------------------------
 - `TakeInviteRequests` function, line 184: Every game asking for the invite window (consumes the requests).
 - `PostJoin` function, line 197: Tell a running game to join 'link'.
+
+## `engine/include/okay/Platform/Gamepad.hpp`
+
+- `GamepadAxis` enum, line 16: ---- Game controllers ----------------------------------------------------------
+- `GamepadButton` enum, line 17
+- `Gamepad` class, line 22
 
 ## `engine/include/okay/Platform/Hardware.hpp`
 
@@ -412,46 +418,43 @@ Back to the [code index](../code_index.md). 39 headers, 435 names.
 
 ## `engine/include/okay/Platform/Platform.hpp`
 
-- `BackendKind` enum, line 26
-- `BackendName` function, line 28
-- `ParseBackendName` function, line 29
-- `IsCompiledIn` function, line 34: True when 'k' is compiled in on this build (not that a display exists).
-- `Default` function, line 36: The backend of this build. Null only on a platform with no backend written (e.g. macOS).
-- `Get` function, line 39: A backend by kind, or null when it is not compiled in. The instance lives for
-- `DefaultKind` function, line 40
-- `BackendsShutDown` function, line 44: True once a backend instance has been destroyed, which happens only at the very end of the process (static destruction after
-- `Key` enum, line 50: ---- Keys ------------------------------------------------------------------
-- `Mod` enum, line 70
-- `MouseButton` enum, line 72
-- `MouseMask` function, line 74: Bit for a MouseButton in the mask returned by Backend::MouseState.
-- `EventType` enum, line 77: ---- Events ----------------------------------------------------------------
-- `Event` struct, line 111
-- `ValidWindowExtent` function, line 140: A window width or height read from a config file: anything below 1 (zero, negative) or past
-- `FlashMode` enum, line 146: How a window asks for attention (task bar button flash). Stop ends a flash that is running.
-- `CursorShape` enum, line 149: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
-- `WindowDesc` struct, line 151
-- `GLAttributes` struct, line 164
-- `GLCurrent` struct, line 171: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
-- `Window` class, line 180
-- `SampleFormat` enum, line 251: ---- Audio -------------------------------------------------------------------
-- `AudioSpec` struct, line 256
-- `BytesPerSample` function, line 268
-- `AudioDevice` class, line 270
-- `DisplayInfo` struct, line 282: ---- Displays -----------------------------------------------------------------
-- `GamepadAxis` enum, line 293: ---- Game controllers ----------------------------------------------------------
-- `GamepadButton` enum, line 294
-- `Gamepad` class, line 299
-- `InitFlags` struct, line 349: ---- The backend ---------------------------------------------------------------
-- `Backend` class, line 353
-- `CpuCount` function, line 495: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
-- `SystemRamMB` function, line 496
-- `TicksMs` function, line 501: ---- Free functions on the default backend ------------------------------------
-- `TicksMs32` function, line 503: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
-- `PerfCounter` function, line 504
-- `PerfFrequency` function, line 505
-- `DelayMs` function, line 506
-- `WakeMainLoop` function, line 509: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
-- `Log` function, line 511: Log one line through the default backend (stderr when there is none).
+- `BackendKind` enum, line 27
+- `BackendName` function, line 29
+- `ParseBackendName` function, line 30
+- `IsCompiledIn` function, line 35: True when 'k' is compiled in on this build (not that a display exists).
+- `Default` function, line 37: The backend of this build. Null only on a platform with no backend written (e.g. macOS).
+- `Get` function, line 40: A backend by kind, or null when it is not compiled in. The instance lives for
+- `DefaultKind` function, line 41
+- `BackendsShutDown` function, line 45: True once a backend instance has been destroyed, which happens only at the very end of the process (static destruction after
+- `Key` enum, line 51: ---- Keys ------------------------------------------------------------------
+- `Mod` enum, line 71
+- `MouseButton` enum, line 73
+- `MouseMask` function, line 75: Bit for a MouseButton in the mask returned by Backend::MouseState.
+- `EventType` enum, line 78: ---- Events ----------------------------------------------------------------
+- `Event` struct, line 112
+- `ValidWindowExtent` function, line 141: A window width or height read from a config file: anything below 1 (zero, negative) or past
+- `FlashMode` enum, line 147: How a window asks for attention (task bar button flash). Stop ends a flash that is running.
+- `CursorShape` enum, line 150: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
+- `WindowDesc` struct, line 152
+- `GLAttributes` struct, line 165
+- `GLCurrent` struct, line 172: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
+- `Window` class, line 181
+- `SampleFormat` enum, line 252: ---- Audio -------------------------------------------------------------------
+- `AudioSpec` struct, line 257
+- `BytesPerSample` function, line 269
+- `AudioDevice` class, line 271
+- `DisplayInfo` struct, line 283: ---- Displays -----------------------------------------------------------------
+- `InitFlags` struct, line 298: ---- The backend ---------------------------------------------------------------
+- `Backend` class, line 302
+- `CpuCount` function, line 444: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
+- `SystemRamMB` function, line 445
+- `TicksMs` function, line 450: ---- Free functions on the default backend ------------------------------------
+- `TicksMs32` function, line 452: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
+- `PerfCounter` function, line 453
+- `PerfFrequency` function, line 454
+- `DelayMs` function, line 455
+- `WakeMainLoop` function, line 458: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
+- `Log` function, line 460: Log one line through the default backend (stderr when there is none).
 
 ## `engine/include/okay/Platform/PlayFab/PlayFab.hpp`
 

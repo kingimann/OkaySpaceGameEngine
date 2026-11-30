@@ -95,6 +95,7 @@ void Checker::CheckCall(Expr& e) {
         AsInvoke(e, nullptr);   // a variable or field holding a function
         return;
     }
+    if (cs_ && CheckCSharpCall(e)) return;
     if (inFieldInit_ && !e.object) { Error(e.loc, "A field's starting value can't call methods: set it up in Start()"); return; }
     // GetComponent<T>() (on this object or another)
     if (e.name == "GetComponent") { CheckGetComponent(e); return; }
@@ -407,6 +408,7 @@ void Checker::CheckNewCollection(Expr& e) {
 
 void Checker::CheckNew(Expr& e) {
     for (auto& a : e.args) CheckExpr(*a);
+    if (cs_ && CheckCSharpNew(e)) return;
     if (!e.typeArg.args.empty() || e.typeArg.name == "List" || e.typeArg.name == "Dictionary") { CheckNewCollection(e); return; }
     if (e.hasInit) { Error(e.loc, "{ ... } after new only fills a List: set the fields after new " + e.typeArg.name + "()"); return; }
     if (int ci = ClassIndex(e.typeArg.name); ci >= 0) { CheckNewObject(e, ci); return; }

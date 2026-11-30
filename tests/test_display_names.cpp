@@ -147,7 +147,7 @@ static void EveryPartHasARow() {
 
     const std::vector<MenuRow> rows = ReadMenuRows();
     int resolved = 0;
-    static const std::set<std::string> kNotParts = {"New Script...", "New Visual Script (nodes)"};
+    static const std::set<std::string> kNotParts = {"New Script...", "New C# Script...", "New Visual Script (nodes)"};
     for (const MenuRow& r : rows) {
         if (kNotParts.count(r.label)) continue;
         const dn::ComponentWords* w = dn::ForAnyName(r.label);

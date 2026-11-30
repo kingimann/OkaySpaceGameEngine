@@ -176,7 +176,7 @@ static void engineDiff(const char* driver, const char* engineFile, const char* e
 static void engineDiffFiles(const std::vector<const char*>& files) {
     const char* driver = files[0];
     const char* engineFile = files.size() > 1 ? files[1] : nullptr;
-    std::vector<std::string> inc = {"../../engine/include", "../../okayscript/include", "include"};
+    std::vector<std::string> inc = {"../../engine/include", "../../okayinput/include", "../../okayscript/include", "include"};
     std::vector<std::vector<unsigned char>> objs;
     for (const char* path : files) {
         okaycc::Diagnostics d;
@@ -209,7 +209,7 @@ static void engineDiffFiles(const std::vector<const char*>& files) {
         out.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
     }
     chmod((folder + "/ours").c_str(), 0755);
-    std::string gccCmd = "g++ -std=c++17 -O0 -w -I ../../engine/include -I ../../okayscript/include -o " + folder + "/gccb";
+    std::string gccCmd = "g++ -std=c++17 -O0 -w -I ../../engine/include -I ../../okayinput/include -I ../../okayscript/include -o " + folder + "/gccb";
     for (const char* f : files) gccCmd += std::string(" ") + f;
     gccCmd += " -lm >" + folder + "/gcc.txt 2>&1";
     if (std::system(gccCmd.c_str()) != 0) {
@@ -358,7 +358,7 @@ int main() {
         engineDiff("tests/progs_cpp_engine/dyntree_main.cpp", "../../engine/src/Physics/Core/DynamicTree.cpp");
         engineDiff("tests/progs_cpp_engine/spatialfx_main.cpp", "../../engine/src/Audio/SpatialFx.cpp");
         // Round 20: GestureRecognizer.cpp (if-condition declarations, remove_if and erase of a range).
-        engineDiff("tests/progs_cpp_engine/gesture_main.cpp", "../../engine/src/Input/GestureRecognizer.cpp");
+        engineDiff("tests/progs_cpp_engine/gesture_main.cpp", "../../okayinput/src/GestureRecognizer.cpp");
         engineDiff("tests/progs_cpp_engine/bc_main.cpp", "../../engine/src/Texture/Bc.cpp");
         // Round 21:
         engineDiff("tests/progs_cpp_engine/wav_main.cpp", "../../engine/src/Audio/WavDecoder.cpp");

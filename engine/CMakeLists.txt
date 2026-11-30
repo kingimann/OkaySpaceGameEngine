@@ -126,26 +126,7 @@ add_library(okay_engine
     src/Core/AssetDatabaseSearch.cpp
     src/Core/ThumbnailCache.cpp
     src/Core/Localization.cpp
-    src/Input/Input.cpp
-    src/Input/InputRecorder.cpp
-    src/Input/InputDebug.cpp
-    src/Input/Haptics.cpp
-    src/Input/GamepadInfo.cpp
-    src/Input/DeviceModel.cpp
-    src/Input/PadCapture.cpp
-    src/Input/PadRemap.cpp
-    src/Input/PadRemapEditor.cpp
-    src/Input/ControllerMapping.cpp
-    src/Input/PadProfiles.cpp
-    src/Input/ActionSet.cpp
-    src/Input/InputAsset.cpp
-    src/Input/PlayerInput.cpp
-    src/Input/InputRuntime.cpp
-    src/Input/ActionEditor.cpp
-    src/Input/InputActions.cpp
     src/Input/GameInput.cpp
-    src/Input/GestureRecognizer.cpp
-    src/Input/Gestures.cpp
     src/Input/TouchControls.cpp
     src/Core/DisplaySettings.cpp
     src/Core/DisplayModes.cpp
@@ -273,6 +254,7 @@ add_library(okay_engine
     src/Script/CheckerStatements.cpp
     src/Script/CheckerTypes.cpp
     src/Script/CheckerExpressions.cpp
+    src/Script/CheckerCSharp.cpp
     src/Script/Interpreter.cpp
     src/Script/EngineApi.cpp
     src/Script/EngineApi_Math.cpp
@@ -284,7 +266,9 @@ add_library(okay_engine
     src/Script/EngineApi_Input.cpp
     src/Script/EngineApi_Ui.cpp
     src/Script/EngineApi_Core.cpp
+    src/Script/EngineApi_CSharp.cpp
     src/Script/NextScriptVM.cpp
+    src/Script/CSharpScriptVM.cpp
     src/Lua/LuaCompiler.cpp
     src/Lua/LuaState.cpp
     src/Lua/LuaLibBase.cpp
@@ -443,7 +427,6 @@ add_library(okay_engine
     src/Core/AccessibilitySettings.cpp
     src/UI/FocusGraph.cpp
     src/UI/UIFocus.cpp
-    src/Input/RemapModel.cpp
     src/Render/ModelImport.cpp
     src/Render/MeshModifiers.cpp
     src/Render/MeshObj.cpp
@@ -889,6 +872,23 @@ if(OKAY_AC_RULES_KEYS)
 endif()
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_anticheat_includes.txt"
      CONTENT "$<JOIN:$<TARGET_PROPERTY:okay_anticheat,INCLUDE_DIRECTORIES>,\n>\n")
+
+# OkayInput core (okayinput/, docs/engine/input_plan.md section 7, stage 4): the input code is its own library, okay_input,
+# with no engine link. The engine links it PUBLIC, so okay/Input/... headers and every input call work as before, and fills
+# in its seams (okay/Input/InputHost.hpp: Prefs as storage, Paths for the per-user folder, Accessibility, okay::platform as
+# the controller source, the script UI's toast) in engine/src/Input/EngineInputHost.cpp. That file installs them before
+# main() from a static object nothing names, so it is compiled once here and handed to every program that links the engine
+# as an object of its own (INTERFACE source), which a linker never leaves out (an archive member nobody refers to would be).
+target_link_libraries(okay_engine PUBLIC okay_input)
+add_library(okay_input_host OBJECT src/Input/EngineInputHost.cpp)
+target_include_directories(okay_input_host PRIVATE $<TARGET_PROPERTY:okay_engine,INCLUDE_DIRECTORIES>)
+target_compile_definitions(okay_input_host PRIVATE $<TARGET_PROPERTY:okay_engine,COMPILE_DEFINITIONS>)
+target_compile_options(okay_input_host PRIVATE $<TARGET_PROPERTY:okay_engine,COMPILE_OPTIONS>)
+target_link_libraries(okay_input_host PRIVATE okay_input)
+if(_ac_pic)
+    set_target_properties(okay_input okay_input_host PROPERTIES POSITION_INDEPENDENT_CODE ON)   # as the engine (a shared player links them)
+endif()
+target_sources(okay_engine INTERFACE $<BUILD_INTERFACE:$<TARGET_OBJECTS:okay_input_host>>)
 
 # 1.1 Loop and time (docs/engine/loop_and_time.md): Time effects + clocks, Game pause reasons /
 # quit guard, the shared GameLoop driver, dice parser. Clock.hpp and RandomExtras'

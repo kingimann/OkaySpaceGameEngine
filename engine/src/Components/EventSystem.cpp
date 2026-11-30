@@ -7,6 +7,7 @@
 #include "okay/Components/UIRangeSlider.hpp"
 #include "okay/Components/UIDraggable.hpp"
 #include "okay/Components/UIWidgetUtil.hpp"   // FireUIEvent (and ScriptComponent)
+#include "okay/Components/UITouchScroll.hpp"   // UIMinTouchTargetDp
 #include "okay/Input/InputActions.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Core/Log.hpp"
@@ -139,6 +140,7 @@ void EventSystem::Update(float) {
     if (!sc) return;
     Scene::worldPointerFilter = &UIBlocksWorldPointer;
     if (SceneEventSystem(*sc) != this) return;   // a second Event System does nothing (the Inspector warns)
+    UIMinTouchTargetDp() = minTouchTarget > 0.0f ? minTouchTarget : 0.0f;   // the buttons' and toggles' finger reach
     Pump(*sc, Input::MousePosition(), Input::GetMouseButton(0), Input::GetMouseButtonDown(0));
     const bool cancel = Input::GetKeyDown(static_cast<char>(27)) || Input::GetGamepadButtonDown(1) ||
                         (ActionDefined(cancelAction) && InputActions::Down(cancelAction));

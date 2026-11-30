@@ -11,7 +11,8 @@ namespace okay {
 /// sibling UI widget (button, panel, image, slider, …) for `delay` seconds —
 /// the classic "what does this do?" hint. Add it to any GameObject that already
 /// carries a screen-space UI component; the tooltip uses that widget's rect for
-/// the hover test. Rendered by the editor (Game view) and the built game.
+/// the hover test. Rendered by the editor (Game view) and the built game. On a
+/// touch screen it shows while a finger is held on the widget for `delay` seconds.
 class UITooltip : public Behaviour {
 public:
     std::string text = "Tooltip";

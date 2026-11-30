@@ -61,6 +61,20 @@ bool DevEmuRenderSize(float canvasW, float canvasH, float framebufferScale, int&
 /// Which of the editor's 3D view textures the device being drawn uses (1 = the Game view's; extra devices 4, 5, 6).
 int DevEmuRenderSlot();
 
+// ---- the UI editor (the Scene window's UI view and the UI tab) ----
+/// The UI view draws the game screen at `sp`..`se` (after its zoom). With a device picked, Begin makes the engine's screen facts
+/// the device's for the drawing and the editing (UICanvas size, DPI, orientation and theme, UISafeInsets, no keyboard), so
+/// anchors, Safe Area containers and Constant Physical Size canvases lay out as on the phone; End puts back what was there.
+/// False (nothing changed) with no device.
+bool DevEmuUIEditBegin(ImVec2 sp, ImVec2 se);
+void DevEmuUIEditEnd();
+/// Between Begin and End: the device's body behind the screen, and over the UI its rounded corners, cut-out, status bar, home
+/// bar and the safe-area tint.
+void DevEmuUIEditBody(ImDrawList* dl);
+void DevEmuUIEditOverlay(ImDrawList* dl);
+/// The UI view's toolbar part: the device dropdown and the rotate button. True while a device is picked.
+bool DevEmuUIEditToolbar();
+
 // ---- the frame loop ----
 /// The mouse as a finger: turn this frame's pointer (game pixels, the buttons pressed on the Game view) into touch
 /// events, and rewrite the mouse the game sees as a phone's (no hover, the left button while a finger is down).

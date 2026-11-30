@@ -3,6 +3,7 @@
 // lift, drags don't click, finger drag-scroll and fling in scroll views and lists).
 #include "test_framework.hpp"
 #include "okay/Components/UINavigation.hpp"
+#include "okay/Platform/Mobile.hpp"
 #include <Okay.hpp>
 #include <vector>
 
@@ -105,9 +106,9 @@ int main() {
         Frame(s, {{2, 2, {120, 110}}}, {120, 110}, 0);
         CHECK(!b->WasClicked());
 
-        Frame(s, {{3, 0, {120, 110}}}, {120, 110}, 1);        // down on it, lifted elsewhere
-        Frame(s, {{3, 1, {125, 112}}}, {500, 500}, 1);
-        Frame(s, {{3, 2, {125, 112}}}, {500, 500}, 0);
+        Frame(s, {{3, 0, {120, 110}}}, {120, 110}, 1);        // down on it, lifted elsewhere (the finger moves, the mouse with it)
+        Frame(s, {{3, 1, {500, 500}}}, {500, 500}, 1);
+        Frame(s, {{3, 2, {500, 500}}}, {500, 500}, 0);
         CHECK(!b->WasClicked());
 
         Frame(s, {}, {120, 110}, 1);                          // the mouse still clicks on press
@@ -124,6 +125,128 @@ int main() {
         Frame(s, {{5, 2, {110, 310}}}, {110, 310}, 0);
         CHECK(t->on != was);
         Frame(s);
+    }
+
+    // ---- Multi-touch: each button and toggle follows its own finger; nothing stays pressed (mobile UI, 2026-11-30) ----
+    {
+        Scene s("multi");
+        UIButton* a = Button(s, nullptr, "a", {100, 100});
+        UIButton* b = Button(s, nullptr, "b", {400, 100});
+        auto* t1 = s.CreateGameObject("t1")->AddComponent<UIToggle>(); t1->position = {100, 300};
+        auto* t2 = s.CreateGameObject("t2")->AddComponent<UIToggle>(); t2->position = {400, 300};
+        s.Start();
+        Frame(s);
+
+        // Two thumbs land on two buttons (the OS's mouse follows the first): both are pressed, no hover-only state.
+        Frame(s, {{1, 0, {120, 110}}, {2, 0, {420, 110}}}, {120, 110}, 1);
+        CHECK(a->IsPressed() && b->IsPressed());
+        CHECK(!a->WasClicked() && !b->WasClicked());
+        // The second finger lifts first: only its button fires; the first stays pressed.
+        Frame(s, {{2, 2, {420, 110}}}, {120, 110}, 1);
+        CHECK(b->WasClicked() && !a->WasClicked());
+        CHECK(a->IsPressed() && !b->IsPressed());
+        Frame(s, {{1, 2, {120, 110}}}, {120, 110}, 0);
+        CHECK(a->WasClicked());
+        Frame(s);
+        CHECK(!a->IsPressed() && !b->IsPressed());
+
+        // A finger that slides from one button onto the other presses neither (a drag) and fires neither.
+        Frame(s, {{3, 0, {120, 110}}}, {120, 110}, 1);
+        Frame(s, {{3, 1, {420, 110}}}, {420, 110}, 1);
+        CHECK(!a->IsPressed() && !b->IsPressed());
+        Frame(s, {{3, 2, {420, 110}}}, {420, 110}, 0);
+        CHECK(!a->WasClicked() && !b->WasClicked());
+        Frame(s);
+
+        // The touch list is dropped without a lift (the app went to the background): no stuck press, no click.
+        Frame(s, {{4, 0, {120, 110}}}, {120, 110}, 1);
+        CHECK(a->IsPressed());
+        Input::FeedTouch(4, 2, {120, 110});
+        Input::ClearTypedText(); Input::ClearTypedText();      // gone, never seen as Ended by the button
+        Frame(s);
+        CHECK(!a->IsPressed() && !a->WasClicked());
+
+        // A very quick tap (down and up inside one frame) still fires.
+        Frame(s, {{5, 0, {120, 110}}, {5, 2, {120, 110}}}, {120, 110}, 0);
+        CHECK(a->WasClicked());
+        Frame(s);
+
+        // Two fingers flip two toggles at once.
+        const bool on1 = t1->on, on2 = t2->on;
+        Frame(s, {{6, 0, {110, 310}}, {7, 0, {410, 310}}}, {110, 310}, 1);
+        Frame(s, {{6, 2, {110, 310}}, {7, 2, {410, 310}}}, {110, 310}, 0);
+        CHECK(t1->on != on1 && t2->on != on2);
+        Frame(s);
+    }
+
+    // ---- Touch targets: a small control takes a finger close to it; the mouse gets no extra reach ----
+    {
+        Scene s("targets");
+        UIButton* small = Button(s, nullptr, "small", {100, 100}, {20, 20});
+        UIButton* left = Button(s, nullptr, "left", {300, 100}, {20, 20});
+        UIButton* right = Button(s, nullptr, "right", {322, 100}, {20, 20});   // 2 px apart: their margins overlap
+        s.Start();
+        Frame(s);
+        CHECK_NEAR(UIMinTouchTargetDp(), 44.0f, 1e-4f);
+        // A desktop (no device orientation): 1 px per dp, a 20 px button reaches 12 px around itself for a finger.
+        Frame(s, {{1, 0, {130, 110}}}, {130, 110}, 1);        // 10 px right of it
+        Frame(s, {{1, 2, {130, 110}}}, {130, 110}, 0);
+        CHECK(small->WasClicked());
+        Frame(s);
+        Frame(s, {{2, 0, {135, 110}}}, {135, 110}, 1);        // 15 px: too far
+        Frame(s, {{2, 2, {135, 110}}}, {135, 110}, 0);
+        CHECK(!small->WasClicked());
+        Frame(s);
+        Frame(s, {}, {130, 110}, 1);                          // the mouse 10 px off: no click
+        CHECK(!small->WasClicked());
+        Frame(s);
+        // A finger on `right` (inside its own shape, inside `left`'s margin too): only `right` fires, whatever order they update in.
+        Frame(s, {{3, 0, {325, 110}}}, {325, 110}, 1);
+        Frame(s, {{3, 2, {325, 110}}}, {325, 110}, 0);
+        CHECK(right->WasClicked() && !left->WasClicked());
+        Frame(s);
+        Frame(s, {{4, 0, {317, 110}}}, {317, 110}, 1);        // inside `left`: only `left`
+        Frame(s, {{4, 2, {317, 110}}}, {317, 110}, 0);
+        CHECK(left->WasClicked() && !right->WasClicked());
+        Frame(s);
+        // On a phone the margin is in real size: 480 dpi = 3 px per dp, so 44 dp = 132 px; a 20 px button reaches 56 px.
+        UICanvas::Orientation() = 0; UICanvas::Dpi() = 480.0f;
+        Frame(s, {{5, 0, {160, 110}}}, {160, 110}, 1);        // 40 px right of it
+        Frame(s, {{5, 2, {160, 110}}}, {160, 110}, 0);
+        CHECK(small->WasClicked());
+        Frame(s);
+        // Off (0): the shape only.
+        UIMinTouchTargetDp() = 0.0f;
+        Frame(s, {{6, 0, {125, 110}}}, {125, 110}, 1);
+        Frame(s, {{6, 2, {125, 110}}}, {125, 110}, 0);
+        CHECK(!small->WasClicked());
+        Frame(s);
+        UIMinTouchTargetDp() = 44.0f;
+        UICanvas::Orientation() = -1; UICanvas::Dpi() = 96.0f;
+        // The pure rule: no margin for a control already big enough, half the shortfall on each side otherwise.
+        CHECK_NEAR(UITouchReachPx({100, 40}, 44, 1).x, 0.0f, 1e-4f);
+        CHECK_NEAR(UITouchReachPx({100, 40}, 44, 1).y, 2.0f, 1e-4f);
+        CHECK_NEAR(UITouchReachPx({10, 10}, 48, 2.0f).x, 43.0f, 1e-4f);
+        CHECK_NEAR(UITouchReachPx({10, 10}, 0, 2.0f).x, 0.0f, 1e-4f);
+    }
+
+    // ---- Text fields: a phone's on-screen keyboard follows the focus; only changes are sent ----
+    {
+        mobile::DesktopServices& d = mobile::Desktop();
+        mobile::SetServices(nullptr);
+        const int calls = d.keyboardCalls;
+        UIKeyboardFollower k;
+        CHECK(!k.Step(false));                                // nothing focused, nothing asked
+        CHECK(k.Step(true));                                  // a field took the focus: shown
+        CHECK(d.keyboardVisible && mobile::KeyboardWanted());
+        CHECK(!k.Step(true));                                 // still focused: not asked again
+        CHECK(d.keyboardCalls == calls + 1);
+        CHECK(k.Step(false));                                 // focus left every field: hidden
+        CHECK(!d.keyboardVisible && !mobile::KeyboardWanted());
+        mobile::ShowKeyboard();                               // a script's own Device.ShowKeyboard ...
+        CHECK(!k.Step(false));                                // ... is left alone while no field is focused
+        CHECK(mobile::KeyboardWanted());
+        mobile::HideKeyboard();
     }
 
     // ---- Scroll view: a finger drags the content, a flick glides, bars are excluded ----

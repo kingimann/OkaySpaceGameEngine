@@ -2321,6 +2321,8 @@ int main(int argc, char** argv) {
         const bool gameModal = invModal || okay::Game::Paused() || okay::SettingsScreen::AnyOpen(&scene);
         Input::SetUICaptured(gameModal || okay::GameInputBlocked(&scene, (unsigned)okay::GameInputMask::World));
         Input::SetTextFocused(okay::GameInputBlocked(&scene, (unsigned)okay::GameInputMask::Text));   // typing in a field does not also move the player
+        static okay::UIKeyboardFollower s_keyboard;   // a phone's on-screen keyboard opens for the focused field (UIInputField.hpp)
+        s_keyboard.Step(Input::TextFocused());
 
         // Apply the game's requested cursor state.
         static Vec2 s_virtualMouse{0, 0};

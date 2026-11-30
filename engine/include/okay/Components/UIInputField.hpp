@@ -11,9 +11,25 @@
 #include "okay/Core/Clipboard.hpp"
 #include "okay/Core/Localization.hpp"
 #include "okay/Core/Utf8.hpp"
+#include "okay/Platform/Mobile.hpp"   // ShowKeyboard / HideKeyboard: the phone keyboard follows the focused field
 #include <string>
 
 namespace okay {
+
+/// A phone's on-screen keyboard follows the game's text focus: when a field takes the focus the keyboard is shown, when no field
+/// has it any more it is hidden (okay::mobile::ShowKeyboard / HideKeyboard: Android's InputMethodManager, iOS's first responder,
+/// the editor simulator's keyboard; a desktop does nothing). Only the changes are sent, so a script's own Device.ShowKeyboard is
+/// left alone while no field is focused. The player calls Step once a frame after Input::SetTextFocused.
+struct UIKeyboardFollower {
+    bool last = false;
+    /// True when it asked the platform this frame.
+    bool Step(bool textFocused) {
+        if (textFocused == last) return false;
+        last = textFocused;
+        if (textFocused) mobile::ShowKeyboard(); else mobile::HideKeyboard();
+        return true;
+    }
+};
 
 /// A screen-space text input box. Click it to focus, then
 /// type — characters come from the OS text-input event so uppercase, symbols

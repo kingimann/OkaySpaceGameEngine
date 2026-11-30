@@ -1531,4 +1531,79 @@ void DevEmuSimulatorSidePanel(bool playing) {
     if (ch) DevEmuSave();
 }
 
+// ---- the UI editor (the Scene window's UI view and the UI tab; called by editor/main.cpp's DrawViewport) ----
+// Kept in this one block so the simulator's own code above stays as it is. The UI view lays the game's UI out on the picked
+// device's screen: its safe area, density and orientation are the engine's screen facts while the view is drawn and edited, and
+// its frame, rounded corners, cut-out and bars are drawn over it, so a layout made here is what the phone shows.
+namespace {
+struct UIEditSaved {
+    bool on = false;
+    okay::UISafeInsetFractions insets;
+    float w = 0.0f, h = 0.0f, dpi = 96.0f, keyboard = 0.0f;
+    int orientation = -1;
+    bool dark = false;
+};
+UIEditSaved s_uiEdit;
+Drawing s_uiDraw;
+} // namespace
+
+bool DevEmuUIEditBegin(ImVec2 sp, ImVec2 se) {
+    const dm::DeviceSpec* d = Device();
+    if (!d || s_uiEdit.on || se.x - sp.x < 1.0f || se.y - sp.y < 1.0f) return false;
+    int w = 0, h = 0;
+    dm::ScreenPixels(*d, s_set.orientation, w, h);
+    if (w <= 0 || h <= 0) return false;
+    dm::Placement p;
+    p.screen = dm::Box{sp.x, sp.y, se.x - sp.x, se.y - sp.y};
+    p.scale = p.screen.w / (float)w;   // view units per device pixel, the UI view's zoom included
+    s_uiDraw = Drawing{d, s_set.orientation, p, 1};
+    s_uiEdit = UIEditSaved{true, okay::UISafeInsets(), okay::UICanvas::Width(), okay::UICanvas::Height(), okay::UICanvas::Dpi(),
+                           okay::UICanvas::KeyboardHeight(), okay::UICanvas::Orientation(), okay::UICanvas::DarkTheme()};
+    const dm::ScreenReport r = dm::MakeScreenReport(*d, s_set.orientation, p, 0.0f, s_set.darkTheme);   // no keyboard while editing
+    okay::UICanvas::Set(r.width, r.height);
+    okay::UICanvas::Dpi() = r.dpi;
+    okay::UICanvas::Orientation() = r.orientation;
+    okay::UICanvas::KeyboardHeight() = 0.0f;
+    okay::UICanvas::DarkTheme() = r.darkTheme;
+    okay::UISafeInsets() = okay::UISafeInsetFractions{r.safe.left, r.safe.top, r.safe.right, r.safe.bottom};
+    return true;
+}
+
+void DevEmuUIEditEnd() {
+    if (!s_uiEdit.on) return;
+    okay::UISafeInsets() = s_uiEdit.insets;
+    okay::UICanvas::Set(s_uiEdit.w, s_uiEdit.h);
+    okay::UICanvas::Dpi() = s_uiEdit.dpi;
+    okay::UICanvas::Orientation() = s_uiEdit.orientation;
+    okay::UICanvas::KeyboardHeight() = s_uiEdit.keyboard;
+    okay::UICanvas::DarkTheme() = s_uiEdit.dark;
+    s_uiEdit.on = false;
+}
+
+void DevEmuUIEditBody(ImDrawList* dl) {
+    if (s_uiEdit.on && dl) df::DrawBody(dl, *s_uiDraw.dev, s_uiDraw.o, s_uiDraw.place);
+}
+
+void DevEmuUIEditOverlay(ImDrawList* dl) {
+    if (!s_uiEdit.on || !dl) return;
+    df::Look look = MakeLook();
+    look.safeArea = true;   // the UI view always shows what the phone covers (its own "Safe area" guide switch hides the outline)
+    df::DrawOverlay(dl, *s_uiDraw.dev, s_uiDraw.o, s_uiDraw.place, look);
+}
+
+bool DevEmuUIEditToolbar() {
+    const dm::DeviceSpec* d = Device();
+    ImGui::SetNextItemWidth(150);
+    if (BeginDropdown("##uidevice", d ? d->name.c_str() : "Device: off")) { DeviceMenu(); ImGui::EndCombo(); }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lay the UI out on a phone or tablet: its resolution, density, safe area, notch and rounded corners.\n"
+                          "The same device as the Game view and the Simulator.");
+    d = Device();
+    if (!d) return false;
+    ImGui::SameLine();
+    if (IconButton("##uidevrot", TbIcon::Rotate, "Turn the device a quarter (right-click: the other way)")) TurnNext(false);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) TurnNext(true);
+    return true;
+}
+
 } // namespace oked

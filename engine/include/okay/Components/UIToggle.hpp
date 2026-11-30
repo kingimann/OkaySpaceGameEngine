@@ -6,6 +6,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIToLocal
+#include "okay/Components/UITouchScroll.hpp"    // UITouchPress: each toggle follows its own finger
 #include "okay/Render/Color.hpp"
 #include "okay/Math/Vec2.hpp"
 #include "okay/Input/Input.hpp"
@@ -73,6 +74,12 @@ public:
         return p.x >= o.x && p.y >= o.y &&
                p.x <= o.x + sz.x && p.y <= o.y + sz.y;
     }
+    /// A finger at `sp` is close enough to flip it: within the touch-target margin (UIMinTouchTargetDp) of a small toggle.
+    bool TouchNear(const Vec2& sp) const {
+        Vec2 o, sz;
+        const Vec2 p = UIControlPoint(gameObject, anchor, position, size, sp, o, sz);
+        return UITouchNear(gameObject, p, o, sz);
+    }
 
     bool interactable = true;   // when false: greyed out, ignores clicks
     /// Switch-knob animation speed (units/sec); 0 = snap. The renderer reads
@@ -81,17 +88,18 @@ public:
 
     void Update(float dt) override {
         if (interactable) {
-            Vec2 m = Input::MousePosition();
-            m_hover = Contains(m);
-            if (m_hover && Input::GetMouseButtonDown(0)) {
-                if (Input::PointerIsTouch()) m_tapArmed = true;   // a finger flips it on lift, unless it drags
-                else Toggle();
-            } else if (m_tapArmed) {
-                if (Input::TouchDragging() || !Input::PointerIsTouch()) m_tapArmed = false;
-                else if (Input::GetMouseButtonUp(0)) { m_tapArmed = false; if (m_hover) Toggle(); }
+            if (Input::PointerIsTouch() || m_touch.tracking) {   // a finger flips it on lift, unless it drags; no hover
+                const UITouchPress::Step st = m_touch.Update(this, [this](const Vec2& p) { return Contains(p); },
+                                                             [this](const Vec2& p) { return TouchNear(p); });
+                m_hover = false;
+                if (st == UITouchPress::Step::Tap) Toggle();
+            } else {
+                m_hover = Contains(Input::MousePosition());
+                if (m_hover && Input::GetMouseButtonDown(0)) Toggle();
             }
         } else {
-            m_hover = m_tapArmed = false;
+            m_hover = false;
+            m_touch.Reset();
         }
         float target = on ? 1.0f : 0.0f;          // ease the knob toward its state
         if (animSpeed <= 0.0f) { m_anim = target; return; }
@@ -128,7 +136,7 @@ private:
         for (auto* t : RadioGroupMembers()) if (t != this) t->on = false;
     }
     bool m_hover = false;
-    bool m_tapArmed = false;   // a finger went down on it; flips when lifted without dragging
+    UITouchPress m_touch;      // the finger on it (flips when lifted without dragging)
     bool m_focused = false;
     float m_anim = 0.0f;
 };

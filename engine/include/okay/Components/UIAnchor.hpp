@@ -59,6 +59,15 @@ struct UICanvas {
 /// canvases are unaffected — they already scale with the reference resolution.
 inline float& UIResolutionScale() { static float s = 1.0f; return s; }
 
+/// Screen (canvas) pixels per 1/referenceDpi inch, for UI that keeps the same physical size on every screen (Canvas's Constant
+/// Physical Size, the touch-target size). On a phone or tablet, one that reports its orientation (the platform layer or the
+/// editor's simulator sets UICanvas::Orientation), it is UICanvas::Dpi() / referenceDpi. A desktop window has no size we trust
+/// (the reader sits further away), so it draws 1:1 like Constant Pixel Size, times the editor's preview scale.
+inline float UIPhysicalScale(float referenceDpi) {
+    if (UICanvas::Orientation() < 0 || !(UICanvas::Dpi() > 1.0f)) return UIResolutionScale();
+    return UICanvas::Dpi() / (referenceDpi > 1.0f ? referenceDpi : 160.0f);
+}
+
 /// Resolve an anchored element to its absolute top-left pixel, given its offset
 /// `position`, its `size`, and the canvas dimensions.
 inline Vec2 ResolveAnchor(UIAnchor a, const Vec2& position, const Vec2& size,

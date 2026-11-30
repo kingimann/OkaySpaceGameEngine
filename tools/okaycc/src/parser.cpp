@@ -5199,6 +5199,14 @@ private:
                 e.kind = Expr::Kind::Int;
                 e.text.clear();
                 e.ival = static_cast<std::uint64_t>(it->second);
+            } else if (e.text.find("::") != std::string::npos && evalConst(e, cv) && cv >= 0) {
+                // Input::kMax named inside namespace ns from a class of ns: looked up from each
+                // enclosing namespace outward ([basic.lookup.qual] p1, [basic.lookup.unqual]), as
+                // evalConst does. (qualify gave ns::A1::Input::kMax and the length was taken as 0:
+                // InputActions::Action's PlayerState players[Input::kMaxGamepads] was 128 bytes short.)
+                e.kind = Expr::Kind::Int;
+                e.text.clear();
+                e.ival = static_cast<std::uint64_t>(cv);
             }
             return;
         }

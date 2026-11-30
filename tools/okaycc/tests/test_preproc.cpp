@@ -240,6 +240,9 @@ int main() {
               "#ifdef __linux__\nint linux;\n#endif\n",
               "const char * d = \"/src/okay\" ; int l = 2 + 3 ; int f = 1 ;\n", nullptr);
         okaycc::setCommandLineMacros({}, {});
+        // the byte order (x86-64: little-endian)
+        check("byte order", "#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __ORDER_BIG_ENDIAN__ == 4321\nint le;\n#endif\n",
+              "int le ;\n", nullptr);
         check("no -D after", "#ifdef FLAG\nint f;\n#endif\nint g;\n", "int g ;\n", nullptr);
     }
 

@@ -370,6 +370,13 @@ public:
         // has none of GCC's extensions.
         for (const char* name : {"__x86_64__", "__x86_64", "__linux__", "__linux", "__LP64__", "__ELF__"})
             define(name, 1);
+        // The byte order, in the common spelling code tests with #if __BYTE_ORDER__ ==
+        // __ORDER_LITTLE_ENDIAN__ (x86-64 is little-endian; the three orders are told apart by the
+        // digits of 1234 as they lie in memory).
+        define("__ORDER_LITTLE_ENDIAN__", 1234);
+        define("__ORDER_BIG_ENDIAN__", 4321);
+        define("__ORDER_PDP_ENDIAN__", 3412);
+        define("__BYTE_ORDER__", 1234);
     }
     void define(const char* name, unsigned long value) {
         Macro m;

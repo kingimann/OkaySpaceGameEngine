@@ -193,9 +193,12 @@ public:
 
     /// The host's answer to Cmd::OpenOptions: the list for that tile. An empty list opens nothing.
     /// `title` / `note`: the sheet's own heading and a line under it (the Power list, a confirmation); "" = the tile's title.
-    void ShowOptions(int tile, std::vector<Option> opts, std::string title = {}, std::string note = {}) {
+    /// `focus`: the entry that has the focus first (a confirmation of Restart / Shut down / Sign out opens on Cancel, so a
+    /// double press cannot do it).
+    void ShowOptions(int tile, std::vector<Option> opts, std::string title = {}, std::string note = {}, int focus = 0) {
         if (opts.empty()) return;
-        options_ = std::move(opts); optionsTile_ = tile; overlay_ = Overlay::Options; overlayIndex_ = 0;
+        const int n = (int)opts.size();
+        options_ = std::move(opts); optionsTile_ = tile; overlay_ = Overlay::Options; overlayIndex_ = std::clamp(focus, 0, n - 1);
         sheetTitle_ = std::move(title); sheetNote_ = std::move(note);
     }
     const std::string& SheetTitle() const { return sheetTitle_; }

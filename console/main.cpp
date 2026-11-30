@@ -360,7 +360,7 @@ private:
             case okay::console::sys::PowerMenu::Step::Go: Perform(a); break;
             case okay::console::sys::PowerMenu::Step::Ask: {
                 const okay::console::sys::Prompt& p = m_power.Current();
-                m_model.ShowOptions(-1, {{p.confirmLabel, 300 + (int)a, true}, {p.cancelLabel, 399, true}}, p.title, p.body);
+                m_model.ShowOptions(-1, {{p.confirmLabel, 300 + (int)a, true}, {p.cancelLabel, 399, true}}, p.title, p.body, 1);   // the focus on Cancel
                 break;
             }
             case okay::console::sys::PowerMenu::Step::Refused:

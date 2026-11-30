@@ -164,6 +164,13 @@ void TestMenuAndOptions() {
     m.Step(Press("down"));
     C::Command pw = m.Step(Press("a"));
     CHECK(pw.cmd == C::Cmd::Option && pw.option == 203 && pw.tile == -1);
+    // A destructive confirmation opens on Cancel: A straight away cancels, and B cancels too.
+    m.ShowOptions(-1, {{"Restart", 302, true}, {"Cancel", 399, true}}, "Restart the PC?", "", 1);
+    CHECK(m.OverlayIndex() == 1);
+    pw = m.Step(Press("a"));
+    CHECK(pw.cmd == C::Cmd::Option && pw.option == 399);
+    m.ShowOptions(-1, {{"Restart", 302, true}, {"Cancel", 399, true}}, "Restart the PC?", "", 1);
+    CHECK(m.Step(Press("b")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::None);
     // Return to desktop: Leave (the last item; up from the first wraps to it).
     m.Step(Press("start")); m.Step(Press("up"));
     CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);

@@ -112,7 +112,8 @@ int main() {
         CHECK(m.CurrentOverlay() == C::Overlay::Menu);
         press("down", s); press("down", s);
         CHECK(press("a", s).cmd == C::Cmd::Power);   // the program shows console/system's power list and its confirmation
-        m.ShowOptions(-1, {{"Restart", 202, true}, {"Cancel", 399, true}}, "Restart the PC?", "Starfall Drift will close. 1 download will stop.");
+        m.ShowOptions(-1, {{"Restart", 302, true}, {"Cancel", 399, true}}, "Restart the PC?", "Starfall Drift will close. 1 download will stop.", 1);
+        CHECK(m.OverlayIndex() == 1);   // opens on Cancel
         save(s, "okayconsole_power_confirm");
         press("b", s);
         host.escapeProgress = 0.6f; save(s, "okayconsole_hold_to_return_ring"); host.escapeProgress = 0.0f;

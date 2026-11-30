@@ -1200,8 +1200,14 @@ struct Parser {
         std::string name;
         int sid = -1;
         int count = 0;  // above 0: an array of that many objects
-        int kind = 0;   // 0 object, 1 try frame (popped), 2 handler (ended)
+        // 0 object, 1 try frame (popped), 2 handler (ended), 3 the record of a statement's by-value argument or temporary,
+        // ended with __okay_eh_end_arg (Round 46: a range for's begin(C) and end(C) argument copies, see parse_range_for)
+        int kind = 0;
         std::string rec{};  // its exception record, given back at the end of its block (Round 45; empty: none known)
+        // Round 46: its record is taken off the runtime's list by name, not as the top one: a range for's temporaries
+        // and iterators are recorded before the statement's by-value arguments (begin(C) and end(C) taking the range by
+        // value), whose records stay on the list until the statement ends.
+        bool unlink = false;
     };
     // A global or static object whose destructor runs when the program ends.
     struct GlobalObj {
@@ -2211,6 +2217,10 @@ struct Parser {
             const std::vector<DObj>& list = dscopes[sc];
             for (size_t i = list.size(); i-- > 0;) {
                 Node call;
+                if (list[i].kind == 3) {
+                    out->push_back(eh_call("__okay_eh_end_arg", {node_name(list[i].rec)}));
+                    continue;
+                }
                 if (list[i].kind != 0) {
                     out->push_back(eh_call(list[i].kind == 1 ? "__okay_eh_pop" : "__okay_eh_end", {}));
                     continue;
@@ -2225,7 +2235,10 @@ struct Parser {
                     if (!special_call(list[i].sid, "<dtor>", node_addr(node_name(list[i].name)), {}, &call)) return false;
                     out->push_back(std::move(call));
                 }
-                if (eh_) out->push_back(eh_call("__okay_eh_pop", {}));
+                if (eh_ && list[i].unlink && !list[i].rec.empty())
+                    out->push_back(eh_call("__okay_eh_unlink", {node_name(list[i].rec)}));
+                else if (eh_)
+                    out->push_back(eh_call("__okay_eh_pop", {}));
             }
         }
         return true;
@@ -2236,7 +2249,7 @@ struct Parser {
     void close_dscope(const std::vector<Local>* locals) {
         if (dscopes.empty()) return;
         for (const DObj& d : dscopes.back())
-            if (d.kind == 0) eh_free_record(locals, d.rec);
+            if (d.kind == 0 || d.kind == 3) eh_free_record(locals, d.rec);
         dscopes.pop_back();
     }
     // The record eh_push_object gave for the object it just recorded, or empty when it gave none.
@@ -12033,11 +12046,18 @@ struct Parser {
     }
     // After an object of class sid is built (count elements when count > 0): record it so that
     // unwinding destroys it. The nodes go to 'out'.
-    bool eh_push_object(std::vector<Node>* out, Node obj_addr, int sid, int count, std::vector<Local>* locals) {
+    // `given`: a record taken before (Round 46: one that must be placed before a loop body is read, so the body's own
+    // locals and temporaries do not share its bytes while it is on the list), else a new one.
+    bool eh_push_object(std::vector<Node>* out, Node obj_addr, int sid, int count, std::vector<Local>* locals,
+                        const std::string& given = std::string()) {
         if (!eh_ || locals == nullptr) return true;
         const Method* dm = find_method(sid, "<dtor>", 0);
         if (dm == nullptr) return true;
-        const std::string rec = eh_record_local(locals, count > 0 ? 6 : 4);
+        if (!given.empty()) {
+            ++eh_records_given_;
+            last_eh_record_ = given;
+        }
+        const std::string rec = !given.empty() ? given : eh_record_local(locals, count > 0 ? 6 : 4);
         out->push_back(rec_store(rec, 1, int_node(count > 0 ? 1 : 0)));
         out->push_back(rec_store(rec, 2, std::move(obj_addr)));
         out->push_back(rec_store(rec, 3, node_name(dm->qname)));
@@ -12259,7 +12279,19 @@ struct Parser {
         top.kids.push_back(std::move(chain));
         block.kids.push_back(std::move(top));
         *out = std::move(block);
+        // After the whole statement neither the frame nor the handlers' records are read again: their bytes go back to
+        // the function's free space, where any later local can take them (Round 46; before, only a later try frame or
+        // handler record could, and Core/Jobs.cpp's Execute kept 176 bytes of them below its later locals while it ran a
+        // job; every level of tests/test_jobs.cpp's jobs that wait inside jobs goes through Execute).
         for (const std::string& r : done_handlers) eh_free_record(locals, r);
+        done_handlers.push_back(tr);
+        FrameSpace& fs = frame_space(locals);
+        for (const std::string& r : done_handlers) {
+            for (std::vector<std::string>& pool : fs.records)
+                for (size_t i = pool.size(); i-- > 0;)
+                    if (pool[i] == r) pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(i));
+            release_named(locals, r);
+        }
         return true;
     }
 

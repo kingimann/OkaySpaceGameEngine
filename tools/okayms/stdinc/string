@@ -208,14 +208,27 @@ class string {
         while (s[n] != 0) ++n;
         return n;
     }
+    // The text of every string with no storage of its own (Round 46): an empty string, one moved from, does not allocate.
+    // [basic.string] declares the default constructor, the move constructor and the move assignment noexcept; before,
+    // each allocated 16 bytes, so with a replaced operator new that fails (tests/test_jobs.cpp's fault injection) a
+    // `std::string text;` member threw where no real library throws, and Core/Jobs.cpp's inline pool lost a job.
+    // cap_ is 0 exactly when data_ is this byte; only a zero is ever written to it.
+    static char* no_text() {
+        static char zero = 0;
+        return &zero;
+    }
     void reserve_exact(size_t want) {
-        if (want <= cap_ && data_ != 0) return;
+        if (want <= cap_ && cap_ != 0) return;
+        if (want == 0) {
+            if (cap_ == 0) data_ = no_text();
+            return;
+        }
         size_t cap = cap_ < 15 ? 15 : cap_;
         while (cap < want) cap = cap * 2;
         char* fresh = (char*)::operator new(cap + 1);
         for (size_t i = 0; i < size_; ++i) fresh[i] = data_[i];
         fresh[size_] = 0;
-        if (data_) ::operator delete(data_);
+        if (cap_ != 0) ::operator delete(data_);
         data_ = fresh;
         cap_ = cap;
     }
@@ -227,7 +240,7 @@ public:
     typedef const char* const_iterator;
     static const size_t npos = (size_t)-1;
 
-    string() : data_(0), size_(0), cap_(0) { reserve_exact(0); }
+    string() : data_(no_text()), size_(0), cap_(0) {}
     string(const char* s) : data_(0), size_(0), cap_(0) { assign(s, length_of(s)); }
     string(const char* s, size_t n) : data_(0), size_(0), cap_(0) { assign(s, n); }
     string(size_t n, char c) : data_(0), size_(0), cap_(0) {
@@ -257,13 +270,12 @@ public:
         }
     }
     string(string&& other) : data_(other.data_), size_(other.size_), cap_(other.cap_) {
-        other.data_ = 0;
+        other.data_ = no_text();
         other.size_ = 0;
         other.cap_ = 0;
-        other.reserve_exact(0);
     }
     ~string() {
-        if (data_) ::operator delete(data_);
+        if (cap_ != 0) ::operator delete(data_);
     }
     string& operator=(const string& other) {
         if (this != &other) assign(other.data_, other.size_);
@@ -271,14 +283,13 @@ public:
     }
     string& operator=(string&& other) {
         if (this == &other) return *this;
-        if (data_) ::operator delete(data_);
+        if (cap_ != 0) ::operator delete(data_);
         data_ = other.data_;
         size_ = other.size_;
         cap_ = other.cap_;
-        other.data_ = 0;
+        other.data_ = no_text();
         other.size_ = 0;
         other.cap_ = 0;
-        other.reserve_exact(0);
         return *this;
     }
     string& operator=(const char* s) {
@@ -292,13 +303,18 @@ public:
 
     string& assign(const char* s, size_t n) {
         // `s` may point into this string: copy forwards into the same or new storage.
-        if (n > cap_ || data_ == 0) {
+        if (n == 0 && cap_ == 0) {
+            data_ = no_text();
+            size_ = 0;
+            return *this;
+        }
+        if (n > cap_ || cap_ == 0) {
             size_t cap = cap_ < 15 ? 15 : cap_;
             while (cap < n) cap = cap * 2;
             char* fresh = (char*)::operator new(cap + 1);
             for (size_t i = 0; i < n; ++i) fresh[i] = s[i];
             fresh[n] = 0;
-            if (data_) ::operator delete(data_);
+            if (cap_ != 0) ::operator delete(data_);
             data_ = fresh;
             cap_ = cap;
         } else {
@@ -363,7 +379,7 @@ public:
     void shrink_to_fit() {}  // a non-binding request ([string.capacity]); kept as it is (Round 34)
     void clear() {
         size_ = 0;
-        data_[0] = 0;
+        if (cap_ != 0) data_[0] = 0;
     }
     void resize(size_t n, char c) {
         if (n < size_) {
@@ -600,6 +616,16 @@ public:
         run.append(n, c);
         return insert(pos, run.data_, run.size_);
     }
+    // insert(p, n, c) ([string.insert] 12; Round 46, okayscript/CoreBuiltins.hpp's `s.insert(s.begin(), k, fill)`, which
+    // took insert(size_t, size_t, char) with the iterator as the position until okay-cl refused a pointer for a number):
+    // n copies of c before the character p points at; the result points at the first one. A position written as an int
+    // (`s.insert(0, 3, 'x')`) stays a position (the int overload is the exact match, not the null iterator).
+    char* insert(const char* p, size_t n, char c) {
+        const size_t pos = (size_t)(p - data_);
+        insert(pos, n, c);
+        return data_ + pos;
+    }
+    string& insert(int pos, size_t n, char c) { return insert((size_t)pos, n, c); }
 
     // replace(pos, n, s) ([string.replace]): the n characters at pos (fewer at the end) become s. s may point into
     // this string, so it is copied first.

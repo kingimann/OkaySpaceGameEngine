@@ -32,7 +32,9 @@ while IFS='=' read -r name path; do
     [ -n "$name" ] || continue
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad file name '$name'"
     if [ ! -s "$path" ]; then echo "  (skipped $name: $path is not there)"; continue; fi
-    [ "$(stat -c %s "$path")" -le "$MAX_BYTES" ] || die "$name is over the ${MAX_MB:-100} MB limit"
+    if [ "$(stat -c %s "$path")" -gt "$MAX_BYTES" ]; then   # skipped with a warning, as a missing file is: the release still publishes
+        echo "  WARNING: skipped $name: over the ${MAX_MB:-100} MB limit" >&2; continue
+    fi
     NAMES+=("$name"); PATHS+=("$path")
 done <<< "$FILES"
 [ "${#NAMES[@]}" -gt 0 ] || die "nothing to publish"

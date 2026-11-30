@@ -112,9 +112,12 @@ fi
 INSTALLER="${INSTALLER:-OkaySpace-Setup.exe}"
 if [ -f "$INSTALLER" ]; then
     head -c2 "$INSTALLER" | grep -q '^MZ' || die "$INSTALLER isn't a Windows program"
-    [ "$(stat -c %s "$INSTALLER")" -le "$MAX_BYTES" ] || die "$INSTALLER is over the $MAX_MB MB file limit"
-    EXTRA+=(OkaySpace-Setup.exe)
-    SRC[OkaySpace-Setup.exe]="$INSTALLER"
+    if [ "$(stat -c %s "$INSTALLER")" -le "$MAX_BYTES" ]; then
+        EXTRA+=(OkaySpace-Setup.exe)
+        SRC[OkaySpace-Setup.exe]="$INSTALLER"
+    else   # a too-big installer must not stop the release: the programs still publish, the launcher offers Repair
+        echo "WARNING: $INSTALLER is over the $MAX_MB MB file limit: published without it (the launcher offers Repair instead)" >&2
+    fi
 else
     echo "Note: no $INSTALLER: the launcher will not offer an installer for v$VER (Verify files offers Repair)."
 fi

@@ -37,5 +37,16 @@ case "$out" in
     *"no SUPABASE_URL (or OKAY_DEFAULT_ACCOUNT_URL)"*) ;;
     *) echo "FAIL: missing address not reported (output: '$out')"; fail=1 ;;
 esac
+# scripts/publish-supabase-downloads.sh: a file over the size limit (the installer passed 100 MB once OkayConsole.exe was added)
+# is skipped with a warning, like a missing one; the release's other downloads still go out.
+{ printf 'MZ'; head -c $((2 * 1024 * 1024)) /dev/zero; } > "$T/big-setup.exe"; printf 'PK small' > "$T/small.zip"
+out="$(env -u SUPABASE_SERVICE_KEY -u SUPABASE_ACCESS_TOKEN DRY_RUN=1 MAX_MB=1 VER=1.2.3 \
+       FILES="OkaySpace-Setup.exe=$T/big-setup.exe
+OkaySpace-windows-v1.2.3.zip=$T/small.zip" bash "$REPO/scripts/publish-supabase-downloads.sh" 2>&1)"; code=$?
+[ "$code" -eq 0 ] || { echo "FAIL: an installer over the limit stopped the downloads publish (output: '$out')"; fail=1; }
+case "$out" in
+    *"skipped OkaySpace-Setup.exe: over the 1 MB limit"*"OkaySpace-windows-v1.2.3.zip"*) ;;
+    *) echo "FAIL: the big installer was not skipped with a warning, or the zip was dropped (output: '$out')"; fail=1 ;;
+esac
 [ "$fail" = 0 ] && echo "publish_supabase_checks: ok"
 exit "$fail"

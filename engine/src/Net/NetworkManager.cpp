@@ -495,6 +495,8 @@ void NetworkManager::Stop() {
     m_sentInputs.clear();
     m_pawnOwner.clear();
     m_inputsDropped = 0;
+    m_cookieDrops = 0;
+    m_testInbox.clear();
     m_statesSent = 0;
     m_acClockMs = 0.0;
     m_gameClockMs = 0.0;

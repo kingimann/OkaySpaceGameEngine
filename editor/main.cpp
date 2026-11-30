@@ -26,6 +26,7 @@
 #include "VehicleEditorUi.hpp"      // GameObject > Vehicles and the Vehicle Controller Inspector tabs
 #include "MenuEntriesUI.hpp"          // draws those lists with Dear ImGui
 #include "ProjectState.hpp"           // project settings + build settings: the files inside the project folder
+#include "BuildSecrets.hpp"           // the game server passwords: per user, outside the project folder (protected file)
 #include "BuildSettingsWindow.hpp"     // the Build Settings window: pages, search, summary, checks, history (own files)
 #include "BuildGame.hpp"               // Build Game: the game, Web / Android / Xbox data and dedicated server exports (builder::)
 #include "Updater.hpp"                 // the self-updater and runtime fetcher (updater::)
@@ -2918,11 +2919,27 @@ bool g_buildProfilesLoaded = false;
 // What the last failed save of a project file said went wrong (shown by Save Project).
 static std::string g_lastSaveError;
 
+// The server passwords (Build Settings > Server) are not in the project files: they are kept per user in a protected
+// file in the editor's config folder (BuildSecrets.hpp). They are saved only for the project they were loaded for
+// (g_buildSecretsDir), and only when they changed, so a project whose Build Settings were never read keeps its file.
+static std::string g_buildSecretsDir, g_savedBuildSecretsText;
+static bool SaveBuildSecretsTo(const std::string& dir) {
+    if (dir.empty() || dir != g_buildSecretsDir) return true;
+    const std::string text = BuildSecretsText(dir, g_buildProfiles, g_build);
+    if (text == g_savedBuildSecretsText) return true;
+    const std::string file = BuildSecretsFile(EditorConfigDirPath(), dir);
+    if (file.empty()) return true;   // no per-user folder: the password is kept for this session only
+    if (!SaveBuildSecrets(file, text)) { g_lastSaveError = "couldn't save the server password to " + file; return false; }
+    g_savedBuildSecretsText = text;
+    return true;
+}
+
 static bool SaveBuildProfilesTo(const std::string& dir) {
     if (dir.empty()) return true;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dir) / ".okay", ec);
-    return okayproj::WriteTextAtomic(BuildProfilesFile(dir), WriteBuildProfiles(g_buildProfiles), &g_lastSaveError);
+    const bool secrets = SaveBuildSecretsTo(dir);
+    return okayproj::WriteTextAtomic(BuildProfilesFile(dir), WriteBuildProfiles(g_buildProfiles), &g_lastSaveError) && secrets;
 }
 static bool SaveBuildProfiles(EditorState& ed) { return SaveBuildProfilesTo(ed.projectDir()); }
 
@@ -2937,7 +2954,8 @@ static bool SaveBuildLiveTo(const std::string& dir) {
     if (dir.empty()) return true;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dir) / ".okay", ec);
-    return okayproj::WriteTextAtomic(BuildLiveFile(dir), CurrentBuildLiveText(), &g_lastSaveError);
+    const bool secrets = SaveBuildSecretsTo(dir);
+    return okayproj::WriteTextAtomic(BuildLiveFile(dir), CurrentBuildLiveText(), &g_lastSaveError) && secrets;
 }
 static bool SaveBuildLive(EditorState& ed) { return SaveBuildLiveTo(ed.projectDir()); }
 
@@ -2950,6 +2968,7 @@ static void LoadBuildProfilesFrom(const std::string& dir) {
     std::snprintf(g_buildDirBuf, sizeof(g_buildDirBuf), "%s", okayproj::layout::DefaultBuildDir("MyGame").c_str());
     g_buildPlatform = 0;
     g_buildProfilesLoaded = true;
+    g_buildSecretsDir = dir; g_savedBuildSecretsText.clear();
     if (dir.empty()) return;
     std::string text;
     if (okayproj::ReadText(BuildProfilesFile(dir), text)) g_buildProfiles = ParseBuildProfiles(text);
@@ -2963,6 +2982,16 @@ static void LoadBuildProfilesFrom(const std::string& dir) {
         if (g_buildPlatform > 3) g_buildPlatform = 0;   // a profile saved by a build with the Xbox target
 #endif
         for (std::size_t i = 0; i < g_buildProfiles.size(); ++i) if (g_buildProfiles[i].name == sel) g_buildProfileSel = (int)i;
+    }
+    // The server passwords: from the per-user secret file. A password an older editor left in the project files is moved
+    // there, and those files are rewritten without it, but only once the secret file is saved (nothing is lost).
+    const BuildSecretsLoad sec = LoadBuildSecrets(BuildSecretsFile(EditorConfigDirPath(), dir), dir, g_buildProfiles, g_build);
+    if (!(sec.profilesHadPlain || sec.liveHadPlain) || sec.migrated)
+        g_savedBuildSecretsText = BuildSecretsText(dir, g_buildProfiles, g_build);   // else left "" so the next save tries again
+    if (sec.migrated) {
+        if (sec.profilesHadPlain) SaveBuildProfilesTo(dir);
+        if (sec.liveHadPlain) SaveBuildLiveTo(dir);
+        ConsoleLog("Build Settings: moved the server password out of the project folder into your own protected settings.");
     }
 }
 static void LoadBuildProfiles(EditorState& ed) { LoadBuildProfilesFrom(ed.projectDir()); }
@@ -43591,6 +43620,7 @@ static void SyncProjectFiles(EditorState& ed, bool force = false) {
         if (SaveBuildLive(ed)) g_savedBuildLiveText = live;
         else if (force) ConsoleLog("Couldn't save the build settings: " + g_lastSaveError, 2);
     }
+    if (!SaveBuildSecretsTo(ed.projectDir()) && force) ConsoleLog("Couldn't save the build settings: " + g_lastSaveError, 2);   // a changed server password
 }
 
 } // namespace oked

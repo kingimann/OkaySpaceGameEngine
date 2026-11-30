@@ -33,10 +33,11 @@ std::vector<std::uint8_t> BuildChanRel(std::uint32_t seq, const std::string& cha
     return Bytes(p);
 }
 
-std::vector<std::uint8_t> BuildChanRelAck(const std::string& channel, std::uint32_t ack) {
+std::vector<std::uint8_t> BuildChanRelAck(const std::string& channel, std::uint32_t ack, std::uint64_t cookie) {
     Packet p(kChanRelAck);
     p.Write(channel);
     p.Write(ack);
+    WriteCookie(p, cookie);   // a client's receipt to the server: its session cookie (an older server stops reading before it)
     return Bytes(p);
 }
 

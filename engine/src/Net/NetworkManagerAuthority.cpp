@@ -81,13 +81,30 @@ double NetworkManager::ClampRewind(double viewTick, float rttSeconds) const {
 }
 
 // The cookie at the end of a plaintext client's Leave / State / Message /
-// SyncVar. A client that has sent it once must always send it; one that never
-// has (an older client) is still believed.
+// SyncVar (and snapshots, channels). A client that announced cookieAll in its
+// Join must always send it. Otherwise (an older client): one that has sent it
+// once must always send it; one that never has is still believed.
+// A refusal is counted (CookieDrops): someone forging the player's address.
 bool NetworkManager::CookieOk(Client& c, net::Packet& p) const {
     if (c.cookie == 0) return true;
     const std::uint64_t got = ReadU64(p);
-    if (!p.Ok()) return !c.cookieSeen;
-    if (got != c.cookie) return false;
+    bool ok;
+    if (!p.Ok()) ok = !c.cookieAll && !c.cookieSeen;
+    else ok = got == c.cookie;
+    if (!ok) { ++m_cookieDrops; return false; }
+    if (p.Ok()) c.cookieSeen = true;
+    return true;
+}
+
+// The cookie at the end of the packets an older client sends without one
+// (InputCmd, ReliableMsg, DirectMessage, Ready, ReliableAck, VarAck, ChanRelAck,
+// ClockPong, Pong). Checked for a client that announced cookieAll, always and
+// from its first packet; an older client's are taken as before (it has no
+// cookie to put there: docs/online/anticheat.md "Session cookie").
+bool NetworkManager::CookieOkAll(Client& c, net::Packet& p) const {
+    if (c.cookie == 0 || !c.cookieAll) return true;
+    const std::uint64_t got = ReadU64(p);
+    if (!p.Ok() || got != c.cookie) { ++m_cookieDrops; return false; }
     c.cookieSeen = true;
     return true;
 }
@@ -735,6 +752,7 @@ void NetworkManager::ClientInputTick() {
         p.Write(x.move.x); p.Write(x.move.y); p.Write(x.yaw); p.Write(x.pitch);
         p.Write(x.held); p.Write(x.pressed);
     }
+    if (m_sessionCookie) WriteU64(p, m_sessionCookie);   // trailing: an older host stops reading before it
     SendDatagram(m_serverEp, p.Data(), p.Size());
 }
 

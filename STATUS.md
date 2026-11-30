@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1496) - OkayConsole and the launcher as one experience on `claude/okayconsole-sync`
+Last updated: 2026-11-30 (after #1502) - OkayConsole and the launcher as one experience on `claude/okayconsole-sync` (#1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised, Waiting on you, item 4)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -31,6 +31,8 @@ when one is done and we take it off.
      `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
    - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
      ([voice-server.md](docs/audio/voice-server.md));
+   - the installer is over 100 MB: raise the project's upload limit to 500 MB in Supabase > Settings > Storage. Until
+     then the publish leaves `OkaySpace-Setup.exe` out with a warning and the launcher offers Repair (#1501);
    - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run
      `select public.ac_purge_old();` by hand).
 5. **Try the next test build on Windows.** Since SDL2 and Dear ImGui were removed (2026-11-27), the editor and the
@@ -79,7 +81,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 7 (branch `claude2/okay-winrun-7`, not merged): file sharing, locks, links and the Restart Manager; OkayInstaller's tests give Wine's output; the editor runs (round 6); 495 of 1,094 engine tests run (round 6; round 7 ran 40 more and stopped early) | the launcher, Direct3D 11, about 560 engine tests, sharing between processes ([okay_winrun.md](docs/platform/okay_winrun.md)) |
 | OkayVM (the script VM: OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
-| OkayInput (input: keyboard, mouse, controllers) | stages 1, 2, 3 and 5's engine side merged (#1461, #1462, #1466, #1474): keys no longer read while the game is in the background; controllers recognised like Steam does (maker, model, USB / Bluetooth, battery, toasts, launcher Settings > Controllers and editor Project Settings > Input with a live test, menu navigation with a controller); capture and replay (`--pad-capture` / `--pad-replay`); remapping profiles and "Remap this controller", a pad pressing the game's own keys or moving its mouse. Stage 4 on branch `claude2/okayinput-5` (not merged): the input code is its own library (`okayinput/`, no engine link), nothing changes for players. Tested on Linux with fake pads only, Windows compile-only, no real controller tried | stage 6, output to other programs ([input_plan.md](docs/engine/input_plan.md) sections 13.1 to 13.4) |
+| OkayInput (input: keyboard, mouse, controllers) | stages 1, 2, 3 and 5's engine side merged (#1461, #1462, #1466, #1474): keys no longer read while the game is in the background; controllers recognised like Steam does (maker, model, USB / Bluetooth, battery, toasts, launcher Settings > Controllers and editor Project Settings > Input with a live test, menu navigation with a controller); capture and replay (`--pad-capture` / `--pad-replay`); remapping profiles and "Remap this controller", a pad pressing the game's own keys or moving its mouse. Stage 4 on branch `claude2/okayinput-5` (not merged): the input code is its own library (`okayinput/`, no engine link), nothing changes for players. Stage 6 on branch `claude2/okayinput-6` (not merged): keyboard and mouse output to other programs through `SendInput`, off by default, tried with `Tools\okay-input-cli.exe --map <profile> --virtual-output`, Ctrl+Alt+Pause turns it off; ran under Wine only. Tested on Linux with fake pads only, no real controller tried | stage 7, the OkayInput app ([input_plan.md](docs/engine/input_plan.md) sections 13.1 to 13.5) |
 | OkayHardware (hardware detection) | rounds 1-2 of 4 merged (#1444) | round 3 being built: apply the recommended quality on a game's first run (you said yes, 2026-11-29), then other systems read it |
 | OkayGuard (anti-cheat; was OkayAntiCheat) | detection rounds D1-D7 merged (#1446) | the Anti-cheat section in Build Settings, the C SDK, your key steps ([okay_anticheat.md](docs/online/okay_anticheat.md)) |
 | OkayEditor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |

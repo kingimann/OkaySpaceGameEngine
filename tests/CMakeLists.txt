@@ -5946,7 +5946,8 @@ add_test(NAME mobile COMMAND test_mobile)
 # launcher's bell). Headless; no Win32.
 if(TARGET okayconsole_system AND NOT WIN32)
     add_executable(test_okayconsole_system test_okayconsole_system.cpp)
-    target_link_libraries(test_okayconsole_system PRIVATE okayconsole_system)
+    # okay_input: the test reads okay/Input/Input.hpp, which moved to okayinput/ in OkayInput stage 4 (#1494).
+    target_link_libraries(test_okayconsole_system PRIVATE okayconsole_system okay_input)
     add_test(NAME okayconsole_system COMMAND test_okayconsole_system)
     set_tests_properties(okayconsole_system PROPERTIES TIMEOUT 60)
 endif()

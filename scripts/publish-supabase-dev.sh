@@ -18,14 +18,17 @@
 #                            when the build has them (dev-build.yml makes both, as release.yml does): every file of the build with its
 #                            SHA-256 (the launcher's full "Verify files") and the installer the launcher's "Download the installer" opens.
 #                            Both go into dev/versions.json with their size and SHA-256; the launcher offers the installer ONLY when it is
-#                            listed there, so a build without one never shows a link that is not there. An installer over MAX_MB is left out.
+#                            listed there, so a build without one never shows a link that is not there. An installer over INSTALLER_MAX_MB
+#                            is left out. The installer is uploaded FIRST: if the server refuses it (the project's upload limit in
+#                            Supabase > Settings > Storage is lower), the build goes out without it, with a warning, and the list does not name it.
 #   dev/versions.json        the list of test builds with the size and SHA-256 of the seven programs (scripts/dev_index.py). The launcher
 #                            REFUSES a file with no checksum there, so the publish stops if one cannot be written or does not read back
 #   dev/versions.json.sig    ed25519 signature of that list (scripts/sign_index.py), made when OKAY_UPDATE_SIGNING_SEED is set
 #   dev/NOTES-DEV.txt        "Test build of <branch> (<sha>)", the note, and the base release: the launcher's "what's new" lines
 #   dev/DEV.txt              the newest test version, uploaded LAST (for people and scripts; the launcher trusts only the signed list)
 # It NEVER writes VERSION.txt, NOTES.txt, LTS.txt, NOTES-LTS.txt, versions.json, versions.json.sig or anything in v<ver>/ at the bucket root,
-# and it never creates, changes or deletes the bucket. Only the newest DEV_KEEP (3) test builds stay in the bucket; older dev/v<ver>/ folders
+# and it never creates or deletes the bucket; the one change it makes to the bucket is raising its file size limit (to the larger of MAX_MB
+# and INSTALLER_MAX_MB), and only when the build's installer is over MAX_MB. Only the newest DEV_KEEP (3) test builds stay in the bucket; older dev/v<ver>/ folders
 # are deleted (and listed as not in the bucket); leftovers of a publish that stopped half way go with them.
 #
 # The version of a test build has FOUR numbers (2.876.0.17 = the 17th test build on top of release 2.876.0, shared/TestBuild.hpp). It must be
@@ -52,7 +55,8 @@
 #   OKAY_UPDATE_SIGNING_SEED  64 hex digits, the private signing key (same as the release publish). Unset = the list is published unsigned
 #                            (a warning); only launchers built without OKAY_UPDATE_TRUSTED_KEYS accept that
 #   REQUIRE_SIGNED=1         stop instead of publishing an unsigned list
-#   MAX_MB       per-file limit (default 100, the project's storage limit)
+#   MAX_MB       per-file limit for every file but the installer (default 100)
+#   INSTALLER_MAX_MB  the installer's own limit (default 500)
 #   READ_RETRY_SECONDS  pause between the tries of a read that must succeed (default 2; tried 3 times)
 #   DRY_RUN=1    run every check that can be run without a key (the build, the words, the checksums, what the server says now) and upload nothing
 set -euo pipefail
@@ -85,6 +89,9 @@ SUPABASE_URL="${SUPABASE_URL%/}"
 REF="$(printf '%s' "$SUPABASE_URL" | sed -E 's#https://([a-z0-9]+)\.supabase\.co#\1#')"
 MAX_MB="${MAX_MB:-100}"
 MAX_BYTES=$((MAX_MB * 1024 * 1024))
+INSTALLER_MAX_MB="${INSTALLER_MAX_MB:-500}"   # the installer holds every program, so it is allowed to be bigger (owner, 2026-11-30)
+INSTALLER_MAX_BYTES=$((INSTALLER_MAX_MB * 1024 * 1024))
+. "$(dirname "$0")/storage-bucket.sh"
 RETRY_SECONDS="${READ_RETRY_SECONDS:-2}"
 AREA=dev                                   # fixed on purpose: not an option, so no setting can point this script at the real release files
 API="$SUPABASE_URL/storage/v1"
@@ -131,10 +138,10 @@ fi
 if [ -f "$DIST_DIR/OkaySpace-Setup.exe" ]; then
     head -c2 "$DIST_DIR/OkaySpace-Setup.exe" | grep -q '^MZ' || die "$DIST_DIR/OkaySpace-Setup.exe isn't a Windows program"
     sz=$(stat -c %s "$DIST_DIR/OkaySpace-Setup.exe")
-    if [ "$sz" -le "$MAX_BYTES" ]; then
+    if [ "$sz" -le "$INSTALLER_MAX_BYTES" ]; then
         EXTRA+=(OkaySpace-Setup.exe); SRC[OkaySpace-Setup.exe]="$DIST_DIR/OkaySpace-Setup.exe"
     else
-        note "WARNING: OkaySpace-Setup.exe is $((sz / 1048576)) MB, over the $MAX_MB MB file limit: published without it (the launcher offers Repair instead)"
+        note "WARNING: OkaySpace-Setup.exe is $((sz / 1048576)) MB, over the $INSTALLER_MAX_MB MB installer limit: published without it (the launcher offers Repair instead)"
     fi
 else
     note "no OkaySpace-Setup.exe in $DIST_DIR: the launcher will not offer an installer for v$VER"
@@ -154,7 +161,8 @@ IDX=(python3 -I scripts/dev_index.py)
 TITLE="$(head -n1 "$T/NOTES-DEV.txt")"
 DATE="$(date -u +%F)"
 FILEARGS=()
-for n in "${NAMES[@]}" "${EXTRA[@]}"; do FILEARGS+=(--file "$n=${SRC[$n]}"); done
+set_fileargs() { FILEARGS=(); local n; for n in "${NAMES[@]}" ${EXTRA[@]+"${EXTRA[@]}"}; do FILEARGS+=(--file "$n=${SRC[$n]}"); done; }
+set_fileargs
 # The updater refuses files without a checksum, so refuse to publish without them (this also runs for DRY_RUN).
 set +e
 "${IDX[@]}" merge --version "$VER" --branch="$DEV_BRANCH" --sha="$DEV_SHA" --note="$DEV_NOTE" --date "$DATE" "${FILEARGS[@]}" "${POSARGS[@]}" --out "$T/preflight.json"
@@ -259,21 +267,26 @@ for v in $(printf '%s' "$LISTING" | sed -n 's#^v\(.*\)$#\1#p'); do
     if ! printf '%s\n' "$OLD" | grep -qxF "$v"; then STAY="$STAY $v"; fi
 done
 STAY="$STAY $VER"
-set +e
-"${IDX[@]}" merge --existing "$OLDIDX" --version "$VER" --branch="$DEV_BRANCH" --sha="$DEV_SHA" --note="$DEV_NOTE" --date "$DATE" "${FILEARGS[@]}" "${POSARGS[@]}" \
-    --bucket-versions "$STAY" --keep "$KEEP" --out "$T/new.json"
-rc=$?
-set -e
-case "$rc" in
-    0) ;;
-    3) die "test build $VER is already in the list on the server. A test build is never published twice: start a new test build" ;;
-    *) die "dev/versions.json could not be built with a checksum for every file: nothing was changed" ;;
-esac
+make_list() {   # make_list : dev/versions.json for the files in NAMES and EXTRA, into $T/new.json (stops on a refusal)
+    local rc
+    set_fileargs
+    set +e
+    "${IDX[@]}" merge --existing "$OLDIDX" --version "$VER" --branch="$DEV_BRANCH" --sha="$DEV_SHA" --note="$DEV_NOTE" --date "$DATE" "${FILEARGS[@]}" "${POSARGS[@]}" \
+        --bucket-versions "$STAY" --keep "$KEEP" --out "$T/new.json"
+    rc=$?
+    set -e
+    case "$rc" in
+        0) ;;
+        3) die "test build $VER is already in the list on the server. A test build is never published twice: start a new test build" ;;
+        *) die "dev/versions.json could not be built with a checksum for every file: nothing was changed" ;;
+    esac
+}
+make_list   # (now, so every refusal comes before anything is written; made again once the installer's upload is known)
 
 echo "Publishing test build v$VER ($TITLE) to $SUPABASE_URL (bucket '$BUCKET', folder '$AREA/', keeping the newest $KEEP)"
 if [ "${DRY_RUN:-0}" = 1 ]; then
     echo "DRY_RUN would write, and only these:"
-    for n in "${NAMES[@]}" "${EXTRA[@]}"; do echo "  $AREA/v$VER/$n"; done
+    for n in "${NAMES[@]}" ${EXTRA[@]+"${EXTRA[@]}"}; do echo "  $AREA/v$VER/$n"; done
     echo "  $AREA/versions.json"
     [ -n "${OKAY_UPDATE_SIGNING_SEED:-}" ] && echo "  $AREA/versions.json.sig"
     echo "  $AREA/NOTES-DEV.txt"
@@ -284,19 +297,48 @@ if [ "${DRY_RUN:-0}" = 1 ]; then
 fi
 
 # ---- Writing -----------------------------------------------------------------------------------------------------------------------
-# upload <file> <path in bucket> <content-type> <cache seconds> <replace: 1 = may replace what is there, 0 = must be new>
-upload() {
-    local code
+# send <file> <path in bucket> <content-type> <cache seconds> <replace: 1 = may replace what is there, 0 = must be new> : prints the status
+send() {
     assert_dev "$2"
     local up=()
     if [ "$5" = 1 ]; then up=(-H "x-upsert: true"); fi
-    code=$(curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$API/object/$BUCKET/$2" "${AUTH[@]}" \
-        "${up[@]}" -H "Content-Type: $3" -H "cache-control: max-age=$4" --data-binary @"$1") || die "upload of $2 failed (the server could not be reached)"
+    curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$API/object/$BUCKET/$2" "${AUTH[@]}" \
+        ${up[@]+"${up[@]}"} -H "Content-Type: $3" -H "cache-control: max-age=$4" --data-binary @"$1" || echo 000
+}
+# upload: the same, and the publish stops if the server does not take it
+upload() {
+    local code
+    code="$(send "$@")"
+    [ "$code" != 000 ] || die "upload of $2 failed (the server could not be reached)"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(head -c 400 "$RESP")"
     echo "  uploaded $2 ($(( $(stat -c %s "$1") / 1024 )) KB)"
 }
 
-for n in "${NAMES[@]}" "${EXTRA[@]}"; do upload "${SRC[$n]}" "$AREA/v$VER/$n" "$(content_type "$n")" 3600 0; done
+# The installer goes FIRST: it is the one file that may be over the project's upload limit. When it is over MAX_MB the bucket's own limit is
+# raised first (a refusal is only a warning). If the server refuses the installer, the build goes out without it and the list is made again
+# without it, so dev/versions.json never names a file that is not in the bucket.
+if [ -n "${SRC[OkaySpace-Setup.exe]:-}" ]; then
+    sz=$(stat -c %s "${SRC[OkaySpace-Setup.exe]}")
+    if [ "$sz" -gt "$MAX_BYTES" ]; then
+        bl=$(( MAX_BYTES > INSTALLER_MAX_BYTES ? MAX_BYTES : INSTALLER_MAX_BYTES ))
+        okay_raise_bucket_limit "$SUPABASE_URL" "$BUCKET" "$bl" "$KEY" ||
+            note "WARNING: could not raise the bucket's file size limit to $((bl / 1048576)) MB; going on"
+    fi
+    code="$(send "${SRC[OkaySpace-Setup.exe]}" "$AREA/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600 0)"
+    if [ "$code" = 200 ]; then
+        echo "  uploaded $AREA/v$VER/OkaySpace-Setup.exe ($((sz / 1024)) KB)"
+    else
+        note "(the server answered $code: $(head -c 200 "$RESP"))"
+        okay_installer_refused_note OkaySpace-Setup.exe "$sz"
+        keep=(); for n in "${EXTRA[@]}"; do [ "$n" = OkaySpace-Setup.exe ] || keep+=("$n"); done; EXTRA=(${keep[@]+"${keep[@]}"})
+        unset 'SRC[OkaySpace-Setup.exe]'
+    fi
+fi
+make_list
+for n in "${NAMES[@]}" ${EXTRA[@]+"${EXTRA[@]}"}; do
+    [ "$n" = OkaySpace-Setup.exe ] && continue   # (uploaded first, above)
+    upload "${SRC[$n]}" "$AREA/v$VER/$n" "$(content_type "$n")" 3600 0
+done
 
 # Sign the list and publish the signature next to it; read both back and verify the PUBLISHED pair (what launchers will fetch).
 sign_and_upload_index() {   # sign_and_upload_index <local dev/versions.json>
@@ -321,7 +363,7 @@ upload "$T/new.json" "$AREA/versions.json" application/json 30 1
 sign_and_upload_index "$T/new.json"
 get_public "$AREA/versions.json" "$T/back.json" || die "dev/versions.json cannot be read back from the bucket"
 CHECKARGS=()
-for n in "${NAMES[@]}" "${EXTRA[@]}"; do CHECKARGS+=(--file "$n=${SRC[$n]}"); done
+for n in "${NAMES[@]}" ${EXTRA[@]+"${EXTRA[@]}"}; do CHECKARGS+=(--file "$n=${SRC[$n]}"); done
 "${IDX[@]}" check --index "$T/back.json" --version "$VER" "${CHECKARGS[@]}" ||
     die "the published dev/versions.json does not carry the checksums of the uploaded files"
 upload "$T/NOTES-DEV.txt" "$AREA/NOTES-DEV.txt" "text/plain; charset=utf-8" 30 1

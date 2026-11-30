@@ -18,8 +18,11 @@ slots for locals, and jump targets patched once they are known. No code or instr
 - `okayscript/include/okayscript/detail/Vm.ipp`: `BasicRuntime<V>::RunChunk`, the machine.
 - `okayscript/include/okayscript/detail/Eval.ipp`: what each node means once its operands are worked out (members,
   dotted names, casts, compound index assignment, events...). The instructions call these.
-- `FunctionDecl::code`, `LambdaExpr::code`, `Program::topCode`, `FunctionDecl::defaultCode` and `FieldDef::initCode`
-  hold the chunks. Each is compiled the first time it runs and is freed with the syntax tree.
+- `FunctionDecl::code`, `Program::topCode`, `FunctionDecl::defaultCode` and `FieldDef::initCode` hold the chunks.
+  Each is compiled the first time it runs (or read from a `.okbc` file). A lambda is compiled with the chunk that makes
+  it (`LambdaProto` in that chunk's pool). Since VM1 (2026-11-29, branch `claude2/infra-vm`) no instruction points into
+  the syntax tree: operands are numbers and pool indexes, chunks can be saved and loaded, and a verifier checks loaded
+  ones. Instruction table, file format, verifier and limits: [okayscript_bytecode.md](okayscript_bytecode.md).
 - `okayscript/tests/test_vm.cpp` and `vm_expected.txt`: about 110 programs (every CLI case script among them) must
   give the recorded output, errors, error lines and globals. The first 85 were recorded from the tree walker before it
   was deleted and did not change in stage 2; the stage 2 ones were checked by hand when recorded. Listings check

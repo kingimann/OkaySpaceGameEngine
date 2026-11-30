@@ -1,0 +1,47 @@
+// OkayScript bytecode demo (docs/try_it/vm1-okayscript-bytecode.md).
+// Run it from source:      Tools\okayscript.exe examples\okayscript_bytecode\bytecode_demo.okay
+// Compile it to bytecode:  Tools\okayscript.exe --compile examples\okayscript_bytecode\bytecode_demo.okay -o demo.okbc
+// Run the bytecode:        Tools\okayscript.exe demo.okbc
+// Both runs print exactly the lines in bytecode_demo.out.
+
+class Ship {
+    public string name;
+    public int fuel = 100;
+    static int built = 0;
+    Ship(string n) { name = n; built++; }
+    public int Fly(int distance) { fuel -= distance * 2; return fuel; }
+    public string ToString() { return name + " (fuel " + fuel + ")"; }
+}
+
+function squares(n) {
+    for (var i = 1; i <= n; i++) { yield i * i; }
+}
+
+function describe(value, label = "value") {
+    return $"{label}: {value}";
+}
+
+var a = new Ship("Okay One")
+var b = new Ship("Okay Two")
+a.Fly(10)
+b.Fly(25)
+print(a, "|", b, "| ships built:", Ship.built)
+
+var adder = (x) => (y) => x + y
+print(describe(adder(40)(2), "answer"), describe(squares(5).to_list()))
+
+var log = []
+try {
+    throw {"why": "engine overheated"};
+} catch (Error e) {
+    log.Add("caught: " + e.value.why);
+} finally {
+    log.Add("checked the engine");
+}
+print(log)
+
+var counts = new Dictionary<string, int>()
+foreach (var word in ["moon", "star", "moon", "sun", "moon"]) {
+    counts[word] = (counts[word] ?? 0) + 1
+}
+print(counts, 9007199254740993L + 1)

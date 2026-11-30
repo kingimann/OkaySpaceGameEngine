@@ -1,5 +1,7 @@
+using Okay;
+
 // Relay (C#): passes each number it gets on to the visual-script relay, one more each time.
-public class Relay
+public class Relay : Script
 {
     public int got = 0;
     public int last = 0;

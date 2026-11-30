@@ -1,8 +1,10 @@
+using Okay;
+
 // Player (C#, the OkayEngine script API). Every part of the engine a game script usually touches, once:
 // it falls onto the ground and counts the hits, moves with the Right arrow key, spins, plays its sound, drives its
 // animation's "speed", writes the score on screen, has the camera follow it, uses a timer, sends "ping" to Target,
 // crafts a torch, saves and loads, adds a crate from a prefab and loads a part of the level over a few frames.
-public class Player
+public class Player : Script
 {
     // setting group="Movement" range=0..20 unit="m/s" tip="How fast the Right arrow key moves the player"
     public float speed = 3f;
@@ -41,7 +43,7 @@ public class Player
             Okay.Events.Send("ping", ticks, "Target");
     }
 
-    void OnHitBegin(string other)
+    void OnHitBegin(GameObject other)
     {
         hits = hits + 1;
         score = score + 10;

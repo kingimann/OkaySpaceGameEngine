@@ -42524,6 +42524,16 @@ void DrawProfiler(EditorState& ed) {
     if (in.copyCsv) ConsoleLog("Profiler frame copied as CSV.");
 }
 
+// The surface the game is shown on this frame (the Game view, or the Simulator window): anchored UI resolves to its size,
+// and the built-in OkayUI overlays (dialogue box, quest tracker) land on it. OkayUI draws in window pixels; with
+// viewports on, ImGui positions are desktop ones.
+static void PublishGameCanvas(ImVec2 canvasPos, ImVec2 canvasSize) {
+    UICanvas::Set(canvasSize.x, canvasSize.y);
+    okay::ScriptUIOriginX() = canvasPos.x - ImGui::GetMainViewport()->Pos.x;
+    okay::ScriptUIOriginY() = canvasPos.y - ImGui::GetMainViewport()->Pos.y;
+    okay::ScriptUICanvasW() = canvasSize.x; okay::ScriptUICanvasH() = canvasSize.y;
+}
+
 void DrawGameView(EditorState& ed) {
     // Pressing Play focuses this window so it comes forward if docked as a tab
     // behind the Scene view. SetWindowFocus() must be called before Begin().
@@ -42704,13 +42714,7 @@ void DrawGameView(EditorState& ed) {
 
     ImGui::InvisibleButton("gamecanvas", avail);
     ImGuiIO& io = ImGui::GetIO();
-    // Publish the canvas size so anchored UI resolves to this view.
-    UICanvas::Set(canvasSize.x, canvasSize.y);
-    // Built-in OkayUI overlays (dialogue box, quest tracker) land on the game image.
-    // OkayUI draws in window pixels; with viewports on, ImGui positions are desktop ones.
-    okay::ScriptUIOriginX() = canvasPos.x - ImGui::GetMainViewport()->Pos.x;
-    okay::ScriptUIOriginY() = canvasPos.y - ImGui::GetMainViewport()->Pos.y;
-    okay::ScriptUICanvasW() = canvasSize.x; okay::ScriptUICanvasH() = canvasSize.y;
+    PublishGameCanvas(canvasPos, canvasSize);
 
     // Preview a fixed-resolution HUD at the picked resolution: a Constant-Pixel-Size
     // canvas authored for the target height should shrink/grow with the on-screen size,
@@ -42999,10 +43003,7 @@ void DrawSimulatorWindow(EditorState& ed) {
     const Color bg = mc ? mc->backgroundColor : Color::Black;
     dl->AddRectFilled(canvasPos, canvasEnd, IM_COL32((int)(bg.r * 255), (int)(bg.g * 255), (int)(bg.b * 255), 255));
     ImGui::InvisibleButton("simcanvas", view);
-    UICanvas::Set(canvasSize.x, canvasSize.y);
-    okay::ScriptUIOriginX() = canvasPos.x - ImGui::GetMainViewport()->Pos.x;
-    okay::ScriptUIOriginY() = canvasPos.y - ImGui::GetMainViewport()->Pos.y;
-    okay::ScriptUICanvasW() = canvasSize.x; okay::ScriptUICanvasH() = canvasSize.y;
+    PublishGameCanvas(canvasPos, canvasSize);
     okay::UIResolutionScale() = resScale;
     if (!mc) dl->AddText(ImVec2(canvasPos.x + 10, canvasPos.y + 40), IM_COL32(200, 120, 120, 255), "No main Camera in the scene.");
     else if (persp) DrawScene3D(ed, dl, canvasPos, canvasSize, canvasEnd, false, ImGui::GetIO(), /*gameView*/ true);

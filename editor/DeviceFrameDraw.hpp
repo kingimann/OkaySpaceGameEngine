@@ -38,6 +38,8 @@ void CentredText(ImDrawList* dl, float size, ImVec2 centre, ImU32 colour, const 
 void DrawBody(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p);
 /// What lies on the screen (draw after the game): safe-area tint, status bar, navigation, corners, camera.
 void DrawOverlay(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p, const Look& look);
+/// The safe-area tint alone (DrawOverlay calls it when look.safeArea): the parts the camera, corners and bars cover.
+void DrawSafeAreaTint(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p);
 /// The status bar alone (DrawOverlay calls it when look.statusBar).
 void DrawStatusBar(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p, const Look& look);
 /// The navigation bar alone; returns the Back button's centre (view units) on a three-button device, else (-1, -1).

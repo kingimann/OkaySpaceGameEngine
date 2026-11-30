@@ -934,15 +934,7 @@ void DevEmuDrawOverlay(ImDrawList* dl, ImVec2 sp, ImVec2 se, bool playing, bool 
     // The safe-area tint first, the keyboard over it, then the bars, corners and camera on top (DrawOverlay without its tint).
     df::Look rest = look;
     rest.safeArea = false;
-    if (look.safeArea) {
-        const dm::Insets ins = dm::SafeInsetsPx(*d, o);
-        const ImU32 tint = Col(255, 80, 80, 40), line = Col(255, 110, 110, 150);
-        const float l = ins.left * p.scale, t = ins.top * p.scale, r = ins.right * p.scale, b = ins.bottom * p.scale;
-        if (t > 0) { dl->AddRectFilled(sp, ImVec2(se.x, sp.y + t), tint); dl->AddLine(ImVec2(sp.x, sp.y + t), ImVec2(se.x, sp.y + t), line); }
-        if (b > 0) { dl->AddRectFilled(ImVec2(sp.x, se.y - b), se, tint); dl->AddLine(ImVec2(sp.x, se.y - b), ImVec2(se.x, se.y - b), line); }
-        if (l > 0) { dl->AddRectFilled(ImVec2(sp.x, sp.y + t), ImVec2(sp.x + l, se.y - b), tint); dl->AddLine(ImVec2(sp.x + l, sp.y), ImVec2(sp.x + l, se.y), line); }
-        if (r > 0) { dl->AddRectFilled(ImVec2(se.x - r, sp.y + t), ImVec2(se.x, se.y - b), tint); dl->AddLine(ImVec2(se.x - r, sp.y), ImVec2(se.x - r, se.y), line); }
-    }
+    if (look.safeArea) df::DrawSafeAreaTint(dl, *d, o, p);
     if (mainDevice && s_kbShown) DrawKeyboard(dl, p, look.dark, playing || s_kbPinned);
     df::DrawOverlay(dl, *d, o, p, rest);
     // Android's Back button in the three-button bar is the game's Escape.

@@ -207,18 +207,22 @@ ImVec2 DrawNavigation(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o
     return back;
 }
 
+void DrawSafeAreaTint(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p) {
+    const ImVec2 sp(p.screen.x, p.screen.y), se(p.screen.Right(), p.screen.Bottom());
+    const float sc = p.scale;
+    const dm::Insets ins = dm::SafeInsetsPx(d, o);
+    const ImU32 tint = Col(255, 80, 80, 40), line = Col(255, 110, 110, 150);
+    const float l = ins.left * sc, t = ins.top * sc, r = ins.right * sc, b = ins.bottom * sc;
+    if (t > 0) { dl->AddRectFilled(sp, ImVec2(se.x, sp.y + t), tint); dl->AddLine(ImVec2(sp.x, sp.y + t), ImVec2(se.x, sp.y + t), line); }
+    if (b > 0) { dl->AddRectFilled(ImVec2(sp.x, se.y - b), se, tint); dl->AddLine(ImVec2(sp.x, se.y - b), ImVec2(se.x, se.y - b), line); }
+    if (l > 0) { dl->AddRectFilled(ImVec2(sp.x, sp.y + t), ImVec2(sp.x + l, se.y - b), tint); dl->AddLine(ImVec2(sp.x + l, sp.y), ImVec2(sp.x + l, se.y), line); }
+    if (r > 0) { dl->AddRectFilled(ImVec2(se.x - r, sp.y + t), ImVec2(se.x, se.y - b), tint); dl->AddLine(ImVec2(se.x - r, sp.y), ImVec2(se.x - r, se.y), line); }
+}
+
 void DrawOverlay(ImDrawList* dl, const dm::DeviceSpec& d, dm::Orientation o, const dm::Placement& p, const Look& look) {
     const ImVec2 sp(p.screen.x, p.screen.y), se(p.screen.Right(), p.screen.Bottom());
     const float sc = p.scale;
-    if (look.safeArea) {   // the unsafe parts, tinted and outlined
-        const dm::Insets ins = dm::SafeInsetsPx(d, o);
-        const ImU32 tint = Col(255, 80, 80, 40), line = Col(255, 110, 110, 150);
-        const float l = ins.left * sc, t = ins.top * sc, r = ins.right * sc, b = ins.bottom * sc;
-        if (t > 0) { dl->AddRectFilled(sp, ImVec2(se.x, sp.y + t), tint); dl->AddLine(ImVec2(sp.x, sp.y + t), ImVec2(se.x, sp.y + t), line); }
-        if (b > 0) { dl->AddRectFilled(ImVec2(sp.x, se.y - b), se, tint); dl->AddLine(ImVec2(sp.x, se.y - b), ImVec2(se.x, se.y - b), line); }
-        if (l > 0) { dl->AddRectFilled(ImVec2(sp.x, sp.y + t), ImVec2(sp.x + l, se.y - b), tint); dl->AddLine(ImVec2(sp.x + l, sp.y), ImVec2(sp.x + l, se.y), line); }
-        if (r > 0) { dl->AddRectFilled(ImVec2(se.x - r, sp.y + t), ImVec2(se.x, se.y - b), tint); dl->AddLine(ImVec2(se.x - r, sp.y), ImVec2(se.x - r, se.y), line); }
-    }
+    if (look.safeArea) DrawSafeAreaTint(dl, d, o, p);
     if (look.statusBar) DrawStatusBar(dl, d, o, p, look);
     DrawNavigation(dl, d, o, p, look);
     // The rounded screen corners: a thick rounded outline in the body's colour over the square corners.

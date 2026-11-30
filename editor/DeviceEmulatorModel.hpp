@@ -177,7 +177,7 @@ private:
     long long m_id0 = kFirstId, m_id1 = kFirstId + 1, m_next = kFirstId;
 };
 
-// ---- the on-screen keyboard ------------------------------------------------------------------------------------------
+// ---- the on-screen keyboard ----
 enum class KeyKind : unsigned char { Char, Shift, Backspace, Space, Enter, Symbols, Hide };
 struct KeyCap { Box box; KeyKind kind = KeyKind::Char; char ch = 0; std::string label; };
 struct KeyboardLayout { Box area; std::vector<KeyCap> keys; };

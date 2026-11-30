@@ -28,14 +28,11 @@ int DispatchDeviceEvents(Scene& scene, const std::vector<device::Event>& events)
         std::vector<vs::VsValue> args;
         if (!e.arg.empty()) args.push_back(arg);
         const std::string pascal = DeviceEventPascalName(e.name);
-        const auto& objs = scene.Objects();
-        for (std::size_t i = 0; i < objs.size(); ++i) {   // by index: a handler may create objects
-            GameObject* go = objs[i].get();
-            if (!go || go->IsDestroyed() || !ScriptsRun(go)) continue;
+        ForEachScriptedObject(scene, [&](GameObject* go) {
             for (auto* sc : go->GetComponents<ScriptComponent>())
                 if (sc->VM()) { sc->VM()->CallEventArgs(e.name, args); ++calls; }
             for (auto* vc : go->GetComponents<VisualScriptComponent>()) { vc->RaiseEvent(pascal.c_str(), nullptr, e.arg, arg); ++calls; }
-        }
+        });
     }
     return calls;
 }

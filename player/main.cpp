@@ -1618,7 +1618,8 @@ int main(int argc, char** argv) {
             padStream.BeginCapture(padCapturePath, "scene=" + scenePath, seed);
             okay::Log::Info("[input] capturing controllers to ", padCapturePath, " (seed ", seed, ")");
         }
-        // The game's own remapping profile (<data>/Assets/input.okayremap), then the player's (OKAY_PAD_REMAP, else <saves>/input.okayremap).
+        // The game's own remapping profile (<data>/Assets/input.okayremap), then the player's (OKAY_PAD_REMAP, else
+        // <saves>/input.okayremap, else the one the launcher's Controllers page saves for every game: padremap::SharedUserFile).
         std::string rerr;
         std::vector<std::string> rwarn;
         const std::string gameRemap = baseDir + okay::padremap::kProjectRef;
@@ -1627,7 +1628,11 @@ int main(int argc, char** argv) {
             else okay::Log::Error("[input] ", rerr);
         }
         const char* userRemapEnv = std::getenv("OKAY_PAD_REMAP");
-        const std::string userRemap = userRemapEnv && *userRemapEnv ? std::string(userRemapEnv) : saveDir + okay::padremap::kUserFile;
+        std::string userRemap = userRemapEnv && *userRemapEnv ? std::string(userRemapEnv) : saveDir + okay::padremap::kUserFile;
+        if (!(userRemapEnv && *userRemapEnv) && !std::ifstream(userRemap).good()) {
+            const std::string shared = okay::padremap::SharedUserFile();
+            if (!shared.empty()) userRemap = shared;
+        }
         if (std::ifstream(userRemap).good()) {
             if (okay::PadRemaps::LoadFile(okay::PadRemaps::User, userRemap, &rerr, &rwarn)) okay::Log::Info("[input] remapping profile: ", userRemap);
             else okay::Log::Error("[input] ", rerr);
@@ -2394,9 +2399,13 @@ int main(int argc, char** argv) {
         // locked we accumulate relative motion into a virtual position so the
         // controllers' look deltas keep working with a hidden, centred cursor.
         int mx, my; std::uint32_t mb;
+        // A remapping profile can move the game's mouse with a stick and press its buttons with pad buttons
+        // (okay/Input/PadRemap.hpp, stage 5): inside this program only, added to what the real mouse gives.
+        const Vec2 padMove = okay::PadOutputs::TakeMouseMove();
+        static okay::PadPointer s_padPointer;
         if (locked) {
             int rx, ry; mb = pb->RelativeMouseState(&rx, &ry);
-            s_virtualMouse.x += (float)rx; s_virtualMouse.y += (float)ry;
+            s_virtualMouse.x += (float)rx + padMove.x; s_virtualMouse.y += (float)ry + padMove.y;
         } else {
             int ax, ay; mb = pb->MouseState(&ax, &ay);
             // SDL_GetMouseState is in window POINTS, but the UI is drawn in renderer
@@ -2413,9 +2422,9 @@ int main(int argc, char** argv) {
                 if (ay > wh - 1) ay = wh - 1;
                 pb->WarpMouse(window, ax, ay);
             }
-            s_virtualMouse = Vec2{ax * sx, ay * sy};
+            s_virtualMouse = s_padPointer.Apply(Vec2{ax * sx, ay * sy}, padMove, (float)ow, (float)oh);
         }
-        Input::FeedMouse(s_virtualMouse, okay::InputMouseMask(mb));   // left, right, middle and the two side buttons
+        Input::FeedMouse(s_virtualMouse, okay::InputMouseMask(mb) | okay::PadOutputs::MouseButtons());   // left, right, middle and the two side buttons
         // On-screen controls and gestures read the finger events already fed above (the web build and the Xbox app;
         // the desktop backends send none yet).
         {

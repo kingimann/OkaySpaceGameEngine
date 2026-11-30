@@ -17877,6 +17877,11 @@ int main(int argc, char** argv) {
 
                 if (setCat == 11) {   // ---- Controllers (OkayInput stage 2; shared/ControllersPageUI.hpp, also the editor's page) ----
                     cardBegin("##sc_pads", "CONTROLLERS");
+                    if (g_ctrlPage.remapPath.empty()) {   // the remapping editor (OkayInput stage 5): the player's layout for every game
+                        g_ctrlPage.remapPath = okay::padremap::SharedUserFile();
+                        g_ctrlPage.remapWhere = "Your controller layout for every game on this computer (" + g_ctrlPage.remapPath +
+                            "). It wins over a game's own layout; a game whose save folder has its own input.okayremap uses that one instead.";
+                    }
                     if (okaycontrollers::DrawControllersPage(g_ctrlPage, &g_padNav,
                             "D-pad or left stick: move.  A (Cross on PlayStation, B on Nintendo pads: the bottom button): select.  "
                             "The right button: back.  LB / RB: switch category. Prompts on this page follow the device you used last."))

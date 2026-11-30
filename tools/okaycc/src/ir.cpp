@@ -379,6 +379,16 @@ void rewriteUses(Inst& in, const std::vector<Cell>& st) {
 
 void propagateFunction(Function& f) {
     const int n = static_cast<int>(f.blocks.size());
+    // The states below take a cell per register per block, twice: a function with tens of thousands
+    // of blocks and registers (one engine function that writes every component record) needed more
+    // than 3 GB. Past this many cells the function keeps only the per-block folding; the pass only
+    // improves code, so leaving it out changes no result.
+    {
+        int regs = f.params;
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) regs = std::max(regs, in.dst + 1);
+        if (static_cast<long long>(n) * regs > 8000000LL) return;
+    }
     std::map<std::string, int> id;
     for (int i = 0; i < n; ++i) id[f.blocks[static_cast<std::size_t>(i)].name] = i;
     std::vector<std::vector<int>> preds(static_cast<std::size_t>(n));

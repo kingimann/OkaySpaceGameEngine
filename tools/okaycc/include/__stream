@@ -4,13 +4,17 @@
 //     ios_base  <-  istream  <-  ostream  <-  iostream
 // (an ostream can also be read from; a valid program never notices). The bytes go through a
 // streambuf, a small abstract channel of our own with one string-backed and one FILE-backed kind.
-// Not done: wide characters, locales (imbue is accepted and ignored), exceptions(), tie(), sentry
-// objects, putback beyond one character, and the stream iterators other than istreambuf_iterator.
+// A stream keeps the locale it was imbued with: a num_get or num_put of the program's own in it
+// reads and writes the stream's numbers ([istream.formatted.arithmetic], [ostream.inserters.arithmetic];
+// std::num_get, std::num_put and ostreambuf_iterator are at the end of this header).
+// Not done: wide characters, the other facets, exceptions(), tie(), sentry objects, putback beyond
+// one character, and short integers through a facet.
 #pragma once
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <locale>
 namespace std {
 typedef long streamsize;
 typedef long streamoff;
@@ -36,6 +40,27 @@ public:
         }
         return k;
     }
+    // The public members of [streambuf.pub.buffer] and [streambuf.pub.get]/[streambuf.pub.put],
+    // on our channel. which is an ios_base::openmode: in (8), out (16) or both; moving both
+    // positions relative to the current one fails, as for a string buffer ([stringbuf.virtuals]).
+    long pubseekoff(long off, int dir, unsigned int which = 8 | 16) {
+        if ((which & 24) == 24) {
+            if (dir == 1) return -1;
+            long r = __seek(off, dir, true);
+            return r < 0 ? r : __seek(off, dir, false);
+        }
+        if ((which & 24) == 0) return -1;
+        return __seek(off, dir, (which & 8) != 0);
+    }
+    long pubseekpos(long pos, unsigned int which = 8 | 16) { return pubseekoff(pos, 0, which); }
+    int pubsync() { return __sync(); }
+    int sgetc() { return __peek(); }
+    int sbumpc() { return __get(); }
+    int snextc() { return __get() < 0 ? -1 : __peek(); }
+    long sgetn(char *p, long n) { return __read(p, n); }
+    int sputc(char c) { return __write(&c, 1) == 1 ? (unsigned char)c : -1; }
+    long sputn(const char *p, long n) { return __write(p, n); }
+    int sungetc() { return __unget() ? __peek() : -1; }
 };
 
 class ios_base {
@@ -133,8 +158,14 @@ public:
         return *this;
     }
     streambuf *rdbuf() const { return __sb; }
-    template <typename L>
-    void imbue(const L &) {}
+    // [ios.base.locales]: the locale the stream's numbers are read and written with.
+    locale imbue(const locale &l) {
+        locale old = __loc;
+        __loc = l;
+        return old;
+    }
+    locale getloc() const { return __loc; }
+    locale __loc;
     static bool sync_with_stdio(bool = true) { return true; }
 
     streambuf *__sb;
@@ -145,6 +176,41 @@ public:
     char __fill;
 };
 typedef ios_base ios;
+
+// The text of a number by the stream's flags ([facet.num.put.virtuals] stage 1 and 2, the printf
+// conversions of its tables), shared by ostream and num_put. Each returns the length written to buf.
+inline int __numfmt_unsigned(unsigned int fl, unsigned long long v, char *buf, int size) {
+    unsigned int base = fl & ios_base::basefield;
+    const char *f = "%llu";
+    if (base == ios_base::hex)
+        f = (fl & ios_base::uppercase) ? ((fl & ios_base::showbase) ? "0X%llX" : "%llX")
+                                       : ((fl & ios_base::showbase) ? "0x%llx" : "%llx");
+    else if (base == ios_base::oct) f = (fl & ios_base::showbase) ? "0%llo" : "%llo";
+    return snprintf(buf, (unsigned long)size, f, v);
+}
+inline int __numfmt_signed(unsigned int fl, long long v, char *buf, int size) {
+    unsigned int base = fl & ios_base::basefield;
+    if (base == ios_base::hex || base == ios_base::oct) return __numfmt_unsigned(fl, (unsigned long long)v, buf, size);
+    return snprintf(buf, (unsigned long)size, (fl & ios_base::showpos) && v >= 0 ? "+%lld" : "%lld", v);
+}
+// fixed is %f, scientific %e, neither %g, with precision() digits (both is %a there, not done: %e here).
+inline int __numfmt_float(unsigned int fl, long prec, double v, char *buf, int size) {
+    char f[16];
+    int k = 0;
+    f[k++] = '%';
+    if (fl & ios_base::showpos) f[k++] = '+';
+    if (fl & ios_base::showpoint) f[k++] = '#';
+    f[k++] = '.';
+    f[k++] = '*';
+    unsigned int ff = fl & ios_base::floatfield;
+    bool up = (fl & ios_base::uppercase) != 0;
+    f[k++] = ff == ios_base::fixed ? (up ? 'F' : 'f') : ff == ios_base::scientific ? (up ? 'E' : 'e')
+             : ff == ios_base::floatfield ? (up ? 'E' : 'e') : (up ? 'G' : 'g');
+    f[k] = 0;
+    int n = snprintf(buf, (unsigned long)size, f, (int)prec, v);
+    if (n > size - 1) n = size - 1;
+    return n;
+}
 
 class istream : public ios_base {
 public:
@@ -282,14 +348,40 @@ public:
         }
         return true;
     }
+    // Through the stream's own num_get (defined after num_get, below).
+    istream &__facetGet(long &x);
+    istream &__facetGet(unsigned long &x);
+    istream &__facetGet(long long &x);
+    istream &__facetGet(unsigned long long &x);
+    istream &__facetGet(unsigned int &x);
+    istream &__facetGet(double &x);
+    istream &__facetGet(float &x);
+    istream &__facetGet(bool &x);
     istream &operator>>(int &x) {
         long v;
         bool neg;
+        if (__loc.__ng) {
+            // [istream.formatted.arithmetic] p2: read as a long; out of range is failbit and the
+            // nearest int.
+            v = 0;
+            __facetGet(v);
+            if (v < -2147483647L - 1) {
+                x = -2147483647 - 1;
+                setstate(failbit);
+            } else if (v > 2147483647L) {
+                x = 2147483647;
+                setstate(failbit);
+            } else {
+                x = (int)v;
+            }
+            return *this;
+        }
         __integer(v, neg);
         x = (int)v;
         return *this;
     }
     istream &operator>>(long &x) {
+        if (__loc.__ng) return __facetGet(x);
         long v;
         bool neg;
         __integer(v, neg);
@@ -304,6 +396,7 @@ public:
         return *this;
     }
     istream &operator>>(unsigned int &x) {
+        if (__loc.__ng) return __facetGet(x);
         long v;
         bool neg;
         __integer(v, neg);
@@ -311,6 +404,7 @@ public:
         return *this;
     }
     istream &operator>>(unsigned long &x) {
+        if (__loc.__ng) return __facetGet(x);
         long v;
         bool neg;
         __integer(v, neg);
@@ -318,6 +412,7 @@ public:
         return *this;
     }
     istream &operator>>(long long &x) {
+        if (__loc.__ng) return __facetGet(x);
         long v;
         bool neg;
         __integer(v, neg);
@@ -325,6 +420,7 @@ public:
         return *this;
     }
     istream &operator>>(unsigned long long &x) {
+        if (__loc.__ng) return __facetGet(x);
         long v;
         bool neg;
         __integer(v, neg);
@@ -339,6 +435,7 @@ public:
         return *this;
     }
     istream &operator>>(double &x) {
+        if (__loc.__ng) return __facetGet(x);
         x = 0;
         if (!__skip()) return *this;
         string t = __token(true);
@@ -353,6 +450,7 @@ public:
         return *this;
     }
     istream &operator>>(float &x) {
+        if (__loc.__ng) return __facetGet(x);
         double d = 0;
         *this >> d;
         if (!fail()) x = (float)d;
@@ -360,6 +458,7 @@ public:
         return *this;
     }
     istream &operator>>(bool &x) {
+        if (__loc.__ng) return __facetGet(x);
         long v;
         bool neg;
         if (__integer(v, neg)) {
@@ -448,56 +547,48 @@ public:
         for (long k = 0; k < padN; ++k) put(__fill);
         return write(s + split, n - split);
     }
+    // Through the stream's own num_put (defined after num_put, below).
+    ostream &__facetPut(long v);
+    ostream &__facetPut(unsigned long v);
+    ostream &__facetPut(long long v);
+    ostream &__facetPut(unsigned long long v);
+    ostream &__facetPut(double v);
+    ostream &__facetPut(bool v);
     ostream &__signed(long v) {
-        unsigned int base = __flags & basefield;
-        if (base == hex || base == oct) return __unsigned((unsigned long)v);
+        if (__loc.__np) return __facetPut(v);
         char buf[32];
-        int n = snprintf(buf, sizeof(buf), (__flags & showpos) && v >= 0 ? "+%ld" : "%ld", v);
-        return __pad(buf, n);
+        return __pad(buf, __numfmt_signed(__flags, v, buf, (int)sizeof(buf)));
     }
     ostream &__unsigned(unsigned long v) {
-        unsigned int base = __flags & basefield;
-        const char *f = "%lu";
-        if (base == hex) f = (__flags & uppercase) ? ((__flags & showbase) ? "0X%lX" : "%lX") : ((__flags & showbase) ? "0x%lx" : "%lx");
-        else if (base == oct) f = (__flags & showbase) ? "0%lo" : "%lo";
+        if (__loc.__np) return __facetPut(v);
         char buf[32];
-        int n = snprintf(buf, sizeof(buf), f, v);
-        return __pad(buf, n);
+        return __pad(buf, __numfmt_unsigned(__flags, v, buf, (int)sizeof(buf)));
     }
-    // A floating value ([facet.num.put.virtuals], table "Floating-point conversions"): fixed is
-    // %f, scientific %e, neither %g, with precision() digits (both is %a there, not done: %e here).
+    // A floating value ([facet.num.put.virtuals], table "Floating-point conversions"); a float is
+    // given to a num_put as a double ([ostream.inserters.arithmetic] p1).
     ostream &__float(double v) {
-        char f[16];
-        int k = 0;
-        f[k++] = '%';
-        if (__flags & showpos) f[k++] = '+';
-        if (__flags & showpoint) f[k++] = '#';
-        f[k++] = '.';
-        f[k++] = '*';
-        unsigned int ff = __flags & floatfield;
-        bool up = (__flags & uppercase) != 0;
-        f[k++] = ff == fixed ? (up ? 'F' : 'f') : ff == scientific ? (up ? 'E' : 'e') : ff == floatfield ? (up ? 'E' : 'e') : (up ? 'G' : 'g');
-        f[k] = 0;
+        if (__loc.__np) return __facetPut(v);
         char buf[512];
-        int n = snprintf(buf, sizeof(buf), f, (int)__prec, v);
-        if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
-        return __pad(buf, n);
+        return __pad(buf, __numfmt_float(__flags, __prec, v, buf, (int)sizeof(buf)));
     }
     ostream &operator<<(int v) { return __signed(v); }
     ostream &operator<<(long v) { return __signed(v); }
     ostream &operator<<(short v) { return __signed(v); }
-    ostream &operator<<(unsigned int v) {
-        unsigned int base = __flags & basefield;
-        if (base == hex || base == oct) return __unsigned(v);
-        return __unsigned(v);
-    }
+    ostream &operator<<(unsigned int v) { return __unsigned(v); }
     ostream &operator<<(unsigned long v) { return __unsigned(v); }
-    ostream &operator<<(long long v) { return __signed((long)v); }
-    ostream &operator<<(unsigned long long v) { return __unsigned((unsigned long)v); }
+    ostream &operator<<(long long v) {
+        if (__loc.__np) return __facetPut(v);
+        return __signed((long)v);
+    }
+    ostream &operator<<(unsigned long long v) {
+        if (__loc.__np) return __facetPut(v);
+        return __unsigned((unsigned long)v);
+    }
     ostream &operator<<(unsigned short v) { return __unsigned(v); }
     ostream &operator<<(double v) { return __float(v); }
     ostream &operator<<(float v) { return __float(v); }
     ostream &operator<<(bool v) {
+        if (__loc.__np) return __facetPut(v);
         if (__flags & boolalpha) return __pad(v ? "true" : "false", v ? 4 : 5);
         return __signed(v ? 1 : 0);
     }
@@ -961,4 +1052,419 @@ private:
     istream *__in;
     T __val;
 };
+
+// ostreambuf_iterator ([ostreambuf.iterator]): each character assigned to it is written to the
+// stream buffer; failed() once a write did not take.
+template <typename C>
+class ostreambuf_iterator {
+public:
+    ostreambuf_iterator(streambuf *sb) : __sb(sb), __bad(false) {}
+    ostreambuf_iterator(ostream &os) : __sb(os.rdbuf()), __bad(false) {}
+    ostreambuf_iterator<C> &operator=(C c) {
+        if (!__sb || __sb->__write(&c, 1) != 1) __bad = true;
+        return *this;
+    }
+    ostreambuf_iterator<C> &operator*() { return *this; }
+    ostreambuf_iterator<C> &operator++() { return *this; }
+    ostreambuf_iterator<C> &operator++(int) { return *this; }
+    bool failed() const { return __bad; }
+
+private:
+    streambuf *__sb;
+    bool __bad;
+};
+
+// std::num_get ([locale.num.get], [facet.num.get.virtuals]). Stage 1 takes the base from the
+// stream's basefield (0: the number's own prefix, as strtol with base 0); stage 2 gathers the
+// characters a number of that kind can have (a sign first, digits of the base, and for a floating
+// value a point and an exponent); stage 3 converts them: no number is 0 and failbit, a value out of
+// range is the nearest limit and failbit. eofbit is set when the input ends. Our own code.
+template <typename C, typename It = istreambuf_iterator<C> >
+class num_get : public locale::facet {
+public:
+    typedef C char_type;
+    typedef It iter_type;
+    explicit num_get(unsigned long refs = 0) { (void)refs; }
+    int __kind() const { return 1; }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, bool &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, long &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, long long &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned short &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned int &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned long &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned long long &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, float &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, double &v) const { return do_get(in, end, s, err, v); }
+    iter_type get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, void *&v) const { return do_get(in, end, s, err, v); }
+
+protected:
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, bool &v) const {
+        if (!(s.flags() & ios_base::boolalpha)) {
+            long n = 0;
+            in = do_get(in, end, s, err, n);
+            if (n == 0 || n == 1) {
+                if (!(err & ios_base::failbit)) v = n == 1;
+                else v = false;
+            } else {
+                v = true;
+                err |= ios_base::failbit;
+            }
+            return in;
+        }
+        // "true" or "false", the shortest unique prefix not being enough ([facet.num.get.virtuals] p6).
+        const char *t = "true", *f = "false";
+        int k = 0;
+        bool canT = true, canF = true;
+        while (in != end && (canT || canF)) {
+            char c = (char)*in;
+            bool okT = canT && t[k] == c, okF = canF && f[k] == c;
+            if (!okT && !okF) break;
+            canT = okT;
+            canF = okF;
+            ++in;
+            ++k;
+            if ((canT && t[k] == 0) || (canF && f[k] == 0)) break;
+        }
+        if (canT && k == 4) v = true;
+        else if (canF && k == 5) v = false;
+        else {
+            v = false;
+            err |= ios_base::failbit;
+        }
+        if (in == end) err |= ios_base::eofbit;
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, long &v) const {
+        long long w = 0;
+        in = do_get(in, end, s, err, w);
+        v = (long)w;
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, long long &v) const {
+        bool neg = false, ok = false, over = false;
+        unsigned long long m = __integer(in, end, s, err, neg, ok, over);
+        if (!ok) v = 0;
+        else if (neg ? (over || m > 9223372036854775808ULL) : (over || m > 9223372036854775807ULL)) {
+            v = neg ? (-9223372036854775807LL - 1) : 9223372036854775807LL;
+            err |= ios_base::failbit;
+        } else {
+            v = neg ? (long long)(0ULL - m) : (long long)m;
+        }
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned short &v) const {
+        unsigned long long w = 0;
+        in = __unsigned(in, end, s, err, w, 65535ULL);
+        v = (unsigned short)w;
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned int &v) const {
+        unsigned long long w = 0;
+        in = __unsigned(in, end, s, err, w, 4294967295ULL);
+        v = (unsigned int)w;
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned long &v) const {
+        unsigned long long w = 0;
+        in = __unsigned(in, end, s, err, w, 18446744073709551615ULL);
+        v = (unsigned long)w;
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned long long &v) const {
+        return __unsigned(in, end, s, err, v, 18446744073709551615ULL);
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, float &v) const {
+        string t = __gather(in, end, s, err, true);
+        char *e = nullptr;
+        double d = t.empty() ? 0.0 : strtod(t.c_str(), &e);
+        if (t.empty() || e != t.c_str() + t.size()) {
+            v = 0;
+            err |= ios_base::failbit;
+        } else if (d > 3.40282346638528859812e+38 || d < -3.40282346638528859812e+38) {
+            v = d > 0 ? 3.40282346638528859812e+38F : -3.40282346638528859812e+38F;
+            err |= ios_base::failbit;
+        } else {
+            v = strtof(t.c_str(), &e);
+        }
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, double &v) const {
+        string t = __gather(in, end, s, err, true);
+        char *e = nullptr;
+        double d = t.empty() ? 0.0 : strtod(t.c_str(), &e);
+        if (t.empty() || e != t.c_str() + t.size()) {
+            v = 0;
+            err |= ios_base::failbit;
+        } else if (d > 1.79769313486231570815e+308 || d < -1.79769313486231570815e+308) {
+            v = d > 0 ? 1.79769313486231570815e+308 : -1.79769313486231570815e+308;
+            err |= ios_base::failbit;
+        } else {
+            v = d;
+        }
+        return in;
+    }
+    virtual iter_type do_get(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, void *&v) const {
+        // As %p writes it here: hexadecimal, with or without 0x.
+        unsigned int fl = s.flags();
+        s.flags((fl & ~ios_base::basefield) | ios_base::hex);
+        unsigned long long w = 0;
+        in = __unsigned(in, end, s, err, w, 18446744073709551615ULL);
+        s.flags(fl);
+        v = (void *)(unsigned long)w;
+        return in;
+    }
+
+    // Stage 2: the characters of a number, as far as they can still make one.
+    string __gather(iter_type &in, iter_type end, ios_base &s, ios_base::iostate &err, bool fp) const {
+        unsigned int b = s.flags() & ios_base::basefield;
+        int base = fp ? 10 : b == ios_base::hex ? 16 : b == ios_base::oct ? 8 : b == ios_base::dec ? 10 : 0;
+        string t;
+        bool point = false, expo = false;
+        while (in != end) {
+            char c = (char)*in;
+            unsigned int digits = (unsigned int)t.size();
+            if (!t.empty() && (t[0] == '-' || t[0] == '+')) --digits;
+            bool ok = false;
+            if ((c == '-' || c == '+') && (t.empty() || (fp && (t[t.size() - 1] == 'e' || t[t.size() - 1] == 'E')))) ok = true;
+            else if (c >= '0' && c <= '9') ok = base != 8 || c <= '7';
+            else if (!fp && (base == 16 || base == 0) && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                ok = base == 16 || t.find('x') != string::npos || t.find('X') != string::npos;
+            else if (!fp && (c == 'x' || c == 'X') && (base == 16 || base == 0) && digits == 1 && t[t.size() - 1] == '0') ok = true;
+            else if (fp && c == '.' && !point && !expo) {
+                ok = true;
+                point = true;
+            } else if (fp && (c == 'e' || c == 'E') && !expo && digits > 0) {
+                ok = true;
+                expo = true;
+            }
+            if (!ok) break;
+            t.push_back(c);
+            ++in;
+        }
+        if (in == end) err |= ios_base::eofbit;
+        return t;
+    }
+    // Stage 3 for integers: the magnitude, its sign, whether there was a number and whether it overflowed.
+    unsigned long long __integer(iter_type &in, iter_type end, ios_base &s, ios_base::iostate &err, bool &neg, bool &ok,
+                                 bool &over) const {
+        string t = __gather(in, end, s, err, false);
+        unsigned int b = s.flags() & ios_base::basefield;
+        int base = b == ios_base::hex ? 16 : b == ios_base::oct ? 8 : b == ios_base::dec ? 10 : 0;
+        unsigned long k = 0;
+        neg = false;
+        if (k < t.size() && (t[k] == '-' || t[k] == '+')) neg = t[k++] == '-';
+        if ((base == 16 || base == 0) && k + 1 < t.size() && t[k] == '0' && (t[k + 1] == 'x' || t[k + 1] == 'X')) {
+            k += 2;
+            base = 16;
+        } else if (base == 0) {
+            base = k < t.size() && t[k] == '0' ? 8 : 10;
+        }
+        unsigned long long m = 0;
+        unsigned long first = k;
+        over = false;
+        for (; k < t.size(); ++k) {
+            char c = t[k];
+            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+            if (d >= base) break;
+            if (m > (18446744073709551615ULL - (unsigned long long)d) / (unsigned long long)base) over = true;
+            m = m * (unsigned long long)base + (unsigned long long)d;
+        }
+        ok = k > first && k == t.size();
+        if (!ok) err |= ios_base::failbit;
+        return m;
+    }
+    iter_type __unsigned(iter_type in, iter_type end, ios_base &s, ios_base::iostate &err, unsigned long long &v,
+                         unsigned long long most) const {
+        bool neg = false, ok = false, over = false;
+        unsigned long long m = __integer(in, end, s, err, neg, ok, over);
+        if (!ok) v = 0;
+        else if (over || m > most) {
+            v = most;
+            err |= ios_base::failbit;
+        } else {
+            v = neg ? (0ULL - m) & most : m;  // a minus sign wraps, as strtoull's does
+        }
+        return in;
+    }
+};
+
+// std::num_put ([locale.nm.put], [facet.num.put.virtuals]): the text the stream's flags ask for,
+// padded to width() with fill on the side adjustfield names; width() is then 0. Our own code.
+template <typename C, typename It = ostreambuf_iterator<C> >
+class num_put : public locale::facet {
+public:
+    typedef C char_type;
+    typedef It iter_type;
+    explicit num_put(unsigned long refs = 0) { (void)refs; }
+    int __kind() const { return 2; }
+    iter_type put(iter_type out, ios_base &s, char_type fill, bool v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base &s, char_type fill, long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base &s, char_type fill, long long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base &s, char_type fill, unsigned long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base &s, char_type fill, unsigned long long v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base &s, char_type fill, double v) const { return do_put(out, s, fill, v); }
+    iter_type put(iter_type out, ios_base &s, char_type fill, const void *v) const { return do_put(out, s, fill, v); }
+
+protected:
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, bool v) const {
+        if (!(s.flags() & ios_base::boolalpha)) return do_put(out, s, fill, (long)(v ? 1 : 0));
+        return __emit(out, s, fill, v ? "true" : "false", v ? 4 : 5);
+    }
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, long v) const {
+        char buf[48];
+        return __emit(out, s, fill, buf, __numfmt_signed(s.flags(), v, buf, (int)sizeof(buf)));
+    }
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, long long v) const {
+        char buf[48];
+        return __emit(out, s, fill, buf, __numfmt_signed(s.flags(), v, buf, (int)sizeof(buf)));
+    }
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, unsigned long v) const {
+        char buf[48];
+        return __emit(out, s, fill, buf, __numfmt_unsigned(s.flags(), v, buf, (int)sizeof(buf)));
+    }
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, unsigned long long v) const {
+        char buf[48];
+        return __emit(out, s, fill, buf, __numfmt_unsigned(s.flags(), v, buf, (int)sizeof(buf)));
+    }
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, double v) const {
+        char buf[512];
+        return __emit(out, s, fill, buf, __numfmt_float(s.flags(), s.precision(), v, buf, (int)sizeof(buf)));
+    }
+    virtual iter_type do_put(iter_type out, ios_base &s, char_type fill, const void *v) const {
+        char buf[48];
+        int n = snprintf(buf, sizeof(buf), "%p", v);
+        return __emit(out, s, fill, buf, n);
+    }
+    // Stage 3 and 4: the padding, then the characters.
+    iter_type __emit(iter_type out, ios_base &s, char_type fill, const char *p, long n) const {
+        long w = s.width();
+        s.width(0);
+        long pad = w > n ? w - n : 0;
+        unsigned int adj = s.flags() & ios_base::adjustfield;
+        long split = adj == ios_base::internal && n > 0 && (p[0] == '-' || p[0] == '+') ? 1 : 0;
+        if (adj != ios_base::left)
+            for (long k = 0; k < split; ++k) *out++ = p[k];
+        if (adj != ios_base::left)
+            for (long k = 0; k < pad; ++k) *out++ = fill;
+        for (long k = adj != ios_base::left ? split : 0; k < n; ++k) *out++ = p[k];
+        if (adj == ios_base::left)
+            for (long k = 0; k < pad; ++k) *out++ = fill;
+        return out;
+    }
+};
+
+// The stream operators that go through the program's own num_get or num_put
+// ([istream.formatted.arithmetic], [ostream.inserters.arithmetic]): white space is skipped first
+// (our sentry), the facet reads from or writes to the stream buffer, and its error bits become the
+// stream's.
+inline istream &istream::__facetGet(long &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(unsigned long &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(long long &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(unsigned long long &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(unsigned int &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(double &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(float &x) {
+    if (!__skip()) {
+        x = 0;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline istream &istream::__facetGet(bool &x) {
+    if (!__skip()) {
+        x = false;
+        return *this;
+    }
+    ios_base::iostate err = 0;
+    ((const num_get<char> *)__loc.__ng)->get(istreambuf_iterator<char>(__sb), istreambuf_iterator<char>(), *this, err, x);
+    setstate(err);
+    return *this;
+}
+inline ostream &ostream::__facetPut(long v) {
+    if (!((const num_put<char> *)__loc.__np)->put(ostreambuf_iterator<char>(__sb), *this, __fill, v).failed()) return *this;
+    setstate(badbit);
+    return *this;
+}
+inline ostream &ostream::__facetPut(unsigned long v) {
+    if (!((const num_put<char> *)__loc.__np)->put(ostreambuf_iterator<char>(__sb), *this, __fill, v).failed()) return *this;
+    setstate(badbit);
+    return *this;
+}
+inline ostream &ostream::__facetPut(long long v) {
+    if (!((const num_put<char> *)__loc.__np)->put(ostreambuf_iterator<char>(__sb), *this, __fill, v).failed()) return *this;
+    setstate(badbit);
+    return *this;
+}
+inline ostream &ostream::__facetPut(unsigned long long v) {
+    if (!((const num_put<char> *)__loc.__np)->put(ostreambuf_iterator<char>(__sb), *this, __fill, v).failed()) return *this;
+    setstate(badbit);
+    return *this;
+}
+inline ostream &ostream::__facetPut(double v) {
+    if (!((const num_put<char> *)__loc.__np)->put(ostreambuf_iterator<char>(__sb), *this, __fill, v).failed()) return *this;
+    setstate(badbit);
+    return *this;
+}
+inline ostream &ostream::__facetPut(bool v) {
+    if (!((const num_put<char> *)__loc.__np)->put(ostreambuf_iterator<char>(__sb), *this, __fill, v).failed()) return *this;
+    setstate(badbit);
+    return *this;
+}
 }  // namespace std

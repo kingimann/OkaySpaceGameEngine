@@ -1,0 +1,24 @@
+{
+ "schema": 2,
+ "kind": "okay-install",
+ "product": "okayspace",
+ "name": "OkaySpace",
+ "version": "2.905.0",
+ "channel": "stable",
+ "components": [
+  {
+   "id": "launcher",
+   "name": "Launcher",
+   "required": true,
+   "default": true
+  }
+ ],
+ "files": [
+  {
+   "path": "README.txt",
+   "size": 12,
+   "sha256": "a13f8c3efc569caafc6bc3602a4c17490c40cb02c74b3fe21bf8ba4be6b92d11",
+   "component": "launcher"
+  }
+ ]
+}

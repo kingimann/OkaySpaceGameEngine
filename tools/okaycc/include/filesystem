@@ -1,8 +1,8 @@
 // <filesystem> for okay-cc (ISO/IEC 14882 [filesystems]). Our own header for POSIX paths ('/' only) on
 // the Linux x86-64 system calls: open 2, close 3, stat 4, lstat 6, rename 82, mkdir 83, rmdir 84,
-// unlink 87, chmod 90, getcwd 79, getdents64 217 (struct stat and struct linux_dirent64 as the
-// kernel's x86-64 ABI lays them out). Each operation has the error_code form and the throwing form
-// (filesystem_error). Not done: symbolic link operations, space(), hard links, resize_file;
+// unlink 87, chmod 90, getcwd 79, statfs 137, getdents64 217 (struct stat, struct statfs and struct
+// linux_dirent64 as the kernel's x86-64 ABI lays them out). Each operation has the error_code form
+// and the throwing form (filesystem_error). Not done: symbolic link operations, hard links, resize_file;
 // canonical() does not resolve symbolic links (it is
 // weakly_canonical of an existing path). A path's iterator goes forward only.
 #pragma once
@@ -116,6 +116,9 @@ public:
     bool has_stem() const { return !stem().empty(); }
     bool has_parent_path() const { return !parent_path().empty(); }
     bool has_root_path() const { return is_absolute(); }
+    // [fs.path.query]: a POSIX path has no root name ([fs.path.generic] p2: it is implementation-defined, none here).
+    bool has_root_name() const { return false; }
+    bool has_root_directory() const { return is_absolute(); }
     bool has_relative_path() const { return !relative_path().empty(); }
     path root_path() const { return is_absolute() ? path("/") : path(); }
     path root_directory() const { return root_path(); }
@@ -494,6 +497,38 @@ inline unsigned long file_size(const path &p) {
     unsigned long n = file_size(p, ec);
     if (ec) throw filesystem_error("cannot get file size", p, ec);
     return n;
+}
+// [fs.op.space]: the size of the file system p is on, its free space and the free space a process
+// without privilege may use, in bytes; each is uintmax_t(-1) when it cannot be found. statfs(2) on
+// x86-64 fills eleven 8-byte words (type, block size, blocks, free, available, files, free files,
+// id, longest name, fragment size, flags); the unit of the counts is the fragment size (the block
+// size when that is 0).
+struct space_info {
+    std::uintmax_t capacity;
+    std::uintmax_t free;
+    std::uintmax_t available;
+};
+inline space_info space(const path &p, error_code &ec) {
+    unsigned long w[16];
+    space_info s;
+    long r = syscall(137, (long)p.c_str(), (long)w, 0);
+    if (r < 0) {
+        ec.assign((int)-r, system_category());
+        s.capacity = s.free = s.available = (std::uintmax_t)-1;
+        return s;
+    }
+    ec.clear();
+    unsigned long unit = w[9] ? w[9] : w[1];
+    s.capacity = w[2] * unit;
+    s.free = w[3] * unit;
+    s.available = w[4] * unit;
+    return s;
+}
+inline space_info space(const path &p) {
+    error_code ec;
+    space_info s = space(p, ec);
+    if (ec) throw filesystem_error("space", p, ec);
+    return s;
 }
 inline file_time_type last_write_time(const path &p, error_code &ec) {
     __stat st;

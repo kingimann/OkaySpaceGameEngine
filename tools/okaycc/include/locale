@@ -1,9 +1,11 @@
 // <locale> for okay-cc (ISO/IEC 14882 [localization]). Our own header. Only the classic "C" locale
-// exists: every std::locale is it, so comparing two gives true and name() is "C". A locale made
-// with a facet of the program's own (locale(classic(), new MyNumGet)) keeps nothing of that facet,
-// and the streams accept imbue and ignore it (<__stream>). The character tests with a locale are
-// the C library's. Not done: use_facet, has_facet, num_get, num_put, ctype, codecvt and the other
-// facets.
+// exists, and name() is "C". A locale made with a numeric facet of the program's own
+// (locale(classic(), new MyNumGet)) keeps that facet ([locale.cons] p8): a stream imbued with it
+// reads floating values and integers through its num_get and writes them through its num_put
+// (std::num_get and std::num_put are in <__stream>, which includes this header). Any other facet is
+// accepted and not kept. Facets are never freed (a locale that owns one lives to the end of the
+// program here). The character tests with a locale are the C library's. Not done: use_facet,
+// has_facet, ctype, codecvt and the other facets.
 #pragma once
 #include <cctype>
 #include <clocale>
@@ -24,23 +26,37 @@ public:
     public:
         explicit facet(unsigned long refs = 0) { (void)refs; }
         virtual ~facet() {}
+        // Which facet this is: 1 num_get<char>, 2 num_put<char>, 0 any other (our own tag).
+        virtual int __kind() const { return 0; }
     };
     class id {
     public:
         id() {}
     };
-    locale() {}
-    locale(const locale &) {}
-    explicit locale(const char *name) { (void)name; }
-    explicit locale(const string &name) { (void)name; }
+    locale() : __ng(nullptr), __np(nullptr) {}
+    locale(const locale &o) : __ng(o.__ng), __np(o.__np) {}
+    explicit locale(const char *name) : __ng(nullptr), __np(nullptr) { (void)name; }
+    explicit locale(const string &name) : __ng(nullptr), __np(nullptr) { (void)name; }
+    // [locale.cons] p8: a copy of other with the facet f in its place.
     template <typename F>
-    locale(const locale &, F *f) {
-        (void)f;  // the facet is not kept (see above); like a facet whose count reached zero, it is not freed
+    locale(const locale &other, F *f) : __ng(other.__ng), __np(other.__np) {
+        const facet *p = f;
+        if (!p) return;
+        int k = p->__kind();
+        if (k == 1) __ng = p;
+        else if (k == 2) __np = p;
     }
-    locale &operator=(const locale &) { return *this; }
+    locale &operator=(const locale &o) {
+        __ng = o.__ng;
+        __np = o.__np;
+        return *this;
+    }
     string name() const { return string("C"); }
-    bool operator==(const locale &) const { return true; }
-    bool operator!=(const locale &) const { return false; }
+    bool operator==(const locale &o) const { return __ng == o.__ng && __np == o.__np; }
+    bool operator!=(const locale &o) const { return !(*this == o); }
+    // The program's num_get<char> and num_put<char>, or null for the classic ones.
+    const facet *__ng;
+    const facet *__np;
     static const locale &classic() { return __classic(); }
     static locale global(const locale &) { return locale(); }
     static locale &__classic() {

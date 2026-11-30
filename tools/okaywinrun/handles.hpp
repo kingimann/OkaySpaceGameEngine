@@ -21,6 +21,9 @@ struct KernelObject {
     virtual bool Signalled() const { return false; }
     // A wait on this object succeeded (WaitLock held): an auto-reset event or a semaphore takes its count here.
     virtual void Acquire() {}
+    // True when nothing calls NotifyWaiters as the object becomes signalled (a process found by OpenProcess): a wait on
+    // it looks again every 20 ms.
+    virtual bool NeedsPolling() const { return false; }
 };
 
 // A process: OpenProcess, and DuplicateHandle of GetCurrentProcess()'s pseudo handle. Signalled once the process has
@@ -28,6 +31,7 @@ struct KernelObject {
 struct ProcessObject : KernelObject {
     int pid = 0;
     bool Signalled() const override;
+    bool NeedsPolling() const override { return true; }
 };
 // The pseudo handles of GetCurrentProcess() and GetCurrentThread(): (HANDLE)-1 and (HANDLE)-2, as documented.
 inline void* CurrentProcessPseudoHandle() { return reinterpret_cast<void*>(static_cast<intptr_t>(-1)); }

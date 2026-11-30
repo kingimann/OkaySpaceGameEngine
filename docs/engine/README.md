@@ -14,6 +14,8 @@
 - [Logging and profiling](core_logging_profiling.md): Two small core systems, both header-only: `okay/Core/Log.hpp` and `okay/Core/Profiler.hpp`.
 - [Core runtime](core_runtime.md) (OkayCore): The core runtime foundations and the core audit notes.
 - [Core tools](core_tools.md): Small, dependency-free helpers in `okay/Core/`.
+- [OkayInstaller plan](okayinstaller_plan.md) (OkayInstaller): audit of the installer, updater, launcher, packaging and export systems, the architecture, six stages, security, SDK licensing, replacing NSIS; stage 1 (the installation core in `installer/core`) is built.
+- [OkayInstaller, the program](okayinstaller_app.md) (OkayInstaller): stage 3, `OkayInstaller.exe`: its pages, command line and exit codes, the OKPK payload container, online installs, the release build next to NSIS, tests, and what is unverified on Windows.
 - [Infrastructure plan](infrastructure_plan.md): audit and round-by-round plan for nine systems the owner asked for on 2026-11-29: OkayVM (the OkayScript VM), OkayJIT, OkayAOT, OkaySandbox (process sandbox), OkayBridge (IPC), distributed compilation, OkaySim (deterministic simulation), OkayHardware (hardware detection), hot reload.
 - [Shared code: one place for each job](shared_code.md): the one file to use for hashing, CRC, Base64, JSON, noise, easing, tweens, timers, pools, saves, input, logging and more. Look here before writing a helper.
 - [Data assets and data packs](data_assets.md): Data assets and data packs: typed data files a game reads (headers `okay/Core/DataAsset.hpp`, `okay/Core/DataPack.hpp`).

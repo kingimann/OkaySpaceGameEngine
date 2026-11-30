@@ -250,11 +250,19 @@ public:
         part.append(n, c);
         return insert(pos, part.p_, n);
     }
-    // [string.insert] insert(p, c): c before the character at p; returns where it is. (Our iterator
-    // is a pointer, so insert(p, n, c) is left out: insert(0, n, c) would be ambiguous.)
+    // [string.insert] insert(p, c): c before the character at p; returns where it is.
     char *insert(const char *p, char c) {
         unsigned long pos = (unsigned long)(p - p_);
         insert(pos, 1ul, c);
+        return p_ + pos;
+    }
+    // insert(p, n, c): n copies of c before p. Our iterator is a pointer, so this is a template on
+    // the pointer: a 0 for the position (insert(0, n, c)) deduces nothing here and takes the
+    // position form above.
+    template <typename P>
+    char *insert(P *p, unsigned long n, char c) {
+        unsigned long pos = (unsigned long)((const char *)p - p_);
+        insert(pos, n, c);
         return p_ + pos;
     }
     // [string.replace]: the n1 characters at pos (fewer at the end) become the given ones (s may

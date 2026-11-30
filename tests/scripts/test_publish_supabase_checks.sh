@@ -65,19 +65,7 @@ esac
 mkdir -p "$T/bin" "$T/bucket"
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out="" fmt="" data="" method=GET url=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -o) out="$2"; shift ;;
-        -w) fmt="$2"; shift ;;
-        -d|--data-binary) data="$2"; shift ;;
-        -X) method="$2"; shift ;;
-        -H|--retry|--max-time) shift ;;
-        -*) ;;
-        *) url="${1%%\?*}" ;;
-    esac
-    shift
-done
+. "$CURL_STUB_ARGS"; curl_stub_parse "$@"
 echo "$method ${url#*/storage/v1}" >> "$STUB_DIR/log"
 status=200 body='{}'
 case "$method $url" in
@@ -94,7 +82,7 @@ if [ -n "$out" ]; then printf '%s' "$body" > "$out"; fi
 exit 0
 EOF
 chmod +x "$T/bin/curl"
-dl() { env PATH="$T/bin:$PATH" STUB_DIR="$T" SUPABASE_SERVICE_KEY=test-key-not-real MAX_MB=1 INSTALLER_MAX_MB=5 VER=1.2.3 \
+dl() { env PATH="$T/bin:$PATH" CURL_STUB_ARGS="$REPO/tests/scripts/curl_stub_args.sh" STUB_DIR="$T" SUPABASE_SERVICE_KEY=test-key-not-real MAX_MB=1 INSTALLER_MAX_MB=5 VER=1.2.3 \
        FILES="OkaySpace-windows-v1.2.3.zip=$T/small.zip
 OkaySpace-Setup.exe=$T/big-setup.exe" bash "$REPO/scripts/publish-supabase-downloads.sh" 2>&1; }
 : > "$T/log"; out="$(dl)"; code=$?

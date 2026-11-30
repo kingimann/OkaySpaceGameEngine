@@ -13526,6 +13526,14 @@ void DrawProjectSettings(EditorState& ed) {
         if (ImGui::CollapsingHeader("Input")) {   // OkayInput stage 2 (docs/engine/input_plan.md decision 4): the Controllers page
             ImGui::TextUnformatted("Controllers");
             static okaycontrollers::PageState s_ctrlPage;
+            // The remapping editor under the test view (OkayInput stage 5) edits this game's own profile, which the game
+            // and Play load before the player's (okay/Input/PadRemap.hpp). No project open: no editor.
+            const std::string remapFile = ed.projectDir().empty() ? std::string() : ed.projectDir() + "/" + okay::padremap::kProjectRef;
+            if (s_ctrlPage.remapPath != remapFile) {
+                s_ctrlPage.remapPath = remapFile;
+                s_ctrlPage.remapWhere = "This game's own controller layout (" + std::string(okay::padremap::kProjectRef) +
+                    "): the built game and Play use it; a player's own layout wins over it.";
+            }
             if (okaycontrollers::DrawControllersPage(s_ctrlPage, &g_editorPadNav,
                     "An editor setting (not saved with the project), off by default: while it is on, a controller moves through the "
                     "editor's menus and windows (D-pad or left stick, the bottom button selects, the right one goes back, LB / RB switch "
@@ -45146,6 +45154,11 @@ int main(int argc, char** argv) {
             const bool confined = Cursor::IsConfined() && !gameModal && !g_gameCursorReleased;
             bool capture = (g_gameMouseCapture || Cursor::IsLocked()) && !gameModal && !g_gameCursorReleased && !confined;
             static Vec2 s_gameVMouse{0, 0};
+            // A remapping profile's stick-to-mouse and button-to-mouse lines (okay/Input/PadRemap.hpp, stage 5): this
+            // program only, added to the real mouse as the player does.
+            const Vec2 padMove = okay::PadOutputs::TakeMouseMove();
+            const unsigned padButtons = okay::PadOutputs::MouseButtons();
+            static okay::PadPointer s_padPointer;
             if (okay::platform::Backend* cb = okay::platform::Default()) cb->ShowCursor(!capture);
             if (capture) {
                 // Relative mode only on the transition. Calling it every frame
@@ -45165,7 +45178,9 @@ int main(int argc, char** argv) {
                     s_gameVMouse.x += (float)dxp;
                     s_gameVMouse.y += (float)dyp;
                 }
-                Input::FeedMouse(s_gameVMouse, okay::InputMouseMask(rmb));   // all five buttons, the side buttons too (as the player)
+                s_gameVMouse.x += padMove.x;
+                s_gameVMouse.y += padMove.y;
+                Input::FeedMouse(s_gameVMouse, okay::InputMouseMask(rmb) | padButtons);   // all five buttons, the side buttons too (as the player)
             } else {
                 if (s_playLookLocked) {
                     { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
@@ -45223,8 +45238,9 @@ int main(int argc, char** argv) {
                 // On an emulated phone the mouse is a finger (DeviceEmulator.cpp): touch events, no hover, the left button
                 // only while a finger is down; Alt puts a second finger down (pinch, rotate), Alt+Shift pans with two.
                 if (!confined) DevEmuFeedPointer(rx, ry, mask, io.KeyAlt, io.KeyShift);
-                s_playLookAnchor = {rx, ry};
-                Input::FeedMouse(Vec2{rx, ry}, mask);
+                const Vec2 fedPos = s_padPointer.Apply(Vec2{rx, ry}, padMove, g_playCanvasSize.x, g_playCanvasSize.y);
+                s_playLookAnchor = fedPos;
+                Input::FeedMouse(fedPos, mask | padButtons);
             }
             g_playPointerGrabbed = capture;
             // The same touch controls the built player samples, from the SDL finger

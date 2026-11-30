@@ -105,6 +105,11 @@ std::function<bool(Tu&, const InstReq&)>& instantiateNow() {
     return f;
 }
 
+std::function<bool(const std::string&, std::unique_ptr<Type>&, std::int64_t*)>& lateMemberLookup() {
+    static std::function<bool(const std::string&, std::unique_ptr<Type>&, std::int64_t*)> f;
+    return f;
+}
+
 // Where the Itanium-style mangled type that starts at s[j] ends: a builtin letter, P/R and a type,
 // <length><name> (a class, possibly an instance "Box<...>" counted whole), or Li<n>E. Returns j when
 // there is no type there.

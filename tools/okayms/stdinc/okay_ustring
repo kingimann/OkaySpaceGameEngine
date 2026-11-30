@@ -155,6 +155,33 @@ public:
             if (units_[i] == c) return i;
         return npos;
     }
+    // A string of units at or after pos, or the last one starting at or before pos ([string.find] 1; Round 43: there
+    // was none, and okay-ms called find(C, pos) with the string, which from Round 43 is refused; JsLibString.cpp's
+    // FindFrom).
+    size_t find(const C* s, size_t pos, size_t n) const {
+        if (n == 0) return pos <= size() ? pos : npos;
+        if (n > size()) return npos;
+        for (size_t i = pos; i + n <= size(); ++i) {
+            size_t k = 0;
+            while (k < n && units_[i + k] == s[k]) ++k;
+            if (k == n) return i;
+        }
+        return npos;
+    }
+    size_t find(const basic_ustring__& o, size_t pos = 0) const { return find(o.data(), pos, o.size()); }
+    size_t find(const C* s, size_t pos = 0) const { return find(s, pos, length_of(s)); }
+    size_t rfind(const C* s, size_t pos, size_t n) const {
+        if (n > size()) return npos;
+        size_t i = size() - n;
+        if (pos < i) i = pos;
+        for (;; --i) {
+            size_t k = 0;
+            while (k < n && units_[i + k] == s[k]) ++k;
+            if (k == n) return i;
+            if (i == 0) return npos;
+        }
+    }
+    size_t rfind(const basic_ustring__& o, size_t pos = npos) const { return rfind(o.data(), pos, o.size()); }
     size_t rfind(C c, size_t pos = npos) const {
         if (size() == 0) return npos;
         size_t i = (pos < size()) ? pos : size() - 1;

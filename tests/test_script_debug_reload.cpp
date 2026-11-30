@@ -11,6 +11,7 @@
 #include "okay/Scripting/ScriptDebug.hpp"
 #include "okay/Scripting/ScriptHotReload.hpp"
 #include "okay/Components/ScriptComponent.hpp"
+#include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Transform.hpp"
@@ -258,6 +259,24 @@ int main() {
         const float before = sc->VM()->GetGlobal("turns").AsFloat();
         scene.Update(0.1f);
         CHECK(sc->VM()->GetGlobal("turns").AsFloat() == before - 1.0f);
+        // a visual script's graph file, watched the same way: its variable keeps counting from where it was
+        const fs::path graph = dir / "count.okayvs";
+        auto writeGraph = [&](int step) {
+            std::ofstream(graph) << "node 1 OnUpdate\nentry OnUpdate 1\nnode 2 Const " << step << "\nnode 3 AddVar n\nexec 1 0 3\ndata 3 0 2 0\n";
+        };
+        writeGraph(1);
+        GameObject* vgo = scene.CreateGameObject("Counter");
+        auto* vsc = vgo->AddComponent<VisualScriptComponent>();
+        CHECK(vsc->LoadFromFile(graph.u8string()));
+        for (int i = 0; i < 3; ++i) scene.Update(0.1f);   // the first look notes the file's time
+        const float n1 = vsc->GetVariable("n").AsFloat();
+        CHECK(n1 >= 2.0f);
+        writeGraph(10);
+        fs::last_write_time(graph, fs::last_write_time(graph) + std::chrono::seconds(5));
+        for (int i = 0; i < 4; ++i) scene.Update(0.1f);
+        const float n2 = vsc->GetVariable("n").AsFloat();
+        CHECK(n2 >= n1 + 10.0f && n2 < n1 + 45.0f);   // kept its count, then adds 10 a frame
+        CHECK(!hotreload::History().empty() && hotreload::History().back().language == "visual" && hotreload::History().back().result.ok);
         hotreload::SetWatching(false);
         fs::remove_all(dir, ec);
     }

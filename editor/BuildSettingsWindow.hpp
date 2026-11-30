@@ -11,6 +11,16 @@
 
 namespace oked {
 
+namespace bsw {   // the small drawing helpers every Build Settings page uses (BuildSettingsWindow.cpp, AndroidBuildPage.cpp)
+inline void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
+inline void Header(const char* t) { ImGui::Spacing(); ImGui::TextDisabled("%s", t); ImGui::Separator(); }
+/// A text box on a fixed char array.
+template <std::size_t N> bool Text(const char* label, char (&buf)[N], const char* hint, float w = 300) {
+    ImGui::SetNextItemWidth(w);
+    return ImGui::InputTextWithHint(label, hint, buf, N);
+}
+}  // namespace bsw
+
 /// What the window needs from the editor each frame.
 struct BuildWindowCtx {
     BuildSettings* settings = nullptr;
@@ -22,6 +32,9 @@ struct BuildWindowCtx {
     bool   openSceneSaved = true;
     std::string projectDir;
     std::function<void(const std::string&)> openFolder;   // "Open output folder"
+    std::function<void(int then)> androidBuild;           // Android page: export, then Build APK (0), Build and Run (1) or Debug (2)
+    okay::mobile::Settings* mobile = nullptr;             // the project's mobile settings (Project Settings > Mobile; the Android page edits them too)
+    std::function<void()> mobileChanged;                  // save the project after the Android page changed them
 };
 
 /// The left list: a search box, then the pages (a dot marks a page with changed settings) or the search results.

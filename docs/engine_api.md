@@ -991,6 +991,30 @@ Maths helpers.
 | `Device.systemLanguage` | `Device.systemLanguage` | value | - | systemLanguage (Text) | The device's language code ("en", "fr", "pt-BR"), or "" when unknown. |
 | `Device.volume` | `Device.volume` | value | - | volume (Number) | The device's volume 0..1, or -1 when unknown. The volume buttons also call on_device_button("volume_up" / "volume_down"). |
 | `Device.appPaused` | `Device.appPaused` | value | - | appPaused (Bool) | True while the app is in the background, the screen is locked or a call is on (on_application_pause(true) ran). |
+| `Device.allowedOrientations` | `Device.allowedOrientations` | value | - | allowedOrientations (Text) | The orientations the screen may turn to, comma separated. |
+| `Device.thermalState` | `Device.thermalState` | value | - | thermalState (Text) | How hot the device is: "nominal", "fair", "serious" or "critical" (always nominal on a desktop). |
+| `Device.lowPowerMode` | `Device.lowPowerMode` | value | - | lowPowerMode (Bool) | True while the phone's Low Power Mode or Battery Saver is on. |
+| `Device.qualityTier` | `Device.qualityTier` | value | - | qualityTier (Text) | How capable this device is: "low", "medium" or "high" (the engine's automatic quality pick). |
+| `Device.model` | `Device.model` | value | - | model (Text) | The device's model ("Pixel 8", "iPhone16,1"); "" on a desktop. |
+| `Device.kind` | `Device.kind` | value | - | kind (Text) | "phone", "tablet", "desktop", "console" or "web". |
+| `Device.Vibrate()` | `Device.Vibrate/0` | step | - | Result (Bool) | Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off). |
+| `Device.Vibrate(ms)` | `Device.Vibrate/1` | step | ms (Number) | Result (Bool) | Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off). |
+| `Device.Vibrate(ms, strength)` | `Device.Vibrate/2` | step | ms (Number), strength (Number) | Result (Bool) | Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off). |
+| `Device.VibratePattern(pattern)` | `Device.VibratePattern/1` | step | pattern (Text) | Result (Bool) | Vibrate in a pattern of on and off times in milliseconds, "100,50,100" (on 100, off 50, on 100); 5 seconds at most. |
+| `Device.VibratePattern(pattern, strength)` | `Device.VibratePattern/2` | step | pattern (Text), strength (Number) | Result (Bool) | Vibrate in a pattern of on and off times in milliseconds, "100,50,100" (on 100, off 50, on 100); 5 seconds at most. |
+| `Device.CancelVibration()` | `Device.CancelVibration/0` | step | - | - | Stop a vibration that is playing. |
+| `Device.PermissionStatus(permission)` | `Device.PermissionStatus/1` | step | permission (Text) | Result (Text) | Where a permission stands: "not_determined" (never asked), "granted", "denied", "denied_always" (only the app's settings page can change it) or "restricted". Permissions: camera, microphone, location, notifications, photos, motion, bluetooth. |
+| `Device.RequestPermission(permission)` | `Device.RequestPermission/1` | step | permission (Text) | Result (Bool) | Ask the player for a permission. The answer arrives later as on_permission_result("camera:granted"). False when this platform cannot ask. |
+| `Device.PermissionRationale(permission)` | `Device.PermissionRationale/1` | step | permission (Text) | Result (Text) | The project's text saying why the game needs a permission (Project Settings > Mobile), to show before asking; "" when none. |
+| `Device.ShouldShowPermissionRationale(permission)` | `Device.ShouldShowPermissionRationale/1` | step | permission (Text) | Result (Bool) | True when the player refused once and the game should explain why before asking again (Android; always false on iOS). |
+| `Device.LockOrientation(orientation)` | `Device.LockOrientation/1` | step | orientation (Text) | Result (Bool) | Keep the screen in one orientation. False when this device cannot turn its screen (a desktop). |
+| `Device.AllowOrientations(orientations)` | `Device.AllowOrientations/1` | step | orientations (Text) | Result (Bool) | Let the screen turn to these orientations: "portrait,landscape", "sensor" or "all". |
+| `Device.KeepScreenOn(on)` | `Device.KeepScreenOn/1` | step | on (Bool) | Result (Bool) | Keep the screen from dimming and locking while the game runs (on), or let it again (off). False when this platform cannot. |
+| `Device.OpenAppSettings()` | `Device.OpenAppSettings/0` | step | - | Result (Bool) | Open this game's page in the phone's settings (where a refused permission can be turned on). |
+| `Device.ShareText(text)` | `Device.ShareText/1` | step | text (Text) | Result (Bool) | Open the system share sheet with this text (and a subject, for e-mail). False when this platform has none. |
+| `Device.ShareText(text, subject)` | `Device.ShareText/2` | step | text (Text), subject (Text) | Result (Bool) | Open the system share sheet with this text (and a subject, for e-mail). False when this platform has none. |
+| `Device.ShowKeyboard()` | `Device.ShowKeyboard/0` | step | - | Result (Bool) | Show the on-screen keyboard (a text field does this itself). False when there is none (a desktop). |
+| `Device.HideKeyboard()` | `Device.HideKeyboard/0` | step | - | Result (Bool) | Hide the on-screen keyboard. |
 
 ## Location
 

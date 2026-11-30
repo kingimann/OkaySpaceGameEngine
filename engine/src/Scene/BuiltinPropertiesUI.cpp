@@ -1056,6 +1056,8 @@ void RegisterEventSystem() {
     PropertyBuilder<EventSystem> b("EventSystem", "eventsystem", "UI");
     b.AddFloat("dragThreshold", &EventSystem::dragThreshold).Range(0.0, 200.0, 0.5)
          .Tooltip("Pixels the pointer moves with the button held before a press becomes a drag (no click is sent then)")
+     .AddFloat("minTouchTarget", &EventSystem::minTouchTarget).Range(0.0, 120.0, 1.0)
+         .Tooltip("Smallest target a finger gets, in dp (1/160 inch): a smaller button or toggle still takes a finger this close (0 = off)")
      .AddBool("navigation", &EventSystem::navigation)
          .Tooltip("Arrow keys, WASD, the D-pad and the navigation action move the focus between widgets")
      .AddBool("blockWorldClicks", &EventSystem::blockWorldClicks)

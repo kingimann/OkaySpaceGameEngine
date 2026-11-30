@@ -14,6 +14,7 @@
 #include "handles.hpp"
 #include "msvcrt.hpp"
 #include "paths.hpp"
+#include "share.hpp"
 #include "text.hpp"
 #include "winrun.hpp"
 
@@ -91,7 +92,7 @@ bool WriteAll(int fd, const char* data, size_t count) {
     return true;
 }
 
-int OpenFd(const std::string& linuxPath, int msFlags, int permission) {
+int OpenFd(const std::string& linuxPath, int msFlags, int permission, int shflag) {
     int flags = O_CLOEXEC;
     switch (msFlags & 3) {
         case kOWrOnly: flags |= O_WRONLY; break;
@@ -104,14 +105,23 @@ int OpenFd(const std::string& linuxPath, int msFlags, int permission) {
     if (msFlags & kOExcl) flags |= O_EXCL;
     // _S_IWRITE (0x80) absent from the permission makes a read-only file; _S_IREAD is always there on Windows.
     const mode_t mode = (permission & 0x80) ? 0666 : 0444;
+    const uint32_t access = (msFlags & 3) == kOWrOnly ? kShareWrite : (msFlags & 3) == kORdWr ? kShareRead | kShareWrite : kShareRead;
+    const uint32_t share = ShareOfMsvcrtFlag(shflag);
+    ShareGuard guard(ShareablePath(linuxPath.c_str()));  // the sharing check, the open and its record together
+    struct stat st;
+    if (!(msFlags & kOExcl) && stat(linuxPath.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+        !ShareFits(st.st_dev, st.st_ino, access, share)) {
+        Errno() = kEACCES;  // another open does not allow this one (checked before _O_TRUNC empties the file)
+        return -1;
+    }
     const int fd = open(linuxPath.c_str(), flags, mode);
     if (fd < 0) return FailFromLinux();
-    struct stat st;
     if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {  // Windows does not open a directory as a file
         close(fd);
         Errno() = kEACCES;
         return -1;
     }
+    if (S_ISREG(st.st_mode)) ShareSetFdToken(fd, ShareAdd(st.st_dev, st.st_ino, access, share));
     std::lock_guard<std::mutex> lock(FdLock());
     FdInfo info;
     info.text = (msFlags & kOBinary) ? false : (msFlags & kOText) ? true : (FmodeValue() & kOBinary) == 0;
@@ -189,6 +199,8 @@ int CloseFd(int fd) {
         if (it != OsHandles().end()) { handle = it->second; OsHandles().erase(it); }
     }
     if (handle) CloseHandleImpl(handle);
+    ShareCloseFd(fd);
+    ForgetLocks(fd);
     if (fd <= 2) return 0;  // the standard descriptors stay open for okay-winrun's own messages
     return close(fd) == 0 ? 0 : FailFromLinux();
 }
@@ -209,9 +221,15 @@ int MSABI WOpen(const wchar* path, int flags, int permission) {
     if (!path) { Errno() = kEINVAL; return -1; }
     return OpenWith(LinuxPathFromWide(path), flags, permission);
 }
-// _sopen / _wsopen: the share flag (third) is not enforced on Linux.
-int MSABI SOpen(const char* path, int flags, int /*share*/, int permission) { return Open(path, flags, permission); }
-int MSABI WSOpen(const wchar* path, int flags, int /*share*/, int permission) { return WOpen(path, flags, permission); }
+// _sopen / _wsopen: the share flag (_SH_*) is kept and checked against this process's other opens (share.hpp).
+int MSABI SOpen(const char* path, int flags, int share, int permission) {
+    if (!path) { Errno() = kEINVAL; return -1; }
+    return OpenFd(LinuxPathFromAnsi(path), flags, permission, share);
+}
+int MSABI WSOpen(const wchar* path, int flags, int share, int permission) {
+    if (!path) { Errno() = kEINVAL; return -1; }
+    return OpenFd(LinuxPathFromWide(path), flags, permission, share);
+}
 int MSABI Creat(const char* path, int permission) { return Open(path, kOWrOnly | kOCreat | kOTrunc, permission); }
 
 int MSABI Read(int fd, void* buffer, unsigned count) { return ReadFd(fd, buffer, count); }
@@ -462,9 +480,13 @@ int MSABI FUtime64(int fd, const int64_t* t) {
 
 // ---- files and directories by name ----
 
+// remove / _unlink / rename / _rmdir: a file or folder open without FILE_SHARE_DELETE (an fopen'd file, say) is not
+// removed or renamed (EACCES), as on Windows (share.hpp).
 int Unlink(const std::string& path) {
     struct stat st;
     if (lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) { Errno() = kEACCES; return -1; }
+    ShareGuard guard;
+    if (!ShareAllowsDelete(path.c_str())) { Errno() = kEACCES; return -1; }
     return unlink(path.c_str()) == 0 ? 0 : FailFromLinux();
 }
 int MSABI Remove(const char* path) { return path ? Unlink(LinuxPathFromAnsi(path)) : (Errno() = kEINVAL, -1); }
@@ -475,6 +497,8 @@ int MSABI WRemove(const wchar* path) { return path ? Unlink(LinuxPathFromWide(pa
 int RenamePath(const std::string& from, const std::string& to) {
     struct stat st;
     if (lstat(to.c_str(), &st) == 0) { Errno() = kEEXIST; return -1; }
+    ShareGuard guard;
+    if (!ShareAllowsDelete(from.c_str())) { Errno() = kEACCES; return -1; }
     return rename(from.c_str(), to.c_str()) == 0 ? 0 : FailFromLinux();
 }
 int MSABI Rename(const char* from, const char* to) {
@@ -486,8 +510,13 @@ int MSABI WRename(const wchar* from, const wchar* to) {
 
 int MSABI Mkdir(const char* path) { return path && mkdir(LinuxPathFromAnsi(path).c_str(), 0777) == 0 ? 0 : FailFromLinux(); }
 int MSABI WMkdir(const wchar* path) { return path && mkdir(LinuxPathFromWide(path).c_str(), 0777) == 0 ? 0 : FailFromLinux(); }
-int MSABI Rmdir(const char* path) { return path && rmdir(LinuxPathFromAnsi(path).c_str()) == 0 ? 0 : FailFromLinux(); }
-int MSABI WRmdir(const wchar* path) { return path && rmdir(LinuxPathFromWide(path).c_str()) == 0 ? 0 : FailFromLinux(); }
+int RmdirPath(const std::string& path) {
+    ShareGuard guard;
+    if (!ShareAllowsDelete(path.c_str())) { Errno() = kEACCES; return -1; }
+    return rmdir(path.c_str()) == 0 ? 0 : FailFromLinux();
+}
+int MSABI Rmdir(const char* path) { return path ? RmdirPath(LinuxPathFromAnsi(path)) : (Errno() = kEINVAL, -1); }
+int MSABI WRmdir(const wchar* path) { return path ? RmdirPath(LinuxPathFromWide(path)) : (Errno() = kEINVAL, -1); }
 int MSABI Chdir(const char* path) { return path && chdir(LinuxPathFromAnsi(path).c_str()) == 0 ? 0 : FailFromLinux(); }
 int MSABI WChdir(const wchar* path) { return path && chdir(LinuxPathFromWide(path).c_str()) == 0 ? 0 : FailFromLinux(); }
 

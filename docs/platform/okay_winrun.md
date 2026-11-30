@@ -19,6 +19,18 @@ CreateProcess, STARTUPINFO and PROCESS_INFORMATION, "Parsing C command-line argu
 RtlGetVersion and OSVERSIONINFOEXW, GetVolumePathName, GetDriveType, GetTempFileName, GetKeyState, VkKeyScanEx,
 MapVirtualKeyEx and "Virtual-Key Codes", "Recognized environment variables", and "Format specification fields: scanf and
 wscanf functions"; for the Linux side the man pages of fork, execve, waitpid, pipe2, close_range and process_vm_readv.
+Round 7 added, from the same kind of source: Microsoft's pages "Creating and Opening Files" (the sharing table) and
+CreateFileW's dwShareMode and FILE_FLAG_OPEN_REPARSE_POINT, DeleteFileW, MoveFileExW (MOVEFILE_COPY_ALLOWED,
+MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_WRITE_THROUGH), ReplaceFileW and its ERROR_UNABLE_TO_* codes, _sopen / _wsopen and
+the _SH_* share flags, LockFile, LockFileEx, UnlockFile, UnlockFileEx and OVERLAPPED, ReadFile / WriteFile ("Considerations
+for working with synchronous file handles", "Testing for the End of a File"), CreateSymbolicLinkW, FILE_ATTRIBUTE_REPARSE_POINT,
+IO_REPARSE_TAG_SYMLINK and WIN32_FIND_DATAW's dwReserved0, GetFinalPathNameByHandleW (FILE_NAME_* and VOLUME_NAME_*),
+RmStartSession, RmRegisterResources, RmGetList, RM_PROCESS_INFO and RmEndSession, WinVerifyTrust, WINTRUST_DATA,
+WINTRUST_FILE_INFO and the TRUST_E_* values, ShellExecuteExW and SHELLEXECUTEINFOW, WinHttpAddRequestHeaders, CreateMutex's
+named objects, CREATE_SUSPENDED and ResumeThread, PeekNamedPipe; "PE Format" (the certificate table, data directory 4);
+for the Linux side the man pages of fcntl (open file description locks), tee, readlink and symlink, and proc(5). Round 7, like
+every round, was written from Microsoft's API pages, the PE Format spec and Linux man pages; nothing was copied from
+Wine or any other project.
 
 ## Use it
 
@@ -181,6 +193,15 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   the 0xE0 prefix for them (Wine gives 0x48).
 - `system()` runs its command with Linux's `/bin/sh -c` (there is no `cmd.exe`; Wine runs its own). Simple commands
   (`exit 3`, running a program) mean the same; `cmd.exe`'s own commands and quoting do not.
+- (Round 7) Byte-range locks keep other handles' `ReadFile` and `WriteFile` out (`ERROR_LOCK_VIOLATION`), as Microsoft
+  documents; Wine 9 does not enforce them. Unlocking a range that was not locked gives `ERROR_NOT_LOCKED` (Wine:
+  `ERROR_LOCK_VIOLATION`).
+- (Round 7) `ReplaceFileW` without a backup name replaces the file (Wine 9 fails it).
+- (Round 7) `CreateSymbolicLinkW` makes a real link (a Linux symbolic link), and `GetFileAttributesW`, `FindFirstFileW` and
+  `FILE_FLAG_OPEN_REPARSE_POINT` show it as one; Wine 9 reports success and makes nothing.
+- (Round 7) The Restart Manager lists the processes that hold a file (read from Linux's `/proc`); Wine 9's lists none and
+  gives an empty session key.
+- (Round 7) `MOVEFILE_DELAY_UNTIL_REBOOT` is refused with `ERROR_NOT_SUPPORTED`: there is no restart to do it at.
 - When the Linux environment lacks them, okay-winrun sets Windows' standard variables at start: `USERPROFILE` (the home
   folder), `APPDATA` (`~/.config`), `LOCALAPPDATA` (`~/.local/share`), `TEMP` / `TMP`, `SystemRoot`, `windir`,
   `USERNAME`, `COMPUTERNAME`, `OS`. Wine points them at folders in its prefix (`C:\users\NAME\AppData\...`).
@@ -189,6 +210,36 @@ import points at a small trap, and if the program calls it, okay-winrun prints
   `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, as Microsoft documents: `IsFormatSupported` of another format gives `S_FALSE`
   and the mix format as the closest match, and `Initialize` gives `AUDCLNT_E_UNSUPPORTED_FORMAT`. Wine (on ALSA)
   accepts other formats directly (`S_OK`).
+
+## Results (2026-11-30, round 7)
+
+- **Round 7: calls that said "done" but did nothing now work.** `CreateFileW` honours share modes; `DeleteFileW` and
+  `MoveFileExW` refuse a file that is open without `FILE_SHARE_DELETE`; `ReadFile` / `WriteFile` use the OVERLAPPED
+  offset and give `ERROR_HANDLE_EOF` at the end; `WriteFile` sets the last error; `PeekNamedPipe` copies the bytes;
+  `CREATE_SUSPENDED` waits for `ResumeThread`; `strftime` knows `%#c` and `%#x`. New: `LockFile(Ex)` /
+  `UnlockFile(Ex)`, `ReplaceFileW` / `A`, `MoveFileExA` / `MoveFileA` with `MOVEFILE_COPY_ALLOWED` and
+  `MOVEFILE_WRITE_THROUGH`, real `CreateSymbolicLinkW` / `A`, `GetFinalPathNameByHandleW` / `A`, the Restart Manager
+  (read from `/proc`), `WinVerifyTrust` (never says "trusted"), `ShellExecuteExW`, `WinHttpAddRequestHeaders` /
+  `WinHttpWriteData`, and named mutexes that other okay-winrun processes can see. `engine_ctest.py --before OLD_RUNNER`
+  compares a second okay-winrun build too.
+- **OkayInstaller's tests.** `installer_core` and `installer_windows` now give Wine's exact output (before: one check
+  differed, and exit code 127). `launcher_versions` and `install_verify` give the same output before and after.
+- **Checks.** `crt_tests.sh` gets two new programs, `tests/files.c` (sharing, locks, replace, links, final paths, the
+  Restart Manager, `WinVerifyTrust`) and `tests/documented.c` (what Wine does differently from Microsoft's pages, so it runs
+  under okay-winrun only); `tests/process.c` is extended. On the final build, after merging main: **10 of 10 runs pass**
+  (8 the same as Wine byte for byte, `documented.c` 58 checks passed in both builds). Round 6's okay-winrun fails 4 of the 10.
+  `engine_tests.sh` on the merged build: **23 of 23 pass and give Wine's result.**
+  okay-ms with `OKAYMS_RUNNER=own` (run before the merge): `test_winrun` 26/0, `_com` 12/0, `_crt` 209/0, `_d3d` 79/0,
+  `_gui` 4/0, `test_round45` 88/0; `test_engine_link` 984 passed, 3 failed, all in `link_path_safety`: with okay-winrun
+  making real links, okay-ms's build now runs 268 of those checks where the g++ build skips some and runs 262. That is an
+  okay-ms test to fix, found here, not fixed.
+- **Engine tests not run before.** Started over the ~607 tests round 6 did not run, comparing the new okay-winrun,
+  round 6's and Wine. It is slow and was stopped early: **40 of ~607 ran; 39 give Wine's exact output under both the new
+  build and round 6's.** The other, `okayscript_lang_fuzz`, differs from Wine under both by the same amount (3,318
+  refused against Wine's 3,349). It is not random per run: the test reads its seed files with `directory_iterator`,
+  which does not sort, so the seeds come in a different order when the folder is listed in a different order (Linux's
+  order under okay-winrun, sorted under Wine). Not fixed. The full count is still round 6's, **495 of 1,094**; a new full
+  count was not measured.
 
 ## Results (2026-11-30)
 
@@ -471,10 +522,18 @@ Not started: nothing of this is written yet. The shader translator is the larges
 - The C runtime has no locales other than "C". A program that calls a missing function stops with the "does not have
   yet" message. A wide stream in Unicode mode (`_O_U16TEXT`) is read one byte per character by `fwscanf`.
 - Processes (round 6): only Windows programs start (a Linux program or a `.bat` file gets `ERROR_BAD_EXE_FORMAT`);
-  exit codes keep only their low 8 bits (Linux's); `CREATE_SUSPENDED` starts the program at once; only the three
-  standard handles reach a child; `PeekNamedPipe` gives the byte count but no bytes; process attribute lists are
-  accepted and ignored; `system` uses `/bin/sh`, not `cmd.exe`. Named mutexes are not shared between processes, and an
-  owner that ends without releasing is not detected (no `WAIT_ABANDONED`).
+  exit codes keep only their low 8 bits (Linux's); only the three standard handles reach a child; process attribute
+  lists are accepted and ignored; `system` uses `/bin/sh`, not `cmd.exe`. Round 7: `CREATE_SUSPENDED` now waits for
+  `ResumeThread` (a suspended child whose handles are all closed ends, where Windows would keep it suspended);
+  `PeekNamedPipe` copies the bytes; that a named mutex exists is seen by other okay-winrun processes, but owning and
+  waiting on it are not shared between processes, and an owner that ends without releasing is not detected (no
+  `WAIT_ABANDONED`).
+- File sharing (round 7): share modes and `FILE_SHARE_DELETE` are checked between the handles and C runtime descriptors
+  of one process only; another okay-winrun process does not see them (byte-range locks it does see). Locks keep out
+  `ReadFile` and `WriteFile` but not the C runtime's `_read` / `_write` / `fread` / `fwrite`. A Linux symbolic link has
+  no kind of its own, so a link is a folder link when it points at a folder, whatever `SYMBOLIC_LINK_FLAG_DIRECTORY`
+  said. `WinVerifyTrust` never says a file is trusted: an unsigned program gets `TRUST_E_NOSIGNATURE`, a signed one
+  `TRUST_E_PROVIDER_UNKNOWN` (there is no Authenticode check). `RmShutdown` / `RmRestart` are not there.
 - Fibers (round 6): a fiber's floating-point state beyond MXCSR and the x87 control word is not switched; fiber local
   storage (`FlsAlloc`) is not tied to fibers.
 - The editor (round 6), not done or unverified: only on Xvfb with software OpenGL (about 5 frames a second); Ctrl+A in
@@ -528,7 +587,8 @@ Not started: nothing of this is written yet. The shader translator is the larges
   array of structs as type "float" (ours says void, as for a single struct); the test leaves the type of structs out.
   The custom-surface variants were drawn but not compared with anything (Wine's compiler has no overloads); the
   `overload` case is what checks overload choice.
-- Engine unit tests (rounds 5 and 6): 495 of the 1,094 tests in the Windows list were run (458 built; 457 pass, and the
+- Engine unit tests (rounds 5 to 7): round 7 ran 40 more (39 the same as Wine, `okayscript_lang_fuzz` differs from Wine
+  by its folder listing order) and was stopped early. Rounds 5 and 6: 495 of the 1,094 tests in the Windows list were run (458 built; 457 pass, and the
   one failure fails under Wine too); the other 599 were not run (time). 37 do not build with MinGW (test code and test
   link lines, listed in `okay_winrun_engine_tests.md`).
   Tests that need a GPU, a window or the network were not singled out: they ran like the others, and those that ran

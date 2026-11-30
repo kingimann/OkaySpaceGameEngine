@@ -10,6 +10,7 @@
 #include "handles.hpp"
 #include "msvcrt.hpp"
 #include "paths.hpp"
+#include "share.hpp"
 #include "text.hpp"
 #include "winrun.hpp"
 
@@ -35,7 +36,11 @@ extern char** environ;
 namespace okaywinrun {
 
 FileObject::~FileObject() {
-    if (owns && fd > 2) close(fd);
+    ShareRemove(shareToken);
+    if (owns && fd > 2) {
+        ForgetLocks(fd);
+        close(fd);
+    }
     if (deleteOnClose && !path.empty()) unlink(path.c_str());
 }
 
@@ -291,18 +296,54 @@ std::string SpecialName(const std::string& p) {
     return p;
 }
 
-HANDLE OpenFile(const std::string& path, DWORD access, DWORD disposition, DWORD flags) {
+// FILE_FLAG_OPEN_REPARSE_POINT: a symbolic link is opened itself, not what it points at.
+constexpr DWORD kFlagOpenReparsePoint = 0x00200000;
+
+// Records an open in the sharing table (share.hpp) once it has a descriptor.
+HANDLE NewSharedFileHandle(int fd, const std::string& path, uint32_t shareAccess, DWORD share, bool deleteOnClose) {
+    auto f = std::make_shared<FileObject>();
+    f->fd = fd;
+    f->path = path;
+    f->deleteOnClose = deleteOnClose;
+    struct stat st;
+    // Files, folders and links share; a device (NUL, the console) does not.
+    if (fstat(fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)))
+        f->shareToken = ShareAdd(st.st_dev, st.st_ino, shareAccess, share);
+    return NewHandle(f);
+}
+
+HANDLE OpenFile(const std::string& path, DWORD access, DWORD share, DWORD disposition, DWORD flags) {
     const bool wantRead = access & (kGenericRead | kGenericAll | kFileReadData);
     const bool wantWrite = access & (kGenericWrite | kGenericAll | kFileWriteData | kFileAppendData);
+    const bool deleteOnClose = (flags & kFlagDeleteOnClose) != 0;
+    const uint32_t shareAccess = ShareAccessOf(access) | (deleteOnClose ? kShareDelete : 0);
+    ShareGuard guard(ShareablePath(path.c_str()));  // no other thread opens this file between the check and the record
     struct stat st;
+    if ((flags & kFlagOpenReparsePoint) && lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+        // The link itself: a descriptor that names it (for its information, times and deleting), not one to read.
+        if (disposition == kCreateNew) { SetLastErrorValue(kErrorFileExists); return kInvalidHandle; }
+        if (!ShareFits(st.st_dev, st.st_ino, shareAccess, share)) { SetLastErrorValue(kErrorSharingViolation); return kInvalidHandle; }
+        const int fd = open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) { FailErrno(); return kInvalidHandle; }
+        HANDLE h = NewSharedFileHandle(fd, path, shareAccess, share, deleteOnClose);
+        if (!h) { close(fd); SetLastErrorValue(kErrorTooManyOpen); return kInvalidHandle; }
+        SetLastErrorValue(kErrorSuccess);
+        return h;
+    }
     const bool exists = stat(path.c_str(), &st) == 0;
+    if (exists && disposition != kCreateNew && !ShareFits(st.st_dev, st.st_ino, shareAccess, share)) {
+        SetLastErrorValue(kErrorSharingViolation);  // checked before opening, so CREATE_ALWAYS truncates nothing
+        return kInvalidHandle;
+    }
     if (exists && S_ISDIR(st.st_mode)) {
         // A directory opens only with FILE_FLAG_BACKUP_SEMANTICS (for its information and times).
         if (!(flags & kFlagBackupSemantics)) { SetLastErrorValue(kErrorAccessDenied); return kInvalidHandle; }
         const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd < 0) { FailErrno(); return kInvalidHandle; }
+        HANDLE h = NewSharedFileHandle(fd, path, shareAccess, share, false);
+        if (!h) { close(fd); SetLastErrorValue(kErrorTooManyOpen); return kInvalidHandle; }
         SetLastErrorValue(kErrorSuccess);
-        return NewFileHandle(fd, true, path);
+        return h;
     }
     int oflags = O_CLOEXEC | (wantRead && wantWrite ? O_RDWR : wantWrite ? O_WRONLY : O_RDONLY);
     switch (disposition) {
@@ -329,27 +370,23 @@ HANDLE OpenFile(const std::string& path, DWORD access, DWORD disposition, DWORD 
         } else FailErrno();
         return kInvalidHandle;
     }
-    auto f = std::make_shared<FileObject>();
-    f->fd = fd;
-    f->path = path;
-    f->deleteOnClose = (flags & kFlagDeleteOnClose) != 0;
-    HANDLE h = NewHandle(f);
-    if (!h) { SetLastErrorValue(kErrorTooManyOpen); return kInvalidHandle; }
+    HANDLE h = NewSharedFileHandle(fd, path, shareAccess, share, deleteOnClose);
+    if (!h) { close(fd); SetLastErrorValue(kErrorTooManyOpen); return kInvalidHandle; }
     // CREATE_ALWAYS and OPEN_ALWAYS on a file that was there succeed with ERROR_ALREADY_EXISTS.
     SetLastErrorValue(exists && (disposition == kCreateAlways || disposition == kOpenAlways) ? kErrorAlreadyExists : kErrorSuccess);
     return h;
 }
 
-HANDLE WINAPI CreateFileW(const wchar* name, DWORD access, DWORD /*share*/, void* /*security*/, DWORD disposition,
+HANDLE WINAPI CreateFileW(const wchar* name, DWORD access, DWORD share, void* /*security*/, DWORD disposition,
                           DWORD flags, HANDLE /*templateFile*/) {
     if (!name || !*name) { SetLastErrorValue(kErrorPathNotFound); return kInvalidHandle; }
-    return OpenFile(SpecialName(LinuxPathFromWide(name)), access, disposition, flags);
+    return OpenFile(SpecialName(LinuxPathFromWide(name)), access, share, disposition, flags);
 }
 HANDLE WINAPI CreateFileA(const char* name, DWORD access, DWORD share, void* security, DWORD disposition, DWORD flags,
                           HANDLE templateFile) {
     if (!name || !*name) { SetLastErrorValue(kErrorPathNotFound); return kInvalidHandle; }
-    (void)share; (void)security; (void)templateFile;
-    return OpenFile(SpecialName(LinuxPathFromAnsi(name)), access, disposition, flags);
+    (void)security; (void)templateFile;
+    return OpenFile(SpecialName(LinuxPathFromAnsi(name)), access, share, disposition, flags);
 }
 
 int FdOrFail(HANDLE h) {
@@ -358,18 +395,35 @@ int FdOrFail(HANDLE h) {
     return fd;
 }
 
-BOOL WINAPI ReadFile(HANDLE h, void* buffer, DWORD count, DWORD* read, void* /*overlapped*/) {
+// ReadFile: from the file pointer, or (an OVERLAPPED on a file) from its offset, as share.hpp's OverlappedPosition says.
+// A range another handle has locked (LockFileEx) gives ERROR_LOCK_VIOLATION. At the end of a file a read through an
+// OVERLAPPED fails with ERROR_HANDLE_EOF; without one it succeeds with zero bytes (Microsoft's "Testing for the End of
+// a File").
+BOOL WINAPI ReadFile(HANDLE h, void* buffer, DWORD count, DWORD* read, void* overlapped) {
     if (read) *read = 0;
     const int fd = FdOrFail(h);
     if (fd < 0) return 0;
+    const int64_t at = OverlappedPosition(overlapped, fd);
+    const int64_t pos = at >= 0 ? at : lseek(fd, 0, SEEK_CUR);
+    if (pos >= 0 && RangeLockedAgainst(fd, static_cast<uint64_t>(pos), count, false)) return Fail(33);
     ssize_t n;
-    do n = ::read(fd, buffer, count); while (n < 0 && errno == EINTR);
+    do n = at >= 0 ? ::pread(fd, buffer, count, at) : ::read(fd, buffer, count); while (n < 0 && errno == EINTR);
     if (n < 0) return FailErrno();
     if (read) *read = static_cast<DWORD>(n);
+    if (at >= 0) {
+        lseek(fd, at + n, SEEK_SET);
+        if (n == 0 && count > 0) {
+            OverlappedDone(overlapped, 0xC0000011u, 0);  // STATUS_END_OF_FILE
+            return Fail(kErrorHandleEof);
+        }
+        OverlappedDone(overlapped, 0, static_cast<uint64_t>(n));
+        return 1;
+    }
     if (n == 0 && count > 0) {  // the end of a pipe (its writer gone) is ERROR_BROKEN_PIPE, as documented for pipes
         struct stat st;
         if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) return Fail(109);
     }
+    if (overlapped) OverlappedDone(overlapped, 0, static_cast<uint64_t>(n));
     return 1;  // the end of the file is a successful read of zero bytes
 }
 
@@ -486,8 +540,25 @@ DWORD AttributesOf(const struct stat& st, const std::string& path) {
     return a;
 }
 
-bool StatOrFail(const std::string& path, struct stat& st) {
-    if (stat(path.c_str(), &st) == 0) return true;
+bool LinkToFolder(const std::string& path);
+
+// FILE_ATTRIBUTE_REPARSE_POINT and IO_REPARSE_TAG_SYMLINK: how Windows shows a symbolic link (the link's own attributes,
+// with FILE_ATTRIBUTE_DIRECTORY when it leads to a folder, and the tag in WIN32_FIND_DATAW's dwReserved0).
+constexpr DWORD kAttrReparsePoint = 0x400, kTagSymlink = 0xA000000Cu;
+
+// The attributes of the entry itself, a symbolic link not followed (GetFileAttributesW, GetFileAttributesExW and
+// FindFirstFileW report a link, not what it points at). `st` is the entry's own lstat.
+DWORD EntryAttributes(const std::string& path, const struct stat& st) {
+    if (!S_ISLNK(st.st_mode)) return AttributesOf(st, path);
+    DWORD a = kAttrReparsePoint | (LinkToFolder(path) ? kAttrDirectory : kAttrArchive);
+    const size_t cut = path.find_last_of('/');
+    const std::string base = cut == std::string::npos ? path : path.substr(cut + 1);
+    if (base.size() > 1 && base[0] == '.' && base != "..") a |= kAttrHidden;
+    return a;
+}
+
+bool StatOrFail(const std::string& path, struct stat& st, bool followLink = true) {
+    if ((followLink ? stat(path.c_str(), &st) : lstat(path.c_str(), &st)) == 0) return true;
     if (errno == ENOENT) {
         const size_t cut = path.find_last_of('/');
         const std::string dir = cut == std::string::npos ? "." : (cut == 0 ? "/" : path.substr(0, cut));
@@ -503,15 +574,15 @@ DWORD WINAPI GetFileAttributesW(const wchar* name) {
     struct stat st;
     if (!name) { SetLastErrorValue(kErrorInvalidParameter); return 0xFFFFFFFF; }
     const std::string path = LinuxPathFromWide(name);
-    if (!StatOrFail(path, st)) return 0xFFFFFFFF;  // INVALID_FILE_ATTRIBUTES
-    return AttributesOf(st, path);
+    if (!StatOrFail(path, st, false)) return 0xFFFFFFFF;  // INVALID_FILE_ATTRIBUTES
+    return EntryAttributes(path, st);
 }
 DWORD WINAPI GetFileAttributesA(const char* name) {
     struct stat st;
     if (!name) { SetLastErrorValue(kErrorInvalidParameter); return 0xFFFFFFFF; }
     const std::string path = LinuxPathFromAnsi(name);
-    if (!StatOrFail(path, st)) return 0xFFFFFFFF;
-    return AttributesOf(st, path);
+    if (!StatOrFail(path, st, false)) return 0xFFFFFFFF;
+    return EntryAttributes(path, st);
 }
 
 // WIN32_FILE_ATTRIBUTE_DATA: dwFileAttributes, ftCreationTime, ftLastAccessTime, ftLastWriteTime, nFileSizeHigh,
@@ -520,14 +591,14 @@ BOOL WINAPI GetFileAttributesExW(const wchar* name, int level, void* out) {
     if (!name || !out || level != 0) return Fail(kErrorInvalidParameter);  // GetFileExInfoStandard only
     struct stat st;
     const std::string path = LinuxPathFromWide(name);
-    if (!StatOrFail(path, st)) return 0;
+    if (!StatOrFail(path, st, false)) return 0;
     auto* p = static_cast<uint8_t*>(out);
-    const DWORD attrs = AttributesOf(st, path);
+    const DWORD attrs = EntryAttributes(path, st);
     std::memcpy(p, &attrs, 4);
     PutFileTime(p + 4, FileTimeOf(st.st_ctim));
     PutFileTime(p + 12, FileTimeOf(st.st_atim));
     PutFileTime(p + 20, FileTimeOf(st.st_mtim));
-    const uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
+    const uint64_t size = S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
     const DWORD hi = static_cast<DWORD>(size >> 32), lo = static_cast<DWORD>(size);
     std::memcpy(p + 28, &hi, 4);
     std::memcpy(p + 32, &lo, 4);
@@ -573,7 +644,7 @@ BOOL WINAPI GetFileInformationByHandle(HANDLE h, void* out) {
     if (fstat(fd, &st) != 0) return FailErrno();
     auto f = HandleAs<FileObject>(h);
     auto* p = static_cast<uint8_t*>(out);
-    const DWORD attrs = AttributesOf(st, f ? f->path : std::string());
+    const DWORD attrs = S_ISLNK(st.st_mode) && f ? EntryAttributes(f->path, st) : AttributesOf(st, f ? f->path : std::string());
     const DWORD serial = static_cast<DWORD>(st.st_dev);
     const uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
     const DWORD sizeHi = static_cast<DWORD>(size >> 32), sizeLo = static_cast<DWORD>(size);
@@ -592,13 +663,28 @@ BOOL WINAPI GetFileInformationByHandle(HANDLE h, void* out) {
     return 1;
 }
 
+// Whether a symbolic link leads to a folder (a "directory link" on Windows, which carries FILE_ATTRIBUTE_DIRECTORY).
+bool LinkToFolder(const std::string& path) {
+    struct stat t;
+    return stat(path.c_str(), &t) == 0 && S_ISDIR(t.st_mode);
+}
+
+// DeleteFileW: a file, or a symbolic link to a file (the link goes, not what it points at). A folder, a link to a
+// folder and a read-only file give ERROR_ACCESS_DENIED; a file another handle has open without FILE_SHARE_DELETE gives
+// ERROR_SHARING_VIOLATION, as Microsoft documents.
 BOOL WINAPI DeleteFileW(const wchar* name) {
     if (!name) return Fail(kErrorInvalidParameter);
     const std::string path = LinuxPathFromWide(name);
     struct stat st;
-    if (!StatOrFail(path, st)) return 0;
-    if (S_ISDIR(st.st_mode)) return Fail(kErrorAccessDenied);
-    if (!(st.st_mode & S_IWUSR)) return Fail(kErrorAccessDenied);  // a read-only file is not deleted on Windows
+    if (!StatOrFail(path, st, false)) return 0;
+    if (S_ISLNK(st.st_mode)) {
+        if (LinkToFolder(path)) return Fail(kErrorAccessDenied);
+    } else {
+        if (S_ISDIR(st.st_mode)) return Fail(kErrorAccessDenied);
+        if (!(st.st_mode & S_IWUSR)) return Fail(kErrorAccessDenied);  // a read-only file is not deleted on Windows
+    }
+    ShareGuard guard;
+    if (!ShareAllowsDelete(path.c_str())) return Fail(kErrorSharingViolation);
     return unlink(path.c_str()) == 0 ? 1 : FailErrno();
 }
 BOOL WINAPI DeleteFileA(const char* name) {
@@ -607,22 +693,99 @@ BOOL WINAPI DeleteFileA(const char* name) {
     return DeleteFileW(w.c_str());
 }
 
-// MOVEFILE_REPLACE_EXISTING 0x1, MOVEFILE_COPY_ALLOWED 0x2 (rename is enough on one file system).
+BOOL CopyUtf8(const std::string& from, const std::string& to, bool failIfExists);
+
+// Makes a rename or a replacement durable: the folder entries of both names (one fsync when they share a folder).
+void SyncNames(const std::string& from, const std::string& to) {
+    auto folder = [](const std::string& p) {
+        const size_t cut = p.find_last_of('/');
+        return cut == std::string::npos ? std::string(".") : (cut == 0 ? std::string("/") : p.substr(0, cut));
+    };
+    const std::string a = folder(to), b = folder(from);
+    for (const std::string* dir : {&a, &b}) {
+        if (dir == &b && b == a) break;
+        const int fd = open(dir->c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd >= 0) { fsync(fd); close(fd); }
+    }
+}
+
+// MoveFileExW's flags: MOVEFILE_REPLACE_EXISTING 0x1, MOVEFILE_COPY_ALLOWED 0x2 (to another volume: copy, then delete
+// the source; files only, as documented), MOVEFILE_DELAY_UNTIL_REBOOT 0x4 (there is no restart here: refused with
+// ERROR_NOT_SUPPORTED rather than reported as done), MOVEFILE_WRITE_THROUGH 0x8 (returns once the move is on the disk).
+// The source must allow deleting (FILE_SHARE_DELETE) to every handle open on it; so must a target that is replaced.
 BOOL MoveUtf8(const std::string& from, const std::string& to, DWORD flags) {
+    if (flags & 0x4) return Fail(50);  // ERROR_NOT_SUPPORTED
     struct stat st;
-    if (!StatOrFail(from, st)) return 0;
+    if (!StatOrFail(from, st, false)) return 0;
+    ShareGuard guard;
+    if (!ShareAllowsDelete(from.c_str())) return Fail(kErrorSharingViolation);
     struct stat target;
     if (lstat(to.c_str(), &target) == 0) {
-        if (!(flags & 0x1)) return Fail(kErrorAlreadyExists);
-        if (S_ISDIR(target.st_mode)) return Fail(kErrorAccessDenied);
+        const bool same = target.st_dev == st.st_dev && target.st_ino == st.st_ino;
+        if (!same) {
+            if (!(flags & 0x1)) return Fail(kErrorAlreadyExists);
+            if (S_ISDIR(target.st_mode)) return Fail(kErrorAccessDenied);
+            if (!ShareAllowsDelete(to.c_str())) return Fail(kErrorAccessDenied);
+        }
     }
-    return rename(from.c_str(), to.c_str()) == 0 ? 1 : FailErrno();
+    if (rename(from.c_str(), to.c_str()) != 0) {
+        if (errno != EXDEV) return FailErrno();
+        if (!(flags & 0x2) || !S_ISREG(st.st_mode)) return Fail(kErrorNotSameDevice);
+        if (!CopyUtf8(from, to, false)) return 0;
+        if (unlink(from.c_str()) != 0) return FailErrno();
+    }
+    if (flags & 0x8) SyncNames(from, to);
+    return 1;
 }
 BOOL WINAPI MoveFileExW(const wchar* from, const wchar* to, DWORD flags) {
     if (!from || !to) return Fail(kErrorInvalidParameter);
     return MoveUtf8(LinuxPathFromWide(from), LinuxPathFromWide(to), flags);
 }
+BOOL WINAPI MoveFileExA(const char* from, const char* to, DWORD flags) {
+    if (!from || !to) return Fail(kErrorInvalidParameter);
+    return MoveUtf8(LinuxPathFromAnsi(from), LinuxPathFromAnsi(to), flags);
+}
 BOOL WINAPI MoveFileW(const wchar* from, const wchar* to) { return MoveFileExW(from, to, 0); }
+BOOL WINAPI MoveFileA(const char* from, const char* to) { return MoveFileExA(from, to, 0); }
+
+// ReplaceFileW (Microsoft's documentation): `replacement` takes the place of `replaced`, keeping the replaced file's
+// attributes (here its permissions); with a backup name the replaced file is kept under it first. Its errors:
+// ERROR_UNABLE_TO_REMOVE_REPLACED (1175: nothing changed), ERROR_UNABLE_TO_MOVE_REPLACEMENT (1176: the replacement is
+// still under its own name; with a backup name both files keep their names), ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177:
+// the replaced file is now under the backup name, the replacement under its own). REPLACEFILE_WRITE_THROUGH (1) makes it
+// durable before returning; the merge and ACL flags (2, 4) have nothing to do here.
+BOOL ReplaceUtf8(const std::string& replaced, const std::string& replacement, const std::string* backup, DWORD flags) {
+    constexpr DWORD kUnableToRemoveReplaced = 1175, kUnableToMoveReplacement = 1176, kUnableToMoveReplacement2 = 1177;
+    struct stat old, repl;
+    if (!StatOrFail(replaced, old)) return 0;
+    if (!StatOrFail(replacement, repl)) return 0;
+    if (S_ISDIR(old.st_mode) || S_ISDIR(repl.st_mode)) return Fail(kErrorAccessDenied);
+    ShareGuard guard;
+    if (!ShareAllowsDelete(replaced.c_str())) return Fail(kErrorSharingViolation);
+    if (!ShareAllowsDelete(replacement.c_str())) return Fail(kErrorSharingViolation);
+    chmod(replacement.c_str(), old.st_mode & 07777);
+    if (backup) {
+        if (rename(replaced.c_str(), backup->c_str()) != 0) return Fail(kUnableToRemoveReplaced);
+        if (rename(replacement.c_str(), replaced.c_str()) != 0) return Fail(kUnableToMoveReplacement2);
+        if (flags & 1) SyncNames(*backup, replaced);
+    } else {
+        if (rename(replacement.c_str(), replaced.c_str()) != 0) return Fail(kUnableToMoveReplacement);
+    }
+    if (flags & 1) SyncNames(replacement, replaced);
+    return 1;
+}
+BOOL WINAPI ReplaceFileW(const wchar* replaced, const wchar* replacement, const wchar* backup, DWORD flags, void* /*exclude*/,
+                         void* /*reserved*/) {
+    if (!replaced || !replacement) return Fail(kErrorInvalidParameter);
+    const std::string b = backup ? LinuxPathFromWide(backup) : std::string();
+    return ReplaceUtf8(LinuxPathFromWide(replaced), LinuxPathFromWide(replacement), backup ? &b : nullptr, flags);
+}
+BOOL WINAPI ReplaceFileA(const char* replaced, const char* replacement, const char* backup, DWORD flags, void* /*exclude*/,
+                         void* /*reserved*/) {
+    if (!replaced || !replacement) return Fail(kErrorInvalidParameter);
+    const std::string b = backup ? LinuxPathFromAnsi(backup) : std::string();
+    return ReplaceUtf8(LinuxPathFromAnsi(replaced), LinuxPathFromAnsi(replacement), backup ? &b : nullptr, flags);
+}
 
 // CopyFile / CopyFileEx (Microsoft's documentation): the contents, the permissions and the last-write time; with
 // failIfExists (COPY_FILE_FAIL_IF_EXISTS) an existing target fails with ERROR_FILE_EXISTS, else it is replaced. A folder
@@ -692,6 +855,84 @@ BOOL WINAPI CreateHardLinkW(const wchar* newName, const wchar* existing, void* /
     return 1;
 }
 
+// CreateSymbolicLinkW / A (Microsoft's documentation): a symbolic link `link` that points at `target`, which keeps its
+// form: an absolute target ("C:\\dir") becomes an absolute Linux path, a relative one stays relative to the link's folder.
+// Returns a BOOLEAN. SYMBOLIC_LINK_FLAG_DIRECTORY (1) and SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE (2) are accepted;
+// other bits are ERROR_INVALID_PARAMETER. Own simplification: a Linux link has no kind of its own, so a link is a
+// folder link when it leads to a folder, whatever the flag said; no privilege is asked for.
+// The one volume's GUID name (GetVolumeNameForVolumeMountPointW, FindFirstVolumeW, GetFinalPathNameByHandleW).
+const char16_t kVolumeName[] = u"\\\\?\\Volume{6f6b6179-7769-6e72-756e-000000000001}\\";
+
+uint8_t LinkUtf8(const std::string& link, const std::string& target, DWORD flags) {
+    if (flags & ~DWORD(3)) return static_cast<uint8_t>(Fail(kErrorInvalidParameter));
+    if (target.empty() || link.empty()) return static_cast<uint8_t>(Fail(kErrorInvalidParameter));
+    if (symlink(target.c_str(), link.c_str()) != 0) {
+        if (errno == EEXIST) return static_cast<uint8_t>(Fail(kErrorAlreadyExists));
+        if (errno == ENOENT || errno == ENOTDIR) return static_cast<uint8_t>(Fail(kErrorPathNotFound));
+        return static_cast<uint8_t>(FailErrno());
+    }
+    SetLastErrorValue(kErrorSuccess);
+    return 1;
+}
+uint8_t WINAPI CreateSymbolicLinkW(const wchar* link, const wchar* target, DWORD flags) {
+    if (!link || !target) return static_cast<uint8_t>(Fail(kErrorInvalidParameter));
+    return LinkUtf8(LinuxPathFromWide(link), LinuxPathFromWide(target), flags);
+}
+uint8_t WINAPI CreateSymbolicLinkA(const char* link, const char* target, DWORD flags) {
+    if (!link || !target) return static_cast<uint8_t>(Fail(kErrorInvalidParameter));
+    return LinkUtf8(LinuxPathFromAnsi(link), LinuxPathFromAnsi(target), flags);
+}
+
+// GetFinalPathNameByHandleW / A (Microsoft's documentation): the name of the open file with every link followed (the
+// kernel's own record of what the descriptor opened). The flags: FILE_NAME_NORMALIZED 0 / FILE_NAME_OPENED 8 (the same
+// here), and the volume part: VOLUME_NAME_DOS 0 ("\\?\Z:\dir\file"), VOLUME_NAME_GUID 1 ("\\?\Volume{...}\dir\file", the
+// one volume's name), VOLUME_NAME_NT 2 ("\Device\HarddiskVolume1\dir\file"), VOLUME_NAME_NONE 4 ("\dir\file"). The result
+// is the length without the terminating zero; when the buffer is too small, the size needed with it, and nothing written.
+std::u16string FinalName(HANDLE h, DWORD flags, bool& ok) {
+    ok = false;
+    const auto f = HandleAs<FileObject>(h);
+    if (!f || f->fd < 0) { SetLastErrorValue(kErrorInvalidHandle); return {}; }
+    if (flags & ~DWORD(0xF) || (flags & 7) == 3 || (flags & 7) > 4) { SetLastErrorValue(kErrorInvalidParameter); return {}; }
+    char buf[PATH_MAX + 16];
+    const std::string proc = "/proc/self/fd/" + std::to_string(f->fd);
+    const ssize_t n = readlink(proc.c_str(), buf, sizeof buf - 1);
+    if (n <= 0 || buf[0] != '/') { SetLastErrorValue(kErrorInvalidParameter); return {}; }  // a pipe or a socket
+    std::string onDisk(buf, static_cast<size_t>(n));
+    const std::string deleted = " (deleted)";
+    if (onDisk.size() > deleted.size() && onDisk.compare(onDisk.size() - deleted.size(), deleted.size(), deleted) == 0)
+        onDisk.resize(onDisk.size() - deleted.size());
+    const std::u16string dos = WidePathFromLinux(onDisk);  // "Z:\dir\file"
+    const std::u16string rest = dos.size() >= 2 && dos[1] == u':' ? dos.substr(2) : dos;  // "\dir\file"
+    ok = true;
+    switch (flags & 7) {
+        case 1: {
+            std::u16string v = kVolumeName;
+            if (!v.empty() && v.back() == u'\\') v.pop_back();
+            return v + rest;
+        }
+        case 2: return u"\\Device\\HarddiskVolume1" + rest;
+        case 4: return rest;
+        default: return u"\\\\?\\" + dos;
+    }
+}
+DWORD WINAPI GetFinalPathNameByHandleW(HANDLE h, wchar* buffer, DWORD size, DWORD flags) {
+    bool ok = false;
+    const std::u16string name = FinalName(h, flags, ok);
+    if (!ok) return 0;
+    if (!buffer || name.size() + 1 > size) return static_cast<DWORD>(name.size() + 1);
+    std::memcpy(buffer, name.c_str(), (name.size() + 1) * sizeof(wchar));
+    return static_cast<DWORD>(name.size());
+}
+DWORD WINAPI GetFinalPathNameByHandleA(HANDLE h, char* buffer, DWORD size, DWORD flags) {
+    bool ok = false;
+    const std::u16string name = FinalName(h, flags, ok);
+    if (!ok) return 0;
+    const std::string narrow = Utf16ToUtf8(name.c_str(), static_cast<long>(name.size()));
+    if (!buffer || narrow.size() + 1 > size) return static_cast<DWORD>(narrow.size() + 1);
+    std::memcpy(buffer, narrow.c_str(), narrow.size() + 1);
+    return static_cast<DWORD>(narrow.size());
+}
+
 BOOL WINAPI CreateDirectoryW(const wchar* name, void* /*security*/) {
     if (!name) return Fail(kErrorInvalidParameter);
     if (mkdir(LinuxPathFromWide(name).c_str(), 0777) != 0) return errno == ENOENT ? Fail(kErrorPathNotFound) : FailErrno();
@@ -704,12 +945,20 @@ BOOL WINAPI CreateDirectoryA(const char* name, void* /*security*/) {
     return 1;
 }
 
+// RemoveDirectoryW: an empty folder, or a symbolic link to a folder (the link goes, as on Windows). A folder another
+// handle has open without FILE_SHARE_DELETE gives ERROR_SHARING_VIOLATION.
 BOOL WINAPI RemoveDirectoryW(const wchar* name) {
     if (!name) return Fail(kErrorInvalidParameter);
     const std::string path = LinuxPathFromWide(name);
     struct stat st;
-    if (!StatOrFail(path, st)) return 0;
+    if (!StatOrFail(path, st, false)) return 0;
+    if (S_ISLNK(st.st_mode)) {
+        if (!LinkToFolder(path)) return Fail(kErrorDirectory);
+        return unlink(path.c_str()) == 0 ? 1 : FailErrno();
+    }
     if (!S_ISDIR(st.st_mode)) return Fail(kErrorDirectory);
+    ShareGuard guard;
+    if (!ShareAllowsDelete(path.c_str())) return Fail(kErrorSharingViolation);
     return rmdir(path.c_str()) == 0 ? 1 : FailErrno();
 }
 
@@ -804,7 +1053,6 @@ BOOL WINAPI GetVolumeInformationW(const wchar* root, wchar* name, DWORD nameSize
 }
 
 // The one volume's GUID path; FindFirstVolumeW names it, FindNextVolumeW has no more.
-const char16_t kVolumeName[] = u"\\\\?\\Volume{6f6b6179-7769-6e72-756e-000000000001}\\";
 struct VolumeFind : KernelObject {};
 
 BOOL WINAPI GetVolumeNameForVolumeMountPointW(const wchar* mountPoint, wchar* buffer, DWORD size) {
@@ -923,14 +1171,16 @@ bool FillFind(FileFind& f, uint8_t* out) {
     while (f.next < f.names.size()) {
         const std::string& name = f.names[f.next++];
         struct stat st;
-        if (stat((f.dir + "/" + name).c_str(), &st) != 0) continue;
+        const std::string full = f.dir + "/" + name;
+        if (lstat(full.c_str(), &st) != 0) continue;
         std::memset(out, 0, 592);
-        const DWORD attrs = AttributesOf(st, name);
+        const DWORD attrs = EntryAttributes(full, st);
         std::memcpy(out, &attrs, 4);
+        if (S_ISLNK(st.st_mode)) std::memcpy(out + 36, &kTagSymlink, 4);  // dwReserved0: the reparse tag
         PutFileTime(out + 4, FileTimeOf(st.st_ctim));
         PutFileTime(out + 12, FileTimeOf(st.st_atim));
         PutFileTime(out + 20, FileTimeOf(st.st_mtim));
-        const uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
+        const uint64_t size = S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
         const DWORD hi = static_cast<DWORD>(size >> 32), lo = static_cast<DWORD>(size);
         std::memcpy(out + 28, &hi, 4);
         std::memcpy(out + 32, &lo, 4);
@@ -1373,8 +1623,11 @@ const Export kFiles[] = {
     X("FileTimeToLocalFileTime", &FileTimeToLocalFileTime), X("LocalFileTimeToFileTime", &LocalFileTimeToFileTime),
     X("GetFileInformationByHandle", &GetFileInformationByHandle), X("DeleteFileW", &DeleteFileW),
     X("DeleteFileA", &DeleteFileA), X("MoveFileExW", &MoveFileExW), X("MoveFileW", &MoveFileW),
+    X("MoveFileExA", &MoveFileExA), X("MoveFileA", &MoveFileA), X("ReplaceFileW", &ReplaceFileW), X("ReplaceFileA", &ReplaceFileA),
     X("CopyFileW", &CopyFileW), X("CopyFileA", &CopyFileA), X("CopyFileExW", &CopyFileExW),
-    X("CreateHardLinkW", &CreateHardLinkW), X("CreateDirectoryW", &CreateDirectoryW),
+    X("CreateHardLinkW", &CreateHardLinkW), X("CreateSymbolicLinkW", &CreateSymbolicLinkW),
+    X("CreateSymbolicLinkA", &CreateSymbolicLinkA), X("GetFinalPathNameByHandleW", &GetFinalPathNameByHandleW),
+    X("GetFinalPathNameByHandleA", &GetFinalPathNameByHandleA), X("CreateDirectoryW", &CreateDirectoryW),
     X("CreateDirectoryA", &CreateDirectoryA),
     X("RemoveDirectoryW", &RemoveDirectoryW), X("GetFullPathNameW", &GetFullPathNameW),
     X("GetTempPathW", &GetTempPathW), X("GetCurrentDirectoryW", &GetCurrentDirectoryW),

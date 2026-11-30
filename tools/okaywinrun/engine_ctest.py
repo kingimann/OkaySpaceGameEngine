@@ -2,9 +2,8 @@
 """Runs the engine's Windows unit tests (a MinGW CMake build) under okay-winrun and, when given, under Wine, and
 compares them: a developer check of okay-winrun (docs/platform/okay_winrun.md, "Engine unit tests").
 
-Usage: engine_ctest.py BUILD_DIR OKAY_WINRUN [--wine WINE] [--only REGEX] [--skip REGEX] [--from N] [--count N]
-                      [--skip-listed TSV] [--keep]
-                      [--out FILE]
+Usage: engine_ctest.py BUILD_DIR OKAY_WINRUN [--wine WINE] [--before OLD_OKAY_WINRUN] [--only REGEX] [--skip REGEX]
+                      [--from N] [--count N] [--skip-listed TSV] [--keep] [--out FILE]
 
 BUILD_DIR is a MinGW cross build of the engine with OKAY_BUILD_TESTS=ON (see the doc for the cmake line). The test
 list comes from its CTestTestfile.cmake files (the test name, the program, its arguments, WORKING_DIRECTORY and
@@ -12,7 +11,10 @@ ENVIRONMENT). Programs are built a few at a time (`ninja -j2 TARGET...`), run un
 the environment; use a prefix of your own), and deleted again unless --keep (disk stays small). Absolute Linux paths in
 the arguments and the environment get Wine's drive letter (Z:), which both runners read as the Linux path.
 Prints one line per test: name, okay-winrun's exit code and time, Wine's exit code, and whether the standard output was
-the same (numbers followed by "s" or "ms", timings, are not compared). Written for okay-winrun; our own code.
+the same (numbers followed by "s" or "ms", timings, are not compared). --before runs each program a third time under
+an older okay-winrun (round 7: the build of the branch's starting point), so one run measures a change: two more
+columns, its exit code and whether its output is the same as Wine's (or as the new okay-winrun's without --wine).
+Written for okay-winrun; our own code.
 """
 import argparse
 import os
@@ -99,7 +101,7 @@ def recompare(a):
     for line in open(a.out, encoding="utf-8"):
         f = line.rstrip("\n").split("\t")
         own, wine = (os.path.join(a.logs, f[0] + x) for x in (".own.out", ".wine.out"))
-        if len(f) == 5 and f[4] and os.path.exists(own) and os.path.exists(wine):
+        if len(f) >= 5 and f[4] and os.path.exists(own) and os.path.exists(wine):
             o, w = (open(x, "rb").read().split(b"\n--- stderr ---\n")[0] for x in (own, wine))
             f[4] = "same output" if normalise(o) == normalise(w) else "output differs"
         lines.append("\t".join(f))
@@ -112,6 +114,7 @@ def main():
     ap.add_argument("build")
     ap.add_argument("winrun")
     ap.add_argument("--wine")
+    ap.add_argument("--before", help="an older okay-winrun to run each program under too")
     ap.add_argument("--only")
     ap.add_argument("--skip")
     ap.add_argument("--from", dest="first", type=int, default=1, help="start at the N-th test of the list (1 = the first)")
@@ -174,6 +177,11 @@ def main():
                     elif a.wine and rc != 0 and wrc != 0:
                         res = "fail (Wine fails too)"
                     line = "%s\t%s\t%.1f\t%s\t%s" % (t["name"], rc, secs, wrc, same)
+                    if a.before:
+                        brc, _, bo, be = run([a.before], t, a.timeout)
+                        open(os.path.join(a.logs, t["name"] + ".before.out"), "wb").write(bo + b"\n--- stderr ---\n" + be)
+                        ref = wo if a.wine else o
+                        line += "\t%s\t%s" % (brc, "same output" if normalise(bo) == normalise(ref) else "output differs")
                 counts[res] = counts.get(res, 0) + 1
                 print(line, flush=True)
                 out.write(line + "\n")

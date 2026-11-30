@@ -296,6 +296,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a section draws outside its window | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | a setting is missing in the Inspector (only fields of the exported class count) | [13.9](13-scripting.md#139-javascript-scripts-our-own-engine) JavaScript scripts (our own engine) |
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
+| a shader that should work on Metal | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
 | a shared ball kicks players | [16.6](16-networking.md#166-anti-cheat-server-side) Anti-cheat (server side) |
 | a shortcut left behind after uninstall | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
@@ -391,6 +392,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an animation runs during pause when it should not (or the reverse) | [1.2](01-core-scene.md#12-timers-and-tweens) Timers and tweens |
 | an API member exists in the script but not as a node | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | an API node is missing from the palette | [13.6](13-scripting.md#136-engine-api-and-generated-docs) Engine API and generated docs |
+| an APK that does not install | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | an asset does not show or has the wrong icon | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | an edited file does not show until restart | [1.11](01-core-scene.md#111-asset-manager) Asset manager |
 | an edited mesh reverts after reopening the scene | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
@@ -412,6 +414,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an install that was interrupted is offered Finish or Undo | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
+| an iOS feature request | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
 | an item cannot be dragged | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
 | an item shows as plain text with no icon | [11.2](11-gameplay-systems.md#112-items-and-loot) Items and loot |
 | an item won't download | [17.6](17-launcher-platform.md#176-marketplace-and-workshop) Marketplace and Workshop |
@@ -457,6 +460,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | body twitches on a hit | [5.8](05-animation-ik.md#58-ragdolls-and-hit-reactions) Ragdolls and hit reactions |
 | boxes or question marks instead of Japanese, Chinese or Korean text | [37.4](37-platform-windowing.md#374-system-fonts) System fonts |
 | brush does nothing on a coarse mesh | [3.8](03-modeling-import.md#38-sculpt-and-paint-brushes) Sculpt and paint brushes |
+| Build Settings > Android says the tools are missing | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | bullets hit the player who fired them | [6.7](06-physics.md#67-collision-layers-and-trigger-filters) Collision layers and trigger filters |
 | bullets pass through thin walls or do no damage | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
 | buttons sit under the notch | [12.9](12-ingame-ui.md#129-mobile-scaling) Mobile scaling |
@@ -464,6 +468,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | call button does nothing | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
+| can the engine run on iPhone? | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
 | can we run without Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | can't join with an invite code | [17.8](17-launcher-platform.md#178-servers-page-discord-style-community-servers) Servers page (Discord-style community servers) |
 | can't post | [17.5](17-launcher-platform.md#175-forums) Forums |
@@ -823,6 +828,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | nodes missing from the palette | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | normal maps look wrong because they are treated as colour | [20.4](20-35-planned.md#204-import-settings) Import settings |
 | nothing draws on web | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
+| nothing on the phone's screen | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | nothing spawns | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
 | NPCs stand in the street all night | [53.1](43-proposals.md#531-time-of-day-events-and-gameplay) Time-of-day events and gameplay |
 | NPCs vanish when I walk away | [45.3](43-proposals.md#453-streaming-aware-systems) Streaming-aware systems |
@@ -1109,12 +1115,14 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the font looks pixelated or wrong | [12.7](12-ingame-ui.md#127-themes-and-the-launcher-matching-ui-kit) Themes and the launcher-matching UI kit |
 | the frame looks washed out or too contrasty | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
 | the friends list is empty | [37.9](37-platform-windowing.md#379-online-service-clients-shared-with-area-17) Online service clients (shared with area 17) |
+| the game asks for the camera and the App Store refuses the build | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the game closes in Enforce mode with "debugger detected | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
 | the game ends for everyone when the host quits | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
 | the game freezes and the editor hangs | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | the game is loud again after restart | [7.4](07-audio.md#74-saved-volume-settings) Saved volume settings |
 | the game jumps ahead after a window drag | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
 | the game keeps running after Quit | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
+| the game keeps running and playing sound in the background | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the game looks blurry on a scaled display | [37.1](37-platform-windowing.md#371-window-fullscreen-and-display-settings) Window, fullscreen and display settings |
 | the game looks different on another machine | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the game pauses (or does not) when minimized | [37.2](37-platform-windowing.md#372-focus-cursor-and-clipboard) Focus, cursor and clipboard |
@@ -1136,6 +1144,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the head or neck shows in the lens | [4.7](04-characters-cameras.md#47-first-person-camera-and-hands) First-person camera and hands |
 | the head shows inside the first-person lens | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | the head stares at the origin or the target behind | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
+| the HUD is under the notch | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the Inspector is slow with many components | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
 | the installer asks for administrator rights for a per-user install | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | the installer asks to close OkaySpace | [18.1](18-build-export-release.md#181-windows-build-and-installer) Windows build and installer |
@@ -1175,6 +1184,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | the owner wants our own installer instead of NSIS | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
+| the owner wants the game on an Android phone | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | the owner wants to try the game on an Xbox One | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
 | the owner wants to try unmerged work without waiting for a release | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | the pad does nothing in the editor Play view | [8.2](08-input.md#82-gamepad) Gamepad |
@@ -1184,6 +1194,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the part rig is duplicated after reload | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
 | the pause card is cut off on a tall screen | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
 | the pause menu does not freeze the game or free the mouse | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
+| the phone gets hot and the battery drains | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the player can still walk during it | [10.1](10-story-cinematics.md#101-cutscene-sequences-and-sequence-player) Cutscene sequences and Sequence Player |
 | the player cannot crouch or go prone | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |
 | the player clips into a wall corner | [6.8](06-physics.md#68-forces-explosions-and-body-push-out) Forces, explosions and body push-out |
@@ -1216,6 +1227,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the sanitizer job reports a leak or undefined behaviour | [18.3](18-build-export-release.md#183-ci-jobs) CI jobs |
 | the scene is too dark | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
 | the screen shakes too long or never | [4.10](04-characters-cameras.md#410-camera-component-shake-and-zoom) Camera component, shake and zoom |
+| the screen turns although the game is landscape-only | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the Scripts bar is big and I do not know which script | [55.3](43-proposals.md#553-script-profiler) Script profiler |
 | the search shows nothing | [15.1](15-editor.md#151-hierarchy) Hierarchy |
 | the server console prints nothing on Windows (needs `--log`) | [16.5](16-networking.md#165-dedicated-server-export-relay) Dedicated server, export, relay |

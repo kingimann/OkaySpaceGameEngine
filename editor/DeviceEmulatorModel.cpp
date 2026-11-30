@@ -79,6 +79,125 @@ const Row kRows[] = {
     {"ipad-9",             "iPad (9th gen, home button)", P::Ios, F::Tablet,  1620, 2160, 264, 2.0f,    0, C::HomeButton,   0,  0, 20,  0,  0,  0, 20, false, N::HomeButton,  true},
     {"pixel-tablet",       "Pixel Tablet",             P::Android, F::Tablet, 1600, 2560, 276, 2.0f,   16, C::None,         0,  0, 24, 24,  0, 24, 24, false, N::Gesture,     true},
     {"galaxy-tab-a9-plus", "Galaxy Tab A9+",           P::Android, F::Tablet, 1200, 1920, 207, 1.5f,   12, C::None,         0,  0, 24, 48,  0, 48, 24, false, N::ThreeButton, true},
+    // ---- 2026-11-30: about eight years of devices, from the iPhone 8 and Pixel 3 to the iPhone 17 and Pixel 10 (the owner's
+    //      "add more phone options from the latest to oldest"). Screen pixels, density and size are the makers' published figures,
+    //      typed by us (not re-checked one by one against the makers' pages); the safe-area numbers follow the platform's published
+    //      bar heights per family, and what no maker publishes is marked in kInfo's estimated bits. ----
+    {"iphone-17-pro-max", "iPhone 17 Pro Max", P::Ios, F::Phone, 1320, 2868, 460, 3.0f, 55, C::Island, 125, 37, 62, 34, 62, 21, 0, true, N::Gesture, false},
+    {"iphone-17-pro", "iPhone 17 Pro", P::Ios, F::Phone, 1206, 2622, 460, 3.0f, 55, C::Island, 125, 37, 62, 34, 62, 21, 0, true, N::Gesture, false},
+    {"iphone-air", "iPhone Air", P::Ios, F::Phone, 1260, 2736, 460, 3.0f, 55, C::Island, 125, 37, 62, 34, 62, 21, 0, true, N::Gesture, false},
+    {"iphone-17", "iPhone 17", P::Ios, F::Phone, 1206, 2622, 460, 3.0f, 55, C::Island, 125, 37, 62, 34, 62, 21, 0, true, N::Gesture, false},
+    {"iphone-14-pro", "iPhone 14 Pro", P::Ios, F::Phone, 1179, 2556, 460, 3.0f, 55, C::Island, 125, 37, 59, 34, 59, 21, 0, true, N::Gesture, false},
+    {"iphone-14-pro-max", "iPhone 14 Pro Max", P::Ios, F::Phone, 1290, 2796, 460, 3.0f, 55, C::Island, 125, 37, 59, 34, 59, 21, 0, true, N::Gesture, false},
+    {"iphone-14-plus", "iPhone 14 Plus / 13 Pro Max", P::Ios, F::Phone, 1284, 2778, 458, 3.0f, 47, C::Notch, 162, 33, 47, 34, 47, 21, 0, true, N::Gesture, false},
+    {"iphone-se-3", "iPhone SE (3rd gen)", P::Ios, F::Phone, 750, 1334, 326, 2.0f, 0, C::HomeButton, 0, 0, 20, 0, 0, 0, 0, false, N::HomeButton, false},
+    {"iphone-13-pro", "iPhone 13 Pro", P::Ios, F::Phone, 1170, 2532, 460, 3.0f, 47, C::Notch, 162, 33, 47, 34, 47, 21, 0, true, N::Gesture, false},
+    {"iphone-12", "iPhone 12 / 12 Pro", P::Ios, F::Phone, 1170, 2532, 460, 3.0f, 47, C::Notch, 209, 30, 47, 34, 47, 21, 0, true, N::Gesture, false},
+    {"iphone-12-mini", "iPhone 12 mini", P::Ios, F::Phone, 1080, 2340, 476, 2.88f, 44, C::Notch, 209, 30, 50, 34, 50, 21, 0, true, N::Gesture, false},
+    {"iphone-12-pro-max", "iPhone 12 Pro Max", P::Ios, F::Phone, 1284, 2778, 458, 3.0f, 47, C::Notch, 209, 30, 47, 34, 47, 21, 0, true, N::Gesture, false},
+    {"iphone-11-pro-max", "iPhone 11 Pro Max / XS Max", P::Ios, F::Phone, 1242, 2688, 458, 3.0f, 39, C::Notch, 209, 30, 44, 34, 44, 21, 0, true, N::Gesture, false},
+    {"iphone-8", "iPhone 8", P::Ios, F::Phone, 750, 1334, 326, 2.0f, 0, C::HomeButton, 0, 0, 20, 0, 0, 0, 0, false, N::HomeButton, false},
+    {"ipad-pro-11-m4", "iPad Pro 11\" (M4)", P::Ios, F::Tablet, 1668, 2420, 264, 2.0f, 18, C::None, 0, 0, 24, 20, 0, 20, 24, false, N::Gesture, true},
+    {"ipad-air-13", "iPad Air 13\" (M2)", P::Ios, F::Tablet, 2048, 2732, 264, 2.0f, 18, C::None, 0, 0, 24, 20, 0, 20, 24, false, N::Gesture, true},
+    {"ipad-mini-7", "iPad mini (A17 Pro)", P::Ios, F::Tablet, 1488, 2266, 326, 2.0f, 18, C::None, 0, 0, 24, 20, 0, 20, 24, false, N::Gesture, true},
+    {"ipad-a16", "iPad (A16)", P::Ios, F::Tablet, 1640, 2360, 264, 2.0f, 18, C::None, 0, 0, 24, 20, 0, 20, 24, false, N::Gesture, true},
+    {"ipad-7", "iPad (7th gen)", P::Ios, F::Tablet, 1620, 2160, 264, 2.0f, 0, C::None, 0, 0, 20, 0, 0, 0, 20, false, N::HomeButton, true},
+    {"pixel-10-pro-xl", "Pixel 10 Pro XL", P::Android, F::Phone, 1344, 2992, 486, 3.0f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-10-pro", "Pixel 10 Pro", P::Android, F::Phone, 1280, 2856, 495, 2.75f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-10", "Pixel 10", P::Android, F::Phone, 1080, 2424, 422, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-9a", "Pixel 9a", P::Android, F::Phone, 1080, 2424, 422, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-9-pro", "Pixel 9 Pro", P::Android, F::Phone, 1280, 2856, 495, 2.75f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-9-pro-fold", "Pixel 9 Pro Fold (open)", P::Android, F::Foldable, 2076, 2152, 373, 2.3f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"pixel-8a", "Pixel 8a", P::Android, F::Phone, 1080, 2400, 430, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-7-pro", "Pixel 7 Pro", P::Android, F::Phone, 1440, 3120, 512, 3.5f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-7", "Pixel 7", P::Android, F::Phone, 1080, 2400, 416, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-6a", "Pixel 6a", P::Android, F::Phone, 1080, 2400, 429, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-6-pro", "Pixel 6 Pro", P::Android, F::Phone, 1440, 3120, 512, 3.5f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-6", "Pixel 6", P::Android, F::Phone, 1080, 2400, 411, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-5", "Pixel 5", P::Android, F::Phone, 1080, 2340, 432, 2.75f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-4a", "Pixel 4a", P::Android, F::Phone, 1080, 2340, 443, 2.75f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"pixel-4-xl", "Pixel 4 XL", P::Android, F::Phone, 1440, 3040, 537, 3.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"pixel-4", "Pixel 4", P::Android, F::Phone, 1080, 2280, 444, 2.75f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"pixel-3a", "Pixel 3a", P::Android, F::Phone, 1080, 2220, 441, 2.75f, 14, C::None, 0, 0, 24, 48, 0, 48, 24, false, N::ThreeButton, false},
+    {"pixel-3-xl", "Pixel 3 XL", P::Android, F::Phone, 1440, 2960, 523, 3.5f, 24, C::Notch, 60, 26, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"pixel-3", "Pixel 3", P::Android, F::Phone, 1080, 2160, 443, 2.75f, 14, C::None, 0, 0, 24, 48, 0, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-s25-ultra", "Galaxy S25 Ultra", P::Android, F::Phone, 1440, 3120, 498, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s25-edge", "Galaxy S25 Edge", P::Android, F::Phone, 1440, 3120, 505, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s25-plus", "Galaxy S25+", P::Android, F::Phone, 1440, 3120, 513, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s25", "Galaxy S25", P::Android, F::Phone, 1080, 2340, 416, 2.8125f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-z-fold7", "Galaxy Z Fold7 (open)", P::Android, F::Foldable, 1968, 2184, 368, 2.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-z-flip7", "Galaxy Z Flip7 (open)", P::Android, F::Foldable, 1080, 2520, 397, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-z-fold6", "Galaxy Z Fold6 (open)", P::Android, F::Foldable, 1856, 2160, 374, 2.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-z-flip6", "Galaxy Z Flip6 (open)", P::Android, F::Foldable, 1080, 2640, 426, 2.8125f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s23-ultra", "Galaxy S23 Ultra", P::Android, F::Phone, 1440, 3088, 500, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s23", "Galaxy S23", P::Android, F::Phone, 1080, 2340, 425, 2.8125f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-z-fold4", "Galaxy Z Fold4 (open)", P::Android, F::Foldable, 1812, 2176, 373, 2.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-z-flip4", "Galaxy Z Flip4 (open)", P::Android, F::Foldable, 1080, 2640, 425, 2.8125f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s22-ultra", "Galaxy S22 Ultra", P::Android, F::Phone, 1440, 3088, 500, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s22", "Galaxy S22", P::Android, F::Phone, 1080, 2340, 425, 2.8125f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s21-ultra", "Galaxy S21 Ultra", P::Android, F::Phone, 1440, 3200, 515, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s21", "Galaxy S21", P::Android, F::Phone, 1080, 2400, 421, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-z-fold3", "Galaxy Z Fold3 (open)", P::Android, F::Foldable, 1768, 2208, 374, 2.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-z-flip3", "Galaxy Z Flip3 (open)", P::Android, F::Foldable, 1080, 2640, 425, 2.8125f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-note20-ultra", "Galaxy Note20 Ultra", P::Android, F::Phone, 1440, 3088, 496, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-note20", "Galaxy Note20", P::Android, F::Phone, 1080, 2400, 393, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s20-ultra", "Galaxy S20 Ultra", P::Android, F::Phone, 1440, 3200, 511, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s20", "Galaxy S20", P::Android, F::Phone, 1440, 3200, 563, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-z-fold2", "Galaxy Z Fold2 (open)", P::Android, F::Foldable, 1768, 2208, 373, 2.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-note10-plus", "Galaxy Note10+", P::Android, F::Phone, 1440, 3040, 498, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-note10", "Galaxy Note10", P::Android, F::Phone, 1080, 2280, 401, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"galaxy-s10-plus", "Galaxy S10+", P::Android, F::Phone, 1440, 3040, 522, 3.5f, 28, C::PunchHole, 20, 20, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-s10", "Galaxy S10", P::Android, F::Phone, 1440, 3040, 550, 3.5f, 28, C::PunchHole, 20, 20, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-s10e", "Galaxy S10e", P::Android, F::Phone, 1080, 2280, 438, 2.625f, 28, C::PunchHole, 20, 20, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-a56", "Galaxy A56", P::Android, F::Phone, 1080, 2340, 385, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"galaxy-a36", "Galaxy A36", P::Android, F::Phone, 1080, 2340, 387, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"galaxy-a16", "Galaxy A16", P::Android, F::Phone, 1080, 2340, 385, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-a55", "Galaxy A55", P::Android, F::Phone, 1080, 2340, 390, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"galaxy-a35", "Galaxy A35", P::Android, F::Phone, 1080, 2340, 390, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"galaxy-a25", "Galaxy A25", P::Android, F::Phone, 1080, 2340, 396, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-a53", "Galaxy A53", P::Android, F::Phone, 1080, 2400, 405, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"galaxy-a52", "Galaxy A52", P::Android, F::Phone, 1080, 2400, 405, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"galaxy-a51", "Galaxy A51", P::Android, F::Phone, 1080, 2400, 405, 2.625f, 28, C::PunchHole, 20, 20, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-a50", "Galaxy A50", P::Android, F::Phone, 1080, 2340, 403, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-a10", "Galaxy A10", P::Android, F::Phone, 720, 1520, 271, 1.75f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"galaxy-tab-s10-plus", "Galaxy Tab S10+", P::Android, F::Tablet, 1752, 2800, 266, 2.0f, 16, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-tab-s8", "Galaxy Tab S8", P::Android, F::Tablet, 1600, 2560, 274, 2.0f, 16, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"galaxy-tab-s7", "Galaxy Tab S7", P::Android, F::Tablet, 1600, 2560, 274, 2.0f, 16, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"oneplus-13", "OnePlus 13", P::Android, F::Phone, 1440, 3168, 510, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"oneplus-11", "OnePlus 11", P::Android, F::Phone, 1440, 3216, 525, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"oneplus-10-pro", "OnePlus 10 Pro", P::Android, F::Phone, 1440, 3216, 525, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"oneplus-9", "OnePlus 9", P::Android, F::Phone, 1080, 2400, 402, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"oneplus-8", "OnePlus 8", P::Android, F::Phone, 1080, 2400, 402, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"oneplus-7-pro", "OnePlus 7 Pro", P::Android, F::Phone, 1440, 3120, 516, 3.5f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"oneplus-6t", "OnePlus 6T", P::Android, F::Phone, 1080, 2340, 402, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"oneplus-pad", "OnePlus Pad", P::Android, F::Tablet, 2000, 2800, 296, 2.0f, 16, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"xiaomi-15", "Xiaomi 15", P::Android, F::Phone, 1200, 2670, 460, 3.0f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"xiaomi-13", "Xiaomi 13", P::Android, F::Phone, 1080, 2400, 414, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"xiaomi-12", "Xiaomi 12", P::Android, F::Phone, 1080, 2400, 419, 2.625f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"xiaomi-mi-11", "Xiaomi Mi 11", P::Android, F::Phone, 1440, 3200, 515, 3.5f, 30, C::PunchHole, 16, 16, 28, 24, 28, 24, 24, false, N::Gesture, false},
+    {"xiaomi-mi-9", "Xiaomi Mi 9", P::Android, F::Phone, 1080, 2340, 403, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"redmi-note-13", "Redmi Note 13", P::Android, F::Phone, 1080, 2400, 395, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"redmi-note-12", "Redmi Note 12", P::Android, F::Phone, 1080, 2400, 395, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"redmi-note-10", "Redmi Note 10", P::Android, F::Phone, 1080, 2400, 409, 2.625f, 28, C::PunchHole, 20, 20, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"redmi-9a", "Redmi 9A", P::Android, F::Phone, 720, 1600, 269, 1.875f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"redmi-note-8", "Redmi Note 8", P::Android, F::Phone, 1080, 2340, 409, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"xiaomi-pad-6", "Xiaomi Pad 6", P::Android, F::Tablet, 1800, 2880, 309, 2.0f, 16, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, true},
+    {"moto-edge-50-pro", "Motorola Edge 50 Pro", P::Android, F::Phone, 1220, 2712, 446, 2.75f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"moto-razr-40-ultra", "Motorola Razr 40 Ultra (open)", P::Android, F::Foldable, 1080, 2640, 413, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"moto-edge-40", "Motorola Edge 40", P::Android, F::Phone, 1080, 2400, 402, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"moto-g84", "Moto G84", P::Android, F::Phone, 1080, 2400, 402, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"moto-edge-2020", "Motorola Edge (2020)", P::Android, F::Phone, 1080, 2340, 385, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"moto-g7", "Moto G7", P::Android, F::Phone, 1080, 2270, 403, 2.625f, 24, C::Notch, 28, 24, 32, 48, 32, 48, 24, false, N::ThreeButton, false},
+    {"nothing-phone-3", "Nothing Phone (3)", P::Android, F::Phone, 1260, 2800, 460, 3.0f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"nothing-phone-2a", "Nothing Phone (2a)", P::Android, F::Phone, 1080, 2412, 395, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"nothing-phone-2", "Nothing Phone (2)", P::Android, F::Phone, 1080, 2412, 394, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"nothing-phone-1", "Nothing Phone (1)", P::Android, F::Phone, 1080, 2400, 402, 2.625f, 36, C::PunchHole, 20, 20, 32, 24, 32, 24, 24, false, N::Gesture, false},
+    {"xperia-1-vi", "Sony Xperia 1 VI", P::Android, F::Phone, 1080, 2340, 395, 2.625f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"xperia-1-v", "Sony Xperia 1 V", P::Android, F::Phone, 1644, 3840, 643, 4.0f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"xperia-10-v", "Sony Xperia 10 V", P::Android, F::Phone, 1080, 2520, 457, 2.75f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"xperia-5-ii", "Sony Xperia 5 II", P::Android, F::Phone, 1080, 2520, 449, 2.75f, 20, C::None, 0, 0, 24, 24, 0, 24, 24, false, N::Gesture, false},
+    {"xperia-1", "Sony Xperia 1", P::Android, F::Phone, 1644, 3840, 643, 4.0f, 14, C::None, 0, 0, 24, 48, 0, 48, 24, false, N::ThreeButton, false},
+    {"lenovo-tab-m10-plus-3", "Lenovo Tab M10 Plus (3rd gen)", P::Android, F::Tablet, 1200, 2000, 225, 1.5f, 12, C::None, 0, 0, 24, 48, 0, 48, 24, false, N::ThreeButton, true},
 };
 constexpr int kLegacyCount = 24;
 
@@ -108,6 +227,284 @@ const PerfRow kPerf[] = {
     {"pixel-fold-cover", 12288, 120, Tier::High}, {"ipad-pro-13", 8192, 120, Tier::High},
     {"ipad-9", 3072, 60, Tier::Low},            {"pixel-tablet", 8192, 60, Tier::Mid},
     {"galaxy-tab-a9-plus", 4096, 90, Tier::Low},
+    {"iphone-17-pro-max", 12288, 120, Tier::High},
+    {"iphone-17-pro", 12288, 120, Tier::High},
+    {"iphone-air", 12288, 120, Tier::High},
+    {"iphone-17", 8192, 120, Tier::High},
+    {"iphone-14-pro", 6144, 120, Tier::High},
+    {"iphone-14-pro-max", 6144, 120, Tier::High},
+    {"iphone-14-plus", 6144, 60, Tier::High},
+    {"iphone-se-3", 4096, 60, Tier::Mid},
+    {"iphone-13-pro", 6144, 120, Tier::High},
+    {"iphone-12", 4096, 60, Tier::Mid},
+    {"iphone-12-mini", 4096, 60, Tier::Mid},
+    {"iphone-12-pro-max", 6144, 60, Tier::Mid},
+    {"iphone-11-pro-max", 4096, 60, Tier::Low},
+    {"iphone-8", 2048, 60, Tier::Low},
+    {"ipad-pro-11-m4", 8192, 120, Tier::High},
+    {"ipad-air-13", 8192, 60, Tier::High},
+    {"ipad-mini-7", 8192, 60, Tier::High},
+    {"ipad-a16", 6144, 60, Tier::Mid},
+    {"ipad-7", 3072, 60, Tier::Low},
+    {"pixel-10-pro-xl", 16384, 120, Tier::High},
+    {"pixel-10-pro", 16384, 120, Tier::High},
+    {"pixel-10", 12288, 120, Tier::High},
+    {"pixel-9a", 8192, 120, Tier::High},
+    {"pixel-9-pro", 16384, 120, Tier::High},
+    {"pixel-9-pro-fold", 16384, 120, Tier::High},
+    {"pixel-8a", 8192, 120, Tier::High},
+    {"pixel-7-pro", 12288, 120, Tier::High},
+    {"pixel-7", 8192, 90, Tier::High},
+    {"pixel-6a", 6144, 60, Tier::Mid},
+    {"pixel-6-pro", 12288, 120, Tier::High},
+    {"pixel-6", 8192, 90, Tier::High},
+    {"pixel-5", 8192, 90, Tier::Mid},
+    {"pixel-4a", 6144, 60, Tier::Mid},
+    {"pixel-4-xl", 6144, 90, Tier::Mid},
+    {"pixel-4", 6144, 90, Tier::Mid},
+    {"pixel-3a", 4096, 60, Tier::Low},
+    {"pixel-3-xl", 4096, 60, Tier::Low},
+    {"pixel-3", 4096, 60, Tier::Low},
+    {"galaxy-s25-ultra", 12288, 120, Tier::High},
+    {"galaxy-s25-edge", 12288, 120, Tier::High},
+    {"galaxy-s25-plus", 12288, 120, Tier::High},
+    {"galaxy-s25", 12288, 120, Tier::High},
+    {"galaxy-z-fold7", 12288, 120, Tier::High},
+    {"galaxy-z-flip7", 12288, 120, Tier::High},
+    {"galaxy-z-fold6", 12288, 120, Tier::High},
+    {"galaxy-z-flip6", 12288, 120, Tier::High},
+    {"galaxy-s23-ultra", 8192, 120, Tier::High},
+    {"galaxy-s23", 8192, 120, Tier::High},
+    {"galaxy-z-fold4", 12288, 120, Tier::High},
+    {"galaxy-z-flip4", 8192, 120, Tier::High},
+    {"galaxy-s22-ultra", 8192, 120, Tier::High},
+    {"galaxy-s22", 8192, 120, Tier::High},
+    {"galaxy-s21-ultra", 12288, 120, Tier::High},
+    {"galaxy-s21", 8192, 120, Tier::High},
+    {"galaxy-z-fold3", 12288, 120, Tier::High},
+    {"galaxy-z-flip3", 8192, 120, Tier::Mid},
+    {"galaxy-note20-ultra", 12288, 120, Tier::Mid},
+    {"galaxy-note20", 8192, 60, Tier::Mid},
+    {"galaxy-s20-ultra", 12288, 120, Tier::Mid},
+    {"galaxy-s20", 8192, 120, Tier::Mid},
+    {"galaxy-z-fold2", 12288, 120, Tier::Mid},
+    {"galaxy-note10-plus", 12288, 60, Tier::Mid},
+    {"galaxy-note10", 8192, 60, Tier::Mid},
+    {"galaxy-s10-plus", 8192, 60, Tier::Mid},
+    {"galaxy-s10", 8192, 60, Tier::Mid},
+    {"galaxy-s10e", 6144, 60, Tier::Mid},
+    {"galaxy-a56", 8192, 120, Tier::Mid},
+    {"galaxy-a36", 6144, 120, Tier::Mid},
+    {"galaxy-a16", 4096, 90, Tier::Low},
+    {"galaxy-a55", 8192, 120, Tier::Mid},
+    {"galaxy-a35", 6144, 120, Tier::Mid},
+    {"galaxy-a25", 6144, 120, Tier::Low},
+    {"galaxy-a53", 6144, 120, Tier::Mid},
+    {"galaxy-a52", 6144, 90, Tier::Low},
+    {"galaxy-a51", 4096, 60, Tier::Low},
+    {"galaxy-a50", 4096, 60, Tier::Low},
+    {"galaxy-a10", 2048, 60, Tier::Low},
+    {"galaxy-tab-s10-plus", 12288, 120, Tier::High},
+    {"galaxy-tab-s8", 8192, 120, Tier::High},
+    {"galaxy-tab-s7", 6144, 120, Tier::Mid},
+    {"oneplus-13", 12288, 120, Tier::High},
+    {"oneplus-11", 8192, 120, Tier::High},
+    {"oneplus-10-pro", 8192, 120, Tier::High},
+    {"oneplus-9", 8192, 120, Tier::Mid},
+    {"oneplus-8", 8192, 90, Tier::Mid},
+    {"oneplus-7-pro", 6144, 90, Tier::Mid},
+    {"oneplus-6t", 6144, 60, Tier::Low},
+    {"oneplus-pad", 8192, 120, Tier::High},
+    {"xiaomi-15", 12288, 120, Tier::High},
+    {"xiaomi-13", 8192, 120, Tier::High},
+    {"xiaomi-12", 8192, 120, Tier::High},
+    {"xiaomi-mi-11", 8192, 120, Tier::Mid},
+    {"xiaomi-mi-9", 6144, 60, Tier::Mid},
+    {"redmi-note-13", 6144, 120, Tier::Low},
+    {"redmi-note-12", 4096, 120, Tier::Low},
+    {"redmi-note-10", 4096, 60, Tier::Low},
+    {"redmi-9a", 2048, 60, Tier::Low},
+    {"redmi-note-8", 4096, 60, Tier::Low},
+    {"xiaomi-pad-6", 6144, 120, Tier::High},
+    {"moto-edge-50-pro", 12288, 120, Tier::Mid},
+    {"moto-razr-40-ultra", 8192, 120, Tier::High},
+    {"moto-edge-40", 8192, 120, Tier::Mid},
+    {"moto-g84", 12288, 120, Tier::Low},
+    {"moto-edge-2020", 6144, 90, Tier::Mid},
+    {"moto-g7", 4096, 60, Tier::Low},
+    {"nothing-phone-3", 12288, 120, Tier::High},
+    {"nothing-phone-2a", 8192, 120, Tier::Mid},
+    {"nothing-phone-2", 8192, 120, Tier::High},
+    {"nothing-phone-1", 8192, 120, Tier::Mid},
+    {"xperia-1-vi", 12288, 120, Tier::High},
+    {"xperia-1-v", 12288, 120, Tier::High},
+    {"xperia-10-v", 6144, 60, Tier::Low},
+    {"xperia-5-ii", 8192, 120, Tier::Mid},
+    {"xperia-1", 6144, 60, Tier::Mid},
+    {"lenovo-tab-m10-plus-3", 4096, 60, Tier::Low},
+};
+
+// Maker, release, screen size, the OS it shipped with, and which values are estimates (kEst... bits). By id, like kPerf.
+struct InfoRow { const char* id; const char* maker; int year, month; float inches; const char* os; std::uint32_t est; };
+const InfoRow kInfo[] = {
+    {"iphone-16-pro", "Apple", 2024, 9, 6.3f, "iOS 18", 9},
+    {"iphone-16-pro-max", "Apple", 2024, 9, 6.9f, "iOS 18", 9},
+    {"iphone-15", "Apple", 2023, 9, 6.1f, "iOS 17", 9},
+    {"iphone-15-pro-max", "Apple", 2023, 9, 6.7f, "iOS 17", 9},
+    {"iphone-13", "Apple", 2021, 9, 6.1f, "iOS 15", 9},
+    {"iphone-13-mini", "Apple", 2021, 9, 5.4f, "iOS 15", 9},
+    {"iphone-se", "Apple", 2020, 4, 4.7f, "iOS 13", 9},
+    {"pixel-8", "Google", 2023, 10, 6.2f, "Android 14", 7},
+    {"pixel-8-pro", "Google", 2023, 10, 6.7f, "Android 14", 7},
+    {"galaxy-s24", "Samsung", 2024, 1, 6.2f, "Android 14", 7},
+    {"galaxy-s24-ultra", "Samsung", 2024, 1, 6.8f, "Android 14", 7},
+    {"galaxy-a54", "Samsung", 2023, 3, 6.4f, "Android 13", 7},
+    {"galaxy-z-flip", "Samsung", 2023, 8, 6.7f, "Android 13", 7},
+    {"oneplus-12", "OnePlus", 2024, 1, 6.82f, "Android 14", 7},
+    {"xiaomi-14", "Xiaomi", 2023, 10, 6.36f, "Android 14", 7},
+    {"android-720p", "Generic", 2021, 1, 6.5f, "Android 11", 23},
+    {"android-16x9", "Generic", 2017, 1, 5.0f, "Android 7", 23},
+    {"ipad-pro-12-9", "Apple", 2018, 11, 12.9f, "iOS 12", 9},
+    {"ipad-pro-11", "Apple", 2018, 11, 11.0f, "iOS 12", 9},
+    {"ipad-air", "Apple", 2020, 10, 10.9f, "iPadOS 14", 9},
+    {"ipad-mini", "Apple", 2021, 9, 8.3f, "iPadOS 15", 9},
+    {"galaxy-tab-s9", "Samsung", 2023, 8, 11.0f, "Android 13", 7},
+    {"pixel-fold", "Google", 2023, 6, 7.6f, "Android 13", 7},
+    {"fire-hd-10", "Amazon", 2021, 5, 10.1f, "Fire OS 7", 7},
+    {"iphone-16e", "Apple", 2025, 2, 6.1f, "iOS 18", 9},
+    {"iphone-16-plus", "Apple", 2023, 9, 6.7f, "iOS 17", 9},
+    {"iphone-x", "Apple", 2017, 11, 5.8f, "iOS 11", 9},
+    {"iphone-11", "Apple", 2018, 10, 6.1f, "iOS 12", 9},
+    {"iphone-8-plus", "Apple", 2017, 9, 5.5f, "iOS 11", 9},
+    {"pixel-9", "Google", 2024, 8, 6.3f, "Android 14", 7},
+    {"pixel-9-pro-xl", "Google", 2024, 8, 6.8f, "Android 14", 7},
+    {"pixel-7a", "Google", 2023, 5, 6.1f, "Android 13", 7},
+    {"galaxy-s24-plus", "Samsung", 2024, 1, 6.7f, "Android 14", 7},
+    {"galaxy-a15", "Samsung", 2023, 12, 6.5f, "Android 14", 7},
+    {"moto-g-power", "Motorola", 2023, 4, 6.5f, "Android 13", 23},
+    {"android-budget", "Generic", 2020, 1, 6.5f, "Android 10", 23},
+    {"galaxy-z-fold-open", "Samsung", 2023, 8, 7.6f, "Android 13", 7},
+    {"galaxy-z-fold-cover", "Samsung", 2023, 8, 6.2f, "Android 13", 7},
+    {"pixel-fold-cover", "Google", 2023, 6, 5.8f, "Android 13", 7},
+    {"ipad-pro-13", "Apple", 2024, 5, 13.0f, "iPadOS 17", 9},
+    {"ipad-9", "Apple", 2021, 9, 10.2f, "iPadOS 15", 9},
+    {"pixel-tablet", "Google", 2023, 6, 10.95f, "Android 13", 7},
+    {"galaxy-tab-a9-plus", "Samsung", 2023, 10, 11.0f, "Android 13", 7},
+    {"iphone-17-pro-max", "Apple", 2025, 9, 6.9f, "iOS 26", 9},
+    {"iphone-17-pro", "Apple", 2025, 9, 6.3f, "iOS 26", 9},
+    {"iphone-air", "Apple", 2025, 9, 6.5f, "iOS 26", 11},
+    {"iphone-17", "Apple", 2025, 9, 6.3f, "iOS 26", 9},
+    {"iphone-14-pro", "Apple", 2022, 9, 6.1f, "iOS 16", 9},
+    {"iphone-14-pro-max", "Apple", 2022, 9, 6.7f, "iOS 16", 9},
+    {"iphone-14-plus", "Apple", 2022, 10, 6.7f, "iOS 16", 9},
+    {"iphone-se-3", "Apple", 2022, 3, 4.7f, "iOS 15", 8},
+    {"iphone-13-pro", "Apple", 2021, 9, 6.1f, "iOS 15", 9},
+    {"iphone-12", "Apple", 2020, 10, 6.1f, "iOS 14", 9},
+    {"iphone-12-mini", "Apple", 2020, 11, 5.4f, "iOS 14", 9},
+    {"iphone-12-pro-max", "Apple", 2020, 11, 6.7f, "iOS 14", 9},
+    {"iphone-11-pro-max", "Apple", 2018, 9, 6.5f, "iOS 12", 9},
+    {"iphone-8", "Apple", 2017, 9, 4.7f, "iOS 11", 8},
+    {"ipad-pro-11-m4", "Apple", 2024, 5, 11.1f, "iPadOS 17", 9},
+    {"ipad-air-13", "Apple", 2024, 5, 13.0f, "iPadOS 17", 9},
+    {"ipad-mini-7", "Apple", 2024, 10, 8.3f, "iPadOS 18", 9},
+    {"ipad-a16", "Apple", 2025, 3, 11.0f, "iPadOS 18", 9},
+    {"ipad-7", "Apple", 2019, 9, 10.2f, "iPadOS 13", 8},
+    {"pixel-10-pro-xl", "Google", 2025, 8, 6.8f, "Android 16", 7},
+    {"pixel-10-pro", "Google", 2025, 8, 6.3f, "Android 16", 7},
+    {"pixel-10", "Google", 2025, 8, 6.3f, "Android 16", 7},
+    {"pixel-9a", "Google", 2025, 4, 6.3f, "Android 15", 7},
+    {"pixel-9-pro", "Google", 2024, 8, 6.3f, "Android 14", 7},
+    {"pixel-9-pro-fold", "Google", 2024, 9, 8.0f, "Android 14", 3},
+    {"pixel-8a", "Google", 2024, 5, 6.1f, "Android 14", 7},
+    {"pixel-7-pro", "Google", 2022, 10, 6.7f, "Android 13", 7},
+    {"pixel-7", "Google", 2022, 10, 6.3f, "Android 13", 7},
+    {"pixel-6a", "Google", 2022, 7, 6.1f, "Android 12", 7},
+    {"pixel-6-pro", "Google", 2021, 10, 6.7f, "Android 12", 7},
+    {"pixel-6", "Google", 2021, 10, 6.4f, "Android 12", 7},
+    {"pixel-5", "Google", 2020, 10, 6.0f, "Android 11", 7},
+    {"pixel-4a", "Google", 2020, 8, 5.8f, "Android 10", 7},
+    {"pixel-4-xl", "Google", 2019, 10, 6.3f, "Android 10", 3},
+    {"pixel-4", "Google", 2019, 10, 5.7f, "Android 10", 3},
+    {"pixel-3a", "Google", 2019, 5, 5.6f, "Android 9", 3},
+    {"pixel-3-xl", "Google", 2018, 10, 6.3f, "Android 9", 7},
+    {"pixel-3", "Google", 2018, 10, 5.5f, "Android 9", 3},
+    {"galaxy-s25-ultra", "Samsung", 2025, 2, 6.9f, "Android 15", 7},
+    {"galaxy-s25-edge", "Samsung", 2025, 5, 6.7f, "Android 15", 7},
+    {"galaxy-s25-plus", "Samsung", 2025, 2, 6.7f, "Android 15", 7},
+    {"galaxy-s25", "Samsung", 2025, 2, 6.2f, "Android 15", 7},
+    {"galaxy-z-fold7", "Samsung", 2025, 7, 8.0f, "Android 16", 3},
+    {"galaxy-z-flip7", "Samsung", 2025, 7, 6.9f, "Android 16", 7},
+    {"galaxy-z-fold6", "Samsung", 2024, 7, 7.6f, "Android 14", 3},
+    {"galaxy-z-flip6", "Samsung", 2024, 7, 6.7f, "Android 14", 7},
+    {"galaxy-s23-ultra", "Samsung", 2023, 2, 6.8f, "Android 13", 7},
+    {"galaxy-s23", "Samsung", 2023, 2, 6.1f, "Android 13", 7},
+    {"galaxy-z-fold4", "Samsung", 2022, 8, 7.6f, "Android 12", 3},
+    {"galaxy-z-flip4", "Samsung", 2022, 8, 6.7f, "Android 12", 7},
+    {"galaxy-s22-ultra", "Samsung", 2022, 2, 6.8f, "Android 12", 7},
+    {"galaxy-s22", "Samsung", 2022, 2, 6.1f, "Android 12", 7},
+    {"galaxy-s21-ultra", "Samsung", 2021, 1, 6.8f, "Android 11", 7},
+    {"galaxy-s21", "Samsung", 2021, 1, 6.2f, "Android 11", 7},
+    {"galaxy-z-fold3", "Samsung", 2021, 8, 7.6f, "Android 11", 3},
+    {"galaxy-z-flip3", "Samsung", 2021, 8, 6.7f, "Android 11", 7},
+    {"galaxy-note20-ultra", "Samsung", 2020, 8, 6.9f, "Android 10", 7},
+    {"galaxy-note20", "Samsung", 2020, 8, 6.7f, "Android 10", 7},
+    {"galaxy-s20-ultra", "Samsung", 2020, 3, 6.9f, "Android 10", 7},
+    {"galaxy-s20", "Samsung", 2020, 3, 6.2f, "Android 10", 7},
+    {"galaxy-z-fold2", "Samsung", 2020, 9, 7.6f, "Android 10", 3},
+    {"galaxy-note10-plus", "Samsung", 2019, 8, 6.8f, "Android 9", 7},
+    {"galaxy-note10", "Samsung", 2019, 8, 6.3f, "Android 9", 7},
+    {"galaxy-s10-plus", "Samsung", 2019, 3, 6.4f, "Android 9", 7},
+    {"galaxy-s10", "Samsung", 2019, 3, 6.1f, "Android 9", 7},
+    {"galaxy-s10e", "Samsung", 2019, 3, 5.8f, "Android 9", 7},
+    {"galaxy-a56", "Samsung", 2025, 3, 6.7f, "Android 15", 7},
+    {"galaxy-a36", "Samsung", 2025, 3, 6.7f, "Android 15", 7},
+    {"galaxy-a16", "Samsung", 2024, 10, 6.7f, "Android 14", 7},
+    {"galaxy-a55", "Samsung", 2024, 3, 6.6f, "Android 14", 7},
+    {"galaxy-a35", "Samsung", 2024, 3, 6.6f, "Android 14", 7},
+    {"galaxy-a25", "Samsung", 2023, 12, 6.5f, "Android 14", 7},
+    {"galaxy-a53", "Samsung", 2022, 3, 6.5f, "Android 12", 7},
+    {"galaxy-a52", "Samsung", 2021, 3, 6.5f, "Android 11", 7},
+    {"galaxy-a51", "Samsung", 2019, 12, 6.5f, "Android 10", 7},
+    {"galaxy-a50", "Samsung", 2019, 3, 6.4f, "Android 9", 7},
+    {"galaxy-a10", "Samsung", 2019, 3, 6.2f, "Android 9", 7},
+    {"galaxy-tab-s10-plus", "Samsung", 2024, 10, 12.4f, "Android 14", 3},
+    {"galaxy-tab-s8", "Samsung", 2022, 2, 11.0f, "Android 12", 3},
+    {"galaxy-tab-s7", "Samsung", 2020, 8, 11.0f, "Android 10", 3},
+    {"oneplus-13", "OnePlus", 2025, 1, 6.82f, "Android 15", 7},
+    {"oneplus-11", "OnePlus", 2023, 2, 6.7f, "Android 13", 7},
+    {"oneplus-10-pro", "OnePlus", 2022, 3, 6.7f, "Android 12", 7},
+    {"oneplus-9", "OnePlus", 2021, 3, 6.55f, "Android 11", 7},
+    {"oneplus-8", "OnePlus", 2020, 4, 6.55f, "Android 10", 7},
+    {"oneplus-7-pro", "OnePlus", 2019, 5, 6.67f, "Android 9", 3},
+    {"oneplus-6t", "OnePlus", 2018, 11, 6.41f, "Android 9", 7},
+    {"oneplus-pad", "OnePlus", 2023, 4, 11.61f, "Android 13", 3},
+    {"xiaomi-15", "Xiaomi", 2024, 10, 6.36f, "Android 15", 7},
+    {"xiaomi-13", "Xiaomi", 2022, 12, 6.36f, "Android 13", 7},
+    {"xiaomi-12", "Xiaomi", 2022, 3, 6.28f, "Android 12", 7},
+    {"xiaomi-mi-11", "Xiaomi", 2021, 1, 6.81f, "Android 11", 7},
+    {"xiaomi-mi-9", "Xiaomi", 2019, 2, 6.39f, "Android 9", 7},
+    {"redmi-note-13", "Xiaomi", 2024, 1, 6.67f, "Android 13", 7},
+    {"redmi-note-12", "Xiaomi", 2023, 3, 6.67f, "Android 13", 7},
+    {"redmi-note-10", "Xiaomi", 2021, 3, 6.43f, "Android 11", 7},
+    {"redmi-9a", "Xiaomi", 2020, 7, 6.53f, "Android 10", 7},
+    {"redmi-note-8", "Xiaomi", 2019, 8, 6.3f, "Android 9", 7},
+    {"xiaomi-pad-6", "Xiaomi", 2023, 4, 11.0f, "Android 13", 3},
+    {"moto-edge-50-pro", "Motorola", 2024, 4, 6.7f, "Android 14", 7},
+    {"moto-razr-40-ultra", "Motorola", 2023, 6, 6.9f, "Android 13", 7},
+    {"moto-edge-40", "Motorola", 2023, 5, 6.55f, "Android 13", 7},
+    {"moto-g84", "Motorola", 2023, 9, 6.55f, "Android 13", 7},
+    {"moto-edge-2020", "Motorola", 2020, 5, 6.7f, "Android 10", 7},
+    {"moto-g7", "Motorola", 2019, 2, 6.2f, "Android 9", 7},
+    {"nothing-phone-3", "Nothing", 2025, 7, 6.67f, "Android 15", 7},
+    {"nothing-phone-2a", "Nothing", 2024, 3, 6.7f, "Android 14", 7},
+    {"nothing-phone-2", "Nothing", 2023, 7, 6.7f, "Android 13", 7},
+    {"nothing-phone-1", "Nothing", 2022, 7, 6.55f, "Android 12", 7},
+    {"xperia-1-vi", "Sony", 2024, 6, 6.5f, "Android 14", 3},
+    {"xperia-1-v", "Sony", 2023, 6, 6.5f, "Android 13", 3},
+    {"xperia-10-v", "Sony", 2023, 6, 6.1f, "Android 13", 3},
+    {"xperia-5-ii", "Sony", 2020, 10, 6.1f, "Android 10", 3},
+    {"xperia-1", "Sony", 2019, 5, 6.5f, "Android 9", 3},
+    {"lenovo-tab-m10-plus-3", "Lenovo", 2022, 4, 10.61f, "Android 12", 3},
 };
 
 DeviceSpec FromRow(const Row& r) {
@@ -119,6 +516,8 @@ DeviceSpec FromRow(const Row& r) {
     d.bothSides = r.bothSides; d.nav = r.nav; d.upsideDown = r.upsideDown;
     for (const PerfRow& p : kPerf)
         if (d.id == p.id) { d.ramMB = p.ramMB; d.refreshHz = p.hz; d.tier = p.tier; break; }
+    for (const InfoRow& i : kInfo)
+        if (d.id == i.id) { d.maker = i.maker; d.year = i.year; d.month = i.month; d.inches = i.inches; d.osAtLaunch = i.os; d.estimated = i.est; break; }
     return d;
 }
 
@@ -133,6 +532,44 @@ const std::vector<DeviceSpec>& Devices() {
         return v;
     }();
     return all;
+}
+
+std::string EstimatedText(std::uint32_t bits) {
+    static const char* kNames[] = {"corner", "insets", "cut-out", "memory", "release date"};
+    std::string out;
+    for (int i = 0; i < 5; ++i) if (bits & (1u << i)) { if (!out.empty()) out += ", "; out += kNames[i]; }
+    return out;
+}
+
+std::vector<const DeviceSpec*> PickerOrder(const std::string& search) {
+    static const char* kMakers[] = {"Apple", "Google", "Samsung", "OnePlus", "Xiaomi", "Motorola", "Nothing", "Sony"};
+    auto rank = [](const std::string& m) {
+        for (int i = 0; i < 8; ++i) if (m == kMakers[i]) return i;
+        return m == "Generic" ? 100 : 50;
+    };
+    auto lower = [](std::string t) { for (char& c : t) c = (char)std::tolower((unsigned char)c); return t; };
+    std::vector<std::string> words;
+    {
+        std::istringstream in(lower(search));
+        std::string w;
+        while (in >> w) words.push_back(w);
+    }
+    std::vector<const DeviceSpec*> out;
+    for (const DeviceSpec& d : Devices()) {
+        const std::string hay = lower(d.name + " " + d.maker + " " + d.id + " " + std::to_string(d.year));
+        bool keep = true;
+        for (const std::string& w : words) if (hay.find(w) == std::string::npos) { keep = false; break; }
+        if (keep) out.push_back(&d);
+    }
+    std::stable_sort(out.begin(), out.end(), [&](const DeviceSpec* a, const DeviceSpec* b) {
+        const int ra = rank(a->maker), rb = rank(b->maker);
+        if (ra != rb) return ra < rb;
+        if (ra == 50 && a->maker != b->maker) return a->maker < b->maker;
+        const int da = a->year * 12 + a->month, db = b->year * 12 + b->month;
+        if (da != db) return da > db;
+        return a->name < b->name;
+    });
+    return out;
 }
 
 const DeviceSpec* FindDevice(const std::string& id, const DeviceSpec* custom) {
@@ -1014,5 +1451,96 @@ std::string RecordingName(const std::string& device, int y, int mo, int d, int h
     if (n.size() > 4) n.replace(n.size() - 4, 4, ".avi");
     return n;
 }
+
+// ---- the shared Mobile layer --------------------------------------------------------------------------------------------------
+bool RotateAllowed(const DeviceSpec& d, Orientation o, std::uint32_t allowedMask) {
+    if (o == Orientation::PortraitUpsideDown && !d.upsideDown) return false;
+    return (allowedMask & okay::mobile::OrientationBit(ToMobile(o))) != 0;
+}
+
+std::vector<okay::platform::EventType> PlatformEventsFor(const AppEvent& e) {
+    using ET = okay::platform::EventType;
+    switch (e.kind) {
+        case AppEvent::Kind::Pause: return {ET::AppWillSuspend, ET::AppSuspended};
+        case AppEvent::Kind::Resume: return {ET::AppWillResume, ET::AppResumed};
+        case AppEvent::Kind::LowMemory: return {ET::AppLowMemory};
+        default: return {};
+    }
+}
+
+void FillHardware(const DeviceSpec& d, okay::hw::Snapshot& s) {
+    namespace hw = okay::hw;
+    s.device = hw::DeviceInfo{};
+    s.device.form = d.form == Form::Tablet ? hw::FormFactor::Tablet : hw::FormFactor::Phone;
+    s.device.manufacturer = d.platform == Platform::Ios ? "Apple" : "";
+    s.device.model = d.name;
+    s.device.screenW = d.width; s.device.screenH = d.height; s.device.screenDpi = d.ppi;
+    s.device.notch = d.cutout == Cutout::Notch || d.cutout == Cutout::Island || d.cutout == Cutout::PunchHole;
+    s.device.gpuClass = d.tier == Tier::High ? hw::GpuClass::High : d.tier == Tier::Mid ? hw::GpuClass::Mid : hw::GpuClass::Low;
+    s.cpu.logicalThreads = d.tier == Tier::Low ? 4 : 8;
+    s.cpu.physicalCores = s.cpu.logicalThreads;
+    s.memory.totalBytes = (std::uint64_t)std::max(0, d.ramMB) * 1024ull * 1024ull;
+    s.memory.availableBytes = s.memory.totalBytes / 2;
+    s.os.family = d.platform == Platform::Ios ? "iOS" : "Android";
+    s.renderer = hw::RendererInfo{};   // a phone's GPU renderer, not the editor's
+}
+
+std::string GameDisplayName(const std::string& buildName, const std::string& projectDir) {
+    if (!buildName.empty() && buildName != "MyGame") return buildName;
+    std::string d = projectDir;
+    while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+    const std::size_t cut = d.find_last_of("/\\");
+    return cut == std::string::npos ? d : d.substr(cut + 1);
+}
+
+PermissionPrompt MakePermissionPrompt(Platform p, okay::mobile::Permission perm, const std::string& gameName, const std::string& usage) {
+    using P = okay::mobile::Permission;
+    const std::string game = gameName.empty() ? std::string("the game") : gameName;
+    PermissionPrompt out;
+    if (p == Platform::Ios) {
+        const char* what = "";
+        switch (perm) {
+            case P::Camera: what = "access the camera"; break;
+            case P::Microphone: what = "access the microphone"; break;
+            case P::Location: what = "use your location"; break;
+            case P::Notifications: what = "send you notifications"; break;
+            case P::Photos: what = "access your photos"; break;
+            case P::Motion: what = "access your motion and fitness activity"; break;
+            case P::Bluetooth: what = "use Bluetooth"; break;
+            default: what = "do this"; break;
+        }
+        out.title = "\"" + game + "\" would like to " + what;
+        out.body = usage.empty() ? std::string("(The project has no usage text for this permission: iOS would end the app here.)") : usage;
+        out.allow = perm == P::Location ? "Allow While Using App" : "Allow";
+        out.deny = "Don't Allow";
+    } else {
+        const char* what = "";
+        switch (perm) {
+            case P::Camera: what = "take pictures and record video"; break;
+            case P::Microphone: what = "record audio"; break;
+            case P::Location: what = "access this device's location"; break;
+            case P::Notifications: what = "send you notifications"; break;
+            case P::Photos: what = "access photos and videos on this device"; break;
+            case P::Motion: what = "access your physical activity"; break;
+            case P::Bluetooth: what = "find, connect to and see the position of nearby devices"; break;
+            default: what = "do this"; break;
+        }
+        out.title = "Allow " + game + " to " + what + "?";
+        out.body.clear();
+        out.allow = (perm == P::Location || perm == P::Camera || perm == P::Microphone) ? "While using the app" : "Allow";
+        out.deny = "Don't allow";
+    }
+    return out;
+}
+
+float VibrationShake(double start, double seconds, float strength, double now) {
+    if (!(seconds > 0.0) || now < start || now >= start + seconds) return 0.0f;
+    const double t = now - start;
+    const double fade = 1.0 - t / seconds;
+    const float s = std::isfinite(strength) ? std::clamp(strength, 0.0f, 1.0f) : 1.0f;
+    return (float)(4.0 * s * fade * std::sin(t * 2.0 * 3.14159265358979 * 30.0));
+}
+
+const char* ThermalLabel(okay::hw::ThermalState t) { return okay::hw::ThermalStateName(t); }
 
 } // namespace okay::devemu

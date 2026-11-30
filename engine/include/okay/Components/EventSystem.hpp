@@ -84,6 +84,10 @@ public:
     /// Pixels the pointer must move with the button held before a press becomes a drag (and no
     /// click is sent on release).
     float dragThreshold = 10.0f;
+    /// The smallest target a finger gets, in dp (1/160 inch; Apple asks for 44 points, Android for 48 dp): a button or toggle
+    /// drawn smaller still takes a finger this close around it, and the one really under the finger wins. 0 = off. The
+    /// mouse never gets the extra reach. Sets UIMinTouchTargetDp (okay/Components/UITouchScroll.hpp).
+    float minTouchTarget = 44.0f;
     /// Arrow keys, WASD, the D-pad and the navigation action move the focus between widgets.
     bool navigation = true;
     /// While the pointer is over UI, world objects get no mouse messages and gameplay world clicks

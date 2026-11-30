@@ -19,9 +19,15 @@
 #if defined(OKAY_XBOX_UWP_EXPORT)               // EXPERIMENTAL Xbox One Developer Mode (UWP) export: platform/xbox_uwp, docs/platform/xbox_uwp.md
 #include "XboxExport.hpp"
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
+
 #endif
 
 namespace oked {
+
+// The Mobile settings' run-time lines for game.okayconfig (okay/Platform/MobileSettings.hpp; the player reads them back with
+// okay::mobile::ApplySettingLine). Only the run-time lines that differ from the defaults (no ids, versions or keystore path), so a project that never set them builds the
+// same config as before. One small function so the Android build's own changes to this file stay apart from it.
+static std::string MobileConfigLines() { return okay::mobile::WriteRuntimeSettings(g_project.mobile); }
 
 // ---- Build Game: export the current scene as a standalone runnable game ----
 // A shipped game is just <Game>.exe (a copy of the player runtime) + a
@@ -454,6 +460,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         cf << "boot_bar=" << (opt.bootBar ? 1 : 0) << "\n";
         cf << "startup=game.okayscene\n";
         cf << okay::buildpipe::WriteExtraConfig(opt.extra);   // nothing at the defaults, so old projects build the same config
+        cf << MobileConfigLines();                            // Project Settings > Mobile (nothing at the defaults)
         for (const std::string& s : sceneFiles) cf << "scene=" << s << "\n";
         if (opt.antiCheat) cf << "anticheat=" << okayac::ModeName((okayac::Mode)opt.antiCheat) << "\n";
         settingsText = cf.str();
@@ -753,7 +760,7 @@ Options OptionsFromSettings(const BuildSettings& g, const ProjectSettings& pr) {
 // ready-to-build project for a non-desktop target. The editor can't run Emscripten
 // (web) or the Android NDK itself, so it lays down everything those toolchains need
 // and a build script / README with the exact commands. `target`: 1 = Web (WASM +
-// WebGL via Emscripten), 2 = Android (data only: there is no Android player).
+// WebGL via Emscripten), 2 = Android (the data in assets/; the editor then packs the APK with platform/android).
 std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
                               const std::string& gameName, const Options& opt, int target) {
     const std::string outDir = okayproj::layout::ResolveInProject(ed.projectDir(), outDirAsTyped);   // relative: inside the project
@@ -772,7 +779,8 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         return "Failed to write game.okayscene.";
     { std::ofstream cf((data / "game.okayconfig").string());
       cf << "title=" << gameName << "\ncompany=" << opt.company << "\nversion=" << opt.version
-         << "\nwidth=" << opt.width << "\nheight=" << opt.height << "\nstartup=game.okayscene\n"; }
+         << "\nwidth=" << opt.width << "\nheight=" << opt.height << "\nstartup=game.okayscene\n";
+      if (target == 2) cf << MobileConfigLines(); }   // Android: Project Settings > Mobile for the player (orientations, safe area, power, permission texts)
 
     int copied = 0, missing = 0;
     std::set<std::string> seen;
@@ -835,18 +843,9 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         return msg;
     }
 
-    // target == 2: ---- Android (data only) ----
-    std::ofstream rd((dir / "README.txt").string());
-    rd << "OkaySpace - Android export of '" << gameName << "'\n"
-          "==============================================\n\n"
-          "assets/   your scene + assets, ready to drop into an Android app's\n"
-          "          app/src/main/assets/ folder.\n\n"
-          "There is no Android player yet: the OkaySpace player runs on our own platform\n"
-          "layer (okay::platform), which has Windows and Linux backends but no Android one.\n"
-          "This folder is the game's data, ready for when it does.\n\n"
-          "Config: identifier " << opt.bundleId << ", version " << opt.version << ".\n";
-    return "Exported Android data + guide to " + dir.string() + " (" + std::to_string(copied) +
-           " asset(s)). See README.txt: there is no Android player yet.";
+    // target == 2: ---- Android: the data here; main.cpp then starts the APK build (editor/AndroidBuild.cpp, platform/android) ----
+    return "Exported the game's data for Android to " + (dir / "assets").string() + " (" + std::to_string(copied) + " asset(s)" +
+           (missing ? ", " + std::to_string(missing) + " missing" : std::string()) + "). Building the APK: see Build Settings > Android.";
 }
 // ---- Dedicated server export ---------------------------------------------------
 // A ready-to-run server folder: the game's data + the player runtime for the

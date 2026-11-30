@@ -424,6 +424,10 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "OnFixedUpdate" || type == "OnDestroy" || type == "OnEnable" || type == "OnDisable")
         return std::make_unique<EventNode>();
     if (type == "OnLanguageChanged") return std::make_unique<EventNode>();   // Event Name = the new language
+    // The device's events (SceneDeviceEvents.cpp raises them by these names; Event Name / Event Value = the argument).
+    if (type == "OnApplicationPause" || type == "OnLowMemory" || type == "OnDeviceButton" || type == "OnPermissionResult" ||
+        type == "OnOrientationChanged" || type == "OnSafeAreaChanged")
+        return std::make_unique<EventNode>();
     // Engine-API nodes ("Transform.Translate/3"): generated from the script bindings.
     if (auto api = MakeApiNode(type)) return api;
     // Fn.<builtin> and the property / method / snippet escape hatches.

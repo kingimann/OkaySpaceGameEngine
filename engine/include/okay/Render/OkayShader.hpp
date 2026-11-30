@@ -18,14 +18,15 @@
 //       emission = hot * smoothstep(0.6, 1.0, n);
 //   }
 //
-// One source becomes three things: GLSL (OpenGL renderer), HLSL (Direct3D 11
-// renderer) and a register program that the software renderer runs per pixel.
-// All three come from the same checked syntax tree, and the helper functions
+// One source becomes four things: GLSL (OpenGL renderer), HLSL (Direct3D 11
+// renderer), MSL (the Metal RHI backend, written but not compiled: no Mac here) and a
+// register program that the software renderer runs per pixel.
+// All four come from the same checked syntax tree, and the helper functions
 // (noise, hash, mod, smoothstep, normalize) are written the same way in each,
 // so the renderers agree.
 //
 // Written by us from the GLSL 1.20 / GLSL ES 3.00 and HLSL Shader Model 4
-// language references (what the generated text must be) and general compiler
+// language references, Apple's Metal Shading Language Specification (what the generated text must be) and general compiler
 // techniques (a hand-written lexer, a recursive-descent parser with precedence
 // levels, a type-checking pass, tree-walking code emitters and a linear
 // register code for the CPU). No code from any other shading language,
@@ -90,6 +91,14 @@ struct Compiled {
     /// HLSL SM4 text: cbuffer OkayCustom : register(b4), textures t9.. and
     /// `OkaySurface okaySurface(...)`.
     std::string hlsl;
+    /// Metal Shading Language text (Apple's MSL specification) for the Metal RHI backend:
+    /// the helpers, `struct OkaySurface` and `OkaySurface okaySurface(...)` with the GLSL
+    /// parameters followed by its resources: `constant float4* okp` (property i = okp[i],
+    /// only when there are properties), `texture2d<float> okt_<name>` per texture and
+    /// `sampler uSamp` (only when there are textures). No #include: the caller puts
+    /// `#include <metal_stdlib>` / `using namespace metal;` first (rhi::kMslPrelude).
+    /// Checked by our own text checks only; Apple's compiler has never seen it (no Mac here).
+    std::string msl;
     std::shared_ptr<const CpuProgram> cpu;
     /// First error as "file:line:col: error: ..." (empty when ok).
     std::string FirstError(const std::string& file = std::string()) const;

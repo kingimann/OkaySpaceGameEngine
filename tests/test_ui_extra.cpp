@@ -460,6 +460,21 @@ int main() {
         Input::FeedMouse({500, 500}, 0); s.Update(0.016f);
         CHECK(!tt->Ready());
 
+        // A finger has no hover (mobile UI, 2026-11-30): held on the widget the hint shows after the delay, lifted it goes, and
+        // the mouse the OS leaves where the finger was lifted does not bring it back.
+        Input::ClearTypedText();
+        Input::FeedTouch(31, 0, {10, 10}); Input::FeedMouse({10, 10}, 1); s.Update(0.2f);
+        CHECK(!tt->Ready());
+        Input::ClearTypedText(); s.Update(0.2f);
+        CHECK(tt->Ready());                      // a long press
+        Input::FeedTouch(31, 2, {10, 10}); Input::FeedMouse({10, 10}, 0); s.Update(0.016f);
+        CHECK(!tt->Ready());
+        Input::ClearTypedText(); s.Update(0.5f);
+        CHECK(!tt->Ready());                     // the mouse still sits on it: no stuck hint
+        Input::FeedMouse({12, 12}, 0); s.Update(0.4f);
+        CHECK(tt->Ready());                      // the real mouse moves: hover works again
+        Input::FeedMouse({500, 500}, 0); s.Update(0.016f);
+
         std::string txt = SceneSerializer::Serialize(s);
         Scene s2("x"); SceneSerializer::Deserialize(s2, txt);
         auto* tt2 = s2.Find("Help")->GetComponent<UITooltip>();

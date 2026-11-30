@@ -46177,6 +46177,8 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            if (const char* bp = std::getenv("OKAY_UI_BUILDPLATFORM"); bp && s_focusFrames == 33)   // dev: Build Settings on a platform (2 = Android) for a screenshot
+                g_buildPlatform = std::max(0, std::min(3, std::atoi(bp)));
             if (const char* bs = std::getenv("OKAY_UI_BUILDSERVER"); bs && s_focusFrames == 33) {   // dev: Server build page + export
                 g_buildPlatform = 3; g_showBuildGame = true;
                 if (*bs) {

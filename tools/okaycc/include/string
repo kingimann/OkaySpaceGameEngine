@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <__okay_minmax>
 #include <__string_view>
 #include <__reverse_iterator>
@@ -58,6 +59,10 @@ public:
     string(It first, It last) : p_(nullptr), n_(0), cap_(0) {
         release(grow(0));
         for (; first != last; ++first) push_back((char)*first);
+    }
+    // the characters of a braced list ([string.cons] p19): std::string{'a', 'b', 0}
+    string(initializer_list<char> il) : p_(nullptr), n_(0), cap_(0) {
+        assignChars(il.begin(), (unsigned long)il.size());
     }
     ~string() { delete[] p_; }
     string &operator=(const string &o) {

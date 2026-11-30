@@ -1,3 +1,10 @@
 // <new> for okay-cc (ISO/IEC 14882 [support.dynamic]). Our own header. Placement new
-// (new (p) T(args)) is built into the compiler, so there is nothing to declare here yet.
+// (new (p) T(args)) is built into the compiler; new (std::nothrow) T is read as new T (the compiler
+// drops the "(std::nothrow)": its allocation gives a null pointer rather than throwing).
 #pragma once
+namespace std {
+struct nothrow_t {
+    explicit nothrow_t() = default;
+};
+inline constexpr nothrow_t nothrow{};
+}  // namespace std

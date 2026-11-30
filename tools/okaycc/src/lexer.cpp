@@ -287,7 +287,10 @@ void Lexer::lexChar(Token& t, const std::string& prefix, int width) {
             if (!e.ok) continue;
             if (width == 1) {
                 if (!e.isUcn && e.cp > 255u) {
-                    errAt(sl, sc, "escape does not fit in a character");
+                    // "\xA8ce" is one escape of value 0xA8CE ([lex.ccon] p7: as many hex digits as
+                    // follow); a value past a char is implementation-defined (p8): its low byte, as
+                    // g++ gives (with a warning).
+                    bytes.push_back(static_cast<char>(e.cp & 0xFFu));
                 } else {
                     bytes += e.bytes;
                 }
@@ -340,7 +343,7 @@ void Lexer::lexString(Token& t, const std::string& prefix, int width) {
             raw += e.raw;
             if (!e.ok) continue;
             if (width == 1 && !e.isUcn && e.hasCp && e.cp > 255u) {
-                errAt(sl, sc, "escape does not fit in a character");
+                decoded.push_back(static_cast<char>(e.cp & 0xFFu));  // (its low byte, as above)
                 continue;
             }
             if (width != 1 && e.hasCp && e.bytes.empty()) appendUtf8(decoded, e.cp);

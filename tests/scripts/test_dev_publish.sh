@@ -18,7 +18,7 @@ export OKAY_DEFAULT_ACCOUNT_URL=https://abcdefghij.supabase.co   # (an override;
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # Whatever the machine that runs this has in its environment (a real key on the publisher's machine!) must never reach these scripts.
-unset SUPABASE_SERVICE_KEY SUPABASE_ACCESS_TOKEN OKAY_UPDATE_SIGNING_SEED REQUIRE_SIGNED DRY_RUN DEV_KEEP DEV_BRANCH DEV_SHA DEV_NOTE DIST_DIR BUCKET MAX_MB CHANNEL KEEP NOTES_FILE
+unset SUPABASE_SERVICE_KEY SUPABASE_ACCESS_TOKEN OKAY_UPDATE_SIGNING_SEED REQUIRE_SIGNED DRY_RUN DEV_KEEP DEV_BRANCH DEV_SHA DEV_NOTE DIST_DIR BUCKET MAX_MB INSTALLER_MAX_MB CHANNEL KEEP NOTES_FILE
 T="$(mktemp -d)"
 KEY="test-key-not-real"
 SERVER_PID=""
@@ -27,7 +27,7 @@ bad() { echo "FAIL: $*"; fail=1; }
 cleanup() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
-python3 -I "$REPO/tests/scripts/fake_storage.py" --root "$T/store" --log "$T/requests.log" --key "$KEY" --port-file "$T/port" &
+python3 -I "$REPO/tests/scripts/fake_storage.py" --root "$T/store" --log "$T/requests.log" --key "$KEY" --port-file "$T/port" --control "$T/control.json" &
 SERVER_PID=$!
 for _ in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.1; done
 [ -s "$T/port" ] || { echo "FAIL: the fake storage server did not start"; exit 1; }
@@ -48,6 +48,7 @@ reset_store() {   # an empty bucket that holds a published release: 2.876.0 with
     printf 'okay-sig1 %s\n' "$(printf '0%.0s' $(seq 1 128))" > "$REL/versions.json.sig"
     for n in OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe; do printf 'MZ release %s' "$n" > "$REL/v2.876.0/$n"; done
     : > "$T/requests.log"
+    rm -f "$T/control.json"   # (no refusals, no upload limit: the fake's defaults)
 }
 mkdist() {   # mkdist <version> : a fake build output
     rm -rf "$T/dist"; mkdir -p "$T/dist/Tools"
@@ -285,14 +286,55 @@ reset_store; mkdist 2.876.0.34; mkextras 2.876.0.99
 refuse_case "a file list for another version" "not a schema-1 file list for v2.876.0.34"
 mkdist 2.876.0.34; mkextras 2.876.0.34; printf 'not a program' > "$T/dist/OkaySpace-Setup.exe"
 refuse_case "an installer that is not a Windows program" "OkaySpace-Setup.exe isn't a Windows program"
-# an installer over the size limit is left out (and so never offered); the build still goes out
-reset_store; mkdist 2.876.0.35; mkextras 2.876.0.35; { printf 'MZ'; head -c $((2 * 1024 * 1024)) /dev/zero; } > "$T/dist/OkaySpace-Setup.exe"
-code="$(publish MAX_MB=1)"
+# the installer has its own, larger limit (INSTALLER_MAX_MB): a 2 MB installer with MAX_MB=1 and INSTALLER_MAX_MB=5 is uploaded FIRST and listed,
+# and the bucket's own file size limit is raised to 5 MB before it goes up
+listed() {   # listed <name> : 0 when the newest entry of dev/versions.json lists the file
+    python3 -I -c 'import json, sys; e = json.load(open(sys.argv[1]))["versions"][0]; sys.exit(0 if sys.argv[2] in e["files"] else 1)' "$REL/dev/versions.json" "$1"
+}
+bigsetup() { { printf 'MZ'; head -c $((2 * 1024 * 1024)) /dev/zero; } > "$T/dist/OkaySpace-Setup.exe"; }
+reset_store; mkdist 2.876.0.35; mkextras 2.876.0.35; bigsetup
+code="$(publish MAX_MB=1 INSTALLER_MAX_MB=5)"
+[ "$code" = 0 ] || bad "an installer over MAX_MB but under INSTALLER_MAX_MB: exit $code ($(out | tail -3 | tr '\n' '|'))"
+cmp -s "$REL/dev/v2.876.0.35/OkaySpace-Setup.exe" "$T/dist/OkaySpace-Setup.exe" || bad "an installer under INSTALLER_MAX_MB was not uploaded"
+listed OkaySpace-Setup.exe && listed install-manifest.json || bad "an installer under INSTALLER_MAX_MB is not in the list (or the file list was lost)"
+grep -qxF "PUT /storage/v1/bucket/releases 200" "$T/requests.log" || bad "the bucket's file size limit was not raised for a big installer"
+first_up="$(grep -E '^POST /storage/v1/object/releases/' "$T/requests.log" | head -1)"
+[ "$first_up" = "POST /storage/v1/object/releases/dev/v2.876.0.35/OkaySpace-Setup.exe 200" ] || bad "the installer is not the first upload (first: $first_up)"
+# a small installer needs no bigger bucket: the bucket is left alone
+reset_store; mkdist 2.876.0.36; mkextras 2.876.0.36
+code="$(publish)"
+[ "$code" = 0 ] || bad "a small installer: exit $code"
+grep -q '/bucket' "$T/requests.log" && bad "a small installer: the bucket was changed although nothing needed it"
+# the server refuses the installer (the project's upload limit is lower: 413): the build still goes out, without it, and the list does not name it
+reset_store; mkdist 2.876.0.37; mkextras 2.876.0.37; bigsetup
+printf '{"max_upload_bytes": %d}\n' $((1024 * 1024)) > "$T/control.json"
+code="$(publish MAX_MB=1 INSTALLER_MAX_MB=5)"
+[ "$code" = 0 ] || bad "an installer the server refuses: the publish stopped (exit $code: $(out | tail -3 | tr '\n' '|'))"
+out | grep -qF "the server refused OkaySpace-Setup.exe (2 MB): raise the project's upload limit in Supabase > Settings > Storage, or the launcher offers Repair" ||
+    bad "an installer the server refuses: no clear warning ($(out | tr '\n' '|' | cut -c1-300))"
+grep -qxF "POST /storage/v1/object/releases/dev/v2.876.0.37/OkaySpace-Setup.exe 413" "$T/requests.log" || bad "the 413 case did not happen as set up"
+[ -e "$REL/dev/v2.876.0.37/OkaySpace-Setup.exe" ] && bad "an installer the server refused is in the bucket?"
+listed OkaySpace-Setup.exe && bad "an installer the server refused is in dev/versions.json"
+listed install-manifest.json || bad "an installer the server refused: the file list was dropped too"
+[ "$(cat "$REL/dev/DEV.txt" 2>/dev/null)" = "2.876.0.37" ] || bad "an installer the server refused: the build was not published (DEV.txt)"
+grep -qE 'OkaySpace-Setup.exe' "$REL/dev/versions.json" && bad "an installer the server refused: its name is still in dev/versions.json"
+# the bucket update itself is refused: only a warning, and the installer still goes up when the server takes it
+reset_store; mkdist 2.876.0.38; mkextras 2.876.0.38; bigsetup
+printf '{"bucket_update_status": 500}\n' > "$T/control.json"
+code="$(publish MAX_MB=1 INSTALLER_MAX_MB=5)"
+[ "$code" = 0 ] || bad "a refused bucket update stopped the publish (exit $code: $(out | tail -3 | tr '\n' '|'))"
+grep -qxF "PUT /storage/v1/bucket/releases 500" "$T/requests.log" || bad "the refused bucket update was not tried"
+out | grep -qF "could not raise the bucket's file size limit" || bad "a refused bucket update is not warned about"
+listed OkaySpace-Setup.exe || bad "a refused bucket update: the installer the server took is not listed"
+# an installer over INSTALLER_MAX_MB is left out (and so never offered); the build still goes out
+reset_store; mkdist 2.876.0.39; mkextras 2.876.0.39; bigsetup
+code="$(publish MAX_MB=1 INSTALLER_MAX_MB=1)"
 [ "$code" = 0 ] || bad "an installer over the limit: exit $code ($(out | tail -3 | tr '\n' '|'))"
-out | grep -qF "over the 1 MB file limit: published without it" || bad "an installer over the limit: not said"
-[ -e "$REL/dev/v2.876.0.35/OkaySpace-Setup.exe" ] && bad "an installer over the limit was uploaded"
-python3 -I -c 'import json, sys; e = json.load(open(sys.argv[1]))["versions"][0]; sys.exit(0 if "OkaySpace-Setup.exe" not in e["files"] and "install-manifest.json" in e["files"] else 1)' "$REL/dev/versions.json" ||
-    bad "an installer over the limit: the list names it anyway (or lost the file list)"
+out | grep -qF "over the 1 MB installer limit: published without it" || bad "an installer over the limit: not said"
+[ -e "$REL/dev/v2.876.0.39/OkaySpace-Setup.exe" ] && bad "an installer over the limit was uploaded"
+listed OkaySpace-Setup.exe && bad "an installer over the limit: the list names it anyway"
+listed install-manifest.json || bad "an installer over the limit: the file list was lost"
+grep -qF "$KEY" "$T/out.txt" && bad "installer cases: the key is in the output"
 
 # ---- 8. the REAL release publisher refuses what must not go out as a release -------------------------------------------------------------------------
 reset_store; mkdist 2.876.0.32; : > "$T/requests.log"; fp="$(fp_all)"
@@ -325,6 +367,37 @@ env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 INST
 env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" DRY_RUN=1 INSTALLER="$T/none.exe" bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
 [ $? -eq 0 ] && out | grep -qF "will not offer an installer" || bad "publish-supabase.sh: a release without an installer is not published with a note"
 [ -z "$(writes)" ] && [ "$(fp_all)" = "$fp" ] || bad "the release publisher wrote something in a dry run"
+
+# ---- 9. the REAL release publisher with a big installer, against the fake server (a throwaway store, never a real one) ---------------------------
+# The installer goes up FIRST with its own limit; the bucket's limit is raised; if the server refuses the installer (413), the release still
+# goes out (VERSION.txt is written) and versions.json does not list it.
+release() {   # release [ENV=VALUE ...] : a real (not dry) publish of 2.877.0 to the fake server
+    env DIST_DIR="$T/dist" CHANNEL=latest SUPABASE_SERVICE_KEY="$KEY" INSTALL_MANIFEST="$T/none.json" NOTES_FILE="$T/notes.txt" \
+        INSTALLER="$T/dist/OkaySpace-Setup.exe" MAX_MB=1 INSTALLER_MAX_MB=5 "$@" bash "$REPO/scripts/publish-supabase.sh" > "$T/out.txt" 2>&1
+    echo $?
+}
+rel_listed() { python3 -I -c 'import json, sys; j = json.load(open(sys.argv[1])); e = [v for v in j["versions"] if v["version"] == "2.877.0"][0]; sys.exit(0 if sys.argv[2] in e["files"] else 1)' "$REL/versions.json" "$1"; }
+printf -- '- notes\n' > "$T/notes.txt"
+reset_store; mkdist 2.877.0; bigsetup
+code="$(release)"
+[ "$code" = 0 ] || bad "release with a big installer: exit $code ($(out | tail -3 | tr '\n' '|'))"
+cmp -s "$REL/v2.877.0/OkaySpace-Setup.exe" "$T/dist/OkaySpace-Setup.exe" || bad "release: the installer under INSTALLER_MAX_MB was not uploaded"
+rel_listed OkaySpace-Setup.exe || bad "release: the uploaded installer is not in versions.json"
+grep -qxF "PUT /storage/v1/bucket/releases 200" "$T/requests.log" || bad "release: the bucket's file size limit was not raised"
+first_up="$(grep -E '^POST /storage/v1/object/releases/' "$T/requests.log" | head -1)"
+[ "$first_up" = "POST /storage/v1/object/releases/v2.877.0/OkaySpace-Setup.exe 200" ] || bad "release: the installer is not the first upload (first: $first_up)"
+reset_store; mkdist 2.877.0; bigsetup
+printf '{"max_upload_bytes": %d, "bucket_update_status": 500}\n' $((1024 * 1024)) > "$T/control.json"
+code="$(release)"
+[ "$code" = 0 ] || bad "release with a refused installer: the release stopped (exit $code: $(out | tail -3 | tr '\n' '|'))"
+out | grep -qF "the server refused OkaySpace-Setup.exe (2 MB): raise the project's upload limit in Supabase > Settings > Storage, or the launcher offers Repair" ||
+    bad "release with a refused installer: no clear warning ($(out | tr '\n' '|' | cut -c1-300))"
+out | grep -qF "could not raise the bucket's file size limit" || bad "release: a refused bucket update is not warned about"
+[ "$(cat "$REL/VERSION.txt")" = 2.877.0 ] || bad "release with a refused installer: VERSION.txt was not written"
+rel_listed OkaySpace.exe || bad "release with a refused installer: the programs are not listed"
+rel_listed OkaySpace-Setup.exe && bad "release with a refused installer: versions.json lists the installer that is not in the bucket"
+grep -qF "$KEY" "$T/out.txt" && bad "release: the key is in the output"
+rm -f "$T/control.json"
 
 [ "$fail" = 0 ] && echo "dev_publish: ok"
 exit "$fail"

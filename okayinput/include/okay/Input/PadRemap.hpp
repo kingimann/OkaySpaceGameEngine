@@ -47,6 +47,13 @@
 //   stick-pad left|right                            in a layer: the stick is a plain stick again
 //   layer <name> hold <button>                      the lines below, up to the next layer or device line, form a layer
 //                                                   (only map, swap, off, key, mouse and the stick-* lines; at most 8)
+//   keyboard-map <from key> <to key>                stage 6, virtual output only (okay/Input/VirtualOutput.hpp): while
+//                                                   virtual output is on, the REAL key <from> is swallowed and <to> is
+//                                                   sent instead, to every program. Belongs to the whole profile (any
+//                                                   place in the file, not to a device block). Pause cannot be a <from>
+//                                                   (it is part of the panic hotkey Ctrl+Alt+Pause); at most 64 lines
+//   keyboard-block <key>                            stage 6: the real key is swallowed while virtual output is on
+//                                                   (decision 14: only keys a profile names, only while on)
 // Unknown statements are skipped with a warning (a newer file still loads); a known statement with a bad value is an
 // error with its line number.
 //
@@ -69,6 +76,8 @@ constexpr const char* kProjectRef = "Assets/input.okayremap";
 /// The player's own profile, in the save folder.
 constexpr const char* kUserFile = "input.okayremap";
 constexpr int kMaxLayers = 8;
+/// At most this many keyboard-map / keyboard-block lines in one profile.
+constexpr std::size_t kMaxKeyboardRules = 64;
 /// The player's profile for every game on this computer, written by the launcher's Controllers page: input.okayremap in the
 /// per-user OkaySpace folder (next to appearance.json). A game uses it when its own save folder has no input.okayremap.
 std::string SharedUserFile();
@@ -150,9 +159,16 @@ struct PadRemapEntry {
     std::string DeviceLine() const;
 };
 
+/// A real keyboard key under virtual output (stage 6): `to` is sent instead of `from`; `to` 0 only swallows `from`.
+struct KeyboardRule {
+    char from = 0, to = 0;
+    bool operator==(const KeyboardRule& o) const { return from == o.from && to == o.to; }
+};
+
 struct PadRemapProfile {
     std::string name, game;
     std::vector<PadRemapEntry> entries;
+    std::vector<KeyboardRule> keyboard;   ///< keyboard-map / keyboard-block lines, in file order (one per real key)
     /// The most exact matching block (the first one on a tie), or null.
     const PadRemapEntry* Find(const DeviceIdentity& d) const;
 };

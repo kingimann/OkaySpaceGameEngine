@@ -56,7 +56,10 @@ on GitHub has no `versions.json`, so launchers show "cannot update: no checksum 
 Only the newest 3 versions are kept (`KEEP=n` to change). `DRY_RUN=1` checks
 the build and key without uploading.
 
-Limits: each file must be at most 100 MB (the project and bucket limit, set in Supabase Settings > Storage; the script checks `MAX_MB`, default 100). The editor is
+Limits: each program must be at most 100 MB (the script checks `MAX_MB`, default 100). The installer `OkaySpace-Setup.exe` has its own limit,
+`INSTALLER_MAX_MB` (default 500): the publish scripts raise the bucket's file size limit to match and upload the installer first; if the
+project-wide upload limit (Supabase Settings > Storage, owner only) is still lower, the server refuses it, the release goes out without it
+with a warning, and versions.json does not list it (the launcher offers Repair). The editor is
 about 23 MB because its debug info is split into `build-win-symbols/OkayEngine.debug`
 (keep that file to decode crash addresses; it isn't uploaded to Supabase).
 Storage and download traffic count against the Supabase plan's quotas.

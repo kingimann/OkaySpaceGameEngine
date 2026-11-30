@@ -324,6 +324,10 @@ add_subdirectory(okayinput)
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 okay_modules_read()
 add_subdirectory(engine)
+# OkayInput's test tool okay-input-cli (stage 6): needs okay_platform, which engine/ makes.
+if(NOT EMSCRIPTEN AND NOT ANDROID)
+    add_subdirectory(tools/okay-input-cli)
+endif()
 
 # ---- OkayUI (our own immediate-mode UI toolkit) -----------------------
 # Added before the editor and tests so both can link okay::ui.

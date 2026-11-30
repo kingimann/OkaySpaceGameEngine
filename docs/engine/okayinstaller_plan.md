@@ -3,9 +3,12 @@
 > **What this is:** the audit, the plan and the state of OkayInstaller, our own installation system (owner request
 > 2026-11-30). Internal record (rule 5).
 >
-> **Status:** stage 1 (the installation core) is built and tested on Linux. Stages 2 to 6 are not started.
+> **Status:** stage 1 (the installation core) is built and tested on Linux. Stage 2 (the Windows backend) is built,
+> tested on Linux, and its Win32 calls were run under Wine and partly under okay-winrun; it was never run on Windows.
+> Stages 3 to 6 are not started.
 >
-> **Last checked:** 2026-11-30, against `origin/main` at `5c9e11419`. Branch `claude2/okayinstaller-1`.
+> **Last checked:** 2026-11-30. Stage 1: branch `claude2/okayinstaller-1` (PR #1475). Stage 2: branch
+> `claude2/okayinstaller-2`, on top of stage 1.
 
 ## Contents
 
@@ -19,6 +22,7 @@
 8. [The SDK seam with the mobile work](#8-the-sdk-seam-with-the-mobile-work-coordinate-with-claudemobile-1)
 9. [What needs something from outside](#9-what-needs-something-from-outside)
 10. [Stage 1 in detail](#10-stage-1-in-detail)
+10b. [Stage 2 in detail](#10b-stage-2-in-detail)
 11. [Decisions taken (safe defaults)](#11-decisions-taken-safe-defaults)
 12. [Follow-ups](#12-follow-ups)
 
@@ -71,7 +75,7 @@ minutes (it also scans open branches). The audit above was done by hand with `gr
 ```
 installer/
   core/          the installation core: a library, no engine / launcher / editor link   (stage 1, built)
-  windows/       Windows-only steps: Apps & features, shortcuts, elevation, WinHTTP, Restart Manager   (stage 2)
+  windows/       Windows-only steps: Apps & features, shortcuts, elevation, WinHTTP, Restart Manager   (stage 2, built)
   app/           OkayInstaller.exe: the window (OkayUI) and the command line   (stage 3)
   sdk/           the SDK manager: providers that detect and point to SDKs   (stage 5)
 editor/          the installer builder page in Build Settings   (stage 4, with the Build window's owner)
@@ -109,7 +113,7 @@ tested; "unverified" means not run on the platform it is for.
 - **Covers request sections:** 1 (core parts), 3 (all but signature checks), 4 (side by side, channels, no forced
   upgrade, updates in place, user files kept), 6 (safe paths, elevation only when needed), 7 (independent core, backends).
 
-### Stage 2: the Windows backend
+### Stage 2: the Windows backend (branch `claude2/okayinstaller-2`, built; details in section 10b)
 
 - **Delivers:** Apps & features entries (`HKCU` or `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\<id>`,
   RegCreateKeyExW / RegSetValueExW, with `NoModify` and `NoRepair` off so Windows' Modify and Repair buttons work) as
@@ -123,6 +127,10 @@ tested; "unverified" means not run on the platform it is for.
   portable so the nightly `windows-tests.yml` runs it on a real Windows machine.
 - **Needs external:** a Windows PC run by the owner for the registry, shortcuts and the UAC prompt (the nightly job has
   no UAC prompt). Signature checks need signed files to check (section 9).
+- **Done (2026-11-30):** everything in "Delivers", with two changes found while building it: `NoRepair` is 1 (Windows
+  only shows its own Repair button for Windows Installer packages; Repair is on our Modify page), and the "core test
+  made portable for the nightly Windows job" is not done (follow-up 4). Tests: `installer_windows` (Linux), the probe
+  under Wine and okay-winrun (section 10b).
 
 ### Stage 3: the installer program, and NSIS replaced
 
@@ -307,9 +315,81 @@ small program using the Windows backend, the durable write, the lock and `okay::
 Windows here, no Wine). Unverified on Windows: known-folder paths, token elevation, the write probe, `MoveFileExW`
 durability, the lock, `_wfopen` logs.
 
-What stage 1 does **not** do yet: no installer program or window, no Apps & features entry, no shortcuts, no UAC
-prompt, no Windows download transfer (it answers "not available"), no code-signature check, no command line, nothing
-uses the core yet.
+What stage 1 does **not** do yet: no installer program or window, no command line, nothing uses the core yet. (The Apps &
+features entry, shortcuts, the UAC prompt, the Windows download transfer and the code-signature check are stage 2,
+section 10b. The core's own `HttpTransfer()` still answers "not available" on Windows; the Windows transfer is
+`okayinstall::win::WinHttpTransfer()`.)
+
+## 10b. Stage 2 in detail
+
+### Files
+
+All under `installer/windows/` (library `okayinstall_windows`, namespace `okayinstall::win`). The `*Win32.cpp` files and
+`WinHttpTransfer.cpp` are only built on Windows; everything else is built and tested everywhere.
+
+| File | What it is | Written from |
+|---|---|---|
+| `Registry.hpp`, `src/Registry.cpp`, `src/RegistryWin32.cpp` | the registry interface, key snapshots, an in-memory registry for tests, the real one | Microsoft: RegCreateKeyExW, RegOpenKeyExW, RegQueryInfoKeyW, RegEnumValueW, RegEnumKeyExW, RegSetValueExW, RegDeleteValueW, RegDeleteKeyExW, "Registry Value Types", "Accessing an Alternate Registry View" |
+| `CommandLine.hpp`, `src/CommandLine.cpp` | quoting and splitting Windows command lines | Microsoft: "Parsing C++ command-line arguments", CommandLineToArgvW |
+| `AppsEntry.hpp`, `src/AppsEntry.cpp` | the Apps & features entry's values and key | Microsoft: "Uninstall Registry Key" and the app-registration values (DisplayIcon, QuietUninstallString, NoModify, NoRepair) |
+| `Shortcuts.hpp`, `src/Shortcuts.cpp`, `src/ShellWin32.cpp` | the shortcut plan, a fake shell, the real Shell Link object | Microsoft: KNOWNFOLDERID, SHGetKnownFolderPath, "Shell Links", IShellLinkW, IPersistFile, CoInitializeEx, "Naming Files, Paths, and Namespaces" |
+| `WindowsSteps.hpp`, `src/WindowsSteps.cpp` | the entry and the shortcuts as custom steps of the core's transaction, with undo | our design on the stage 1 journal |
+| `Elevation.hpp`, `src/Elevation.cpp`, `src/ElevationWin32.cpp` | when to ask for administrator rights; the elevated relaunch | Microsoft: ShellExecuteExW, SHELLEXECUTEINFOW, WaitForSingleObject, GetExitCodeProcess, system error codes |
+| `WinHttp.hpp`, `src/HttpRange.cpp`, `src/WinHttpTransfer.cpp` | range answers, ETags, allowed addresses; the WinHTTP transfer | RFC 9110 (Range, Content-Range, If-Range, 206, 416), RFC 3986; Microsoft's WinHTTP reference |
+| `FileLocks.hpp`, `src/FileLocks.cpp`, `src/RestartManagerWin32.cpp` | what a Restart Manager scan means; the scan | Microsoft: RmStartSession, RmRegisterResources, RmGetList, RM_PROCESS_INFO, RM_APP_TYPE, RM_REBOOT_REASON, RmEndSession |
+| `Signature.hpp`, `src/Signature.cpp`, `src/SignatureWin32.cpp` | what WinVerifyTrust's answers mean, the policy, the download wrapper; the check | Microsoft: WinVerifyTrust, WINTRUST_DATA, WINTRUST_FILE_INFO, "Verifying the Signature of a PE File", the trust error codes |
+| `Takeover.hpp`, `src/Takeover.cpp` | reading the NSIS Setup's keys, the adopt plan, the takeover | our NSIS script (`scripts/okayspace-installer.nsi`, our own file) and the registry pages above |
+| `WinText.hpp` | UTF-8 and UTF-16 for the Win32 files | Microsoft: MultiByteToWideChar, WideCharToMultiByte, FormatMessageW |
+| `tests/test_installer_windows.cpp` | the Linux tests | ours |
+| `probe/okayinstall_winprobe.cpp`, `probe/build_probe.sh`, `probe/range_server.py` | a program that runs the real Win32 calls; its MinGW build; a local range server for the WinHTTP check | ours |
+
+The core got one addition: `Context::platformSteps` (Operations.hpp). It lets a platform add custom steps to a change,
+after the files and before the install record, inside the same transaction.
+
+No code was copied, ported or closely followed from NSIS, Inno Setup, WiX, Squirrel, Wine, ReactOS or any other
+project. okay-winrun got its own registry, token, `CommandLineToArgvW`, `SHGetKnownFolderPath` and Shell Link object in
+a separate commit (`tools/okaywinrun/advapi32.cpp`, `shell32_links.cpp`; [MS-SHLLINK] for the `.lnk` format).
+
+### How the Windows steps undo themselves
+
+The Apps & features entry and the shortcuts are steps in the same journal as the files. Before anything is touched, the
+plan saves in each step what undo needs: the entry's key as it is now (there or not, and every value), and for each
+shortcut whether a file was already there and where its backup goes (`<install>/.okayinstall/txn/backup/link-*.lnk`).
+Apply copies an existing shortcut to that backup (flushed) before replacing or removing it. Undo writes the key back
+from the snapshot, and copies the backup back (or removes a shortcut that was not there before). A key that cannot be
+put back exactly (it has subkeys or a value type we do not keep) is never changed: the change is refused before it
+starts. A shortcut is only removed when it points into this install, so the person's own shortcuts are never touched.
+
+### Taking over the NSIS install, in order
+
+1. Read `HKCU\Software\OkaySpace` (InstallDir) and `HKCU\...\Uninstall\OkaySpace`.
+2. Check: both name the same folder (when both are there), it exists, it holds `OkaySpace.exe` and `Tools/OkayEngine.exe`,
+   and it has no install record yet. Count files that are right, changed or missing.
+3. Install our manifest into that folder: one transaction; only changed or missing files are written (the old ones are
+   backed up in the journal); the record, the list of installs, our Apps & features entry and shortcuts are added; the
+   person's projects and anything else not in the manifest stay. A failure puts everything back.
+4. Only when step 3 succeeded: delete the two NSIS keys and the NSIS `Uninstall.exe` (it would delete our files without
+   updating our record). If that fails it is reported; the install is ours either way.
+
+### Tests and results (2026-11-30)
+
+| Where | What ran | Result |
+|---|---|---|
+| Linux, g++ 13 | `installer_windows`: command-line quoting against Microsoft's examples; registry snapshots; the entry's values and key; the shortcut plan; elevation decisions; range answers, ETags and allowed addresses; Restart Manager answers; signature answers, the policy and the download wrapper; install / update / modify / uninstall with the Windows steps (fake registry and shell); per-user and all-users; side by side; a refused registry and shell; a key that cannot be put back; **a failure and a crash at each of 31 install, 26 update and 26 uninstall points**, with roll-back and resume; NSIS takeovers that work and that fail | 1432 checks, 0 failed |
+| Linux | `installer_windows_no_engine`, `installer_core` (unchanged by the hook) | pass; 1378 checks, 0 failed |
+| MinGW (`x86_64-w64-mingw32-g++-win32`, `-Wall -Wextra`) | every file of `installer/windows` and the probe, linked statically | no warnings |
+| Wine 64-bit (own prefix, `LANG=C.UTF-8`) | the probe, all sections: registry (six value types, non-ASCII), the entry under HKCU (UninstallString split by Wine's `CommandLineToArgvW`), shortcuts through IShellLinkW / IPersistFile, a whole install / failed update rolled back / update / uninstall with the real registry and shell, elevation decision, WinVerifyTrust on the unsigned probe (unsigned) and a text file (not signed), the NSIS takeover, the `runas` relaunch (exit code returned), and WinHTTP against `range_server.py` on 127.0.0.1: paused half-way, resumed from byte 1 503 232 with a 206 answer, a wrong SHA-256 refused, the core's queue on top | 44 checks pass, 1 skipped: the Restart Manager check, because Wine's RmGetList returns an empty list although the file is really held (sharing violation checked) |
+| okay-winrun | the probe's cmdline, registry, entry, shortcut, steps, elevation and adopt sections | 34 of 34 pass. Not run there: trust and locks (okay-winrun has no wintrust or Restart Manager), WinHTTP (okay-winrun has no network) |
+| okay-winrun and Wine | a `.lnk` written by one and read by the other, both ways | the same target, arguments, folder, icon and description |
+
+**Unverified on real Windows:** all of it. In particular: how Settings and Control Panel show the entry; the UAC prompt
+and "No" (Wine has no consent prompt); shortcuts in the real Start menu; the Restart Manager finding a program (Wine
+does not implement it); WinVerifyTrust on a signed file and on a tampered one (no signed file exists yet); WinHTTP
+through a real proxy and https; the HKLM 64-bit view.
+
+**Not done in stage 2:** nothing uses the backend yet (stage 3: OkayInstaller.exe); Repair does not re-make a missing
+shortcut or entry when no file is damaged (it returns "nothing to do" first); the core test is not yet portable for the
+nightly Windows job (follow-up 4).
 
 ## 11. Decisions taken (safe defaults)
 
@@ -326,6 +406,16 @@ The owner can change any of these.
    says new parts ship on: Setup is the first thing every new player runs.
 6. **`OKAY_BUILD_INSTALLER` is ON** (rule 17: nothing off by default). It only builds a library and its tests; no
    program uses it yet.
+
+7. **One Apps & features entry per install folder** (stage 2), named `OkayInstaller.<product>.<12 hex of the folder's
+   SHA-256>`, so side-by-side versions each have a line and our key is never the NSIS Setup's `OkaySpace` key.
+8. **NoRepair = 1, NoModify = 0** (stage 2): "Modify" opens our Modify page, where Repair is; Windows only offers its own
+   Repair button for Windows Installer packages.
+9. **Unsigned programs are allowed for now, invalid signatures never** (stage 2): requiring signatures waits for the
+   owner's certificate (section 9). The SHA-256 from the manifest is always checked.
+10. **The NSIS install is taken over in place** (stage 2), and the NSIS keys and `Uninstall.exe` are removed only after
+    our install of that folder succeeded.
+11. **Downloads use https only** (stage 2); plain http only to this computer, for tests.
 
 ## 12. Follow-ups
 

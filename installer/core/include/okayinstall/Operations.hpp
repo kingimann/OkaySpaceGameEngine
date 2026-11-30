@@ -16,6 +16,7 @@
 // does not list (a project, a save, a setting, anything the person made) is never written, moved or deleted.
 // Our own design.
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,21 @@ Payload FolderPayload(const fs::path& folder);
 /// An online installer: each file is downloaded from urlFor(f) through `downloader` (resumable; see Download.hpp).
 Payload DownloadPayload(Downloader& downloader, std::function<std::string(const FileEntry&)> urlFor);
 
+/// What a platform step builder is told about the change being planned (stage 2: Apps & features entries and shortcuts
+/// on Windows, installer/windows). `old` is null for an Install, `next` is null for an Uninstall.
+struct StepRequest {
+    TxnKind kind = TxnKind::Install;
+    Scope scope = Scope::PerUser;
+    fs::path root;
+    const Record* old = nullptr;
+    const Manifest* next = nullptr;
+    std::set<std::string> selection;   ///< the components installed after the change (empty for an Uninstall)
+};
+/// Adds Custom steps (Transaction.hpp) to a change. They run after the files and before the install record, inside the
+/// same transaction, so a failure anywhere undoes them too. Every step must name a handler in TxnHooks::custom.
+/// False with a reason stops the change before anything is touched.
+using PlatformSteps = std::function<bool(const StepRequest& req, std::vector<Op>& out, std::string& err)>;
+
 struct Context {
     const Platform* platform = nullptr;
     /// The list-of-installs folders; empty = IndexFolder(platform, scope).
@@ -51,6 +67,7 @@ struct Context {
     SystemFacts facts;                 ///< filled by the caller (ProbeSystemFacts in the installer program)
     FreeSpaceFn freeSpace = FreeSpace;
     RecoverMode recoverMode = RecoverMode::RollBack;
+    PlatformSteps platformSteps;       ///< optional: the platform's own steps (Windows: installer/windows)
 };
 
 struct InstallRequest {

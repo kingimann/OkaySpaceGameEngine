@@ -299,6 +299,8 @@ add_subdirectory(okayscript)
 # Independent of the engine, launcher and editor (docs/engine/okayinstaller_plan.md).
 if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)   # (the web build has no installs)
     add_subdirectory(installer/core)
+    # The Windows backend (stage 2): pure decisions on every platform, Win32 calls on Windows only.
+    add_subdirectory(installer/windows)
 endif()
 
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)

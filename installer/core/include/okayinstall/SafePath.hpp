@@ -27,6 +27,9 @@
 namespace okayinstall {
 
 bool IsSafeRelative(std::string_view rel, std::string* why = nullptr);
+/// True for a name Windows keeps for a device (CON, PRN, AUX, NUL, COM1-9, LPT1-9, CONIN$, CONOUT$), also with an
+/// extension ("nul.txt"), without regard to case.
+bool IsReservedDeviceName(std::string_view part);
 
 /// root / rel when rel is safe and no part of it that exists below root is a link (or anything but a folder, for the
 /// parts before the last). Empty with a reason otherwise. `root` itself may be anything the caller already checked.

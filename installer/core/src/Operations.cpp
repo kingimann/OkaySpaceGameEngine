@@ -274,6 +274,32 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
         plan.ops.push_back(op);
     }
 
+    // The platform's own steps (Apps & features, shortcuts): after the files, before the record.
+    if (ctx.platformSteps) {
+        StepRequest sr;
+        sr.kind = ch.kind;
+        sr.scope = ch.scope;
+        sr.root = root;
+        sr.old = ch.old;
+        sr.next = ch.next;
+        if (ch.next) sr.selection = ch.selection;
+        std::vector<Op> extra;
+        std::string err;
+        if (!ctx.platformSteps(sr, extra, err)) {
+            rep.outcome = Outcome::BadPlan;
+            rep.error = "Nothing was changed: " + err;
+            return rep;
+        }
+        for (Op& op : extra) {
+            if (op.kind != OpKind::Custom || !ctx.hooks.custom.count(op.handler)) {
+                rep.outcome = Outcome::BadPlan;
+                rep.error = "a platform step names no known handler (\"" + op.handler + "\")";
+                return rep;
+            }
+            plan.ops.push_back(std::move(op));
+        }
+    }
+
     // The record goes last: an install whose record is there is complete.
     Op rec;
     rec.path = kRecordRel;

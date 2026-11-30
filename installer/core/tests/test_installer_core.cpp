@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "okayinstall/Common.hpp"
+#include "TestSupport.hpp"
 #include "okayinstall/Detect.hpp"
 #include "okayinstall/Download.hpp"
 #include "okayinstall/Durable.hpp"
@@ -33,45 +34,16 @@
 
 using namespace okayinstall;
 
-static int g_fail = 0, g_checks = 0;
-#define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define CHECK_MSG(c, m) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #c, std::string(m).c_str()); } } while (0)
+using namespace okayinstall::test;
 
 // ---- helpers -------------------------------------------------------------------------------------------------------
-
-static void Put(const fs::path& p, const std::string& text) {
-    std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream(p, std::ios::binary) << text;
-}
-static std::string Get(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
-static std::string ShaOf(const std::string& text) {
-    const fs::path tmp = fs::temp_directory_path() / ("okayinstall-sha-" + RandomTag());
-    Put(tmp, text);
-    std::string h;
-    HashFile(tmp, h);
-    fs::remove(tmp);
-    return h;
-}
 
 // Everything under `root` as path -> content hash ("dir" for folders), leaving out the installer's own working files
 // (staging, journal, lock): what a person would see.
 static std::map<std::string, std::string> Snapshot(const fs::path& root) {
-    std::map<std::string, std::string> out;
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return out;
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string rel = it->path().lexically_relative(root).generic_u8string();
-        if (rel.rfind(".okayinstall/staging", 0) == 0 || rel.rfind(".okayinstall/txn", 0) == 0 || rel == ".okayinstall/lock") continue;
-        if (it->is_directory()) { out[rel] = "dir"; continue; }
-        std::string h;
-        HashFile(it->path(), h);
-        out[rel] = h;
-    }
-    return out;
+    return TreeSnapshot(root, [](const std::string& rel) {
+        return rel.rfind(".okayinstall/staging", 0) == 0 || rel.rfind(".okayinstall/txn", 0) == 0 || rel == ".okayinstall/lock";
+    }, true);
 }
 static std::string Diff(const std::map<std::string, std::string>& a, const std::map<std::string, std::string>& b) {
     std::string d;
@@ -84,38 +56,6 @@ static std::string Diff(const std::map<std::string, std::string>& a, const std::
         if (!a.count(kv.first)) d += " +" + kv.first;
     return d;
 }
-
-class FakePlatform : public Platform {
-public:
-    explicit FakePlatform(const fs::path& base) : base_(base) {}
-    Locations Paths() const override {
-        Locations l;
-        l.home = base_ / "home";
-        l.userPrograms = base_ / "home" / "programs";
-        l.systemPrograms = base_ / "opt";
-        l.userData = base_ / "home" / "data";
-        l.systemData = base_ / "varlib";
-        l.forbiddenTrees = {base_ / "sys"};
-        l.forbiddenExact = {l.home, l.systemPrograms, l.userPrograms};
-        return l;
-    }
-    bool IsElevated() const override { return elevated; }
-    bool CanWrite(const fs::path& dir) const override {
-        for (const fs::path& p : locked) {
-            auto a = dir.begin();
-            bool inside = true;
-            for (auto b = p.begin(); b != p.end(); ++b, ++a)
-                if (a == dir.end() || *a != *b) { inside = false; break; }
-            if (inside) return false;
-        }
-        return true;
-    }
-    bool elevated = false;
-    std::vector<fs::path> locked;
-
-private:
-    fs::path base_;
-};
 
 struct World {
     fs::path base;

@@ -674,7 +674,27 @@ bool Parser::operator_binary(Tok op, Node* left, Node* right, bool* done) {
             // the statement. Round 36: before, `!x`, comparisons, constants and casts were "not an address".
             Type from;
             const StructDef& sd = structs[static_cast<size_t>(lt.struct_id)];
-            if (!rc && cur_locals != nullptr && class_needs_ctor(sd) && static_type(*right, &from) &&
+            // obj = other with `other` of an unrelated class (Round 43, [over.match.oper] 3, [class.copy.assign]): the
+            // implicit operator= takes `const C&`, which is bound by one user-defined conversion: a conversion function
+            // of other's class to C, or a converting constructor of C. With neither the assignment is ill-formed; before,
+            // other's bytes were copied into obj.
+            if (rc && retype_const_twin(lt.struct_id, right)) return true;  // the same type written two ways: its bytes
+            const bool unrelated = rc && rt.struct_id != lt.struct_id && !derives_from(rt.struct_id, lt.struct_id);
+            if (unrelated && !converts_by_ctor(lt.struct_id, *right, rt)) {
+                const Method* cm = conv_to_class(rt.struct_id, lt.struct_id, true);
+                if (cm == nullptr) {
+                    error = "cannot assign an object of class '" + structs[static_cast<size_t>(rt.struct_id)].name +
+                            "' to one of class '" + sd.name + "' (no conversion)";
+                    return false;
+                }
+                std::vector<Node> none;
+                Node converted;
+                const std::string cname = cm->name;
+                if (!method_call(&converted, std::move(*right), false, cname, {}, &none)) return false;
+                *right = std::move(converted);
+                return true;
+            }
+            if ((!rc || unrelated) && cur_locals != nullptr && class_needs_ctor(sd) && static_type(*right, &from) &&
                 !(from.base == 0 && from.pointers == 0) && converts_by_ctor(lt.struct_id, *right, from)) {
                 Local hidden;
                 hidden.name = "__bt" + std::to_string(tmp_count++);
@@ -710,6 +730,9 @@ bool Parser::operator_binary(Tok op, Node* left, Node* right, bool* done) {
     }
     if (op == TAssign) {
         Type target;
+        // A number or pointer assigned an object of a class: only through a conversion function (Round 43,
+        // [expr.ass] 3, [over.ics.user]; before, the object's first bytes were stored).
+        if (rc && static_type(*left, &target) && !class_copy_init_ok(target, *right)) return false;
         if (static_type(*left, &target) && arith_type(target)) return convert_class(right, target);
         return true;
     }
@@ -945,8 +968,23 @@ bool Parser::ensure_vector_helpers(int sid) {
         alloc.text = global_alloc(over_aligned ? 5 : 1);
         Node bytes = bin(TStar, node_name("n"), lit(size_of(elem)));
         if (cookie) bytes = bin(TPlus, std::move(bytes), lit(cookie_size));
-        alloc.kids.push_back(std::move(bytes));
-        if (over_aligned) alloc.kids.push_back(lit(elem_align));
+        bool own_new = false;
+        if (class_alloc_owner(sid, "operator new[]") >= 0) {
+            // The class's own operator new[] ([expr.new] 12, [class.free] 1; Round 43), given the whole size.
+            std::vector<Node> aargs;
+            aargs.push_back(bytes);
+            Node own;
+            if (!class_alloc_call(sid, "operator new[]", std::move(aargs), &own, &own_new)) {
+                cur_locals = saved_locals;
+                scope_depth = saved_depth;
+                return false;
+            }
+            alloc = std::move(own);
+        }
+        if (!own_new) {
+            alloc.kids.push_back(std::move(bytes));
+            if (over_aligned) alloc.kids.push_back(lit(elem_align));
+        }
         body.kids.push_back(assign_stmt(node_name("raw"), cast_to(char_ptr, std::move(alloc))));
         if (cookie) {
             Type int_ptr = int_t;
@@ -1015,6 +1053,18 @@ bool Parser::ensure_vector_helpers(int sid) {
         release.text = global_alloc(over_aligned ? 7 : 3);  // operator delete[] (Round 42; its default is free)
         release.kids.push_back(bin(TMinus, cast_to(char_ptr, node_name("p")), lit(cookie_size)));
         if (over_aligned) release.kids.push_back(lit(elem_align));
+        {
+            // The class's own operator delete[] (Round 43).
+            bool own_delete = false;
+            Node own;
+            if (!class_delete_call(sid, true, bin(TMinus, cast_to(char_ptr, node_name("p")), lit(cookie_size)), &own,
+                                   &own_delete)) {
+                cur_locals = saved_locals;
+                scope_depth = saved_depth;
+                return false;
+            }
+            if (own_delete) release = std::move(own);
+        }
         Node release_stmt;
         release_stmt.kind = Node::ExprStmt;
         release_stmt.kids.push_back(std::move(release));

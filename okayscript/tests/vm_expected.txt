@@ -618,3 +618,6 @@ hello, world!
 
 #### cli:syntax_error.okay
 ERROR syntax 4: parse error: expected ')', got '{'
+#### cli:debug_prog.okay
+total 3
+

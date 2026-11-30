@@ -1,7 +1,7 @@
 // OkayConsole system services: the escape holds (Escape.hpp). Our own code.
 #include "okayconsole/system/Escape.hpp"
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 EscapeEvent EscapeDetector::Update(const EscapeInput& in, float dt) {
     const float h = settings.holdSeconds > 0.0f ? settings.holdSeconds : 3.0f;
@@ -30,4 +30,4 @@ float EscapeDetector::Progress() const {
     return p;
 }
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

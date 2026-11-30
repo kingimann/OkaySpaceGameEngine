@@ -11,7 +11,7 @@
 #include "okay/Input/TapHold.hpp"
 #include <cstdint>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 /// okay::Input::PadButton's numbers (engine/include/okay/Input/Input.hpp; the test checks they still match).
 constexpr int kPadBackBit = 4, kPadStartBit = 5, kPadGuideBit = 16;
@@ -41,4 +41,4 @@ private:
     okay::TapHold guide_, combo_, esc_;
 };
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

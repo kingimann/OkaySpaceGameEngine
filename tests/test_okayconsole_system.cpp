@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-using namespace okayconsole::sys;
+using namespace okay::console::sys;
 namespace fs = std::filesystem;
 using okayinstall::win::FakeRegistry;
 using okayinstall::win::Hive;

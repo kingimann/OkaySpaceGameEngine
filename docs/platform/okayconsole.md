@@ -1,7 +1,9 @@
 # OkayConsole
 
 OkayConsole is a full-screen, controller-first program for playing on a TV (`OkayConsole.exe`, folder `console/`),
-independent of the editor. This file is the internal design record. The UI (Home, Library, guide panel) has its own
+independent of the editor. This file is the internal design record. Its code namespace is `okay::console` (system
+services: `okay::console::sys`). It is a different system from the editor's Console panel (the editor's log window),
+whose frozen namespace is `okayconsole::` (`shared/ConsoleScriptLink.hpp`); the two share nothing but the word. The UI (Home, Library, guide panel) has its own
 section, added by the UI work; this file starts with the system services.
 
 ## System services

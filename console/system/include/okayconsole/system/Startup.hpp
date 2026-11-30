@@ -19,7 +19,7 @@
 
 namespace okayinstall::win { class Registry; }
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 // ---- start at sign-in --------------------------------------------------------------------------------------------------
 constexpr const char* kRunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -82,4 +82,4 @@ private:
     std::string file_;
 };
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

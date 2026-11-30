@@ -9,7 +9,7 @@
 #include "okayconsole/system/SystemHost.hpp"
 #include <powrprof.h>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 namespace {
 
 using okayinstall::win::detail::ErrorText;   // FormatMessageW text for a Win32 error code (installer/windows WinText.hpp)
@@ -98,4 +98,4 @@ public:
 
 std::unique_ptr<SystemHost> MakeHostSystem() { return std::make_unique<Win32Host>(); }
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

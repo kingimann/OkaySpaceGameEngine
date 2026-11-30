@@ -11,7 +11,7 @@
 #include <deque>
 #include <string>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 constexpr const char* kNotificationsFile = "okayconsole_notifications.cfg";
 
@@ -46,4 +46,4 @@ private:
     std::deque<std::string> toasts_;
 };
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

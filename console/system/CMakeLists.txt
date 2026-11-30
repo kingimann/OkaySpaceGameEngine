@@ -19,4 +19,4 @@ target_include_directories(okayconsole_system PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
                            ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/shared)
 target_compile_features(okayconsole_system PUBLIC cxx_std_17)
 target_link_libraries(okayconsole_system PUBLIC okayinstall_windows)
-add_library(okayconsole::system ALIAS okayconsole_system)
+add_library(okay::console::system ALIAS okayconsole_system)

@@ -2,7 +2,7 @@
 #include "okayconsole/system/Notifications.hpp"
 #include <filesystem>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 std::string NotificationKey(int kind, const std::string& id) {
     switch (kind) {
@@ -59,4 +59,4 @@ void Notifications::MarkAllRead() { feed_.MarkAllRead(); Save(); }
 void Notifications::Clear(const std::string& key) { feed_.Clear(key); Save(); }
 void Notifications::ClearAll() { feed_.ClearAll(); toasts_.clear(); Save(); }
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

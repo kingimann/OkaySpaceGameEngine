@@ -8,7 +8,7 @@
 #include <memory>
 #include <string>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 class SystemHost {
 public:
@@ -29,4 +29,4 @@ public:
 /// The host for this machine: the Windows one on Windows, null elsewhere (every model then works without it).
 std::unique_ptr<SystemHost> MakeHostSystem();
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

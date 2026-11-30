@@ -7,7 +7,7 @@
 #include <filesystem>
 #include <sstream>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 namespace fs = std::filesystem;
 using okayinstall::win::Hive;
@@ -146,4 +146,4 @@ bool BootGuard::MarkGood() {
     return Write(GuardState{});
 }
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

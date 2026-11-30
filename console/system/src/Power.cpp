@@ -2,7 +2,7 @@
 #include "okayconsole/system/Power.hpp"
 #include "okayconsole/system/SystemHost.hpp"
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 const char* PowerActionName(PowerAction a) {
     switch (a) {
@@ -187,4 +187,4 @@ bool KeepAwake::Apply(bool want, SystemHost* host) {
     return true;
 }
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

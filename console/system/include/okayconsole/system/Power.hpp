@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <string>
 
-namespace okayconsole::sys {
+namespace okay::console::sys {
 
 class SystemHost;
 
@@ -147,4 +147,4 @@ private:
     bool on_ = false, applied_ = false;
 };
 
-}  // namespace okayconsole::sys
+}  // namespace okay::console::sys

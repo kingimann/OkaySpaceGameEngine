@@ -246,6 +246,7 @@ JobRequest JobFromOptions(const Options& o) {
     j.desktop = o.desktop;
     j.sideBySide = o.sideBySide;
     j.logFile = o.log.empty() ? fs::path() : fs::u8path(o.log);
+    j.setAsideJournal = o.setAsideJournal && o.action == Action::Repair;
     return j;
 }
 

@@ -95,6 +95,7 @@ std::vector<Installation> DetectInstalls(const Environment& env, const std::stri
 }
 
 int ExitCodeFor(const OpReport& rep, bool cancelled) {
+    if (rep.journalDamaged) return kExitJournalDamaged;
     switch (rep.outcome) {
         case Outcome::Ok: return kExitOk;
         case Outcome::Busy: return kExitBusy;
@@ -349,6 +350,36 @@ JobResult Session::Run(const JobRequest& req) {
         case Action::Verify: {
             Record rec;
             std::string err;
+            // A journal damaged beyond reading (stage 7, follow-up 13): never guessed at. Only --repair with
+            // --set-aside-damaged-journal (the window's "Set the damaged journal aside and check all files") moves it aside;
+            // then every file is checked against the record below and the wrong ones repaired.
+            if (const JournalCheck jc = InspectJournal(root); jc.damaged) {
+                if (req.action == Action::Repair && req.setAsideJournal) {
+                    const SetAsideResult sa = SetAsideDamagedJournal(root, env_.fault, &log_);
+                    if (sa.crashed) { rep.outcome = Outcome::Crashed; break; }
+                    if (!sa.ok) {
+                        r.exitCode = sa.busy ? kExitBusy : kExitJournalDamaged;
+                        r.message = "The damaged journal could not be set aside: " + sa.error;
+                        r.journalDamaged = !sa.busy;
+                        r.journalFile = jc.file;
+                        phase_.store(int(Phase::Done));
+                        log_.Error(r.message);
+                        return r;
+                    }
+                    r.setAsideTo = sa.movedTo;
+                    log_.Warn("the damaged journal was set aside as " + PathText(sa.movedTo) + "; every file is checked now");
+                } else {
+                    r.exitCode = kExitJournalDamaged;
+                    r.journalDamaged = true;
+                    r.journalFile = jc.file;
+                    r.message = "The journal of an earlier, interrupted change is damaged and cannot be read (" + PathText(jc.file) + ": " +
+                                jc.why + "). Nothing was changed, and nothing can be undone from it. Set it aside and check all files: "
+                                "OkayInstaller --repair --set-aside-damaged-journal --dir \"" + PathText(root) + "\" (it is kept, renamed).";
+                    phase_.store(int(Phase::Done));
+                    log_.Error(r.message);
+                    return r;
+                }
+            }
             if (!ReadRecordAt(root, rec, err)) { rep.error = err; break; }
             if (!VerifyInstall(root, r.bad, err, [this] { return WaitWhilePaused(); })) {
                 rep.error = err;
@@ -356,6 +387,10 @@ JobResult Session::Run(const JobRequest& req) {
                 break;
             }
             for (const std::string& b : r.bad) log_.Warn("missing or changed: " + b);
+            if (r.bad.empty() && FullCheckOwed(root)) {   // the full check after a set-aside is done: every file is right
+                ClearFullCheckOwed(root);
+                log_.Info("every file was checked after the damaged journal was set aside: all are right");
+            }
             if (req.action == Action::Verify || r.bad.empty()) {
                 rep.outcome = Outcome::Ok;
                 rep.nothingToDo = r.bad.empty();
@@ -383,7 +418,13 @@ JobResult Session::Run(const JobRequest& req) {
             for (const FileEntry& f : rec.manifest.files)
                 if (std::find(r.bad.begin(), r.bad.end(), f.path) != r.bad.end()) bytesTotal_.fetch_add(f.size);
             rep = Repair(root, ctx);
-            if (rep.ok()) r.message = "Repaired " + std::to_string(rep.badFiles.size()) + " files.";
+            if (rep.ok()) {
+                r.message = "Repaired " + std::to_string(rep.badFiles.size()) + " files.";
+                if (FullCheckOwed(root)) {   // checked in full and repaired: the set-aside's check is done
+                    ClearFullCheckOwed(root);
+                    log_.Info("every file was checked and repaired after the damaged journal was set aside");
+                }
+            }
             break;
         }
         case Action::Update: {
@@ -411,7 +452,17 @@ JobResult Session::Run(const JobRequest& req) {
             r.recovered = RecoverAll(ctx);
             rep.outcome = Outcome::Ok;
             for (const RecoverResult& rr : r.recovered)
-                if (rr.outcome == Outcome::RollbackFailed || rr.outcome == Outcome::Crashed) { rep.outcome = rr.outcome; rep.error = rr.error; }
+                if (rr.outcome == Outcome::RollbackFailed || rr.outcome == Outcome::Crashed) {
+                    rep.outcome = rr.outcome;
+                    rep.error = rr.error;
+                    if (rr.damaged) {   // Finish and Undo cannot help: say what can
+                        rep.journalDamaged = true;
+                        rep.journalFile = rr.journalFile;
+                        rep.error = "The journal at " + PathText(rr.journalFile) + " is damaged and cannot be read (" + rr.error +
+                                    "), so the change can be neither finished nor undone. Set it aside and check all files (--repair "
+                                    "--set-aside-damaged-journal).";
+                    }
+                }
             // Fresh installs that stopped before their journal was written (while the files were being fetched).
             for (const Installation& in : DetectInstalls(env_)) {
                 if (in.state != InstallState::Pending || HasPending(in.entry.root)) continue;
@@ -440,7 +491,10 @@ JobResult Session::Run(const JobRequest& req) {
         r.message = "crashed (test)";
         return r;
     }
-    return Finish(std::move(r), rep);
+    if (rep.journalDamaged) { r.journalDamaged = true; r.journalFile = rep.journalFile; }
+    JobResult out = Finish(std::move(r), rep);
+    if (!out.setAsideTo.empty()) out.message = "The damaged journal was set aside as " + PathText(out.setAsideTo) + ". " + out.message;
+    return out;
 }
 
 }  // namespace okayinstall::app

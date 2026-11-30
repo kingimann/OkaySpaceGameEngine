@@ -9,6 +9,7 @@ namespace okayscript {
 
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
+template <class V> bool SameListener(const V& a, const V& b);   // below (events)
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
 /// The memory meter went over the run's limit (RunBudgets).
 [[noreturn]] inline void MemoryOver(const RunBudgets& b) {
@@ -482,7 +483,7 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
             auto mp = inst.AsMap();
             auto it = mp->find(method);
             V fv = it == mp->end() ? V{} : it->second;
-            if (IsLambda(fv)) return CallLambda(fv, args);
+            if (detail::IsCallableValue(fv)) return CallValue(fv, args);   // a lambda or an event kept in a field
         }
         throw RuntimeError(c->name + " has no method '" + method + "'", 0);
     }
@@ -613,6 +614,20 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
 }
 template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b) {
     if (op == Tok::Is) return V{IsType(a, b.AsString())};
+    // An object's own event (`obj.Died += f` / `-= f`): its listener list changes and the event stays itself.
+    if ((op == Tok::Plus || op == Tok::Minus) && detail::IsCallableValue(b))
+        if (auto m = a.AsMap()) {
+            auto subs = m->find("__subs");
+            if (subs != m->end() && m->count("__event")) {
+                auto list = subs->second.AsArray();
+                if (list) {
+                    if (op == Tok::Plus) list->push_back(b);
+                    else for (auto it = list->begin(); it != list->end(); ++it)
+                        if (detail::SameListener(*it, b)) { list->erase(it); break; }
+                }
+                return a;
+            }
+        }
     if (!classes.empty() && (detail::IsClassInstance(a) || detail::IsClassInstance(b))) {
         V out;
         if (ClassOperator(op, a, b, out)) return out;
@@ -896,6 +911,11 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         if (HasMethod(name)) return CallMethod(self, name, args, false);   // inside a method, its class's own first
         auto f = functions.find(name);
         if (f != functions.end()) return Invoke(*f->second, args, names);
+        if (!selfClass.empty() && name.find('.') == std::string::npos && detail::IsClassInstance(self) && SelfField(name)) {
+            // inside a method: a field holding a lambda or the object's own event (`Died(name)`)
+            auto it = self.AsMap()->find(name);
+            if (it != self.AsMap()->end() && detail::IsCallableValue(it->second)) { const V fv = it->second; return CallValue(fv, args, names); }
+        }
 
         // `name.Method(...)` on a variable: s.ToUpper(), xs.Add(3), m.ContainsKey("a").
         const auto dot = name.rfind('.');
@@ -1000,7 +1020,16 @@ template <class V> V BasicRuntime<V>::CallValue(const V& fn, std::vector<V>& arg
     if (fn.IsString()) return Call(fn.AsString(), args, names);
     if (auto m = fn.AsMap()) {   // an event (`event Hit`): calling it raises it
         auto it = m->find("__event");
-        if (it != m->end()) { FireSubs(it->second.AsString(), args); return V{}; }
+        if (it != m->end()) {
+            auto own = m->find("__subs");
+            if (own != m->end() && own->second.AsArray()) {   // an object's own event: its listeners, in order
+                const std::vector<V> snap = *own->second.AsArray();
+                for (const V& fnv : snap) { std::vector<V> a = args; CallValue(fnv, a); }
+                return V{};
+            }
+            FireSubs(it->second.AsString(), args);
+            return V{};
+        }
     }
     throw RuntimeError(std::string("not a function (") + detail::ValueKindName(fn) + ")", 0);
 }

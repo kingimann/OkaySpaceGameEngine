@@ -526,6 +526,23 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
 }
 // `name += f` / `name -= f`: subscribe or unsubscribe f for the event `name`.
 template <class V> V BasicRuntime<V>::Subscribe(const std::string& event, bool remove, const V& fn) {
+    // An object's own event (`enemy.Died += f`, or `Died += f` inside its methods): its own listener list.
+    {
+        std::string buf;
+        const std::string& key = detail::StripThis(event, self, buf);
+        V ev;
+        bool ok = false;
+        if (key.find('.') != std::string::npos) {
+            ev = GetDotted(key, ok);
+        } else if (!selfClass.empty() && detail::IsClassInstance(self) && SelfField(key)) {
+            auto it = self.AsMap()->find(key);
+            if (it != self.AsMap()->end()) { ev = it->second; ok = true; }
+        }
+        if (ok) if (auto m = ev.AsMap()) if (m->count("__subs") && m->count("__event")) {
+            BinarySlow(remove ? Tok::Minus : Tok::Plus, ev, fn);
+            return fn;
+        }
+    }
     if (remove) RemoveSub(event, fn); else AddSub(event, fn);
     return fn;
 }

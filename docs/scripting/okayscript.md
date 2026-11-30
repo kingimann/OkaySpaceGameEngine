@@ -253,6 +253,17 @@ Died("orc")                             // raise: every listener runs, in order
 Died -= OnDied                          // unsubscribe
 ```
 
+A class can have events too; each object then has its own listeners:
+
+```
+class Enemy {
+    public event Died
+    public function Hit() { Died(name) }      // raise it from inside
+}
+var orc = new Enemy()
+orc.Died += who => print(who, "fell")         // listen to this one object
+```
+
 The engine raises its own events the same way (`on_click += ...` adds a listener to a hook without replacing the
 function). Messages between objects and between languages go through `Okay.Events` ([okay_api.md](okay_api.md)).
 

@@ -89,6 +89,13 @@ int main() {
                  "print(log, Died is event)"),
              std::string("f:orc l:orc l:elf  true\n"));
 
+    TEST("events on objects: each object has its own listeners");
+    CHECK_EQ(Run("class Enemy {\n  public var name = \"?\"\n  public event Died\n  public Enemy(n) { name = n }\n"
+                 "  public function Hit() { Died(name) }\n}\nvar a = new Enemy(\"orc\")\nvar b = new Enemy(\"elf\")\n"
+                 "function Report(who) { print(\"report\", who) }\na.Died += who => print(\"a:\", who)\na.Died += Report\n"
+                 "b.Died += who => print(\"b:\", who)\na.Hit()\nb.Hit()\na.Died -= Report\na.Died(\"again\")"),
+             std::string("a: orc\nreport orc\nb: elf\na: again\n"));
+
     TEST("error handling: try, catch, finally, throw of any value, error objects");
     CHECK_EQ(Run("try { throw \"bad\" } catch (e) { print(\"caught\", e) } finally { print(\"done\") }"),
              std::string("caught bad\ndone\n"));

@@ -577,6 +577,21 @@ private:
                 continue;
             }
             if (IsEnumAhead()) { SkipEnumDecl(); continue; }
+            // `public event Died`: each object gets its own event; `obj.Died += f` listens, `obj.Died(x)` raises it.
+            if (IsEventDeclAhead()) {
+                const bool pub = HasPublicModifier();
+                while (Peek().text != "event") ++m_pos;
+                ++m_pos;
+                const std::string ename = ConsumeIdentRun("event name");
+                Match(Tok::Semicolon);
+                auto ev = std::make_unique<MapExpr>();
+                ev->keys.push_back("__event");
+                ev->values.push_back(std::make_unique<StringExpr>(name + "." + ename));
+                ev->keys.push_back("__subs");
+                ev->values.push_back(std::make_unique<ArrayExpr>());
+                addField(ename, KAny, pub, std::move(ev), false);
+                continue;
+            }
             const bool isPublic = HasPublicModifier();
             unsigned char flags = DeclKindAhead();
             // `public var hp = 3`, `static function Make()`: modifiers before `var` or `function` (a run of words

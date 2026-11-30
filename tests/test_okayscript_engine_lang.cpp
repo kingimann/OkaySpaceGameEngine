@@ -15,7 +15,7 @@ using namespace okay;
 namespace {
 
 const char* kMover = R"(
-// A walker: moves +x by `speed` units a second, counts its steps, and reports every 10th through an event.
+// A walker (OkayEngine API): moves +x by `speed` units a second, counts its steps, reports every 10th through an event.
 public var speed = 2
 var steps = 0
 var visits = {}
@@ -41,7 +41,7 @@ function on_start() {
 function on_update(dt) {
     steps += 1
     counter.Add(1)
-    set_pos3(pos_x() + speed * dt, pos_y(), 0)
+    Okay.Transform.move_by(vec3(speed * dt, 0, 0))
     if (steps % 10 == 0) Milestone(steps)
     try {
         if (steps == 5) throw "five"
@@ -127,8 +127,8 @@ int main() {
     // ---- 3. Hot reload: a new version keeps steps, the static, the counter object and the listener ----
     {
         std::string v2 = kMover;
-        const std::string from = "set_pos3(pos_x() + speed * dt, pos_y(), 0)";
-        v2.replace(v2.find(from), from.size(), "set_pos3(pos_x() + speed * dt * 10, pos_y(), 0)");   // ten times faster
+        const std::string from = "Okay.Transform.move_by(vec3(speed * dt, 0, 0))";
+        v2.replace(v2.find(from), from.size(), "Okay.Transform.move_by(vec3(speed * dt * 10, 0, 0))");   // ten times faster
         HotReloadResult r;
         CHECK(sc->HotSwap(v2, &r));
         auto kept = [&](const std::string& n) { return std::find(r.kept.begin(), r.kept.end(), n) != r.kept.end(); };

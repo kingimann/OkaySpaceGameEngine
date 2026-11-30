@@ -107,6 +107,7 @@ def main():
     ap.add_argument('--okaycc', default=os.path.join(HERE, 'build', 'okay-cc'))
     ap.add_argument('--okayld', default=os.path.join(HERE, 'build', 'okay-ld'))
     ap.add_argument('--okayinc', default=os.path.join(HERE, 'include'))
+    ap.add_argument('--okaylib', default=os.path.join(HERE, 'lib'), help="our C library's sources")
     ap.add_argument('--cpu', type=int, default=60, help='CPU seconds for one okay-cc compile')
     ap.add_argument('--jobs', type=int, default=1, help='tests at a time (each runs its compilers one at a time)')
     ap.add_argument('--keep', action='store_true', help='keep the programs and outputs of every test')
@@ -121,7 +122,7 @@ def main():
     libc = []
     for f in LIBC:
         o = os.path.join(libdir, f + '.o')
-        rc, _, err = run([a.okaycc, '--obj', o, '-I', a.okayinc, os.path.join(HERE, 'lib', f + '.c')])
+        rc, _, err = run([a.okaycc, '--obj', o, '-I', a.okayinc, os.path.join(a.okaylib, f + '.c')])
         if rc != 0:
             sys.exit('cannot compile lib/%s.c: %s' % (f, err.decode()[:400]))
         libc.append(o)

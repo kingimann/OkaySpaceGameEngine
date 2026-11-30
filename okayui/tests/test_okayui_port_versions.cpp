@@ -7,6 +7,7 @@
 #include "test_framework.hpp"
 #include "OkayUITestKit.hpp"
 #include "VersionsUI.hpp"
+#include "InstallVerify.hpp"   // HashFile: the shots' install has real checksums
 #include "ProjectVersion.hpp"
 #include "versions_list_fixture.hpp"   // tests/: the version lists (shared with tests/test_launcher_versions.cpp)
 
@@ -57,7 +58,7 @@ static int ShotRun(const std::string& out) {
                                   ListEntry("2.903.7", "2026-11-23", true, Files(sha, true, 61000000)),
                                   ListEntry("2.903.6", "2026-11-22", true, Files(sha, true, 61000000)),
                                   ListEntry("2.903.5", "2026-11-21", false, Files(sha, true, 61000000))}, "2.903.8");
-    const std::string dev = List({ListEntry("2.903.8.115", "2026-11-25", true, Files(sha, true, 61000000), ",\"branch\":\"claude/launcher-fix\",\"sha\":\"abcdef1234\""),
+    std::string dev = List({ListEntry("2.903.8.115", "2026-11-25", true, Files(sha, true, 61000000), ",\"branch\":\"claude/launcher-fix\",\"sha\":\"abcdef1234\""),
                                   ListEntry("2.903.8.114", "2026-11-25", true, Files(sha, true, 61000000), ",\"branch\":\"claude/work\",\"sha\":\"1234567abc\""),
                                   ListEntry("2.903.8.113", "2026-11-24", true, Files(sha, true, 61000000), ",\"branch\":\"claude2/work\""),
                                   ListEntry("2.903.8.112", "2026-11-24", false, Files(sha, true, 61000000), ",\"branch\":\"claude3/work\"")});
@@ -73,10 +74,10 @@ static int ShotRun(const std::string& out) {
     okayversions::GlobalSettings().testBuilds = true;
     okayversionsui::RequestPage("2.903.8.114");
     Reset(); UI::UseLauncherLook(true);
-    Sim s(900, 1500);
+    Sim s(900, 2600);
     auto ui = [&] {
         okayversionsui::Tick(host);
-        UI::SetNextWindowPos({10, 10}, UI::Cond_Always); UI::SetNextWindowSize({880, 1480}, UI::Cond_Always);
+        UI::SetNextWindowPos({10, 10}, UI::Cond_Always); UI::SetNextWindowSize({880, 2580}, UI::Cond_Always);
         if (UI::Begin("Versions", nullptr, UI::Window_NoMove | UI::Window_NoResize)) okayversionsui::DrawPage(host);
         UI::End();
     };
@@ -88,6 +89,64 @@ static int ShotRun(const std::string& out) {
     host.currentVersion = "2.903.8.115"; host.launcherVersion = "2.903.8.115"; host.repair = [] {};
     for (int i = 0; i < 30; ++i) s.Frame(ui);
     ok = WritePng(out + "/versions_editor_left_behind.png", s.Draw(24, 26, 32)) && ok;
+
+    // The rest of the page (owner, 2026-11-30: "upgrade verify files and version"): versions installed next to this one with their size, last
+    // use and projects, the disk summary, Verify files of this install (programs only: no per-file list) and of a damaged version next to it.
+    host.programsNote.clear(); host.repair = nullptr;
+    host.currentVersion = "2.903.8.114"; host.launcherVersion = "2.903.8.114";
+    okayversionsui::RequestPage("");
+    std::uint64_t freeBytes = 40ull * 1024 * 1024 * 1024;
+    host.freeSpace = [&](std::uint64_t& b) { b = freeBytes; return true; };
+    host.projects = [] { return std::vector<okayversions::ProjectStamp>{{"Boat Lake", "2.903.7"}, {"Racer", "2.903.7"}, {"Cave", "2.903.6"}, {"New one", ""}}; };
+    host.releaseNotes = [] { return std::vector<std::pair<std::string, std::vector<std::string>>>{{"v2.903.8", {"Verify files shows a progress bar and repairs only the bad files.", "The Versions page shows free disk space."}}}; };
+    for (const char* v : {"2.903.7", "2.903.6"}) {
+        const fs::path exe = okayver::InstalledEditorPath(dir, v);
+        fs::create_directories(exe.parent_path(), ec);
+        std::ofstream(exe, std::ios::binary) << std::string(3 * 1024 * 1024, 'e');
+        std::ofstream(exe.parent_path() / "OkaySpacePlayer.exe", std::ios::binary) << std::string(1024 * 1024, 'p');
+        std::ofstream(exe.parent_path().parent_path() / "install.txt") << "okayspace install 1\nversion=" << v << (std::string(v) == "2.903.7" ? "\nsource=kept\ndate=2026-11-23\n" : "\nsource=installed\ndate=2026-11-22\n");
+    }
+    okayversions::MarkUsed(dir, "2.903.7", 1700000000 - 3 * 86400);
+    okayversions::GlobalSettings().defaultEditor = "2.903.6";
+    // This install: the launcher, the editor and the player with real checksums in the test builds' list (no install-manifest.json).
+    std::string sums;
+    for (const char* f : {"OkaySpace.exe", "Tools/OkayEngine.exe", "Tools/OkaySpacePlayer.exe"}) {
+        const fs::path p = dir / f;
+        fs::create_directories(p.parent_path(), ec);
+        const std::string body = std::string("MZ ") + f + std::string(4096, 'z');
+        std::ofstream(p, std::ios::binary) << body;
+        std::string sha;
+        okayverify::HashFile(p, sha, [] { return false; }, {});
+        sums += std::string(sums.empty() ? "" : ",") + "\"" + fs::path(f).filename().string() + "\":{\"size\":" + std::to_string(body.size()) + ",\"sha256\":\"" + sha + "\"}";
+    }
+    dev = List({ListEntry("2.903.8.115", "2026-11-25", true, Files(sha, true, 61000000), ",\"branch\":\"claude/launcher-fix\",\"sha\":\"abcdef1234\""),
+                ListEntry("2.903.8.114", "2026-11-25", true, "{" + sums + "}", ",\"branch\":\"claude/work\",\"sha\":\"1234567abc\""),
+                ListEntry("2.903.8.113", "2026-11-24", true, Files(sha, true, 61000000), ",\"branch\":\"claude2/work\",\"note\":\"Ragdolls no longer stretch\"")});
+    okayversionsui::InvalidateInstalled();
+    auto settle = [&] {
+        for (int i = 0; i < 2000 && (okayversionsui::VerifyRunning() || okayversionsui::IndexBusy()); ++i) { okay::platform::DelayMs(5); s.Frame(ui); }
+        for (int i = 0; i < 40; ++i) s.Frame(ui);
+    };
+    okayversionsui::RequestVerify("2.903.8.114");
+    settle();
+    ok = WritePng(out + "/versions_verify_programs_only.png", s.Draw(24, 26, 32)) && ok;
+    okayversionsui::RequestVerify("2.903.7");   // a version next to this one whose files are not the published ones
+    settle();
+    ok = WritePng(out + "/versions_verify_damaged_version.png", s.Draw(24, 26, 32)) && ok;
+    freeBytes = 50ull * 1024 * 1024;   // nearly full: the rows say so before an install starts
+    okayversionsui::InvalidateInstalled();
+    settle();
+    ok = WritePng(out + "/versions_disk_nearly_full.png", s.Draw(24, 26, 32)) && ok;
+    // Remove on the default editor's row (v2.903.6, drawn at this place in the picture above; only for this picture): the confirmation asks for the new default first.
+    s.Move(507, 1179); s.Frame(ui); s.Down(); s.Frame(ui); s.Up(); s.Frame(ui);
+    for (int i = 0; i < 20; ++i) s.Frame(ui);
+    ok = WritePng(out + "/versions_remove_default_editor.png", s.Draw(24, 26, 32)) && ok;
+    s.Press(Key_Escape); s.Frame(ui); s.Frame(ui);
+    // An older version running (v2.903.5): the top says an update is available with one Update now button, and that row says "Update to".
+    host.currentVersion = "2.903.5"; host.launcherVersion = "2.903.5"; freeBytes = 40ull * 1024 * 1024 * 1024;
+    okayversionsui::InvalidateInstalled();
+    settle();
+    ok = WritePng(out + "/versions_update_available.png", s.Draw(24, 26, 32)) && ok;
     okayversionsui::Shutdown();
     UI::UseLauncherLook(false);
     fs::remove_all(dir, ec);
@@ -115,6 +174,7 @@ int main() {
     host.toast = [&](const std::string&, int) { ++toasts; };
     host.openFolder = [](const std::string&) {}; host.savePrefs = [] {}; host.startUpdate = [] {}; host.channelChanged = [] {};
     int fetchCalls = 0;
+    host.freeSpace = [](std::uint64_t& b) { b = 20ull * 1024 * 1024 * 1024; return true; };   // a fixed answer: the machine's free space never reaches the picture
     host.fetchText = [&](const std::string&, std::string&) { ++fetchCalls; return false; };   // offline (the lookup runs on a worker: the test waits for it, below)
 
     Reset(); UI::UseLauncherLook(true);   // the launcher draws its pages in this look

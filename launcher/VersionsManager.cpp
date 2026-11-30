@@ -488,6 +488,7 @@ std::vector<AvailableRow> AvailableRows(const Index& releases, const Index& test
                 const auto it = e.files.find(IndexName(a));
                 if (it != e.files.end()) bytes += it->second.size;
             }
+            r.bytes = bytes;
             if (bytes) part("about " + HumanSize(bytes));
             if (test) part(okay::testbuild::Title(e.branch, e.sha));
             if (!e.inBucket) part(test ? "no longer on the download server: can't be downloaded any more"
@@ -497,6 +498,10 @@ std::vector<AvailableRow> AvailableRows(const Index& releases, const Index& test
             if (!test && !idx.lts.empty() && e.version == idx.lts) part("only gets fixes");
             if (!test && onTestBuild && okay::testbuild::ContentAhead(e.mainCount, runningMainCount) == okay::testbuild::Ahead::No)
                 part("older than your test build");   // its place on main is not after the running test build's (both known)
+            if (!test && !onTestBuild && !cur.empty() && okayver::CompareVersions(e.version, cur) < 0) {
+                r.older = true;
+                part("older than the version you're running");
+            }
             if (!skip.empty() && e.version == skip) part("skipped");
             rows.push_back(std::move(r));
         }
@@ -630,6 +635,174 @@ std::string VerifyFile(const fs::path& path, std::uint64_t size, const std::stri
         if (h.empty()) return "it can't be read to check it";
         if (h != sha256) return "its checksum does not match";
     }
+    return {};
+}
+
+
+// ---- each installed version, for the Versions page ------------------------------------------------------------------------------
+
+bool MarkUsed(const fs::path& launcherDir, const std::string& versionIn, long long unixSeconds) {
+    const std::string v = okayver::NormalizeVersion(versionIn);
+    if (v.empty() || unixSeconds <= 0) return false;
+    bool installed = false;
+    for (const std::string& i : okayver::InstalledVersions(launcherDir)) if (i == v) installed = true;
+    if (!installed) return false;
+    const fs::path file = okayver::VersionsDir(launcherDir) / v / kLastUsedFile;
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << unixSeconds << "\n";
+    out.flush();
+    return (bool)out;
+}
+
+long long ReadLastUsed(const fs::path& versionDir) {
+    std::ifstream in(versionDir / kLastUsedFile, std::ios::binary);
+    std::string line;
+    if (!in || !std::getline(in, line) || line.empty() || line.size() > 18) return 0;
+    long long n = 0;
+    for (char c : line) {
+        if (c == '\r') break;
+        if (c < '0' || c > '9') return 0;
+        n = n * 10 + (c - '0');
+    }
+    return n;
+}
+
+std::string LastUsedText(long long then, long long now) {
+    if (then <= 0) return "Last used: not recorded yet";
+    const long long days = now > then ? (now - then) / 86400 : 0;
+    if (days == 0) return "Last used today";
+    if (days == 1) return "Last used yesterday";
+    return "Last used " + std::to_string(days) + " days ago";
+}
+
+std::vector<std::string> ProjectsMadeWith(const std::string& version, const std::vector<ProjectStamp>& projects) {
+    std::vector<std::string> out;
+    const std::string v = okayver::NormalizeVersion(version);
+    if (v.empty()) return out;
+    for (const ProjectStamp& p : projects) {
+        const std::string pv = okayver::NormalizeVersion(p.version);
+        if (!pv.empty() && okayver::SameLine(pv, v)) out.push_back(p.name);
+    }
+    return out;
+}
+
+std::string ProjectsLine(const std::string& version, const std::vector<std::string>& names, std::size_t max) {
+    const std::string line = okayver::LineLabel(version);
+    if (names.empty()) return "No projects saved with " + line + " in your project list";
+    std::string s = "Projects saved with " + line + ": ";
+    const std::size_t n = std::min(names.size(), std::max<std::size_t>(max, 1));
+    for (std::size_t i = 0; i < n; ++i) s += (i ? ", " : "") + names[i];
+    if (names.size() > n) s += " and " + std::to_string(names.size() - n) + " more";
+    return s;
+}
+
+RemoveCheck CheckRemove(const std::string& versionIn, const RemoveGuards& g, const std::string& defaultEditor,
+                        const std::vector<std::string>& installed) {
+    RemoveCheck rc;
+    const std::string v = okayver::NormalizeVersion(versionIn);
+    const std::string shown = okay::testbuild::DisplayVersion(v);
+    if (v == okayver::NormalizeVersion(g.running) || v == okayver::NormalizeVersion(g.launcher)) {
+        rc.kind = RemoveCheck::Blocked;
+        rc.reason = shown + " is the version you're running, so it can't be removed.";
+        return rc;
+    }
+    if (g.inUse && g.inUse(v)) {
+        rc.kind = RemoveCheck::Blocked;
+        rc.reason = "An editor of " + shown + " is open. Close it, then remove this version.";
+        return rc;
+    }
+    const std::string def = okayver::NormalizeVersion(defaultEditor);
+    for (const auto& k : g.keep) {
+        const std::string kv = okayver::NormalizeVersion(k.first);
+        if (kv != v || kv == def) continue;
+        rc.kind = RemoveCheck::Blocked;
+        rc.reason = shown + " can't be removed: " + k.second;
+        return rc;
+    }
+    if (!def.empty() && def == v) {
+        rc.kind = RemoveCheck::NeedsNewDefault;
+        rc.reason = shown + " is your default editor (it opens projects that have no version yet). Choose the new default editor first.";
+        rc.newDefaults.push_back("");
+        std::vector<std::string> others;
+        for (const std::string& i : installed) {
+            const std::string iv = okayver::NormalizeVersion(i);
+            if (!iv.empty() && iv != v) others.push_back(iv);
+        }
+        std::stable_sort(others.begin(), others.end(), [](const std::string& a, const std::string& b) { return okayver::CompareVersions(a, b) > 0; });
+        for (const std::string& o : others) rc.newDefaults.push_back(o);
+    }
+    return rc;
+}
+
+TopStatus DescribeTop(const std::string& currentIn, bool needsRepair, bool listReady, const Index& releases, Channel channel,
+                      const std::string& testHead, const std::string& skippedIn) {
+    TopStatus t;
+    const std::string cur = okayver::NormalizeVersion(currentIn), skipped = okayver::NormalizeVersion(skippedIn);
+    if (cur.empty()) {
+        t.kind = TopStatus::DevBuild;
+        t.label = "Development build";
+        t.sentence = "This build was not published, so there is nothing to compare it with or check its files against.";
+        return t;
+    }
+    if (needsRepair) {
+        t.kind = TopStatus::NeedsRepair;
+        t.label = "Needs a repair";
+        t.sentence = "Some programs are missing or another version. Repair downloads them again.";
+        return t;
+    }
+    if (!listReady) { t.kind = TopStatus::Checking; t.label = "Checking for updates\xE2\x80\xA6"; return t; }
+    if (!releases.ok) {
+        t.kind = TopStatus::Unknown;
+        t.label = "Couldn't check for updates";
+        t.sentence = releases.error.empty() ? std::string("The version list could not be read.") : releases.error;
+        return t;
+    }
+    std::string next;
+    const ChannelDecision d = DecideChannel(channel, cur, releases.latest, releases.lts, {});
+    if (d.kind == ChannelDecision::UpdateInPlace) next = d.version;
+    const std::string th = okayver::NormalizeVersion(testHead);
+    if (!th.empty() && okayver::CompareVersions(th, cur) > 0 && (next.empty() || okayver::CompareVersions(th, next) > 0)) next = th;
+    if (!next.empty() && next != skipped) {
+        t.kind = TopStatus::UpdateAvailable;
+        t.version = next;
+        t.label = "Update available: " + okay::testbuild::DisplayVersion(next);
+        t.sentence = "Update now replaces this version. Your projects and settings stay.";
+        return t;
+    }
+    t.kind = TopStatus::UpToDate;
+    t.label = "Up to date";
+    t.sentence = channel == Channel::Lts ? "You're on the newest version of the long-term-support line you follow." : "You have the newest version.";
+    return t;
+}
+
+std::string AvailableAction(const std::string& rowVersion, const TopStatus& top) {
+    const std::string v = okayver::NormalizeVersion(rowVersion);
+    if (top.kind == TopStatus::UpdateAvailable && v == top.version) return "Update to " + okay::testbuild::DisplayVersion(v);
+    return "Install beside";
+}
+
+SpaceCheck CheckSpace(std::uint64_t need, std::uint64_t freeBytes, bool freeKnown) {
+    SpaceCheck s;
+    if (!freeKnown || need == 0) return s;
+    if (freeBytes >= need + kInstallMargin) return s;
+    s.fits = false;
+    s.text = "Not enough free space: this needs " + HumanSize(need + kInstallMargin) + " and only " + HumanSize(freeBytes) +
+             " is free on this drive. Free some space, or remove a version you don't use.";
+    return s;
+}
+
+std::string DiskSummaryText(std::uint64_t versionsBytes, std::size_t count, std::uint64_t freeBytes, bool freeKnown) {
+    std::string s = count == 0 ? std::string("No other versions are installed.")
+                               : "Installed versions use " + HumanSize(versionsBytes) + " (" + std::to_string(count) + (count == 1 ? " version)." : " versions).");
+    if (freeKnown) s += " " + HumanSize(freeBytes) + " is free on this drive.";
+    return s;
+}
+
+std::vector<std::string> ReleaseNotesFor(const std::string& version, const std::vector<std::pair<std::string, std::vector<std::string>>>& history) {
+    const std::string v = okayver::NormalizeVersion(version);
+    if (v.empty()) return {};
+    for (const auto& h : history)
+        if (okayver::NormalizeVersion(h.first) == v) return h.second;
     return {};
 }
 

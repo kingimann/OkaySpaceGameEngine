@@ -271,7 +271,7 @@ Result Install(const fs::path& launcherDir, const InstallPlan& plan, const Insta
         if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't create the Versions folder (" + ec.message() + ").");
         if (Hook(io, "space")) return done(Outcome::NotEnoughSpace, "Not enough free disk space.");
         const std::uint64_t avail = Available(io, versions);
-        if (need > 0 && avail < need + 16 * kMiB)
+        if (need > 0 && avail < need + kInstallMargin)
             return done(Outcome::NotEnoughSpace, "Not enough free disk space for v" + v + ": it needs " + HumanSize(need) + " and " + HumanSize(avail) + " is free.");
 
         Progress prog;
@@ -395,6 +395,7 @@ std::vector<Installed> ListInstalled(const fs::path& launcherDir) {
         i.dir = VersionsRoot(launcherDir) / v;
         i.bytes = DirectorySize(i.dir);
         ReadMarker(i.dir, &i.source, &i.date);
+        i.lastUsed = ReadLastUsed(i.dir);
         out.push_back(std::move(i));
     }
     return out;

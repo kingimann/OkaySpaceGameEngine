@@ -67,8 +67,8 @@ int VerifyWorker(void* p) {
     }
     const okayversions::Entry* entry = index.Find(r.version);
     if (!entry) {
-        j.error = "v" + r.version + " is not in the version list, so its files cannot be checked. Reinstall it, or download the installer of the "
-                  "newest version.";
+        j.error = okay::testbuild::DisplayVersion(r.version) + " is no longer in the version list (the download server keeps only the newest "
+                  "versions), so there are no published checksums to check its files against. A version from the list below can be installed instead.";
         j.done = true;
         return 0;
     }
@@ -137,16 +137,21 @@ int RepairWorker(void* p) {
     bool zipTried = false;
     RepairIO io;
     io.cancelled = cancelled;
-    io.progress = [&j](const RepairProgress& pr) {
+    // The bar covers every file of the repair (bytes of the files before this one, plus this one so far), not one file at a time.
+    std::uint64_t allBytes = 0;
+    for (const FileCheck& b : j.report.bad) if (b.index < j.expected.files.size()) allBytes += j.expected.files[b.index].size;
+    std::uint64_t before = 0, current = 0;
+    j.totalBytes = allBytes;
+    io.progress = [&j, &before, &current](const RepairProgress& pr) {
+        if ((int)pr.index + 1 != j.index.load()) { before += current; current = pr.fileTotal; }
         j.index = (int)pr.index + 1;
         j.count = (int)pr.count;
-        j.doneBytes = 0;
-        j.totalBytes = pr.fileTotal;
-        SetStep(j, "Repairing " + pr.path);
+        j.doneBytes = before;
+        SetStep(j, "Downloading " + pr.path);
     };
     io.fetch = [&](const ExpectedFile& f, const fs::path& dest, std::string& err) -> bool {
         if (!j.inBucket) { err = "this version can no longer be downloaded from the release server"; return false; }
-        auto onBytes = [&j](std::uint64_t n) { j.doneBytes = n; };
+        auto onBytes = [&j, &before](std::uint64_t n) { j.doneBytes = before + n; };
         if (!f.source.empty()) {
             const std::string url = FileUrl(r.sources.bucketBase, j.bucketPath, r.version, f.source);
             if (url.empty()) { err = "there is no release server address in this build"; return false; }
@@ -185,6 +190,21 @@ int RepairWorker(void* p) {
     j.repair = Repair(r.root, j.expected, j.report, io);
     for (const std::string& rel : j.repair.repaired)
         if (SamePath(r.root / fs::u8path(rel), self)) j.launcherReplaced = true;
+    // Check the same files again, so the result says whether the install is whole now (not just that downloads finished).
+    if (!j.repair.cancelled && !cancelled()) {
+        SetStep(j, "Checking the files again");
+        ScanIO sio;
+        sio.cancelled = cancelled;
+        sio.progress = [&j](const ScanProgress& pr) {
+            j.index = (int)pr.index + 1;
+            j.count = (int)pr.count;
+            j.doneBytes = pr.doneBytes;
+            j.totalBytes = pr.totalBytes;
+            SetStep(j, "Checking " + pr.path + " again");
+        };
+        j.recheck = Scan(r.root, j.expected, sio);
+        j.rechecked = !j.recheck.cancelled;
+    }
     j.done = true;
     return 0;
 }
@@ -200,14 +220,15 @@ std::unique_ptr<Job> StartVerify(const Request& req) {
     return j;
 }
 
-std::unique_ptr<Job> StartRepair(std::unique_ptr<Job> checked, bool editorBusy) {
+std::unique_ptr<Job> StartRepair(std::unique_ptr<Job> checked, bool editorBusy, bool everything) {
     if (!checked) return nullptr;
     auto j = std::make_unique<Job>();
     j->req = checked->req;
     j->req.editorBusy = editorBusy;
     j->repairing = true;
+    j->everything = everything;
     j->expected = std::move(checked->expected);
-    j->report = std::move(checked->report);
+    j->report = everything ? AllAsBad(j->expected, checked->report) : std::move(checked->report);
     j->bucketPath = checked->bucketPath;
     j->inBucket = checked->inBucket;
     j->installerUrl = checked->installerUrl;

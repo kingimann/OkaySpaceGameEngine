@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1482) - OkayInstaller stage 6 (hardening; Verify files and the Versions page on the core) on `claude2/okayinstaller-6`
+Last updated: 2026-11-30 (after #1496) - Versions page and Verify files reworked on `claude/launcher-versions-2` (not merged)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -68,7 +68,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | Device simulator (phones and tablets): rotate, Home, Lock, sensors, location, network, interruptions, recording | Editor: View > Simulator, or the Game view's Device menu (branch `claude2/device-simulator`, not merged; never run in a window yet) | [in_game_ui.md](docs/ui/in_game_ui.md) (Phones and tablets) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
 | Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
-| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs. Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
+| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (then "Download the programs again", never "reinstall"). Since 2026-11-30: progress bar with file counts, missing / changed counted apart with what Repair does for each, one Repair that checks again after; the Versions page shows disk use and free space, last used, projects per version, Open folder, What's new, and warns before an install that will not fit (branch `claude/launcher-versions-2`, not merged; Windows unverified). Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now
 

@@ -46,6 +46,7 @@ constexpr std::uint64_t kMaxIndexBytes = 4 * kMiB;            ///< a bigger vers
 constexpr std::uint64_t kMaxFileBytes = 4096 * kMiB;          ///< no single release file is this big
 constexpr std::size_t kMaxIndexVersions = 500;                ///< entries read from the index
 constexpr std::uint64_t kSpaceReserve = 256 * kMiB;           ///< free space that must stay free after a copy ("nearly full")
+constexpr std::uint64_t kInstallMargin = 16 * kMiB;           ///< Install needs this much more free space than it downloads (CheckSpace says it first)
 constexpr int kMaxKeepPrevious = 9;
 constexpr int kDefaultKeepPrevious = 1;
 
@@ -191,6 +192,8 @@ struct AvailableRow {
     bool downloadable = false;           ///< in the bucket: the Install button can be pressed (the plan still checks the checksums)
     bool checkable = false;              ///< the editor has a SHA-256 in the list
     std::string detail;                  ///< the grey line under the version: date, size, where from, what is missing
+    bool older = false;                  ///< older than the running version (a release while a release runs): installed next to it, never instead of it
+    std::uint64_t bytes = 0;             ///< what installing it downloads (the programs the list names), 0 = not known
 };
 /// How many of each list can be installed side by side (owner, 2026-11-26: "only allow 3 versions of release and 3 versions of test builds to
 /// install"): the newest 3 releases and the newest 3 test builds (okay::testbuild::kKept, also how many the bucket keeps). Versions already
@@ -313,6 +316,7 @@ struct Installed {
     std::uint64_t bytes = 0;
     std::string source;                  ///< "kept" (copied when the launcher updated), "installed" (by the person) or "" (put there by hand)
     std::string date;
+    long long lastUsed = 0;              ///< when its editor was last started from the launcher (seconds since 1970; 0 = not recorded): Versions/<v>/.last-used
 };
 /// Every version with an editor under Versions/, newest first, with its size and where it came from.
 std::vector<Installed> ListInstalled(const fs::path& launcherDir);
@@ -337,6 +341,79 @@ struct RemoveGuards {
 /// Remove one installed version (the confirmation is the caller's). The folder is renamed away first, so the version
 /// disappears at once or not at all; what could not be deleted after that is a scratch folder CleanStale retries.
 Result Remove(const fs::path& launcherDir, const std::string& version, const RemoveGuards& guards, const IO& io = {});
+
+// ---- each installed version, for the Versions page (owner, 2026-11-30: "upgrade verify files and version to work better") ------------
+
+/// When a version's editor was last started from the launcher: Versions/<v>/.last-used holds the time (seconds since 1970). A dot-file, so
+/// Verify files treats it as the person's data (never "extra", never repaired) and the install record never lists it.
+inline constexpr const char* kLastUsedFile = ".last-used";
+/// Write the time `version`'s editor was started. False (nothing written, no folder made) when that version is not installed.
+bool MarkUsed(const fs::path& launcherDir, const std::string& version, long long unixSeconds);
+/// The time MarkUsed wrote in `versionDir` (0 = not recorded).
+long long ReadLastUsed(const fs::path& versionDir);
+/// "Last used today" / "Last used yesterday" / "Last used 5 days ago" / "Last used: not recorded yet".
+std::string LastUsedText(long long then, long long now);
+
+/// A project in the launcher's list and the version it was saved with ("" = none recorded).
+struct ProjectStamp {
+    std::string name, version;
+};
+/// The projects saved with `version`'s line (v2.904.x), in list order.
+std::vector<std::string> ProjectsMadeWith(const std::string& version, const std::vector<ProjectStamp>& projects);
+/// "Projects saved with v2.904.x: Boat, Racer, Cave and 2 more" / "No projects saved with v2.904.x in your project list".
+std::string ProjectsLine(const std::string& version, const std::vector<std::string>& names, std::size_t max = 3);
+
+/// Whether the Remove button may remove `version`, asked before the confirmation opens.
+struct RemoveCheck {
+    enum Kind {
+        Allowed,           ///< ask "Remove vX? This frees N" and remove
+        NeedsNewDefault,   ///< it is the default editor: the confirmation first asks which editor becomes the default
+        Blocked,           ///< it can't be removed now: `reason` says why and what to do
+    } kind = Allowed;
+    std::string reason;
+    std::vector<std::string> newDefaults;   ///< NeedsNewDefault: "" (this version's editor) then the other installed versions, newest first
+};
+RemoveCheck CheckRemove(const std::string& version, const RemoveGuards& guards, const std::string& defaultEditor,
+                        const std::vector<std::string>& installed);
+
+enum class Channel { Latest, Lts };   ///< the update channel (see "the channel" below)
+
+/// The one status at the top of the Versions page (coordinator, 2026-11-30: one clear card with one main button).
+struct TopStatus {
+    enum Kind {
+        UpToDate,          ///< nothing newer on the followed channel
+        UpdateAvailable,   ///< `version` is newer: "Update now" (the launcher's own update, with its checks)
+        NeedsRepair,       ///< the editor or the player is not this version, or a program is missing: "Repair"
+        Checking,          ///< the version list is being read
+        Unknown,           ///< the list could not be read: `sentence` says why
+        DevBuild,          ///< a development build: nothing published to compare with
+    } kind = Checking;
+    std::string version;   ///< UpdateAvailable: the version
+    std::string label;     ///< the short status ("Up to date", "Update available: v2.906.0", "Needs a repair")
+    std::string sentence;  ///< one short sentence under it
+};
+/// `needsRepair`: the launcher found programs of another version or missing (Host::programsNote). `testHead`: TestBuildHead of the test builds'
+/// list ("" = none or test builds off). `skipped`: the version the person skipped is never offered here (the skipped line says it).
+TopStatus DescribeTop(const std::string& current, bool needsRepair, bool listReady, const Index& releases, Channel channel,
+                      const std::string& testHead, const std::string& skipped);
+/// What an available version's button does next to the running one: "Install beside" for every row (it is put next to this version, the
+/// running one stays), except the update the top card offers ("Update to vX", the launcher's own update). Never "Roll back": the launcher
+/// is never changed to an older version in place.
+std::string AvailableAction(const std::string& rowVersion, const TopStatus& top);
+
+/// Free disk space against what an install needs (plus kInstallMargin: the rule Install itself keeps, so the page never blocks an install that would work).
+struct SpaceCheck {
+    bool fits = true;
+    std::string text;   ///< "" when it fits; else the plain sentence
+};
+/// `freeKnown` false: the free space could not be read; never blocks (Install checks again).
+SpaceCheck CheckSpace(std::uint64_t needBytes, std::uint64_t freeBytes, bool freeKnown);
+/// "Installed versions use 3.0 GB (3 versions). 45.0 GB is free on this drive."
+std::string DiskSummaryText(std::uint64_t versionsBytes, std::size_t count, std::uint64_t freeBytes, bool freeKnown);
+/// The What's New lines of a release (the launcher's notes history: version label -> lines, newest first). Only that version's own notes:
+/// another version's are never shown under it. Empty when none are known.
+std::vector<std::string> ReleaseNotesFor(const std::string& version,
+                                         const std::vector<std::pair<std::string, std::vector<std::string>>>& history);
 
 // ---- keeping the current editor when the launcher updates -----------------------------------------------------------------
 
@@ -368,7 +445,6 @@ void DiscardKept(const fs::path& launcherDir, const std::string& version);
 
 // ---- the channel -----------------------------------------------------------------------------------------------------------
 
-enum class Channel { Latest, Lts };
 const char* ChannelName(Channel c);                  ///< "latest" / "lts" (what launcher.cfg stores)
 Channel ParseChannel(std::string_view text);         ///< anything but "lts" is Latest
 struct ChannelDecision {

@@ -287,10 +287,12 @@ create index if not exists gw_security_log_key on public.gw_security_log (key_id
 alter table public.gw_security_log enable row level security;
 revoke all on public.gw_security_log from public, anon, authenticated;
 grant select, insert on public.gw_security_log to service_role;
--- Append-only, the same trigger as admin_log and ac_audit (admin.sql); gw_purge_log is the one way rows leave.
+grant update (user_id, ip) on public.gw_security_log to service_role;   -- emptied when the account is deleted (delete-account)
+-- Append-only, the same trigger as admin_log and ac_audit (admin.sql); gw_purge_log is the one way rows leave, and the
+-- account id and address are the only columns that may be emptied (delete-account does it when the account goes).
 drop trigger if exists gw_security_log_immutable on public.gw_security_log;
 create trigger gw_security_log_immutable before update or delete on public.gw_security_log
-  for each row execute function public.audit_append_only('The gateway security log', 'okay.gw_log_maintenance');
+  for each row execute function public.audit_append_only('The gateway security log', 'okay.gw_log_maintenance', 'user_id', 'ip');
 drop trigger if exists gw_security_log_no_truncate on public.gw_security_log;
 create trigger gw_security_log_no_truncate before truncate on public.gw_security_log
   for each statement execute function public.audit_append_only('The gateway security log', 'okay.gw_log_maintenance');

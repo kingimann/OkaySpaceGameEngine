@@ -207,6 +207,9 @@ select t.ok('more than 20 events at once is refused', t.try($q$select public.gw_
 select t.ok('an unknown kind is refused by the table', t.try($q$select public.gw_log('[{"kind":"made_up"}]')$q$) like '23514:%');
 select t.ok('the log is append-only, even for the service role',
   t.try($q$update public.gw_security_log set detail = 'x'$q$) like '42501:%' and t.try($q$delete from public.gw_security_log$q$) like '42501:%');
+select t.ok('…but an account''s id and address can be emptied (delete-account)',
+  t.try(format($q$update public.gw_security_log set user_id = null, ip = null where user_id = %L$q$, :'A')) = 'ok'
+  and t.try($q$update public.gw_security_log set user_id = '00000000-0000-0000-0000-0000000000a1' where user_id is null$q$) like '42501:%');
 reset role;
 select t.ok('the log is append-only for the database owner too', t.try($q$delete from public.gw_security_log$q$) like '42501:%'
   and t.try($q$truncate public.gw_security_log$q$) like '42501:%');

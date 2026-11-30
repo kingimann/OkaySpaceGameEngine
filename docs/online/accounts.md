@@ -145,6 +145,26 @@ The server must respond:
 The client stores the returned token (not the password) and stays signed in
 across launches until the player signs out.
 
+### Where the sign-in is saved (`session.txt`)
+
+The saved sign-in is `session.txt` in the per-user config folder (`%APPDATA%\OkaySpace` on Windows). The launcher and
+the editor share it. It holds the account name, the access token and the refresh token, so whoever can read it can use
+the account. It is protected on disk:
+
+* **Windows:** the contents are protected with DPAPI, the data protection built into Windows (`CryptProtectData` in
+  crypt32.dll, current-user scope). Only the same Windows user on the same PC can open it; the file is no longer plain
+  text. The file starts with the line `okay-protected-session 1`, then the protected bytes as hex.
+* **Linux and macOS:** the file stays plain text but is owner-only (mode `0600`). It is created that way before anything
+  is written, and an older file with wider permissions is fixed the next time it is read.
+* **Older files** (plain text from earlier versions) still load, and are saved protected the next time the session is
+  saved (sign-in or token refresh).
+* **A protected file that cannot be opened** (another Windows user's, a damaged one, or one copied to another PC) counts
+  as signed out. The program never crashes on it and never logs the token.
+
+Code: `detail::WriteSecretFile` / `ReadSecretFile` in `engine/include/okay/Platform/Account/AccountDetail.hpp`, used by
+`AccountService::SaveSession` and `ReadSessionFile`. This is the operating system's protection, not our own
+cryptography. Tests: `account` (`tests/test_account.cpp`).
+
 ### Authenticated requests and session validation
 
 Once signed in, the client can make **authenticated requests** to your server:

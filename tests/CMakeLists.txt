@@ -112,6 +112,8 @@ if(OKAY_PYTHON)
     add_test(NAME versions_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/versions_index.py --self-test)
     # scripts/dev_index.py maintains dev/versions.json, the list of test builds (the dev channel; docs/release/release_channels.md "Test builds").
     add_test(NAME dev_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/dev_index.py --self-test)
+    # scripts/install_manifest.py writes the per-file list the launcher's "Verify files" checks an install against.
+    add_test(NAME install_manifest COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/install_manifest.py --self-test)
     # scripts/run_windows_tests.py runs the cross-compiled tests on the Windows runner; its self-test includes printing a
     # test's non-ASCII output to a cp1252 console without stopping the run.
     add_test(NAME run_windows_tests_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/run_windows_tests.py --self-test)
@@ -2657,6 +2659,18 @@ if(WIN32)
     target_link_libraries(test_launcher_versions PRIVATE winhttp)   # VersionsNet.cpp downloads through the HTTP seam (WinHTTP)
 endif()
 add_test(NAME launcher_versions COMMAND test_launcher_versions)
+
+# "Verify files" (launcher/InstallVerify.cpp): the per-file list, scanning a fake install (missing, changed, extra, read-only, unreadable,
+# cancel), repairing from a fake server (a bad download refused, temp name then rename, a file in use, cancel), the release zip, user data.
+add_executable(test_install_verify test_install_verify.cpp
+    ${PROJECT_SOURCE_DIR}/launcher/InstallVerify.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)   # (okay::Inflate for the zip)
+target_compile_features(test_install_verify PRIVATE cxx_std_17)
+target_include_directories(test_install_verify PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include
+                           ${PROJECT_SOURCE_DIR}/engine/src/Render)
+target_link_libraries(test_install_verify PRIVATE Threads::Threads okay::crypto)
+add_test(NAME install_verify COMMAND test_install_verify)
 
 # The HTTP seam (NativeFetch.hpp) on WinHTTP against a loopback server, with the curl fallback off: downloads, retries, a size
 # cap, cancel, resume with Range, HEAD, a prefix fetch, a POST. Windows only (the Windows test job runs it).

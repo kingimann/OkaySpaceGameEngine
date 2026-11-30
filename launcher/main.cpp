@@ -12370,6 +12370,16 @@ static const okayversionsui::Host& VersionsHost() {
             if (okl::notify::Post(ev).route == okl::notify::Route::TabOnly) Toast(msg, ok ? 1 : 2);   // switched off: the toast as before
         };
         h.fetchText = [](const std::string& url, std::string& out) { return FetchTextFile(url, out); };
+        h.log = [](const std::string& line) { okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", line); };
+        // "Verify files" replaced the running launcher's own file: the same restart as after a self-update (the helper waits for this
+        // process, checks the new file is this version, and puts the previous one back if it does not start).
+        h.launcherRepaired = [] {
+            const std::string v = LocalVersion();
+            SetUpVers(v, v);
+            RecordSelfUpdate(v, v, true, "");
+            g_upRelaunchNeeded = true;
+            SetState(Up_Updated);
+        };
     }
     if (builtAt == 0 || now - builtAt > 1000) {
         builtAt = now;
@@ -12377,6 +12387,8 @@ static const okayversionsui::Host& VersionsHost() {
         h.currentVersion = LocalVersion();
         h.launcherVersion = OKAY_ENGINE_VERSION;
         h.sources = VersionSources();
+        h.selfExe = SelfProgramPath();
+        { const UpState us = GetState(); h.updateBusy = us == Up_Checking || us == Up_Downloading; }
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
         h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
@@ -13669,6 +13681,7 @@ int main(int argc, char** argv) {
     int tab = RestoreTab(g_lastTab);   // any sidebar page up to the Browser page, never Admin
     if (const char* dt = std::getenv("OKAY_UI_DEMO_TAB")) tab = std::atoi(dt);   // dev screenshot hook
     if (launchArgs.versions) { okayversionsui::RequestPage(launchArgs.version); tab = 15; }
+    if (launchArgs.verify) okayversionsui::RequestVerify(launchArgs.version);   // --verify-files (the editor's Help > Verify Files)
     bool focusSearch = false;     // Ctrl+F jumps to the current tab's search box
     StartupUpdateBegin();   // check at start-up (default on; OKAY_UPDATE_ON_LAUNCH=0 / the Settings toggle turn it off) and show the start-up screen
     if (std::getenv("OKAY_CHAT_DEMO")) g_chatWinOpen = true;   // dev screenshot hook: open the chat
@@ -13966,6 +13979,7 @@ int main(int argc, char** argv) {
                 okayversions::LauncherArgs ha;
                 if (okayversions::TakeHandoff(okayversions::HandoffFile(), (long long)std::time(nullptr), &ha)) {
                     okayversionsui::RequestPage(ha.version);
+                    if (ha.verify) okayversionsui::RequestVerify(ha.version);
                     RestoreLauncher(window);
                 }
             }

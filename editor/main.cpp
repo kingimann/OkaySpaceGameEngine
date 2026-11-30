@@ -6777,6 +6777,10 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
         ConsoleLog("Checking for updates...");
         StartUpdateCheck(true);   // on its own thread; the Engine Update window opens with the answer (main loop)
     }
+    else if (id == "help.verify") {   // the launcher checks the files (it can replace the editor's, which this running editor cannot)
+        const std::string why = oked::OpenLauncherVerifyFiles();
+        ConsoleLog(why.empty() ? std::string("Opened the launcher to verify the files. To repair the editor's own files, close the editor when it asks.") : why);
+    }
     else if (id == "help.bug") {
         ImGui::SetClipboardText((std::string("OkaySpace v") + OKAY_ENGINE_VERSION + okay::testbuild::Suffix(OKAY_ENGINE_VERSION)).c_str());   // so the report can say which version (and that it is a test build)
         g_showCrashLog = true;   // the in-app crash path (no web page: the editor never opens GitHub, owner decision 2026-11-20)

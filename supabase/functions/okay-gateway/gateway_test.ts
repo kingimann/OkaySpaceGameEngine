@@ -374,6 +374,12 @@ test("internal: the signature covers the route, so a request signed for one rout
   assert.equal(s.db.fn("gw_incident_raise")[0].args.p_subject, "ip:198.51.100.9");
 });
 
+test("internal: Python (scripts/gateway_sign.py) and TypeScript sign the same request the same way", async () => {
+  const h = await signInternal("relay", new Uint8Array(32).fill(9), "POST", "/v1/internal/users/state", new URLSearchParams("b=2&a=1"),
+    new TextEncoder().encode('{"user_id":"11111111-1111-4111-8111-111111111111"}'), 1800000000, "nonce-0123456789abcdef");
+  assert.equal(h["x-okay-signature"], "d957bf18385dec3194032a7c73c92baf72b44e6192a78cd9f14b1f3f6d2d5283");   // the same constant as its self-test
+});
+
 // ---- admin ------------------------------------------------------------------------------------------------------------------
 test("admin: rank here, then the database's permission; players and keys never get in; every action logged", async () => {
   const s = setup();

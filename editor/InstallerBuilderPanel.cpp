@@ -18,7 +18,7 @@
 #ifdef OKAY_INSTBUILD_IN_EDITOR
 #include "PainterBridge.hpp"
 namespace oked { extern okay::pb::Renderer* g_sdlRenderer; }   // the editor's renderer (main.cpp), for the preview's pictures
-namespace extide { void RevealInFiles(const std::string& path); }   // the file manager at a folder (main.cpp)
+namespace oked::extide { void RevealInFiles(const std::string& path); }   // the file manager at a folder (main.cpp, inside namespace oked)
 #endif
 
 namespace oked::instbuild {

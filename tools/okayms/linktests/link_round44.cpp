@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <vector>
 
@@ -65,5 +66,24 @@ int main(int argc, char** argv) {
     std::vector<int> only;
     std::merge(none.begin(), none.end(), a, a + 5, std::back_inserter(only));
     CHECK(only.size() == 5 && only[4] == 9);
+
+    // std::filesystem::permissions and equivalent without an error_code (Round 44). Only that the calls are there and
+    // report no error is checked: whether a read-only file can still be opened for writing depends on the user (Wine
+    // run as root writes it anyway). One file named two ways is equivalent to itself, not to another file.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "okayms_r44_perm";
+    fs::create_directories(dir);
+    const fs::path file = dir / "f.txt";
+    const fs::path other = dir / "g.txt";
+    if (FILE* f = std::fopen(file.string().c_str(), "w")) { std::fputs("x", f); std::fclose(f); }
+    if (FILE* f = std::fopen(other.string().c_str(), "w")) { std::fputs("y", f); std::fclose(f); }
+    fs::permissions(file, fs::perms::owner_read);
+    fs::permissions(file, fs::perms::owner_all);
+    CHECK(fs::equivalent(file, dir / "." / "f.txt"));
+    CHECK(!fs::equivalent(file, other));
+    std::error_code ec;
+    fs::permissions(file, fs::perms::owner_all, ec);
+    CHECK(!ec);
+    fs::remove_all(dir, ec);
     TEST_MAIN_RESULT();
 }

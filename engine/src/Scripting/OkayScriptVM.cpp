@@ -1,6 +1,7 @@
 #include "OkayScriptVMInternal.hpp"
 #include "okayscript/detail/Eval.ipp"   // the core's definitions, instantiated below for the engine's value
 #include "okay/Scripting/ScriptHotReload.hpp"
+#include "okayscript/Complete.hpp"
 #include <mutex>
 
 // The OkayScript language itself (parser, syntax tree, interpreter) is the engine-independent core in okayscript/.
@@ -550,6 +551,19 @@ void OkayScriptVM::CarryRuntimeStateFrom(OkayScriptVM& old, HotReloadResult& r) 
     if (!was.timers.empty()) r.dropped.push_back(std::to_string(was.timers.size()) + " timer(s)");
     now.BumpGlobals();
     now.BumpVars();
+}
+
+std::vector<std::string> OkayScriptVM::CompletionsAt(const std::string& source, int line, int column, bool* classMembers) {
+    std::vector<std::string> out;
+    bool cls = false;
+    for (const okayscript::CompletionItem& it : okayscript::CompleteAt(source, line, column)) {
+        out.push_back(it.label);
+        if (it.kind == okayscript::CompletionItem::Kind::Field ||
+            (it.kind == okayscript::CompletionItem::Kind::Method && it.detail.find(" of a text") == std::string::npos))
+            cls = true;
+    }
+    if (classMembers) *classMembers = cls;
+    return out;
 }
 
 OkayScriptVM::OkayScriptVM() : m_impl(std::make_unique<Impl>()) {

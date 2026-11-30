@@ -111,7 +111,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::Line:
                         curLine = in.a;
                         curCol = in.b;
-                        if (debug && debug->Active()) debug->AtLine(*this, in.a, DebugDepth());
+                        if (debug && in.a > 0 && debug->Active()) debug->AtLine(*this, in.a, DebugDepth());   // (line 0: a part with no line of its own)
                         break;
                     case Op::PushNum: bp[sp++].SetNumber(in.f); break;
                     case Op::PushInt: bp[sp++] = detail::MakeInt<V>(c.ints[(std::size_t)in.k]); break;

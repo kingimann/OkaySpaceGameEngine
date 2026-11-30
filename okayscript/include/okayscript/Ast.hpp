@@ -224,6 +224,7 @@ struct NullishAssignExpr : ExprOf<ExprKind::NullishAssign> {
 };
 struct BinaryExpr : ExprOf<ExprKind::Binary> {
     Tok op; ExprPtr l, r;
+    bool postfixUndo = false;   ///< `x++` as a value: (x = x + 1) - 1; as a statement only l runs
     BinaryExpr(Tok o, ExprPtr a, ExprPtr b) : op(o), l(std::move(a)), r(std::move(b)) {}
     std::string Dump() const override;
 };

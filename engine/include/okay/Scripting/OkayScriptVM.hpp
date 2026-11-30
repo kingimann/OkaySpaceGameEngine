@@ -55,6 +55,12 @@ public:
     /// the old code and stop (listed in result.dropped). Registered as OkayScript's state carrier.
     void CarryRuntimeStateFrom(OkayScriptVM& old, HotReloadResult& result);
 
+    /// Autocomplete from the language at a 1-based line and column (the caret, after what was typed):
+    /// okayscript::CompleteAt. The parameters and locals in scope come first, then the file's own functions, classes,
+    /// events and globals, then the keywords; after `obj.` the members of a script class object (`classMembers` is then
+    /// true, and the editor shows only these), else a value's methods. Works on text that does not compile yet.
+    static std::vector<std::string> CompletionsAt(const std::string& source, int line, int column, bool* classMembers = nullptr);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;

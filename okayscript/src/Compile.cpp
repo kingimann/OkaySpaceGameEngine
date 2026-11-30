@@ -475,6 +475,10 @@ private:
 
     /// An expression whose value is not used (a statement, a for loop's step).
     void StepExpression(const Expr& e) {
+        if (e.kind == ExprKind::Binary && static_cast<const BinaryExpr&>(e).postfixUndo) {   // `x++;`: just the assignment
+            StepExpression(*static_cast<const BinaryExpr&>(e).l);
+            return;
+        }
         if (e.kind == ExprKind::Assign && static_cast<const AssignExpr&>(e).plain) {
             auto& a = static_cast<const AssignExpr&>(e);
             Expression(*a.value);

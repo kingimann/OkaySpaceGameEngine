@@ -1260,7 +1260,13 @@ private:
                 std::string name = var->n;
                 auto combined = std::make_unique<BinaryExpr>(
                     bin, std::make_unique<VarExpr>(name), std::make_unique<NumberExpr>(1.0));
-                return std::make_unique<AssignExpr>(name, std::move(combined));
+                // Its value is the one from before (`var j = i++` gives j the old i): the new value with the step
+                // taken back. As a statement (`i++;`, a for loop's step) the compiler drops that part (postfixUndo).
+                auto undo = std::make_unique<BinaryExpr>(bin == Tok::Plus ? Tok::Minus : Tok::Plus,
+                                                         std::make_unique<AssignExpr>(name, std::move(combined)),
+                                                         std::make_unique<NumberExpr>(1.0));
+                undo->postfixUndo = true;
+                return undo;
             }
             if (dynamic_cast<IndexExpr*>(left.get())) {
                 auto* ix = static_cast<IndexExpr*>(left.release());
@@ -1374,6 +1380,7 @@ private:
         // depth so thousands of them are a parse error, not a stack overflow.
         if (m_nesting >= 256) throw ScriptError("parse error: expression nested too deeply", Peek().line, Peek().column);
         struct NestGuard { int& n; explicit NestGuard(int& d) : n(d) { ++n; } ~NestGuard() { --n; } } guard(m_nesting);
+        if (Match(Tok::Plus)) return ParseUnary();   // +x is x
         if (Check(Tok::Minus) || Check(Tok::Not) || Check(Tok::BitNot)) { Tok op = Peek().type; ++m_pos; return std::make_unique<UnaryExpr>(op, ParseUnary()); }
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {

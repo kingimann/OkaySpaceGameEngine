@@ -48,6 +48,9 @@ int main() {
              std::string("[1, 4, 9]\n"));
     CHECK_EQ(Run("print([5, 1, 4].map(x => x + 1).filter(x => x > 2).reduce((a, b) => a + b, 0))"), std::string("11\n"));
 
+    TEST("operators: postfix gives the value from before, prefix the new one, unary plus");
+    CHECK_EQ(Run("var i = 5\nvar j = i++\nvar k = ++i\nvar m = i--\nprint(i, j, k, m, +3, -i)"), std::string("6 5 7 7 3 -6\n"));
+
     TEST("loops and conditions");
     CHECK_EQ(Run("var s = 0\nfor (var i = 0; i < 5; i++) { if (i == 1) continue; if (i == 4) break; s += i }\nprint(s)"),
              std::string("5\n"));

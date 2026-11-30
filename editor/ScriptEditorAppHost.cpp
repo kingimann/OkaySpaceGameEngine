@@ -16,6 +16,7 @@
 #include "okay/Lua/LuaScriptVM.hpp"          // the bound names and members for Lua scripts' completion
 #include "okay/JavaScript/JavaScriptVM.hpp"   // the same for JavaScript
 #include "okay/Scripting/CSharpScriptVM.hpp"  // the same for C# (our own interpreter)
+#include "okay/Scripting/OkayScriptVM.hpp"    // OkayScript's own completion: locals in scope, the file's names, class members
 
 #include <algorithm>
 #include <cctype>
@@ -177,6 +178,11 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
         else if (js) members = okay::JavaScriptVM::CompletionMembers(expr);
         if (cs) members = okay::CSharpScriptVM::CompletionMembers(expr.empty() ? receiver : expr);
         if (cs && members.empty()) members = okay::CSharpScriptVM::CompletionMembers(receiver);
+        if (!lua && !js && !cs && members.empty()) {   // a script class object: its own fields and methods (okayscript::CompleteAt)
+            bool classMembers = false;
+            std::vector<std::string> own = okay::OkayScriptVM::CompletionsAt(text, line, col, &classMembers);
+            if (classMembers) members = std::move(own);
+        }
         if (!lua && !js && members.empty()) {
             members = ScriptMembers(receiver);
             if (members.empty() || expr.find_first_of(".<") != std::string::npos) {
@@ -191,6 +197,10 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
     if (!memberMode) {
         pool = lua ? okay::LuaScriptVM::CompletionNames() : js ? okay::JavaScriptVM::CompletionNames()
              : cs ? okay::CSharpScriptVM::CompletionNames() : ScriptCompletions();
+        if (!lua && !js && !cs) {   // OkayScript: the locals in scope and the file's own names first
+            std::vector<std::string> own = okay::OkayScriptVM::CompletionsAt(text, line, col);
+            pool.insert(pool.begin(), own.begin(), own.end());
+        }
         AddBufferIdentifiers(text.c_str(), pool);
         pluginreg::DocContext ctx;
         ctx.language = language; ctx.text = text; ctx.line = line; ctx.col = col; ctx.word = prefix;

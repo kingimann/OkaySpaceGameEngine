@@ -525,6 +525,14 @@ add_executable(test_script_api_parity test_script_api_parity.cpp)
 target_link_libraries(test_script_api_parity PRIVATE okay::engine)
 add_test(NAME script_api_parity COMMAND test_script_api_parity)
 
+# The OkayEngine script API (docs/scripting/okay_api.md): one scene calling every area from OkayScript and a visual
+# script, cross-language messages (OkayScript, Lua, JavaScript, the typed language, visual scripts), every entry bound,
+# removed names refused with line and column, old graph node tokens still load.
+add_executable(test_okay_api test_okay_api.cpp)
+target_link_libraries(test_okay_api PRIVATE okay::engine)
+target_include_directories(test_okay_api PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)
+add_test(NAME okay_api COMMAND test_okay_api)
+
 add_executable(test_script_events test_script_events.cpp)
 target_link_libraries(test_script_events PRIVATE okay::engine)
 add_test(NAME script_events COMMAND test_script_events)

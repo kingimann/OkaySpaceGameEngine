@@ -13,7 +13,7 @@ int main() {
         Scene s("Tw"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Mover");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_move(5, 3, 1.0, \"out_quad\"); }\n");
+            "function on_start() { tween_move(5, 3, 1.0, \"out_quad\"); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);   // 1.5s, past the 1s tween
         CHECK_NEAR(go->transform->localPosition.x, 5.0f, 0.05f);
@@ -25,7 +25,7 @@ int main() {
         Scene s("TwDone"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Mover");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_move(5, 0, 1.0, \"linear\", \"done\"); }\n"
+            "function on_start() { tween_move(5, 0, 1.0, \"linear\", \"done\"); }\n"
             "function done() { set_y(9); }\n");
         s.Start();
         s.Update(0.1f);
@@ -39,7 +39,7 @@ int main() {
         Scene s("TwJump"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Coin");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_jump(4, 1, 3, 1.0); }\n");
+            "function on_start() { tween_jump(4, 1, 3, 1.0); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);
         CHECK_NEAR(go->transform->localPosition.x, 4.0f, 0.05f);
@@ -51,7 +51,7 @@ int main() {
         Scene s("TwPath"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Walker");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_path(1.0, 2, 0, 2, 2, 0, 2); }\n");
+            "function on_start() { tween_path(1.0, 2, 0, 2, 2, 0, 2); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);
         CHECK_NEAR(go->transform->localPosition.x, 0.0f, 0.05f);
@@ -64,7 +64,7 @@ int main() {
         GameObject* go = s.CreateGameObject("Slide");
         go->transform->localPosition = {1, 1, 0};
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_move_by(3, 0, 1.0); }\n");
+            "function on_start() { tween_move_by(3, 0, 1.0); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);
         CHECK_NEAR(go->transform->localPosition.x, 4.0f, 0.05f);   // 1 + 3
@@ -77,7 +77,7 @@ int main() {
         GameObject* go = s.CreateGameObject("Score");
         go->AddComponent<TextRenderer>();
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_number(0, 100, 1.0, \"Score: \"); }\n");
+            "function on_start() { tween_number(0, 100, 1.0, \"Score: \"); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);
         CHECK(go->GetComponent<TextRenderer>()->text == "Score: 100");
@@ -88,7 +88,7 @@ int main() {
         Scene s("TwRotScale"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Obj");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_scale_xy(3, 5, 1.0); }\n");
+            "function on_start() { tween_scale_xy(3, 5, 1.0); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);
         CHECK_NEAR(go->transform->localScale.x, 3.0f, 0.05f);
@@ -103,7 +103,7 @@ int main() {
         auto* pn = go->AddComponent<UIPanel>();
         pn->position = {0, 0}; pn->size = {10, 10};
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_ui_move(200, 100, 1.0); tween_ui_size(300, 80, 1.0); }\n");
+            "function on_start() { tween_ui_move(200, 100, 1.0); tween_ui_size(300, 80, 1.0); }\n");
         s.Start();
         for (int i = 0; i < 15; ++i) s.Update(0.1f);
         CHECK_NEAR(pn->position.x, 200.0f, 0.5f);
@@ -118,7 +118,7 @@ int main() {
         GameObject* go = s.CreateGameObject("Shaker");
         go->transform->localPosition = {2, 2, 0};
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() { tween_shake(1.0, 0.5); }\n");
+            "function on_start() { tween_shake(1.0, 0.5); }\n");
         s.Start();
         for (int i = 0; i < 10; ++i) s.Update(0.1f);   // past the 0.5s shake
         CHECK_NEAR(go->transform->localPosition.x, 2.0f, 0.001f);
@@ -133,7 +133,7 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         sc->LoadSource(
             "var saved = 0; var existed = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  saved = save_game(\"utest\");\n"
             "  existed = save_exists(\"utest\");\n"
             "}\n");
@@ -362,7 +362,7 @@ int main() {
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         ctrl->LoadSource(
             "var read = 0; var pick = \"\";\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  ui_set_slider(\"Vol\", 0.8);\n"
             "  read = ui_slider_value(\"Vol\");\n"
             "  ui_set_toggle(\"Mute\", 1);\n"

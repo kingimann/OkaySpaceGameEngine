@@ -15,7 +15,7 @@ int main() {
         cc->size = {1, 1};
         cc->isTrigger = true;
         auto* sc = coin->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function on_trigger() { destroy(); }"));
+        CHECK(sc->LoadSource("function on_overlap_begin() { destroy(); }"));
 
         GameObject* player = scene.CreateGameObject("Player");
         player->AddComponent<BoxCollider2D>()->size = {1, 1}; // overlaps coin at origin
@@ -35,8 +35,8 @@ int main() {
         auto* sc = a->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var entered = 0; var exited = 0;\n"
-            "function on_trigger_enter() { entered = entered + 1; }\n"
-            "function on_trigger_exit() { exited = exited + 1; }"));
+            "function on_overlap_begin() { entered = entered + 1; }\n"
+            "function on_overlap_end() { exited = exited + 1; }"));
         GameObject* b = scene.CreateGameObject("B");
         b->AddComponent<BoxCollider2D>()->size = {1, 1}; // overlaps A at origin
 
@@ -63,7 +63,7 @@ int main() {
         auto* sc = obj->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var downs = 0; var clicks = 0;\n"
-            "function on_mouse_down() { downs = downs + 1; }\n"
+            "function on_pointer_press() { downs = downs + 1; }\n"
             "function on_click() { clicks = clicks + 1; }"));
         scene.Start();
 
@@ -81,7 +81,7 @@ int main() {
         GameObject* a = scene.CreateGameObject("A");
         a->AddComponent<BoxCollider2D>()->isTrigger = true;
         a->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function update(d) { }");
+            "function on_update(d) { }");
         GameObject* b = scene.CreateGameObject("B");
         b->AddComponent<BoxCollider2D>();
         scene.Start();

@@ -24,7 +24,7 @@ struct SceneHost : okayscript::BasicHost<V> {
     okay::Vec3 position{1, 2, 3};
     bool ReadName(okayscript::BasicRuntime<V>&, const std::string& name, V& out) override {
         if (name == "transform.position") { out = V{position}; return true; }
-        if (name == "Time.deltaTime") { out = V{0.5f}; return true; }
+        if (name == "Okay.Time.delta()") { out = V{0.5f}; return true; }
         return false;
     }
     bool WriteName(okayscript::BasicRuntime<V>&, const std::string& name, const V& v) override {
@@ -58,7 +58,7 @@ int main() {
     Check(r == "(1, 2, 2) (2, 4, 4) (2, 4, 4) (2, 3, 3) 3 1 (-1, -2, -2)\n", "vector maths on VsValue", r);
     r = run("print(v == Vector3(1, 2, 2), v != Vector3(1, 2, 2), v / 0)");
     Check(r == "true false (0, 0, 0)\n", "vector equality and division by zero", r);
-    r = run("var p = transform.position\ntransform.position = p + Vector3(0, 0, 1)\ntransform.position.x = 9\nprint(transform.position, Time.deltaTime)");
+    r = run("var p = transform.position\ntransform.position = p + Vector3(0, 0, 1)\ntransform.position.x = 9\nprint(transform.position, Okay.Time.delta())");
     Check(r == "(9, 2, 4) 0.5\n", "host names read and written", r);
     Check(host.position.x == 9 && host.position.z == 4, "host state changed", r);
     r = run("var n = 16777217\nprint(n, 7 / 2, 1 / 0, \"a\" + 1)");

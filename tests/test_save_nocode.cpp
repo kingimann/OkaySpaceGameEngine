@@ -362,7 +362,7 @@ int main() {
             CHECK(SceneSerializer::LoadFromFile(s, levelFile.string(), &err));
             GameObject* host = s.CreateGameObject("ScriptHost");
             host->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-                "function start() {\n"
+                "function on_start() {\n"
                 "  game_save(\"slot_s\", \"From script\");\n"
                 "  ui_probe = game_slot_exists(\"slot_s\") + game_slot_exists(\"nope\") * 10;\n"
                 "  label = game_slot_label(\"slot_s\");\n"
@@ -390,7 +390,7 @@ int main() {
             Frames(s, 1);
             CHECK(GameSaves::Save(s, "slot_s", "with host", &err));
             h->transform->localPosition = Vec3{0, 0, 0};
-            h->AddComponent<ScriptComponent>("okayscript")->LoadSource("function start() { loaded = game_load(\"slot_s\") }\n");
+            h->AddComponent<ScriptComponent>("okayscript")->LoadSource("function on_start() { loaded = game_load(\"slot_s\") }\n");
             Frames(s, 5);
             CHECK(s.Find("Host") && Near(s.Find("Host")->transform->localPosition, Vec3{1, 2, 3}));
             GameSaves::Delete("slot_s");

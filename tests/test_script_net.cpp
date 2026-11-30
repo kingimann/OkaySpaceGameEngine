@@ -12,16 +12,16 @@ int main() {
 
     const char* hostSrc =
         "var got = \"\";\n"
-        "function start() { net_name(\"Host\"); net_host(45055); }\n"
-        "function update(d) {\n"
+        "function on_start() { net_name(\"Host\"); net_host(45055); }\n"
+        "function on_update(d) {\n"
         "  while (net_poll()) {\n"
         "    if (net_msg_channel() == \"ping\") { got = net_msg_data(); }\n"
         "  }\n"
         "}\n";
     const char* clientSrc =
         "var sent = 0;\n"
-        "function start() { net_name(\"Client\"); net_join(\"127.0.0.1\", 45055); }\n"
-        "function update(d) {\n"
+        "function on_start() { net_name(\"Client\"); net_join(\"127.0.0.1\", 45055); }\n"
+        "function on_update(d) {\n"
         "  if (net_is_client() == 1 && net_id() > 0 && sent == 0) {\n"
         "    net_send(\"ping\", \"hello\"); sent = 1;\n"
         "  }\n"
@@ -72,7 +72,7 @@ int main() {
     {
         const char* mmSrc =
             "var hostId = \"x\"; var found = -1; var firstName = \"y\";\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  hostId = mm_host(\"My Game\", \"127.0.0.1\", 45000, 8, \"arena\");\n"
             "  found = mm_refresh(\"arena\");\n"
             "  firstName = mm_name(0);\n"

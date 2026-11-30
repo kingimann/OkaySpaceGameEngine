@@ -10,6 +10,15 @@
 >
 > **Last checked:** 2026-11-29 (file and function names, entry count in `ScriptApiCore.cpp`: 31).
 
+## The OkayEngine API in this table (2026-11-30)
+
+Every `Okay.<Area>.<name>` function ([okay_api.md](okay_api.md)) is an entry of this table too. They are not written
+by hand here: `scripts/okay_api.json` describes them and `python3 scripts/gen_script_bindings.py` writes
+`engine/src/Scripting/OkayApiGenerated.cpp`, which adds them with `area`, `apiName` and `engineCall` set. Their C++
+bodies are `okayapi::<Area><Name>` in `engine/src/Scripting/OkayApi_*.cpp`. New engine functions for scripts go there,
+not into the older snake_case list below. The entry kinds gained `Object` (an object reference or name), `List` and
+`Any`.
+
 ## Why
 
 Before this, each script language had its own hand-written list of engine functions:

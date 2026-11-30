@@ -19,8 +19,8 @@ int main() {
         // start positions the camera; update nudges it and reads values back
         // (onto the director's own transform so the test can observe them).
         CHECK(sc->LoadSource(
-            "function start() { set_cam(3, 4); set_cam_zoom(8); }\n"
-            "function update(dt) { move_cam(1, 0); set_x(cam_x()); set_y(cam_zoom()); }\n"));
+            "function on_start() { set_cam(3, 4); set_cam_zoom(8); }\n"
+            "function on_update(dt) { move_cam(1, 0); set_x(cam_x()); set_y(cam_zoom()); }\n"));
         scene.Start();
         CHECK(scene.mainCamera == cam);
         CHECK_NEAR(camObj->transform->localPosition.x, 3.0f, 0.001f);
@@ -42,7 +42,7 @@ int main() {
 
         GameObject* turret = scene.CreateGameObject("Turret");
         auto* sc = turret->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { look_at(\"Target\"); }"));
+        CHECK(sc->LoadSource("function on_start() { look_at(\"Target\"); }"));
         scene.Start();
 
         // Facing +Y means a +90 deg Z rotation: local +X (Right) now points +Y.
@@ -60,7 +60,7 @@ int main() {
         GameObject* d = scene.CreateGameObject("D");
         auto* sc = d->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_bg(0.1, 0.2, 0.3); set_x(screen_w()); set_y(screen_h()); }"));
+            "function on_start() { set_bg(0.1, 0.2, 0.3); set_x(screen_w()); set_y(screen_h()); }"));
         scene.Start();
         CHECK_NEAR(cam->backgroundColor.r, 0.1f, 0.01f);
         CHECK_NEAR(cam->backgroundColor.b, 0.3f, 0.01f);
@@ -84,7 +84,7 @@ int main() {
         GameObject* hero = scene.CreateGameObject("Hero");   // at origin, no tag
         auto* sc = hero->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {"
+            "function on_start() {"
             "  set_x(count_tag(\"enemy\"));"             // 3
             "  if (nearest_tag(\"enemy\") == \"Near\") { set_y(1); }"
             "}"));

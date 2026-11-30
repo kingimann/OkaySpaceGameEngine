@@ -108,8 +108,8 @@ int main() {
         GameObject* go = scene.CreateGameObject("Hero");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         const char* src = R"SCRIPT(
-            function start() { set_pos(0, 0); }
-            function update(d) { move(2 * d, 0); }   // 2 units/sec to the right
+            function on_start() { set_pos(0, 0); }
+            function on_update(d) { move(2 * d, 0); }   // 2 units/sec to the right
         )SCRIPT";
         std::string err;
         bool ok = sc->LoadSource(src, &err);
@@ -186,7 +186,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Mover");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         const char* src = R"SCRIPT(
-            function start() {
+            function on_start() {
                 var total = 0;
                 for (var i = 1; i <= 4; i += 1) { total += i; }  // 10
                 set_x(total);
@@ -541,7 +541,7 @@ int main() {
         Log::sink = [&errs](Log::Level l, const std::string& m) { if (l >= Log::Level::Error) errs.push_back(m); };
         auto vm = CreateScriptVM("okayscript");
         std::string err;
-        CHECK(vm->Load("int F(int n){return F(n+1)+1;} void Start(){F(0);}", &err));
+        CHECK(vm->Load("int F(int n){return F(n+1)+1;} void on_start(){F(0);}", &err));
         vm->CallStart();
         bool reported = false;
         for (auto& e : errs) if (e.find("too deeply") != std::string::npos) reported = true;

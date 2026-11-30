@@ -610,7 +610,7 @@ int main(int argc, char** argv) {
         GameObject* go = s.CreateGameObject("Box");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var calls = 0; var a = 0; var b = 0; var killed = 0; var paused = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  a = tween_loops(tween_scale(2, 1.0, \"linear\"), -1, \"yoyo\");\n"
             "  tween_tag(a, \"menu\");\n"
             "  b = tween_move(6, 0, 3.0, \"linear\");\n"
@@ -655,7 +655,7 @@ int main(int argc, char** argv) {
         GameObject* go = s.CreateGameObject("Box");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var hits = 0; var ticks = 0;\n"
-            "function start() { after(sqrt(0 - 1), \"hit\"); after(0 - 5, \"hit\"); every(sqrt(0 - 1), \"tick\"); }\n"
+            "function on_start() { after(sqrt(0 - 1), \"hit\"); after(0 - 5, \"hit\"); every(sqrt(0 - 1), \"tick\"); }\n"
             "function hit() { hits = hits + 1; }\n"
             "function tick() { ticks = ticks + 1; }\n");
         auto* sc = go->GetComponent<ScriptComponent>();

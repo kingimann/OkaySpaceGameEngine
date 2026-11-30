@@ -433,7 +433,7 @@ int main() {
         GameObject* host = scene.CreateGameObject("Host");
         std::string err;
         CHECK(host->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  begin_display_confirm();\n"
             "  set_display_mode(\"full screen\");\n"
             "  set_monitor(\"living room\");\n"

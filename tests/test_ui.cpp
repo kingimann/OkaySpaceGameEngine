@@ -151,7 +151,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Bar");
         auto* pb = go->AddComponent<UIProgressBar>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_progress(0.25); }"));
+        CHECK(sc->LoadSource("function on_start() { set_progress(0.25); }"));
         scene.Start();
         CHECK_NEAR(pb->value, 0.25f, 0.001f);
     }
@@ -436,7 +436,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Btn");
         go->AddComponent<UIButton>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_interactable(false); }"));
+        CHECK(sc->LoadSource("function on_start() { set_interactable(false); }"));
         scene.Start();
         CHECK(go->GetComponent<UIButton>()->interactable == false);
     }

@@ -26,7 +26,7 @@ int main() {
     GameObject* go = s.CreateGameObject("Logic");
     auto* sc = go->AddComponent<ScriptComponent>("okayscript");
     sc->LoadSource(
-        "function start() {\n"
+        "function on_start() {\n"
         "  account_register(\"player1\", \"s3cret!\");\n"
         "  account_logout();\n"
         "  account_login(\"player1\", \"wrong\");\n"   // fails, sets account_error()
@@ -55,7 +55,7 @@ int main() {
     GameObject* go2 = s.CreateGameObject("Logic2");
     auto* sc2 = go2->AddComponent<ScriptComponent>("okayscript");
     sc2->LoadSource(
-        "function start() {\n"
+        "function on_start() {\n"
         "  account_verify();\n"
         "  account_get(\"/profile\");\n"
         "  cloud_save(\"slot1\", \"level=3\");\n"   // no-ops on local backend

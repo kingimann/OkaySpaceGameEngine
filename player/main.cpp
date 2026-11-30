@@ -77,13 +77,14 @@
 #include "GameContent.hpp"         // optional downloaded game content (off unless a content URL is configured; docs/release/content_delivery.md)
 #include "GameContentValidators.hpp"  // graph / script checks for downloaded scripts
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
 #include "okay/Platform/Lifecycle.hpp"       // the app lifecycle events: pause, save on suspend, resume
 #include "okay/Platform/Mobile.hpp"          // the lifecycle and screen events into DeviceStatus and the scripts
 #include "okay/Platform/MobilePower.hpp"     // battery saving on a phone or tablet
 #include "okay/Platform/MobileSettings.hpp"  // the mobile_* lines of game.okayconfig
 #include "okay/Scene/SceneDeviceEvents.hpp"  // on_application_pause, on_low_memory, on_permission_result to the scripts
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
 #include "WebPlayer.hpp"   // platform/web: the IndexedDB save folder and the prefs write timing (the page side is okay_web.js)
 // The page (platform/web/okay_web.js) calls this when it is hidden or closed: write the prefs now, then it stores the saves.
 static std::function<void()> g_webFlush;

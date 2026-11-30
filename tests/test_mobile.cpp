@@ -287,10 +287,10 @@ static void SettingsTests() {
     m::ResetSession();
 
     RUN_SUITE("mobile settings travel in project.okayproj");
-    ProjectSettings ps; ps.mobile = a;
-    ProjectSettings back; ParseProjectSettings(back, WriteProjectSettings(ps));
+    oked::ProjectSettings ps; ps.mobile = a;
+    oked::ProjectSettings back; oked::ParseProjectSettings(back, oked::WriteProjectSettings(ps));
     CHECK(back.mobile == a);
-    ProjectSettings plain; CHECK(WriteProjectSettings(plain).find("mobile_") == std::string::npos);
+    oked::ProjectSettings plain; CHECK(oked::WriteProjectSettings(plain).find("mobile_") == std::string::npos);
 }
 
 static void PowerTests() {

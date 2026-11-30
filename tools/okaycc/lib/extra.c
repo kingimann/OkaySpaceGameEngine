@@ -255,9 +255,7 @@ double atof(char *s) { return strtod(s, 0); }
 long syscall(long n, long a, long b, long c);
 static char gEnv[65536];
 static int gEnvLen = -1;
-char *getenv(char *name) {
-    int i;
-    int k;
+static void envLoad(void) {
     long fd;
     long r;
     if (gEnvLen < 0) {
@@ -274,6 +272,11 @@ char *getenv(char *name) {
         }
         gEnv[gEnvLen] = 0;
     }
+}
+char *getenv(char *name) {
+    int i;
+    int k;
+    envLoad();
     i = 0;
     while (i < gEnvLen) {
         k = 0;
@@ -282,6 +285,54 @@ char *getenv(char *name) {
         while (i < gEnvLen && gEnv[i] != 0) i = i + 1;
         i = i + 1;
     }
+    return 0;
+}
+
+/* setenv and unsetenv (POSIX <stdlib.h>): change the copy of the environment getenv reads (the
+ * buffer above). A name that is empty or holds '=' is EINVAL (22); no room is ENOMEM (12). The
+ * process's own environment block (what a child process would get) is not changed. */
+int *__okay_errno(void);
+int unsetenv(char *name) {
+    int i;
+    int k;
+    int n;
+    int len;
+    if (!name || !name[0]) { *__okay_errno() = 22; return -1; }
+    for (k = 0; name[k]; k = k + 1)
+        if (name[k] == '=') { *__okay_errno() = 22; return -1; }
+    envLoad();
+    i = 0;
+    while (i < gEnvLen) {
+        len = 0;
+        while (i + len < gEnvLen && gEnv[i + len] != 0) len = len + 1;
+        k = 0;
+        while (name[k] != 0 && gEnv[i + k] == name[k]) k = k + 1;
+        if (name[k] == 0 && gEnv[i + k] == '=') {
+            for (n = i; n + len + 1 <= gEnvLen; n = n + 1) gEnv[n] = gEnv[n + len + 1];
+            gEnvLen = gEnvLen - (len + 1);
+            continue;
+        }
+        i = i + len + 1;
+    }
+    return 0;
+}
+int setenv(char *name, char *value, int overwrite) {
+    int k;
+    int v;
+    if (!name || !name[0]) { *__okay_errno() = 22; return -1; }
+    for (k = 0; name[k]; k = k + 1)
+        if (name[k] == '=') { *__okay_errno() = 22; return -1; }
+    if (getenv(name) && !overwrite) return 0;
+    unsetenv(name);
+    v = 0;
+    while (value && value[v]) v = v + 1;
+    if (gEnvLen + k + v + 2 >= 65535) { *__okay_errno() = 12; return -1; }
+    for (int q = 0; q < k; q = q + 1) gEnv[gEnvLen + q] = name[q];
+    gEnv[gEnvLen + k] = '=';
+    for (int q = 0; q < v; q = q + 1) gEnv[gEnvLen + k + 1 + q] = value[q];
+    gEnv[gEnvLen + k + 1 + v] = 0;
+    gEnvLen = gEnvLen + k + v + 2;
+    gEnv[gEnvLen] = 0;
     return 0;
 }
 

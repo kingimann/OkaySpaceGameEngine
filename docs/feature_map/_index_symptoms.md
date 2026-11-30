@@ -425,11 +425,13 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an old C# script does nothing and the Console says the language is no longer supported | [13.3](13-scripting.md#133-lua-scripts-our-own-interpreter-and-the-removed-c-mono-backend) Lua scripts (our own interpreter) and the removed C# (Mono) backend |
 | an old client can't join a server with replay protection | [39.2](39-security-anticheat.md#392-transport-security-encryption-replay-protection-sealed-join-host-keys) Transport security: encryption, replay protection, sealed join, host keys |
 | an old object with Actions behaves differently in the graph | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
+| an old Windows SDK | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | an option has no effect | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
 | an overlay is reported as an unknown module | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
 | an RPC is ignored (rate limited) | [16.11](16-networking.md#1611-rpc-syncvars-spawning-and-chat) RPC, SyncVars, spawning and chat |
 | an update never finishes | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | Android export gives no APK | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
+| Android shows "managed by the Android tools | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | animations are set by typing frame paths | [43.3](43-proposals.md#433-sprite-animation-tools) Sprite animation tools |
 | Apply bakes the wrong modifier | [3.3](03-modeling-import.md#33-modifiers) Modifiers |
 | Apply overwrote things I did not mean to | [21.4](20-35-planned.md#214-overrides) Overrides |
@@ -749,6 +751,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | messages missing or duplicated | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | metal looks like plastic | [26.4](20-35-planned.md#264-pbr) PBR |
 | MinGW configure can't find windres | [41.2](41-build-tools-infra.md#412-cmake-modules-windows-resources-and-toolchain) CMake modules, Windows resources and toolchain |
+| MinGW on PATH is 32-bit | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | minimap shows nothing or the wrong area | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
 | missing translation shows the key | [31.1](20-35-planned.md#311-translation-tables) Translation tables |
 | model dark, inside out or without textures | [2.2](02-rendering-world.md#22-materials-and-textures) Materials and textures |
@@ -1254,6 +1257,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the wrong camera renders after switching | [2.10](02-rendering-world.md#210-cameras-and-the-camera-stack) Cameras and the camera stack |
 | the wrong clip plays or two clips fight | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | the wrong widget gets the click | [12.12](12-ingame-ui.md#1212-ui-input-focus-and-navigation) UI input, focus and navigation |
+| the Xbox export says Visual Studio is missing | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | This installer has no files to install from | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | this wire can't work | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
 | thousands of objects drawn behind a wall | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
@@ -1346,6 +1350,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | where do I get the headers to build a plugin | [24.4](20-35-planned.md#244-plugin-sdk) Plugin SDK |
 | where does the launcher talk to Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | which engine files does our compiler not compile yet | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
+| which tools do I need to export for Web? | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | which UI should I use | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | wind does not move particles | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | window size ignored in the built game | [25.2](20-35-planned.md#252-project-settings) Project settings |

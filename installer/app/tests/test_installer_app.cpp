@@ -18,6 +18,8 @@
 #include "okayinstall/app/Program.hpp"
 #include "okayinstall/app/Session.hpp"
 #include "okayinstall/app/Source.hpp"
+#include "okayinstall/app/ToolsModel.hpp"
+#include "okayinstall/sdk/Host.hpp"
 
 using namespace okayinstall;
 using namespace okayinstall::app;
@@ -811,6 +813,68 @@ void TestModel() {
     CHECK(std::string(PageName(Page::Recovery)) == "recovery" && std::string(PhaseText(Phase::Getting)) == "Getting the files");
 }
 
+// Stage 5: --sdks on the command line, and the Development tools page's state.
+void TestSdksArgsAndToolsModel() {
+    Options o;
+    std::string err;
+    CHECK(ParseArgs({"--sdks"}, o, err) && o.action == Action::Sdks && !o.json && o.sdkTargets == 0);
+    CHECK(ParseArgs({"--sdks", "--json", "--details", "--targets", "web,Android"}, o, err) && o.json && o.details &&
+          o.sdkTargets == (sdk::kWeb | sdk::kAndroid));
+    CHECK(ToArgs(o) == std::vector<std::string>({"--sdks", "--json", "--details", "--targets", "web,android"}));
+    CHECK(ParseArgs({"--quiet", "--sdks"}, o, err));
+    CHECK(!ParseArgs({"--json"}, o, err) && err.find("only for --sdks") != std::string::npos);
+    CHECK(!ParseArgs({"--install", "--targets", "web"}, o, err));
+    CHECK(!ParseArgs({"--sdks", "--targets", "ios"}, o, err) && err.find("ios") != std::string::npos);
+    CHECK(!ParseArgs({"--sdks", "--targets"}, o, err));
+    CHECK(!ParseArgs({"--sdks", "--list"}, o, err));
+    CHECK(UsageText().find("--sdks") != std::string::npos);
+
+    const fs::path dir = fs::temp_directory_path() / ("okayinstall-tools-" + RandomTag());
+    ToolsModel m;
+    m.Start(dir);
+    CHECK(m.targets() == sdk::kWindows && m.WantsCheck() && !m.HasReport());
+    CHECK(m.TakeCheck() == sdk::kWindows && !m.WantsCheck());
+    std::string why;
+    CHECK(m.SetTarget(sdk::kXbox, true, why) && m.WantsCheck() && m.Has(sdk::kXbox));
+    CHECK(m.SetTarget(sdk::kWindows, false, why) && m.targets() == sdk::kXbox);
+    ToolsModel again;
+    again.Start(dir);
+    CHECK(again.targets() == sdk::kXbox);   // saved in <user data>/OkayInstaller/dev_targets.json
+    // A row's words and buttons.
+    sdk::Row r;
+    r.id = "gdk";
+    r.best.state = sdk::State::Found;
+    r.best.version = "241000";
+    r.best.getUrl = "https://github.com/microsoft/GDK";
+    CHECK(ToolsModel::StateText(r) == "Detected 241000" && ToolsModel::GetLabel(r) == "Official page" && ToolsModel::Tone(r) == 0);
+    r.best.state = sdk::State::Missing;
+    r.required = true;
+    CHECK(ToolsModel::StateText(r) == "Not detected" && ToolsModel::Tone(r) == 0);   // never "something to do"
+    r.id = "msvc";
+    r.best.version = "";
+    r.best.getUrl = "https://visualstudio.microsoft.com/visual-cpp-build-tools/";
+    CHECK(ToolsModel::StateText(r) == "Missing" && ToolsModel::GetLabel(r) == "Get it" && ToolsModel::Tone(r) == 1);
+    r.required = false;
+    CHECK(ToolsModel::Tone(r) == 0);   // optional: not a thing to do
+    r.best.state = sdk::State::TooOld;
+    r.best.version = "14.29.30133";
+    CHECK(ToolsModel::StateText(r) == "Too old (14.29.30133)");
+    r.best.state = sdk::State::Found;
+    r.best.version = "14.40.33807";
+    CHECK(ToolsModel::StateText(r) == "Found 14.40.33807" && ToolsModel::GetLabel(r).empty());
+    r.best.managedBy = "android-tools";
+    CHECK(ToolsModel::StateText(r) == "Managed by the Android tools" && ToolsModel::Tone(r) == 2);
+    sdk::TargetResult t;
+    t.target = sdk::kWeb;
+    t.summary = "Ready.";
+    CHECK(ToolsModel::TargetLine(t) == "Web: Ready.");
+    // The program's own check on this (Linux) machine answers for every target.
+    const sdk::Report rep = CheckDevelopmentTools(dir, sdk::kAllTargets);
+    CHECK(rep.perTarget.size() == 4);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 void TestExitCodes() {
     OpReport r;
     r.outcome = Outcome::Ok;
@@ -846,6 +910,7 @@ int main() {
     TestPauseResumeCancel();
     TestCrashRecovery();
     TestModel();
+    TestSdksArgsAndToolsModel();
     TestExitCodes();
     std::error_code ec;
     fs::remove_all(g_base, ec);

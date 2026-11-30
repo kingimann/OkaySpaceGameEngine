@@ -129,6 +129,12 @@ struct Type {
     // overloads, specializations and mangling ('a', 'x', 'y') tell them apart.
     bool signedChar = false;
     bool longLong = false;
+    // A Pointer to void that is std::nullptr_t, decltype(nullptr) ([basic.fundamental] p16): a type
+    // of its own (overloads, deduction, mangling "Dn"), the size and value of a null pointer, and
+    // converted to every pointer type ([conv.ptr] p1).
+    bool nullT = false;
+    // A class declared with alignas(..) ([dcl.align]): its alignment is at least this many bytes.
+    int alignAs = 0;
     std::vector<Param> params;
     // Class facts (Itanium C++ ABI layout of a single-inheritance class).
     std::string base;                // tag of the one base class, or empty
@@ -407,6 +413,7 @@ std::string instFuncName(const std::string& tmpl, const TemplateSig& sig, const 
 int memberOffset(const std::string& tag, const std::string& field);
 // The size of a scalar type or a finished class, or 0 when it is not known yet.
 int typeSize(const Type& t);
+int typeAlign(const Type& t);  // alignof ([expr.alignof]), as laid out (lower.cpp)
 
 // parser.cpp
 Tu frontEnd(std::vector<Token> toks, Diagnostics& diags);

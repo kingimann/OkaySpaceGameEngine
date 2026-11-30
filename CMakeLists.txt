@@ -311,6 +311,8 @@ if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)   # (the web build has no installs)
     add_subdirectory(installer/core)
     # The Windows backend (stage 2): pure decisions on every platform, Win32 calls on Windows only.
     add_subdirectory(installer/windows)
+    # The SDK and dependency manager (stage 5): providers that detect development tools and point to their official pages.
+    add_subdirectory(installer/sdk)
 endif()
 
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)

@@ -5,6 +5,7 @@
 
 #include "okay/Core/StringUtil.hpp"
 #include "okayinstall/Common.hpp"
+#include "okayinstall/sdk/Sdk.hpp"   // ParseTargets (--targets)
 
 namespace okayinstall::app {
 
@@ -25,6 +26,7 @@ const char* ActionName(Action a) {
         case Action::Uninstall: return "uninstall";
         case Action::Recover: return "recover";
         case Action::List: return "list";
+        case Action::Sdks: return "sdks";
         case Action::None: break;
     }
     return "";
@@ -76,7 +78,7 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
     o = Options();
     std::set<std::string> seen;
     auto setAction = [&](Action a, const std::string& flag) {
-        if (o.action != Action::None) { err = "only one of --install, --modify, --repair, --verify, --update, --uninstall, --recover and --list may be given (" + flag + ")"; return false; }
+        if (o.action != Action::None) { err = "only one of --install, --modify, --repair, --verify, --update, --uninstall, --recover, --list and --sdks may be given (" + flag + ")"; return false; }
         o.action = a;
         return true;
     };
@@ -104,6 +106,14 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
         else if (a == "--update") { if (!setAction(Action::Update, a)) return false; }
         else if (a == "--uninstall") { if (!setAction(Action::Uninstall, a)) return false; }
         else if (a == "--list") { if (!setAction(Action::List, a)) return false; }
+        else if (a == "--sdks") { if (!setAction(Action::Sdks, a)) return false; }
+        else if (a == "--json") o.json = true;
+        else if (a == "--details") o.details = true;
+        else if (a == "--targets") {
+            if (!value(v)) return false;
+            std::string terr;
+            if (!sdk::ParseTargets(v, o.sdkTargets, terr)) { err = "--targets: " + terr; return false; }
+        }
         else if (a == "--recover") {
             if (!setAction(Action::Recover, a) || !value(v)) return false;
             const std::string l = okay::str::LowerAscii(v);
@@ -161,7 +171,8 @@ bool ParseArgs(const std::vector<std::string>& args, Options& o, std::string& er
     const bool needsDir = o.action == Action::Modify || o.action == Action::Repair || o.action == Action::Verify ||
                           o.action == Action::Update || o.action == Action::Uninstall;
     if (o.quiet && needsDir && o.dir.empty()) { err = std::string("--") + ActionName(o.action) + " --quiet needs --dir <the install's folder>"; return false; }
-    if (o.quiet && o.action == Action::None && !o.help && !o.version) { err = "--quiet needs an action (--install, --modify, --repair, --verify, --update, --uninstall, --recover or --list)"; return false; }
+    if (o.quiet && o.action == Action::None && !o.help && !o.version) { err = "--quiet needs an action (--install, --modify, --repair, --verify, --update, --uninstall, --recover, --list or --sdks)"; return false; }
+    if ((o.json || o.details || o.sdkTargets) && o.action != Action::Sdks) { err = "--json, --details and --targets are only for --sdks"; return false; }
     if (o.componentsGiven && o.action != Action::Install && o.action != Action::Modify && o.action != Action::None) {
         err = "--components is only for --install and --modify";
         return false;
@@ -191,6 +202,9 @@ std::vector<std::string> ToArgs(const Options& o) {
     if (o.sideBySide) a.push_back("--side-by-side");
     if (!o.startMenu) a.push_back("--no-start-menu");
     if (o.desktop) a.push_back("--desktop-shortcut");
+    if (o.json) a.push_back("--json");
+    if (o.details) a.push_back("--details");
+    if (o.sdkTargets) { a.push_back("--targets"); a.push_back(sdk::TargetsText(o.sdkTargets)); }
     return a;
 }
 
@@ -209,6 +223,8 @@ std::string UsageText() {
         "  --uninstall             remove the install; projects, settings and your own files are kept\n"
         "  --recover finish|undo   finish or undo a change that was interrupted (a crash, a power cut)\n"
         "  --list                  list the installs on this computer\n"
+        "  --sdks                  check the development tools (SDKs) for the platforms you make games for; only looks,\n"
+        "                          never downloads or installs (with --json, --details, --targets windows,web,xbox,android|all)\n"
         "\n"
         "Options:\n"
         "  --dir <folder>          the install's folder (--root is the same)\n"

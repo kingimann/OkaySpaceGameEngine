@@ -9,6 +9,8 @@ namespace scene_build {
 const float kPi = 3.14159265f;
 const double kTable[3] = {0.5, 1.5, 2.5};
 const std::string kName = "scene";
+const char* const kNone[] = {nullptr};       // an array of const pointers is const too
+char* const kNoPtr = nullptr;
 }  // namespace scene_build
 }  // namespace geo
 

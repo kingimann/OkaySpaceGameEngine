@@ -43,6 +43,7 @@ struct Parsed {
     int col = 1;
     FileName file;
     std::vector<Mod> mods;
+    bool ptrConst = false;  // the outermost pointer is itself const (char *const p, const char *const k[])
 };
 
 class Parser {
@@ -4506,10 +4507,13 @@ private:
         if (!nest) return Parsed();
         std::vector<Mod::Kind> prefix;
         std::vector<std::string> memberOf;  // the class of each T C::* in prefix
+        bool lastPtrConst = false;  // 'const' after the last '*'
         while (!atEnd()) {
+            if (isKw("const") && !prefix.empty() && prefix.back() == Mod::Kind::Ptr) lastPtrConst = true;
             if (eatKw("const") || eatKw("volatile")) continue;
             if (eatP("*")) {
                 prefix.push_back(Mod::Kind::Ptr);
+                lastPtrConst = false;
                 continue;
             }
             if (eatP("&")) {
@@ -4543,6 +4547,11 @@ private:
             break;
         }
         Parsed d = parseDirect(needName);
+        if (lastPtrConst) {
+            d.ptrConst = true;  // (an array of such pointers too; not a function's return type)
+            for (const Mod& m : d.mods)
+                if (m.kind != Mod::Kind::Arr) d.ptrConst = false;
+        }
         for (int n = static_cast<int>(prefix.size()) - 1; n >= 0; --n) {
             Mod m;
             m.kind = prefix[static_cast<std::size_t>(n)];
@@ -7548,7 +7557,7 @@ private:
                 // So has a const one that is not extern and was not declared extern before
                 // ([basic.link] p3.2: const float kPi = 3.14f; in a header two files include). A
                 // static data member keeps its class's linkage.
-                const bool constObj = decl->type && !decl->function && topLevelConst(*decl->type) && !ext && !memberDef &&
+                const bool constObj = decl->type && !decl->function && (topLevelConst(*decl->type) || d.ptrConst) && !ext && !memberDef &&
                                       !externNames_.count(decl->name);
                 decl->isStatic = st || (cexpr && !inlVar && !decl->function) || (constObj && !inlVar);
                 decl->isInline = inlVar && !decl->isStatic;

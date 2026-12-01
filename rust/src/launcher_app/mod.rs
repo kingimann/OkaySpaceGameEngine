@@ -12,14 +12,19 @@
 //!   okay-launcher [--data DIR] [--config DIR] [--page NAME] [--project DIR] [--frames N] [--screenshot FILE.png] [--size WxH]
 //!   okay-launcher --headless [--data DIR]     the sections as text (tests)
 
+mod chrome;
 pub mod editor;
 pub mod forms;
+pub mod kit;
 pub mod nav;
 mod pages;
+pub mod style;
 
-use crate::{Account, Frame, Launcher, Ui};
+use crate::{Account, Launcher, TextBox, Ui};
+use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
 use forms::{DeleteForm, ProfileForm, SignInForm, Social};
+use kit::Kit;
 use nav::{Device, Nav, ProfilePage, Section, SECTIONS};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
@@ -47,6 +52,20 @@ fn page_named(n: &str) -> Option<(Section, Option<ProfilePage>)> {
 
 struct Args {
     headless: bool,
+    /// A sheet open at the start (`--page signin`, `--page newscene`, `--page add`).
+    sheet: Option<Sheet>,
+    /// Lay the window out with these safe-area insets (a phone's notch and home bar tried on a desktop).
+    safe_area: Option<[f32; 4]>,
+    /// A fixed clock step per frame in seconds (screenshots of motion: the same frames every run).
+    frame_time: Option<f64>,
+    /// After the first frame, go to this page (with its motion): a transition for screenshots.
+    go: Option<(Section, Option<ProfilePage>)>,
+    /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
+    shots: Vec<i32>,
+    /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
+    write_icon: Option<PathBuf>,
+    write_launch: Option<PathBuf>,
+    icon_size: i32,
     data: Option<PathBuf>,
     config: Option<PathBuf>,
     project: Option<PathBuf>,
@@ -60,12 +79,23 @@ pub fn usage() -> &'static str {
     "Usage: okay-launcher [--data DIR] [--config DIR] [--page NAME] [--project DIR] [--frames N] [--screenshot FILE.png] [--size WxH]\n\
      \x20      okay-launcher --headless [--data DIR]\n\
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
-     Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about.\n"
+     Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
+     \x20      signin, newscene, add (a sheet over its page).\n\
+     Phone tries: --safe-area L,T,R,B  --frame-time MS  --go PAGE  --shots N,N,...\n\
+     Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
         headless: false,
+        sheet: None,
+        safe_area: None,
+        frame_time: None,
+        go: None,
+        shots: Vec::new(),
+        write_icon: None,
+        write_launch: None,
+        icon_size: 1024,
         data: None,
         config: None,
         project: None,
@@ -84,8 +114,45 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--screenshot" => a.screenshot = Some(PathBuf::from(it.next().ok_or("--screenshot needs a file")?)),
             "--page" => {
                 let p = it.next().ok_or("--page needs a name")?;
+                match p.to_ascii_lowercase().as_str() {
+                    "signin" => a.sheet = Some(Sheet::SignIn),
+                    "newscene" => {
+                        a.sheet = Some(Sheet::NewScene);
+                        a.page = (Section::Projects, None);
+                        continue;
+                    }
+                    "add" => {
+                        a.sheet = Some(Sheet::AddObject);
+                        a.page = (Section::Editor, None);
+                        continue;
+                    }
+                    _ => {}
+                }
                 a.page = page_named(&p).ok_or(format!("no page called {}", p))?;
             }
+            "--go" => {
+                let p = it.next().ok_or("--go needs a page")?;
+                a.go = Some(page_named(&p).ok_or(format!("no page called {}", p))?);
+            }
+            "--safe-area" => {
+                let v = it.next().ok_or("--safe-area needs L,T,R,B")?;
+                let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 4 {
+                    return Err("--safe-area needs L,T,R,B".into());
+                }
+                a.safe_area = Some([n[0], n[1], n[2], n[3]]);
+            }
+            "--frame-time" => {
+                let ms: f64 = it.next().and_then(|n| n.parse().ok()).ok_or("--frame-time needs milliseconds")?;
+                a.frame_time = Some(ms / 1000.0);
+            }
+            "--shots" => {
+                let v = it.next().ok_or("--shots needs frame numbers")?;
+                a.shots = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            }
+            "--write-icon" => a.write_icon = Some(PathBuf::from(it.next().ok_or("--write-icon needs a file")?)),
+            "--write-launch" => a.write_launch = Some(PathBuf::from(it.next().ok_or("--write-launch needs a file")?)),
+            "--icon-size" => a.icon_size = it.next().and_then(|n| n.parse().ok()).ok_or("--icon-size needs a number")?,
             "--size" => {
                 let v = it.next().ok_or("--size needs WIDTHxHEIGHT")?;
                 let (w, h) = v.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
@@ -174,17 +241,55 @@ pub struct App {
     social: Social,
     delete: DeleteForm,
     editor: EditorView,
-    /// The add-object choices are shown.
-    adding: bool,
-    /// The width of the page's column this frame (buttons side by side are split from it).
-    column: f32,
+    /// What the last action said; shown as a toast on the next frame.
     status: String,
+    /// The design system this frame (colours, the column, the clock).
+    k: Kit,
+    /// The clock (seconds): OkayUI's, or frames times a fixed step (--frame-time).
+    now: f64,
+    frame_time: Option<f64>,
+    frames: u64,
+    /// The motion of the page now coming in, and when it started.
+    motion: Option<(Motion, f64)>,
+    /// A sheet over the page, when it opened, and when it started closing.
+    sheet: Option<Sheet>,
+    sheet_t0: f64,
+    sheet_closing: Option<f64>,
+    /// The sheet's content height last frame (its height this frame).
+    sheet_h: f32,
+    toast: Option<Toast>,
+    /// The pointer was down last frame (a gesture starts on a new press).
+    was_down: bool,
+    /// The back swipe from the left edge: where it started, and how far it has gone.
+    swipe: Option<f32>,
+    swipe_dx: f32,
+    /// Pull to refresh at the top of a page: where the press started, and how far it pulled.
+    pull: Option<f32>,
+    pull_d: f32,
+    /// Friends and notifications load on the frame after their placeholders were shown.
+    loading_shown: bool,
+    /// Games: the search box.
+    search: TextBox,
+    /// Home: how far "Continue playing" is scrolled sideways, and the drag that scrolls it.
+    shelf_x: f32,
+    shelf_drag: Option<(f32, f32)>,
+    /// The safe area this frame (left, top, right, bottom).
+    safe: [f32; 4],
+    /// A scrolling area's own inner margin (measured on the first frame) and where the page's was put this frame.
+    child_pad: f32,
+    child_at: f32,
+    /// A buzz to make at the start of the next frame (a phone only).
+    pending_haptic: Option<i32>,
+    /// The tab shown was tapped again: scroll its page to the top.
+    pending_top: bool,
+    /// The pointer was down on the frame before this one (a press starts this frame when it is down now and was not).
+    prev_down: bool,
+    /// "Continue playing" moved under the finger since the press (its cards do not open).
+    shelf_moved: bool,
 }
 
 /// The side margin on a phone (the content never touches the screen's edge).
 const MARGIN: f32 = 16.0;
-/// A touch target's height.
-const TOUCH: f32 = 48.0;
 
 impl App {
     fn new(launcher: Launcher, account: Result<Account, String>) -> App {
@@ -204,9 +309,33 @@ impl App {
             social: Social::default(),
             delete: DeleteForm::default(),
             editor: EditorView::default(),
-            adding: false,
-            column: 358.0,
             status: String::new(),
+            k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false },
+            now: 0.0,
+            frame_time: None,
+            frames: 0,
+            motion: None,
+            sheet: None,
+            sheet_t0: 0.0,
+            sheet_closing: None,
+            sheet_h: 360.0,
+            toast: None,
+            was_down: false,
+            swipe: None,
+            swipe_dx: 0.0,
+            pull: None,
+            pull_d: 0.0,
+            loading_shown: false,
+            search: TextBox::new(64),
+            shelf_x: 0.0,
+            shelf_drag: None,
+            safe: [0.0; 4],
+            child_pad: 6.0, // OkayUI's own inner margin of a scrolling area (measured again every frame)
+            child_at: 0.0,
+            pending_haptic: None,
+            pending_top: false,
+            prev_down: false,
+            shelf_moved: false,
         };
         if let Some(a) = app.account.as_mut() {
             if a.signed_in() {
@@ -220,99 +349,33 @@ impl App {
         self.account.as_ref().is_some_and(|a| a.signed_in())
     }
 
-    /// Go somewhere (and leave what the last page said behind).
+    /// Go somewhere (and leave what the last page said behind): a short fade between sections.
     fn go(&mut self, s: Section) {
+        let before = (self.nav.section, self.nav.page());
         self.nav.go(s);
-        self.status.clear();
+        if (self.nav.section, self.nav.page()) != before {
+            self.motion = Some((Motion::Tab, self.now));
+            self.pull = None;
+            self.pull_d = 0.0;
+        }
     }
+    /// Open a Profile page: it slides in from the right (Delete account opens as a sheet over Settings).
     fn open(&mut self, p: ProfilePage) {
+        let before = self.nav.clone();
         self.nav.open(p);
-        self.status.clear();
+        if p == ProfilePage::Delete {
+            self.sheet_t0 = self.now;
+            self.sheet_closing = None;
+        } else if self.nav != before {
+            let pushed = self.nav.can_go_back() && before.section == Section::Profile && before.page() != self.nav.page();
+            self.motion = Some((if pushed { Motion::Push } else { Motion::Tab }, self.now));
+        }
         match p {
             ProfilePage::Friends | ProfilePage::Notifications => self.social.fresh = false,
             ProfilePage::Edit => self.profile.loaded = None,
             ProfilePage::Delete => self.delete = DeleteForm::default(),
             _ => {}
         }
-    }
-
-    /// The phone layout is the main design: a title bar (with Back inside Profile), one column of cards and the sections as a
-    /// tab bar along the bottom. A wide window (a PC) gets a sidebar instead.
-    fn draw(&mut self, f: &mut Frame) {
-        let (w, h) = (f.width, f.height);
-        self.phone = w < 700.0 || h > w;
-        let names: Vec<&str> = SECTIONS.iter().map(|(_, n)| *n).collect();
-        let current = self.nav.section_index();
-        let mut go_to = None;
-        if self.phone {
-            let tabs_h = 72.0f32;
-            self.column = w - 2.0 * MARGIN;
-            f.panel("##page", 0.0, 0.0, w, h - tabs_h, false, |f| {
-                f.indent(MARGIN);
-                f.spacing(14.0);
-                self.title_bar(f);
-                f.spacing(6.0);
-                f.scroll("##body", w - 2.0 * MARGIN, 0.0, |f| self.body(f));
-                f.unindent(MARGIN);
-            });
-            f.panel("##tabs", 0.0, h - tabs_h, w, tabs_h, true, |f| {
-                f.spacing(4.0);
-                go_to = f.tab_bar(&names, current);
-            });
-        } else {
-            let side = 220.0f32;
-            self.column = (w - side - 48.0).min(760.0);
-            f.panel("##side", 0.0, 0.0, side, h, true, |f| {
-                f.indent(MARGIN);
-                f.spacing(14.0);
-                f.heading("OkaySpace");
-                f.text_dim(if self.device == Device::Web { "Test version" } else { "Rust app" });
-                f.spacing(12.0);
-                f.unindent(MARGIN);
-                for (i, name) in names.iter().enumerate() {
-                    if f.row(name, i == current, 12.0, 40.0) {
-                        go_to = Some(i);
-                    }
-                }
-            });
-            f.panel("##page", side, 0.0, w - side, h, false, |f| {
-                f.indent(24.0);
-                f.spacing(14.0);
-                self.title_bar(f);
-                f.spacing(6.0);
-                f.scroll("##body", (w - side - 48.0).min(760.0), 0.0, |f| self.body(f));
-                f.unindent(24.0);
-            });
-        }
-        if let Some(i) = go_to {
-            self.go(SECTIONS[i].0);
-        }
-    }
-
-    fn title_bar(&mut self, f: &mut Frame) {
-        if self.nav.can_go_back() {
-            if f.button_sized("< Back", 96.0, 40.0) {
-                self.nav.back();
-                self.status.clear();
-            }
-            f.spacing(4.0);
-        }
-        f.heading(self.nav.title());
-    }
-
-    fn body(&mut self, f: &mut Frame) {
-        if !self.status.is_empty() {
-            let s = self.status.clone();
-            f.card("##status", &s, None, None, 0.0, None);
-        }
-        match self.nav.section {
-            Section::Home => self.home(f),
-            Section::Games => self.games(f),
-            Section::Projects => self.projects(f),
-            Section::Editor => self.editor_page(f),
-            Section::Profile => self.profile_page(f),
-        }
-        f.spacing(24.0);
     }
 }
 
@@ -324,6 +387,9 @@ pub struct Running {
     frames: i32,
     max_frames: i32,
     screenshot: Option<PathBuf>,
+    /// Pictures at these frames too, and the page to go to after the first frame.
+    shots: Vec<i32>,
+    go: Option<(Section, Option<ProfilePage>)>,
     /// The exit code once it ended.
     pub code: i32,
 }
@@ -343,6 +409,24 @@ impl Running {
             }
         }
         self.frames += 1;
+        self.app.frames = self.frames as u64;
+        if self.frames == 1 {
+            match self.go.take() {
+                Some((sec, None)) => self.app.go(sec),
+                Some((_, Some(p))) => self.app.open(p),
+                None => {}
+            }
+        }
+        if self.shots.contains(&self.frames) {
+            if let Some(base) = self.screenshot.as_ref() {
+                let stem = base.with_extension("");
+                let shot = PathBuf::from(format!("{}-{}.png", stem.display(), self.frames));
+                match self.ui.save_png(&shot) {
+                    Ok(()) => println!("screenshot: {}", shot.display()),
+                    Err(e) => eprintln!("okay-launcher: screenshot: {}", e),
+                }
+            }
+        }
         if self.max_frames > 0 && self.frames >= self.max_frames {
             self.finish();
             return false;
@@ -376,6 +460,22 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
             return if why.is_empty() { Ok(None) } else { Err(2) };
         }
     };
+    if args.write_icon.is_some() || args.write_launch.is_some() {
+        let mut code = 0;
+        if let Some(p) = args.write_icon.as_deref() {
+            if let Err(e) = crate::write_app_icon_png(p, args.icon_size, args.icon_size, true) {
+                eprintln!("okay-launcher: {}", e);
+                code = 1;
+            }
+        }
+        if let Some(p) = args.write_launch.as_deref() {
+            if let Err(e) = crate::write_app_icon_png(p, args.size.0, args.size.1, false) {
+                eprintln!("okay-launcher: {}", e);
+                code = 1;
+            }
+        }
+        return if code == 0 { Ok(None) } else { Err(code) };
+    }
     let mut launcher = match Launcher::open(args.data.as_deref()) {
         Ok(l) => l,
         Err(e) => {
@@ -398,17 +498,29 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
         }
         Err(e) => eprintln!("okay-launcher: could not take the single-instance lock ({}); carrying on.", e),
     }
-    let ui = match Ui::open("OkaySpace (Rust)", args.size.0, args.size.1) {
+    let mut ui = match Ui::open("OkaySpace (Rust)", args.size.0, args.size.1) {
         Ok(u) => u,
         Err(e) => {
             eprintln!("okay-launcher: {}", e);
             return Err(1);
         }
     };
+    if let Some(sa) = args.safe_area {
+        ui.set_safe_area(sa);
+    }
     let mut app = App::new(launcher, account);
+    app.frame_time = args.frame_time;
     match args.page {
         (s, None) => app.go(s),
         (_, Some(p)) => app.open(p),
+    }
+    app.motion = None; // the first page is simply there
+    if let Some(sh) = args.sheet {
+        app.open_sheet(sh);
+        app.sheet_t0 = -10.0; // already open
+    }
+    if args.page.1 == Some(ProfilePage::Delete) {
+        app.sheet_t0 = -10.0;
     }
     if let Some(dir) = args.project.as_deref() {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -419,7 +531,7 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
             app.go(Section::Editor);
         }
     }
-    Ok(Some(Running { app, ui, frames: 0, max_frames: args.frames, screenshot: args.screenshot, code: 0 }))
+    Ok(Some(Running { app, ui, frames: 0, max_frames: args.frames, screenshot: args.screenshot, shots: args.shots, go: args.go, code: 0 }))
 }
 
 /// The whole program on a desktop: start, then frames until it ends. Returns the exit code.
@@ -527,6 +639,18 @@ mod tests {
         assert_eq!(parse(&["--size", "390x844"]).unwrap().size, (390, 844));
         assert!(parse(&["--size", "390"]).is_err());
         assert!(parse(&["--what"]).is_err());
+        let c =
+            parse(&["--page", "signin", "--safe-area", "0,47,0,34", "--frame-time", "16", "--go", "friends", "--shots", "2,4"]).unwrap();
+        assert_eq!((c.page, c.sheet), ((Section::Profile, None), Some(Sheet::SignIn)));
+        assert_eq!(c.safe_area, Some([0.0, 47.0, 0.0, 34.0]));
+        assert_eq!(c.frame_time, Some(0.016));
+        assert_eq!(c.go, Some((Section::Profile, Some(ProfilePage::Friends))));
+        assert_eq!(c.shots, [2, 4]);
+        assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Projects, None));
+        assert_eq!(parse(&["--page", "add"]).unwrap().sheet, Some(Sheet::AddObject));
+        assert!(parse(&["--safe-area", "1,2"]).is_err());
+        let d = parse(&["--write-icon", "/t/i.png", "--icon-size", "180"]).unwrap();
+        assert_eq!((d.write_icon, d.icon_size), (Some(PathBuf::from("/t/i.png")), 180));
         assert_eq!(parse(&["--help"]).err(), Some(String::new()));
     }
 
@@ -536,6 +660,18 @@ mod tests {
         let help = std::ffi::CString::new("--help").unwrap();
         let bad = std::ffi::CString::new("--bogus").unwrap();
         let mut code = -1;
+        // writing the icon and the launch screen ends the program
+        let dir = std::env::temp_dir().join(format!("okay_icon_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let icon = std::ffi::CString::new(dir.join("i.png").to_string_lossy().into_owned()).unwrap();
+        let (wi, sz) = (std::ffi::CString::new("--write-icon").unwrap(), std::ffi::CString::new("--icon-size").unwrap());
+        let n = std::ffi::CString::new("120").unwrap();
+        let argv = [prog.as_ptr(), wi.as_ptr(), icon.as_ptr(), sz.as_ptr(), n.as_ptr()];
+        assert!(unsafe { okay_rust_app_start(5, argv.as_ptr(), &mut code) }.is_null());
+        assert_eq!(code, 0);
+        let png = std::fs::read(dir.join("i.png")).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let _ = std::fs::remove_dir_all(&dir);
         let argv = [prog.as_ptr(), help.as_ptr()];
         assert!(unsafe { okay_rust_app_start(2, argv.as_ptr(), &mut code) }.is_null());
         assert_eq!(code, 0);

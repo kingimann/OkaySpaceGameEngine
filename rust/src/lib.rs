@@ -18,7 +18,7 @@ mod ui;
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
 pub use engine::{json_string, Answer, Engine};
 pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
-pub use ui::{Frame, TextBox, Ui};
+pub use ui::{write_app_icon_png, DesignColor, Frame, Hit, Icon, Rgba, TextBox, Ui};
 
 use std::ffi::{CStr, CString};
 use std::fmt;

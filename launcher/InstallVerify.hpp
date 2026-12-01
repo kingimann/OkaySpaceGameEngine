@@ -154,8 +154,9 @@ struct Report {
 /// Check every file of `expected` under `root`. Extra files are looked for only in folders that hold listed files (never in user data),
 /// and never deleted.
 Report Scan(const fs::path& root, const Expected& expected, const ScanIO& io = {});
-/// True when a damaged file can not be repaired file by file (it has no download of its own and the version has no release zip), or when the
-/// check was not complete: only then is reinstalling (the installer) the way to put every file back.
+/// True when a damaged file can not be repaired file by file (it has no download of its own and the version has no release zip): only then is
+/// the installer the way to put that file back. A check that was not complete (only the programs) is not a reason: Repair (or "Download the
+/// programs again") downloads the programs with their checksums, so there is no "reinstall it" dead end (owner, 2026-11-30).
 bool NeedsReinstall(const Expected& expected, const Report& report);
 
 // ---- repairing ----------------------------------------------------------------------------------------------------------------------
@@ -200,12 +201,35 @@ RepairResult Repair(const fs::path& root, const Expected& expected, const Report
 /// own zip reader (engine/src/Render/ZipLite.hpp) and deflate decoder; the result is checked against the list by Repair, not here.
 bool ExtractFromZip(const std::string& zipBytes, const std::string& entry, std::string& out, std::string& error);
 
+// ---- what the page says about a finished check ---------------------------------------------------------------------------------------
+
+/// Good: the check was complete and every file is fine (the only green). Partial: every file that could be checked is fine, but the check was
+/// not complete (only the programs). Bad: something needs repair. Stopped: the check was cancelled.
+enum class Tone { Good, Partial, Bad, Stopped };
+
+struct ResultView {
+    Tone tone = Tone::Good;
+    std::string headline;                 ///< "All 214 files are OK." / "The 6 programs are OK." / "3 of 214 files need repair: 2 missing, 1 changed."
+    std::string unchecked;                ///< which part of the install could not be checked and why ("" = everything was checked)
+    std::vector<std::string> lines;       ///< one per bad file: what is wrong and what Repair does with it
+    std::size_t missing = 0, changed = 0, unreadable = 0;
+    bool canRepair = false;               ///< at least one bad file can be repaired file by file: the one Repair button
+    std::string repairLabel;              ///< "Repair 3 files"
+    bool offerRedownload = false;         ///< only the programs were checked and they are fine: "Download the programs again" (no reinstall dead end)
+    std::string redownloadLabel;          ///< "Download the 6 programs again"
+};
+ResultView DescribeScan(const Expected& expected, const Report& report, std::size_t maxLines = 50);
+/// `report` with every checked file marked to repair: "Download the programs again" runs Repair on it (each file downloaded again with its checksum).
+Report AllAsBad(const Expected& expected, const Report& report);
+
 // ---- words --------------------------------------------------------------------------------------------------------------------------
 
-/// "All 214 files OK." / "3 of 214 files are missing or damaged." (+ the extras, + "full check not available").
+/// "All 214 files OK." / "3 of 214 files need repair: 2 missing, 1 changed." / "The 6 programs are OK. The other files ... could not be
+/// checked." (+ the extras). For the log and the toast; the page draws DescribeScan.
 std::string ScanSummary(const Report& r);
-/// "3 files were damaged and have been repaired." / "2 of 3 damaged files were repaired; 1 could not be: ...".
-std::string RepairSummary(const Report& r, const RepairResult& rr);
+/// "3 files were damaged and have been repaired." / "2 of 3 damaged files were repaired; 1 could not be: ...". With `recheck` (the files
+/// checked again after the repair): "3 files were repaired. Checked again: all 214 files are OK." / "... Checked again: 1 file still needs repair."
+std::string RepairSummary(const Report& r, const RepairResult& rr, const Report* recheck = nullptr);
 /// One line per bad file for the log and the page: "Tools/OkayEngine.exe: changed (12.0 MB, expected 41.2 MB)".
 std::vector<std::string> DetailLines(const Expected& e, const Report& r, std::size_t max = 50);
 

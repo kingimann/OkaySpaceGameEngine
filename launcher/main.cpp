@@ -1666,6 +1666,7 @@ bool LaunchEditorVersion(const std::string& version, const std::string& scene) {
     if (exe.empty() || scene.empty() || !fs::is_regular_file(exe, ec)) return false;
     if (!SpawnTracked(exe.string(), okayversions::JoinArgs(okayversions::OpenWithArgs(CurrentPid(), scene)), "editor", "OkaySpace Editor")) return false;
     g_editorStartedVersion = okayver::NormalizeVersion(version);
+    okayversions::MarkUsed(LauncherDirPath(), version, (long long)std::time(nullptr));   // the Versions page's "Last used"
     return true;
 }
 // An "Open with" that waits for the open editor to close (the "Close the editor first" window, action 4).
@@ -12092,6 +12093,18 @@ static const okayversionsui::Host& VersionsHost() {
         };
         h.fetchText = [](const std::string& url, std::string& out) { return FetchTextFile(url, out); };
         h.log = [](const std::string& line) { okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", line); };
+        // The Versions page's rows: which projects were saved with each version, and each release's What's New lines (read every few seconds).
+        h.projects = [] {
+            std::vector<okayversions::ProjectStamp> out;
+            for (const auto& lp : okayproj::ScanProjects(fs::path(ProjectsLocation()), g_hiddenProjects, g_extraProjects))
+                out.push_back({lp.name, okayver::ReadProjectVersion(okayproj::SceneRoot(lp.scene).string())});
+            return out;
+        };
+        h.releaseNotes = [] {
+            std::vector<std::pair<std::string, std::vector<std::string>>> out;
+            for (const okl::NewsRelease& r : okl::g_newsHistory) out.push_back({r.ver, r.lines});
+            return out;
+        };
         // "Verify files" replaced the running launcher's own file: the same restart as after a self-update (the helper waits for this
         // process, checks the new file is this version, and puts the previous one back if it does not start).
         h.launcherRepaired = [] {

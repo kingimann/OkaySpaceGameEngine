@@ -277,8 +277,6 @@ void AddScriptRunApi(std::vector<ScriptApiEntry>& out) {
     e.name = "automation_call_json";
     e.typedType = "Automation";
     e.typedName = "Call";
-    e.area = "Automation";   // Lua and JavaScript reach it as Okay.Automation.call (the OkayEngine API's form)
-    e.apiName = "call";
     e.params = {ScriptApiParam{"command", ScriptApiType::String, false, {}}, ScriptApiParam{"params", ScriptApiType::String, true, vs::VsValue(std::string("{}"))}};
     e.ret = ScriptApiType::String;
     e.doc = "Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text "
@@ -295,7 +293,16 @@ void AddScriptRunApi(std::vector<ScriptApiEntry>& out) {
         if (params.IsArray() && params.array.empty()) params = Value::Obj();   // an empty Lua table
         return vs::VsValue(json::Write(Commands().Run(*host, name, params).ToJson()));
     };
+    // The same call in the OkayEngine API's form, Okay.Automation.call (Lua and JavaScript reach it only this way).
+    ScriptApiEntry api = e;
+    api.area = "Automation";
+    api.apiName = "call";
+    api.name = "Okay.Automation.call";
+    api.typedType = "Okay.Automation";
+    api.typedName = "Call";
+    api.engineCall = "automation::Registry::Run";
     out.push_back(std::move(e));
+    out.push_back(std::move(api));
 }
 
 } // namespace detail

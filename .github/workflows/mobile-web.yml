@@ -1,0 +1,103 @@
+# The OkaySpace app's browser test version on GitHub Pages: a link the owner opens on their phone to try the newest app.
+#
+# Owner, 2026-12-01: "Can you host the app on GitHub" (after Supabase turned out to serve HTML as text/plain on its default
+# domain). This is the one exception to CLAUDE.md rule 19b, and only for this owner test link: nothing players use depends on it.
+#
+# Builds web/app (scripts/build-web-app.sh: the Engine C interface, OkayUI and the Rust app for WebAssembly) on every push to main
+# that changes the app's code, and by hand. Publishes it to https://<owner>.github.io/<repo>/.
+# One-time owner step: repository Settings > Pages > Build and deployment > Source: "GitHub Actions".
+# Pages is free while the repository is public. A private repository needs a paid GitHub plan for Pages.
+name: mobile-web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'engine/**'
+      - 'okayui/**'
+      - 'shared/**'
+      - 'web/app/**'
+      - 'scripts/build-web-app.sh'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - '.github/workflows/mobile-web.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: mobile-web-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the app for the browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      OKAY_WEB_CCACHE: "1"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install ccache
+        run: sudo apt-get install -y --no-install-recommends ccache
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-webapp-${{ github.sha }}
+          restore-keys: |
+            ccache-webapp-
+            ccache-web-
+
+      # The same Emscripten as the web player's job in ci.yml.
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v15
+        with:
+          version: 3.1.51
+          actions-cache-folder: emsdk-cache
+
+      - name: Rust target for the browser
+        run: |
+          rustup target add wasm32-unknown-emscripten
+          rustc --version
+
+      - name: Build
+        run: bash scripts/build-web-app.sh --out site
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-webapp-${{ github.sha }}
+
+      - name: Show what is published
+        run: |
+          ls -la site
+          test -f site/index.html
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: The link
+        run: |
+          echo "Open on the phone: ${{ steps.deployment.outputs.page_url }}"
+          echo "Open on the phone: ${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"

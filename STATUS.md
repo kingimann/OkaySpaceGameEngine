@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1516) - the OkaySpace app as an iPhone app and an Android APK on `claude/ios-rust-app` (waiting on its first macOS run); the iPhone app builds, packs and runs in Apple's iPhone simulator on GitHub's macOS runners (an unsigned .ipa for Sideloadly every run); the OkaySpace app has five sections, account features through the C interface and a browser build (#1514); the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512)
+Last updated: 2026-12-01 (after #1518) - the OkaySpace app as an iPhone app and an Android APK on `claude/ios-rust-app` (waiting on its first macOS run); the app's browser test version is published to GitHub Pages on every change (your one-time step is item 10); the iPhone app builds, packs and runs in Apple's iPhone simulator on GitHub's macOS runners (#1516); the OkaySpace app has five sections, account features and a browser build (#1514); the mobile app's server side merged (your SQL step is item 9, #1511)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -50,12 +50,15 @@ when one is done and we take it off.
 8. **Later: an Apple developer account** (paid) for TestFlight and the App Store. Not needed for testing: the iOS test
    .ipa is unsigned and Sideloadly signs it with your free Apple ID ([ios.md](docs/platform/ios.md)).
 
-8. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
+9. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
    order: `docs/sql/project_sync.sql`, `docs/sql/test_sessions.sql`, `docs/sql/notifications.sql` (run it again after the
    other two if you ran it first), `docs/sql/avatars.sql`, `docs/sql/workshop_platforms.sql`, then `docs/sql/gateway.sql`
    again if OkayGateway is deployed (its audit knows the two new buckets). Then deploy `supabase/functions/delete-account`
    again (it now also removes cloud projects, test sessions, notifications and the two new buckets' files). Push
    notifications to a sleeping phone need Apple and Google push keys; not asked for yet.
+10. **Turn on GitHub Pages for the app's test link** (one time): repository Settings > Pages > Build and deployment >
+   Source: **GitHub Actions**. Then every change to main publishes the app to https://kingimann.github.io/OkaySpaceGameEngine/
+   (workflow `mobile-web`). It stays free while the repository is public.
 
 ## Works today (try it)
 

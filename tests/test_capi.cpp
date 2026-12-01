@@ -485,6 +485,50 @@ void TestInputKinds() {
     CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Email) == 0u);
 }
 
+void TestBackPressed() {
+    RUN_SUITE("okay_ui_back_pressed: Escape (a phone's back button arrives as Escape) asks to go back once, but not while typing in a field");
+    okayuihost::platform::EventCollector c;
+    OkayUI::ResetState();
+    char text[32] = "";
+    OkayUI::Rect field;
+    int backs = 0;
+    auto ui = [&] {
+        OkayUI::BareNextWindow();
+        if (OkayUI::Begin("back", 0, 0, 400, 800)) {
+            if (okay_ui_back_pressed()) ++backs;
+            okay_ui_input("##field", "Name", text, (int)sizeof text, 0);
+            field = OkayUI::GetItemRect();
+        }
+        OkayUI::End();
+    };
+    auto frame = [&] { OkayUI::BeginFrame(c.Build(400.0f, 800.0f)); ui(); OkayUI::EndFrameData(); };
+    auto key = [&](bool down) {
+        okay::platform::Event e;
+        e.type = down ? okay::platform::EventType::KeyDown : okay::platform::EventType::KeyUp;
+        e.key = okay::platform::Key::Escape;
+        c.Feed(e);
+    };
+    frame(); frame();
+    CHECK(backs == 0);
+    key(true); frame();
+    CHECK(backs == 1);
+    frame(); frame();            // held: once, not again every frame
+    CHECK(backs == 1);
+    key(false); frame();
+    key(true); frame(); key(false); frame();
+    CHECK(backs == 2);
+    // typing in a field: Escape leaves the field and is not a Back
+    okay::platform::Event t;
+    t.type = okay::platform::EventType::FingerDown; t.fingerId = 1;
+    t.fx = (field.x + field.w * 0.5f) / 400.0f; t.fy = (field.y + field.h * 0.5f) / 800.0f;
+    c.Feed(t);
+    t.type = okay::platform::EventType::FingerUp; c.Feed(t);
+    frame(); frame();
+    CHECK(OkayUI::WantsTextInput());
+    key(true); frame(); key(false); frame();
+    CHECK(backs == 2);
+}
+
 void TestDrawing(const fs::path& tmp) {
     RUN_SUITE("OkayUI drawing calls (the app's design system): colours, a tap on a hit area, icons and the mark draw, the safe area, the icon PNG");
     okayuihost::platform::EventCollector c;
@@ -576,6 +620,7 @@ int main() {
     TestTouch();
     TestDrawing(tmp);
     TestInputKinds();
+    TestBackPressed();
     TestJson();
     TestEngine(tmp);
     TestEditor(tmp);

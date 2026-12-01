@@ -25,13 +25,13 @@ use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
 use forms::{DeleteForm, ProfileForm, SignInForm, Social};
 use kit::Kit;
-use nav::{Device, Nav, ProfilePage, Section, SECTIONS};
+use nav::{BackKey, Device, Nav, Page, Section, Tap, SECTIONS};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::PathBuf;
 
 /// `--page` names: a section, or a Profile page (the old page names still work: library, versions).
-fn page_named(n: &str) -> Option<(Section, Option<ProfilePage>)> {
+fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
     let n = n.to_ascii_lowercase();
     Some(match n.as_str() {
         "home" => (Section::Home, None),
@@ -39,13 +39,13 @@ fn page_named(n: &str) -> Option<(Section, Option<ProfilePage>)> {
         "projects" => (Section::Projects, None),
         "editor" => (Section::Editor, None),
         "profile" | "signin" => (Section::Profile, None),
-        "edit" => (Section::Profile, Some(ProfilePage::Edit)),
-        "friends" => (Section::Profile, Some(ProfilePage::Friends)),
-        "notifications" => (Section::Profile, Some(ProfilePage::Notifications)),
-        "settings" => (Section::Profile, Some(ProfilePage::Settings)),
-        "device" | "versions" => (Section::Profile, Some(ProfilePage::Device)),
-        "delete" => (Section::Profile, Some(ProfilePage::Delete)),
-        "about" => (Section::Profile, Some(ProfilePage::About)),
+        "edit" => (Section::Profile, Some(Page::Edit)),
+        "friends" => (Section::Profile, Some(Page::Friends)),
+        "notifications" => (Section::Profile, Some(Page::Notifications)),
+        "settings" => (Section::Profile, Some(Page::Settings)),
+        "device" | "versions" => (Section::Profile, Some(Page::Device)),
+        "delete" => (Section::Profile, Some(Page::Delete)),
+        "about" => (Section::Profile, Some(Page::About)),
         _ => return None,
     })
 }
@@ -59,7 +59,7 @@ struct Args {
     /// A fixed clock step per frame in seconds (screenshots of motion: the same frames every run).
     frame_time: Option<f64>,
     /// After the first frame, go to this page (with its motion): a transition for screenshots.
-    go: Option<(Section, Option<ProfilePage>)>,
+    go: Option<(Section, Option<Page>)>,
     /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
     shots: Vec<i32>,
     /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
@@ -71,7 +71,9 @@ struct Args {
     project: Option<PathBuf>,
     frames: i32,
     screenshot: Option<PathBuf>,
-    page: (Section, Option<ProfilePage>),
+    page: (Section, Option<Page>),
+    /// --page was given (otherwise the app opens where it was left, kept in launcher.cfg).
+    page_set: bool,
     size: (i32, i32),
 }
 
@@ -102,6 +104,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         frames: 0,
         screenshot: None,
         page: (Section::Home, None),
+        page_set: false,
         size: (1100, 700),
     };
     while let Some(arg) = it.next() {
@@ -114,6 +117,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--screenshot" => a.screenshot = Some(PathBuf::from(it.next().ok_or("--screenshot needs a file")?)),
             "--page" => {
                 let p = it.next().ok_or("--page needs a name")?;
+                a.page_set = true;
                 match p.to_ascii_lowercase().as_str() {
                     "signin" => a.sheet = Some(Sheet::SignIn),
                     "newscene" => {
@@ -260,8 +264,8 @@ pub struct App {
     toast: Option<Toast>,
     /// The pointer was down last frame (a gesture starts on a new press).
     was_down: bool,
-    /// The back swipe from the left edge: where it started, and how far it has gone.
-    swipe: Option<f32>,
+    /// The back swipe from the left edge: where and when it started, and how far it has gone.
+    swipe: Option<(f32, f64)>,
     swipe_dx: f32,
     /// Pull to refresh at the top of a page: where the press started, and how far it pulled.
     pull: Option<f32>,
@@ -286,7 +290,13 @@ pub struct App {
     prev_down: bool,
     /// "Continue playing" moved under the finger since the press (its cards do not open).
     shelf_moved: bool,
+    /// Where the app was left (launcher.cfg's app_place), written when it changes; not kept on runs with --frames.
+    place: String,
+    remember_place: bool,
 }
+
+/// The launcher.cfg key that keeps where the app was left (nav::Nav::place).
+const PLACE_KEY: &str = "app_place";
 
 /// The side margin on a phone (the content never touches the screen's edge).
 const MARGIN: f32 = 16.0;
@@ -336,6 +346,8 @@ impl App {
             pending_top: false,
             prev_down: false,
             shelf_moved: false,
+            place: String::new(),
+            remember_place: false,
         };
         if let Some(a) = app.account.as_mut() {
             if a.signed_in() {
@@ -349,7 +361,7 @@ impl App {
         self.account.as_ref().is_some_and(|a| a.signed_in())
     }
 
-    /// Go somewhere (and leave what the last page said behind): a short fade between sections.
+    /// Go to a section, on the page it was left on (and leave what the last page said behind): a short fade between sections.
     fn go(&mut self, s: Section) {
         let before = (self.nav.section, self.nav.page());
         self.nav.go(s);
@@ -359,21 +371,46 @@ impl App {
             self.pull_d = 0.0;
         }
     }
-    /// Open a Profile page: it slides in from the right (Delete account opens as a sheet over Settings).
-    fn open(&mut self, p: ProfilePage) {
+    /// A tab or a sidebar row was tapped: another section fades in; the section shown goes back to its first page, or on its
+    /// first page scrolls to the top.
+    fn tap(&mut self, s: Section) {
+        match self.nav.tap(s) {
+            Tap::Switched => {
+                self.motion = Some((Motion::Tab, self.now));
+                self.pull = None;
+                self.pull_d = 0.0;
+            }
+            Tap::ToFirstPage => self.motion = Some((Motion::Pop, self.now)),
+            Tap::ToTop => self.pending_top = true,
+        }
+    }
+    /// Escape or a phone's back button: a sheet closes; else back one page, or from a section's first page to Home.
+    pub(super) fn back_key(&mut self) {
+        if self.active_sheet().is_some() {
+            self.close_sheet();
+            return;
+        }
+        match self.nav.back_key() {
+            BackKey::Popped => self.motion = Some((Motion::Pop, self.now)),
+            BackKey::WentHome => self.motion = Some((Motion::Tab, self.now)),
+            BackKey::Nothing => {}
+        }
+    }
+    /// Open a page in the section shown: it slides in from the right (Delete account opens as a sheet over Settings).
+    fn open(&mut self, p: Page) {
         let before = self.nav.clone();
         self.nav.open(p);
-        if p == ProfilePage::Delete {
+        if p == Page::Delete {
             self.sheet_t0 = self.now;
             self.sheet_closing = None;
         } else if self.nav != before {
-            let pushed = self.nav.can_go_back() && before.section == Section::Profile && before.page() != self.nav.page();
-            self.motion = Some((if pushed { Motion::Push } else { Motion::Tab }, self.now));
+            let pushed = self.nav.depth() > before.depth();
+            self.motion = Some((if pushed { Motion::Push } else { Motion::Pop }, self.now));
         }
         match p {
-            ProfilePage::Friends | ProfilePage::Notifications => self.social.fresh = false,
-            ProfilePage::Edit => self.profile.loaded = None,
-            ProfilePage::Delete => self.delete = DeleteForm::default(),
+            Page::Friends | Page::Notifications => self.social.fresh = false,
+            Page::Edit => self.profile.loaded = None,
+            Page::Delete => self.delete = DeleteForm::default(),
             _ => {}
         }
     }
@@ -389,7 +426,7 @@ pub struct Running {
     screenshot: Option<PathBuf>,
     /// Pictures at these frames too, and the page to go to after the first frame.
     shots: Vec<i32>,
-    go: Option<(Section, Option<ProfilePage>)>,
+    go: Option<(Section, Option<Page>)>,
     /// The exit code once it ended.
     pub code: i32,
 }
@@ -411,10 +448,19 @@ impl Running {
         self.frames += 1;
         self.app.frames = self.frames as u64;
         if self.frames == 1 {
-            match self.go.take() {
-                Some((sec, None)) => self.app.go(sec),
-                Some((_, Some(p))) => self.app.open(p),
-                None => {}
+            if let Some((sec, page)) = self.go.take() {
+                self.app.go(sec);
+                if let Some(p) = page {
+                    self.app.open(p);
+                }
+            }
+        }
+        // where the app is, kept for the next run (only when it changed)
+        if self.app.remember_place {
+            let place = self.app.nav.place();
+            if place != self.app.place {
+                let _ = self.app.launcher.set_setting(PLACE_KEY, &place);
+                self.app.place = place;
             }
         }
         if self.shots.contains(&self.frames) {
@@ -508,18 +554,27 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
     if let Some(sa) = args.safe_area {
         ui.set_safe_area(sa);
     }
+    let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.frame_time = args.frame_time;
-    match args.page {
-        (s, None) => app.go(s),
-        (_, Some(p)) => app.open(p),
+    app.remember_place = args.frames == 0;
+    app.place = saved.clone();
+    app.go(args.page.0);
+    if let Some(p) = args.page.1 {
+        app.open(p);
+    }
+    if !args.page_set && args.project.is_none() && args.sheet.is_none() {
+        // where the app was left last time (a page that needs an account closes on the first frame when signed out)
+        if let Some(n) = Nav::from_place(&saved) {
+            app.nav = n;
+        }
     }
     app.motion = None; // the first page is simply there
     if let Some(sh) = args.sheet {
         app.open_sheet(sh);
         app.sheet_t0 = -10.0; // already open
     }
-    if args.page.1 == Some(ProfilePage::Delete) {
+    if args.page.1 == Some(Page::Delete) {
         app.sheet_t0 = -10.0;
     }
     if let Some(dir) = args.project.as_deref() {
@@ -627,11 +682,11 @@ mod tests {
         let a = parse(&["--headless", "--data", "/x", "--page", "versions", "--frames", "3"]).unwrap();
         assert!(a.headless);
         assert_eq!(a.data, Some(PathBuf::from("/x")));
-        assert_eq!(a.page, (Section::Profile, Some(ProfilePage::Device)));
+        assert_eq!(a.page, (Section::Profile, Some(Page::Device)));
         assert_eq!(a.frames, 3);
         assert_eq!(parse(&["--page", "library"]).unwrap().page, (Section::Games, None));
         assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Editor, None));
-        assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(ProfilePage::Delete)));
+        assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(Page::Delete)));
         let b = parse(&["--project", "/p", "--config", "/c"]).unwrap();
         assert_eq!((b.project, b.config), (Some(PathBuf::from("/p")), Some(PathBuf::from("/c"))));
         assert!(parse(&["--page", "store"]).is_err());
@@ -644,7 +699,7 @@ mod tests {
         assert_eq!((c.page, c.sheet), ((Section::Profile, None), Some(Sheet::SignIn)));
         assert_eq!(c.safe_area, Some([0.0, 47.0, 0.0, 34.0]));
         assert_eq!(c.frame_time, Some(0.016));
-        assert_eq!(c.go, Some((Section::Profile, Some(ProfilePage::Friends))));
+        assert_eq!(c.go, Some((Section::Profile, Some(Page::Friends))));
         assert_eq!(c.shots, [2, 4]);
         assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Projects, None));
         assert_eq!(parse(&["--page", "add"]).unwrap().sheet, Some(Sheet::AddObject));

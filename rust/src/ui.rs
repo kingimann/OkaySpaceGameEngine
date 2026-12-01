@@ -342,8 +342,13 @@ impl Frame {
     pub fn input_email(&mut self, id: &str, hint: &str, b: &mut TextBox) -> bool {
         let (i, h) = (cstr(id), cstr(hint));
         unsafe {
-            ffi::okay_ui_input(i.as_ptr(), h.as_ptr(), b.buf.as_mut_ptr() as *mut std::os::raw::c_char, b.buf.len() as c_int,
-                               ffi::OKAY_UI_INPUT_EMAIL) == 1
+            ffi::okay_ui_input(
+                i.as_ptr(),
+                h.as_ptr(),
+                b.buf.as_mut_ptr() as *mut std::os::raw::c_char,
+                b.buf.len() as c_int,
+                ffi::OKAY_UI_INPUT_EMAIL,
+            ) == 1
         }
     }
     /// A row that can be selected, the column's width and `h` high, its text moved `indent` right. True when pressed.
@@ -472,6 +477,10 @@ impl Frame {
     }
     pub fn set_scroll_y(&mut self, y: f32) {
         unsafe { ffi::okay_ui_set_scroll_y(y) }
+    }
+    /// The person asked to go back this frame: Escape, or a phone's back button (not while typing in a field).
+    pub fn back_pressed(&self) -> bool {
+        unsafe { ffi::okay_ui_back_pressed() == 1 }
     }
     /// The safe area's insets (left, top, right, bottom) in points.
     pub fn safe_area(&self) -> [f32; 4] {

@@ -6,7 +6,7 @@ use super::chrome::{split, Sheet, ToastKind};
 use super::editor::ADD_KINDS;
 use super::forms::SignInState;
 use super::kit::{Row, Variant};
-use super::nav::{settings_rows, Device, ProfilePage, Section};
+use super::nav::{settings_rows, Device, Page, Section};
 use super::style::{self, radius, space, text, NewsKind, BUTTON_H};
 use super::{break_path, play_line, App};
 use crate::{Frame, Icon, Rgba};
@@ -55,6 +55,12 @@ const GREY: Rgba = Rgba::rgb(120, 128, 146);
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        if self.nav.page() != Page::Main {
+            // a page the section opened (Profile's pages; Home opens Notifications and Friends in its own stack too)
+            self.profile_page(f);
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         match self.nav.section {
             Section::Home => self.home(f),
             Section::Games => self.games(f),
@@ -119,7 +125,7 @@ impl App {
                         .badge(format!("{}", requests + invites), k.l.danger)
                         .chevron();
                     if k.group(f, "##waiting", &[row]).is_some() {
-                        self.open(ProfilePage::Friends);
+                        self.open(Page::Friends);
                     }
                 }
             }
@@ -554,6 +560,7 @@ impl App {
 
     // ---- Profile -------------------------------------------------------------------------------------------------------
 
+    /// Profile's first page, or the page on top of any section's stack (Edit, Friends, Notifications, Settings...).
     pub(super) fn profile_page(&mut self, f: &mut Frame) {
         let k = self.k;
         if self.account.is_none() {
@@ -565,19 +572,19 @@ impl App {
             self.nav.signed_out();
         }
         match self.nav.page() {
-            ProfilePage::Main => {
+            Page::Main => {
                 if self.signed_in() {
                     self.profile_main(f)
                 } else {
                     self.signed_out_page(f)
                 }
             }
-            ProfilePage::Edit => self.edit_page(f),
-            ProfilePage::Friends => self.friends_page(f),
-            ProfilePage::Notifications => self.notifications_page(f),
-            ProfilePage::Settings | ProfilePage::Delete => self.settings_page(f),
-            ProfilePage::Device => self.device_page(f),
-            ProfilePage::About => self.about_page(f),
+            Page::Edit => self.edit_page(f),
+            Page::Friends => self.friends_page(f),
+            Page::Notifications => self.notifications_page(f),
+            Page::Settings | Page::Delete => self.settings_page(f),
+            Page::Device => self.device_page(f),
+            Page::About => self.about_page(f),
         }
     }
 
@@ -594,7 +601,7 @@ impl App {
             self.open_sheet(Sheet::SignIn);
         }
         if k.group(f, "##outsettings", &[Row::new("Settings").icon(Icon::Gear, GREY).chevron()]).is_some() {
-            self.open(ProfilePage::Settings);
+            self.open(Page::Settings);
         }
     }
 
@@ -665,7 +672,7 @@ impl App {
         cy += 14.0;
         let bw = 200.0f32.min(w - 48.0);
         if k.button_at(f, "##editprofile", mid - bw * 0.5, cy, bw, 44.0, "Edit profile", Some(Icon::Pencil), Variant::Secondary, true) {
-            self.open(ProfilePage::Edit);
+            self.open(Page::Edit);
         }
         f.reserve(w, h + space::L);
         if !self.profile.message.is_empty() && self.profile.loaded.is_none() {
@@ -685,9 +692,9 @@ impl App {
         }
         let rows = [fr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
         match k.group(f, "##profilelinks", &rows) {
-            Some(0) => self.open(ProfilePage::Friends),
-            Some(1) => self.open(ProfilePage::Notifications),
-            Some(2) => self.open(ProfilePage::Settings),
+            Some(0) => self.open(Page::Friends),
+            Some(1) => self.open(Page::Notifications),
+            Some(2) => self.open(Page::Settings),
             _ => {}
         }
         if k.group(f, "##signout", &[Row::new("Sign out").icon(Icon::SignOut, k.l.danger).tint(k.l.danger)]).is_some() {
@@ -880,7 +887,7 @@ impl App {
                 if let Some(a) = self.account.as_mut() {
                     let _ = a.mark_read(Some(&n.key));
                 }
-                self.open(ProfilePage::Friends);
+                self.open(Page::Friends);
                 return;
             }
         }
@@ -927,7 +934,7 @@ impl App {
         let rows: Vec<Row> = pages
             .iter()
             .map(|p| match p {
-                ProfilePage::Device => {
+                Page::Device => {
                     Row::new(p.title()).icon(Icon::Device, k.l.info).sub("Editor versions on this computer, and Verify files").chevron()
                 }
                 _ => Row::new(p.title()).icon(Icon::Info, GREY).sub("The app, its data folder and the account server").chevron(),

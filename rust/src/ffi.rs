@@ -226,6 +226,7 @@ extern "C" {
     pub fn okay_ui_pointer(x: *mut c_float, y: *mut c_float) -> c_int;
     pub fn okay_ui_scroll_y() -> c_float;
     pub fn okay_ui_set_scroll_y(y: c_float);
+    pub fn okay_ui_back_pressed() -> c_int;
     pub fn okay_ui_safe_area(left: *mut c_float, top: *mut c_float, right: *mut c_float, bottom: *mut c_float);
     pub fn okay_ui_set_safe_area(left: c_float, top: c_float, right: c_float, bottom: c_float);
     pub fn okay_ui_haptic(kind: c_int) -> c_int;

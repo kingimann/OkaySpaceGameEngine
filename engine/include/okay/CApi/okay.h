@@ -261,6 +261,9 @@ double okay_ui_time(void);                       /* seconds (OkayUI's clock, for
 int okay_ui_pointer(float* x, float* y);         /* the mouse or the first finger; 1 while it is down */
 float okay_ui_scroll_y(void);                    /* the scrolling area being drawn: how far it is scrolled */
 void okay_ui_set_scroll_y(float y);
+/* 1 on the frame the person asked to go back: the Escape key, or a phone's back button or gesture (Android sends it as
+ * Escape). 0 while a text field is being typed in (Escape then leaves the field) and on every other frame. */
+int okay_ui_back_pressed(void);
 /* The safe area (points): how far the notch, the rounded corners and the home bar reach into each side. Set by the platform
  * (iOS, Android) or by okay_ui_set_safe_area (a phone's layout tried on a desktop: it wins over the platform's from then on). */
 void okay_ui_safe_area(float* left, float* top, float* right, float* bottom);

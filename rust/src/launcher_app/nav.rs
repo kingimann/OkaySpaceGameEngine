@@ -1,5 +1,8 @@
-//! Where the app is: one of the five sections (the bottom tab bar on a phone, the sidebar on a PC), and inside Profile a
-//! stack of pages with a Back button. Pure: no engine, no window, so it is tested as is.
+//! Where the app is: one of the five sections (the bottom tab bar on a phone, the sidebar on a PC), and in each section its
+//! own stack of pages with a Back button, kept while another section is shown (as a phone's tab bar does). Back (the button,
+//! the swipe from the left edge, Escape or a phone's back button) goes down the stack, and at a section's first page goes to
+//! Home. Where the person was is kept as a short text (launcher.cfg) so the app opens there again. Pure: no engine, no
+//! window, so it is tested as is.
 
 /// The five sections, in the tab bar's order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,10 +22,11 @@ pub const SECTIONS: [(Section, &str); 5] = [
     (Section::Profile, "Profile"),
 ];
 
-/// The pages inside Profile.
+/// The pages a section can open over its first page. They belong to Profile, but Home opens Notifications and Friends in
+/// its own stack too (Back then returns to Home).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProfilePage {
-    /// Signed out: the sign-in form. Signed in: the profile card and the links below.
+pub enum Page {
+    /// The section's own first page. In Profile: signed out, the sign-in; signed in, the profile card and the links below.
     Main,
     Edit,
     Friends,
@@ -35,22 +39,46 @@ pub enum ProfilePage {
     About,
 }
 
-impl ProfilePage {
+/// Every page but Main, for reading a saved place back.
+const PAGES: [(Page, &str); 7] = [
+    (Page::Edit, "edit"),
+    (Page::Friends, "friends"),
+    (Page::Notifications, "notifications"),
+    (Page::Settings, "settings"),
+    (Page::Device, "device"),
+    (Page::Delete, "delete"),
+    (Page::About, "about"),
+];
+
+impl Section {
+    pub fn name(self) -> &'static str {
+        SECTIONS.iter().find(|(x, _)| *x == self).map(|(_, n)| *n).unwrap_or("")
+    }
+    fn index(self) -> usize {
+        SECTIONS.iter().position(|(x, _)| *x == self).unwrap_or(0)
+    }
+}
+
+impl Page {
+    fn key(self) -> &'static str {
+        PAGES.iter().find(|(x, _)| *x == self).map(|(_, n)| *n).unwrap_or("")
+    }
+    /// The page's heading (Main: "Profile"; in another section its first page is titled by the section).
     pub fn title(self) -> &'static str {
         match self {
-            ProfilePage::Main => "Profile",
-            ProfilePage::Edit => "Edit profile",
-            ProfilePage::Friends => "Friends",
-            ProfilePage::Notifications => "Notifications",
-            ProfilePage::Settings => "Settings",
-            ProfilePage::Device => "This device",
-            ProfilePage::Delete => "Delete account",
-            ProfilePage::About => "About",
+            Page::Main => "Profile",
+            Page::Edit => "Edit profile",
+            Page::Friends => "Friends",
+            Page::Notifications => "Notifications",
+            Page::Settings => "Settings",
+            Page::Device => "This device",
+            Page::Delete => "Delete account",
+            Page::About => "About",
         }
     }
     /// The page needs a signed-in account.
     pub fn needs_account(self) -> bool {
-        matches!(self, ProfilePage::Edit | ProfilePage::Friends | ProfilePage::Notifications | ProfilePage::Delete)
+        matches!(self, Page::Edit | Page::Friends | Page::Notifications | Page::Delete)
     }
 }
 
@@ -87,91 +115,190 @@ impl Device {
 }
 
 /// The Settings page's rows on `device`.
-pub fn settings_rows(device: Device) -> Vec<ProfilePage> {
+pub fn settings_rows(device: Device) -> Vec<Page> {
     let mut rows = Vec::new();
     if device.has_installs() {
-        rows.push(ProfilePage::Device);
+        rows.push(Page::Device);
     }
-    rows.push(ProfilePage::About);
+    rows.push(Page::About);
     rows
 }
 
-/// The section shown and, inside Profile, the pages opened (the first is always Main).
+/// What tapping a tab did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tap {
+    /// Another section is shown (with the page it was left on).
+    Switched,
+    /// The section shown was tapped again on a page it had opened: back to its first page.
+    ToFirstPage,
+    /// The section shown was tapped again on its first page: scroll to the top.
+    ToTop,
+}
+
+/// What Escape or a phone's back button did (a sheet over the page is closed by the app before this).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BackKey {
+    /// Back one page in the section.
+    Popped,
+    /// On a section's first page: Home is shown.
+    WentHome,
+    /// Already on Home's first page: nothing to go back to.
+    Nothing,
+}
+
+/// The section shown, and each section's pages (the first is always Main).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Nav {
     pub section: Section,
-    stack: Vec<ProfilePage>,
+    stacks: [Vec<Page>; 5],
 }
 
 impl Default for Nav {
     fn default() -> Self {
-        Nav { section: Section::Home, stack: vec![ProfilePage::Main] }
+        Nav { section: Section::Home, stacks: std::array::from_fn(|_| vec![Page::Main]) }
     }
 }
 
 impl Nav {
-    /// Show a section. Choosing Profile while it is shown goes back to its first page (as a phone's tab bar does).
+    fn stack(&self) -> &Vec<Page> {
+        &self.stacks[self.section.index()]
+    }
+    fn stack_mut(&mut self) -> &mut Vec<Page> {
+        let i = self.section.index();
+        &mut self.stacks[i]
+    }
+    /// Show a section, on the page it was left on.
     pub fn go(&mut self, s: Section) {
-        if s == Section::Profile && self.section == Section::Profile {
-            self.stack.truncate(1);
-        }
         self.section = s;
     }
-    /// Open a page inside Profile (and show Profile). Opening the page already on top does nothing; a page that is lower in
-    /// the stack is brought back to the top by going back to it.
-    pub fn open(&mut self, p: ProfilePage) {
-        self.section = Section::Profile;
-        if p == ProfilePage::Main {
-            self.stack.truncate(1);
-            return;
-        }
-        if let Some(i) = self.stack.iter().position(|&x| x == p) {
-            self.stack.truncate(i + 1);
+    /// A tab (or the sidebar's row) was tapped: another section is shown; the one shown goes back to its first page, or,
+    /// on its first page, scrolls to the top (as a phone's tab bar does).
+    pub fn tap(&mut self, s: Section) -> Tap {
+        if s != self.section {
+            self.section = s;
+            Tap::Switched
+        } else if self.stack().len() > 1 {
+            self.stack_mut().truncate(1);
+            Tap::ToFirstPage
         } else {
-            self.stack.push(p);
+            Tap::ToTop
         }
     }
-    /// Back one page in Profile; false when already on its first page.
+    /// Open a page in the section shown. Opening the page already on top does nothing; a page that is lower in the stack is
+    /// brought back to the top by going back to it; Main goes back to the first page.
+    pub fn open(&mut self, p: Page) {
+        let stack = self.stack_mut();
+        if p == Page::Main {
+            stack.truncate(1);
+        } else if let Some(i) = stack.iter().position(|&x| x == p) {
+            stack.truncate(i + 1);
+        } else {
+            stack.push(p);
+        }
+    }
+    /// Back one page in the section shown; false when already on its first page.
     pub fn back(&mut self) -> bool {
-        if self.stack.len() > 1 {
-            self.stack.pop();
+        let stack = self.stack_mut();
+        if stack.len() > 1 {
+            stack.pop();
             true
         } else {
             false
         }
     }
-    /// The Profile page on top.
-    pub fn page(&self) -> ProfilePage {
-        *self.stack.last().unwrap_or(&ProfilePage::Main)
+    /// Escape or a phone's back button: back one page, or from a section's first page to Home.
+    pub fn back_key(&mut self) -> BackKey {
+        if self.back() {
+            BackKey::Popped
+        } else if self.section != Section::Home {
+            self.section = Section::Home;
+            BackKey::WentHome
+        } else {
+            BackKey::Nothing
+        }
     }
-    /// The page that shows a Back button (not the first).
+    /// The page on top in the section shown.
+    pub fn page(&self) -> Page {
+        *self.stack().last().unwrap_or(&Page::Main)
+    }
+    /// How many pages the section shown has open (1: its first page).
+    pub fn depth(&self) -> usize {
+        self.stack().len()
+    }
+    /// The page shown has a Back button (it is not the section's first).
     pub fn can_go_back(&self) -> bool {
-        self.section == Section::Profile && self.stack.len() > 1
+        self.stack().len() > 1
     }
-    /// Signed out: pages that need an account fall back to Main (the sign-in form).
+    /// Signed out: in every section, pages that need an account are closed (Profile then shows the sign-in).
     pub fn signed_out(&mut self) {
-        if let Some(i) = self.stack.iter().position(|p| p.needs_account()) {
-            self.stack.truncate(i.max(1));
+        for stack in self.stacks.iter_mut() {
+            if let Some(i) = stack.iter().position(|p| p.needs_account()) {
+                stack.truncate(i.max(1));
+            }
+        }
+    }
+    fn title_of(&self, p: Page) -> &'static str {
+        if p == Page::Main && self.section != Section::Profile {
+            self.section.name()
+        } else {
+            p.title()
         }
     }
     /// The heading of what is shown.
     pub fn title(&self) -> &'static str {
-        match self.section {
-            Section::Profile => self.page().title(),
-            s => SECTIONS.iter().find(|(x, _)| *x == s).map(|(_, n)| *n).unwrap_or(""),
-        }
+        self.title_of(self.page())
     }
     /// The title of the page Back goes to (the one under the top), for the Back button's words.
     pub fn parent_title(&self) -> &'static str {
-        if self.stack.len() > 1 {
-            self.stack[self.stack.len() - 2].title()
+        let s = self.stack();
+        if s.len() > 1 {
+            self.title_of(s[s.len() - 2])
         } else {
             ""
         }
     }
     pub fn section_index(&self) -> usize {
-        SECTIONS.iter().position(|(s, _)| *s == self.section).unwrap_or(0)
+        self.section.index()
     }
+    /// Where the person is, as text to keep between runs: the section and its open pages ("profile/settings/about").
+    /// Delete account (a sheet that asks first) is never kept.
+    pub fn place(&self) -> String {
+        let mut s = self.section.name().to_ascii_lowercase();
+        for p in self.stack().iter().skip(1).take_while(|p| **p != Page::Delete) {
+            s.push('/');
+            s.push_str(p.key());
+        }
+        s
+    }
+    /// A place [`Nav::place`] wrote, read back; None for text it does not know (the app then starts on Home).
+    pub fn from_place(text: &str) -> Option<Nav> {
+        let mut parts = text.trim().split('/');
+        let first = parts.next()?;
+        let section = SECTIONS.iter().find(|(_, n)| n.eq_ignore_ascii_case(first))?.0;
+        let mut n = Nav { section, ..Nav::default() };
+        for part in parts {
+            let p = PAGES.iter().find(|(_, k)| *k == part)?.0;
+            if p == Page::Delete {
+                return None;
+            }
+            n.open(p);
+        }
+        Some(n)
+    }
+}
+
+/// The words on a badge for `n` new things: none for 0, the number up to 9, then "9+".
+pub fn badge_text(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1..=9 => Some(n.to_string()),
+        _ => Some("9+".into()),
+    }
+}
+
+/// A swipe from the left edge that was let go after `dx` points in `secs` seconds goes back: far enough, or a quick flick.
+pub fn swipe_goes_back(dx: f32, secs: f64, far_enough: f32) -> bool {
+    dx >= far_enough || (dx >= 32.0 && secs > 0.0 && (dx as f64 / secs) >= 600.0)
 }
 
 #[cfg(test)]
@@ -192,50 +319,131 @@ mod tests {
     #[test]
     fn profile_pages_stack_and_back() {
         let mut n = Nav::default();
-        n.open(ProfilePage::Settings);
-        assert_eq!((n.section, n.page(), n.title()), (Section::Profile, ProfilePage::Settings, "Settings"));
-        n.open(ProfilePage::Delete);
+        n.go(Section::Profile);
+        n.open(Page::Settings);
+        assert_eq!((n.section, n.page(), n.title()), (Section::Profile, Page::Settings, "Settings"));
+        assert_eq!(n.parent_title(), "Profile");
+        n.open(Page::Delete);
         assert!(n.can_go_back());
         assert_eq!(n.parent_title(), "Settings");
-        n.open(ProfilePage::Delete); // the page on top again: nothing changes
+        n.open(Page::Delete); // the page on top again: nothing changes
         assert!(n.back());
-        assert_eq!(n.page(), ProfilePage::Settings);
-        n.open(ProfilePage::About);
-        n.open(ProfilePage::Settings); // lower in the stack: back to it
-        assert_eq!(n.page(), ProfilePage::Settings);
+        assert_eq!(n.page(), Page::Settings);
+        n.open(Page::About);
+        n.open(Page::Settings); // lower in the stack: back to it
+        assert_eq!(n.page(), Page::Settings);
         assert!(n.back());
         assert!(!n.back());
-        assert_eq!(n.page(), ProfilePage::Main);
-        // Leaving Profile keeps its page; choosing Profile while it is shown goes to its first page.
-        n.open(ProfilePage::Friends);
+        assert_eq!(n.page(), Page::Main);
+    }
+
+    #[test]
+    fn each_section_keeps_its_own_pages() {
+        let mut n = Nav::default();
+        // Home opens Notifications in its own stack: Back returns to Home, not to Profile.
+        n.open(Page::Notifications);
+        assert_eq!((n.section, n.title(), n.parent_title()), (Section::Home, "Notifications", "Home"));
+        n.go(Section::Profile);
+        n.open(Page::Friends);
         n.go(Section::Games);
+        assert!(!n.can_go_back());
+        n.go(Section::Home);
+        assert_eq!(n.page(), Page::Notifications);
         n.go(Section::Profile);
-        assert_eq!(n.page(), ProfilePage::Friends);
+        assert_eq!(n.page(), Page::Friends);
+        assert!(n.back());
+        assert_eq!(n.page(), Page::Main);
+        n.go(Section::Home);
+        assert_eq!(n.page(), Page::Notifications);
+    }
+
+    #[test]
+    fn tapping_tabs() {
+        let mut n = Nav::default();
+        assert_eq!(n.tap(Section::Profile), Tap::Switched);
+        n.open(Page::Settings);
+        n.open(Page::About);
+        assert_eq!(n.tap(Section::Games), Tap::Switched);
+        assert_eq!(n.tap(Section::Profile), Tap::Switched);
+        assert_eq!(n.page(), Page::About); // left where it was
+        assert_eq!(n.tap(Section::Profile), Tap::ToFirstPage);
+        assert_eq!(n.page(), Page::Main);
+        assert_eq!(n.tap(Section::Profile), Tap::ToTop);
+        assert_eq!(n.page(), Page::Main);
+    }
+
+    #[test]
+    fn back_key() {
+        let mut n = Nav::default();
         n.go(Section::Profile);
-        assert_eq!(n.page(), ProfilePage::Main);
+        n.open(Page::Settings);
+        assert_eq!(n.back_key(), BackKey::Popped);
+        assert_eq!(n.back_key(), BackKey::WentHome);
+        assert_eq!(n.section, Section::Home);
+        assert_eq!(n.back_key(), BackKey::Nothing);
+        n.open(Page::Friends);
+        assert_eq!(n.back_key(), BackKey::Popped);
+        assert_eq!((n.section, n.page()), (Section::Home, Page::Main));
     }
 
     #[test]
     fn signing_out_leaves_account_pages() {
         let mut n = Nav::default();
-        n.open(ProfilePage::Settings);
-        n.open(ProfilePage::Delete);
+        n.open(Page::Notifications);
+        n.go(Section::Profile);
+        n.open(Page::Settings);
+        n.open(Page::Delete);
         n.signed_out();
-        assert_eq!(n.page(), ProfilePage::Settings);
-        n.open(ProfilePage::Friends);
+        assert_eq!(n.page(), Page::Settings);
+        n.open(Page::Friends);
         n.signed_out();
-        assert_eq!(n.page(), ProfilePage::Settings);
+        assert_eq!(n.page(), Page::Settings);
+        n.go(Section::Home);
+        assert_eq!(n.page(), Page::Main); // Home's Notifications closed too
         let mut m = Nav::default();
-        m.open(ProfilePage::Notifications);
+        m.go(Section::Profile);
+        m.open(Page::Notifications);
         m.signed_out();
-        assert_eq!(m.page(), ProfilePage::Main);
+        assert_eq!(m.page(), Page::Main);
+    }
+
+    #[test]
+    fn places_are_kept_and_read_back() {
+        let mut n = Nav::default();
+        assert_eq!(n.place(), "home");
+        n.go(Section::Profile);
+        n.open(Page::Settings);
+        n.open(Page::About);
+        assert_eq!(n.place(), "profile/settings/about");
+        let back = Nav::from_place("profile/settings/about").unwrap();
+        assert_eq!((back.section, back.page(), back.parent_title()), (Section::Profile, Page::About, "Settings"));
+        n.back();
+        n.open(Page::Delete);
+        assert_eq!(n.place(), "profile/settings"); // Delete account is never kept
+        assert_eq!(Nav::from_place("Games").unwrap().section, Section::Games);
+        assert_eq!(Nav::from_place("home/notifications").unwrap().page(), Page::Notifications);
+        assert!(Nav::from_place("store").is_none());
+        assert!(Nav::from_place("profile/delete").is_none());
+        assert!(Nav::from_place("profile/what").is_none());
+        assert!(Nav::from_place("").is_none());
+    }
+
+    #[test]
+    fn badges_and_swipes() {
+        assert_eq!(badge_text(0), None);
+        assert_eq!(badge_text(3).as_deref(), Some("3"));
+        assert_eq!(badge_text(12).as_deref(), Some("9+"));
+        assert!(swipe_goes_back(100.0, 1.0, 90.0)); // far enough, however slow
+        assert!(!swipe_goes_back(60.0, 0.5, 90.0)); // short and slow: snaps back
+        assert!(swipe_goes_back(60.0, 0.08, 90.0)); // short but quick: a flick
+        assert!(!swipe_goes_back(10.0, 0.01, 90.0)); // a twitch is not a flick
     }
 
     #[test]
     fn this_device_only_on_a_pc() {
-        assert_eq!(settings_rows(Device::Desktop), [ProfilePage::Device, ProfilePage::About]);
-        assert_eq!(settings_rows(Device::Phone), [ProfilePage::About]);
-        assert_eq!(settings_rows(Device::Web), [ProfilePage::About]);
+        assert_eq!(settings_rows(Device::Desktop), [Page::Device, Page::About]);
+        assert_eq!(settings_rows(Device::Phone), [Page::About]);
+        assert_eq!(settings_rows(Device::Web), [Page::About]);
         assert!(!Device::Web.starts_programs());
         if cfg!(target_os = "linux") {
             assert_eq!(Device::current(), Device::Desktop);

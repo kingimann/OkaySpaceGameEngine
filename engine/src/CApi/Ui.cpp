@@ -436,6 +436,7 @@ int okay_ui_pointer(float* x, float* y) {
 
 float okay_ui_scroll_y(void) { return OkayUI::GetScrollY(); }
 void okay_ui_set_scroll_y(float y) { OkayUI::SetScrollY(y); }
+int okay_ui_back_pressed(void) { return OkayUI::IsKeyPressed(OkayUI::KeyId_Escape, false) && !OkayUI::WantsTextInput() ? 1 : 0; }
 
 void okay_ui_set_safe_area(float left, float top, float right, float bottom) {
     g_safe[0] = left > 0.0f ? left : 0.0f; g_safe[1] = top > 0.0f ? top : 0.0f;

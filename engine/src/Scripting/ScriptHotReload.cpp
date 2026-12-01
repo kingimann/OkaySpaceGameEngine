@@ -92,7 +92,7 @@ bool FileChanged(const std::string& path, float dt, float& timer, long long& sta
     const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
     if (ec) return false;
     const long long now = (long long)t.time_since_epoch().count();
-    if (stamp < 0) { stamp = now; return false; }
+    if (stamp == kNoFileTime) { stamp = now; return false; }
     if (now == stamp) return false;
     stamp = now;   // a broken save is tried once, not every half second
     return true;

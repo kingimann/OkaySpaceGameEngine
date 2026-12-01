@@ -241,8 +241,8 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Time", "set_scale", {P("scale", T::Float)}, T::Void, static_cast<ScriptApiFnPtr>(&TimeSetScale), false,
         "Change how fast game time runs (0 stops it).",
         "Time::SetTimeScale"));
-    out.push_back(Entry("Time", "hit_stop", {P("seconds", T::Float)}, T::Void, static_cast<ScriptApiFnPtr>(&TimeHitStop), false,
-        "Freeze game time for a moment (a heavy hit).",
+    out.push_back(Entry("Time", "hit_stop", {P("seconds", T::Float), Opt("scale", T::Float, V(0.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&TimeHitStop), false,
+        "Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed).",
         "Time::HitStop"));
     out.push_back(Entry("Objects", "self", {}, T::Object, static_cast<ScriptApiFnPtr>(&ObjectsSelf), true,
         "This script's own object.",

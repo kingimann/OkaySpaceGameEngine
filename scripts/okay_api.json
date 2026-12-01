@@ -33,7 +33,7 @@
     {"area": "Time", "name": "frame", "args": [], "result": "int", "pure": true, "doc": "Frames since the game started.", "engine": "Time::FrameCount"},
     {"area": "Time", "name": "scale", "args": [], "result": "number", "pure": true, "doc": "How fast game time runs (1 = normal, 0.5 = half speed).", "engine": "Time::TimeScale"},
     {"area": "Time", "name": "set_scale", "args": ["scale:number"], "result": "none", "doc": "Change how fast game time runs (0 stops it).", "engine": "Time::SetTimeScale"},
-    {"area": "Time", "name": "hit_stop", "args": ["seconds:number"], "result": "none", "doc": "Freeze game time for a moment (a heavy hit).", "engine": "Time::HitStop"},
+    {"area": "Time", "name": "hit_stop", "args": ["seconds:number", "scale:number=0"], "result": "none", "doc": "Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed).", "engine": "Time::HitStop"},
     {"area": "Objects", "name": "self", "args": [], "result": "object", "pure": true, "doc": "This script's own object.", "engine": "ScriptHost::gameObject"},
     {"area": "Objects", "name": "find", "args": ["name:text"], "result": "object", "pure": true, "doc": "The first switched-on object with this name, or a \"Parent/Child\" path; none when there is none.", "engine": "Scene::Find"},
     {"area": "Objects", "name": "find_any", "args": ["name:text"], "result": "object", "pure": true, "doc": "Like find, but also an object that is switched off.", "engine": "Scene::FindGameObjectsWithName, Scene::FindAllByPath"},

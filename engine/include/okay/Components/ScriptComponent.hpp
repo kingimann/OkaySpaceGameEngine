@@ -117,7 +117,7 @@ private:
     float m_fixedAcc = 0.0f;   // time banked toward the next FixedUpdate()
     void Fire(const char* event);
     void PollHotReload(float dt);   // hotreload::Watching(): look at the file now and then, swap in a saved change
-    long long m_fileStamp = -1;     // the file's last-write time when it was loaded (-1: not known)
+    long long m_fileStamp = -9223372036854775807LL - 1;   // the file's last-write time when loaded (hotreload::kNoFileTime: not known)
     float m_watchTimer = 0.0f;
     std::string m_pendingSwap;      // a version saved while the script was stopped in the debugger
     bool m_hasPendingSwap = false;

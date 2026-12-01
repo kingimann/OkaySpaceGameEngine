@@ -48,7 +48,7 @@ V TimeSetScale(GameObject*, Args& a) {
     Time::SetTimeScale(s);
     return V();
 }
-V TimeHitStop(GameObject*, Args& a) { Time::HitStop(std::max(0.0f, a[0].AsFloat())); return V(); }
+V TimeHitStop(GameObject*, Args& a) { Time::HitStop(std::max(0.0f, a[0].AsFloat()), std::max(0.0f, a[1].AsFloat())); return V(); }
 
 // ---- Objects ----
 V ObjectsSelf(GameObject* self, Args&) { return Obj(self); }

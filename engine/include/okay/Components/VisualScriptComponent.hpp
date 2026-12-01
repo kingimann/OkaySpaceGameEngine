@@ -226,7 +226,7 @@ private:
     std::string m_source;
     std::string m_path;
     std::string m_scenePath;   // the scene file's text for m_path ("" = write m_path); see ScenePath
-    long long m_fileStamp = -1;   // hot reload (okay/Scripting/ScriptHotReload.hpp): the graph file's time when last read
+    long long m_fileStamp = -9223372036854775807LL - 1;   // hotreload::kNoFileTime; hot reload (okay/Scripting/ScriptHotReload.hpp): the graph file's time when last read
     float m_watchTimer = 0.0f;
     void PollHotReload(float dt);
     std::string m_error;

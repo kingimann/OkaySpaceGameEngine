@@ -99,7 +99,7 @@ bool ScriptComponent::LoadFile(const std::string& path, std::string* error) {
     {
         std::error_code ec;
         const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
-        m_fileStamp = ec ? -1 : (long long)t.time_since_epoch().count();
+        m_fileStamp = ec ? hotreload::kNoFileTime : (long long)t.time_since_epoch().count();
     }
     return LoadSource(ss.str(), error);
 }

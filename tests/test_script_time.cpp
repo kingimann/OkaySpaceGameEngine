@@ -235,7 +235,7 @@ int main() {
         const std::string src =
             "    public float st; public float sut; public int sfc; public float udt; public float ut; public float fps;\n"
             "    public bool paused; public int hitches; public float tm;\n"
-            "    void on_update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
+            "    void Update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
             "                    udt = Time.unscaledDeltaTime; ut = Time.unscaledTime; fps = Time.fps; paused = Time.paused;\n"
             "                    hitches = Time.hitchCount; tm = Time.time; }\n"
             "    public void Hit() { Time.HitStop(0.2, 0.0); }\n"

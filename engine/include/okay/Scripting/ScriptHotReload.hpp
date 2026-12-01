@@ -54,8 +54,11 @@ bool Watching();
 /// Seconds between looks at a file (default 0.5).
 void SetInterval(float seconds);
 float Interval();
+/// A file time not known yet. (A file's time count can be below zero: the standard library's file clock starts in
+/// another year than the system clock, so -1 is not free to mean "unknown".)
+constexpr long long kNoFileTime = (-9223372036854775807LL - 1);
 /// One look at a watched file, for a component's PollHotReload: true when watching is on, `dt` brought `timer` past
-/// Interval() and the file's time changed since the last look (`stamp` starts at -1: the first look only notes it).
+/// Interval() and the file's time changed since the last look (`stamp` starts at kNoFileTime: the first look only notes it).
 bool FileChanged(const std::string& path, float dt, float& timer, long long& stamp);
 
 /// Swap in `text` as the new version of `path` in every Script component of `scene` that runs that file (the editor calls

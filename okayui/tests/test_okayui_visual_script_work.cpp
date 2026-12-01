@@ -27,7 +27,7 @@ const okay::work::WorkProgress* Find(const std::vector<okay::work::WorkProgress>
     return nullptr;
 }
 std::string BigGraph(int n) {
-    std::string t = "node 0 OnStart\npos 0 0 0\n";
+    std::string t = "node 0 OnStart\nentry OnStart 0\npos 0 0 0\n";   // the entry line: the chain runs (as a saved graph has it)
     for (int i = 1; i <= n; ++i) {
         t += "node " + std::to_string(i) + " Print\n";
         t += "default " + std::to_string(i) + " 0 \"step " + std::to_string(i) + "\"\n";
@@ -123,7 +123,11 @@ int main() {
         std::set<std::string> got;
         for (const auto& is : app.Active().issues) got.insert(is.message);
         bool all = true;
-        for (const auto& is : okay::vs::ValidateGraphText(text, dir.u8string())) all = all && got.count(is.message);
+        // the engine's checker on the text the window holds (the editor writes the entry lines and defaults its own way)
+        for (const auto& is : okay::vs::ValidateGraphText(app.Active().g.toText(), dir.u8string())) {
+            if (!got.count(is.message)) std::cout << "  the window's check is missing: node " << is.node << ": " << is.message << "\n";
+            all = all && got.count(is.message);
+        }
         CHECK(all);   // at least what the engine's checker says
         std::cout << "  check: " << steps.size() << " frames, " << app.Active().issues.size() << " problems\n";
     }

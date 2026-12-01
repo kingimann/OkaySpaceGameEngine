@@ -57,7 +57,7 @@ static ob::Response Answer(long status, const std::string& body = {}) {
 // ---- 1. Signature Version 4 ---------------------------------------------------------------------------------------------------
 
 // The S3 examples' values (AWS's documented example key; not a real key).
-static const char* kS3Id = "AKIAIOSFODNN7EXAMPLE";
+static const char* kS3Id = "AKIAIOSFODNN7EXAMPLE";   // lint-allow: secret (AWS's documented example key, not a real one)
 static const char* kS3Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
 static const long long k20130524 = 1369353600LL;   // 2013-05-24T00:00:00Z
 // The SigV4 test suite's values.
@@ -102,7 +102,7 @@ static void TestSigV4() {
               "7344ae5b7ee6c3e7e6b0fe0640412a37625d1fbfff95c48bbb2dc43964946972");
         CHECK(SigOf(r) == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
         CHECK(HeaderValue(r, "Authorization") ==
-              "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, "
+              "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, "   // lint-allow: secret (AWS's documented example key, not a real one)
               "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, "
               "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
     }
@@ -138,7 +138,7 @@ static void TestSigV4() {
         const std::string url = sv::Presign("GET", "https://examplebucket.s3.amazonaws.com/test.txt", s3, "us-east-1", "s3", k20130524, 86400);
         CHECK(url ==
               "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256"
-              "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z"
+              "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z"   // lint-allow: secret (AWS's documented example key, not a real one)
               "&X-Amz-Expires=86400&X-Amz-SignedHeaders=host"
               "&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404");
     }

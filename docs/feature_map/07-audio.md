@@ -2,7 +2,7 @@
 
 Software stereo mixer, WAV/OGG/MP3 clips (mono or stereo) and streamed long sounds, audio sources with 3D falloff, doppler, occlusion and distance muffling, reverb zones, a music player and saved volume settings. Code is
 `engine/include/okay/Audio/*` (12 headers), `engine/src/Audio/*` and two components; the host programs
-(`player/main.cpp`, `editor/main.cpp`) open the sound device. Doc: `docs/audio/audio.md`. Nothing is in flight; #574 added a captions
+(`player/PlayerRun.cpp`, `editor/main.cpp`) open the sound device. Doc: `docs/audio/audio.md`. Nothing is in flight; #574 added a captions
 model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
 
 ## 7. Audio (OkayAudio)
@@ -18,8 +18,8 @@ model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
   - 7.1.4 Spatial listener - `Audio/AudioMixer` - `SetListener` set from the main camera each audio refill; `Attenuation` and `PanGains`; doppler from the listener and source motion between refills
   - 7.1.7 Reverb bus - `Audio/SpatialFx` (`RoomReverb`, old name `SchroederReverb`) - our own feedback delay network (eight prime-length lines, Hadamard mix, decay-time loss and low-pass per line, two input diffusers; written from the papers, numbers our own), fed by 3D sources while the listener is inside a Reverb volume; skipped entirely when dry so an old mix is unchanged
   - 7.1.5 Audio Mixer panel - `editor/main.cpp`, `editor/AudioMixerModel.hpp`, `okayui/screens/OkayUIPanels.cpp` (drawn by OkayUI only) - master and group sliders, mutes, output meters, ducking controls
-  - 7.1.6 Device feed - `Audio/AudioFeed`, `player/main.cpp`, `editor/main.cpp` - the hosts open the audio device through `okay::platform`; the shared `AudioFeed` tops its queue up from `RenderStereo` each frame to a lead that follows the frame time (about 71 ms at normal frame rates, 1.5 slow frames plus a period when slow, at most 0.5 s), so slow frames (under 14 FPS) no longer gap
-- **Code:** `Audio/AudioMixer`, `Audio/AudioFeed`, `editor/main.cpp` (Audio Mixer panel), `player/main.cpp` (audio device loop)
+  - 7.1.6 Device feed - `Audio/AudioFeed`, `player/PlayerRun.cpp`, `editor/main.cpp` - the hosts open the audio device through `okay::platform`; the shared `AudioFeed` tops its queue up from `RenderStereo` each frame to a lead that follows the frame time (about 71 ms at normal frame rates, 1.5 slow frames plus a period when slow, at most 0.5 s), so slow frames (under 14 FPS) no longer gap
+- **Code:** `Audio/AudioMixer`, `Audio/AudioFeed`, `editor/main.cpp` (Audio Mixer panel), `player/PlayerRun.cpp` (audio device loop)
 - **API:** `AudioMixer::masterVolume`, `AudioMixer::groupVolume`, `AudioMixer::groupMuted`, `AudioMixer::duckMusicUnderVoice`, `AudioMixer::SetListener`, `AudioMixer::peak`, script `Audio.SetGroupVolume`, `set_group_volume`, `set_ducking`
 - **Editor:** View > Panels > Audio Mixer
 - **Docs:** `docs/audio/audio.md`
@@ -80,13 +80,13 @@ model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
 - **Parts:**
   - 7.4.1 Settings load and save - `Audio/AudioMixer` - `LoadSettings` and `SaveSettings` under `audio.*` Prefs keys
   - 7.4.2 Settings screen sliders - `Components/SettingsScreen` - Music and Effects sliders write the groups and save
-  - 7.4.3 Mute when unfocused - `Audio/AudioMixer`, `player/main.cpp` - Build Settings option sets `focusMuted` while the window is in the background (never saved)
-- **Code:** `Audio/AudioMixer`, `Components/SettingsScreen`, `Components/PauseMenu`, `player/main.cpp`
+  - 7.4.3 Mute when unfocused - `Audio/AudioMixer`, `player/PlayerRun.cpp` - Build Settings option sets `focusMuted` while the window is in the background (never saved)
+- **Code:** `Audio/AudioMixer`, `Components/SettingsScreen`, `Components/PauseMenu`, `player/PlayerRun.cpp`
 - **API:** `AudioMixer::LoadSettings`, `AudioMixer::SaveSettings`, `Audio.SaveSettings`, `save_audio_settings`, Build Settings "Mute audio when unfocused"
 - **Editor:** Build Settings (mute when unfocused); Settings Screen and Pause Menu inspectors
 - **Docs:** `docs/audio/audio.md`
 - **Tests:** `master_volume`, `audio_mixer`
-- **Status:** Works - LoadSettings and SaveSettings call sites and the focus-mute line in player/main.cpp read; the save and load round trip is exercised in `audio_mixer`
+- **Status:** Works - LoadSettings and SaveSettings call sites and the focus-mute line in player/PlayerRun.cpp read; the save and load round trip is exercised in `audio_mixer`
 - **Open:** the volume sliders belong to the pause and settings screens (area 12.8). An Audio Source `caption` is shown by the caption widget when sound captions are on (32.2)
 - **Related:** 12.8, 1.7, 32.2, 7.1
 - **Words:** volume slider, master volume, music volume, effects volume, mute, saved settings, prefs, audio.* keys, mute when unfocused, settings screen

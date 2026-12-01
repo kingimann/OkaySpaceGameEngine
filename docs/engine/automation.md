@@ -170,6 +170,65 @@ is reachable without a hand-written command.
    starts. MCP, `okay automation list` and the tests pick it up from the table; nothing else lists commands.
 3. Add a check to `tests/test_automation.cpp` that it reaches the real system.
 
+## Mobile app entry points (the C interface's list)
+
+The mobile app (Rust core, branch `claude/rust-app-1`) reaches the editor model and the player through the C interface
+(`engine/include/okay/CApi/okay.h`, built on that branch, not here). These are the C++ calls each C function wraps and the
+exact C signatures the Rust side calls. Strings returned as `char*` are freed with `okay_string_free`; `int` results are
+1 / 0 (or a count, or -1 with `okay_last_error`). One editor and one player run per process.
+
+The editor model is the library `okay_editor_core` (feature map 15.9.1): `EditorState`, `oked::automation::EditorHost`,
+`okay::editor::autosave::Model` (`editor/AutosaveModel.hpp`). It starts no programs and shows no file dialogs.
+
+| C function | Calls (C++) |
+|---|---|
+| `okay_engine* okay_editor_open(const char* project_dir, const char* scene);` | `EditorState::OpenProject` / `Load` (exists on `claude/rust-app-1`) |
+| `char* okay_automation_run(okay_engine* e, const char* command, const char* args_json);` | `okay::automation::Commands().Run(EditorHost, ...)` (exists there) |
+| `int okay_editor_autosave_start(okay_engine* e, const char* recovery_dir);` | `autosave::Model(autosave::DefaultConfig(recovery_dir))`, `Model::Start(ed)`; returns how many crashed sessions' copies are offered, -1 when the folder or lock could not be made |
+| `void okay_editor_autosave_settings(okay_engine* e, int enabled, float interval_sec, int also_save_real_file);` | `autosave::Settings` (kept by the C side, passed to every tick) |
+| `int okay_editor_autosave_tick(okay_engine* e, float dt, double now_sec);` | `Model::Tick(dt, now_sec, settings)` then `Model::UnsavedCheck()`; 1 when a copy was written |
+| `void okay_editor_autosave_focus_lost(okay_engine* e);` | `Model::FocusLost(settings)` (the app going to the background) |
+| `char* okay_editor_recovery_offers(okay_engine* e);` | `Model::Offers()` as JSON: `[{"label","timestamp","readable","error","note","docs":[{"kind","key"}]}]` |
+| `int okay_editor_recovery_restore(okay_engine* e);` | `Model::RestoreFront(ed, sinks)` (the app's script and graph sinks), then `DiscardFront()` when it all came back; 0 with `okay_last_error` = `RestoreOutcome::Describe()` |
+| `int okay_editor_recovery_discard(okay_engine* e);` / `void okay_editor_recovery_keep(okay_engine* e);` | `Model::DiscardFront()` (returns the files left) / `Model::KeepFront()` |
+| `void okay_editor_autosave_end(okay_engine* e, int clean);` | `Model::End(clean)` |
+
+The player is the library `okay_player_run` (`player/PlayerRun.hpp`, feature map 42.6.10 and 42.6.11):
+
+```c
+typedef struct okay_player_options {
+    const char* game_dir;      /* an exported game's data folder or a project folder; NULL = beside the program */
+    const char* scene;         /* NULL = the game's start scene (a project: its main scene) */
+    int headless;              /* 1 = no window, renderer or sound */
+    int frames;                /* 0 = until the game quits */
+    float frame_seconds;       /* a headless frame's step; 0 = 1/60 */
+    int console;               /* 1 = allow the ` console */
+    const char* const* args;   /* more player flags (--save-dir DIR, --cvar NAME=VALUE ...) */
+    int arg_count;
+} okay_player_options;
+/* stats_json: {"frame":N,"dt":S,"overlay":["..."],"systems":[{"name","avg_ms","peak_ms"}]}; return 0 to stop the run */
+typedef int (*okay_player_frame_fn)(const char* stats_json, void* user);
+int okay_player_run(const okay_player_options* options, okay_player_frame_fn frame, void* user);   /* the exit code */
+int okay_player_overlay(int page);          /* 0 off, 1 frame, 2 systems, -1 next (as F3); returns the page now */
+int okay_player_toggle_console(void);       /* 1 when open now; ignored where the console is not allowed */
+void okay_player_show_errors(int open);     /* the on-screen error list */
+char* okay_player_errors(int max);          /* [{"kind":"Script|Load|Missing file|Other","warning","message","file","line","column","repeat"}] */
+void okay_player_clear_errors(void);
+char* okay_player_last_stats(void);         /* the last frame's stats_json */
+```
+
+| C function | Calls (C++) |
+|---|---|
+| `okay_player_run` | `okay::player::Run(RunOptions)` (`onFrame` turns `FrameStats` into the JSON) |
+| `okay_player_overlay` | `SetOverlay` / `CycleOverlay` / `CurrentOverlay` |
+| `okay_player_toggle_console` | `ToggleConsole` |
+| `okay_player_show_errors` | `SetErrorListOpen` |
+| `okay_player_errors`, `okay_player_clear_errors` | `Errors(max)`, `KindName`, `ClearErrors` |
+| `okay_player_last_stats` | `LastStats` |
+
+Not in the editor model, so not reachable from the app: the AI agent's Claude Code backend (`AutomationClaudeCode.cpp`,
+starts a program), Build Game, Git, the Android build and file dialogs.
+
 ## Not covered yet
 
 See the feature map entry (41.15) "Open" line: it is the one list.

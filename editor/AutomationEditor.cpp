@@ -739,12 +739,6 @@ void RegisterEditorCommands() { okay::automation::AddProvider("editor", &AddEdit
 
 // ---- The link ------------------------------------------------------------------------------------------------------
 
-#if defined(OKAY_HAVE_CLI_PANEL)
-}  // namespace oked::automation
-namespace okaycli { void AddAutomationCommands(okay::automation::Registry& r); }   // tools/okay-cli/AutomationCli.cpp
-namespace oked::automation {
-#endif
-
 namespace {
 struct Link {
     okay::automation::LinkServer server;
@@ -855,9 +849,7 @@ void AgentFrame(EditorState& ed) {
 
 void EnsureEditorCommands() {
     RegisterEditorCommands();
-#if defined(OKAY_HAVE_CLI_PANEL)
-    okay::automation::AddProvider("cli", &okaycli::AddAutomationCommands);
-#endif
+    if (MoreEditorCommands()) okay::automation::AddProvider("cli", MoreEditorCommands());   // the editor: the okay command line's
     okay::automation::InstallLogRing();
 }
 

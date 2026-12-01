@@ -1,7 +1,7 @@
 # 38. Render backends & GPU (OkayRender)
 
 The things that actually put a 3D frame on screen: the OpenGL, Direct3D 11, Direct3D 12 and software renderers, the console renderer, the web path, the shader programs, GPU resources and the frame and present path in the editor and player.
-Covers the backend files of `engine/include/okay/Render` and `engine/src/Render` (`GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, `SoftwareRenderer`, `ConsoleRenderer`, `ShadowSetup`, `Renderer`), about 8k lines, plus the host code that calls them in `editor/main.cpp` and `player/main.cpp`.
+Covers the backend files of `engine/include/okay/Render` and `engine/src/Render` (`GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, `SoftwareRenderer`, `ConsoleRenderer`, `ShadowSetup`, `Renderer`), about 8k lines, plus the host code that calls them in `editor/main.cpp` and `player/PlayerRun.cpp`.
 Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11"). What the frame looks like (lights, sky, post effects, materials) stays in area 2. Nothing is open: #574 added GPU timing, render stats and a frame debugger as library code (not called by any renderer yet) and #575 made all four renderers skip children of an inactive parent.
 
 ## 38. Render backends & GPU (OkayRender)
@@ -13,9 +13,9 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.1.1 Interface - `Render/Renderer` - `IRenderer` with five calls, implemented only by the console renderer (see 2.1.1)
   - 38.1.2 GPU contract - `Render/GLRenderer`, `Render/D3D11Renderer`, `Render/D3D12Renderer` - no common base class: each exposes `RenderToPixels(scene, viewProj, eye, w, h, samples, clear colour, ignore)` returning a w*h RGBA8 buffer owned by the renderer; the software equivalent is `RenderMeshesSS`
   - 38.1.3 Editor choice - `editor/main.cpp` (`Render3DTexture`) - GPU on by default: Direct3D 11 on Windows, else OpenGL, else software; three failed frames put it on software for 5 seconds before retrying
-  - 38.1.4 Player choice - `player/main.cpp` - Direct3D 12 when opted in, then Direct3D 11, then OpenGL, then software; three failed frames switch to software for the rest of the run; `gpu=0` in the build config skips GPUs
+  - 38.1.4 Player choice - `player/PlayerRun.cpp` - Direct3D 12 when opted in, then Direct3D 11, then OpenGL, then software; three failed frames switch to software for the rest of the run; `gpu=0` in the build config skips GPUs
   - 38.1.5 Quality presets - `Core/DisplaySettings` - Low/Medium/High (see 1.15)
-- **Code:** `Render/Renderer`, `editor/main.cpp`, `player/main.cpp`
+- **Code:** `Render/Renderer`, `editor/main.cpp`, `player/PlayerRun.cpp`
 - **API:** `IRenderer`, `GLRenderer::RenderToPixels`, `D3D11Renderer::RenderToPixels`, `RenderMeshesSS`, Build Game "GPU renderer" and "Prefer Direct3D 12" options
 - **Editor:** View > Rendering & Performance (a read-only "Renderer: <backend>" line and 3D Anti-aliasing 2x); Build Game > quality preset, GPU renderer and Prefer Direct3D 12
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md` (which renderers do what)
@@ -44,7 +44,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md`
 - **Tests:** `light_shadows`, `shadows` (the shadow plan, not a GL run)
 - **Status:** Works - read the header and the shader and uniform lists in `GLRenderer.cpp` (2.5k lines); no test creates a GL context
-- **Open:** every frame is read back to the CPU (no direct present); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/main.cpp` skips every GPU backend under Emscripten (see 38.7)
+- **Open:** every frame is read back to the CPU (no direct present); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
 - **Related:** 38.1, 38.8, 38.9, 2.3, 2.5
 - **Words:** GLRenderer, OpenGL, GL, MSAA, FBO, GLSL, shadow atlas, SSAO, bloom, depth of field, GPU skinning, hidden GL window
 - **Seen as:** shadows or bloom missing on Linux; black view with an old driver; the editor stutters on a big scene
@@ -76,7 +76,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Render Backends
 - **What:** An opt-in explicit-API sibling of the Direct3D 11 backend, used only by the player when Build Game asks for it.
 - **Parts:**
-  - 38.4.1 Opt-in selection - `player/main.cpp` - Build Game "Prefer Direct3D 12" (config `d3d12=1`); the editor does not use it
+  - 38.4.1 Opt-in selection - `player/PlayerRun.cpp` - Build Game "Prefer Direct3D 12" (config `d3d12=1`); the editor does not use it
   - 38.4.2 Device and command plumbing - `Render/D3D12Renderer` - isolated device, queue, list, descriptors and an offscreen target; GPU wait and barriers
   - 38.4.3 Shader - `Render/D3D12Renderer` - a copy of the Direct3D 11 HLSL (`kHLSL12`, ps_5_1) so shading matches
   - 38.4.4 Features - `Render/D3D12Renderer` - sun shadow map with PCF, fog, textures; per the file comment up to 4x MSAA and a planar ground shadow; normal, gloss, AO, metallic-roughness and emissive maps (the header comment was corrected to match the code)
@@ -139,9 +139,9 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **What:** How the player runs in a browser: the player is compiled to WebAssembly and uses the software path for 3D; there is no engine WebGL renderer class.
 - **Parts:**
   - 38.7.1 Web build - `scripts/build-web.sh` - Emscripten, our own web backend (no SDL2 since 2026-11-27), the game packed beside the player by `scripts/web_package.py`; libsodium and the relay are off
-  - 38.7.2 Renderer in the browser - `player/main.cpp` - GPU backend creation is compiled out under `__EMSCRIPTEN__`, so frames use `RenderMeshesSS`; the 2D and UI drawing go through the OpenGL painter on WebGL 2
+  - 38.7.2 Renderer in the browser - `player/PlayerRun.cpp` - GPU backend creation is compiled out under `__EMSCRIPTEN__`, so frames use `RenderMeshesSS`; the 2D and UI drawing go through the OpenGL painter on WebGL 2
   - 38.7.3 CI job - `.github/workflows/ci.yml` - the "WebGL build (Emscripten)" job builds the player with that script
-- **Code:** `scripts/build-web.sh`, `player/main.cpp`
+- **Code:** `scripts/build-web.sh`, `player/PlayerRun.cpp`
 - **API:** `scripts/build-web.sh <scene>`, Build Game Platform "Web (WebGL / WASM)"
 - **Editor:** Build Game > Platform > Web (WebGL / WASM)
 - **Docs:** `docs/platform/web_mobile.md`
@@ -202,13 +202,13 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Renderer
 - **What:** The journey from a rendered 3D image to the screen in the editor and the player, including the fallbacks and what is drawn on top.
 - **Parts:**
-  - 38.10.1 Offscreen render and upload - `editor/main.cpp`, `player/main.cpp` - the backend renders to an offscreen target and returns RGBA8; the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`) and draws it under the UI
+  - 38.10.1 Offscreen render and upload - `editor/main.cpp`, `player/PlayerRun.cpp` - the backend renders to an offscreen target and returns RGBA8; the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`) and draws it under the UI
   - 38.10.2 Editor view slots - `editor/main.cpp` - `Render3DTexture` serves the Scene view, Game view, Camera Preview and Animation preview with separate textures; supersampling and auto render scale for software
   - 38.10.3 Windows direct path - `Render/D3D11Renderer` - `RenderToTexture` into the view texture with no CPU read-back (not for the Animation preview); off since SDL left: `g_d3dDirect` needs a shared device and the painters have none
   - 38.10.4 Pipelined read-back - `Render/D3D11Renderer` - one frame of latency in exchange for no GPU stall
-  - 38.10.5 Fallback and self-heal - `editor/main.cpp`, `player/main.cpp` - repeated failures drop to software (editor retries after 5 s)
-  - 38.10.6 Host-drawn layers - `player/main.cpp` - particles, lines, trails, text and UI are drawn after the 3D image; a half-resolution software depth pass fills the occlusion buffer when particles exist
-- **Code:** `Render/SoftwareRenderer`, `Render/D3D11Renderer`, `editor/main.cpp`, `player/main.cpp`
+  - 38.10.5 Fallback and self-heal - `editor/main.cpp`, `player/PlayerRun.cpp` - repeated failures drop to software (editor retries after 5 s)
+  - 38.10.6 Host-drawn layers - `player/PlayerRun.cpp` - particles, lines, trails, text and UI are drawn after the 3D image; a half-resolution software depth pass fills the occlusion buffer when particles exist
+- **Code:** `Render/SoftwareRenderer`, `Render/D3D11Renderer`, `editor/main.cpp`, `player/PlayerRun.cpp`
 - **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`
 - **Editor:** Scene view, Game view, Camera Preview, Animation preview; Stats and Profiler panels show render time
 - **Docs:** -

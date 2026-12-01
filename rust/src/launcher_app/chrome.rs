@@ -28,6 +28,10 @@ pub enum Sheet {
     AddObject,
     /// Profile > Settings > Delete account (the nav's Delete page, drawn as a sheet over Settings).
     Delete,
+    /// What can be done with a message, a post, a server or a person (report, block, join).
+    Actions,
+    /// Report something: the reasons to pick from.
+    Report,
 }
 
 /// A short message near the bottom.
@@ -64,6 +68,11 @@ impl ToastKind {
             "undone",
             "redone",
             "started",
+            "blocked",
+            "posted",
+            "replied",
+            "group made",
+            "report sent",
         ];
         if bad.iter().any(|w| l.starts_with(w) || l.contains(&format!(" {}", w.trim()))) && !good.iter().any(|w| l.starts_with(w)) {
             ToastKind::Problem
@@ -281,7 +290,13 @@ impl App {
         }
         let can_pull = match self.nav.page() {
             Page::Main => self.nav.section != Section::Editor && (self.nav.section != Section::Profile || self.signed_in()),
-            Page::Friends | Page::Notifications => true,
+            Page::Friends
+            | Page::Notifications
+            | Page::Messages
+            | Page::Servers
+            | Page::Forums
+            | Page::ForumSection
+            | Page::ForumThread => true,
             _ => false,
         };
         let (cx, cy) = f.cursor();
@@ -321,6 +336,11 @@ impl App {
     pub(super) fn refresh_all(&mut self) {
         let _ = self.launcher.refresh();
         self.social.fresh = false;
+        self.chats.fresh = false;
+        self.chats.open_fresh = false;
+        self.forums.fresh = false;
+        self.forums.posts_fresh = false;
+        self.servers.fresh = false;
         self.profile.loaded = None;
         self.profile.message.clear();
         self.haptic(0);
@@ -332,7 +352,8 @@ impl App {
         let k = self.k;
         let mut h = 0.0;
         if self.nav.can_go_back() && self.nav.page() != Page::Delete {
-            let parent = self.nav.parent_title();
+            let parent_owned = self.nav.parent().map(|p| self.page_title(p)).unwrap_or_default();
+            let parent = parent_owned.as_str();
             let tw = k.width(f, parent, text::HEADLINE);
             let hit = k.hit(f, "##back", x - 8.0, y, tw + 40.0, 44.0);
             let c = if hit.held { k.l.accent_pressed } else { k.l.accent };
@@ -343,9 +364,11 @@ impl App {
             }
             h += 40.0;
         }
-        let title = if self.nav.page() == Page::Delete { self.nav.parent_title() } else { self.nav.title() };
         let size = if self.phone { text::LARGE_TITLE } else { 28.0 };
-        k.strong(f, x, y + h + 6.0, title, k.l.text, size);
+        let shown = if self.nav.page() == Page::Delete { self.nav.parent().unwrap_or(Page::Main) } else { self.nav.page() };
+        // a name (a person's, a section's) can be long: cut to the room left beside the action at the right
+        let title = super::style::fit(&self.page_title(shown), w - 64.0, |t| f.measure(t, size).0);
+        k.strong(f, x, y + h + 6.0, &title, k.l.text, size);
         // the action at the right, centred on the title
         let cy = y + h + 6.0 + size * 0.62;
         let right = x + w - 20.0;
@@ -353,6 +376,12 @@ impl App {
             Section::Home if self.signed_in() && self.nav.page() == Page::Main => {
                 let name = self.display_name();
                 let unread = if self.social.fresh { self.social.unread() } else { 0 };
+                if k.icon_button(f, "##chats", right - 96.0, cy, 44.0, Icon::Chat, k.l.text, None, true) {
+                    self.open(Page::Messages);
+                }
+                if let Some(b) = badge_text(self.chats.unread.max(0) as usize) {
+                    self.badge(f, right - 84.0, cy - 12.0, &b);
+                }
                 if k.icon_button(f, "##bell", right - 48.0, cy, 44.0, Icon::Bell, k.l.text, None, true) {
                     self.open(Page::Notifications);
                 }
@@ -370,22 +399,23 @@ impl App {
             {
                 self.open(Page::Settings);
             }
-            _ => {}
+            _ => self.page_action(f, right, cy),
         }
         h + 6.0 + size * 1.25 + space::S
     }
 
     /// How many new things Profile has (unread notifications and friend requests), once they have been read.
     fn new_count(&self) -> usize {
+        let chats = if self.signed_in() { self.chats.unread.max(0) as usize } else { 0 };
         if self.social.fresh {
-            self.social.unread() + self.social.incoming().len()
+            self.social.unread() + self.social.incoming().len() + chats
         } else {
-            0
+            chats
         }
     }
 
     /// A small red count (`text`) centred at (cx, cy).
-    fn badge(&self, f: &mut Frame, cx: f32, cy: f32, text: &str) {
+    pub(super) fn badge(&self, f: &mut Frame, cx: f32, cy: f32, text: &str) {
         let k = self.k;
         let size = 11.0;
         let tw = k.width(f, text, size);
@@ -606,6 +636,8 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::NewScene => "Start something new",
         Sheet::AddObject => "Add an object",
         Sheet::Delete => "Delete account",
+        Sheet::Actions => "Options",
+        Sheet::Report => "Report",
     }
 }
 
@@ -638,6 +670,9 @@ mod tests {
         assert_eq!(ToastKind::of("Can't play Kart: the file is missing"), ToastKind::Problem);
         assert_eq!(ToastKind::of("Could not open it: no scene"), ToastKind::Problem);
         assert_eq!(ToastKind::of("Starting Kart Rally"), ToastKind::Info);
+        assert_eq!(ToastKind::of("Blocked sam. They can't message you, and you won't see their messages."), ToastKind::Done);
+        assert_eq!(ToastKind::of("Report sent. Thanks, a moderator will look at it."), ToastKind::Done);
+        assert_eq!(ToastKind::of("Couldn't reach the server. Your report was not sent."), ToastKind::Problem);
     }
 
     #[test]

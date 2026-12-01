@@ -100,6 +100,11 @@ pub enum Icon {
     Refresh,
     More,
     External,
+    Chat,
+    Server,
+    Forum,
+    Flag,
+    Block,
 }
 
 /// What a hit area saw this frame (okay_ui_hit).
@@ -511,8 +516,9 @@ mod tests {
 
     #[test]
     fn icon_numbers_match_the_header() {
-        // OKAY_UI_ICON_EXTERNAL is 34 and OKAY_UI_ICON_COUNT 35 in okay.h
+        // OKAY_UI_ICON_EXTERNAL is 34, OKAY_UI_ICON_BLOCK 39 and OKAY_UI_ICON_COUNT 40 in okay.h
         assert_eq!(Icon::External as i32, 34);
+        assert_eq!(Icon::Block as i32, 39);
         assert_eq!(Icon::Cube as i32, 24);
         assert_eq!(DesignColor::Ink as i32, 19);
     }

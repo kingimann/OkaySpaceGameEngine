@@ -371,7 +371,8 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color) {
         HierIconPlus, HierIconPlay, HierIconGear, HierIconBell, HierIconSearch, HierIconChevronLeft, HierIconChevronRight, HierIconUndo,
         HierIconRedo, HierIconTrash, HierIconSave, HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose,
         HierIconSparkle, HierIconArrowUp, HierIconMesh, HierIconSphere, HierIconCamera, HierIconEmpty, HierIconSprite, HierIconLight,
-        HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal};
+        HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum,
+        HierIconFlag, HierIconBlock};
     if (icon < 0 || icon >= (int)(sizeof(kMap) / sizeof(kMap[0])) || !(size > 0.0f)) return;
     OkayUIPen pen{OkayUI::GetWindowDrawList()};
     HierDrawIcon(pen, kMap[icon], cx - size * 0.5f, cy - size * 0.5f, size, color);

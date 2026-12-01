@@ -1,7 +1,8 @@
 //! `okay`: Rust programs that run on the OkaySpace engine, through the Engine C interface
 //! (engine/include/okay/CApi/okay.h). Safe types over it: [`Engine`] (a scene in a window or headless, its objects, input and
 //! the frame loop, and Automation commands by name), [`Ui`] (a window drawn by OkayUI, the engine's UI toolkit) and
-//! [`Launcher`] (the launcher's library, projects, versions, news, settings and downloads, with the launcher's own rules).
+//! [`Launcher`] (the launcher's library, projects, versions, news, settings and downloads, with the launcher's own rules), and
+//! [`Account`] (sign-in, the profile, friends, notifications, Messages, the forums and the game server list).
 //!
 //! Rust's standard library only (CLAUDE.md rule 19a). Every handle is used from the thread that made it: the types hold raw
 //! pointers, so they are neither `Send` nor `Sync`. Written from the Rust Reference (FFI, `extern "C"`, `#[repr(C)]`), the
@@ -13,11 +14,13 @@ mod account;
 mod engine;
 mod launcher;
 pub mod launcher_app;
+mod social;
 mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
 pub use engine::{json_string, Answer, Engine};
 pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
+pub use social::{report_reasons, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, ReportKind};
 pub use ui::{write_app_icon_png, DesignColor, Frame, Hit, Icon, Rgba, TextBox, Ui};
 
 use std::ffi::{CStr, CString};

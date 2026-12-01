@@ -6,10 +6,9 @@
 // BuildDeleteRequest, SendDelete, MapDeleteResponse). Requests go through the service's transport: the HTTP seam, a function
 // the caller gives (okay_account_set_http: tests answer as a fake server), or in the browser the page's own fetch
 // (okay/Platform/WebFetch.hpp), where the saved sign-in is also kept in the page's storage. Our own code.
-#include "CApiInternal.hpp"
+#include "AccountState.hpp"   // struct okay_account (Social.cpp reads it too)
 
 #include "AccountSetup.hpp"       // shared/: which account server, the launcher's rule
-#include "NotificationFeed.hpp"   // shared/: the bell's feed
 #include "okay/Platform/Account/AccountData.hpp"
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Friends.hpp"
@@ -58,43 +57,25 @@ void okay_http_reply_set(okay_http_reply* reply, int status, const char* body, s
 }
 
 namespace {
-struct FriendRow { std::string id, name, username, line; long long row = 0; int pending = 0, incoming = 0, online = 0; };
-struct InviteRow { long long id = 0; std::string text, sub; int canAccept = 0; };
-
 #if defined(__EMSCRIPTEN__)
 const char* const kWebSessionKey = "okayspace.session";   // the page's localStorage key for the saved sign-in (session.txt)
 #endif
 }  // namespace
 
-struct okay_account {
-    fs::path dir, config;
-    std::unique_ptr<okay::account::AccountService> svc;
-    std::string message, username;
-    okay_profile_info profileView{};
-    std::string pName, pBio, pAvatar, pCode;
-    std::vector<FriendRow> friends;
-    std::vector<InviteRow> invites;
-    okay::feed::Feed feed;
+using okay::capi::FriendRow;
+using okay::capi::InviteRow;
 
-    fs::path SessionFile() const { return config / "session.txt"; }
-    fs::path FeedFile() const { return dir / "notifications.cfg"; }
-
-    /// After a sign-in, a sign-out or a refresh: the name to show, and in the browser the session copied to the page's storage
-    /// (the page's own files are gone after a reload).
-    void Changed() {
-        username = svc->IsLoggedIn() ? svc->CurrentSession().username : std::string();
+void okay_account::Changed() {
+    const std::string before = username;
+    username = svc->IsLoggedIn() ? svc->CurrentSession().username : std::string();
+    if (username != before) ForgetSocial();
 #if defined(__EMSCRIPTEN__)
-        std::ifstream f(SessionFile(), std::ios::binary);
-        std::ostringstream ss;
-        if (f) ss << f.rdbuf();
-        okay::platform::web::StorageSet(kWebSessionKey, svc->IsLoggedIn() ? ss.str() : std::string());
+    std::ifstream f(SessionFile(), std::ios::binary);
+    std::ostringstream ss;
+    if (f) ss << f.rdbuf();
+    okay::platform::web::StorageSet(kWebSessionKey, svc->IsLoggedIn() ? ss.str() : std::string());
 #endif
-    }
-    int Say(int code, const std::string& words) {
-        message = words;
-        return code == OKAY_OK ? (int)OKAY_OK : Fail(code, words);
-    }
-};
+}
 
 extern "C" {
 
@@ -197,22 +178,7 @@ int okay_account_set_profile(okay_account* a, const char* display_name, const ch
 int okay_account_friends_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->friends.clear();
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
-        for (const okay::Friend& f : okay::Friends(*a->svc).List()) {
-            FriendRow r;
-            r.id = f.id;
-            r.name = f.display.empty() ? f.username : f.display;
-            r.username = f.username;
-            r.row = f.rowId;
-            r.pending = f.status == "pending" ? 1 : 0;
-            r.incoming = f.incoming ? 1 : 0;
-            r.online = f.online ? 1 : 0;
-            if (r.pending) r.line = r.incoming ? "Wants to be your friend" : "Request sent";
-            else if (!f.playing.empty()) r.line = f.playing;
-            else r.line = f.online ? "Online" : "Offline";
-            a->friends.push_back(r);
-        }
+        if (!a->ReadFriends()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         return (int)OKAY_OK;
     });
 }

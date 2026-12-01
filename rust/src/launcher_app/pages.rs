@@ -55,6 +55,11 @@ const GREY: Rgba = Rgba::rgb(120, 128, 146);
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        if self.community_page(f) {
+            // Messages, a conversation, the servers, the forums (community.rs)
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         if self.nav.page() != Page::Main {
             // a page the section opened (Profile's pages; Home opens Notifications and Friends in its own stack too)
             self.profile_page(f);
@@ -84,6 +89,7 @@ impl App {
         self.loading_shown = false;
         if let Some(a) = self.account.as_mut() {
             self.social.refresh(a);
+            self.chats.refresh(a); // the unread count on Home's Messages button, Profile and the tab
         }
         true
     }
@@ -132,6 +138,7 @@ impl App {
         } else {
             self.welcome(f);
         }
+        self.community_rows(f);
         self.continue_playing(f);
         k.section(f, "Make something", None);
         match self.shortcut_pair(
@@ -288,6 +295,10 @@ impl App {
 
     pub(super) fn games(&mut self, f: &mut Frame) {
         let k = self.k;
+        let servers = Row::new("Servers").icon(Icon::Server, k.l.success).sub("Join a game someone is hosting").chevron();
+        if k.group(f, "##servers", &[servers]).is_some() {
+            self.open(Page::Servers);
+        }
         let games = self.launcher.games();
         if games.is_empty() {
             let line = if self.device.starts_programs() {
@@ -585,6 +596,7 @@ impl App {
             Page::Settings | Page::Delete => self.settings_page(f),
             Page::Device => self.device_page(f),
             Page::About => self.about_page(f),
+            _ => {} // Messages, the servers and the forums: community.rs (App::community_page)
         }
     }
 
@@ -690,11 +702,16 @@ impl App {
         if unread > 0 {
             nr = nr.badge(format!("{} new", unread), k.l.danger);
         }
-        let rows = [fr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
+        let mut mr = Row::new("Messages").icon(Icon::Chat, k.l.info).chevron();
+        if self.chats.unread > 0 {
+            mr = mr.badge(format!("{} new", self.chats.unread), k.l.danger);
+        }
+        let rows = [fr, mr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
         match k.group(f, "##profilelinks", &rows) {
             Some(0) => self.open(Page::Friends),
-            Some(1) => self.open(Page::Notifications),
-            Some(2) => self.open(Page::Settings),
+            Some(1) => self.open(Page::Messages),
+            Some(2) => self.open(Page::Notifications),
+            Some(3) => self.open(Page::Settings),
             _ => {}
         }
         if k.group(f, "##signout", &[Row::new("Sign out").icon(Icon::SignOut, k.l.danger).tint(k.l.danger)]).is_some() {
@@ -832,9 +849,24 @@ impl App {
         if friends.is_empty() {
             k.note(f, Icon::Friends, k.l.accent, "No friends yet. Send a request above.");
         } else {
-            let rows: Vec<Row> =
-                friends.iter().map(|fr| Row::new(fr.name.clone()).avatar(fr.name.clone(), Some(fr.online)).sub(fr.line.clone())).collect();
-            k.group(f, "##friends", &rows);
+            // a friend's row opens your chat with them (a request you sent cannot be messaged yet)
+            let rows: Vec<Row> = friends
+                .iter()
+                .map(|fr| {
+                    let r = Row::new(fr.name.clone()).avatar(fr.name.clone(), Some(fr.online)).sub(fr.line.clone());
+                    if fr.pending {
+                        r
+                    } else {
+                        r.chevron()
+                    }
+                })
+                .collect();
+            if let Some(i) = k.group(f, "##friends", &rows) {
+                if !friends[i].pending {
+                    let fr = friends[i].clone();
+                    self.message_friend(&fr);
+                }
+            }
         }
         if let Some(a) = self.account.as_mut() {
             if let Some((row, yes)) = action {
@@ -1023,6 +1055,8 @@ impl App {
             Sheet::NewScene => self.new_scene_sheet(f),
             Sheet::AddObject => self.add_object_sheet(f),
             Sheet::Delete => self.delete_sheet(f),
+            Sheet::Actions => self.actions_sheet(f),
+            Sheet::Report => self.report_sheet(f),
         }
     }
 

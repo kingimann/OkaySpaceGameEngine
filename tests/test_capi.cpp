@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 extern "C" int okay_capi_c_check(void);
 
@@ -396,6 +397,262 @@ void TestAccount(const fs::path& tmp) {
     okay_http_reply_set(nullptr, 200, "x", 1);
 }
 
+// ---- messages, forums, game servers, reports and blocks, against a fake server ------------------------------------------
+const char* const kMe = "11111111-1111-4111-8111-111111111111";
+const char* const kSam = "22222222-2222-4222-8222-222222222222";    // a friend
+const char* const kLee = "33333333-3333-4333-8333-333333333333";    // not a friend, wrote to me
+const char* const kTroll = "44444444-4444-4444-8444-444444444444";  // blocked
+const char* const kTroll2 = "55555555-5555-4555-8555-555555555555"; // blocked by name from the forums
+
+struct SocialServer {
+    struct Dm { long id; std::string from, to, body, at; };
+    std::vector<Dm> dms = {{1, kSam, kMe, "hey", "2026-11-30T10:00:00Z"},
+                           {2, kMe, kSam, "hi sam", "2026-11-30T10:01:00Z"},
+                           {3, kSam, kMe, "game tonight?", "2026-11-30T10:05:00Z"},
+                           {4, kLee, kMe, "hello from lee", "2026-11-30T11:00:00Z"},
+                           {5, kTroll, kMe, "buy coins", "2026-11-30T11:30:00Z"}};
+    std::string lastReport, lastGroupRead, lastCreateGroup, lastBlock, lastThreadPost, lastReply, lastMessagePost;
+    std::vector<std::string> threads = {
+        "{\"id\":1,\"title\":\"Welcome\",\"author_name\":\"sam\",\"created_at\":\"2026-11-29T09:00:00Z\",\"body\":\"Say hi\",\"category\":\"\",\"section_id\":null,\"pinned\":true,\"locked\":false}",
+        "{\"id\":2,\"title\":\"Help with lights\",\"author_name\":\"lee\",\"created_at\":\"2026-11-30T10:00:00Z\",\"body\":\"\",\"category\":\"\",\"section_id\":null,\"pinned\":false,\"locked\":false}",
+        "{\"id\":3,\"title\":\"Desert map\",\"author_name\":\"sam\",\"created_at\":\"2026-11-30T08:00:00Z\",\"body\":\"\",\"category\":\"\",\"section_id\":3,\"pinned\":false,\"locked\":true}",
+        "{\"id\":4,\"title\":\"FREE COINS\",\"author_name\":\"troll\",\"created_at\":\"2026-11-30T11:00:00Z\",\"body\":\"\",\"category\":\"\",\"section_id\":null,\"pinned\":false,\"locked\":false}"};
+    std::vector<std::pair<long, std::string>> posts = {
+        {1, "{\"id\":10,\"author_name\":\"lee\",\"body\":\"hi all\",\"created_at\":\"2026-11-29T10:00:00Z\"}"},
+        {1, "{\"id\":11,\"author_name\":\"troll\",\"body\":\"coins\",\"created_at\":\"2026-11-29T11:00:00Z\"}"}};
+    long nextId = 100;
+};
+
+std::string Dms(const SocialServer& s, const std::string& onlyWith) {
+    std::string o = "[";
+    for (auto it = s.dms.rbegin(); it != s.dms.rend(); ++it) {   // newest first, as the requests order them
+        if (!onlyWith.empty() && it->from != onlyWith && it->to != onlyWith) continue;
+        if (o.size() > 1) o += ",";
+        o += "{\"id\":" + std::to_string(it->id) + ",\"sender\":\"" + it->from + "\",\"recipient\":\"" + it->to + "\",\"body\":\"" + it->body +
+             "\",\"created_at\":\"" + it->at + "\",\"edited\":false,\"reply_to\":null}";
+    }
+    return o + "]";
+}
+
+void SocialAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    SocialServer& s = *static_cast<SocialServer*>(user);
+    const std::string m = method, u = url, b = body ? body : "";
+    (void)headers;
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    auto has = [&](const std::string& x) { return u.find(x) != std::string::npos; };
+    auto field = [&](const std::string& key) {   // a string value in the request's JSON body
+        const std::string k = "\"" + key + "\":\"";
+        const std::size_t at = b.find(k);
+        return at == std::string::npos ? std::string() : b.substr(at + k.size(), b.find('"', at + k.size()) - at - k.size());
+    };
+    if (has("/auth/v1/token?grant_type=password"))
+        return say(200, std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}");
+    if (has("/rest/v1/profiles")) {
+        if (m != "GET") return say(201, "");
+        if (has("select=id&")) {
+            if (has("username=eq.maya")) return say(200, std::string("[{\"id\":\"") + kMe + "\"}]");
+            if (has("username=eq.troll2")) return say(200, std::string("[{\"id\":\"") + kTroll2 + "\"}]");
+            return say(200, "[]");
+        }
+        if (has(std::string("id=eq.") + kMe)) return say(200, "[{\"username\":\"maya\",\"display_name\":\"Maya\"}]");
+        if (has(std::string("id=eq.") + kSam)) return say(200, "[{\"username\":\"sam\",\"display_name\":\"Sam\",\"last_seen\":null}]");
+        if (has("id=in.") && has(kLee)) return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"display_name\":\"Lee\"}]");
+        return say(200, "[]");
+    }
+    if (has("/rest/v1/friendships"))
+        return say(200, std::string("[{\"id\":5,\"requester\":\"") + kMe + "\",\"addressee\":\"" + kSam + "\",\"status\":\"accepted\"}]");
+    if (has("/rest/v1/game_invites")) return say(200, "[]");
+    if (has("/rest/v1/blocks")) {
+        if (m == "POST") { s.lastBlock = b; return say(201, ""); }
+        return say(200, std::string("[{\"blocked\":\"") + kTroll + "\",\"blocked_name\":\"troll\"}]");
+    }
+    if (has("/rest/v1/messages")) {
+        if (m == "POST") {
+            s.lastMessagePost = b;
+            s.dms.push_back({s.nextId++, kMe, field("recipient"), field("body"), "2026-11-30T13:00:00Z"});
+            return say(201, "");
+        }
+        return say(200, Dms(s, has("or=") ? std::string(kSam) : std::string()));   // the conversations asked for are Sam's
+    }
+    if (has("/rest/v1/message_reads")) return say(201, "");
+    if (has("/rest/v1/rpc/my_groups"))
+        return say(200, std::string("[{\"convo_id\":9,\"title\":\"Builders\",\"owner\":\"") + kSam +
+                            "\",\"member_count\":3,\"last_id\":40,\"last_body\":\"see you\",\"last_sender\":\"sam\","
+                            "\"last_when\":\"2026-11-30T12:00:00Z\",\"last_read\":30}]");
+    if (has("/rest/v1/rpc/create_group")) { s.lastCreateGroup = b; return say(200, "[{\"id\":12}]"); }
+    if (has("/rest/v1/group_members")) { if (m == "PATCH") s.lastGroupRead = u + " " + b; return say(204, ""); }
+    if (has("/rest/v1/group_messages")) {
+        if (m == "POST") return say(201, "");
+        if (!has("convo_id=eq.9")) return say(200, "[]");
+        return say(200, std::string("[{\"id\":38,\"sender\":\"") + kSam + "\",\"sender_name\":\"sam\",\"body\":\"hi all\",\"created_at\":\"2026-11-30T11:50:00Z\"},"
+                        "{\"id\":39,\"sender\":\"" + kTroll + "\",\"sender_name\":\"troll\",\"body\":\"coins\",\"created_at\":\"2026-11-30T11:55:00Z\"},"
+                        "{\"id\":40,\"sender\":\"" + kSam + "\",\"sender_name\":\"sam\",\"body\":\"see you\",\"created_at\":\"2026-11-30T12:00:00Z\"}]");
+    }
+    if (has("/rest/v1/reports")) { s.lastReport = b; return say(201, ""); }
+    if (has("/rest/v1/forum_sections"))
+        return say(200, std::string("[{\"id\":3,\"slug\":\"maps\",\"name\":\"Maps\",\"description\":\"Share your maps\",\"rules\":\"\",\"color\":0,\"owner\":\"") + kSam + "\"}]");
+    if (has("/rest/v1/rpc/forum_section_counts")) return say(200, "[{\"section_id\":3,\"members\":4,\"threads\":1}]");
+    if (has("/rest/v1/forum_section_members")) return say(200, "[{\"section_id\":3,\"role\":\"member\"}]");
+    if (has("/rest/v1/forum_section_bans")) return say(200, "[]");
+    if (has("/rest/v1/forum_threads")) {
+        if (m == "POST") {
+            s.lastThreadPost = b;
+            s.threads.push_back("{\"id\":" + std::to_string(s.nextId++) + ",\"title\":\"" + field("title") +
+                                "\",\"author_name\":\"maya\",\"created_at\":\"2026-11-30T13:00:00Z\",\"body\":\"\",\"category\":\"\",\"section_id\":3,\"pinned\":false,\"locked\":false}");
+            return say(201, "");
+        }
+        std::string o = "[";
+        for (const std::string& t : s.threads) o += (o.size() > 1 ? "," : "") + t;
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/forum_posts")) {
+        if (m == "POST") {
+            s.lastReply = b;
+            s.posts.push_back({1, "{\"id\":" + std::to_string(s.nextId++) + ",\"author_name\":\"maya\",\"body\":\"" + field("body") + "\",\"created_at\":\"2026-11-30T13:00:00Z\"}"});
+            return say(201, "");
+        }
+        std::string o = "[";
+        for (const auto& p : s.posts) {
+            if (has("select=thread_id")) o += (o.size() > 1 ? "," : "") + std::string("{\"thread_id\":") + std::to_string(p.first) + "}";
+            else if (has("thread_id=eq." + std::to_string(p.first))) o += (o.size() > 1 ? "," : "") + p.second;
+        }
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/game_sessions"))
+        return say(200, std::string("[{\"id\":\"s1\",\"name\":\"Maya's lobby\",\"room\":\"\",\"host_addr\":\"203.0.113.7\",\"port\":45000,\"players\":3,"
+                                    "\"max_players\":8,\"region\":\"EU\",\"game\":\"Star Arena\",\"map\":\"Dunes\",\"has_password\":false,\"dedicated\":true,\"host_id\":\"") +
+                        kSam + "\"},{\"id\":\"s2\",\"name\":\"Coins here\",\"room\":\"\",\"host_addr\":\"198.51.100.9\",\"port\":45000,\"players\":1,"
+                        "\"max_players\":4,\"region\":\"\",\"game\":\"Star Arena\",\"map\":\"\",\"has_password\":false,\"dedicated\":false,\"host_id\":\"" + kTroll + "\"}]");
+    // anything else: no answer
+}
+
+void TestSocial(const fs::path& tmp) {
+    RUN_SUITE("account: messages with unread counts, group chats, forums, game servers, reports and blocks (fake server)");
+    const fs::path data = tmp / "social", config = data / "config";
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    CHECK(a != nullptr);
+    if (!a) return;
+    SocialServer srv;
+    CHECK(okay_account_set_http(a, &SocialAnswer, &srv) == OKAY_OK);
+    CHECK(okay_account_chats_refresh(a) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+
+    // The conversation list: newest first, the blocked person left out, names from friends and profiles, unread per person.
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    CHECK(okay_account_chat_count(a) == 3);
+    okay_chat_info c{};
+    CHECK(okay_account_chat(a, 0, &c) == OKAY_OK && c.group == 1 && std::string(c.key) == "g:9" && std::string(c.title) == "Builders");
+    CHECK(std::string(c.line) == "sam: see you" && c.unread == 1 && c.members == 3);
+    CHECK(okay_account_chat(a, 1, &c) == OKAY_OK && std::string(c.title) == "Lee" && std::string(c.peer) == kLee && c.unread == 1);
+    CHECK(okay_account_chat(a, 2, &c) == OKAY_OK && std::string(c.title) == "Sam" && std::string(c.line) == "game tonight?" && c.unread == 2);
+    CHECK(okay_account_chat(a, 3, &c) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_chat_unread(a) == 4);
+
+    // Opening a conversation reads it oldest first and marks it seen (the launcher's file and the server's mark).
+    const std::string sam = std::string("d:") + kSam;
+    CHECK(okay_account_chat_open(a, sam.c_str()) == OKAY_OK && std::string(okay_account_chat_current(a)) == sam);
+    CHECK(okay_account_chat_message_count(a) == 3);
+    okay_message_info msg{};
+    CHECK(okay_account_chat_message(a, 0, &msg) == OKAY_OK && msg.id == 1 && msg.mine == 0 && std::string(msg.sender) == "Sam");
+    CHECK(okay_account_chat_message(a, 1, &msg) == OKAY_OK && msg.mine == 1 && std::string(msg.body) == "hi sam" && std::string(msg.sender_id) == kMe);
+    CHECK(okay_account_chat_unread(a) == 2);
+    CHECK(Read(data / "chat_seen_maya.cfg").find(std::string("d ") + kSam + " 3") != std::string::npos);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat_unread(a) == 2);   // read from the file again
+    CHECK(okay_account_chat_open(a, "x:1") == OKAY_ERR_ARGUMENT && okay_account_chat_open(a, "g:abc") == OKAY_ERR_ARGUMENT);
+
+    // Sending: the open conversation is read again with the message in it; an empty one is refused before any request.
+    CHECK(okay_account_chat_send(a, sam.c_str(), "  ") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_chat_send(a, sam.c_str(), "on my way") == OKAY_OK);
+    CHECK(srv.lastMessagePost.find(std::string("\"recipient\":\"") + kSam + "\"") != std::string::npos);
+    CHECK(srv.lastMessagePost.find("\"client_id\":") != std::string::npos);
+    CHECK(okay_account_chat_message_count(a) == 4 && okay_account_chat_message(a, 3, &msg) == OKAY_OK && msg.mine == 1);
+
+    // A group: the blocked person's message left out, read up to the newest.
+    CHECK(okay_account_chat_open(a, "g:9") == OKAY_OK && okay_account_chat_message_count(a) == 2);
+    CHECK(okay_account_chat_message(a, 1, &msg) == OKAY_OK && std::string(msg.sender) == "sam" && std::string(msg.body) == "see you");
+    CHECK(srv.lastGroupRead.find("convo_id=eq.9") != std::string::npos && srv.lastGroupRead.find("\"last_read\":40") != std::string::npos);
+    CHECK(okay_account_chat_unread(a) == 1);
+
+    // A friend by their friendship row; a group made with friends.
+    CHECK(okay_account_chat_start(a, 5) == OKAY_OK && std::string(okay_account_chat_current(a)) == sam);
+    CHECK(okay_account_chat_start(a, 99) == OKAY_ERR_NOT_FOUND);
+    const int64_t rows[] = {5};
+    CHECK(okay_account_group_create(a, "Weekend", rows, 0) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_group_create(a, "Weekend", rows, 1) == OKAY_OK);
+    CHECK(srv.lastCreateGroup.find(std::string("\"p_members\":[\"") + kSam + "\"]") != std::string::npos);
+    CHECK(std::string(okay_account_chat_current(a)) == "g:12");
+
+    // Reports: the reasons, a message reported, a bad reason and yourself refused before a request.
+    CHECK(okay_report_reason_count() == 9 && std::string(okay_report_reason_key(0)) == "spam");
+    CHECK(std::string(okay_report_reason_label(1)) == "Harassment or bullying" && std::string(okay_report_reason_key(99)).empty());
+    CHECK(okay_account_report(a, "message", "3", "spam", "") == OKAY_OK);
+    CHECK(srv.lastReport.find("\"target_type\":\"message\"") != std::string::npos && srv.lastReport.find("\"target_id\":\"3\"") != std::string::npos);
+    CHECK(std::string(okay_account_message(a)).find("Report sent") == 0);
+    CHECK(okay_account_report(a, "message", "3", "nonsense", "") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_report(a, "user", kMe, "spam", "") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_report(a, "listing", "3", "spam", "") == OKAY_ERR_ARGUMENT);
+
+    // Blocking: by id (Lee's chat leaves the list) and by name (a forum author); someone unknown is not found.
+    CHECK(okay_account_is_blocked(a, kTroll) == 1 && okay_account_is_blocked(a, kLee) == 0);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat_count(a) == 3);
+    CHECK(okay_account_block(a, kLee, "lee") == OKAY_OK && okay_account_is_blocked(a, kLee) == 1);
+    CHECK(srv.lastBlock.find(std::string("\"blocked\":\"") + kLee + "\"") != std::string::npos);
+    CHECK(okay_account_chat_count(a) == 2 && okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat_count(a) == 2);
+    CHECK(okay_account_block(a, nullptr, "nobody") == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_account_block(a, kMe, "maya") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_block(a, nullptr, "troll2") == OKAY_OK);
+
+    // Forums: the general board first, threads by section (pinned first), blocked authors left out, replies counted.
+    CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_section_count(a) == 2);
+    okay_forum_section_info sec{};
+    CHECK(okay_account_forum_section(a, 0, &sec) == OKAY_OK && sec.id == 0 && std::string(sec.name) == "General");
+    CHECK(sec.threads == 1);   // Welcome only: Lee is blocked now, and the troll's thread is left out
+    CHECK(okay_account_forum_section(a, 1, &sec) == OKAY_OK && sec.id == 3 && std::string(sec.name) == "Maps" && sec.joined == 1 && sec.threads == 1);
+    CHECK(okay_account_forum_threads_in(a, 0) == 1);
+    okay_forum_thread_info th{};
+    CHECK(okay_account_forum_thread(a, 0, &th) == OKAY_OK && th.id == 1 && th.pinned == 1 && th.replies == 2 && std::string(th.author) == "sam");
+    CHECK(okay_account_forum_threads_in(a, 3) == 1 && okay_account_forum_thread(a, 0, &th) == OKAY_OK && th.locked == 1);
+    CHECK(okay_account_forum_posts_refresh(a, 1) == OKAY_OK && okay_account_forum_post_count(a) == 0);   // Lee and the troll: blocked
+    CHECK(okay_account_unblock(a, kLee) == OKAY_OK && okay_account_is_blocked(a, kLee) == 0);
+    CHECK(okay_account_forum_posts_refresh(a, 1) == OKAY_OK && okay_account_forum_post_count(a) == 1);
+    okay_forum_post_info post{};
+    CHECK(okay_account_forum_post(a, 0, &post) == OKAY_OK && std::string(post.author) == "lee" && std::string(post.body) == "hi all");
+    CHECK(okay_account_forum_reply(a, 1, "") == OKAY_ERR);
+    CHECK(okay_account_forum_reply(a, 1, "thanks lee") == OKAY_OK && okay_account_forum_post_count(a) == 2);
+    CHECK(srv.lastReply.find("\"thread_id\":1") != std::string::npos);
+    CHECK(okay_account_forum_start_thread(a, 3, "", "") == OKAY_ERR);
+    CHECK(okay_account_forum_start_thread(a, 3, "Snow map", "Made in an evening") == OKAY_OK);
+    CHECK(srv.lastThreadPost.find("\"section_id\":3") != std::string::npos);
+    CHECK(okay_account_forum_threads_in(a, 3) == 2 && okay_account_forum_thread(a, 0, &th) == OKAY_OK && std::string(th.title) == "Snow map");
+
+    // Game servers: the blocked host's server left out, a join link for each.
+    CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_OK && okay_account_server_count(a) == 1);
+    okay_game_server_info gs{};
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && std::string(gs.name) == "Maya's lobby" && gs.players == 3 && gs.max_players == 8);
+    CHECK(std::string(gs.address) == "203.0.113.7:45000" && std::string(gs.host_id) == kSam && gs.dedicated == 1 && std::string(gs.map) == "Dunes");
+    CHECK(std::string(gs.join_link).rfind("okay://join?game=Star", 0) == 0);
+    CHECK(okay_account_server(a, 1, &gs) == OKAY_ERR_ARGUMENT);
+
+    // Joining needs the game in the library (none here); a broken link is refused.
+    okay_launcher* l = okay_launcher_open(data.string().c_str());
+    CHECK(l != nullptr);
+    if (l) {
+        CHECK(okay_launcher_join(l, "not a link") == OKAY_ERR_ARGUMENT);
+        CHECK(okay_launcher_join(l, gs.join_link) == OKAY_ERR_NOT_FOUND);
+        CHECK(std::string(okay_launcher_message(l)).find("Star Arena") != std::string::npos);
+        okay_launcher_close(l);
+    }
+
+    // Signing out forgets what was read.
+    CHECK(okay_account_sign_out(a) == OKAY_OK && okay_account_chat_count(a) == 0 && okay_account_server_count(a) == 0);
+    CHECK(okay_account_forum_section_count(a) == 0 && okay_account_chat_unread(a) == 0);
+    okay_account_close(a);
+    CHECK(okay_account_chat_count(nullptr) == 0 && okay_account_chat(nullptr, 0, &c) == OKAY_ERR_ARGUMENT);
+}
+
 void TestTouch() {
     RUN_SUITE("OkayUI host: fingers reach OkayUI as touches (a tap clicks a button, a drag scrolls a list and does not click), a second finger does not press");
     okayuihost::platform::EventCollector c;
@@ -626,6 +883,7 @@ int main() {
     TestEditor(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);
+    TestSocial(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

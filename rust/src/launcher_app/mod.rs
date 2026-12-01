@@ -1,7 +1,8 @@
 //! The OkaySpace app (the okay-launcher program): the phone-first front end for OkaySpace, in five sections along the bottom
-//! of a phone (a sidebar on a PC): Home (the sign-in, continue playing, news), Games (the library), Projects, Editor (the
-//! current project's objects, edited through the editor's own commands) and Profile (sign-in, the profile, friends and
-//! requests, invites, notifications, settings, deleting the account, about). It is NOT a second launcher or editor: every list
+//! of a phone (a sidebar on a PC): Home (the sign-in, Messages, the forums, continue playing, news), Games (the library and
+//! the game server list), Projects, Editor (the current project's objects, edited through the editor's own commands) and
+//! Profile (sign-in, the profile, friends and requests, invites, Messages, notifications, settings, deleting the account,
+//! about). It is NOT a second launcher or editor: every list
 //! and every action is the C++ launcher's, account service's or editor's own code, reached through the Engine C interface
 //! on the same data folder, and the window is drawn by OkayUI. The same app runs as a desktop program, on a phone (the
 //! platform's frame loop calls [`okay_rust_app_frame`]) and in a browser (the WebAssembly test version, web/app/).
@@ -13,6 +14,7 @@
 //!   okay-launcher --headless [--data DIR]     the sections as text (tests)
 
 mod chrome;
+mod community;
 pub mod editor;
 pub mod forms;
 pub mod kit;
@@ -23,7 +25,7 @@ pub mod style;
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
-use forms::{DeleteForm, ProfileForm, SignInForm, Social};
+use forms::{Act, Chats, DeleteForm, Forums, ProfileForm, ReportTarget, Servers, SignInForm, Social};
 use kit::Kit;
 use nav::{BackKey, Device, Nav, Page, Section, Tap, SECTIONS};
 use std::ffi::CStr;
@@ -46,6 +48,14 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "device" | "versions" => (Section::Profile, Some(Page::Device)),
         "delete" => (Section::Profile, Some(Page::Delete)),
         "about" => (Section::Profile, Some(Page::About)),
+        "messages" => (Section::Home, Some(Page::Messages)),
+        "chat" => (Section::Home, Some(Page::Chat)),
+        "newgroup" => (Section::Home, Some(Page::NewGroup)),
+        "servers" => (Section::Games, Some(Page::Servers)),
+        "forums" => (Section::Home, Some(Page::Forums)),
+        "section" => (Section::Home, Some(Page::ForumSection)),
+        "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
+        "newpost" => (Section::Home, Some(Page::NewThread)),
         _ => return None,
     })
 }
@@ -82,6 +92,7 @@ pub fn usage() -> &'static str {
      \x20      okay-launcher --headless [--data DIR]\n\
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
+     \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
      \x20      signin, newscene, add (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --frame-time MS  --go PAGE  --shots N,N,...\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
@@ -243,6 +254,15 @@ pub struct App {
     signin: SignInForm,
     profile: ProfileForm,
     social: Social,
+    /// Messages, the forums and the game server list.
+    chats: Chats,
+    forums: Forums,
+    servers: Servers,
+    /// The Options sheet's choices (a message, a post, a server or a person tapped) and what they are about.
+    actions: Vec<Act>,
+    actions_about: String,
+    /// What the Report sheet reports.
+    report: Option<ReportTarget>,
     delete: DeleteForm,
     editor: EditorView,
     /// What the last action said; shown as a toast on the next frame.
@@ -317,6 +337,12 @@ impl App {
             signin: SignInForm::default(),
             profile: ProfileForm::default(),
             social: Social::default(),
+            chats: Chats::default(),
+            forums: Forums::default(),
+            servers: Servers::default(),
+            actions: Vec::new(),
+            actions_about: String::new(),
+            report: None,
             delete: DeleteForm::default(),
             editor: EditorView::default(),
             status: String::new(),
@@ -409,6 +435,11 @@ impl App {
         }
         match p {
             Page::Friends | Page::Notifications => self.social.fresh = false,
+            Page::Messages => self.chats.fresh = false,
+            Page::Servers => self.servers.fresh = false,
+            Page::Forums => self.forums.fresh = false,
+            Page::Chat => self.chats.open_fresh = false,
+            Page::ForumThread => self.forums.posts_fresh = false,
             Page::Edit => self.profile.loaded = None,
             Page::Delete => self.delete = DeleteForm::default(),
             _ => {}
@@ -496,6 +527,16 @@ impl Running {
 /// Start the program from its arguments (without the program name): `Ok(None)` when it already finished (--headless, --help,
 /// another launcher running), `Ok(Some(running))` for the window to drive, `Err(code)` on a failure.
 pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
+    start_with(args, None)
+}
+
+/// [`start`] with an account already opened: tests and screenshots answer its requests as a fake server
+/// ([`Account::set_http`]), so no request leaves the process.
+pub fn start_with_account(args: Vec<String>, account: Account) -> Result<Option<Running>, i32> {
+    start_with(args, Some(account))
+}
+
+fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Running>, i32> {
     let args = match parse_args(args.into_iter()) {
         Ok(a) => a,
         Err(why) => {
@@ -529,7 +570,10 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
             return Err(1);
         }
     };
-    let account = Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message);
+    let account = match given {
+        Some(a) => Ok(a),
+        None => Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message),
+    };
     if args.headless {
         print_text(&launcher, account.as_ref().ok());
         return Ok(None);

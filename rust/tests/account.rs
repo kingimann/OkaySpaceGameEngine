@@ -3,6 +3,8 @@
 //! sent), a friend request accepted and declined, an invite answered, the notification feed (notifications.cfg) with the
 //! requests and invites in it, and deleting the account (refused until confirmed; a server without the function; a real
 //! deletion signs out). Also the Editor section's model on the editor's own commands.
+mod common;
+use common::{field, turn, TOKEN};
 use okay::launcher_app::editor::EditorView;
 use okay::launcher_app::forms::{DeleteForm, ProfileForm, SignInForm, SignInState, Social};
 use okay::{Account, ErrorKind, HttpRequest};
@@ -10,16 +12,6 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Mutex;
-
-/// A token whose subject is "u-me" and that expires in 2100 (header and body base64url, as a JWT has them).
-const TOKEN: &str = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1LW1lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.sig";
-
-/// The engine's account service and editor are process-wide in places: these tests take turns.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-fn turn() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
-}
 
 #[derive(Default)]
 struct Server {
@@ -45,12 +37,6 @@ fn profile_of(s: &Server, id: &str) -> String {
         r#"[{{"username":"{}","friend_code":"{}","display_name":"{}","bio":"{}","avatar_url":"{}","playing":"","last_seen":null}}]"#,
         user, code, display, bio, avatar
     )
-}
-
-fn field(body: &str, key: &str) -> Option<String> {
-    let k = format!("\"{}\":\"", key);
-    let at = body.find(&k)? + k.len();
-    Some(body[at..].split('"').next()?.to_string())
 }
 
 fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
@@ -154,12 +140,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str) -> Fixture {
-        let data = std::env::temp_dir().join(format!("okay_rust_account_{}_{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&data);
-        fs::create_dir_all(&data).unwrap();
-        // The launcher's own way to name the account server: two one-line files in the data folder.
-        fs::write(data.join("account_server.txt"), "https://fake.supabase.test\n").unwrap();
-        fs::write(data.join("account_apikey.txt"), "anon-key\n").unwrap();
+        let data = common::data_folder("account", tag);
         let config = data.join("config");
         let server = Rc::new(RefCell::new(Server {
             password: "pw-123".into(),
@@ -172,10 +153,8 @@ impl Fixture {
         Fixture { data, config, server }
     }
     fn open(&self) -> Account {
-        let mut a = Account::open(Some(&self.data), Some(&self.config)).expect("open");
         let s = self.server.clone();
-        a.set_http(Some(Box::new(move |r: &HttpRequest| answer(&mut s.borrow_mut(), r)))).unwrap();
-        a
+        common::open_account(&self.data, &self.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
     }
     fn sent(&self, method: &str, part: &str) -> Vec<HttpRequest> {
         self.server.borrow().log.iter().filter(|r| r.method == method && r.url.contains(part)).cloned().collect()
@@ -190,10 +169,7 @@ impl Drop for Fixture {
 
 fn signed_in(fx: &Fixture) -> Account {
     let mut a = fx.open();
-    let mut form = SignInForm::default();
-    form.email.set("maya@example.com");
-    form.password.set("pw-123");
-    assert_eq!(form.submit(&mut a), &SignInState::Done);
+    common::sign_in(&mut a);
     a
 }
 

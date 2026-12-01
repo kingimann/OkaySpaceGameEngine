@@ -16,6 +16,7 @@
 #if !defined(OKAY_CAPI_NO_INSTALLS)
 #include "InstallVerify.hpp"
 #include "VersionsManager.hpp"
+#include "JoinPlan.hpp"        // which game a join link starts (the launcher's rule)
 #endif
 #include "NewsFeed.hpp"
 #include "Process.hpp"
@@ -167,6 +168,37 @@ bool StartProgram(const std::vector<std::string>& argv, const std::string& cwd, 
 }
 bool Bad(okay_launcher* l, int index, std::size_t size) { return !l || index < 0 || (std::size_t)index >= size; }
 int BadIndex() { return Fail(OKAY_ERR_ARGUMENT, "null launcher or index out of range"); }
+/// Start a game from the library (a web game in the browser): the launcher's checks first (okaygames::CheckGameLaunch), then
+/// the player, with `--join <link>` when `join` is not empty; the play is recorded. okay_launcher_play and okay_launcher_join.
+int PlayGame(okay_launcher* l, const okay::launcherlayout::PlayGame& g, const std::string& join) {
+    l->message.clear();
+    std::vector<std::string> argv;
+    if (g.web) {
+#if defined(_WIN32)
+        argv = {"explorer.exe", g.path};
+#else
+        argv = {"xdg-open", g.path};
+#endif
+    } else {
+        const bool exported = l->exports.Of(fs::u8path(g.path), l->Now()).exported;
+        const okaygames::LaunchCheck chk = okaygames::CheckGameLaunch(g.path, exported, okaygames::AntiCheatModeOf(l->Cfg()));
+        l->message = chk.message;
+        if (!chk.allow) return Fail(OKAY_ERR_REFUSED, chk.message);
+        const std::string player = l->Program({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
+        if (player.empty()) { l->message = "The game player (OkaySpacePlayer) is not installed beside the launcher."; return Fail(OKAY_ERR_NOT_FOUND, l->message); }
+        argv = {player, g.path};
+        if (!join.empty()) { argv.push_back("--join"); argv.push_back(join); }
+    }
+    std::string err;
+    if (!StartProgram(argv, fs::u8path(g.path).parent_path().u8string(), err)) {
+        l->message = "Could not start " + g.name + ": " + err;
+        return Fail(OKAY_ERR, l->message);
+    }
+    okaygames::RecordPlayInFile(l->Cfg(), g.path, (long)std::time(nullptr));
+    if (l->message.empty()) l->message = join.empty() ? "Playing " + g.name : "Starting " + g.name + " and joining the server";
+    l->Refresh();
+    return (int)OKAY_OK;
+}
 }  // namespace
 
 extern "C" {
@@ -225,33 +257,35 @@ int okay_launcher_game(okay_launcher* l, int i, okay_game_info* out) {
 int okay_launcher_play(okay_launcher* l, int i) {
     return Guard([&] {
         if (Bad(l, i, l ? l->games.size() : 0)) return BadIndex();
-        const okay::launcherlayout::PlayGame g = l->games[(std::size_t)i];
-        l->message.clear();
-        std::vector<std::string> argv;
-        if (g.web) {
-#if defined(_WIN32)
-            argv = {"explorer.exe", g.path};
-#else
-            argv = {"xdg-open", g.path};
-#endif
-        } else {
-            const bool exported = l->exports.Of(fs::u8path(g.path), l->Now()).exported;
-            const okaygames::LaunchCheck chk = okaygames::CheckGameLaunch(g.path, exported, okaygames::AntiCheatModeOf(l->Cfg()));
-            l->message = chk.message;
-            if (!chk.allow) return Fail(OKAY_ERR_REFUSED, chk.message);
-            const std::string player = l->Program({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
-            if (player.empty()) { l->message = "The game player (OkaySpacePlayer) is not installed beside the launcher."; return Fail(OKAY_ERR_NOT_FOUND, l->message); }
-            argv = {player, g.path};
+        return PlayGame(l, l->games[(std::size_t)i], std::string());
+    });
+}
+
+int okay_launcher_join(okay_launcher* l, const char* link) {
+    return Guard([&] {
+        if (!l || !link) return Fail(OKAY_ERR_ARGUMENT, "null launcher or link");
+        okay::JoinLink jl;
+        if (!okay::JoinLink::Parse(link, jl) || !jl.Valid()) { l->message = "That isn't a join link."; return Fail(OKAY_ERR_ARGUMENT, l->message); }
+        // Which game (shared/JoinPlan.hpp, the launcher's MpLaunch rules): the library's exported game with the link's title.
+        std::vector<okay::joinplan::Candidate> cands;
+        std::vector<std::size_t> index;
+        for (std::size_t k = 0; k < l->games.size(); ++k) {
+            if (l->games[k].web) continue;
+            okay::joinplan::Candidate c;
+            c.kind = okay::joinplan::Candidate::Kind::Exported; c.title = l->games[k].name; c.path = l->games[k].path;
+            cands.push_back(c);
+            index.push_back(k);
         }
-        std::string err;
-        if (!StartProgram(argv, fs::u8path(g.path).parent_path().u8string(), err)) {
-            l->message = "Could not start " + g.name + ": " + err;
-            return Fail(OKAY_ERR, l->message);
+        const okay::joinplan::Plan plan = okay::joinplan::PlanJoin(jl, cands, {});
+        using JA = okay::joinplan::Action;
+        if (plan.action == JA::RunPlayer && plan.index >= 0 && plan.index < (int)index.size())
+            return PlayGame(l, l->games[index[(std::size_t)plan.index]], jl.Format());
+        if (plan.action == JA::AskWhichGame || plan.action == JA::Missing) {
+            l->message = "You don't have " + jl.game + " in your library. Get the game first, then join.";
+            return Fail(OKAY_ERR_NOT_FOUND, l->message);
         }
-        okaygames::RecordPlayInFile(l->Cfg(), g.path, (long)std::time(nullptr));
-        if (l->message.empty()) l->message = "Playing " + g.name;
-        l->Refresh();
-        return (int)OKAY_OK;
+        l->message = plan.text.empty() ? std::string("This server can't be joined from here.") : plan.text;
+        return Fail(plan.action == JA::Invalid ? OKAY_ERR_ARGUMENT : OKAY_ERR_REFUSED, l->message);
     });
 }
 

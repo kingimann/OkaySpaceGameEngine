@@ -22,8 +22,8 @@ pub const SECTIONS: [(Section, &str); 5] = [
     (Section::Profile, "Profile"),
 ];
 
-/// The pages a section can open over its first page. They belong to Profile, but Home opens Notifications and Friends in
-/// its own stack too (Back then returns to Home).
+/// The pages a section can open over its first page. Most belong to Profile, but Home opens Notifications, Friends, Messages
+/// and Forums in its own stack too (Back then returns to Home), and Games opens Servers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     /// The section's own first page. In Profile: signed out, the sign-in; signed in, the profile card and the links below.
@@ -37,10 +37,26 @@ pub enum Page {
     /// Settings > Delete account.
     Delete,
     About,
+    /// The conversation list (direct chats and group chats).
+    Messages,
+    /// One conversation (which one: the app's open chat).
+    Chat,
+    /// Messages > New group: pick friends.
+    NewGroup,
+    /// Games > Servers: the game server list.
+    Servers,
+    /// The forums' sections.
+    Forums,
+    /// A section's threads (which one: the app's open section).
+    ForumSection,
+    /// A thread and its replies.
+    ForumThread,
+    /// A section > New post.
+    NewThread,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 7] = [
+const PAGES: [(Page, &str); 15] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -48,6 +64,14 @@ const PAGES: [(Page, &str); 7] = [
     (Page::Device, "device"),
     (Page::Delete, "delete"),
     (Page::About, "about"),
+    (Page::Messages, "messages"),
+    (Page::Chat, "chat"),
+    (Page::NewGroup, "newgroup"),
+    (Page::Servers, "servers"),
+    (Page::Forums, "forums"),
+    (Page::ForumSection, "section"),
+    (Page::ForumThread, "thread"),
+    (Page::NewThread, "newpost"),
 ];
 
 impl Section {
@@ -74,11 +98,34 @@ impl Page {
             Page::Device => "This device",
             Page::Delete => "Delete account",
             Page::About => "About",
+            Page::Messages => "Messages",
+            Page::Chat => "Chat",
+            Page::NewGroup => "New group",
+            Page::Servers => "Servers",
+            Page::Forums => "Forums",
+            Page::ForumSection => "Section",
+            Page::ForumThread => "Post",
+            Page::NewThread => "New post",
         }
     }
     /// The page needs a signed-in account.
     pub fn needs_account(self) -> bool {
-        matches!(self, Page::Edit | Page::Friends | Page::Notifications | Page::Delete)
+        matches!(
+            self,
+            Page::Edit
+                | Page::Friends
+                | Page::Notifications
+                | Page::Delete
+                | Page::Messages
+                | Page::Chat
+                | Page::NewGroup
+                | Page::NewThread
+        )
+    }
+    /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
+    /// that asks something (Delete account, a new group or post) is not: the app opens on the page under it.
+    fn kept(self) -> bool {
+        !matches!(self, Page::Delete | Page::Chat | Page::NewGroup | Page::ForumSection | Page::ForumThread | Page::NewThread)
     }
 }
 
@@ -237,7 +284,8 @@ impl Nav {
             }
         }
     }
-    fn title_of(&self, p: Page) -> &'static str {
+    /// A page's heading in the section shown (its first page is titled by the section, but for Profile's).
+    pub fn title_of(&self, p: Page) -> &'static str {
         if p == Page::Main && self.section != Section::Profile {
             self.section.name()
         } else {
@@ -247,6 +295,15 @@ impl Nav {
     /// The heading of what is shown.
     pub fn title(&self) -> &'static str {
         self.title_of(self.page())
+    }
+    /// The page Back goes to (the one under the top), if any.
+    pub fn parent(&self) -> Option<Page> {
+        let s = self.stack();
+        if s.len() > 1 {
+            Some(s[s.len() - 2])
+        } else {
+            None
+        }
     }
     /// The title of the page Back goes to (the one under the top), for the Back button's words.
     pub fn parent_title(&self) -> &'static str {
@@ -261,10 +318,10 @@ impl Nav {
         self.section.index()
     }
     /// Where the person is, as text to keep between runs: the section and its open pages ("profile/settings/about").
-    /// Delete account (a sheet that asks first) is never kept.
+    /// Delete account, a conversation, a section, a post and the pages that make something new are never kept.
     pub fn place(&self) -> String {
         let mut s = self.section.name().to_ascii_lowercase();
-        for p in self.stack().iter().skip(1).take_while(|p| **p != Page::Delete) {
+        for p in self.stack().iter().skip(1).take_while(|p| p.kept()) {
             s.push('/');
             s.push_str(p.key());
         }
@@ -278,7 +335,7 @@ impl Nav {
         let mut n = Nav { section, ..Nav::default() };
         for part in parts {
             let p = PAGES.iter().find(|(_, k)| *k == part)?.0;
-            if p == Page::Delete {
+            if !p.kept() {
                 return None;
             }
             n.open(p);
@@ -426,6 +483,42 @@ mod tests {
         assert!(Nav::from_place("profile/delete").is_none());
         assert!(Nav::from_place("profile/what").is_none());
         assert!(Nav::from_place("").is_none());
+    }
+
+    #[test]
+    fn messages_servers_and_forums_pages() {
+        // Home > Messages > a chat: Back goes to the list, then Home
+        let mut n = Nav::default();
+        n.open(Page::Messages);
+        n.open(Page::Chat);
+        assert_eq!((n.section, n.page(), n.parent()), (Section::Home, Page::Chat, Some(Page::Messages)));
+        assert_eq!(n.parent_title(), "Messages");
+        assert_eq!(n.place(), "home/messages"); // a conversation is not kept
+        assert_eq!(n.back_key(), BackKey::Popped);
+        assert_eq!(n.back_key(), BackKey::Popped);
+        assert_eq!((n.page(), n.parent()), (Page::Main, None));
+        // Games > Servers, kept and read back
+        n.go(Section::Games);
+        n.open(Page::Servers);
+        assert_eq!((n.title(), n.parent_title(), n.place()), ("Servers", "Games", "games/servers".to_string()));
+        assert_eq!(Nav::from_place("games/servers").unwrap().page(), Page::Servers);
+        // Home > Forums > a section > a post: only Forums is kept
+        n.go(Section::Home);
+        n.open(Page::Forums);
+        n.open(Page::ForumSection);
+        n.open(Page::ForumThread);
+        assert_eq!(n.place(), "home/forums");
+        assert!(Nav::from_place("home/forums/section").is_none());
+        assert!(Nav::from_place("home/messages/chat").is_none());
+        // signing out closes Messages (it needs an account) but not the forums (they can be read signed out)
+        n.go(Section::Profile);
+        n.open(Page::Messages);
+        n.open(Page::Chat);
+        n.signed_out();
+        assert_eq!(n.page(), Page::Main);
+        n.go(Section::Home);
+        assert_eq!(n.page(), Page::ForumThread);
+        assert!(Page::NewThread.needs_account() && !Page::Servers.needs_account() && !Page::Forums.needs_account());
     }
 
     #[test]

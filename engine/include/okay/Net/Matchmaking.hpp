@@ -26,6 +26,7 @@ struct GameSession {
     std::string map;         // current map / scene
     bool hasPassword = false;
     bool dedicated   = false;
+    std::string hostId;      // the hosting account's id (host_id; for report and block in a server list; "" on the basic columns)
 };
 
 /// Supabase-backed matchmaking / server browser. A host advertises its session in
@@ -96,7 +97,7 @@ public:
             q.Gt("updated_at", iso, backend::ValueText::AsIs).Order("players", true).Order("updated_at", true).Limit(200);
         };
         auto db = svc.Db();
-        backend::Query q = db.From("game_sessions").Select(kBasicColumns + std::string(",game,map,has_password,dedicated"));
+        backend::Query q = db.From("game_sessions").Select(kBasicColumns + std::string(",game,map,has_password,dedicated,host_id"));
         fresh(q);
         if (!game.empty()) q.Eq("game", game);   // percent-encoded
         account::ApiResponse r = q.Get();
@@ -117,6 +118,7 @@ public:
             g.game = Raw(o, "game"); g.map = Raw(o, "map");
             g.hasPassword = Raw(o, "has_password") == "true";
             g.dedicated = Raw(o, "dedicated") == "true";
+            g.hostId = Raw(o, "host_id");
             if (!g.hostAddr.empty() && g.port > 0) out.push_back(std::move(g));
         }
         return out;

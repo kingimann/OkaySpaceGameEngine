@@ -50,8 +50,8 @@ when one is done and we take it off.
 
 8. **Mobile app's SQL: done on 2026-12-01** (run on the live project through the management API: `project_sync`,
    `test_sessions`, `notifications` twice, `avatars`, `workshop_platforms`; tables, buckets and the `platforms` column
-   checked; row-level security not tested live). Left for you: deploy `supabase/functions/delete-account` again (it now
-   also removes cloud projects, test sessions, notifications and the two new buckets' files). Run `docs/sql/gateway.sql`
+   checked; row-level security not tested live). `delete-account` redeployed (version 2; it now also removes cloud projects, test sessions, notifications
+   and the two new buckets' files; not called with a real account yet). Run `docs/sql/gateway.sql`
    again only once OkayGateway is deployed. Push notifications to a sleeping phone need Apple and Google push keys; not
    asked for yet.
 

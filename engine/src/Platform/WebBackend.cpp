@@ -8,16 +8,18 @@
 //   gamepads   the Gamepad API through emscripten_sample_gamepad_data / emscripten_get_gamepad_status, read once a frame
 //   audio      Web Audio: an AudioContext and a ScriptProcessorNode that pulls from our queue (EM_JS glue below)
 //   clipboard  our own copy of the text, filled by the page's paste events and written with navigator.clipboard
+//   keyboard   a hidden text field focused while OkayUI has a text field, so a phone shows its on-screen keyboard
 //
 // Written from Emscripten's documented C API (emscripten.h, html5.h, html5_webgl.h: only called, nothing copied) and the
-// W3C / WHATWG specifications of the DOM events, CSSOM View, Fullscreen, Pointer Lock, Gamepad, Web Audio and the
-// Clipboard API. The decisions that need no browser are in WebInput.hpp and tested on Linux
+// W3C / WHATWG specifications of the DOM events, CSSOM View (VisualViewport), Fullscreen, Pointer Lock, Gamepad, Web Audio,
+// the Clipboard API and HTML (the input element, focus(), composition and input events). The decisions that need no browser are in WebInput.hpp and tested on Linux
 // (tests/test_platform_web_pure.cpp). Not run here: the browser test in CI's web job (tests/scripts/test_web_player.js)
 // is what runs it.
 #ifdef __EMSCRIPTEN__
 #include "Internal.hpp"
 #include "AudioPump.hpp"
 #include "WebInput.hpp"
+#include "okay/Components/UIAnchor.hpp"   // UICanvas::KeyboardHeight: the on-screen keyboard's cover
 #include "okay/Platform/WebFetch.hpp"
 
 #include <emscripten.h>
@@ -132,6 +134,92 @@ EM_JS(void, okay_web_clip_set, (const char* s, int n), {
     try {
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).catch(function () {});
     } catch (e) {}
+});
+
+// The hidden text field (WebInput.hpp "The hidden text field"): a page gets a phone's on-screen keyboard only for a focused text
+// field, and iOS Safari only when it is focused inside the touch handler. One invisible <input> (16px text, so Safari does not
+// zoom; no autocorrect or capitals) sits at the canvas's top edge. After each `input` event what it holds after its marker (one
+// space, so a Backspace on an "empty" field still changes it) goes to okay_web_field_input, which sends the difference as
+// Backspaces and text; outside an input method's word the field is emptied back to the marker. A touch that ends on the canvas
+// while the field is not focused runs the app's frame at once (Emscripten's main loop function, Browser.mainLoop: the same call
+// its requestAnimationFrame makes), so OkayUI sees the tap, and focuses the field in that same handler when a text field took the
+// keyboard. The visual viewport's size (the keyboard's cover) goes to okay_web_field_viewport.
+EM_JS(void, okay_web_field_install, (void), {
+    if (Module["okayField"]) return;
+    var f = document.createElement("input");
+    f.type = "text";
+    f.setAttribute("autocomplete", "off"); f.setAttribute("autocorrect", "off"); f.setAttribute("autocapitalize", "off");
+    f.setAttribute("spellcheck", "false"); f.setAttribute("aria-hidden", "true"); f.setAttribute("enterkeyhint", "done");
+    f.tabIndex = -1;
+    f.style.cssText = "position:fixed;left:0;top:0;width:2px;height:20px;margin:0;padding:0;border:0;outline:none;opacity:0;" +
+        "font-size:16px;color:transparent;background:transparent;caret-color:transparent;pointer-events:none;z-index:2147483647;";
+    var MARK = " ";
+    f.value = MARK;
+    (document.body || document.documentElement).appendChild(f);
+    Module["okayField"] = f;
+    Module["okayFieldWant"] = 0;
+    var composing = false;
+    var report = function (commit) {
+        var v = f.value, gone = v.indexOf(MARK) !== 0;
+        var b = new TextEncoder().encode(gone ? "" : v.substring(MARK.length));
+        Module["okayStr"] = b;
+        var fn = Module["_okay_web_field_input"];
+        if (fn) fn(b.length, gone ? 1 : 0, commit ? 1 : 0);
+        if (commit) { f.value = MARK; try { f.setSelectionRange(1, 1); } catch (e) {} }
+    };
+    f.addEventListener("compositionstart", function () { composing = true; });
+    f.addEventListener("compositionend", function () { composing = false; report(true); });
+    f.addEventListener("input", function (e) { report(!(composing || e.isComposing)); });
+    f.addEventListener("paste", function (e) { e.preventDefault(); });   // the page's paste listener keeps it; Ctrl+V pastes once
+    var viewport = function () {
+        var fn = Module["_okay_web_field_viewport"];
+        if (!fn) return;
+        var c = Module["canvas"], vv = window.visualViewport;
+        if (document.activeElement !== f || !c || !vv) { fn(0, 0, 0, 0); return; }
+        if (window.scrollY || window.scrollX) window.scrollTo(0, 0);   // Safari may scroll the page to the field: the canvas stays put
+        var r = c.getBoundingClientRect();
+        fn(r.top, r.height, vv.offsetTop, vv.height);
+    };
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", viewport);
+        window.visualViewport.addEventListener("scroll", viewport);
+    }
+    f.addEventListener("focus", function () { setTimeout(viewport, 0); });
+    f.addEventListener("blur", function () { f.value = MARK; viewport(); });
+    var c = Module["canvas"] || document.querySelector("#canvas");
+    if (c) c.addEventListener("touchend", function () {
+        if (document.activeElement === f) return;
+        var ml = typeof Browser !== "undefined" && Browser.mainLoop ? Browser.mainLoop : null;
+        if (ml && ml.func) {
+            // the tap's release; a press and release that arrived in one frame are seen over two (OkayUIHost)
+            var runs = 0;
+            do { ml.runIter(ml.func); } while (++runs < 2 && !Module["okayFieldWant"]);
+        }
+        if (Module["okayFieldWant"]) { try { f.focus({ preventScroll: true }); } catch (e) { f.focus(); } }
+    });
+});
+
+/// A text field took (1) or gave up (0) the keyboard. `focus`: focus the hidden field now (a touch device; inside the touch
+/// handler's frame on iOS). Off blurs it, which closes the keyboard.
+EM_JS(void, okay_web_field_want, (int on, int focus), {
+    var f = Module["okayField"];
+    Module["okayFieldWant"] = on;
+    if (!f) return;
+    if (on && focus && document.activeElement !== f) { try { f.focus({ preventScroll: true }); } catch (e) { f.focus(); } }
+    if (!on && document.activeElement === f) f.blur();
+});
+
+/// The caret's x on the canvas (CSS pixels): the field follows it sideways, so an input method's word list shows near it.
+EM_JS(void, okay_web_field_move, (int x), {
+    var f = Module["okayField"], c = Module["canvas"];
+    if (!f || !c) return;
+    var r = c.getBoundingClientRect();
+    f.style.left = Math.max(0, Math.min(window.innerWidth - 4, r.left + x)) + "px";
+    f.style.top = Math.max(0, r.top) + "px";
+});
+
+EM_JS(int, okay_web_field_focused, (void), {
+    return Module["okayField"] && document.activeElement === Module["okayField"] ? 1 : 0;
 });
 
 EM_JS(int, okay_web_pad_rumble, (int index, double weak, double strong, int ms), {
@@ -412,6 +500,7 @@ private:
 };
 
 // ---- The backend ----------------------------------------------------------------------------------------------------
+extern WebBackend* g_web;
 class WebBackend final : public Backend {
 public:
     BackendKind Kind() const override { return BackendKind::Own; }
@@ -442,12 +531,15 @@ public:
             emscripten_set_focus_callback(W, this, EM_TRUE, &WebBackend::OnFocus);
             emscripten_set_blur_callback(W, this, EM_TRUE, &WebBackend::OnFocus);
             okay_web_clip_install();
+            okay_web_field_install();   // after the touch callbacks: its touchend listener runs after theirs
+            g_web = this;
             m_callbacks = true;
         }
         return true;
     }
     void Shutdown() override {
         if (m_callbacks) emscripten_html5_remove_all_event_listeners();
+        if (g_web == this) g_web = nullptr;
         m_callbacks = false;
         m_queue.clear();
     }
@@ -508,8 +600,34 @@ public:
     uint32_t MouseFocusWindowId() override { return m_window && m_mouseIn ? 1 : 0; }
     void* NativeHandleFromId(uint32_t id) override { return id == 1 && m_window ? (void*)kCanvas : nullptr; }
 
-    void StartTextInput() override { m_text = true; }
-    void StopTextInput() override { m_text = false; }
+    // A text field has the keyboard: on a touch device the hidden field is focused (a phone's keyboard comes up); a desktop types
+    // through the window's key events as before.
+    void StartTextInput() override { m_text = true; m_fieldShown.clear(); okay_web_field_want(1, m_sawTouch ? 1 : 0); }
+    void StopTextInput() override { m_text = false; m_fieldShown.clear(); okay_web_field_want(0, 0); }
+    void SetTextInputRect(int x, int, int, int) override { okay_web_field_move(x); }
+
+    /// The hidden field after an `input` event: `now` is what it holds after its marker; `gone` = the marker itself was deleted
+    /// (a Backspace in an "empty" field); `commit` = the field is emptied now (no input method word in progress).
+    void FieldInput(const std::string& now, bool gone, bool commit) {
+        web::FieldChange c = web::DiffField(m_fieldShown, gone ? std::string() : now);
+        if (gone) ++c.backspaces;
+        for (int i = 0; i < c.backspaces && i < 4096; ++i) {
+            for (int down = 1; down >= 0; --down) {
+                Event k; k.type = down ? EventType::KeyDown : EventType::KeyUp; k.timestampMs = Now(); k.windowId = 1; k.key = Key::Backspace;
+                m_queue.push_back(k);
+            }
+        }
+        if (m_text && !c.text.empty()) {
+            Event e; e.type = EventType::TextInput; e.timestampMs = Now(); e.windowId = 1; e.text = c.text;
+            m_queue.push_back(e);
+        }
+        m_fieldShown = commit || gone ? std::string() : now;
+    }
+    /// The on-screen keyboard's cover of the canvas (KeyboardCoverCss) as the engine's keyboard fact, in CSS pixels (the window's
+    /// units); all zero = no keyboard.
+    void FieldViewport(double canvasTop, double canvasH, double viewTop, double viewH) {
+        UICanvas::KeyboardHeight() = canvasH > 0 ? (float)web::KeyboardCoverCss(canvasTop, canvasH, viewTop, viewH) : 0.0f;
+    }
     bool IsKeyDown(Key k) override { const int i = (int)k; return i > 0 && i < kKeyCount && m_keys[i]; }
     uint32_t MouseState(int* x, int* y) override { if (x) *x = m_mx; if (y) *y = m_my; return m_buttons; }
     bool GlobalMouseState(int* x, int* y, uint32_t* buttons) override {
@@ -691,9 +809,11 @@ private:
     // ---- html5.h callbacks: return EM_TRUE to keep the browser from acting on the event as well --------------------
     static EM_BOOL OnKey(int type, const EmscriptenKeyboardEvent* k, void* user) {
         WebBackend& b = *static_cast<WebBackend*>(user);
-        const Key key = web::KeyFromDomCode(k->code);
+        Key key = web::KeyFromDomCode(k->code);
+        if (key == Key::Unknown) key = web::EditKeyFromDomKey(k->key);   // a phone keyboard's Enter / Backspace have no `code`
         const bool down = type == EMSCRIPTEN_EVENT_KEYDOWN;
         const bool text = web::KeyTypesText(k->key);
+        const bool field = okay_web_field_focused() != 0;
         if (down) b.m_layout.Learn(key, k->key);
         if (key != Key::Unknown) {
             const int i = (int)key;
@@ -705,11 +825,13 @@ private:
             e.repeat = down && k->repeat;
             b.m_queue.push_back(e);
         }
-        if (!down) return EM_TRUE;
+        if (!down) return field ? EM_FALSE : EM_TRUE;
+        if (field) return web::PreventKeyDownInField(key, text, k->ctrlKey != 0, k->metaKey != 0) ? EM_TRUE : EM_FALSE;
         return web::PreventKeyDown(key, text, k->ctrlKey != 0, k->metaKey != 0) ? EM_TRUE : EM_FALSE;
     }
     static EM_BOOL OnKeyPress(int, const EmscriptenKeyboardEvent* k, void* user) {
         WebBackend& b = *static_cast<WebBackend*>(user);
+        if (okay_web_field_focused()) return EM_FALSE;   // the hidden field takes the character; its `input` event sends it
         if (b.m_text && web::KeyTypesText(k->key) && !k->ctrlKey && !k->metaKey) {
             Event e;
             e.type = EventType::TextInput; e.timestampMs = b.Now(); e.windowId = 1; e.text = k->key;
@@ -844,7 +966,9 @@ private:
     uint32_t m_lastDownMs = 0;
     long long m_touchMouse = -1;
     int m_nextAudio = 1;
+    std::string m_fieldShown;   // the hidden field's text already sent (an input method's word in progress)
 };
+WebBackend* g_web = nullptr;   // the backend whose hidden field the page's events go to
 
 WebWindow::~WebWindow() {
     if (BackendsShutDown()) return;   // the end of the process: nothing to give back
@@ -941,6 +1065,18 @@ void StorageSet(const std::string& key, const std::string& value) {
 }
 
 }  // namespace okay::platform::web
+
+/// Called by the hidden text field's `input` / `compositionend` (okay_web_field_install): its text after the marker is the `len`
+/// bytes in Module.okayStr.
+extern "C" EMSCRIPTEN_KEEPALIVE void okay_web_field_input(int len, int gone, int commit) {
+    const std::string now = okay::platform::TakeString(len);
+    if (okay::platform::g_web) okay::platform::g_web->FieldInput(now, gone != 0, commit != 0);
+}
+/// Called on the visual viewport's resize / scroll and the field's focus / blur: the canvas's top and height and the visual
+/// viewport's top and height, in CSS pixels (all 0: the field is not focused).
+extern "C" EMSCRIPTEN_KEEPALIVE void okay_web_field_viewport(double canvasTop, double canvasH, double viewTop, double viewH) {
+    if (okay::platform::g_web) okay::platform::g_web->FieldViewport(canvasTop, canvasH, viewTop, viewH);
+}
 
 /// Called by the page's ScriptProcessorNode (okay_web_audio_open): `frames` interleaved float frames of device `id`.
 extern "C" EMSCRIPTEN_KEEPALIVE float* okay_web_audio_pull(int id, int frames) {

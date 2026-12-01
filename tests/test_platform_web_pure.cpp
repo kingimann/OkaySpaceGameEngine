@@ -109,7 +109,41 @@ static void Audio() {
           ProcessorFrames(1500) == 2048 && ProcessorFrames(100000) == 16384 && ProcessorFrames(-5) == 256);
 }
 
+// The hidden text field that brings up a phone's on-screen keyboard (WebBackend.cpp): what changed in it since the last read
+// (Backspaces and new text, by whole UTF-8 characters, so an input method's corrections and a deleted marker come out right), how
+// much of the canvas the keyboard covers (visualViewport), and that a key press the browser cannot name (an Android keyboard's
+// 229 / "Unidentified") is left to the field so its text still arrives.
+static void TextField() {
+    FieldChange c = DiffField("", "a");
+    CHECK(c.backspaces == 0 && c.text == "a");
+    c = DiffField("he", "hel");   CHECK(c.backspaces == 0 && c.text == "l");      // an input method adding to its word
+    c = DiffField("hel", "help"); CHECK(c.backspaces == 0 && c.text == "p");
+    c = DiffField("helo", "hello"); CHECK(c.backspaces == 1 && c.text == "lo");    // a correction: back to the common start
+    c = DiffField("abc", "ab");   CHECK(c.backspaces == 1 && c.text.empty());
+    c = DiffField("abc", "abc");  CHECK(c.backspaces == 0 && c.text.empty());
+    c = DiffField("h\xC3\xA9", "h\xC3\xA8");   // e-acute to e-grave: one character back, not one byte
+    CHECK(c.backspaces == 1 && c.text == "\xC3\xA8");
+    c = DiffField("\xF0\x9F\x98\x80x", "");    // an emoji (4 bytes) and a letter gone: two characters
+    CHECK(c.backspaces == 2 && c.text.empty());
+    // a 390 x 664 canvas at the top of the page; the keyboard leaves 380 CSS pixels of the visual viewport
+    CHECK(KeyboardCoverCss(0, 664, 0, 380) == 284 && KeyboardCoverCss(0, 664, 0, 664) == 0 && KeyboardCoverCss(0, 664, 0, 900) == 0);
+    CHECK(KeyboardCoverCss(47, 664, 100, 380) == 231);   // the canvas below the notch, the visual viewport panned down by 100
+    CHECK(KeyboardCoverCss(0, 664, 0, -5) == 664 && KeyboardCoverCss(0, 0, 0, 300) == 0);
+    CHECK(KeyboardCoverCss(0, 664, std::nan(""), 380) == 0 && KeyboardCoverCss(0, std::nan(""), 0, 380) == 0);
+    // a phone's on-screen keyboard sends Enter and Backspace with an empty `code`: the `key` name says which
+    CHECK(EditKeyFromDomKey("Enter") == Key::Return && EditKeyFromDomKey("Backspace") == Key::Backspace);
+    CHECK(EditKeyFromDomKey("Tab") == Key::Tab && EditKeyFromDomKey("ArrowLeft") == Key::Left && EditKeyFromDomKey("Delete") == Key::Delete);
+    CHECK(EditKeyFromDomKey("a") == Key::Unknown && EditKeyFromDomKey("Unidentified") == Key::Unknown && EditKeyFromDomKey("Space") == Key::Unknown);
+    CHECK(EditKeyFromDomKey("") == Key::Unknown && EditKeyFromDomKey(nullptr) == Key::Unknown);
+    CHECK(PreventKeyDownInField(Key::Unknown, false, false, false) == false);       // 229 / "Unidentified": the field gets it
+    CHECK(PreventKeyDownInField(Key::Backspace, false, false, false) == true);      // ours (one Backspace, not two)
+    CHECK(PreventKeyDownInField(Key::Return, false, false, false) == true);
+    CHECK(PreventKeyDownInField(Key::A, true, false, false) == false);              // the letter goes into the field
+    CHECK(PreventKeyDownInField(Key::V, false, true, false) == false);              // paste still reaches the page
+}
+
 int main() {
+    TextField();
     Keys();
     Mouse();
     Canvas();

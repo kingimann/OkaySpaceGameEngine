@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 83 headers, 1129 names.
+Back to the [code index](../code_index.md). 83 headers, 1130 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -900,14 +900,15 @@ Back to the [code index](../code_index.md). 83 headers, 1129 names.
 ## `shared/OkayUIHost.hpp`
 
 - `HostKeys` enum, line 24: Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
-- `InputCollector` class, line 27: Collects what OkayUI needs from okay::platform events between two frames.
-- `Region` class, line 224: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
-- `HostedInputWanted` function, line 279: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
-- `HostedKeys` function, line 290: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
-- `WantsKeyboard` function, line 297: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
-- `KeyIdOf` function, line 321: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
-- `EventCollector` class, line 348: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
-- `Host` class, line 449: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
+- `FingerCollector` class, line 31: The fingers on a touch screen between two frames, for OkayUI::Input::touches: the one finger table both collectors below use
+- `InputCollector` class, line 80: Collects what OkayUI needs from okay::platform events between two frames.
+- `Region` class, line 290: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
+- `HostedInputWanted` function, line 345: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
+- `HostedKeys` function, line 356: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
+- `WantsKeyboard` function, line 363: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
+- `KeyIdOf` function, line 387: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
+- `EventCollector` class, line 414: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
+- `Host` class, line 502: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
 
 ## `shared/OkayUIImGuiMap.hpp`
 

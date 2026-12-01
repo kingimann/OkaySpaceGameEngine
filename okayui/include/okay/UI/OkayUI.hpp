@@ -83,6 +83,14 @@ enum KeyId : int {
 struct Input;
 /// The most text the clipboard holds (bytes, with the end mark).
 inline constexpr int kClipboardMax = 4096;
+/// One finger on a touch screen this frame (Input::touches). Positions are in the same units as the mouse (OkayUI's points).
+/// `phase` is what happened to the finger since the last frame: it went down, moved, stayed still, was lifted, or the system took it
+/// away (cancelled: an incoming call, the app went to the background). A finger that went down and up between two frames is shown
+/// down for one frame and up the next (the host's InputCollector does that), so no tap is lost.
+enum TouchPhase : int { Touch_Began = 0, Touch_Moved, Touch_Stationary, Touch_Ended, Touch_Cancelled };
+struct TouchPoint { long long id = 0; float x = 0.0f, y = 0.0f; int phase = Touch_Stationary; };
+/// The most fingers OkayUI follows at once (more are ignored).
+inline constexpr int kMaxTouches = 10;
 struct Input {
     float       mouseX    = 0.0f;
     float       mouseY    = 0.0f;
@@ -124,6 +132,11 @@ struct Input {
     const char* composition      = nullptr;   // preedit, UTF-8: control characters and invalid bytes are dropped, 256 bytes at most
     int         compositionCaret = -1;        // byte offset of the caret inside `composition` (-1 or past the end: at its end)
     const char* commit           = nullptr;   // text the input method committed this frame
+    // Touch (a phone or tablet): the fingers on the screen this frame, `touchCount` of them. When there are any, OkayUI drives its
+    // pointer from them and ignores mouseX / mouseY / mouseDown (see "Touch" below: a tap clicks, a drag on a scrolling region
+    // scrolls it with momentum, a long press, a pinch). A host with no touch screen leaves touchCount at 0: the mouse works as before.
+    TouchPoint  touches[kMaxTouches] = {};
+    int         touchCount = 0;
 };
 
 /// Visual style (colors are RGBA, 0..255). Mutable via Style(). Every value comes from the design in force
@@ -1047,6 +1060,70 @@ bool IsItemHovered();
 /// True while a text field has keyboard focus: the host should send typed text and key edges
 /// to OkayUI and not to the game (ImGui's io.WantTextInput).
 bool WantsTextInput();
+
+// ---- Phones and tablets: touch, safe area, on-screen keyboard, display density ----
+// Everything here is off on a desktop (no fingers, no insets, no keyboard area, scale 1), so a desktop program sees no change.
+//
+// Touch (Input::touches). The first finger down drives OkayUI's pointer, so every widget works with a finger as with the mouse:
+//  - a tap clicks (press on the widget, lift on it);
+//  - a drag that starts inside a scrolling region (a BeginChild, or a window that scrolls) and moves more than `slop` points, mostly
+//    along the region's axis, scrolls it with the finger and cancels the press, so the button under the finger does not click, as in a
+//    native list. A drag that starts elsewhere (a slider) stays a drag of that widget. After the lift the content keeps gliding
+//    (momentum), slowing by e^(-friction * t), and stops at the region's ends (clamped, no bounce). A finger that lands while the
+//    content glides stops it and does not click;
+//  - a finger held still for `longPressSeconds` is a long press: IsLongPressed() is true on that frame, and with
+//    `longPressRightClick` it also clicks the right button there (context menus open) and the left press is cancelled;
+//  - two fingers pinch: GetPinch() (the press of the first finger is cancelled, nothing clicks);
+//  - there is no hover: after the lift the pointer leaves the screen. The mouse takes over again when the host's mouse moves.
+struct TouchSettings {
+    float slop = 10.0f;                 // points a finger may move and still be a tap or a long press (okay::Input::kTouchDragPixels)
+    float longPressSeconds = 0.5f;
+    bool  longPressRightClick = true;   // a long press also right-clicks where the finger is
+    float friction = 4.0f;              // how fast a fling slows down (1/s); okay::FlingStep
+    float minTargetSize = 0.0f;         // > 0 (44 is Apple's guidance, 48 Android's): while touch is the input, a button, check box,
+                                        // radio button or switch smaller than this takes a finger this close around it (0 = off)
+};
+void SetTouchSettings(const TouchSettings& s);
+TouchSettings GetTouchSettings();
+/// True while the last pointer input came from a finger (until the host's mouse moves or clicks).
+bool TouchActive();
+/// True on the frame a long press fires; `x` / `y` (when given) get where the finger is.
+bool IsLongPressed(float* x = nullptr, float* y = nullptr);
+/// Two fingers on the screen: `scale` is their distance now over their distance when the second one went down (1 = no pinch),
+/// `delta` the change since the last frame (scale now / scale then), and (centerX, centerY) the point between them.
+struct Pinch { bool active = false; float scale = 1.0f, delta = 1.0f, centerX = 0.0f, centerY = 0.0f; };
+Pinch GetPinch();
+/// True while a finger scrolls a region or the region still glides after a flick.
+bool IsTouchScrolling();
+
+/// The safe area: how far (points) the notch or camera cut-out, the rounded corners and the home bar reach into each side of the
+/// display (okay::mobile::SafeArea's insets). A window that reaches into an inset keeps its background there but lays its content
+/// out inside the safe rect, so a full-screen root window's widgets stay clear of the notch and the home bar, and GetMainViewport's
+/// WorkPos / WorkSize is the safe rect (place windows there). Popups and modals still use the whole display. All zero (the default)
+/// changes nothing.
+void SetSafeArea(float left, float top, float right, float bottom);
+/// The display (Input::displayW x displayH) minus the safe-area insets, for this frame.
+Rect GetSafeRect();
+
+/// The on-screen keyboard. OkayUI calls `fn(true, caret, user)` at the end of the frame in which a text field (or the code editor)
+/// takes the keyboard, and `fn(false, ..., user)` at the end of the frame in which none has it any more, so the host shows or hides
+/// the system keyboard (okay::mobile::ShowKeyboard / HideKeyboard). `caret` is GetImeRect() of that frame. Null turns it off.
+struct ImeRect;
+using TextInputCallback = void (*)(bool show, const ImeRect& caret, void* user);
+void SetTextInputCallback(TextInputCallback fn, void* user = nullptr);
+/// How many points the keyboard covers at the bottom of the display (0 = none). While it is up, the scrolling region that holds
+/// the text field with the keyboard scrolls so the caret is above the keyboard, on the frame the field takes the keyboard or the
+/// keyboard's height changes (the next frame shows it).
+void SetKeyboardInset(float bottom);
+float GetKeyboardInset();
+
+/// The display scale: screen pixels per OkayUI point (2 or 3 on phones; 1 on a desktop at 100%). OkayUI keeps laying out in points;
+/// a renderer draws the frame at this scale (render::FrameInfo::dpi), and TrueType text is baked at its real pixel size (points times
+/// the scale) and placed on whole screen pixels, so it is sharp instead of magnified. Each size is baked once and kept (the font's
+/// own bounded set of sizes), so changing the scale only bakes what is drawn at the new one. Kept between 0.25 and 16. Also sets
+/// IO::DisplayFramebufferScale.
+void SetDisplayScale(float pixelsPerPoint);
+float GetDisplayScale();
 /// Copy text to the clipboard / read it back (up to kClipboardMax - 1 bytes, never cut inside a character). It is also mirrored to the
 /// system clipboard when a window system is running; with none (tests, servers) the copy lives inside OkayUI. The text of
 /// GetClipboardText() is valid until the next call. Text fields copy (Input::copy), cut (Input::cut) and paste (Input::paste) with it.

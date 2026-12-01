@@ -50,6 +50,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a built structure floats | [11.5](11-gameplay-systems.md#115-building-build-mode-structure-builder-snapping) Building: build mode, structure builder, snapping |
 | a builtin exists but is missing from the docs | [57.2](43-proposals.md#572-generated-api-reference) Generated API reference |
 | a bullet never disappears | [11.10](11-gameplay-systems.md#1110-no-code-behaviours-move-spin-lifetime) No-code behaviours: move, spin, lifetime |
+| a button clicks when the list is dragged | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | a button does not click in the player | [40.1](40-okayui-library.md#401-core-widgets-and-auto-layout) Core widgets and auto-layout |
 | a button does nothing on click | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | a button drifts when the window resizes | [12.1](12-ingame-ui.md#121-canvas-anchors-flex-layout-safe-area) Canvas, anchors, flex layout, safe area |
@@ -174,6 +175,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a line starting `[okay] stack:` in the log | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
 | a link does nothing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | a link stops working after loading | [11.5](11-gameplay-systems.md#115-building-build-mode-structure-builder-snapping) Building: build mode, structure builder, snapping |
+| a list does not scroll with a finger | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | a long list is slow or drops rows | [12.4](12-ingame-ui.md#124-lists-tabs-modals-context-menu-tooltips-scroll-views) Lists, tabs, modals, context menu, tooltips, scroll views |
 | a long song uses a lot of memory (tick Stream) | [7.2](07-audio.md#72-formats-and-clips) Formats and clips |
 | a look changes in one system and not the other | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
@@ -544,6 +546,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | Console warns about missing bones or unweighted vertices | [3.6](03-modeling-import.md#36-model-import) Model import |
 | contact points and rays are hard to see while debugging | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | content refused: not signed | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
+| content under the notch | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | copies all face the same way | [44.2](43-proposals.md#442-prefab-brush-and-placement) Prefab brush and placement |
 | copy and paste invents wires | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | corners are square when they should be round | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
@@ -1030,6 +1033,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | text does not update when the language changes | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | text in a settings row runs under its control | [40.11](40-okayui-library.md#4011-the-launcher-on-okayui-only-no-dear-imgui) The launcher on OkayUI only (no Dear ImGui) |
 | text is blurry at some sizes | [2.9](02-rendering-world.md#29-fonts-and-images) Fonts and images |
+| text is blurry on a phone | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | text is blurry or too small | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | text is not drawn | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | text looks like the pixel font | [42.7](42-examples-samples.md#427-starter-assets) Starter assets |
@@ -1171,6 +1175,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the item does not snap to the zone | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
 | the item list does not refresh | [15.13](15-editor.md#1513-content-editors-and-tool-windows) Content editors and tool windows |
 | the journal does not open | [10.4](10-story-cinematics.md#104-story-ui-dialogue-box-quest-tracker-and-journal) Story UI: dialogue box, quest tracker and journal |
+| the keyboard covers the text field | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | the launcher doesn't see a new version | [18.5](18-build-export-release.md#185-update-feed) Update feed |
 | the launcher is hard to use with a controller | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | the launcher is slow to fill in (curl per request) | [17.2](17-launcher-platform.md#172-accounts-and-sign-in) Accounts and sign-in |

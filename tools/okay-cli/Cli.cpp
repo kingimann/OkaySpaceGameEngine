@@ -839,6 +839,7 @@ int Main(const std::vector<std::string>& argsIn, const Io& io) {
     if (cmd == "doctor") return CmdDoctor(rest, project, io);
     if (cmd == "vc") return detail::VcMain(rest, project, io);
     if (cmd == "engine") return engine::EngineMain(rest, io);
+    if (cmd == "backend") return detail::BackendMain(rest, io);
     if (cmd == "export") {   // okay build plus the build pipeline's zip step
         std::vector<std::string> a = rest;
         if (std::find(a.begin(), a.end(), "--zip") == a.end() && std::find(a.begin(), a.end(), "--list-targets") == a.end() &&

@@ -1599,6 +1599,20 @@ target_compile_features(test_okay_backend PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME okay_backend COMMAND test_okay_backend)
 
+# OkayBackend, the move to AWS round 1 (docs/platform/okay_backend.md section 20): SigV4 against AWS's published examples, the
+# per-service switch (config/backend.json) and StorageSwitch's modes, S3 request shapes through a recording transport,
+# AccountService::Storage() following the switch, and the migration copy between two fake stores (copy, SHA-256 check, resume,
+# dry run). No network, no real account. Built twice: linked with the engine (libsodium's HMAC, as in a release) and header-only
+# (the engine's own HMAC-SHA256, where libsodium is not built); both must give AWS's documented signatures.
+foreach(_okay_aws_t okay_backend_aws okay_backend_aws_nosodium)
+    add_executable(test_${_okay_aws_t} test_okay_backend_aws.cpp)
+    target_compile_features(test_${_okay_aws_t} PRIVATE cxx_std_17)
+    target_include_directories(test_${_okay_aws_t} PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+    target_compile_definitions(test_${_okay_aws_t} PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_test(NAME ${_okay_aws_t} COMMAND test_${_okay_aws_t})
+endforeach()
+target_link_libraries(test_okay_backend_aws PRIVATE okay::engine)
+
 # The mobile app's server clients against a fake server (no network): project cloud sync (okay/Platform/ProjectSync.hpp) with
 # every three-way case, conflict copies, offline and resumed syncs, a refused (stale) commit, bad downloads and scene merging
 # through a merge hook; private test sessions (TestSessions.hpp); server notifications (Notifications.hpp) folded into the one
@@ -2851,6 +2865,8 @@ if(OKAY_BASH AND OKAY_PYTHON3 AND NOT WIN32)
     add_test(NAME sign_release_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_sign_release.sh)
     # The test builds' publisher (scripts/publish-supabase-dev.sh) against a fake storage server on loopback, and the real publisher's refusals.
     add_test(NAME dev_publish_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_dev_publish.sh)
+    # scripts/s3_storage.py (the publishers' copy to S3 during the move to AWS) against AWS's published SigV4 examples; no network.
+    add_test(NAME s3_storage_script COMMAND ${OKAY_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_s3_storage.py)
     # .github/workflows/dev-build.yml read and its shell steps run offline (exit 77 = PyYAML missing: shown as skipped, never as passed).
     add_test(NAME dev_workflow_lint COMMAND ${OKAY_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_dev_workflow.py)
     set_tests_properties(dev_workflow_lint PROPERTIES SKIP_RETURN_CODE 77)

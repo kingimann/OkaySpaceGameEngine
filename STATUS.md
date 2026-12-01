@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1519) - the OkaySpace app (the Rust app) runs as an iPhone app: built on GitHub's macOS runners, Home shown in the iPhone simulator, OkaySpace.ipa for Sideloadly; an Android APK of it too; OkayUI works with fingers on phones (tap, drag scroll with momentum, long press, pinch, safe area, keyboard, sharp text at 3x); the editor model is one library (`okay_editor_core`), autosave is out of `editor/main.cpp`, and the player runs as a function with stats and an on-screen error list; okay.exe ships with test builds and updates (#1519); the app's browser test version is on GitHub Pages (#1518); the iPhone app builds and runs in the iPhone simulator (#1516); the mobile app's server side merged (your SQL step is item 9, #1511)
+Last updated: 2026-12-01 (after #1519) - the move to AWS, round 1 (branch `claude/backend-aws-1`): one switch per service in `config/backend.json`, files on Amazon S3, your AWS steps are item 11; the OkaySpace app (the Rust app) runs as an iPhone app: built on GitHub's macOS runners, Home shown in the iPhone simulator, OkaySpace.ipa for Sideloadly; an Android APK of it too; OkayUI works with fingers on phones (tap, drag scroll with momentum, long press, pinch, safe area, keyboard, sharp text at 3x); the editor model is one library (`okay_editor_core`), autosave is out of `editor/main.cpp`, and the player runs as a function with stats and an on-screen error list; okay.exe ships with test builds and updates (#1519); the app's browser test version is on GitHub Pages (#1518); the iPhone app builds and runs in the iPhone simulator (#1516); the mobile app's server side merged (your SQL step is item 9, #1511)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -59,6 +59,10 @@ when one is done and we take it off.
 10. **Turn on GitHub Pages for the app's test link** (one time): repository Settings > Pages > Build and deployment >
    Source: **GitHub Actions**. Then every change to main publishes the app to https://kingimann.github.io/OkaySpaceGameEngine/
    (workflow `mobile-web`). It stays free while the repository is public.
+11. **The move to AWS, step 1 (files)** (branch `claude/backend-aws-1`, not merged; nothing changes until you do this): make an
+   AWS account, deploy `deploy/aws/okayspace.yaml` in CloudFormation, paste its `BackendJson` output to Claude, and put the
+   `okayspace-publish` user's two keys in the GitHub secrets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (never in chat).
+   Then every release and test build also goes to S3. Steps: [deploy/aws/README.md](deploy/aws/README.md).
 
 ## Works today (try it)
 
@@ -110,6 +114,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
 | Mobile app server side: project cloud sync, private test sessions, server notifications, avatars, text filter | built and tested on Linux (fake server, local Postgres; #1511); no screen uses it yet; nothing deployed | your SQL step (item 8); the mobile app's screens; push needs APNs / FCM keys ([UNFINISHED.md](docs/status/UNFINISHED.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
+| The move to AWS (OkayBackend: one switch per service, `supabase` / `both` / `aws`) | round 1 built and tested on Linux with fakes (branch `claude/backend-aws-1`, not merged): the switch file, files on S3 with CloudFront, the publishers' S3 copy, `okay backend status` and `okay backend migrate storage`, the AWS set-up template; no real AWS account used | your AWS steps (item 11); then the presign function, Functions, database, sign-in ([okay_backend.md section 20](docs/platform/okay_backend.md#20-the-move-to-aws)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
 | Automation, MCP and the AI Agent (Claude works in the editor) | round 3 merged (#1506): View > Automation Link > AI Agent tab (type a task; runs on your Claude plan through your Claude Code, or with an API key; approve each step or Auto; Undo this run), `okay agent`, long commands with progress and cancel, MCP resources and prompts; run in the real editor on Linux against a fake API and a fake Claude Code only | a real Claude Code run, a real API call, a Windows run ([automation.md](docs/engine/automation.md)) |

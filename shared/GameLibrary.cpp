@@ -3,6 +3,8 @@
 // and OkayConsole share one copy. Our own code.
 #include "GameLibrary.hpp"
 #include "okay/Core/BuildPipeline.hpp"   // okay::buildpipe::ManifestVersionNear: an export's version
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"   // okayac::CheckLaunch, ParseMode: the anti-cheat check before a game starts
+#include "FileLock.hpp"                   // shared/: launcher.cfg and playtime.txt are written under the lock both programs take
 
 #include <algorithm>
 #include <cctype>
@@ -132,9 +134,10 @@ bool ApplyHistoryPref(const std::string& k, const std::string& v, History& h) {
     return false;
 }
 
-History ReadHistory(const fs::path& launcherCfg) {
+History ReadHistory(const fs::path& launcherCfg) { return HistoryFromText(okayfile::ReadAll(launcherCfg)); }
+History HistoryFromText(const std::string& text) {
     History h;
-    std::ifstream f(launcherCfg);
+    std::istringstream f(text);
     std::string line;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -156,9 +159,10 @@ std::string PlaytimeLabel(std::string s) {
     return s.substr(0, 120);
 }
 
-std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file) {
+std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file) { return PlaytimeFromText(okayfile::ReadAll(file)); }
+std::vector<okay::PlaytimeEntry> PlaytimeFromText(const std::string& text) {
     std::vector<okay::PlaytimeEntry> out;
-    std::ifstream f(file);
+    std::istringstream f(text);
     std::string line;
     while (std::getline(f, line)) {
         std::vector<std::string> parts; std::stringstream ss(line); std::string t;
@@ -199,62 +203,89 @@ bool MergeHistory(History& mine, const History& disk) {
 }
 
 bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, long now) {
-    History h = ReadHistory(launcherCfg);
-    RecordPlay(h, path, now);
-    std::vector<std::string> keep;   // every line that is not the play history
-    {
-        std::ifstream f(launcherCfg);
+    // Under launcher.cfg's lock (shared/FileLock.hpp): the launcher's SavePrefs takes the same one, so neither loses the other's write.
+    return okayfile::RewriteLocked(launcherCfg, [&](std::string& text) {
+        History h = HistoryFromText(text);
+        RecordPlay(h, path, now);
+        std::ostringstream out;   // every line that is not the play history, then the history
+        std::istringstream in(text);
         std::string line;
-        while (std::getline(f, line)) {
+        while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.rfind("recent=", 0) == 0 || line.rfind("stat=", 0) == 0) continue;
-            keep.push_back(line);
+            out << line << "\n";
         }
-    }
-    std::error_code ec;
-    const fs::path tmp = launcherCfg.string() + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::trunc);
-        if (!f) return false;
-        for (const std::string& l : keep) f << l << "\n";
-        for (const std::string& p : h.recent) f << "recent=" << p << "\n";
-        for (const auto& kv : h.stats) f << "stat=" << kv.second.count << "|" << kv.second.last << "|" << kv.first << "\n";
-        if (!f) return false;
-    }
-    fs::rename(tmp, launcherCfg, ec);
-    if (ec) { fs::remove(tmp, ec); return false; }
-    return true;
+        for (const std::string& p : h.recent) out << "recent=" << p << "\n";
+        for (const auto& kv : h.stats) out << "stat=" << kv.second.count << "|" << kv.second.last << "|" << kv.first << "\n";
+        text = out.str();
+        return true;
+    });
 }
 
 std::string PlaytimeKeyFor(const std::string& gamePath) { return PlaytimeLabel("game:" + GameTitleFromPath(gamePath)); }
 
+std::string PlaytimeText(const std::vector<okay::PlaytimeEntry>& entries) {
+    std::ostringstream f;
+    for (const auto& e : entries) f << e.key << '|' << e.title << '|' << e.seconds << '|' << e.lastPlayed << '\n';
+    return f.str();
+}
+
 bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>& entries) {
-    std::error_code ec;
-    const fs::path tmp = file.string() + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::trunc);
-        if (!f) return false;
-        for (const auto& e : entries) f << e.key << '|' << e.title << '|' << e.seconds << '|' << e.lastPlayed << '\n';
-        if (!f) return false;
-    }
-    fs::rename(tmp, file, ec);
-    if (ec) { fs::remove(tmp, ec); return false; }
-    return true;
+    return okayfile::RewriteLocked(file, [&](std::string& text) { text = PlaytimeText(entries); return true; });
 }
 
 bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, long secs, long now,
                     std::vector<okay::PlaytimeEntry>* out) {
-    std::vector<okay::PlaytimeEntry> all = ReadPlaytime(file);
-    if (secs > 0) {
+    // Read, add, write under playtime.txt's lock: the launcher and OkayConsole credit the same file.
+    std::vector<okay::PlaytimeEntry> all;
+    bool ok = true;
+    if (secs <= 0) all = ReadPlaytime(file);
+    else ok = okayfile::RewriteLocked(file, [&](std::string& text) {
+        all = PlaytimeFromText(text);
         auto it = std::find_if(all.begin(), all.end(), [&](const okay::PlaytimeEntry& e) { return e.key == key; });
         if (it == all.end()) { okay::PlaytimeEntry e; e.key = key; e.title = title; all.push_back(e); it = all.end() - 1; }
         it->seconds += secs; it->lastPlayed = now;
         if (!title.empty()) it->title = title;
         std::sort(all.begin(), all.end(), [](const okay::PlaytimeEntry& a, const okay::PlaytimeEntry& b) { return a.seconds > b.seconds; });
-    }
-    const bool ok = secs <= 0 || WritePlaytime(file, all);
+        text = PlaytimeText(all);
+        return true;
+    });
     if (out) *out = std::move(all);
     return ok;
+}
+
+fs::path BuiltGameRoot(const std::string& scene) {
+    if (scene.empty()) return {};
+    std::error_code ec;
+    const fs::path dir = fs::u8path(scene).parent_path();
+    if (dir.filename() == "Data" && fs::exists(dir / "game.okayconfig", ec)) return dir.parent_path();
+    if (fs::exists(dir / "Data" / "game.okayconfig", ec) || fs::exists(dir / "game.okayconfig", ec)) return dir;
+    return {};
+}
+
+int AntiCheatModeOf(const fs::path& launcherCfg) {
+    int mode = 0;
+    std::istringstream in(okayfile::ReadAll(launcherCfg));
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("anticheat=", 0) == 0) mode = (int)okayac::ParseMode(line.substr(10));
+    }
+    return mode;
+}
+
+LaunchCheck CheckGameLaunch(const std::string& scene, bool exported, int antiCheatMode) {
+    LaunchCheck c;
+    if (!exported) { c.allow = false; c.message = okaylib::NotExportedMessage(); return c; }   // only exported games play (owner, 2026-11-28)
+    const okayac::Mode mode = okayac::Mode(std::clamp(antiCheatMode, 0, 2));
+    if (mode == okayac::Mode::Off) return c;
+    const fs::path root = BuiltGameRoot(scene);
+    if (root.empty()) return c;   // a project scene, not a built game
+    const okayac::LaunchDecision d = okayac::CheckLaunch(root, mode, okayac::TrustedKeySet{});
+    if (d.result.ok) return c;
+    c.allow = d.allow;
+    c.message = root.filename().u8string() + ": " + (d.allow ? d.result.Summary() : d.message);
+    return c;
 }
 
 std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file) {

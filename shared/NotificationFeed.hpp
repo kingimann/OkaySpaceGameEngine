@@ -13,6 +13,7 @@
 //
 // Pure: no window, no clock (the caller passes the time), no threads (rule 21a). Tested in tests/test_notification_feed.cpp.
 // Our own code.
+#include "okay/Core/StringUtil.hpp"   // okay::str::SplitExact (the tab-split lines)
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -97,6 +98,45 @@ public:
     }
     void ClearAll() { for (const auto& n : items) goneSigs.insert(Sig(n)); items.clear(); }
 
+    /// Fold in what another program wrote to the same file (`disk`, read under the file's lock): the read and cleared marks of
+    /// both, a newer text of a notification both have, and the notifications only `disk` has unless their key is in `known`
+    /// (keys this program has had before: one it dropped on purpose stays dropped). The list stays newest first and at most
+    /// kMaxItems long. The launcher and OkayConsole keep one notifications.cfg this way (docs/platform/okayconsole.md "One
+    /// experience"). True when something changed.
+    bool MergeFrom(const Feed& disk, const std::set<std::string>& known) {
+        bool changed = false;
+        for (const auto& sg : disk.readSigs) changed |= readSigs.insert(sg).second;
+        for (const auto& sg : disk.goneSigs) changed |= goneSigs.insert(sg).second;
+        for (const Item& d : disk.items) {
+            if (Unsaved(d.key)) continue;
+            auto it = std::find_if(items.begin(), items.end(), [&](const Item& n) { return n.key == d.key; });
+            if (it == items.end()) {
+                if (known.count(d.key)) continue;
+                items.push_back(d);
+                changed = true;
+            } else if (d.wall > it->wall && (d.body != it->body || d.title != it->title)) {
+                const bool wasRead = it->read && d.body == it->body;
+                *it = d;
+                it->read = it->read || wasRead;
+                changed = true;
+            } else if (d.read && !it->read && d.body == it->body) {
+                it->read = true;
+                changed = true;
+            }
+        }
+        for (auto it = items.begin(); it != items.end();) {
+            const std::string sg = Sig(*it);
+            if (goneSigs.count(sg)) { it = items.erase(it); changed = true; continue; }
+            if (!it->read && readSigs.count(sg)) { it->read = true; changed = true; }
+            ++it;
+        }
+        std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.wall > b.wall; });
+        if (items.size() > kMaxItems) items.resize(kMaxItems);
+        return changed;
+    }
+    /// Every key in the list now (for MergeFrom's `known`).
+    void AddKeysTo(std::set<std::string>& known) const { for (const auto& n : items) known.insert(n.key); }
+
     // ---- the file ----------------------------------------------------------------------------------------------------
     static std::string Esc(const std::string& v) {
         std::string o;
@@ -147,10 +187,7 @@ public:
         std::string line;
         while (std::getline(f, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();   // a file written in text mode on Windows
-            std::vector<std::string> c;
-            std::size_t st = 0;
-            for (std::size_t i = 0; i <= line.size(); ++i)
-                if (i == line.size() || line[i] == '\t') { c.push_back(line.substr(st, i - st)); st = i + 1; }
+            const std::vector<std::string> c = okay::str::SplitExact(line, '\t');
             if (c.size() == 2 && c[0] == "r") readSigs.insert(Unesc(c[1]));
             else if (c.size() == 2 && c[0] == "x") goneSigs.insert(Unesc(c[1]));
             else if (c.size() == 8 && c[0] == "n" && items.size() < kMaxItems) {

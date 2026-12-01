@@ -85,6 +85,18 @@ public:
         const EXECUTION_STATE st = on ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS;
         return SetThreadExecutionState(st) != 0;
     }
+    int ProgramHasWindow(unsigned long pid) override {
+        if (pid == 0) return -1;
+        struct Find { DWORD pid; bool found; } f{(DWORD)pid, false};
+        EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+            Find* f = reinterpret_cast<Find*>(lp);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(h, &owner);
+            if (owner == f->pid && IsWindowVisible(h) && GetWindow(h, GW_OWNER) == nullptr) { f->found = true; return FALSE; }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&f));
+        return f.found ? 1 : 0;
+    }
     bool ShowDesktop(std::string& err) override {
         MinimiseCtx c{GetCurrentProcessId(), 0};
         EnumWindows(MinimiseOwn, reinterpret_cast<LPARAM>(&c));

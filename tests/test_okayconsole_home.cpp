@@ -5,6 +5,8 @@
 // text on top of other text.
 #include "test_framework.hpp"
 #include "Home.hpp"
+#include "Loading.hpp"
+#include <cmath>
 
 #include <string>
 #include <vector>
@@ -87,9 +89,11 @@ void TestFocusMoves() {
     m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);
     m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
     m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
-    // On the tabs, left / right change the section (wrapping).
-    CHECK(m.Step(Press("left")).cmd == C::Cmd::Section && m.CurrentSection() == C::Section::Settings);
-    m.Step(Press("right")); CHECK(m.CurrentSection() == C::Section::Home);
+    // On the tabs, left / right change the section; past either end is the top bar's Exit button, and they wrap through it.
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::Moved && m.ExitFocused() && m.CurrentSection() == C::Section::Home);
+    CHECK(m.Step(Press("left")).cmd == C::Cmd::Section && !m.ExitFocused() && m.CurrentSection() == C::Section::Settings);
+    m.Step(Press("right")); CHECK(m.ExitFocused());
+    m.Step(Press("right")); CHECK(!m.ExitFocused() && m.CurrentSection() == C::Section::Home && m.CurrentRow() == C::Row::Tabs);
     m.Step(Press("down")); CHECK(m.CurrentRow() == C::Row::Tiles && m.TileIndex() == 3);   // each section remembers its game
     // A page section (Store, Friends, Messages; console/src/Pages.hpp): down from the tabs goes into the page, and every press
     // there is the page's (Cmd::Page), apart from LB / RB and the menu.
@@ -179,8 +183,13 @@ void TestMenuAndOptions() {
     CHECK(pw.cmd == C::Cmd::Option && pw.option == 399);
     m.ShowOptions(-1, {{"Restart", 302, true}, {"Cancel", 399, true}}, "Restart the PC?", "", 1);
     CHECK(m.Step(Press("b")).cmd == C::Cmd::Moved && m.CurrentOverlay() == C::Overlay::None);
-    // Return to desktop: Leave (the last item; up from the first wraps to it).
+    // Exit OkayConsole: the last item (up from the first wraps to it); it ends OkayConsole (Cmd::Exit), unlike Return to desktop.
     m.Step(Press("start")); m.Step(Press("up"));
+    CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Exit);
+    CHECK(std::string(C::MenuLabel(C::MenuItem::Exit)) == "Exit OkayConsole");
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Exit && m.CurrentOverlay() == C::Overlay::None);
+    // Return to desktop: Leave (just above Exit).
+    m.Step(Press("start")); m.Step(Press("up")); m.Step(Press("up"));
     CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Desktop);
     CHECK(std::string(C::MenuLabel(C::MenuItem::Desktop)) == "Return to desktop");
     CHECK(m.Step(Press("a")).cmd == C::Cmd::Leave);
@@ -379,6 +388,110 @@ void TestLibrary() {
 
 }  // namespace
 
+// The top bar's Exit button (owner, 2026-11-30: "there is not option to exit the console mode"): always there, reached with the
+// pad past the last tab, focused by the mouse, A on it is Exit; moving down or changing section leaves it.
+void TestExitButton() {
+    RUN_SUITE("the Exit button");
+    C::Model m = Ready();
+    CHECK(!m.ExitFocused());
+    m.Step(Press("up")); CHECK(m.CurrentRow() == C::Row::Tabs);
+    for (int i = 0; i < 5; ++i) m.Step(Press("right"));
+    CHECK(m.CurrentSection() == C::Section::Settings && !m.ExitFocused());
+    m.Step(Press("right")); CHECK(m.ExitFocused());
+    CHECK(m.Step(Press("a")).cmd == C::Cmd::Exit);
+    CHECK(m.Activate().cmd == C::Cmd::Exit);                    // the mouse's click after FocusExit
+    m.Step(Press("left")); CHECK(!m.ExitFocused() && m.CurrentSection() == C::Section::Settings);
+    m.FocusExit(); CHECK(m.ExitFocused() && m.CurrentRow() == C::Row::Tabs);
+    m.Step(Press("rb")); CHECK(!m.ExitFocused());                // LB / RB change sections only
+    m.FocusExit(); m.Step(Press("start")); CHECK(!m.ExitFocused());   // the menu has the focus while it is open
+    m.Step(Press("b")); m.FocusTab(); CHECK(!m.ExitFocused());
+    // On the screen: right of the clock, inside the top bar, apart from the tabs, the name, the picture and the clock.
+    for (const float w : {1280.0f, 1920.0f, 3840.0f}) {
+        C::LayoutIn in; in.w = w; in.h = w * 9.0f / 16.0f; in.uiScale = 1.75f; in.textScale = 1.3f;
+        in.tabNames = {"Home", "Library", "Store", "Friends", "Messages", "Settings"};
+        in.userName = "a_rather_long_player_name_here"; in.clock = "12:45"; in.badge = "12 new";
+        const C::Layout lo = C::ComputeLayout(in, Measure);
+        CHECK(lo.exit.w > 0 && L::Inside(lo.exit, lo.screen) && lo.exit.x > lo.clock.R());
+        CHECK(lo.exit.y >= lo.topBar.y - 0.5f && lo.exit.B() <= lo.topBar.B() + 0.5f);
+        std::vector<L::Rect> bar = lo.tabs;
+        bar.push_back(lo.name); bar.push_back(lo.avatar); bar.push_back(lo.clock); bar.push_back(lo.badge); bar.push_back(lo.exit);
+        CHECK(NoneOverlap(bar));
+    }
+}
+
+// The loading screen (console/src/Loading.hpp; owner, 2026-11-30: "i want the loading screen to actually do something"):
+// steps side by side, the bar only from finished work, time limits, failures as notices, a skip, the summary, the fade; and
+// the "Starting <game>" screen's timing.
+void TestLoading() {
+    RUN_SUITE("the loading screen: real steps, time limits, skip, summary");
+    C::Loading l;
+    l.Add("signin", "Checking your sign-in\xE2\x80\xA6", 1, 8);
+    l.Add("library", "Loading your games\xE2\x80\xA6", 2, 10);
+    l.Add("covers", "Getting the covers ready\xE2\x80\xA6", 2, 10);
+    l.Add("social", "Getting friends and messages\xE2\x80\xA6", 1, 12);
+    CHECK(l.Progress() == 0.0f && !l.AllEnded() && l.Status() == "Checking your sign-in\xE2\x80\xA6");
+    double t = 0.0;
+    l.Start("signin", t); l.Start("library", t); l.Start("social", t);
+    CHECK(l.Opacity(t) == 1.0f);
+    l.Finish("library", 0.4);                                   // the scan finished: its share
+    CHECK(std::fabs(l.Progress() - 2.0f / 6.0f) < 0.001f);
+    l.Start("covers", 0.4);
+    l.SetFraction("covers", 0.5f);                              // half the covers decoded
+    CHECK(l.Progress() > 2.0f / 6.0f && l.Progress() < 4.0f / 6.0f);
+    l.Finish("signin", 0.5, "Your sign-in has expired. Sign in again in the launcher.");   // worked, with something to say
+    l.Fail("social", "Couldn't reach the server for friends and messages.", 0.6);
+    CHECK(l.Progress() < 1.0f && !l.AllEnded());               // covers still running: never 100% before every step ended
+    std::vector<std::string> n = l.TakeNotices();
+    CHECK(n.size() == 2 && n[0].find("expired") != std::string::npos && n[1].find("server") != std::string::npos);
+    CHECK(l.TakeNotices().empty());                             // each once
+    CHECK(l.Status() == "Getting the covers ready\xE2\x80\xA6");
+    l.Update(5.0); CHECK(!l.AllEnded());
+    l.Update(10.5);                                             // the covers ran out of time (started at 0.4, limit 10)
+    CHECK(l.Step("covers")->state == C::StepState::TimedOut && l.AllEnded() && l.Progress() == 1.0f);
+    n = l.TakeNotices();
+    CHECK(n.size() == 1 && n[0] == "Getting the covers ready took too long. OkayConsole carries on without it.");
+    l.SetSummary(C::LoadSummary(3, 0, 2, 1));
+    CHECK(l.Status() == "3 updates ready  \xC2\xB7  2 friends online  \xC2\xB7  1 new message");
+    CHECK(l.Opacity(10.6) == 1.0f && l.Opacity(11.5) == 1.0f);   // the summary stays a moment...
+    l.Opacity(11.8);                                               // ...then fades
+    const float o = l.Opacity(11.95);
+    CHECK(o < 1.0f && o > 0.0f);
+    CHECK(l.Opacity(12.5) == 0.0f && l.Gone());
+    l.Finish("covers", 13.0); CHECK(l.Step("covers")->state == C::StepState::TimedOut);   // a late finish changes nothing
+    // A press skips it at once; the steps carry on.
+    C::Loading k;
+    k.Add("library", "Loading your games\xE2\x80\xA6", 1, 10);
+    k.Start("library", 0.0);
+    CHECK(k.Opacity(0.1) == 1.0f);
+    k.Skip(0.2);
+    k.Opacity(0.2);
+    CHECK(k.Opacity(0.35) < 1.0f && k.Opacity(1.0) == 0.0f && k.Gone() && !k.AllEnded());
+    // The summary's words.
+    CHECK(C::LoadSummary(0, 0, 0, 0) == "Ready");
+    CHECK(C::LoadSummary(1, 2, 1, 0) == "1 update ready  \xC2\xB7  2 downloads going on  \xC2\xB7  1 friend online");
+    CHECK(C::LoadSummary(0, 0, 0, 5) == "5 new messages");
+
+    RUN_SUITE("Starting a game, stepping aside, Welcome back");
+    C::GameStartScreen g;
+    using P = C::GameStartScreen::Phase;
+    CHECK(g.Current() == P::None && !g.Showing() && g.Opacity(0) == 0.0f);
+    g.Started("Rocket Race", "/games/rocket/main.okayscene", 100.0);
+    CHECK(g.Showing() && g.Words() == "Starting Rocket Race\xE2\x80\xA6" && g.Opacity(100.5) == 1.0f);
+    CHECK(!g.Update(101.0, 0));                                  // no window yet
+    CHECK(g.Update(102.0, 1) && g.Current() == P::Away && !g.Showing());   // its window is up: step aside (once)
+    CHECK(!g.Update(103.0, 1));
+    g.Ended(400.0);                                              // the game closed
+    CHECK(g.Current() == P::WelcomeBack && g.Words() == "Welcome back" && g.Opacity(400.0) == 1.0f);
+    CHECK(g.Opacity(400.7) < 1.0f && g.Opacity(400.7) > 0.0f);
+    g.Update(401.5, -1); CHECK(g.Current() == P::None);
+    g.Started("Moss", "m", 0.0);
+    CHECK(!g.Update(14.0, 0) && g.Update(15.0, 0));               // no window within 15 s: step aside anyway
+    g.Started("Moss", "m", 0.0);
+    CHECK(!g.Update(2.0, -1) && g.Update(3.0, -1));               // cannot tell here (not Windows): 3 s
+    g.Started("Moss", "m", 0.0);
+    g.Ended(1.0); CHECK(g.Current() == P::WelcomeBack);           // ended before its window: back at once
+}
+
 int main() {
     RUN_SUITE("OkayConsole home: model and layout");
     TestEnterLeave();
@@ -390,5 +503,7 @@ int main() {
     TestLayout();
     TestSettings();
     TestLibrary();
+    TestExitButton();
+    TestLoading();
     TEST_MAIN_RESULT();
 }

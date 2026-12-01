@@ -17,6 +17,9 @@
 namespace okay::console {
 namespace {
 
+const char* const kExitLabel = "Exit";                  // the top bar's button (closes OkayConsole; the launcher comes back)
+const char* const kMenuHint = "Menu: exit and more";    // the Start / Esc hint, always shown
+
 // The animations: the row's scroll, each tile's growth toward the focused size, the background's fade after the focus moves.
 struct Anim {
     bool settled = false;
@@ -58,6 +61,21 @@ float DrawHint(ImDrawList* dl, const Pen& pen, const Host& host, const Hint& h, 
     return x + tw - at.x;
 }
 
+
+// The Exit button's mark, our own drawing: a door frame open on its right side and an arrow going out through it.
+void ExitMark(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
+    const float t = std::max(1.5f, s * 0.11f), h = s * 0.5f;
+    const ImVec2 a(c.x - h, c.y - h), b(c.x + h * 0.15f, c.y + h);
+    dl->AddLine(ImVec2(b.x, a.y), a, col, t);          // the frame: top, left, bottom (the right side is the way out)
+    dl->AddLine(a, ImVec2(a.x, b.y), col, t);
+    dl->AddLine(ImVec2(a.x, b.y), b, col, t);
+    dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x, a.y + s * 0.22f), col, t);
+    dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x, b.y - s * 0.22f), col, t);
+    const float ay = c.y, ax0 = c.x - h * 0.35f, ax1 = c.x + h;   // the arrow
+    dl->AddLine(ImVec2(ax0, ay), ImVec2(ax1, ay), col, t);
+    dl->AddLine(ImVec2(ax1, ay), ImVec2(ax1 - s * 0.26f, ay - s * 0.26f), col, t);
+    dl->AddLine(ImVec2(ax1, ay), ImVec2(ax1 - s * 0.26f, ay + s * 0.26f), col, t);
+}
 
 // Three dots (the options button's mark).
 void Dots(ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
@@ -150,12 +168,13 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
             hints.push_back(Hint{{okay::Input::PadBack}, {}, "Show"});
         }
         if (!overlay) hints.push_back(Hint{{okay::Input::PadLB, okay::Input::PadRB}, {"Tab"}, "Sections"});
-        hints.push_back(Hint{{okay::Input::PadStart}, {"Esc"}, overlay ? "Close" : "Menu"});
+        // The Menu hint is always there and always first (the layout drops hints from the end): it is how to get out (owner, 2026-11-30).
+        hints.insert(hints.begin(), Hint{{okay::Input::PadStart}, {"Esc"}, overlay ? "Close" : kMenuHint});
         if (!overlay && SectionIsPage(sec) && m.CurrentRow() != Row::Tabs && !host.pageHints.empty()) {   // the page's own
             std::vector<Hint> page;
             for (const Host::PageHint& h : host.pageHints) page.push_back(Hint{h.pad, h.keys, h.words});
             page.push_back(Hint{{okay::Input::PadLB, okay::Input::PadRB}, {"Tab"}, "Sections"});
-            page.push_back(Hint{{okay::Input::PadStart}, {"Esc"}, "Menu"});
+            page.insert(page.begin(), Hint{{okay::Input::PadStart}, {"Esc"}, kMenuHint});
             hints = page;
         }
         if (!host.padActive) hints.erase(std::remove_if(hints.begin(), hints.end(), [](const Hint& h) { return h.keys.empty(); }), hints.end());
@@ -167,6 +186,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     li.cardCount = (int)cards.size();
     li.userName = host.userName.empty() ? std::string("Not signed in") : host.userName;
     li.clock = host.clock;
+    li.exitLabel = kExitLabel;
     if (host.unread > 0) li.badge = std::to_string(host.unread) + " new";
     if (ft) { li.title = ft->title; li.line = ft->line; li.about = ft->about; li.primaryLabel = ActionLabel(ft->action, ft->on); }
     li.cardsLabel = sec == Section::Library ? host.libraryNote : "News";
@@ -219,7 +239,7 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
     for (int t = 0; t < (int)lo.tabs.size(); ++t) {
         const L::Rect r = Off(lo.tabs[(std::size_t)t], o);
         const bool cur = t == (int)sec;
-        const bool focus = cur && m.CurrentRow() == Row::Tabs && !overlayOpen;
+        const bool focus = cur && m.CurrentRow() == Row::Tabs && !overlayOpen && !m.ExitFocused();   // (the Exit button has it instead)
         if (cur) dl->AddRectFilled(P(r), Q(r), okaytheme::OnColorU32(0.16f), r.h * 0.5f);
         if (focus) Ring(dl, r, std::round(3 * s.u), r.h * 0.5f, std::max(2.0f, std::round(3 * s.u)), acc);
         const float tw = pen.Width(SectionName((Section)t), s.tabPx);
@@ -240,6 +260,18 @@ Command Draw(Model& m, const Host& host, const Input& padIn) {
             pen.Text(dl, s.bodyPx, ImVec2(ac.x - iw * 0.5f, ac.y - s.bodyPx * 0.6f), okaytheme::OnColorU32(1.0f), ini);
         }
         pen.Text(dl, s.bodyPx, P(ck), okaytheme::OnColorU32(0.92f), host.clock);
+        {   // The Exit button: always there; the pad reaches it past the last tab, the mouse clicks it (owner, 2026-11-30:
+            // "there is not option to exit the console mode").
+            const L::Rect ex = Off(lo.exit, o);
+            const bool focus = m.ExitFocused();
+            dl->AddRectFilled(P(ex), Q(ex), okaytheme::OnColorU32(focus ? 0.30f : 0.14f), ex.h * 0.5f);
+            if (focus) Ring(dl, ex, std::round(3 * s.u), ex.h * 0.5f, std::max(2.0f, std::round(3 * s.u)), acc);
+            const float pad = std::round(20 * s.u), mark = std::round(s.bodyPx * 0.9f);
+            ExitMark(dl, ImVec2(ex.x + pad + mark * 0.5f, ex.y + ex.h * 0.5f), mark, okaytheme::OnColorU32(0.95f));
+            pen.Text(dl, s.bodyPx, ImVec2(ex.x + pad + mark + std::round(12 * s.u), ex.y + (ex.h - s.bodyPx * 1.2f) * 0.5f),
+                     okaytheme::OnColorU32(0.95f), kExitLabel);
+            pointer("exit", 0, lo.exit, [&] { m.FocusExit(); });
+        }
         if (lo.badge.w > 0) {   // notifications not read yet: a pill in the accent colour
             const L::Rect b = Off(lo.badge, o);
             dl->AddRectFilled(P(b), Q(b), okaytheme::U32(acc), b.h * 0.5f);

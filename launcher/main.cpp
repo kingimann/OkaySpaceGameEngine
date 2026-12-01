@@ -46,6 +46,8 @@
 #include "BrowserPage.hpp"   // the Browser page (sidebar > Browser): the browser program's browser inside the launcher
 #include "DownloadQueue.hpp"   // shared/: the download queue (shared with OkayConsole)
 #include "ChatSeen.hpp"        // shared/: which chat messages were read, chat_seen_<account>.cfg (shared with OkayConsole)
+#include "ProgramLink.hpp"     // shared/: one launcher, and the hand-off with OkayConsole (Console mode, Return to desktop, Exit)
+#include "FileLock.hpp"        // shared/: launcher.cfg and notifications.cfg are written under the lock OkayConsole takes too
 #include "NetGuard.hpp"   // Content-Length parsing, GIF dims bounds, SSRF host guard (tests/test_net_guard.cpp)
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/NativeFetch.hpp"   // the HTTP seam: WinHTTP / our own client (downloads, size probes)
@@ -1548,11 +1550,7 @@ static bool AntiCheatAllowsLaunch(const fs::path& gameRoot, const std::string& n
 // game.okayconfig beside it, or it's in the game's Data/ folder).
 bool AntiCheatAllowsSceneLaunch(const std::string& scene) {
     if (g_antiCheatMode == 0 || scene.empty()) return true;
-    std::error_code ec;
-    const fs::path dir = fs::u8path(scene).parent_path();
-    fs::path root;
-    if (dir.filename() == "Data" && fs::exists(dir / "game.okayconfig", ec)) root = dir.parent_path();
-    else if (fs::exists(dir / "Data" / "game.okayconfig", ec) || fs::exists(dir / "game.okayconfig", ec)) root = dir;
+    const fs::path root = okaygames::BuiltGameRoot(scene);   // shared/GameLibrary.cpp (OkayConsole checks the same way: CheckGameLaunch)
     if (root.empty()) return true;   // a project scene, not a built game
     return AntiCheatAllowsLaunch(root, root.filename().u8string());
 }
@@ -2164,12 +2162,39 @@ std::vector<Notif>& g_notifs = g_notifFeed.items;   // newest first
 std::set<std::string>& g_notifReadSigs = g_notifFeed.readSigs;
 std::set<std::string>& g_notifGoneSigs = g_notifFeed.goneSigs;
 static std::string NotifSig(const Notif& n) { return okay::feed::Feed::Sig(n); }
+// One notifications.cfg for the launcher and OkayConsole: read, merged (okay::feed::Feed::MergeFrom) and written under the
+// file's lock, and read again when OkayConsole changed it (NotifsFromDisk), so read and cleared marks show in both at once.
+static std::set<std::string> g_notifKnown;   // keys this launcher has had (a notification it dropped is not brought back)
+static std::string g_notifDiskText;          // the file as last read or written
 void SaveNotifs() {
     g_notifFeed.unsavedPrefixes = {"dyn:", "demo:"};   // live counts are rebuilt each run
-    g_notifFeed.Save((fs::path(g_exeDir) / "notifications.cfg").u8string());
+    g_notifFeed.AddKeysTo(g_notifKnown);
+    okayfile::RewriteLocked(fs::path(g_exeDir) / "notifications.cfg", [](std::string& text) {
+        okay::feed::Feed disk;
+        disk.FromText(text, okay::platform::TicksMs32(), (long)std::time(nullptr));
+        g_notifFeed.MergeFrom(disk, g_notifKnown);
+        text = g_notifFeed.ToText();
+        g_notifDiskText = text;
+        return true;
+    });
+}
+// What OkayConsole wrote to notifications.cfg since the last look (every two seconds): its notifications, read and cleared marks.
+static void NotifsFromDisk() {
+    static std::uint32_t next = 0;
+    const std::uint32_t now = okay::platform::TicksMs32();
+    if ((std::int32_t)(now - next) < 0) return;
+    next = now + 2000;
+    const std::string text = okayfile::ReadAll(fs::path(g_exeDir) / "notifications.cfg");
+    if (text == g_notifDiskText) return;
+    g_notifDiskText = text;
+    okay::feed::Feed disk;
+    disk.FromText(text, now, (long)std::time(nullptr));
+    g_notifFeed.AddKeysTo(g_notifKnown);
+    g_notifFeed.MergeFrom(disk, g_notifKnown);
 }
 void LoadNotifs() {
     if (!g_notifFeed.Load((fs::path(g_exeDir) / "notifications.cfg").u8string(), okay::platform::TicksMs32(), (long)std::time(nullptr))) return;
+    g_notifFeed.AddKeysTo(g_notifKnown);
     for (auto& n : g_notifs)
         if (n.title.rfind("What's new in vv", 0) == 0) n.title.erase(14, 1);   // saved by an older launcher with a doubled "v"
 }
@@ -2273,6 +2298,7 @@ void RefreshNotifs() {
         std::string first = nl.substr(0, nl.find('\n'));
         UpsertNotif("news:" + nv, "What's new in " + okayver::WithV(nv), first, 0, 0);   // (nv is "v2.903.6" already: never "vv")
     }
+    NotifsFromDisk();   // OkayConsole's changes (one notifications.cfg for both programs)
     // Remember what has been read, and save when the feed changes.
     static std::size_t lastHash = 0;
     std::size_t h = g_notifs.size();
@@ -3217,7 +3243,7 @@ static void LoadNotifyPref(const std::string& k, const std::string& v) {
     else if (k == "notify_sound") n.sound = on;
     else if (k == "notify_update_seen") { g_notifyUpdateSeen = v; g_notifyCentre.MarkSeenOnce("update:" + v); }
 }
-static void SaveNotifyPrefs(std::ofstream& f) {
+static void SaveNotifyPrefs(std::ostream& f) {
     const okl::notify::Settings& n = g_notifyCentre.settings;
     f << "notify_on=" << (n.enabled ? 1 : 0) << "\nnotify_messages=" << (n.messages ? 1 : 0)
       << "\nnotify_friend_requests=" << (n.friendRequests ? 1 : 0) << "\nnotify_invites=" << (n.invites ? 1 : 0)
@@ -3360,16 +3386,26 @@ void LoadPrefs() {
     g_tenorLoaded = true;
     if (drop) {
         const fs::path file = fs::path(g_exeDir) / "launcher.cfg";
-        std::string text;
-        { std::ifstream in(file, std::ios::binary); text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
-        std::ofstream out(file, std::ios::trunc | std::ios::binary);
-        out << okaysecret::DropKeyLines(text, "tenor_key");
+        okayfile::RewriteLocked(file, [](std::string& text) { text = okaysecret::DropKeyLines(text, "tenor_key"); return true; });   // under the shared lock
     }
 }
+static void WritePrefLines(std::ostream& f);
+// launcher.cfg is written under its lock (shared/FileLock.hpp): OkayConsole records plays in it with the same lock
+// (okaygames::RecordPlayInFile), so the history it wrote is folded in while nothing else can write, and neither loses the other's write.
 void SavePrefs() {
-    FoldHistoryFromDisk();   // plays OkayConsole recorded in the file since this program last read it are kept
-    struct Stamp { ~Stamp() { std::error_code ec; g_cfgStamp = fs::last_write_time(fs::path(g_exeDir) / "launcher.cfg", ec); } } stampAfter;
-    std::ofstream f(fs::path(g_exeDir) / "launcher.cfg", std::ios::trunc);
+    FoldHistoryFromDisk();   // (and the playtime file) what OkayConsole wrote since this program last read them
+    const fs::path cfg = fs::path(g_exeDir) / "launcher.cfg";
+    okayfile::RewriteLocked(cfg, [](std::string& text) {
+        okaygames::MergeHistory(g_history, okaygames::HistoryFromText(text));   // a play recorded since the look above is kept too
+        std::ostringstream f;
+        WritePrefLines(f);
+        text = f.str();
+        return true;
+    });
+    std::error_code ec;
+    g_cfgStamp = fs::last_write_time(cfg, ec);
+}
+static void WritePrefLines(std::ostream& f) {
     f << "accent=" << g_accentIndex << "\n";
     f << "theme=" << g_themeIndex << "\n";
     f << "ui_scale=" << g_uiScale << "\n";
@@ -9131,34 +9167,16 @@ static void OkayMsgHook(void* userdata, void* hWnd, unsigned int msg, uint64_t w
 #endif
 
 // ---- Single instance -------------------------------------------------------
-// Only one launcher may run at a time. Returns true if this process is the
-// first/only instance (continue starting up); false if another is already
-// running — in which case we've asked that one to surface itself and should exit.
+// Only one launcher may run at a time. Returns true if this process is the first/only instance (continue starting up);
+// false if another is already running: the caller asks that one to come forward (okaylink::Ask) and exits. The lock and the
+// hand-off are shared/ProgramLink.hpp (moved there from here; OkayConsole uses the same for itself and to reach us).
+static okaylink::Instance g_singleInstance;
+static bool AcquireSingleInstance() {
 #if defined(_WIN32)
-static HANDLE g_singletonMutex = nullptr;
-static bool AcquireSingleInstance() {
-    g_showMsg = RegisterWindowMessageA("OkaySpaceLauncherShowWindow");
-    g_singletonMutex = CreateMutexA(nullptr, FALSE, "Local\\OkaySpaceLauncherSingleton");
-    if (g_singletonMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (g_showMsg) PostMessageA(HWND_BROADCAST, g_showMsg, 0, 0);
-        return false;
-    }
-    return true;   // we hold the mutex (released when the process exits)
-}
-#else
-static int g_singletonFd = -1;
-static bool AcquireSingleInstance() {
-    std::error_code ec;
-    fs::path lock = fs::temp_directory_path(ec) / "okayspace_launcher.lock";
-    g_singletonFd = ::open(lock.c_str(), O_CREAT | O_RDWR, 0600);
-    if (g_singletonFd < 0) return true;   // can't lock → don't block startup
-    if (::flock(g_singletonFd, LOCK_EX | LOCK_NB) != 0) {
-        ::close(g_singletonFd); g_singletonFd = -1;
-        return false;   // another instance holds the lock
-    }
-    return true;   // lock held for the process lifetime
-}
+    g_showMsg = okaylink::ShowMessage(okaylink::Program::Launcher);   // "OkaySpaceLauncherShowWindow", as before
 #endif
+    return g_singleInstance.Hold(okaylink::Program::Launcher);
+}
 
 // ---- Background friends/DM poll --------------------------------------------
 // The nav badges (pending friend requests + unread DMs) used to be fetched on
@@ -13159,6 +13177,14 @@ static void PlayLibraryGame(const okay::launcherlayout::PlayGame& g, const std::
 // checked); a version made before OkayConsole shipped does not have it, and the repair's result says to update to a newer test build.
 static void StartOkayConsole(okay::platform::Window* w, bool pressed = true) {
     const std::string exe = FindExe({"OkayConsole.exe", "OkayConsole"});
+    switch (okaylink::DecideConsoleOpen(okaylink::IsRunning(okaylink::Program::Console), !exe.empty())) {   // shared/ProgramLink.hpp
+        case okaylink::ConsoleOpen::BringForward:   // already running (perhaps in the background after Return to desktop): never a second copy
+            okaylink::Ask(okaylink::Program::Console, "show", "", (long long)std::time(nullptr));
+            lw::Minimize(w);
+            return;
+        case okaylink::ConsoleOpen::Start: break;
+        case okaylink::ConsoleOpen::Install: break;
+    }
     if (exe.empty()) {
         if (!pressed) { Toast("OkayConsole isn't installed. Press Console mode to download it, or update to a newer test build.", 2); return; }
         const UpState us = GetState();
@@ -13216,7 +13242,10 @@ int main(int argc, char** argv) {
     // forward (restoring it from the tray / taskbar) and then exits quietly.
     // With --versions it also leaves a note for the running one to open that page.
     if (!AcquireSingleInstance()) {
-        if (launchArgs.versions) okayversions::WriteHandoff(okayversions::HandoffFile(), launchArgs, (long long)std::time(nullptr));
+        const long long now = (long long)std::time(nullptr);
+        if (launchArgs.versions) okayversions::WriteHandoff(okayversions::HandoffFile(), launchArgs, now);
+        if (launchArgs.console) okaylink::Ask(okaylink::Program::Launcher, "console", "", now);   // `--console`: the running launcher opens OkayConsole
+        else okaylink::Ask(okaylink::Program::Launcher, "show", "", now);                          // come forward (and the broadcast, as before)
         plat->Shutdown();
         return 0;
     }
@@ -13234,6 +13263,7 @@ int main(int argc, char** argv) {
     okay::thr::AtomicSet(&g_upState, (int)Up_UpToDate);
     g_upMutex = okay::thr::CreateMutex();
     g_dlQueue.reset(new okaydl::Queue(fs::path(g_exeDir) / "downloads", okaydl::DefaultFetch(), 3));   // shared/DownloadQueue.hpp
+    g_dlQueue->Share();   // one queue with OkayConsole: whichever program runs first runs the downloads, the other shows and steers them
     g_gitMutex = okay::thr::CreateMutex();
     SetUpMsg("OkaySpace v" + LocalVersion());
     ApplyStartupUpdateVerdict();   // was the last launcher update confirmed, not applied, or rolled back? Say so before anything else.
@@ -13740,11 +13770,18 @@ int main(int argc, char** argv) {
             static std::uint32_t nextHandoff = 0;
             if (okay::platform::TicksMs32() >= nextHandoff) {
                 nextHandoff = okay::platform::TicksMs32() + 400;
-                okayversions::LauncherArgs ha;
-                if (okayversions::TakeHandoff(okayversions::HandoffFile(), (long long)std::time(nullptr), &ha)) {
-                    okayversionsui::RequestPage(ha.version);
-                    if (ha.verify) okayversionsui::RequestVerify(ha.version);
-                    RestoreLauncher(window);
+                // The notes a second launcher, the editor or OkayConsole left (shared/ProgramLink.hpp): open a page, come forward, open OkayConsole.
+                for (const okaylink::Note& n : okaylink::TakeNotes(okayversions::HandoffFile(), (long long)std::time(nullptr))) {
+                    okayversions::LauncherArgs ha;
+                    if (okayversions::HandoffFromNote(n, &ha)) {
+                        okayversionsui::RequestPage(ha.version);
+                        if (ha.verify) okayversionsui::RequestVerify(ha.version);
+                        RestoreLauncher(window);
+                    } else if (n.kind == "show") {
+                        RestoreLauncher(window);   // OkayConsole's Return to desktop / Exit, or a second start
+                    } else if (n.kind == "console") {
+                        StartOkayConsole(window, false);
+                    }
                 }
             }
             if (okayversionsui::TakePageRequest()) { tab = 15; ClosePublicProfile(); }

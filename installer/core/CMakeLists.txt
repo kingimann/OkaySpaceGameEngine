@@ -17,6 +17,7 @@ add_library(okayinstall_core STATIC
     src/HttpTransfer.cpp
     src/Operations.cpp
     src/Verify.cpp
+    ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp   # the file lock (okayinstall::FileLock wraps it; the launcher and OkayConsole use it too)
 )
 target_include_directories(okayinstall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(okayinstall_core PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/shared)

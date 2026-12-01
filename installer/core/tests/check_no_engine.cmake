@@ -2,7 +2,8 @@
 # cmake -DDIR=<installer/core> -P check_no_engine.cmake
 set(allowed
     "okay/Crypto/Sha256.hpp" "okay/Core/Json.hpp" "okay/Core/StringUtil.hpp" "okay/Platform/OwnHttpDownload.hpp"
-    "okay/Platform/Hardware.hpp" "ProjectCreate.hpp" "ProjectDelete.hpp" "ProjectVersion.hpp" "LongPathForm.hpp")
+    "okay/Platform/Hardware.hpp" "ProjectCreate.hpp" "ProjectDelete.hpp" "ProjectVersion.hpp" "LongPathForm.hpp"
+    "FileLock.hpp")   # shared/FileLock.hpp: the file lock (no engine; it uses shared/OkayThreads.hpp for its short sleeps)
 file(GLOB_RECURSE sources "${DIR}/src/*.cpp" "${DIR}/include/*.hpp")
 set(bad "")
 foreach(f ${sources})

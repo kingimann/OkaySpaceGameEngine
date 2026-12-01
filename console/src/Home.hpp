@@ -79,14 +79,15 @@ struct Option { std::string label; int id = 0; bool enabled = true; };
 
 enum class Row : int { Tabs, Tiles, Actions, Cards };
 enum class Overlay : int { None, Menu, Options };
-enum class MenuItem : int { Resume, Settings, Power, Desktop, Count };
+enum class MenuItem : int { Resume, Settings, Power, Desktop, Exit, Count };
 inline MenuItem MenuItemAt(int i) { return (i >= 0 && i < (int)MenuItem::Count) ? (MenuItem)i : MenuItem::Resume; }
 inline const char* MenuLabel(MenuItem m) {
     switch (m) {
         case MenuItem::Resume: return "Back to Home";
         case MenuItem::Settings: return "Settings";
         case MenuItem::Power: return "Power";
-        case MenuItem::Desktop: return "Return to desktop";
+        case MenuItem::Desktop: return "Return to desktop";   // OkayConsole keeps running in the background
+        case MenuItem::Exit: return "Exit OkayConsole";       // it ends; the launcher comes back
         default: return "";
     }
 }
@@ -102,7 +103,8 @@ struct Input {
 
 /// What the host should do after a press. Moved / Section only say the picture changed.
 /// Page: the focus is in a page section (Store, Friends, Messages) and `input` is for that page (console/src/Pages.hpp).
-enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting, Power, Page };
+/// Leave: Return to desktop (OkayConsole keeps running). Exit: the top bar's Exit button or the menu's Exit OkayConsole (it ends).
+enum class Cmd : int { None, Moved, Section, Primary, OpenOptions, Option, Card, Leave, Sort, Filter, Setting, Power, Page, Exit };
 struct Command {
     Cmd cmd = Cmd::None; int tile = -1, option = -1, card = -1;
     std::string setting;   ///< Cmd::Setting: the row's key
@@ -211,9 +213,13 @@ public:
     // The mouse focuses directly (hover), then Activate() does what A would.
     void FocusSection(Section s) {
         if ((int)s < 0 || (int)s >= kSections) return;
-        section_ = s; FixRow();
+        section_ = s; exitFocus_ = false; FixRow();
     }
-    void FocusTab() { row_ = Row::Tabs; autoRow_ = false; }
+    void FocusTab() { row_ = Row::Tabs; autoRow_ = false; exitFocus_ = false; }
+    /// The top bar's Exit button (always there, right of the clock): on the tabs row after the last tab (left / right wrap
+    /// through it); the mouse focuses it too. A on it is Cmd::Exit.
+    void FocusExit() { row_ = Row::Tabs; autoRow_ = false; exitFocus_ = true; }
+    bool ExitFocused() const { return row_ == Row::Tabs && exitFocus_ && overlay_ == Overlay::None; }
     /// A page's body has the focus (it came down from the tabs, or the host opened it).
     void FocusPage(Section s) { if (SectionIsPage(s)) { section_ = s; row_ = Row::Tiles; autoRow_ = false; } }
     /// B on a page's first column: back to Home.
@@ -259,6 +265,7 @@ public:
         const Tile* t = FocusedTile();
         switch (row_) {
             case Row::Tabs:
+                if (exitFocus_) return Command{Cmd::Exit};
                 if (t || SectionIsPage(section_) || (section_ == Section::Settings && !settings_.empty())) { row_ = Row::Tiles; return Command{Cmd::Moved}; }
                 return {};
             case Row::Tiles: return t && ActionPressable(t->action) ? Command{Cmd::Primary, TileIndex()} : Command{};
@@ -292,6 +299,7 @@ private:
     }
     void StepSection(int d) {
         section_ = (Section)(((int)section_ + d + kSections) % kSections);
+        exitFocus_ = false;
         if (row_ != Row::Tabs || autoRow_) row_ = Row::Tiles;
         autoRow_ = false;
         action_ = 0;
@@ -309,13 +317,22 @@ private:
         for (int i = 0; i < n; ++i) if (order[i] == row_) at = i;
         const int to = std::clamp(at + dy, 0, n - 1);
         if (to == at) return {};
-        row_ = order[to]; autoRow_ = false;
+        row_ = order[to]; autoRow_ = false; exitFocus_ = false;
         if (row_ == Row::Actions) action_ = 0;
         return Command{Cmd::Moved};
     }
     Command MoveInRow(int dx) {
         switch (row_) {
-            case Row::Tabs: StepSection(dx); row_ = Row::Tabs; autoRow_ = false; return Command{Cmd::Section};
+            case Row::Tabs:
+                if (exitFocus_) {   // from Exit: right wraps to the first tab, left goes back to the last
+                    section_ = dx > 0 ? (Section)0 : (Section)(kSections - 1);
+                    exitFocus_ = false; row_ = Row::Tabs; autoRow_ = false; action_ = 0; FixRow(); row_ = Row::Tabs;
+                    return Command{Cmd::Section};
+                }
+                if ((dx > 0 && (int)section_ == kSections - 1) || (dx < 0 && (int)section_ == 0)) {   // past the end: the Exit button
+                    exitFocus_ = true; return Command{Cmd::Moved};
+                }
+                StepSection(dx); row_ = Row::Tabs; autoRow_ = false; return Command{Cmd::Section};
             case Row::Tiles: {
                 const int n = (int)tiles_[(int)section_].size(), to = std::clamp(TileIndex() + dx, 0, std::max(0, n - 1));
                 if (to == TileIndex()) return {};
@@ -383,6 +400,7 @@ private:
                 case MenuItem::Settings: section_ = Section::Settings; row_ = Row::Tiles; setCol_ = 0; FixRow(); return Command{Cmd::Section};
                 case MenuItem::Power: return Command{Cmd::Power};   // the host shows the power list (console/system's PowerMenu)
                 case MenuItem::Desktop: return Command{Cmd::Leave};
+                case MenuItem::Exit: return Command{Cmd::Exit};
                 default: return {};
             }
         }
@@ -407,6 +425,7 @@ private:
     std::vector<Option> options_;
     int optionsTile_ = -1;
     bool autoRow_ = false;
+    bool exitFocus_ = false;   ///< on the tabs row: the Exit button has the focus, not a tab
     std::string sheetTitle_, sheetNote_;
     std::vector<SettingCategory> settings_;
     int setCol_ = 0, setCat_ = 0, setRow_ = 0;   ///< the focus is on the tabs / cards only because the section had no tiles (it goes to them when they come)
@@ -442,7 +461,7 @@ inline Sizes SizesFor(float w, float h, float uiScale, float textScale = 1.0f) {
     const Sizes base;
     const float textExtra = (textScale - 1.0f) * 1.25f * (base.titlePx + base.smallPx * 2 + base.bodyPx);   // the taller text lines
     u = std::min(u, h / (StackUnits() + textExtra));   // the UI scale never pushes the stack off the screen
-    u = std::min(u, w / 1100.0f);               // nor the top bar off its width
+    u = std::min(u, w / 1300.0f);               // nor the top bar off its width (the tabs, the name, the clock and the Exit button)
     u = std::max(u, 0.25f);
     Sizes s;
     auto k = [&](float& v) { v = std::round(v * u); };
@@ -462,6 +481,7 @@ struct LayoutIn {
     int cardCount = 0;
     std::string userName, clock;
     std::string badge;   ///< the notifications pill left of the name ("3 new"); "" = none
+    std::string exitLabel = "Exit";   ///< the Exit button at the right end of the top bar (always there)
     std::string title, line, about, primaryLabel, cardsLabel;
     std::vector<float> hintWidths;   ///< each hint's width (glyph and words), placed from the right
 };
@@ -469,6 +489,7 @@ struct Layout {
     Sizes s;
     float scroll = 0.0f, scrollTarget = 0.0f;
     L::Rect screen, topBar, name, avatar, clock, badge;
+    L::Rect exit;                    ///< the top bar's Exit button (its mark and word), right of the clock
     std::vector<L::Rect> tabs;
     L::Rect tilesRow;
     std::vector<L::Rect> tiles;      ///< every tile, scrolled (some may be off the screen; draw only those on it)
@@ -500,8 +521,12 @@ inline Layout ComputeLayout(const LayoutIn& in, const Measure& measure, float sc
         x += tw + tabGap;
     }
     const float tabsR = lo.tabs.empty() ? M : lo.tabs.back().R();
+    // The Exit button at the right end (a mark and its word, a pill as tall as a tab), then the clock left of it.
+    const float exitH = std::round(56 * u), exitMark = std::round(s.bodyPx * 0.9f);
+    const float exitW = std::ceil(measure(in.exitLabel, s.bodyPx)) + exitMark + std::round(12 * u) + 2 * std::round(20 * u);
+    lo.exit = {W - M - exitW, barMid - exitH * 0.5f, exitW, exitH};
     const float clockW = fitW(in.clock, s.bodyPx, 200 * u);
-    lo.clock = {W - M - clockW, barMid - textH(s.bodyPx) * 0.5f, clockW, textH(s.bodyPx)};
+    lo.clock = {lo.exit.x - std::round(28 * u) - clockW, barMid - textH(s.bodyPx) * 0.5f, clockW, textH(s.bodyPx)};
     lo.avatar = {lo.clock.x - std::round(28 * u) - s.avatar, barMid - s.avatar * 0.5f, s.avatar, s.avatar};
     const float badgeW = in.badge.empty() ? 0.0f : std::ceil(measure(in.badge, s.smallPx)) + std::round(28 * u), badgeGap = in.badge.empty() ? 0.0f : std::round(20 * u);
     const float nameRoom = std::max(0.0f, lo.avatar.x - std::round(16 * u) - badgeW - badgeGap - (tabsR + std::round(32 * u)));

@@ -34,6 +34,18 @@ extern char** environ;
 #endif
 
 namespace okaycli {
+
+// The start of every Child start (Start and StartDetached, on both systems): nothing running, the state reset, something to
+// run, and the program found. Returns the program's full path, or "" with `error` set.
+template <class ImplT>
+std::string BeginChildStart(ImplT& impl, const std::vector<std::string>& argv, std::string& error) {
+    if (impl.running) { error = "A command is still running."; return {}; }
+    impl = ImplT();
+    if (argv.empty()) { error = "Nothing to run."; return {}; }
+    std::string exe = ResolveProgram(argv[0]);
+    if (exe.empty()) error = "Could not find " + argv[0] + ".";
+    return exe;
+}
 namespace fs = std::filesystem;
 
 std::string SelfPath() { return okay::restart::Utf8(okay::restart::CurrentExecutable()); }
@@ -251,24 +263,48 @@ bool StartDetached(const std::vector<std::string>& argv, const std::string& cwd,
 // ---- Child (Windows) ---------------------------------------------------------------------------------------------
 struct Child::Impl {
     HANDLE process = nullptr, job = nullptr, outRead = nullptr, errRead = nullptr;
-    bool running = false, stopped = false;
+    bool running = false, stopped = false, detached = false;
     int exitCode = -1;
 };
 
 Child::Child() : impl_(new Impl()) {}
 Child::~Child() {
+    if (impl_->detached) {   // left running: only our handle goes
+        if (impl_->process) CloseHandle(impl_->process);
+        delete impl_;
+        return;
+    }
     Stop();
     std::string a, b;
     Poll(a, b);
     delete impl_;
 }
 
+bool Child::StartDetached(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
+    if (!impl_->running && impl_->detached && impl_->process) { CloseHandle(impl_->process); impl_->process = nullptr; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
+    const std::wstring app = okay::restart::Utf8ToWide(exe);
+    std::wstring cmd = CommandLine(argv);
+    const std::wstring wd = okay::restart::Utf8ToWide(cwd);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(app.c_str(), &cmd[0], nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+                        wd.empty() ? nullptr : wd.c_str(), &si, &pi)) {
+        error = "Could not start " + exe + " (error " + std::to_string((unsigned long)GetLastError()) + ").";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    impl_->process = pi.hProcess;
+    impl_->running = true;
+    impl_->detached = true;
+    return true;
+}
+
 bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
-    if (impl_->running) { error = "A command is still running."; return false; }
-    *impl_ = Impl();
-    if (argv.empty()) { error = "Nothing to run."; return false; }
-    const std::string exe = ResolveProgram(argv[0]);
-    if (exe.empty()) { error = "Could not find " + argv[0] + "."; return false; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
     const std::wstring app = okay::restart::Utf8ToWide(exe);
     std::wstring cmd = CommandLine(argv);
     const std::wstring wd = okay::restart::Utf8ToWide(cwd);
@@ -357,6 +393,7 @@ bool Child::Poll(std::string& out, std::string& err) {
 bool Child::Running() const { return impl_->running; }
 bool Child::Stopped() const { return impl_->stopped; }
 int Child::ExitCode() const { return impl_->exitCode; }
+unsigned long Child::ProcessId() const { return impl_->process ? (unsigned long)GetProcessId(impl_->process) : 0ul; }
 
 void Child::Stop() {
     Impl& m = *impl_;
@@ -703,24 +740,51 @@ bool Reaped(pid_t pid, int& exitCode) {
 struct Child::Impl {
     pid_t pid = -1;
     int outFd = -1, errFd = -1;
-    bool running = false, stopped = false, exited = false;
+    bool running = false, stopped = false, exited = false, detached = false;
     int exitCode = -1;
 };
 
 Child::Child() : impl_(new Impl()) {}
 Child::~Child() {
+    if (impl_->detached) { delete impl_; return; }   // left running (init adopts it when we end)
     Stop();
     std::string a, b;
     for (int i = 0; i < 200 && Poll(a, b); ++i) ::usleep(5000);
     delete impl_;
 }
 
+bool Child::StartDetached(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
+    int execP[2] = {-1, -1};
+    if (::pipe(execP) != 0) { error = "Could not make a pipe."; return false; }
+    ::fcntl(execP[1], F_SETFD, FD_CLOEXEC);
+    std::vector<char*> av = ArgvOf(argv);
+    const pid_t pid = ::fork();
+    if (pid < 0) { CloseFd(execP[0]); CloseFd(execP[1]); error = "Could not start " + exe + "."; return false; }
+    if (pid == 0) {
+        ::setsid();   // its own session: no terminal hang-up and no group signal from us reaches it
+        ::close(execP[0]);
+        const int nul = ::open("/dev/null", O_RDWR);   // no pipe to us: nothing breaks when we end first
+        if (nul >= 0) { ::dup2(nul, 0); ::dup2(nul, 1); ::dup2(nul, 2); if (nul > 2) ::close(nul); }
+        ExecOrReport(exe, av, cwd, execP[1]);
+    }
+    int childErr = 0;
+    if (!ExecWorked(execP, childErr)) {
+        int st = 0;
+        while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        error = "Could not start " + exe + ": " + std::strerror(childErr) + ".";
+        return false;
+    }
+    impl_->pid = pid;
+    impl_->running = true;
+    impl_->detached = true;
+    return true;
+}
+
 bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
-    if (impl_->running) { error = "A command is still running."; return false; }
-    *impl_ = Impl();
-    if (argv.empty()) { error = "Nothing to run."; return false; }
-    const std::string exe = ResolveProgram(argv[0]);
-    if (exe.empty()) { error = "Could not find " + argv[0] + "."; return false; }
+    const std::string exe = BeginChildStart(*impl_, argv, error);
+    if (exe.empty()) return false;
     int outP[2] = {-1, -1}, errP[2] = {-1, -1}, execP[2] = {-1, -1};
     if (::pipe(outP) != 0 || ::pipe(errP) != 0 || ::pipe(execP) != 0) {
         ClosePipes(outP, errP, execP);
@@ -797,6 +861,7 @@ bool Child::Poll(std::string& out, std::string& err) {
 bool Child::Running() const { return impl_->running; }
 bool Child::Stopped() const { return impl_->stopped; }
 int Child::ExitCode() const { return impl_->exitCode; }
+unsigned long Child::ProcessId() const { return impl_->pid > 0 ? (unsigned long)impl_->pid : 0ul; }
 
 void Child::Stop() {
     Impl& m = *impl_;

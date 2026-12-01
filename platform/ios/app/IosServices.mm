@@ -63,7 +63,7 @@ struct HttpState {
     okay::http::ExResult r;
     std::ofstream file;
     bool writeFile = false;
-    std::uint64_t base = 0;
+    std::atomic<std::uint64_t> base{0};      // where the body starts in the file (a resume); the waiting thread reads it too
     int redirects = 0;
     long errCode = 0;
     std::string errText;
@@ -683,7 +683,7 @@ okay::http::ExResult HttpRequestEx(const std::string& method, const std::string&
         r.maybeSent = maybeSent || r.answerStatus != 0;
         return r;
     }
-    if (ro.progress && st.got.load() != reported) ro.progress(st.base + st.got.load(), r.totalSize ? st.base + r.totalSize : 0);
+    if (ro.progress && st.got.load() != reported) ro.progress(st.base.load() + st.got.load(), r.totalSize ? st.base.load() + r.totalSize : 0);
     r.reached = r.status > 0;
     if (!r.reached) r.error = "bad-response: no HTTP answer";
     return r;

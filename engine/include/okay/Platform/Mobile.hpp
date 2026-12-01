@@ -124,7 +124,7 @@ Notification WithNotificationDefaults(Notification n);
 /// intent: or app-internal schemes), no spaces or control characters, at most 4096 bytes.
 std::string CheckOpenUrl(const std::string& url);
 
-// ---- The on-screen keyboard ---------------------------------------------------------------------------------------------------
+// ---- The on-screen keyboard (the kind a text field wants) ----
 /// The keyboard a text field wants: letters, an email address (an @ key, no autocapital), a password (secure entry: nothing
 /// remembered or suggested), numbers.
 enum class KeyboardKind : int { Text = 0, Email = 1, Password = 2, Number = 3 };

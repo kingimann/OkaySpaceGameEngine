@@ -229,7 +229,7 @@ inline int ProcessorFrames(int frames) {
     return n;
 }
 
-// ---- The hidden text field (a phone's on-screen keyboard) -------------------------------------------------------------
+// ---- The hidden text field (for the on-screen keyboard of a phone) ----
 // A page gets the on-screen keyboard only for a focused text field, and iOS Safari only when the field is focused inside the touch
 // handler. WebBackend keeps one hidden <input> over the canvas, focuses it while OkayUI has a text field, and after each `input`
 // event compares what the field holds with what was already sent: the difference becomes Backspaces and TextInput. That covers

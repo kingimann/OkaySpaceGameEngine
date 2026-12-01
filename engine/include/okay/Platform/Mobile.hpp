@@ -13,7 +13,7 @@
 //   the Low / Medium / High tier                                          okay::hw::PickProfile   (one quality pick for every machine)
 //   app lifecycle (suspend, resume, low memory)                           okay::platform::Lifecycle (Platform/Lifecycle.hpp)
 // What is new here are the things the OS DOES when asked (vibrate, ask for a permission, lock the orientation, keep the screen on,
-// open the app's settings page, share text), behind one seam, Services, and OnPlatformEvent, which turns the platform's lifecycle
+// open the app's settings page, share text, show a local notification, open a link), behind one seam, Services, and OnPlatformEvent, which turns the platform's lifecycle
 // and screen events into those shared facts and script events.
 //
 // The seam: a platform backend (or the simulator) installs its Services with SetServices. With none installed, DesktopServices
@@ -26,9 +26,13 @@
 // WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, Settings.ACTION_APPLICATION_DETAILS_SETTINGS and Intent.ACTION_SEND; Apple's
 // UIImpactFeedbackGenerator / Core Haptics, the AVCaptureDevice / CLLocationManager / UNUserNotificationCenter / PHPhotoLibrary /
 // CMMotionActivityManager / CBManager authorization APIs, UIViewController.supportedInterfaceOrientations,
-// UIApplication.isIdleTimerDisabled, UIApplication.openSettingsURLString and UIActivityViewController. Our own code; no SDK code.
+// UIApplication.isIdleTimerDisabled, UIApplication.openSettingsURLString and UIActivityViewController; for notifications and links
+// Android's NotificationManager / NotificationChannel / Notification.Builder / PendingIntent and Intent.ACTION_VIEW, Apple's
+// UNUserNotificationCenter / UNTimeIntervalNotificationTrigger and UIApplication openURL:options:completionHandler:. The link rule
+// (CheckOpenUrl) follows RFC 3986's scheme syntax. Our own code; no SDK code.
 // UNVERIFIED on a phone: only the desktop defaults and the pure rules have run (tests/test_mobile.cpp, on Linux).
 #include "okay/Platform/Hardware.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -97,6 +101,29 @@ struct SafeArea {
 /// pair over the whole screen) are clamped so the rect never has a negative size.
 SafeArea SafeAreaFromFractions(float screenW, float screenH, float left, float top, float right, float bottom);
 
+// ---- Local notifications and links -------------------------------------------------------------------------------------------
+/// A notification the game shows on this device (no server involved). Android: a NotificationChannel (API 26+) and
+/// Notification.Builder; iOS: a UNNotificationRequest. Tapping it opens the game, which gets `payload` back as the script event
+/// on_notification_opened(payload).
+struct Notification {
+    std::string id;            ///< the game's name for it: posting the same id again replaces it; CancelNotification takes it
+    std::string channel;       ///< Android's channel id, iOS's thread (group); "" = "game"
+    std::string channelName;   ///< what Android's notification settings call the channel; "" = "Game"
+    std::string title, body;
+    std::string payload;       ///< small text handed back on a tap (at most kMaxNotificationPayload bytes)
+};
+constexpr std::size_t kMaxNotificationPayload = 1024;
+constexpr std::size_t kMaxNotificationText = 4096;            ///< title and body each
+constexpr int kMaxNotificationDelaySeconds = 30 * 24 * 3600;   ///< a schedule is 1 second to 30 days ahead
+/// "" when `n` can be shown, else the reason in plain words: an id of 1..64 letters, digits, '_', '-' or '.'; the same for a
+/// channel that is set; a title or a body; each at most 4096 bytes; a payload of at most 1024 bytes.
+std::string CheckNotification(const Notification& n);
+/// `n` with the defaults filled in ("game" / "Game" for an empty channel and its name).
+Notification WithNotificationDefaults(Notification n);
+/// "" when `url` may be handed to the system to open, else why not: http, https and mailto only (no file:, javascript:,
+/// intent: or app-internal schemes), no spaces or control characters, at most 4096 bytes.
+std::string CheckOpenUrl(const std::string& url);
+
 // ---- The seam -------------------------------------------------------------------------------------------------------------------
 /// What the OS does when a game asks. A platform backend implements it (Android over JNI, iOS over UIKit) and installs it with
 /// SetServices; the simulator may install its own (usually a DesktopServices with answers set). Every function has a desktop-like
@@ -126,6 +153,16 @@ public:
     /// Show (true) or hide (false) the on-screen keyboard for a text field (Android InputMethodManager.showSoftInput /
     /// hideSoftInputFromWindow, iOS becomeFirstResponder / resignFirstResponder). False when there is none (a desktop).
     virtual bool SetKeyboardVisible(bool visible) { (void)visible; return false; }
+    /// Show a notification now (already checked with CheckNotification). False when it could not be shown (no permission, none
+    /// on this platform).
+    virtual bool PostNotification(const Notification& n) { (void)n; return false; }
+    /// Show it `delaySeconds` from now (1..kMaxNotificationDelaySeconds), also when the game is closed by then. False when
+    /// this platform cannot schedule one (Android without Java code of ours: see AndroidBackend.cpp).
+    virtual bool ScheduleNotification(const Notification& n, int delaySeconds) { (void)n; (void)delaySeconds; return false; }
+    /// Take a shown or scheduled notification away. False when this platform has none.
+    virtual bool CancelNotification(const std::string& id) { (void)id; return false; }
+    /// Open a link (already checked with CheckOpenUrl) in the system's browser or mail app. False when nothing could open it.
+    virtual bool OpenUrl(const std::string& url) { (void)url; return false; }
 };
 
 /// The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
@@ -143,6 +180,10 @@ public:
     bool OpenAppSettings() override { ++settingsOpened; return canOpenSettings; }
     bool ShareText(const std::string& text, const std::string& subject) override;
     bool SetKeyboardVisible(bool visible) override { keyboardVisible = visible; ++keyboardCalls; return hasKeyboard; }
+    bool PostNotification(const Notification& n) override { notifications.push_back(n); return canNotify; }
+    bool ScheduleNotification(const Notification& n, int delaySeconds) override { scheduled.emplace_back(n, delaySeconds); return canNotify; }
+    bool CancelNotification(const std::string& id) override { cancelledNotifications.push_back(id); return canNotify; }
+    bool OpenUrl(const std::string& url) override { openedUrls.push_back(url); return canOpenUrl; }
 
     std::string name = "desktop";
     bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
@@ -150,6 +191,8 @@ public:
     int keyboardCalls = 0;
     // What the "device" can do. Desktop: no motor, the orientation does not turn, no screen lock to hold off, no share sheet.
     bool canVibrate = false, canRotate = false, canKeepScreenOn = false, canOpenSettings = false, canShare = false;
+    /// A desktop shows no phone notifications and opens no links through this seam (the simulator may say yes).
+    bool canNotify = false, canOpenUrl = false;
     /// False (a desktop): every permission reads Granted. True (the simulator): NotDetermined until asked, then `answers`.
     bool asksPermissions = false;
     /// The answer a permission dialog gives, per permission (used when asksPermissions).
@@ -164,6 +207,9 @@ public:
     std::uint32_t allowedOrientations = kOrientAll;
     bool keepScreenOn = false;
     std::vector<std::pair<std::string, std::string>> shares;   // text, subject
+    std::vector<Notification> notifications;                   // posted now
+    std::vector<std::pair<Notification, int>> scheduled;       // and the delay in seconds
+    std::vector<std::string> cancelledNotifications, openedUrls;
     /// Forget what was asked (the simulator's Play stopped).
     void ResetLogs();
 };
@@ -218,6 +264,20 @@ bool ShareText(const std::string& text, const std::string& subject = std::string
 bool ShowKeyboard();
 bool HideKeyboard();
 bool KeyboardWanted();   ///< what was asked last
+
+/// Show a notification now / `delaySeconds` from now / take one away. Each checks its input first (CheckNotification, the
+/// delay's range, the id) and returns false without calling the platform when it is wrong. On Android 13+ without the
+/// notification permission, posting asks for it (RequestPermission(Notifications)) and returns false.
+bool PostNotification(const Notification& n);
+bool ScheduleNotification(const Notification& n, int delaySeconds);
+bool CancelNotification(const std::string& id);
+/// The platform says the player opened the game from notification `id`: remembered, and posted to the scripts as
+/// on_notification_opened(payload). The backends call it on the game thread.
+void PostNotificationOpened(const std::string& id, const std::string& payload);
+/// The last notification the game was opened from (id and payload; both "" when none yet).
+std::pair<std::string, std::string> LastNotificationOpened();
+/// Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
+bool OpenUrl(const std::string& url);
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;

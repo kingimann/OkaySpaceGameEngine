@@ -3,7 +3,8 @@
 // okay::platform::Default() is the iOS backend. Objective-C++ with ARC. WRITTEN, NOT COMPILED (no Mac here); never run.
 //
 // It plugs the backend into the engine's shared mobile layer: Paths (the sandbox home, the bundle as the asset reader), the
-// hardware probe (hw::SetPlatformProbe), the services seam (mobile::SetServices), and the device status and power facts
+// hardware probe (hw::SetPlatformProbe), the services seam (mobile::SetServices; notifications and links included), the HTTP
+// seam's client (NSURLSession) and the saved-secret store (the Keychain), and the device status and power facts
 // (IosBackend::RefreshDevice, again on every battery / thermal / power / network notification). The lifecycle events go to the
 // game loop, which pauses, saves and posts on_application_pause / on_low_memory through platform::AppRunState and
 // mobile::OnPlatformEvent like every platform. Touch and pads reach the device model (okay/Input/DeviceModel) through the
@@ -55,6 +56,9 @@ public:
     bool OpenSettings() override { return apple::OpenSettings(); }
     bool ShareText(const std::string& t, const std::string& subject) override { return apple::ShareText(t, subject, vc); }
     bool ShowKeyboard(bool on) override { return vc && [vc showKeyboard:on ? YES : NO]; }
+    bool PostNotification(const mobile::Notification& n, int delaySeconds) override { return apple::PostNotification(n, delaySeconds); }
+    bool CancelNotification(const std::string& id) override { return apple::CancelNotification(id); }
+    bool OpenUrl(const std::string& url) override { return apple::OpenUrl(url); }
 };
 
 struct App {
@@ -86,6 +90,10 @@ bool AppStart(void* layer, void* viewController) {
     if (a.started) return true;
     a.host.layer = layer;
     a.host.vc = (__bridge OkayViewController*)viewController;
+    // The phone's own HTTPS (NSURLSession) and Keychain for saved sign-ins, before anything can sign in; the notification
+    // delegate, so a tap reaches the game (apple::InstallNotificationDelegate says why the app delegate should call it first).
+    apple::InstallNetAndSecrets();
+    apple::InstallNotificationDelegate();
     IosBackend& b = a.Backend();
     b.Init(platform::InitFlags());
     // The engine's shared mobile layer: folders, shipped files, the hardware probe, the services seam, the device status.

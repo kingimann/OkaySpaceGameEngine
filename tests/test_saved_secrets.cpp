@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -22,6 +23,23 @@ bool FakeUnprotect(const std::string& in, std::string& out) {
     out.clear(); for (std::size_t i = 2; i < in.size(); ++i) out.push_back((char)(in[i] ^ 0x5A)); return true;
 }
 bool NoProtect(const std::string&, std::string&) { return false; }   // Linux / macOS: no DPAPI
+
+// A stand-in for the iOS Keychain (PlatformSecretStore): the secret goes into a map under a fresh item name, the file gets
+// only the name, and `forget` deletes the item. The Android KeyStore kind (the blob holds the ciphertext) is FakeProtect.
+std::map<std::string, std::string>& FakeKeychain() { static std::map<std::string, std::string> m; return m; }
+int g_nextItem = 0;
+bool KeychainProtect(const std::string& in, std::string& out) {
+    out = "kc1:item" + std::to_string(++g_nextItem);
+    FakeKeychain()[out] = in;
+    return true;
+}
+bool KeychainUnprotect(const std::string& in, std::string& out) {
+    auto it = FakeKeychain().find(in);
+    if (it == FakeKeychain().end()) return false;
+    out = it->second;
+    return true;
+}
+void KeychainForget(const std::string& blob) { FakeKeychain().erase(blob); }
 
 std::string BytesOnDisk(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -162,6 +180,64 @@ int main() {
         // A protected file of another user (cannot be opened) reads as no key.
         { std::ofstream(file, std::ios::binary | std::ios::trunc) << okay::account::detail::kProtectedMarker << "\n0011\n"; }
         CHECK(okaysecret::LoadSecret(file, &FakeUnprotect).empty());
+    }
+
+    {
+        RUN_SUITE("a phone's secure store (PlatformSecretStore): the default protection while installed, desktop unchanged after");
+        namespace ad = okay::account::detail;
+        const fs::path file = root / "phone" / "session.txt";
+        fs::create_directories(file.parent_path(), ec);
+        const std::string kSession = "made-up-user\nmade-up-token\nmade-up-refresh\n";
+        // Desktop (no store): Linux keeps owner-only plain text, as before.
+        CHECK(ad::ActivePlatformSecretStore() == nullptr);
+        CHECK(ad::WriteSecretFile(file, kSession));
+#if !defined(_WIN32)
+        CHECK(BytesOnDisk(file) == kSession);
+#endif
+        // The Android kind: the blob carries the ciphertext; nothing kept outside the file, so nothing to forget.
+        static const ad::PlatformSecretStore androidLike{&FakeProtect, &FakeUnprotect, nullptr, "test-keystore"};
+        ad::SetPlatformSecretStore(&androidLike);
+        CHECK(ad::WriteSecretFile(file, kSession));
+        std::string back;
+        CHECK(ad::IsProtectedText(BytesOnDisk(file)) && BytesOnDisk(file).find("made-up-token") == std::string::npos);
+        CHECK(ad::ReadSecretFile(file, back) && back == kSession);
+        // The iOS kind: the secret lives in the store, the file names the item; a new save drops the old item.
+        static const ad::PlatformSecretStore iosLike{&KeychainProtect, &KeychainUnprotect, &KeychainForget, "test-keychain"};
+        ad::SetPlatformSecretStore(&iosLike);
+        FakeKeychain().clear();
+        CHECK(ad::WriteSecretFile(file, kSession));
+        CHECK(FakeKeychain().size() == 1 && BytesOnDisk(file).find("made-up-token") == std::string::npos);
+        CHECK(ad::ReadSecretFile(file, back) && back == kSession);
+        CHECK(ad::WriteSecretFile(file, "made-up-user\nnewer-token\nr\n"));
+        CHECK(FakeKeychain().size() == 1);   // the old item is gone
+        CHECK(ad::ReadSecretFile(file, back) && back == "made-up-user\nnewer-token\nr\n");
+        // A save that cannot be written drops the item it just made and keeps the old one.
+        const fs::path blocked = root / "phone-blocker";
+        { std::ofstream(blocked) << "x"; }
+        CHECK(!ad::WriteSecretFile(blocked / "session.txt", "x"));
+        CHECK(FakeKeychain().size() == 1);
+        // Signing out removes the file and the item.
+        CHECK(ad::RemoveSecretFile(file) && !fs::exists(file) && FakeKeychain().empty());
+        // SaveSecret("") (Remove key) does the same; a fake protector passed in by hand never touches the store.
+        CHECK(okaysecret::SaveSecret(file, "made-up-key") && FakeKeychain().size() == 1);
+        CHECK(okaysecret::LoadSecret(file) == "made-up-key");
+        CHECK(okaysecret::SaveSecret(file, "") && !fs::exists(file) && FakeKeychain().empty());
+        CHECK(ad::WriteSecretFile(file, "by-hand", &FakeProtect) && FakeKeychain().empty());
+        CHECK(ad::ReadSecretFile(file, back, &FakeUnprotect) && back == "by-hand");
+        // A file whose item is gone (another phone, a wiped Keychain) reads as signed out.
+        CHECK(ad::WriteSecretFile(file, kSession));
+        FakeKeychain().clear();
+        CHECK(!ad::ReadSecretFile(file, back));
+        // Taken out again: the desktop behaviour is back.
+        ad::SetPlatformSecretStore(nullptr);
+        CHECK(ad::WriteSecretFile(file, kSession));
+#if !defined(_WIN32)
+        CHECK(BytesOnDisk(file) == kSession);
+#endif
+        // A store with a missing function is refused (never half installed).
+        static const ad::PlatformSecretStore broken{&FakeProtect, nullptr, nullptr, "broken"};
+        ad::SetPlatformSecretStore(&broken);
+        CHECK(ad::ActivePlatformSecretStore() == nullptr);
     }
 
     fs::remove_all(root, ec);

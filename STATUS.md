@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 - OkayConsole and the launcher as one experience, with a loading screen, on `claude/okayconsole-sync`; OkayGateway built on `claude2/okay-gateway-1`, deploying it is yours (Waiting on you, item 7)
+Last updated: 2026-12-01 (after #1503) - OkayConsole and the launcher as one experience, with a loading screen, on `claude/okayconsole-sync`; OkayGateway built on `claude2/okay-gateway-1`, deploying it is yours (Waiting on you, item 7)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.

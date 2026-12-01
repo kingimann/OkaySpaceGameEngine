@@ -22,7 +22,7 @@ function(okay_add_platform_library)
         # Android (NDK): our own NativeActivity glue, EGL / OpenGL ES 3, AAudio and JNI calls (platform/android/native,
         # docs/platform/android.md). The NDK's system libraries only; nothing from the NDK is copied into the repository.
         set(_and ${CMAKE_SOURCE_DIR}/platform/android/native)
-        list(APPEND _srcs ${_and}/AndroidBackend.cpp ${_and}/AndroidGlue.cpp ${_and}/AndroidJni.cpp)
+        list(APPEND _srcs ${_and}/AndroidBackend.cpp ${_and}/AndroidGlue.cpp ${_and}/AndroidJni.cpp ${_and}/AndroidHttp.cpp)
         list(APPEND _defs OKAY_PLATFORM_HAVE_OWN)
         list(APPEND _libs android log EGL GLESv3 aaudio)
     elseif(OKAY_IOS)

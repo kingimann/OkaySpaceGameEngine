@@ -57,6 +57,7 @@ are under way: see "Build and pack"), **[device]** needs an iPhone or iPad to kn
 | Shell middle | `platform/ios/app/IosHost.mm`, `app/IosApp.hpp` | **[written]**; `IosApp.hpp` syntax **[Linux]** | the engine's headers |
 | Audio output | `platform/ios/app/IosAudio.mm` | **[written]**, **[device]** | AVAudioSession, Audio Unit Hosting Guide (RemoteIO) |
 | Services | `platform/ios/app/IosServices.mm` | **[written]**, **[device]** | see the file's header |
+| Phone services (`claude/mobile-services`): HTTPS, saved sign-in, notifications, links | `app/IosServices.mm` (`InstallNetAndSecrets`: the HTTP seam's platform client on `NSURLSession` with a delegate per task, waited on with a semaphore; the saved-secret store in the Keychain, `kSecClassGenericPassword`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`; `PostNotification` / `CancelNotification` on `UNUserNotificationCenter` with a `UNTimeIntervalNotificationTrigger`; the center's delegate posts a tap's payload as `on_notification_opened`; `OpenUrl`), `IosServices.hpp` (asks for the notification permission first), `app/IosHost.mm`; `-framework Security` in `CMakeLists.txt` | **[written]**, **[device]**; the pure part **[Linux]** (`ios`) | NSURLSession, NSHTTPURLResponse, NSURLError codes, Keychain Services, SecRandomCopyBytes, UNUserNotificationCenter, UNUserNotificationCenterDelegate, UIApplication openURL |
 | Header checks | `platform/ios/tests/check_ios_sources.py` (`ios_sources`) | **[Linux]** | - |
 | The app's main, run loop pump | `platform/ios/app/IosMain.mm` (the player inside the shell), `IosBackend::SetPump` | pump **[Linux]** (`ios`); `IosMain.mm` **[written]** | CFRunLoopRunInMode, CFRunLoopTimerCreateWithHandler, NSBundle |
 | Bundle and .ipa plans, okay-ipa | `platform/ios/IosPackage.hpp`, `platform/ios/tool/okay_ipa.cpp`; `buildpipe::ZipInput::unixMode` | **[Linux]** (`ios`: plist, file list, zip entries with Unix modes, the folder) | Apple's "Bundle Structures", Information Property List keys, the zip APPNOTE |
@@ -139,6 +140,7 @@ The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second render
 
 ## Not done
 
+- Phone services (`claude/mobile-services`): not compiled here (the `claude/ios-pipeline` macOS job compiles the .mm files). `apple::InstallNotificationDelegate()` is called in `AppStart` (the scene's connection); Apple asks for the delegate before `application:didFinishLaunchingWithOptions:` returns, so `IosAppDelegate.mm` should call it there (and read `UISceneConnectionOptions.notificationResponse`) or a tap that launches the app may be missed. The per-task delegate needs iOS 15 (the default deployment target).
 - Not yet compiled by Apple's compiler: the first macOS runs of `ios-build.yml` are expected to find compile errors, fixed
   round by round. Nothing has run on an iPhone or iPad. The Metal shaders have not been compiled by Apple's compiler.
 - Lit 3D meshes on the GPU: the RHI has no lit mesh pass yet (migration step 6 in `docs/rendering/rhi.md`). On iOS, 3D is

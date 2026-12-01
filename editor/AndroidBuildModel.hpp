@@ -87,6 +87,7 @@ inline oa::AppSettings AppSettingsFrom(const BuildSettings& b, const okay::mobil
     for (int i = 0; i < (int)okay::mobile::Permission::Count; ++i)
         if (m.Requests((okay::mobile::Permission)i))
             for (const std::string& p : okay::mobile::AndroidManifestPermissions((okay::mobile::Permission)i)) a.permissions.push_back(p);
+    if (m.android.internet) a.permissions.push_back("android.permission.INTERNET");   // the HTTPS seam (HttpURLConnection) needs it
     for (const std::string& p : PermissionList(b.androidPermissions)) a.permissions.push_back(p);   // the install-time extras
     a.debuggable = b.developmentBuild;   // a development build can have a debugger attached (run-as needs it)
     return a;

@@ -1,0 +1,69 @@
+// Links the Rust library to the engine: the static library okay_c and everything it brings in, as CMake worked it out in
+// <build folder>/okay_c_link.txt (engine/src/CApi/CMakeLists.txt). Standard library only. Written from the Cargo book's
+// "Build Scripts" chapter (cargo:rustc-link-arg, rerun-if-changed, rerun-if-env-changed).
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=OKAY_BUILD_DIR");
+    println!("cargo:rerun-if-changed=build.rs");
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let build_dir = match env::var("OKAY_BUILD_DIR") {
+        Ok(d) if !d.is_empty() => PathBuf::from(d),
+        _ => manifest.join("..").join("build"),
+    };
+    let list = build_dir.join("okay_c_link.txt");
+    println!("cargo:rerun-if-changed={}", list.display());
+    let text = fs::read_to_string(&list).unwrap_or_else(|e| {
+        panic!(
+            "\n\nThe engine is not built where this looks for it: {} ({}).\n\
+             Build the okay_c target with CMake first, then set OKAY_BUILD_DIR to that build folder.\n\n",
+            list.display(),
+            e
+        )
+    });
+    let target = env::var("TARGET").unwrap_or_default();
+    let msvc = target.contains("msvc");
+    let mut files: Vec<String> = Vec::new();
+    let mut system: Vec<String> = Vec::new();
+    // A line may hold several items separated by ';' (a CMake list: the object files of an object library).
+    for item in text.lines().flat_map(|l| l.split(';')).map(str::trim).filter(|s| !s.is_empty()) {
+        let p = Path::new(item);
+        if p.is_absolute() || item.ends_with(".a") || item.ends_with(".o") || item.ends_with(".lib") || item.ends_with(".obj") {
+            println!("cargo:rerun-if-changed={}", item);
+            if !files.iter().any(|f| f == item) {
+                files.push(item.to_string());
+            }
+        } else if item.starts_with('-') {
+            system.push(item.to_string());
+        } else if !item.contains("::") {
+            system.push(if msvc { format!("{}.lib", item) } else { format!("-l{}", item) });
+        }
+    }
+    if files.is_empty() {
+        panic!("{} lists no libraries", list.display());
+    }
+    // The engine's static libraries refer to each other both ways: a group lets the GNU linker go round them until done.
+    if !msvc {
+        println!("cargo:rustc-link-arg=-Wl,--start-group");
+    }
+    for f in &files {
+        println!("cargo:rustc-link-arg={}", f);
+    }
+    if !msvc {
+        println!("cargo:rustc-link-arg=-Wl,--end-group");
+    }
+    for s in &system {
+        println!("cargo:rustc-link-arg={}", s);
+    }
+    if !msvc {
+        // The engine is C++: its runtime library (Rust links with the C compiler driver).
+        println!("cargo:rustc-link-arg=-lstdc++");
+        println!("cargo:rustc-link-arg=-lm");
+    }
+    if target.contains("linux") {
+        println!("cargo:rustc-link-arg=-ldl");
+        println!("cargo:rustc-link-arg=-pthread");
+    }
+}

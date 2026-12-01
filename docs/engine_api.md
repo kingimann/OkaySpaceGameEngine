@@ -962,6 +962,14 @@ Maths helpers.
 |---|---|---|---|---|---|
 | `Automation.Call(command, params)` | `Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
 
+## Okay.Automation
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Automation.Call(command, params)` | `Okay.Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
+
 ## Screen
 
 

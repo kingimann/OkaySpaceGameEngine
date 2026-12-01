@@ -28,6 +28,7 @@
 #include "okay/Backend/Supabase.hpp"
 #include "okay/Backend/Aws.hpp"
 #include "okay/Core/Json.hpp"
+#include "okay/Core/StringUtil.hpp"   // okay::str::Trim, LowerAscii (the switch words)
 #include "okay/Platform/Account/AccountDetail.hpp"   // detail::JsonField (reading backend.json)
 
 #include <cctype>
@@ -55,11 +56,7 @@ inline const char* ProviderKindName(ProviderKind k) {
 /// "supabase", "local" or "auto" in any letter case, spaces and line ends around it ignored. Anything else is Auto, so a
 /// typo never knocks a program off the production backend.
 inline ProviderKind ParseProviderKind(std::string s) {
-    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
-    std::size_t i = 0;
-    while (i < s.size() && std::isspace((unsigned char)s[i])) ++i;
-    s.erase(0, i);
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    s = okay::str::LowerAscii(okay::str::Trim(s));
     if (s == "supabase") return ProviderKind::Supabase;
     if (s == "local") return ProviderKind::Local;
     return ProviderKind::Auto;
@@ -115,11 +112,7 @@ inline const char* ServiceModeName(ServiceMode m) {
 /// "supabase", "aws" or "both" in any letter case (spaces around ignored); false for anything else, which leaves the service
 /// where it was: a typo never moves a service off Supabase.
 inline bool ParseServiceMode(std::string s, ServiceMode& out) {
-    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
-    std::size_t i = 0;
-    while (i < s.size() && std::isspace((unsigned char)s[i])) ++i;
-    s.erase(0, i);
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    s = okay::str::LowerAscii(okay::str::Trim(s));
     if (s == "supabase") { out = ServiceMode::Supabase; return true; }
     if (s == "aws")      { out = ServiceMode::Aws;      return true; }
     if (s == "both")     { out = ServiceMode::Both;     return true; }

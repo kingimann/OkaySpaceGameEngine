@@ -21,6 +21,7 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Backend/Transport.hpp"   // okay backend: a fake Supabase and S3 behind SetBackendTransportForTest
 #include "okay/Core/Json.hpp"
+#include "okay_backend_golden.hpp"   // golden::StorageListing (the fake Supabase listing)
 
 #include <cctype>
 #include <chrono>
@@ -689,20 +690,7 @@ void TestBackendCommands(const fs::path& tmp) {
             okay::json::Value v;
             okay::json::Parse(r.body, v);
             const std::string bucket = r.url.substr((sb + "list/").size());
-            const std::string full = bucket + "/" + (v.Get("prefix") ? v.Get("prefix")->string : std::string());
-            std::string body = "[";
-            std::vector<std::string> seen;
-            for (const auto& kv : supa) {
-                if (kv.first.compare(0, full.size(), full) != 0) continue;
-                const std::string rest = kv.first.substr(full.size());
-                const std::size_t slash = rest.find('/');
-                const std::string n = slash == std::string::npos ? rest : rest.substr(0, slash);
-                if (std::find(seen.begin(), seen.end(), n) != seen.end()) continue;
-                seen.push_back(n);
-                body += (body.size() > 1 ? "," : "") + std::string("{\"name\":") + okay::json::Quoted(n) +
-                        (slash != std::string::npos ? ",\"id\":null}" : ",\"id\":\"i\",\"metadata\":{\"size\":" + std::to_string(kv.second.size()) + "}}");
-            }
-            ok(body + "]");
+            ok(golden::StorageListing(supa, bucket + "/" + (v.Get("prefix") ? v.Get("prefix")->string : std::string())));
         } else if (r.url.rfind(sb + "authenticated/", 0) == 0) {
             std::string key = r.url.substr((sb + "authenticated/").size());
             for (std::size_t p; (p = key.find("%20")) != std::string::npos;) key.replace(p, 3, " ");

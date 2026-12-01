@@ -7,6 +7,7 @@
 #include "okay/Backend/Backend.hpp"
 #include "okay/Backend/Migrate.hpp"
 #include "okay/Platform/Account/AccountService.hpp"   // okay::account::DefaultConfigDir
+#include "okay/Core/StringUtil.hpp"                  // okay::str::SplitTrimmed
 
 #include <cstdlib>
 #include <filesystem>
@@ -131,16 +132,6 @@ int Status(const std::vector<std::string>& args, const Io& io) {
     return allOk ? 0 : 1;
 }
 
-std::vector<std::string> SplitCommas(const std::string& s) {
-    std::vector<std::string> v;
-    std::string cur;
-    for (char c : s + ",") {
-        if (c == ',') { if (!cur.empty()) v.push_back(cur); cur.clear(); }
-        else if (c != ' ') cur += c;
-    }
-    return v;
-}
-
 int Migrate(const std::vector<std::string>& args, const Io& io) {
     if (args.empty() || args[0] == "--help" || args[0] == "-h") { io.Say(HelpText("backend migrate")); return args.empty() ? 2 : 0; }
     if (args[0] != "storage") {
@@ -175,7 +166,7 @@ int Migrate(const std::vector<std::string>& args, const Io& io) {
     auto aws = std::make_shared<ob::aws::Storage>(s.aws, ob::aws::Signer::WithKeys(keys, s.aws.region), Net());
 
     ob::migrate::Options o;
-    o.buckets = cl.Has("bucket") ? SplitCommas(cl.Get("bucket"))
+    o.buckets = cl.Has("bucket") ? okay::str::SplitTrimmed(cl.Get("bucket"), ',')
                                  : std::vector<std::string>{"releases", "chat", "workshop", "avatars", "game-content", "projects"};
     o.prefix = cl.Get("prefix");
     if (!o.prefix.empty() && o.prefix.back() != '/') o.prefix += '/';

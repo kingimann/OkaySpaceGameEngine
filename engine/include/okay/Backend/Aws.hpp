@@ -26,6 +26,7 @@
 #include "okay/Backend/Storage.hpp"
 #include "okay/Backend/Transport.hpp"
 #include "okay/Core/Json.hpp"                        // okay::json::Quoted (the listing's JSON)
+#include "okay/Core/StringUtil.hpp"                  // okay::str::Trim, LowerAscii
 #include "okay/Crypto/Sha256.hpp"                    // the engine's one SHA-256 (and HMAC when libsodium is not built)
 #include "okay/Platform/Account/AccountDetail.hpp"   // detail::JsonField, detail::ToHex
 
@@ -202,15 +203,13 @@ inline std::string CanonicalQuery(const std::string& raw) {
     return o;
 }
 
-/// A header value as signed: spaces around it trimmed, runs of spaces made one.
-inline std::string TrimValue(const std::string& v) {
+/// A header value as signed: spaces around it trimmed (okay::str::Trim), runs of spaces inside made one.
+inline std::string SignedHeaderValue(const std::string& v) {
     std::string o;
-    bool space = false;
-    for (char c : v) {
-        if (c == ' ' || c == '\t') { space = !o.empty(); continue; }
-        if (space) o += ' ';
-        space = false;
-        o += c;
+    for (char c : okay::str::Trim(v)) {
+        const bool space = c == ' ' || c == '\t';
+        if (space && !o.empty() && o.back() == ' ') continue;
+        o += space ? ' ' : c;
     }
     return o;
 }
@@ -224,10 +223,8 @@ inline void CanonicalHeaders(const std::vector<std::string>& lines, const std::s
     for (const std::string& line : lines) {
         const std::size_t c = line.find(':');
         if (c == std::string::npos || c == 0) continue;
-        std::string name = line.substr(0, c);
-        for (char& ch : name) ch = (char)std::tolower((unsigned char)ch);
-        name = TrimValue(name);
-        const std::string value = TrimValue(line.substr(c + 1));
+        const std::string name = okay::str::LowerAscii(okay::str::Trim(line.substr(0, c)));
+        const std::string value = SignedHeaderValue(line.substr(c + 1));
         if (name == "host") hasHost = true;
         bool merged = false;
         for (auto& kv : h) if (kv.first == name) { kv.second += "," + value; merged = true; break; }
@@ -287,8 +284,7 @@ inline void SignRequest(Request& r, const Credentials& c, const std::string& reg
     const std::string amz = AmzDate(unixNow);
     std::vector<std::string> keep;
     for (const std::string& h : r.headers) {
-        std::string n = h.substr(0, h.find(':'));
-        for (char& ch : n) ch = (char)std::tolower((unsigned char)ch);
+        const std::string n = okay::str::LowerAscii(okay::str::Trim(h.substr(0, h.find(':'))));
         if (n != "authorization" && n != "x-amz-date" && n != "x-amz-content-sha256" && n != "x-amz-security-token") keep.push_back(h);
     }
     r.headers = keep;

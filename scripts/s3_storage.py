@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import json
 import os
+import string
 import sys
 import time
 import urllib.error
@@ -35,7 +36,7 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")   # RFC 3986 unreserved characters
 
 
 def uri_encode(s, encode_slash):

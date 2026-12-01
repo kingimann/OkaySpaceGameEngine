@@ -29,18 +29,9 @@ namespace ob = okay::backend;
 namespace sv = okay::backend::aws::sigv4;
 namespace acc = okay::account;
 
-static void WriteText(const fs::path& p, const std::string& s) {
-    fs::create_directories(p.parent_path());
-    std::ofstream f(p, std::ios::binary | std::ios::trunc);
-    f << s;
-}
-static void SetEnv(const char* name, const char* value) {
-#if defined(_WIN32)
-    _putenv_s(name, value ? value : "");
-#else
-    if (value) setenv(name, value, 1); else unsetenv(name);
-#endif
-}
+using golden::SetEnv;
+using golden::WriteText;
+
 static bool HasHeader(const ob::Request& r, const std::string& prefix) {
     for (const auto& h : r.headers) if (h.rfind(prefix, 0) == 0) return true;
     return false;
@@ -230,25 +221,7 @@ struct FakeStore final : ob::Storage {
     /// Supabase's listing shape: the entries directly under the prefix, folders with "id": null.
     ob::Response List(const std::string& b, const ob::ListOptions& o) override {
         calls.push_back("list " + b + "/" + o.prefix);
-        const std::string full = b + "/" + sv::PercentDecode(o.prefix);
-        std::vector<std::string> names;
-        std::vector<bool> folder;
-        for (const auto& kv : objects) {
-            if (kv.first.compare(0, full.size(), full) != 0) continue;
-            const std::string rest = kv.first.substr(full.size());
-            const std::size_t slash = rest.find('/');
-            const std::string n = slash == std::string::npos ? rest : rest.substr(0, slash);
-            if (!names.empty() && names.back() == n) continue;
-            names.push_back(n);
-            folder.push_back(slash != std::string::npos);
-        }
-        std::string body = "[";
-        for (std::size_t i = (std::size_t)o.offset; i < names.size() && i < (std::size_t)(o.offset + o.limit); ++i) {
-            body += (body.size() > 1 ? "," : "") + std::string("{\"name\":") + okay::json::Quoted(names[i]) +
-                    (folder[i] ? ",\"id\":null}" : ",\"id\":\"x\",\"metadata\":{\"size\":" +
-                                     std::to_string(objects[full + names[i]].size()) + ",\"mimetype\":\"text/plain\",\"cacheControl\":\"max-age=30\"}}");
-        }
-        return Answer(200, body + "]");
+        return Answer(200, golden::StorageListing(objects, b + "/" + sv::PercentDecode(o.prefix), (std::size_t)o.offset, (std::size_t)o.limit, true));
     }
     ob::Response Remove(const std::string& b, const std::vector<std::string>& ps) override {
         calls.push_back("remove " + b + " x" + std::to_string(ps.size()));

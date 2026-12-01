@@ -397,17 +397,7 @@ private:
         auto it = m_covers.find(scene);
         if (it != m_covers.end()) return it->second;
         Cover c;
-        std::error_code ec;
-        for (const fs::path& p : okaycover::CoverCandidates(scene)) {
-            if (!fs::exists(p, ec)) continue;
-            int w = 0, h = 0;
-            unsigned char* px = okaycover::LoadRgbaFile(p.string(), &w, &h, 1024);
-            if (!px) continue;
-            okay::platform::TextureDesc d; d.width = w; d.height = h; d.scale = okay::platform::ScaleMode::Linear;
-            c.tex = m_painter.CreateTexture(d, px); c.w = w; c.h = h;
-            std::free(px);
-            break;
-        }
+        c.tex = okaycover::LoadCoverTexture(m_painter, scene, &c.w, &c.h);   // shared/CoverArt (the Engine C interface loads them the same way)
         return m_covers.emplace(scene, c).first->second;
     }
 

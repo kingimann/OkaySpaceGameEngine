@@ -485,7 +485,8 @@ if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
         target_link_libraries(okay_cli PRIVATE shell32 comdlg32 ole32 user32)   # shared/FileDialog.cpp, as the editor links it
         okay_win_version(okay_cli "OkaySpace command line" "okay.exe")
     endif()
-    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay")
+    # bin/: beside the editor and the player, where build-windows-dist.sh copies it from and the editor's Connect to Claude looks.
+    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     # The Command Line panel (shared/CommandLinePanel.hpp): okay typed into a window, run inside the program (CommandJob.hpp),
     # drawn with OkayUI. The editor links it (View > Panels > Command Line); tests/test_command_line_panel.cpp checks it.
     if(TARGET okay_ui)

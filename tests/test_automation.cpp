@@ -796,7 +796,11 @@ struct CountJob : automation::Job {
     }
 };
 
-automation::Registry& JobRegistry(int* steps) {
+/// The steps every CountJob has done (a static: the registry below outlives each test's locals).
+int g_jobSteps = 0;
+
+automation::Registry& JobRegistry() {
+    int* steps = &g_jobSteps;
     static automation::Registry r;
     static bool made = false;
     if (!made) {
@@ -819,8 +823,8 @@ automation::Registry& JobRegistry(int* steps) {
 
 void TestJobs() {
     RUN_SUITE("Jobs: a long command runs in slices, reports progress, can be cancelled, and never holds a frame");
-    int steps = 0;
-    automation::Registry& r = JobRegistry(&steps);
+    int& steps = g_jobSteps;
+    automation::Registry& r = JobRegistry();
     TestHost h;
     // Not in the background: the job runs to its end inside Run (okay automation call, scripts).
     Result res = r.Run(h, "test.slow", J(R"({"units":4})"));
@@ -862,8 +866,7 @@ void TestJobs() {
 
 void TestMcpJobs() {
     RUN_SUITE("MCP progress and cancellation: a long tools/call is answered later, with notifications/progress; a cancelled one never");
-    int steps = 0;
-    automation::Registry& r = JobRegistry(&steps);
+    automation::Registry& r = JobRegistry();
     TestHost h;
     automation::McpServer s(r, h);
     s.Handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})");
@@ -1284,6 +1287,7 @@ void TestAgent(Driver& d) {
         automation::AgentSettings st;
         st.askFirst = false;
         st.maxCostUsd = 1.0;   // a million input tokens of claude-opus-5-5 is $4
+        st.maxTokens = 0;      // (no token limit, so the cost limit is what stops it)
         Agent a(automation::Commands(), d.host, st, std::move(api), key);
         CHECK(a.Start("pricey"));
         RunAgent(a);

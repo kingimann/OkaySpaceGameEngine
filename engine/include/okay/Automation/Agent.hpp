@@ -95,7 +95,8 @@ struct AgentStep {
     std::string command;
     json::Value params;
     State state = State::Running;
-    std::string summary;     ///< one line for the log ("object.create {kind: cube} -> ok")
+    std::string summary;     ///< one line for the log, in plain words ("Create a cube called "Box" - done")
+    std::string plain;       ///< what the step does, in plain words (Describe)
     Result result;
     bool changes = false;    ///< the command can change something (Mutates)
     int undoSteps = 0;       ///< undo entries it recorded
@@ -149,6 +150,9 @@ public:
     /// those), as Messages API tools {name, description, input_schema}.
     static json::Value ToolsJson(const Registry& registry);
     static const char* StateName(State s);
+    /// One command call in plain words, for the person ("Create a cylinder called "Pillar NE" at 4, 1, 4"): a phrase of
+    /// its own for the common commands, else the command's summary with its parameters as "name: value".
+    static std::string Describe(const Registry& registry, const std::string& command, const json::Value& params);
 
 private:
     void SendRequest();

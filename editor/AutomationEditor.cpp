@@ -883,6 +883,9 @@ bool LinkPoll(EditorState& ed, bool on, const std::string& kind) {
         if (!kv.second || !kv.second->Busy()) continue;
         for (const std::string& out : kv.second->Pump(8.0 / (double)l.sessions.size())) l.server.Send(kv.first, out);
     }
+    // A job nobody waits for any more (its request was cancelled, or its client went away) still gets its slices, so it
+    // sees the cancellation and finishes.
+    if (l.host && l.host->jobs().Running() > 0) l.host->jobs().Pump(*l.host, 2.0);
     return true;
 }
 

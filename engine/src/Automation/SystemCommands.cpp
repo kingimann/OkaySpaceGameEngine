@@ -437,7 +437,7 @@ Value TransitionJson(const AnimStateMachine::Transition& t) {
         .Set("value", Value::Num(t.value)).Set("blend", Value::Num(t.blend)).Set("hasExitTime", Value::Boolean(t.hasExitTime)).Set("exitTime", Value::Num(t.exitTime));
 }
 
-Value GraphJson(const AnimStateMachine& m) {
+Value AnimGraphJson(const AnimStateMachine& m) {
     Value states = Value::Arr(), any = Value::Arr(), params = Value::Arr();
     for (const auto& s : m.states) {
         Value tr = Value::Arr();
@@ -474,7 +474,7 @@ void AddAnimGraph(Registry& r) {
                   Error e;
                   AnimStateMachine* m = GraphOf(c, e, false);
                   if (!m) return Fail(e);
-                  return Result::Ok(GraphJson(*m));
+                  return Result::Ok(AnimGraphJson(*m));
               }, {code::NotFound}));
     r.Add(MakeCommand("animgraph.add_state", "Add a state to an object's animation graph (adds the Anim State Machine when it has none), or change the state of that name.",
               {kObject, Arg("name", ParamType::String, "The state's name.", true), Arg("clip", ParamType::String, "The clip it plays."),
@@ -493,7 +493,7 @@ void AddAnimGraph(Registry& r) {
                   s.speed = (float)c.Num("speed", s.speed);
                   s.loop = c.Bool("loop", s.loop);
                   if (c.Bool("entry", false)) m->entry = name;
-                  return Result::Ok(GraphJson(*m));
+                  return Result::Ok(AnimGraphJson(*m));
               }, {code::NotFound}));
     r.Add(MakeCommand("animgraph.remove_state", "Remove a state and every transition into it.", {kObject, Arg("name", ParamType::String, "The state.", true)},
               "the graph", flag::Undoable, [](Call& c) {
@@ -510,7 +510,7 @@ void AddAnimGraph(Registry& r) {
                   for (auto& s : m->states) drop(s.transitions);
                   drop(m->anyState);
                   if (m->entry == name) m->entry.clear();
-                  return Result::Ok(GraphJson(*m));
+                  return Result::Ok(AnimGraphJson(*m));
               }, {code::NotFound}));
     r.Add(MakeCommand("animgraph.add_transition", "Add a transition between two states (from \"any\" for Any State) with its condition, crossfade and exit time.",
               {kObject, Arg("from", ParamType::String, "The state it leaves, or \"any\".", true), Arg("to", ParamType::String, "The state it enters.", true),
@@ -538,7 +538,7 @@ void AddAnimGraph(Registry& r) {
                   t.blend = (float)c.Num("blend", 0.25);
                   if (c.Has("exitTime")) { t.hasExitTime = true; t.exitTime = (float)c.Num("exitTime", 1.0); }
                   list->push_back(t);
-                  return Result::Ok(GraphJson(*m));
+                  return Result::Ok(AnimGraphJson(*m));
               }, {code::NotFound}));
     r.Add(MakeCommand("animgraph.remove_transition", "Remove the transitions from one state (or \"any\") to another.",
               {kObject, Arg("from", ParamType::String, "The state it leaves, or \"any\".", true), Arg("to", ParamType::String, "The state it enters.", true)},
@@ -554,7 +554,7 @@ void AddAnimGraph(Registry& r) {
                   const std::size_t before = list->size();
                   list->erase(std::remove_if(list->begin(), list->end(), [&](const AnimStateMachine::Transition& t) { return t.to == to; }), list->end());
                   if (list->size() == before) return Result::Fail(code::NotFound, "There is no transition from " + from + " to " + to + ".");
-                  return Result::Ok(Value::Obj().Set("removed", Value::Num((double)(before - list->size()))).Set("graph", GraphJson(*m)));
+                  return Result::Ok(Value::Obj().Set("removed", Value::Num((double)(before - list->size()))).Set("graph", AnimGraphJson(*m)));
               }, {code::NotFound}));
     r.Add(MakeCommand("animgraph.add_param", "Declare a parameter of the graph (float, bool, trigger or int) with its starting value, or change the one of that name.",
               {kObject, Arg("name", ParamType::String, "The parameter.", true), ArgChoice("type", {"float", "bool", "trigger", "int"}, "Its kind.", "float"),
@@ -572,7 +572,7 @@ void AddAnimGraph(Registry& r) {
                   if (!p) { m->params.push_back({}); p = &m->params.back(); p->name = name; }
                   p->type = type;
                   p->def = (float)c.Num("default", 0.0);
-                  return Result::Ok(GraphJson(*m));
+                  return Result::Ok(AnimGraphJson(*m));
               }, {code::NotFound}));
 }
 

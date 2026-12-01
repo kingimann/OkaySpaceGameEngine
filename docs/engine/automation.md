@@ -117,6 +117,10 @@ Windows) on an `EngineJobs` worker, so nothing waits; tests use a fake one.
 - Each command is one undo step (the table's own rule); the agent counts the steps each command made
   (`Host::UndoCount`), and "Undo this run" runs `undo.undo` with that count, refusing if the history changed since.
 - Stop drops the request and cancels a running job. A long command runs as a job between ticks.
+- What the person sees is in plain words: `Agent::Describe` turns a call into a sentence ("Create a cylinder called
+  "Pillar NE" at 4, 1, 4"; other commands: their summary and their parameters), used by the approval card (with a
+  Details switch for the exact parameters) and the step log. The task box wraps and grows to six lines; Enter adds a
+  line, Ctrl+Enter runs. The settings fold away while a run goes on.
 - Only what the commands return is sent (and pictures they made); the person's files are not read by the agent.
 - Where: the "AI Agent" tab of the Connect to Claude window (View > Automation Link; `editor/AutomationPanel.cpp` draws
   `TheEditorAgent()` from AutomationEditor.cpp, ticked once a frame by `LinkFrame`), and `okay agent "<task>" --project P`

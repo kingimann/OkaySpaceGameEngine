@@ -113,34 +113,65 @@ std::vector<Value> RequestIds(const std::string& line) {
     return ids;
 }
 
-/// True when a line (or the end) of standard input can be read now, waiting up to `ms`. POSIX: select on descriptor 0;
-/// Windows: a pipe's waiting bytes (PeekNamedPipe), a console's handle state; a file is always ready. Bytes std::cin has
-/// already buffered count too.
-bool StdinReady(int ms) {
-    if (std::cin.rdbuf()->in_avail() > 0) return true;
-#if defined(_WIN32)
-    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
-    const DWORD type = GetFileType(h);
-    if (type == FILE_TYPE_PIPE) {
+/// Standard input read by us, a line at a time, without waiting when nothing has come (std::cin cannot say that: its
+/// stdio buffer may hold lines that select() no longer sees). POSIX: select + read on descriptor 0; Windows: a pipe's
+/// waiting bytes (PeekNamedPipe) + ReadFile, a console's handle state; a file is read at once.
+struct StdinLines {
+    std::string buf;
+    bool eof = false;
+    /// 1 = a line, 0 = none within `waitMs` (-1 = wait as long as it takes), -1 = the input ended.
+    int Next(std::string& line, int waitMs) {
         const auto start = std::chrono::steady_clock::now();
         for (;;) {
-            DWORD avail = 0;
-            if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) return true;   // closed: the read sees the end
-            if (avail > 0) return true;
-            if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(ms)) return false;
-            okay::account::detail::NapMs(1);
+            const std::size_t nl = buf.find('\n');
+            if (nl != std::string::npos) { line = buf.substr(0, nl); buf.erase(0, nl + 1); return 1; }
+            if (eof) {
+                if (buf.empty()) return -1;
+                line.swap(buf);
+                buf.clear();
+                return 1;
+            }
+            const int left = waitMs < 0 ? 200 : waitMs - (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            if (waitMs >= 0 && left < 0) return 0;
+            Fill(left < 0 ? 0 : left);
+            if (waitMs >= 0 && buf.find('\n') == std::string::npos && !eof &&
+                std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(waitMs)) return 0;
         }
     }
-    if (type == FILE_TYPE_CHAR) return WaitForSingleObject(h, (DWORD)ms) == WAIT_OBJECT_0;
-    return true;
+
+private:
+    void Fill(int ms) {
+        char chunk[65536];
+#if defined(_WIN32)
+        HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+        const DWORD type = GetFileType(h);
+        DWORD n = 0;
+        if (type == FILE_TYPE_PIPE) {
+            const auto start = std::chrono::steady_clock::now();
+            for (;;) {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) { eof = true; return; }   // closed
+                if (avail > 0) break;
+                if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(ms)) return;
+                okay::account::detail::NapMs(1);
+            }
+        } else if (type == FILE_TYPE_CHAR && WaitForSingleObject(h, (DWORD)ms) != WAIT_OBJECT_0) {
+            return;
+        }
+        if (!ReadFile(h, chunk, (DWORD)sizeof chunk, &n, nullptr) || n == 0) { eof = true; return; }
+        buf.append(chunk, n);
 #else
-    fd_set rd;
-    FD_ZERO(&rd);
-    FD_SET(0, &rd);
-    timeval tv{ms / 1000, (ms % 1000) * 1000};
-    return ::select(1, &rd, nullptr, nullptr, &tv) > 0;
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(0, &rd);
+        timeval tv{ms / 1000, (ms % 1000) * 1000};
+        if (::select(1, &rd, nullptr, nullptr, &tv) <= 0) return;
+        const ssize_t n = ::read(0, chunk, sizeof chunk);
+        if (n <= 0) { eof = true; return; }
+        buf.append(chunk, (std::size_t)n);
 #endif
-}
+    }
+};
 
 /// okay mcp in front of a running editor: lines go both ways at once. What the agent sends goes to the editor; what the
 /// editor sends (answers, and progress notifications and late answers of long commands) goes to the agent, so a
@@ -148,14 +179,22 @@ bool StdinReady(int ms) {
 int Bridge(okay::automation::LinkClient& link) {
     std::set<std::string> waiting;   // ids of requests not answered yet (to answer them if the editor goes away)
     bool inputOpen = true;
+    StdinLines input;
     std::string line;
     for (;;) {
-        if (inputOpen && StdinReady(waiting.empty() ? 50 : 0)) {
-            if (!std::getline(std::cin, line)) inputOpen = false;
+        const int got = inputOpen ? input.Next(line, waiting.empty() ? 50 : 0) : 0;
+        if (got != 0) {
+            if (got < 0) inputOpen = false;
             else {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 if (line.find_first_not_of(" \t") != std::string::npos) {
                     for (const Value& id : RequestIds(line)) waiting.insert(okay::json::Write(id));
+                    {   // a cancelled request is never answered (MCP): stop waiting for it
+                        Value n;
+                        if (okay::json::Parse(line, n) && n.IsObject() && n.Get("method") && n.Get("method")->IsString() &&
+                            n.Get("method")->string == "notifications/cancelled")
+                            if (const Value* prm = n.Get("params")) if (const Value* rid = prm->Get("requestId")) waiting.erase(okay::json::Write(*rid));
+                    }
                     if (ExpectsAnswer(line) && RequestIds(line).empty()) waiting.insert("null");   // a malformed request is answered with id null
                     if (!link.Send(line)) {
                         for (const Value& id : RequestIds(line)) waiting.insert(okay::json::Write(id));
@@ -247,7 +286,8 @@ int CmdMcp(const std::vector<std::string>& args, const std::string& project, con
     o.serverVersion = EngineVersion();
     okay::automation::McpServer server(okay::automation::Commands(), *h.host, o);
     std::cerr << "okay mcp: headless, " << h.note << ", " << okay::automation::Commands().Size() << " commands.\n";
-    return okay::automation::ServeStdio(server, std::cin, std::cout, &StdinReady);
+    StdinLines input;
+    return okay::automation::ServeLines(server, [&input](std::string& line, int waitMs) { return input.Next(line, waitMs); }, std::cout);
 }
 
 /// okay agent: the AI agent on a windowless host, for scripts and CI.

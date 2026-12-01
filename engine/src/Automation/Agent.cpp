@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -41,13 +42,6 @@ const char* const kSystemPrompt =
 std::string Cut(const std::string& s, std::size_t n) {
     if (s.size() <= n) return s;
     return s.substr(0, n) + "... (cut: " + std::to_string(s.size() - n) + " more characters)";
-}
-
-/// "{kind: cube, name: Pillar}" for the log: short, one line.
-std::string Brief(const json::Value& params) {
-    std::string t = params.IsNull() ? std::string("{}") : json::Write(params);
-    for (char& c : t) if (c == '\n' || c == '\r') c = ' ';
-    return Cut(t, 160);
 }
 
 bool UsesServerFallbacks(const std::string& model) {
@@ -143,15 +137,101 @@ void AgentPrices(const std::string& model, double& in, double& out) {
 
 // ---- Agent ---------------------------------------------------------------------------------------------------------
 
+namespace {
+
+std::string Num(double v) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%g", std::fabs(v) < 1e-9 ? 0.0 : v);
+    return b;
+}
+
+/// A parameter value in plain words: text in quotes, numbers as they are, {x,y,z} as "x, y, z", lists joined.
+std::string PlainValue(const json::Value& v) {
+    if (v.IsString()) return "\"" + Cut(v.string, 80) + "\"";
+    if (v.IsNumber()) return Num(v.number);
+    if (v.IsBool()) return v.boolean ? "yes" : "no";
+    if (v.IsObject()) {
+        const json::Value* x = v.Get("x");
+        const json::Value* y = v.Get("y");
+        const json::Value* z = v.Get("z");
+        if (x && y && x->IsNumber() && y->IsNumber()) return Num(x->number) + ", " + Num(y->number) + (z && z->IsNumber() ? ", " + Num(z->number) : std::string());
+    }
+    if (v.IsArray()) {
+        std::string out;
+        for (std::size_t i = 0; i < v.array.size() && i < 6; ++i) out += (i ? ", " : "") + PlainValue(v.array[i]);
+        if (v.array.size() > 6) out += ", ...";
+        return out;
+    }
+    return Cut(json::Write(v), 80);
+}
+
+std::string Str(const json::Value& p, const char* k) {
+    const json::Value* v = p.IsObject() ? p.Get(k) : nullptr;
+    return v && !v->IsNull() ? PlainValue(*v) : std::string();
+}
+
+} // namespace
+
+std::string Agent::Describe(const Registry& registry, const std::string& command, const json::Value& params) {
+    const json::Value& p = params;
+    auto has = [&](const char* k) { return !Str(p, k).empty(); };
+    std::string s;
+    if (command == "object.create") {
+        const json::Value* kind = p.IsObject() ? p.Get("kind") : nullptr;
+        const std::string k = kind && kind->IsString() ? kind->string : "empty";
+        s = std::string("Create ") + (k == "empty" ? "an empty object" : (std::string(k[0] == 'e' ? "an " : "a ") + k));
+        if (has("name")) s += " called " + Str(p, "name");
+        if (has("parent")) s += " under " + Str(p, "parent");
+        if (has("position")) s += " at " + Str(p, "position");
+        return s;
+    }
+    if (command == "transform.set") {
+        s = "Move " + Str(p, "object");
+        std::vector<std::string> parts;
+        if (has("position")) parts.push_back("to " + Str(p, "position"));
+        if (has("rotation")) parts.push_back("turned " + Str(p, "rotation") + " degrees");
+        if (has("scale")) parts.push_back("sized " + Str(p, "scale"));
+        if (parts.empty()) return "Change " + Str(p, "object") + "'s position, rotation and size";
+        s = (has("position") ? "Move " : "Change ") + Str(p, "object");
+        for (std::size_t i = 0; i < parts.size(); ++i) s += (i ? ", " : " ") + parts[i];
+        return s;
+    }
+    if (command == "object.delete") return "Delete " + Str(p, "objects") + Str(p, "object");
+    if (command == "object.rename") return "Rename " + Str(p, "object") + " to " + Str(p, "name");
+    if (command == "object.reparent") return "Put " + Str(p, "object") + (has("parent") ? " under " + Str(p, "parent") : std::string(" at the top of the scene"));
+    if (command == "object.duplicate") return "Duplicate " + Str(p, "object");
+    if (command == "component.add") return "Add a " + Str(p, "type") + " to " + Str(p, "object");
+    if (command == "component.set") return "Set " + Str(p, "path") + " of " + Str(p, "object") + " to " + Str(p, "value");
+    if (command == "material.assign") return "Give " + Str(p, "objects") + " the material " + Str(p, "path");
+    if (command == "material.create") return "Make the material " + Str(p, "path");
+    if (command == "undo.undo") return "Undo " + (has("steps") ? Str(p, "steps") + " steps" : std::string("the last step"));
+    if (command == "scene.save") return "Save the scene" + (has("path") ? " as " + Str(p, "path") : std::string());
+    if (command == "play.step") return "Run the game for " + (has("frames") ? Str(p, "frames") : std::string("1")) + " frames";
+    if (command == "script.run") return "Run a " + (has("language") ? Str(p, "language") : std::string("script")) + " script in the editor";
+    // Any other command: its own summary (the first sentence), then its parameters.
+    const Command* c = registry.Find(command);
+    s = c ? c->summary : command;
+    const std::size_t stop = s.find(". ");
+    if (stop != std::string::npos) s = s.substr(0, stop);
+    if (s.size() > 1 && s.back() == '.') s.pop_back();
+    if (s.size() > 120) s = s.substr(0, 117) + "...";
+    std::string args;
+    if (p.IsObject()) for (const auto& kv : p.object) {
+        if (kv.second.IsNull()) continue;
+        args += (args.empty() ? "" : "; ") + kv.first + ": " + PlainValue(kv.second);
+    }
+    return args.empty() ? s : s + " (" + Cut(args, 200) + ")";
+}
+
 const char* Agent::StateName(State s) {
     switch (s) {
-    case State::Idle: return "idle";
-    case State::Thinking: return "thinking";
-    case State::WaitingApproval: return "waiting for approval";
-    case State::Running: return "running a command";
-    case State::Done: return "done";
-    case State::Stopped: return "stopped";
-    case State::Failed: return "failed";
+    case State::Idle: return "Idle";
+    case State::Thinking: return "Thinking...";
+    case State::WaitingApproval: return "Waiting for your approval";
+    case State::Running: return "Working";
+    case State::Done: return "Done";
+    case State::Stopped: return "Stopped";
+    case State::Failed: return "Failed";
     }
     return "idle";
 }
@@ -317,6 +397,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             for (const Command* c : m_registry.List()) if (McpServer::ToolName(c->name) == tool) { s.command = c->name; break; }
             if (const json::Value* in = b.Get("input")) s.params = *in;
             s.state = AgentStep::State::Running;
+            s.plain = Describe(m_registry, s.command, s.params);
             m_steps.push_back(std::move(s));
             m_queue.push_back(m_steps.size() - 1);
         }
@@ -348,7 +429,7 @@ void Agent::RunNextTool() {
         if ((script && !m_settings.allowScripts) || (s.changes && m_askAlways)) {
             s.state = AgentStep::State::WaitingApproval;
             m_state = State::WaitingApproval;
-            Note("Step " + std::to_string(s.index) + " waits for your approval: " + s.command + " " + Brief(s.params));
+            Note("Step " + std::to_string(s.index) + " waits for your approval: " + s.plain);
             return;
         }
         s.state = AgentStep::State::Running;
@@ -358,7 +439,7 @@ void Agent::RunNextTool() {
         Result r = m_registry.Run(m_host, s.command, s.params, ro);
         if (!r.job.empty()) {
             s.job = r.job;
-            Note("Step " + std::to_string(s.index) + ": " + s.command + " " + Brief(s.params) + " runs as " + r.job + "...");
+            Note("Step " + std::to_string(s.index) + ": " + s.plain + " (running...)");
             return;   // Tick finishes it
         }
         FinishTool(s, std::move(r));
@@ -373,7 +454,7 @@ void Agent::FinishTool(AgentStep& s, Result r) {
     m_undoSteps += s.undoSteps;
     s.job.clear();
     s.state = r.ok ? AgentStep::State::Done : AgentStep::State::Failed;
-    s.summary = s.command + " " + Brief(s.params) + (r.ok ? " -> ok" : " -> " + r.error.code + ": " + r.error.message);
+    s.summary = s.plain + (r.ok ? " - done" : " - did not work: " + r.error.message);
     Note("Step " + std::to_string(s.index) + ": " + s.summary);
     // The tool_result: the command's answer as JSON text (cut to a size), and the pictures it made.
     json::Value blocks = json::Value::Arr();
@@ -412,7 +493,7 @@ void Agent::Approve(bool yes, bool always) {
     ro.background = true;
     Result r = m_registry.Run(m_host, s.command, s.params, ro);
     (void)c;
-    if (!r.job.empty()) { s.job = r.job; s.state = AgentStep::State::Running; Note("Step " + std::to_string(s.index) + " runs as " + r.job + "..."); return; }
+    if (!r.job.empty()) { s.job = r.job; s.state = AgentStep::State::Running; Note("Step " + std::to_string(s.index) + ": " + s.plain + " (running...)"); return; }
     FinishTool(s, std::move(r));
 }
 

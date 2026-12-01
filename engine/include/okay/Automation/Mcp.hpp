@@ -88,11 +88,13 @@ private:
 /// isError for the command's own failure. The in-editor AI agent reads results in the same shape.
 json::Value ToolResultJson(const Result& r);
 
-/// Serve `server` over a stdio-style pair of streams: read one message per line from `in` until it ends, write each
-/// answer as one line to `out` (flushed). Lines that are only white space are skipped. While jobs run, `inputReady(ms)`
-/// (when given) says whether a line can be read without waiting, so the jobs go on (with their progress) and a
-/// cancellation is read in the meantime; without it each job is run to its end before the next line is read. At the end
-/// of the input the running jobs finish and their answers are written. Returns 0.
-int ServeStdio(McpServer& server, std::istream& in, std::ostream& out, const std::function<bool(int ms)>& inputReady = {});
+/// Serve `server` one line at a time. `readLine(line, waitMs)` gives the next message line: 1 = a line, 0 = none within
+/// `waitMs` yet, -1 = the input ended. While jobs run, the loop asks with a short wait and runs the jobs' slices (their
+/// progress written as it comes) in between, so a cancellation is read while a job runs. Each answer is one line on
+/// `out` (flushed); lines that are only white space are skipped. At the end of the input the running jobs finish and
+/// their answers are written. Returns 0.
+int ServeLines(McpServer& server, const std::function<int(std::string& line, int waitMs)>& readLine, std::ostream& out);
+/// The same over a stream (tests, files): every line is there at once, so each job runs to its end before the next line.
+int ServeStdio(McpServer& server, std::istream& in, std::ostream& out);
 
 } // namespace okay::automation

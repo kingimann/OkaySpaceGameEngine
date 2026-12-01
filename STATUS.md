@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1482) - #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4)
+Last updated: 2026-12-01 (after #1500) - automation round 3 (AI Agent in the editor, `claude/automation-3`) added under Being worked on now
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -94,6 +94,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
+| Automation, MCP and the AI Agent (Claude works in the editor) | round 3 on branch `claude/automation-3` (not merged): View > Automation Link > AI Agent tab (type a task; approve each step or Auto; Undo this run), `okay agent`, long commands with progress and cancel, MCP resources and prompts; run in the real editor on Linux against a fake API only | a real API call, a Windows run ([automation.md](docs/engine/automation.md)) |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).

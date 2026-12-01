@@ -398,20 +398,17 @@ std::vector<std::string> McpServer::Pump(double budgetMs) {
     return out;
 }
 
-int ServeStdio(McpServer& server, std::istream& in, std::ostream& out, const std::function<bool(int ms)>& inputReady) {
+int ServeLines(McpServer& server, const std::function<int(std::string& line, int waitMs)>& readLine, std::ostream& out) {
     auto flush = [&](const std::vector<std::string>& lines) {
         for (const std::string& l : lines) out << l << '\n';
         if (!lines.empty()) out.flush();
     };
     std::string line;
     for (;;) {
-        // While jobs run, keep them going (and their progress flowing) until a line can be read; with no way to ask,
-        // finish them first.
-        while (server.Busy() && !(inputReady && inputReady(0))) {
-            flush(server.Pump(inputReady ? 20.0 : 50.0));
-            if (inputReady && server.Busy()) inputReady(2);   // a short wait for input between slices
-        }
-        if (!std::getline(in, line)) break;
+        // While jobs run, keep them going (their progress flowing) between short waits for input.
+        const int got = readLine(line, server.Busy() ? 2 : -1);
+        if (got < 0) break;
+        if (got == 0) { flush(server.Pump(20.0)); continue; }
         if (!line.empty() && line.back() == '\r') line.pop_back();
         bool blank = true;
         for (char c : line) if (c != ' ' && c != '\t') { blank = false; break; }
@@ -422,6 +419,14 @@ int ServeStdio(McpServer& server, std::istream& in, std::ostream& out, const std
     }
     while (server.Busy()) flush(server.Pump(50.0));
     return 0;
+}
+
+int ServeStdio(McpServer& server, std::istream& in, std::ostream& out) {
+    // A stream has no "nothing yet": each job is finished before the next line is read.
+    return ServeLines(server, [&](std::string& line, int) {
+        while (server.Busy()) for (const std::string& l : server.Pump(50.0)) { out << l << '\n'; out.flush(); }
+        return std::getline(in, line) ? 1 : -1;
+    }, out);
 }
 
 } // namespace okay::automation

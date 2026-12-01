@@ -63,10 +63,29 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     const bool running = a.Running();
     ImGui::Spacing();
     ImGui::TextUnformatted("What should the agent do?");
-    ImGui::InputTextMultiline("##agenttask", task, sizeof task, ImVec2(-FLT_MIN, 64.0f));
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("For example: \"Make a small arena: a ground, four stone pillars in the corners and a warm light.\"");
+    // A box that wraps its words and grows with the text up to six lines, then scrolls. Enter adds a line; Ctrl+Enter runs.
+    bool runNow = false;
+    {
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float charW = ImGui::CalcTextSize("abcdefghijklmnopqrstuvwxyz").x / 26.0f;
+        int lines = 1;
+        int col = 0;
+        const int perLine = charW > 0.0f ? (int)((width - 16.0f) / charW) : 60;
+        for (const char* p = task; *p; ++p) {
+            if (*p == '\n' || ++col >= perLine) { ++lines; col = 0; }
+        }
+        lines = lines < 3 ? 3 : lines > 6 ? 6 : lines;
+        const float h = (float)lines * ImGui::GetTextLineHeightWithSpacing() + 12.0f;
+        // EnterReturnsTrue without CtrlEnterForNewLine: Enter breaks the line, Ctrl+Enter answers true (and adds nothing).
+        runNow = ImGui::InputTextMultiline("##agenttask", task, sizeof task, ImVec2(-FLT_MIN, h),
+                                           ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_EnterReturnsTrue);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("For example: \"Make a small arena: a ground, four stone pillars in the corners and a warm light.\"\nEnter adds a line; Ctrl+Enter runs.");
 
-    // Settings: how much it may do on its own.
+    // Settings: how much it may do on its own (folded away while a run goes on, so its plan and steps have the room).
+    ImGui::SetNextItemOpen(!running, ImGuiCond_Always);
+    const bool showSettings = ImGui::CollapsingHeader(running ? "Settings (locked while it runs)" : "Settings");
+    if (showSettings) {
     bool ask = a.settings.askFirst;
     if (ImGui::RadioButton("Ask before changing anything", ask)) a.settings.askFirst = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Each step that would change the scene or files waits for Allow or Skip. Looking around never waits.");
@@ -76,23 +95,32 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     ImGui::SameLine();
     ImGui::Checkbox("Allow scripts without asking", &a.settings.allowScripts);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("script.run (OkayScript, Lua or JavaScript run inside the editor) asks every time unless this is ticked.");
-    ImGui::SetNextItemWidth(90.0f);
-    ImGui::InputInt("Step limit", &a.settings.maxSteps, 1, 10);
+    // The limits, each with its label in front (the +/- buttons of a number field leave no room for a label after it).
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Step limit");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0f);
+    ImGui::InputInt("##agentsteps", &a.settings.maxSteps, 1, 10);
     if (a.settings.maxSteps < 1) a.settings.maxSteps = 1;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The run stops after this many commands.");
+    ImGui::SameLine(0.0f, 18.0f);
+    ImGui::TextUnformatted("Cost limit ($)");
     ImGui::SameLine();
     float cost = (float)a.settings.maxCostUsd;
-    ImGui::SetNextItemWidth(90.0f);
-    if (ImGui::InputFloat("Cost limit ($)", &cost, 0.5f, 1.0f, "%.2f")) a.settings.maxCostUsd = cost < 0.05f ? 0.05f : cost;
+    ImGui::SetNextItemWidth(130.0f);
+    if (ImGui::InputFloat("##agentcost", &cost, 0.5f, 1.0f, "%.2f")) a.settings.maxCostUsd = cost < 0.05f ? 0.05f : cost;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The run stops when its estimated price (from the model's list price) reaches this.");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Model");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(150.0f);
-    if (ImGui::InputText("Model", model, sizeof model)) a.settings.model = model;
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::InputText("##agentmodel", model, sizeof model)) a.settings.model = model;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Claude model id (the newest by default).");
+    }
 
     ImGui::Spacing();
     if (running) ImGui::BeginDisabled();
-    if (ImGui::Button("Run")) {
+    if (ImGui::Button("Run") || (runNow && !running)) {
         std::string err;
         if (!a.Start(ed, task, err)) note = err; else note.clear();
     }
@@ -112,45 +140,65 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
 
     const Agent& g = *a.agent;
     ImGui::Separator();
-    char line[256];
-    std::snprintf(line, sizeof line, "%s  -  %d steps, %lld tokens, about $%.2f", Agent::StateName(g.state()), (int)g.steps().size(),
-                  g.tokensUsed(), g.costUsd());
+    // "Thinking... · step 3 · 2,700 tokens · about $0.02"
+    auto grouped = [](long long n) {
+        std::string d = std::to_string(n), out;
+        for (std::size_t i = 0; i < d.size(); ++i) { if (i && (d.size() - i) % 3 == 0) out += ','; out += d[i]; }
+        return out;
+    };
+    char cost[32];
+    std::snprintf(cost, sizeof cost, "%.2f", g.costUsd());
+    const std::string line = std::string(Agent::StateName(g.state())) + "  \xC2\xB7  step " + std::to_string(g.steps().size()) + "  \xC2\xB7  " +
+                             grouped(g.tokensUsed()) + " tokens  \xC2\xB7  about $" + cost;
     const ImVec4 stateColor = g.state() == Agent::State::Failed ? kBad : g.state() == Agent::State::Done ? kGood
                             : g.state() == Agent::State::WaitingApproval ? kAsk : kMuted;
-    ImGui::TextColored(stateColor, "%s", line);
+    ImGui::TextColored(stateColor, "%s", line.c_str());
     if (!g.error().empty() && g.state() != Agent::State::Done) ImGui::TextWrapped("%s", g.error().c_str());
 
     if (const AgentStep* w = g.WaitingStep()) {
         ImGui::Spacing();
-        ImGui::TextColored(kAsk, "Step %d wants to run %s", w->index, w->command.c_str());
-        std::string params = okay::json::Write(w->params);
-        if (params.size() > 400) params = params.substr(0, 400) + "...";
-        ImGui::TextWrapped("%s", params.c_str());
+        ImGui::TextColored(kAsk, "Step %d wants to:", w->index);
+        ImGui::TextWrapped("%s", w->plain.c_str());
         if (ImGui::Button("Allow")) a.agent->Approve(true);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Run this step.");
         ImGui::SameLine();
         if (ImGui::Button("Allow all")) a.agent->Approve(true, true);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Allow this step and the rest of this run without asking (scripts still ask).");
         ImGui::SameLine();
         if (ImGui::Button("Skip")) a.agent->Approve(false);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Do not run this step; Claude is told you said no and goes on.");
+        ImGui::SameLine();
+        static bool details = false;
+        ImGui::Checkbox("Details", &details);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show the command and its exact parameters.");
+        if (details && g.WaitingStep()) {
+            std::string params = okay::json::Write(g.WaitingStep()->params);
+            if (params.size() > 600) params = params.substr(0, 600) + "...";
+            ImGui::TextColored(kMuted, "%s", g.WaitingStep()->command.c_str());
+            ImGui::TextWrapped("%s", params.c_str());
+        }
     }
+    // The plan, the steps and the summary scroll together in the rest of the window.
+    ImGui::Spacing();
+    ImGui::BeginChild("##agentrun", ImVec2(0, 0), ImGuiChildFlags_Borders);
     if (!g.plan().empty()) {
-        ImGui::Spacing();
         ImGui::TextColored(kMuted, "Plan");
-        ImGui::BeginChild("##agentplan", ImVec2(0, 90.0f), ImGuiChildFlags_Borders);
         ImGui::TextWrapped("%s", g.plan().c_str());
-        ImGui::EndChild();
+        ImGui::Spacing();
     }
     ImGui::TextColored(kMuted, "Steps");
-    ImGui::BeginChild("##agentlog", ImVec2(0, 170.0f), ImGuiChildFlags_Borders);
     static std::size_t seen = 0;
-    for (const std::string& l : g.log()) ImGui::TextWrapped("%s", l.c_str());
-    if (g.log().size() != seen) { seen = g.log().size(); ImGui::SetScrollHereY(1.0f); }
-    ImGui::EndChild();
+    for (const std::string& l : g.log()) {
+        if (l.rfind("Claude: ", 0) == 0 && g.plan().size() && l.compare(8, std::string::npos, g.plan()) == 0) continue;   // the plan, shown above
+        ImGui::TextWrapped("%s", l.c_str());
+    }
     if (g.state() == Agent::State::Done && !g.finalText().empty() && g.finalText() != g.plan()) {
-        ImGui::TextColored(kMuted, "Summary");
+        ImGui::Spacing();
+        ImGui::TextColored(kGood, "Summary");
         ImGui::TextWrapped("%s", g.finalText().c_str());
     }
+    if (g.log().size() != seen) { seen = g.log().size(); ImGui::SetScrollHereY(1.0f); }
+    ImGui::EndChild();
 }
 
 }  // namespace
@@ -158,7 +206,7 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
 void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) {
     bool& open = PanelFlag();
     if (!open) return;
-    ImGui::SetNextWindowSize(ImVec2(620, 560), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(640, 700), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Connect to Claude", &open)) { ImGui::End(); return; }
     if (!ImGui::BeginTabBar("##claudetabs")) { ImGui::End(); return; }
     if (ImGui::BeginTabItem("AI Agent")) {
@@ -181,8 +229,10 @@ void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) 
     ImGui::Separator();
     const std::string status = LinkStatus();
     ImGui::TextUnformatted(status.empty() ? "Automation link off." : status.c_str());
+    ImGui::PushTextWrapPos(0.0f);   // long folder names wrap instead of running past the window's edge
     if (!LinkProject().empty()) ImGui::Text("Project: %s", LinkProject().c_str());
     else if (!ed.projectDir().empty()) ImGui::TextDisabled("Project: %s", ed.projectDir().c_str());
+    ImGui::PopTextWrapPos();
     ImGui::Text("Agents connected: %d", LinkClients());
     ImGui::Text("Last command: %s", LinkLastCommand().empty() ? "none yet" : LinkLastCommand().c_str());
 
@@ -205,8 +255,10 @@ void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) 
             note = "Copied: " + line + "  (paste it into a terminal, then start Claude Code in any folder).";
         }
     }
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Claude Desktop settings: %s", config.empty() ? "(not found on this computer)" : config.c_str());
     ImGui::TextDisabled("okay program: %s", okayExe.empty() ? "(not found)" : okayExe.c_str());
+    ImGui::PopTextWrapPos();
     if (!note.empty()) { ImGui::Spacing(); ImGui::TextWrapped("%s", note.c_str()); }
     ImGui::EndTabItem();
     ImGui::EndTabBar();

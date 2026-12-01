@@ -771,9 +771,7 @@ void TestBackendCommands(const fs::path& tmp) {
     okaycli::detail::SetBackendTransportForTest(nullptr);
     for (const char* n : {"SUPABASE_URL", "SUPABASE_SERVICE_KEY", "AWS_ACCESS_KEY_ID"}) SetEnv(n, "");
     if (hadXdg) SetEnv("XDG_CONFIG_HOME", xdgOld);
-#if !defined(_WIN32)
-    else unsetenv("XDG_CONFIG_HOME");
-#endif
+    else UnsetEnv("XDG_CONFIG_HOME");
 }
 
 void TestEngineArgs() {

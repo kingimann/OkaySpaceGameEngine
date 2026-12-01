@@ -126,11 +126,17 @@ public:
         LoadSession();
     }
 
-    /// Tests only: send every request to `t` (method, url, header lines, body) instead of the network, so the sign-in and
-    /// session code can be run against a fake server. Empty = the network again.
+    /// Send every request to `t` (method, url, header lines, body) instead of the HTTP seam: a platform whose HTTP is its own
+    /// (the browser's fetch, through the Engine C interface's okay_account_set_http), or a fake server in a test. Empty = the
+    /// HTTP seam again.
+    void SetTransport(std::function<okay::http::Result(const std::string&, const std::string&,
+                                                       const std::vector<std::string>&, const std::string&)> t) {
+        transport_.SetHook(std::move(t));
+    }
+    /// Tests only: SetTransport with a fake server, so the sign-in and session code can be run without the network.
     void SetTransportForTest(std::function<okay::http::Result(const std::string&, const std::string&,
                                                               const std::vector<std::string>&, const std::string&)> t) {
-        transport_.SetHook(std::move(t));
+        SetTransport(std::move(t));
     }
     /// Tests only: `o` sees every whole request just before it is sent (also the body file of an upload and the time limit,
     /// which SetTransportForTest's function does not get). It changes nothing that is sent. Empty = no observer.

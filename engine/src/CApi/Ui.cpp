@@ -228,4 +228,27 @@ int okay_ui_tab_bar(const char* const* labels, int count, int selected) {
     return clicked;
 }
 
+int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags) {
+    if (!buf || cap <= 0) return 0;
+    buf[cap - 1] = '\0';
+    OkayUI::SetNextItemWidth(OkayUI::GetContentRegionAvail().x);
+    const unsigned f = (flags & OKAY_UI_INPUT_PASSWORD) ? (unsigned)OkayUI::InputText_Password : 0u;
+    return OkayUI::InputTextWithHint(label ? label : "##input", hint ? hint : "", buf, cap, f) ? 1 : 0;
+}
+
+int okay_ui_row(const char* label, int selected, float indent, float h) {
+    if (indent > 0.0f) OkayUI::Indent(indent);
+    const bool pressed = OkayUI::Selectable(label ? label : "", selected != 0, 0u, OkayUI::Vec2(0.0f, h > 0.0f ? h : 0.0f));
+    if (indent > 0.0f) OkayUI::Unindent(indent);
+    return pressed ? 1 : 0;
+}
+
+int okay_ui_checkbox(const char* label, int* value) {
+    if (!value) return 0;
+    bool v = *value != 0;
+    const bool changed = OkayUI::Checkbox(label ? label : "", &v);
+    *value = v ? 1 : 0;
+    return changed ? 1 : 0;
+}
+
 }  // extern "C"

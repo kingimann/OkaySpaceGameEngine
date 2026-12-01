@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 1
+#define OKAY_CAPI_VERSION 2
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -156,6 +156,16 @@ int okay_ui_button_sized(const char* label, float w, float h);
 int okay_ui_card(const char* id, const char* title, const char* line, const char* art, float art_h, const char* button);
 /* A row of `count` tabs across the column, 56 px high, the `selected` one marked. Returns the tab pressed, or -1. */
 int okay_ui_tab_bar(const char* const* labels, int count, int selected);
+/* A text box the width of the column (OkayUI::InputTextWithHint) editing the caller's buffer `buf` (capacity `cap` bytes, always
+ * NUL-terminated), with `hint` shown dimmed while it is empty and `label` (hidden; "##name" keeps boxes apart) as its id.
+ * OKAY_UI_INPUT_PASSWORD shows one dot per byte. Returns 1 on a frame the text changed. */
+#define OKAY_UI_INPUT_PASSWORD 1
+int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags);
+/* A row that can be selected, the width of the column and `h` high (for touch, h >= 44), its text moved `indent` px right
+ * (a tree's depth). Returns 1 when it was pressed. */
+int okay_ui_row(const char* label, int selected, float indent, float h);
+/* A tick box; `*value` is 0 or 1 and changes when it is pressed. Returns 1 on that frame. */
+int okay_ui_checkbox(const char* label, int* value);
 
 /* ---- the launcher's data: the same files and rules as the OkaySpace launcher and OkayConsole ------------------------- */
 
@@ -195,6 +205,7 @@ typedef struct okay_project_info {
     const char* name;
     const char* scene;
     const char* version; /* the editor version the project was saved with ("" = not recorded) */
+    const char* dir;     /* the project's folder (okayproj::SceneRoot: what okay_editor_open takes). Since version 2 */
 } okay_project_info;
 int okay_launcher_project_count(okay_launcher* l);
 int okay_launcher_project(okay_launcher* l, int index, okay_project_info* out);
@@ -247,6 +258,110 @@ void okay_launcher_download_pump(okay_launcher* l); /* call once a frame */
  * 0 = another launcher (the C++ one or another front end) is running; then okay_launcher_ask_show brings it forward. */
 int okay_launcher_hold_instance(okay_launcher* l);
 int okay_launcher_ask_show(okay_launcher* l);
+
+
+/* ---- the account: sign-in, the profile, friends, invites, notifications, deleting the account ----------------------- */
+
+/* The OkaySpace account through the account service the launcher, the editor and OkayConsole use (okay::account::
+ * AccountService: Supabase's email and password sign-in, refresh tokens), the profile and friends through okay::Friends, game
+ * invites through okay::Invites, the bell's feed through okay::feed::Feed (notifications.cfg, the launcher's file) and the
+ * account's deletion through okay::account::data (the delete-account server function, as Apple's rule 5.1.1(v) asks). Nothing
+ * here is a second copy of them. A call that talks to the server blocks until it answers. */
+typedef struct okay_account okay_account;
+
+/* Open the account for the data folder `data_dir` (NULL = the shared one, as okay_launcher_open): its server is the
+ * launcher's (account_server.txt / account_apikey.txt there, else the one built in). `config_dir` is where the saved
+ * sign-in lives (NULL = the one the launcher shares, okay::account::DefaultConfigDir). In the browser the sign-in is also
+ * kept in the page's storage, so it survives a reload. */
+okay_account* okay_account_open(const char* data_dir, const char* config_dir);
+void okay_account_close(okay_account* a);
+/* What the last call said in plain words ("" for nothing). Valid until the next call. */
+const char* okay_account_message(okay_account* a);
+/* 1 = a real account server; 0 = accounts kept on this device only (no server is set up). */
+int okay_account_online(okay_account* a);
+int okay_account_signed_in(okay_account* a);
+const char* okay_account_username(okay_account* a); /* "" when signed out */
+
+/* Sign in with an email (or a username) and password. OKAY_ERR with the server's reason in okay_account_message. */
+int okay_account_sign_in(okay_account* a, const char* email, const char* password);
+/* Sign out (the saved sign-in is forgotten). */
+int okay_account_sign_out(okay_account* a);
+/* Renew the session when it is near its end (AccountService::RefreshIfExpiring), and when the server says it is no longer
+ * valid, sign out. Returns 1 while signed in, 0 when signed out. */
+int okay_account_keep_alive(okay_account* a);
+
+/* The profile others see (okay::Friends::MyProfile). Strings belong to the account until its next call. */
+typedef struct okay_profile_info {
+    const char* display_name;
+    const char* bio;
+    const char* avatar_url;
+    const char* friend_code;
+} okay_profile_info;
+int okay_account_profile(okay_account* a, okay_profile_info* out);
+/* Change the profile: each non-NULL field is saved (Friends::SetDisplayName / SetBio / SetAvatar). */
+int okay_account_set_profile(okay_account* a, const char* display_name, const char* bio, const char* avatar_url);
+
+/* Friends and friend requests (okay::Friends::List; Accept / Remove / Request). */
+typedef struct okay_friend_info {
+    const char* name;     /* the name to show */
+    const char* username;
+    const char* line;     /* "Online", "Playing ...", "Wants to be your friend", "Request sent" */
+    int64_t row;          /* the friendship's id, for accept and decline */
+    int pending;          /* 1 = a request, not a friend yet */
+    int incoming;         /* 1 = a request sent to me (I can accept or decline) */
+    int online;
+} okay_friend_info;
+int okay_account_friends_refresh(okay_account* a);
+int okay_account_friend_count(okay_account* a);
+int okay_account_friend(okay_account* a, int index, okay_friend_info* out);
+int okay_account_friend_accept(okay_account* a, int64_t row);
+int okay_account_friend_decline(okay_account* a, int64_t row); /* also removes a friend */
+int okay_account_friend_request(okay_account* a, const char* username_or_code);
+
+/* Game invites sent to me (okay::Invites::Incoming, worded by ViewInvite). */
+typedef struct okay_invite_info {
+    int64_t id;
+    const char* text;  /* "maya invited you to play Star Arena" */
+    const char* sub;   /* "Expires in 20 min" */
+    int can_accept;
+} okay_invite_info;
+int okay_account_invites_refresh(okay_account* a);
+int okay_account_invite_count(okay_account* a);
+int okay_account_invite(okay_account* a, int index, okay_invite_info* out);
+int okay_account_invite_respond(okay_account* a, int64_t id, int accept);
+
+/* The notification feed (the launcher's bell: notifications.cfg in the data folder), with the friend requests and invites
+ * just read added to it (okay_account_notifications_refresh reads the file, adds them and saves it). */
+typedef struct okay_notification_info {
+    const char* key;
+    const char* title;
+    const char* body;
+    int read;
+    int64_t time; /* unix seconds */
+} okay_notification_info;
+int okay_account_notifications_refresh(okay_account* a);
+int okay_account_notification_count(okay_account* a);
+int okay_account_notification(okay_account* a, int index, okay_notification_info* out);
+int okay_account_notification_read(okay_account* a, const char* key);  /* NULL = all */
+int okay_account_notification_clear(okay_account* a, const char* key); /* NULL = all */
+
+/* Delete the account and its data. `typed_username` must be the account's username (any case), `password` its password and
+ * `understood` 1 (okay::account::data::DeleteConfirmed); okay_account_delete_ready says whether the button may be enabled.
+ * The request goes to the delete-account server function; okay_account_message says what happened, honestly (nothing is
+ * claimed deleted unless the server said so), and a deleted account is signed out. */
+int okay_account_delete_ready(okay_account* a, const char* typed_username, const char* password, int understood);
+int okay_account_delete(okay_account* a, const char* typed_username, const char* password, int understood);
+
+/* Where the account's requests go. By default the network (the HTTP seam, okay::http::Send; in the browser, the page's own
+ * fetch). With `fn` set, every request goes to it instead: tests answer as a fake server, and a platform whose HTTP is its own
+ * can carry them. `headers` are "Name: value" lines joined by '\n'. The function answers with okay_http_reply_set (no call =
+ * no answer: the server was not reached). NULL = the default again. */
+typedef struct okay_http_reply okay_http_reply;
+typedef void (*okay_http_fn)(void* user, const char* method, const char* url, const char* headers, const char* body,
+                             okay_http_reply* reply);
+int okay_account_set_http(okay_account* a, okay_http_fn fn, void* user);
+/* `status` is the HTTP status (> 0); `body` holds `len` bytes. */
+void okay_http_reply_set(okay_http_reply* reply, int status, const char* body, size_t len);
 
 #ifdef __cplusplus
 }

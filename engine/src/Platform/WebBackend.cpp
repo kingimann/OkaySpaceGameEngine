@@ -18,6 +18,7 @@
 #include "Internal.hpp"
 #include "AudioPump.hpp"
 #include "WebInput.hpp"
+#include "okay/Platform/WebFetch.hpp"
 
 #include <emscripten.h>
 #include <emscripten/html5.h>
@@ -858,6 +859,88 @@ bool WebWindow::HasMouseFocus() const { return m_b.MouseIn(); }
 std::unique_ptr<Backend> CreateOwnBackend() { return std::unique_ptr<Backend>(new WebBackend()); }
 
 } // namespace okay::platform
+
+// ---- The page's HTTP and storage (okay/Platform/WebFetch.hpp) ---------------------------------------------------------
+// A synchronous XMLHttpRequest (the WHATWG XMLHttpRequest standard, open() with async false): the answer's status and text
+// come back before the call returns. Header lines cross joined by '\n'. The answer's text (or the reason it failed) is left in
+// Module.okayStr and copied out with okay_web_str_len / okay_web_str_take.
+EM_JS(int, okay_web_fetch, (const char* m, int mn, const char* u, int un, const char* h, int hn, const char* b, int bn), {
+    var dec = new TextDecoder();
+    var method = dec.decode(HEAPU8.slice(m, m + mn)), url = dec.decode(HEAPU8.slice(u, u + un));
+    var heads = hn > 0 ? dec.decode(HEAPU8.slice(h, h + hn)).split("\n") : [];
+    var x = new XMLHttpRequest();
+    try {
+        x.open(method, url, false);
+        for (var i = 0; i < heads.length; i++) {
+            var c = heads[i].indexOf(":");
+            if (c > 0) x.setRequestHeader(heads[i].substring(0, c).trim(), heads[i].substring(c + 1).trim());
+        }
+        x.send(bn > 0 ? HEAPU8.slice(b, b + bn) : null);
+    } catch (e) {
+        Module["okayStr"] = new TextEncoder().encode(String(e && e.message ? e.message : e));
+        return -1;
+    }
+    Module["okayStr"] = new TextEncoder().encode(x.responseText || "");
+    return x.status | 0;
+});
+
+EM_JS(int, okay_web_str_len, (void), {
+    return Module["okayStr"] ? Module["okayStr"].length : 0;
+});
+
+EM_JS(int, okay_web_storage_get_len, (const char* k, int kn), {
+    var v = null;
+    try { v = window.localStorage.getItem(new TextDecoder().decode(HEAPU8.slice(k, k + kn))); } catch (e) {}
+    Module["okayStr"] = new TextEncoder().encode(v || "");
+    return Module["okayStr"].length;
+});
+
+EM_JS(void, okay_web_storage_set, (const char* k, int kn, const char* v, int vn), {
+    try {
+        var key = new TextDecoder().decode(HEAPU8.slice(k, k + kn));
+        if (vn > 0) window.localStorage.setItem(key, new TextDecoder().decode(HEAPU8.slice(v, v + vn)));
+        else window.localStorage.removeItem(key);
+    } catch (e) {}
+});
+
+namespace okay::platform::web {
+
+namespace {
+/// Module.okayStr's `n` bytes as a string (and Module.okayStr cleared).
+std::string TakeString(int n) {
+    std::string s((std::size_t)(n > 0 ? n : 0), '\0');
+    const int got = okay::platform::okay_web_str_take(n > 0 ? &s[0] : nullptr, n > 0 ? n : 0);
+    s.resize((std::size_t)(got > 0 ? got : 0));
+    return s;
+}
+}  // namespace
+
+okay::http::Result Fetch(const std::string& method, const std::string& url, const std::vector<std::string>& headers,
+                         const std::string& body) {
+    std::string h;
+    for (const std::string& line : headers) { if (!h.empty()) h += '\n'; h += line; }
+    okay::http::Result r;
+    const int status = okay_web_fetch(method.data(), (int)method.size(), url.data(), (int)url.size(), h.data(), (int)h.size(),
+                                      body.data(), (int)body.size());
+    std::string text = TakeString(okay_web_str_len());
+    if (status <= 0) {   // 0: no answer (offline, or the browser refused a cross-origin answer); -1: the request could not be made
+        r.error = status < 0 && !text.empty() ? "the browser refused the request: " + text : std::string("the browser got no answer");
+        r.maybeSent = status == 0 && method != "GET" && method != "HEAD";
+        return r;
+    }
+    r.reached = true;
+    r.status = status;
+    r.body = std::move(text);
+    return r;
+}
+
+std::string StorageGet(const std::string& key) { return TakeString(okay_web_storage_get_len(key.data(), (int)key.size())); }
+
+void StorageSet(const std::string& key, const std::string& value) {
+    okay_web_storage_set(key.data(), (int)key.size(), value.data(), (int)value.size());
+}
+
+}  // namespace okay::platform::web
 
 /// Called by the page's ScriptProcessorNode (okay_web_audio_open): `frames` interleaved float frames of device `id`.
 extern "C" EMSCRIPTEN_KEEPALIVE float* okay_web_audio_pull(int id, int frames) {

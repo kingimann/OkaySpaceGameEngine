@@ -484,7 +484,7 @@ static void ScriptTests() {
     sc = s2.CreateGameObject("Logic")->AddComponent<ScriptComponent>("okayscript");
     CHECK(sc->LoadSource("var posted = 0\nvar later = 0\nvar opened = \"\"\nvar link = 0\n"
                          "function on_notification_opened(p) { opened = p }\n"
-                         "function start() {\n"
+                         "function on_start() {\n"
                          "  if (device_notify(\"reward\", \"Reward\", \"Ready\", \"shop\")) { posted = 1 }\n"
                          "  if (device_notify_later(\"lives\", \"Lives\", \"Full again\", 600)) { later = 1 }\n"
                          "  device_cancel_notification(\"lives\")\n"
@@ -498,7 +498,7 @@ static void ScriptTests() {
     CHECK(vm && vm->GetGlobal("opened").AsString() == "shop");
     CHECK(sim.notifications.size() == 1 && sim.notifications[0].body == "Ready" && sim.scheduled.size() == 1 && sim.scheduled[0].second == 600);
     CHECK(sim.cancelledNotifications.size() == 1 && sim.openedUrls.size() == 1);
-    CHECK(sc->LoadSource("var o = \"\"\nfunction OnNotificationOpened(p) { o = p }\n"));
+    CHECK(sc->LoadSource("var o = \"\"\nfunction on_notification_opened(p) { o = p }\n"));   // the event by its own name (OkayEngine API: no second spelling)
     s2.Start(); s2.Update(1.0f / 60.0f);
     m::PostNotificationOpened("reward", "inbox");
     DispatchDeviceEvents(s2, device::TakeEvents());

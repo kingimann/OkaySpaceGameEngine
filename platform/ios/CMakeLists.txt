@@ -46,7 +46,7 @@ if(OKAY_BUILD_IOS)
             "-framework UIKit" "-framework Foundation" "-framework QuartzCore" "-framework Metal" "-framework GameController"
             "-framework AudioToolbox" "-framework AVFoundation" "-framework CoreHaptics" "-framework UserNotifications"
             "-framework CoreLocation" "-framework Photos" "-framework CoreMotion" "-framework Network" "-framework CoreBluetooth" "-framework Security"
-            "-framework CoreFoundation" "-framework OpenGLES")   # OpenGLES: the GL renderer's types (it never starts on iOS)
+            "-framework CoreFoundation" "-framework CoreGraphics" "-framework OpenGLES")   # OpenGLES: the GL renderer's types (it never starts on iOS)
 
         # The player as the iOS app's executable: player/main.cpp with main renamed (no copy), app/IosMain.mm's main() runs it
         # inside the shell. A plain executable: okay-ipa (built on the host) makes the .app around it.

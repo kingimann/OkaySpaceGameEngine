@@ -12,8 +12,12 @@
 // (the default). TLS comes from the system OpenSSL, loaded at run time. No
 // program starts the external curl program any more (tests/check_no_curl.cmake):
 // when the native client gives no answer, the call fails with its reason.
-// Apple builds are parked (CLAUDE.md rule 14) and have no client: every call
-// there fails with NoClientReason().
+// Phones use the operating system's own HTTPS stack through a platform client
+// that the app installs at start (SetPlatformClient): Android's
+// HttpsURLConnection through JNI (platform/android/native/AndroidHttp.cpp), iOS's
+// NSURLSession (platform/ios/app/IosServices.mm). An installed platform client
+// answers every call on any build (the tests install a fake one on Linux).
+// Without one, Apple builds have no client: every call fails with NoClientReason().
 // ---------------------------------------------------------------------------
 #include <atomic>
 #include <cstdint>
@@ -118,9 +122,37 @@ inline HINTERNET Session() {
 } // namespace detail
 #endif
 
-/// True where the native client exists: Windows (WinHTTP), or POSIX built with OKAY_OWN_HTTP (our own client, always on;
-/// there is no run-time switch and no curl to switch back to). False elsewhere (Apple, UWP and web builds): calls fail.
+struct RequestOptions;
+struct ExResult;
+
+/// The operating system's own HTTP client on a phone, installed by the platform code at start: Android's HttpsURLConnection
+/// over JNI, iOS's NSURLSession. `requestEx` keeps RequestEx's whole contract (below): method, header lines, a body or a body
+/// file, the answer streamed to `outFile` with Range / If-Range on a resume, the conditional headers, the time limits, the size
+/// cap, progress and cancel, the redirect choice, the status, the answer's head and validators. It may be called on any thread
+/// at the same time and blocks until the answer is complete. The platform's certificate checks always apply.
+struct PlatformClient {
+    const char* name = "";   ///< "android-httpsurlconnection", "ios-nsurlsession" (for logs)
+    ExResult (*requestEx)(const std::string& method, const std::string& url, const std::vector<std::string>& headers,
+                          const std::string& body, const std::string& bodyFile, const std::string& outFile,
+                          const RequestOptions& ro) = nullptr;
+};
+
+namespace detail {
+inline std::atomic<const PlatformClient*>& PlatformClientSlot() { static std::atomic<const PlatformClient*> c{nullptr}; return c; }
+} // namespace detail
+
+/// Install the phone's client (null takes it out again). The caller keeps it alive for the rest of the process. While one is
+/// installed it answers every call of this seam (Request, RequestEx, and NativeFetch.hpp's Send, FetchToFile, HeadDump,
+/// FetchPrefix) on every build.
+inline void SetPlatformClient(const PlatformClient* c) { detail::PlatformClientSlot().store(c && c->requestEx ? c : nullptr); }
+/// The installed platform client, or null.
+inline const PlatformClient* ActivePlatformClient() { return detail::PlatformClientSlot().load(); }
+
+/// True where a client exists: an installed platform client (Android, iOS), Windows (WinHTTP), or POSIX built with
+/// OKAY_OWN_HTTP (our own client, always on; there is no run-time switch and no curl to switch back to). False elsewhere
+/// (Apple without its client, UWP and web builds): calls fail.
 inline bool NativeAvailable() {
+    if (ActivePlatformClient()) return true;
 #if defined(OKAY_HTTP_WINHTTP)
     return detail::Session() != nullptr;
 #elif defined(OKAY_OWN_HTTP_ACTIVE)
@@ -135,7 +167,8 @@ inline const char* NoClientReason() {
 #if defined(OKAY_HTTP_WINHTTP)
     return "no-client: WinHTTP could not be opened";
 #else
-    return "no-client: this build has no HTTP client (Windows: WinHTTP; Linux: our own client, -DOKAY_OWN_HTTP=ON; Apple, UWP and web builds have none)";
+    return "no-client: this build has no HTTP client (Windows: WinHTTP; Linux: our own client, -DOKAY_OWN_HTTP=ON; Android and iOS: "
+           "the platform client the app installs at start; UWP and web builds have none)";
 #endif
 }
 
@@ -506,6 +539,19 @@ inline Result Request(const std::string& method, const std::string& url,
                       int timeoutMs = 0,
                       bool followRedirects = true) {
     Result r;
+    if (const PlatformClient* pc = ActivePlatformClient()) {   // the phone's own client (Android, iOS)
+        RequestOptions ro;
+        if (timeoutMs > 0) {
+            ro.totalMs = timeoutMs;
+            ro.ioMs = timeoutMs;
+            ro.connectMs = timeoutMs < 5000 ? timeoutMs : 5000;
+        }
+        ro.fileOnSuccessOnly = false;   // the file gets the body of any answer, as on the other clients
+        ro.followRedirects = followRedirects;
+        ExResult x = pc->requestEx(method, url, headers, body, bodyFile, outFile, ro);
+        r = static_cast<const Result&>(x);
+        return r;
+    }
 #if defined(OKAY_HTTP_WINHTTP)
     if (!detail::Session()) { r.error = NoClientReason(); return r; }
     RequestOptions ro;
@@ -569,6 +615,7 @@ inline ExResult RequestEx(const std::string& method, const std::string& url,
                           const std::vector<std::string>& headers, const std::string& body,
                           const std::string& bodyFile, const std::string& outFile, const RequestOptions& ro) {
     ExResult r;
+    if (const PlatformClient* pc = ActivePlatformClient()) return pc->requestEx(method, url, headers, body, bodyFile, outFile, ro);
 #if defined(OKAY_OWN_HTTP_ACTIVE)
     if (!NativeAvailable()) return r;
     std::string payload = body;

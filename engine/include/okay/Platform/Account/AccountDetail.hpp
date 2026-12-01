@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
@@ -558,8 +559,31 @@ inline Blob Entropy() {
 } // namespace dpapi
 #endif
 
-/// Protect `plain` for the current Windows user. False when the OS offers no protection (Linux, macOS, Xbox) or it failed.
+/// A phone's secure store for saved secrets, installed by the platform code at start (SetPlatformSecretStore):
+///   Android  an AES-256-GCM key that lives in the AndroidKeyStore (it never leaves it); the file holds the IV and the
+///            ciphertext (platform/android/native/AndroidJni.cpp, KeystoreProtect / KeystoreUnprotect)
+///   iOS      a Keychain item (kSecClassGenericPassword, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) holds the secret;
+///            the file holds only the item's name, and `forget` deletes the item (platform/ios/app/IosServices.mm)
+/// No cipher of our own (CLAUDE.md rule 18): the operating system does the protecting. Desktop builds install none, so
+/// Windows keeps DPAPI and Linux / macOS keep owner-only plain text, exactly as before.
+struct PlatformSecretStore {
+    ProtectFn protect = nullptr;     ///< plain -> the bytes to save (the file never holds the plain secret)
+    ProtectFn unprotect = nullptr;   ///< those bytes -> plain; false when they cannot be opened (another device, a reset key)
+    /// Drop whatever `blob` refers to outside the file (iOS: the Keychain item). Null when the blob holds everything.
+    void (*forget)(const std::string& blob) = nullptr;
+    const char* name = "";           ///< "android-keystore", "ios-keychain" (for logs)
+};
+inline std::atomic<const PlatformSecretStore*>& PlatformSecretStoreSlot() { static std::atomic<const PlatformSecretStore*> s{nullptr}; return s; }
+/// Install the phone's secure store (null takes it out). The caller keeps it alive for the rest of the process.
+inline void SetPlatformSecretStore(const PlatformSecretStore* s) {
+    PlatformSecretStoreSlot().store(s && s->protect && s->unprotect ? s : nullptr);
+}
+inline const PlatformSecretStore* ActivePlatformSecretStore() { return PlatformSecretStoreSlot().load(); }
+
+/// Protect `plain` with the operating system: the phone's secure store when one is installed, else DPAPI for the current
+/// Windows user. False when the OS offers no protection (Linux, macOS, Xbox) or it failed.
 inline bool OsProtect(const std::string& plain, std::string& blob) {
+    if (const PlatformSecretStore* ps = ActivePlatformSecretStore()) return ps->protect(plain, blob);
 #if defined(_WIN32) && !defined(OKAY_XBOX_UWP)
     auto fn = dpapi::ProtectP();
     if (!fn) return false;
@@ -576,8 +600,10 @@ inline bool OsProtect(const std::string& plain, std::string& blob) {
 #endif
 }
 
-/// Unprotect bytes made by OsProtect. False when they belong to another Windows user, are damaged, or there is no DPAPI.
+/// Unprotect bytes made by OsProtect. False when they belong to another Windows user or another phone, are damaged, or
+/// there is no protection here.
 inline bool OsUnprotect(const std::string& blob, std::string& plain) {
+    if (const PlatformSecretStore* ps = ActivePlatformSecretStore()) return ps->unprotect(blob, plain);
 #if defined(_WIN32) && !defined(OKAY_XBOX_UWP)
     auto fn = dpapi::UnprotectP();
     if (!fn || blob.empty()) return false;
@@ -637,9 +663,45 @@ inline bool ReadSecretFile(const fs::path& path, std::string& plain, ProtectFn u
     return DecodeSecretText(text, plain, unprotect);
 }
 
+/// The protected bytes a saved secret file refers to ("" when there is no file or it is not a protected one).
+inline std::string SavedSecretBlob(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return std::string();
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string blob;
+    return UnwrapProtected(text, blob) ? blob : std::string();
+}
+
+/// Let the phone's secure store drop what an old protected file referred to (iOS: its Keychain item), when the store
+/// keeps anything outside the file and `blob` is not the one still in use (`keep`).
+inline void ForgetSecretBlob(const std::string& blob, const std::string& keep = std::string()) {
+    const PlatformSecretStore* ps = ActivePlatformSecretStore();
+    if (ps && ps->forget && !blob.empty() && blob != keep) ps->forget(blob);
+}
+
 /// Save a secret file whole and atomically (WriteFileAtomic: owner-only on Linux and macOS), protected where the OS can.
+/// With the OS protection (the default) on a phone whose store keeps the secret outside the file (iOS), the item the old file
+/// referred to is dropped once the new file is in place.
 inline bool WriteSecretFile(const fs::path& path, const std::string& plain, ProtectFn protect = &OsProtect) {
-    return WriteFileAtomic(path, EncodeSecretText(plain, protect));
+    const bool platformStore = protect == &OsProtect && ActivePlatformSecretStore();
+    const std::string oldBlob = platformStore ? SavedSecretBlob(path) : std::string();
+    const std::string text = EncodeSecretText(plain, protect);
+    if (!WriteFileAtomic(path, text)) {
+        std::string newBlob;
+        if (platformStore && UnwrapProtected(text, newBlob)) ForgetSecretBlob(newBlob, oldBlob);   // not saved: drop the new item
+        return false;
+    }
+    if (platformStore) { std::string newBlob; UnwrapProtected(text, newBlob); ForgetSecretBlob(oldBlob, newBlob); }
+    return true;
+}
+
+/// Remove a saved secret file (signing out, clearing a key) and, on a phone whose store keeps the secret outside the file
+/// (iOS), the item it referred to. True when no file is left.
+inline bool RemoveSecretFile(const fs::path& path) {
+    ForgetSecretBlob(SavedSecretBlob(path));
+    std::error_code ec;
+    fs::remove(path, ec);
+    return !fs::exists(path, ec);
 }
 
 /// Pick the account server address the way the launcher always has: a configured value (env var or file) counts only

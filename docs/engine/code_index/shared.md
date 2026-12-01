@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 83 headers, 1124 names.
+Back to the [code index](../code_index.md). 83 headers, 1125 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -221,10 +221,11 @@ Back to the [code index](../code_index.md). 83 headers, 1124 names.
 
 ## `shared/CoverArt.hpp`
 
-- `CoverCandidates` function, line 17: The places a game's cover image may be, in order: <stem>.png / .jpg beside the scene, cover.png / .jpg / .jpeg there,
-- `LoadRgbaFile` function, line 20: An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most 'maxSide' (0 = as is,
-- `NameColor` function, line 22: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
-- `DrawCoverFill` function, line 24: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
+- `CoverCandidates` function, line 18: The places a game's cover image may be, in order: <stem>.png / .jpg beside the scene, cover.png / .jpg / .jpeg there,
+- `LoadRgbaFile` function, line 21: An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most 'maxSide' (0 = as is,
+- `LoadCoverTexture` function, line 24: A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
+- `NameColor` function, line 26: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
+- `DrawCoverFill` function, line 28: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
 
 ## `shared/CrashContext.hpp`
 
@@ -903,7 +904,7 @@ Back to the [code index](../code_index.md). 83 headers, 1124 names.
 - `WantsKeyboard` function, line 297: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
 - `KeyIdOf` function, line 321: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
 - `EventCollector` class, line 348: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
-- `Host` class, line 428: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
+- `Host` class, line 449: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
 
 ## `shared/OkayUIImGuiMap.hpp`
 
@@ -1200,8 +1201,8 @@ Back to the [code index](../code_index.md). 83 headers, 1124 names.
 
 - `DropKeyLines` function, line 22: 'text' without its "key=..." lines (any value, either line ending). Every other line is kept as it was, each ending
 - `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
-- `LoadSecret` function, line 44: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
-- `TenorKeyFile` function, line 67: ---- the launcher's Tenor GIF key ----
+- `LoadSecret` function, line 43: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
+- `TenorKeyFile` function, line 66: ---- the launcher's Tenor GIF key ----
 
 ## `shared/ScriptIdeApp.hpp`
 

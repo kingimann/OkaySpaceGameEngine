@@ -2754,6 +2754,14 @@ if(OKAY_OWN_HTTP AND UNIX AND NOT APPLE)
     target_link_libraries(test_native_fetch PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     add_test(NAME native_fetch COMMAND test_native_fetch)
     set_tests_properties(native_fetch PROPERTIES TIMEOUT 120)
+    # The GET answer cache (okay/Platform/HttpCache.hpp: fresh hits, ETag / Last-Modified revalidation, 304, Cache-Control,
+    # offline copies, the least-recently-used size cap) over a fake network and a fake clock.
+    add_executable(test_http_cache test_http_cache.cpp)
+    target_compile_features(test_http_cache PRIVATE cxx_std_17)
+    target_compile_definitions(test_http_cache PRIVATE OKAY_OWN_HTTP=1)
+    target_include_directories(test_http_cache PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_http_cache PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME http_cache COMMAND test_http_cache)
     # PlayFab's HTTP helper through our own client against a loopback server (only a fake curl that counts its runs is on PATH there: a POST must never be re-sent).
     add_executable(test_playfab_own test_playfab_own.cpp)
     target_compile_features(test_playfab_own PRIVATE cxx_std_17)
@@ -6014,4 +6022,16 @@ if(TARGET okay::engine AND NOT WIN32)
     target_compile_features(test_download_queue PRIVATE cxx_std_17)
     add_test(NAME download_queue COMMAND test_download_queue)
     set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
+endif()
+
+# Engine C interface (okay/CApi/okay.h, engine/src/CApi, feature map 41.17): every call through the C header, the header
+# compiled as C, the engine headless, Automation by name with JSON, and the launcher's data on a temporary folder.
+if(TARGET okay_c)
+    add_executable(test_capi test_capi.cpp test_capi_header.c)
+    target_link_libraries(test_capi PRIVATE okay_c)
+    target_include_directories(test_capi PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/tests)
+    target_compile_definitions(test_capi PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    set_source_files_properties(test_capi_header.c PROPERTIES LANGUAGE C)
+    set_property(TARGET test_capi PROPERTY C_STANDARD 11)
+    add_test(NAME capi COMMAND test_capi)
 endif()

@@ -26,6 +26,8 @@
 #include "okay/Platform/Hardware.hpp"
 #include "okay/Platform/Mobile.hpp"
 #include "okay/Platform/MobileSettings.hpp"   // AndroidManifestPermissions
+#include "okay/Platform/NativeHttp.hpp"       // SetPlatformClient
+#include "okay/Platform/Account/AccountDetail.hpp"   // SetPlatformSecretStore
 #include "../AndroidAssets.hpp"
 #include <algorithm>
 #include <android/asset_manager.h>
@@ -406,6 +408,28 @@ public:
     }
     bool OpenAppSettings() override { return jni::OpenAppSettings(); }
     bool ShareText(const std::string& text, const std::string& subject) override { return jni::ShareText(text, subject); }
+    /// Android 13 (API 33) and newer show nothing without POST_NOTIFICATIONS: the first post asks for it and returns false; the
+    /// answer comes back as on_permission_result("notifications:granted"), after which the game posts again.
+    bool PostNotification(const mobile::Notification& n) override {
+        if (jni::SdkLevel() >= 33 && !jni::HasPermission("android.permission.POST_NOTIFICATIONS")) {
+            if (GetPermission(mobile::Permission::Notifications) == mobile::PermissionStatus::NotDetermined) RequestPermission(mobile::Permission::Notifications);
+            return false;
+        }
+        return jni::PostNotification(n);
+    }
+    /// Not on Android yet, and never faked: a notification that appears while the game is closed needs AlarmManager to wake a
+    /// BroadcastReceiver, which is Java code, and the app has none (android:hasCode="false"). A timer in the game would not fire
+    /// once the game is closed, so it is not offered as one.
+    bool ScheduleNotification(const mobile::Notification&, int) override { return false; }
+    bool CancelNotification(const std::string& id) override { return jni::CancelNotification(id); }
+    bool OpenUrl(const std::string& url) override { return jni::OpenUrl(url); }
+    /// The game was started from one of our notifications (a cold start: the launcher intent carries its extras): tell it once.
+    /// (A tap while the game is still running in the background brings it to the front, but NativeActivity does not pass the new
+    /// intent's extras to native code: that needs an onNewIntent override in Java, so the payload is not delivered then.)
+    void PostLaunchNotification() {
+        std::string id, payload;
+        if (jni::TakeLaunchNotification(id, payload)) mobile::PostNotificationOpened(id, payload);
+    }
     bool SetKeyboardVisible(bool visible) override {   // InputMethodManager, through the NDK's ANativeActivity_show/hideSoftInput
         ANativeActivity* a = TheApp().activity;
         if (!a) return false;
@@ -427,6 +451,7 @@ private:
 };
 AndroidServices& Services() { static AndroidServices s; return s; }
 void PostPermissionAnswers() { Services().PostAnswers(); }
+void PostLaunchNotification() { Services().PostLaunchNotification(); }
 
 // ---- The game's shipped files through AAssetManager (Paths::AssetReader) ----
 // AAssetDir lists files only, never folders, so List() answers from the packed index (assets/okay_assets.txt, AndroidAssets.hpp).
@@ -646,7 +671,10 @@ public:
             if (t == EventType::AppWillSuspend) ReleaseHeld();   // keys and touches held now never send their release
             Event e; e.type = t; e.windowId = 1; e.timestampMs = ms;
             queue_.push_back(e);
-            if (t == EventType::AppResumed) PostPermissionAnswers();   // a permission dialog pauses the activity: its answer is read on the way back
+            if (t == EventType::AppResumed) {
+                PostPermissionAnswers();    // a permission dialog pauses the activity: its answer is read on the way back
+                PostLaunchNotification();   // started from a notification: its payload, once
+            }
         }
         if (a.insetsMayChange && UpdateSafeArea()) { Event e; e.type = EventType::SafeAreaChanged; e.windowId = 1; e.timestampMs = ms; queue_.push_back(e); }
         if (a.configChanged || a.resized) {
@@ -823,6 +851,13 @@ void InstallPlatformServices(const std::string& filesDir, const std::string& cac
     Paths::SetAssetReader(&platform::AssetReaderInstance());     // shipped files from the APK's assets
     hw::SetPlatformProbe(platform::AndroidProbe);                // before the first hw::Current()
     mobile::SetServices(&platform::Services());
+    // The phone's own HTTPS and secure storage: every okay::http call (accounts, Supabase, downloads) goes through
+    // HttpURLConnection, and saved sign-ins are sealed with an AndroidKeyStore key (AndroidJni.hpp).
+    jni::RememberVm();
+    static const okay::http::PlatformClient http{"android-httpurlconnection", &jni::HttpRequestEx};
+    okay::http::SetPlatformClient(&http);
+    static const okay::account::detail::PlatformSecretStore store{&jni::KeystoreProtect, &jni::KeystoreUnprotect, nullptr, "android-keystore"};
+    okay::account::detail::SetPlatformSecretStore(&store);
 }
 void BackendOnLifecycle(const LifecycleActions& a) { if (platform::g_backend) platform::g_backend->OnLifecycle(a); }
 bool BackendOnInput(AInputEvent* e) { return platform::g_backend ? platform::g_backend->OnInput(e) : false; }

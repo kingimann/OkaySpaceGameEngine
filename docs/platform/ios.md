@@ -47,6 +47,7 @@ Every line below is marked:
 | Shell middle | `platform/ios/app/IosHost.mm`, `app/IosApp.hpp` | **[written]**; `IosApp.hpp` syntax **[Linux]** | the engine's headers |
 | Audio output | `platform/ios/app/IosAudio.mm` | **[written]**, **[device]** | AVAudioSession, Audio Unit Hosting Guide (RemoteIO) |
 | Services | `platform/ios/app/IosServices.mm` | **[written]**, **[device]** | see the file's header |
+| Phone services (`claude/mobile-services`): HTTPS, saved sign-in, notifications, links | `app/IosServices.mm` (`InstallNetAndSecrets`: the HTTP seam's platform client on `NSURLSession` with a delegate per task, waited on with a semaphore; the saved-secret store in the Keychain, `kSecClassGenericPassword`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`; `PostNotification` / `CancelNotification` on `UNUserNotificationCenter` with a `UNTimeIntervalNotificationTrigger`; the center's delegate posts a tap's payload as `on_notification_opened`; `OpenUrl`), `IosServices.hpp` (asks for the notification permission first), `app/IosHost.mm`; `-framework Security` in `CMakeLists.txt` | **[written]**, **[device]**; the pure part **[Linux]** (`ios`) | NSURLSession, NSHTTPURLResponse, NSURLError codes, Keychain Services, SecRandomCopyBytes, UNUserNotificationCenter, UNUserNotificationCenterDelegate, UIApplication openURL |
 | Header checks | `platform/ios/tests/check_ios_sources.py` (`ios_sources`) | **[Linux]** | - |
 
 ## How the pieces fit
@@ -98,6 +99,7 @@ The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second render
 
 ## Not done
 
+- Phone services (`claude/mobile-services`): not compiled here (the `claude/ios-pipeline` macOS job compiles the .mm files). `apple::InstallNotificationDelegate()` is called in `AppStart` (the scene's connection); Apple asks for the delegate before `application:didFinishLaunchingWithOptions:` returns, so `IosAppDelegate.mm` should call it there (and read `UISceneConnectionOptions.notificationResponse`) or a tap that launches the app may be missed. The per-task delegate needs iOS 15 (the default deployment target).
 - Nothing compiled with Xcode or Apple's Metal compiler; nothing run on an iPhone or iPad.
 - The engine library has no iOS build: the platform CMake (`cmake/OkayPlatform.cmake`) does not define
   `OKAY_PLATFORM_HAVE_OWN` for iOS, and the X11 / Win32 sources would have to stay out. `IosHost.mm` already defines

@@ -33,23 +33,13 @@ struct okay_ui {
     struct Cover { okay::ui2d::Tex tex = nullptr; int w = 0, h = 0; };
     std::map<std::string, Cover> covers;   // a game's cover as a texture of this window's painter, loaded once
 
-    /// The cover of the game whose scene is `scene` (CoverCandidates: beside the scene or the export's program), loaded the way
-    /// OkayConsole loads it; an empty Cover when it has none.
+    /// The cover of the game whose scene is `scene` (okaycover::LoadCoverTexture, as OkayConsole loads it); an empty Cover when
+    /// it has none.
     const Cover& CoverOf(const std::string& scene) {
         auto it = covers.find(scene);
         if (it != covers.end()) return it->second;
         Cover c;
-        std::error_code ec;
-        for (const std::filesystem::path& p : okaycover::CoverCandidates(scene)) {
-            if (!std::filesystem::exists(p, ec)) continue;
-            int w = 0, h = 0;
-            unsigned char* px = okaycover::LoadRgbaFile(p.string(), &w, &h, 1024);
-            if (!px) continue;
-            okay::platform::TextureDesc d; d.width = w; d.height = h; d.scale = okay::platform::ScaleMode::Linear;
-            c.tex = painter->CreateTexture(d, px); c.w = w; c.h = h;
-            std::free(px);
-            break;
-        }
+        c.tex = okaycover::LoadCoverTexture(*painter, scene, &c.w, &c.h);
         return covers.emplace(scene, c).first->second;
     }
 };

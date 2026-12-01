@@ -4,7 +4,7 @@
 //! editor, with the editor's undo history. No editing is written again here. The full touch editor (the scene view, the
 //! inspector) is a later round.
 
-use crate::{json_string, Engine, Result};
+use crate::{json_string, Engine, Icon, Result};
 use std::path::{Path, PathBuf};
 
 /// One object in the list.
@@ -14,6 +14,36 @@ pub struct Row {
     pub name: String,
     /// How deep below the scene's top it is (0 = a root object).
     pub depth: usize,
+    /// Its type icon in the list, from its components ([`kind_icon`]).
+    pub icon: Icon,
+}
+
+/// An object's type icon from its components' names (the editor's Hierarchy picks the same way: the first match wins):
+/// camera, light, sound, text, sprite, a mesh (a sphere when its mesh says so); an object with children and nothing else is a
+/// folder; anything else is an empty object.
+pub fn kind_icon(components: &[String], has_children: bool, name: &str) -> Icon {
+    let has = |w: &str| components.iter().any(|c| c.to_ascii_lowercase().contains(w));
+    if has("camera") {
+        Icon::Camera
+    } else if has("light") {
+        Icon::Light
+    } else if has("audio") || has("sound") {
+        Icon::Audio
+    } else if has("text") {
+        Icon::Text
+    } else if has("sprite") {
+        Icon::Sprite
+    } else if has("mesh") || has("renderer") {
+        if name.to_ascii_lowercase().contains("sphere") {
+            Icon::Sphere
+        } else {
+            Icon::Cube
+        }
+    } else if has_children {
+        Icon::Folder
+    } else {
+        Icon::Empty
+    }
 }
 
 /// The kinds "Add" offers (object.create's own names).
@@ -132,7 +162,15 @@ fn flatten(a: &crate::Answer, path: &str, depth: usize, out: &mut Vec<Row>) {
         let at = format!("{}.{}", path, i);
         let Some(id) = a.text(&format!("{}.id", at)) else { break };
         let name = a.text(&format!("{}.name", at)).unwrap_or_default();
-        out.push(Row { id, name, depth });
+        let mut components = Vec::new();
+        while let Some(c) = a.text(&format!("{}.components.{}", at, components.len())) {
+            // a component is a name, or an object with its type
+            let c = a.text(&format!("{}.components.{}.type", at, components.len())).unwrap_or(c);
+            components.push(c);
+        }
+        let has_children = a.text(&format!("{}.children.0.id", at)).is_some();
+        let icon = kind_icon(&components, has_children, &name);
+        out.push(Row { id, name, depth, icon });
         flatten(a, &format!("{}.children", at), depth + 1, out);
     }
 }
@@ -151,6 +189,25 @@ mod tests {
         flatten(&a, "data.objects", 0, &mut rows);
         let got: Vec<(&str, usize)> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
         assert_eq!(got, [("Root", 0), ("Child", 1), ("Other", 0)]);
+        assert_eq!(rows[0].icon, Icon::Folder);
+        assert_eq!(rows[1].icon, Icon::Empty);
+    }
+
+    #[test]
+    fn type_icons_from_components() {
+        let a = Answer {
+            json: r#"{"ok":true,"data":{"objects":[{"id":"a","name":"Main Camera","components":["Transform","Camera"],"children":[]},{"id":"b","name":"Ball","components":[{"type":"MeshRenderer"}],"children":[]}]}}"#.into(),
+        };
+        let mut rows = Vec::new();
+        flatten(&a, "data.objects", 0, &mut rows);
+        assert_eq!(rows[0].icon, Icon::Camera);
+        assert_eq!(rows[1].icon, Icon::Cube);
+        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(kind_icon(&c(&["Transform", "MeshRenderer"]), false, "Sphere"), Icon::Sphere);
+        assert_eq!(kind_icon(&c(&["PointLight"]), false, "x"), Icon::Light);
+        assert_eq!(kind_icon(&c(&["AudioSource"]), false, "x"), Icon::Audio);
+        assert_eq!(kind_icon(&c(&["Transform"]), true, "x"), Icon::Folder);
+        assert_eq!(kind_icon(&c(&["Transform"]), false, "x"), Icon::Empty);
     }
 
     #[test]

@@ -6,6 +6,112 @@ use std::os::raw::{c_float, c_int, c_void};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 
+/// A colour packed as OkayUI takes it: 0xAABBGGRR (bytes R, G, B, A in memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Rgba(pub u32);
+
+impl Rgba {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+        Rgba::rgba(r, g, b, 255)
+    }
+    #[allow(clippy::self_named_constructors)]
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+        Rgba((r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | ((a as u32) << 24))
+    }
+    pub fn parts(self) -> (u8, u8, u8, u8) {
+        (self.0 as u8, (self.0 >> 8) as u8, (self.0 >> 16) as u8, (self.0 >> 24) as u8)
+    }
+    /// The same colour with alpha `a` (0..1 of its own).
+    pub fn alpha(self, a: f32) -> Rgba {
+        let (r, g, b, al) = self.parts();
+        Rgba::rgba(r, g, b, (al as f32 * a.clamp(0.0, 1.0)).round() as u8)
+    }
+    /// `t` of the way from this colour to `o` (alpha too).
+    pub fn mix(self, o: Rgba, t: f32) -> Rgba {
+        let t = t.clamp(0.0, 1.0);
+        let (a, b) = (self.parts(), o.parts());
+        let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Rgba::rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
+    }
+}
+
+/// The design's colours by name (okay_ui_color): the person's design, as the launcher and the editor draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum DesignColor {
+    Page = 0,
+    Surface,
+    Elevated,
+    Sunken,
+    Control,
+    ControlHover,
+    ControlPressed,
+    Field,
+    Line,
+    Text,
+    TextDim,
+    TextFaint,
+    Accent,
+    AccentHover,
+    OnAccent,
+    Success,
+    Warning,
+    Danger,
+    Selection,
+    Ink,
+}
+
+/// The shared drawn icons (okay_ui_icon; shared/HierarchyPanelModel.hpp draws them for the editor and the app).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Icon {
+    Home = 0,
+    Gamepad,
+    Folder,
+    Pencil,
+    Person,
+    Friends,
+    Plus,
+    Play,
+    Gear,
+    Bell,
+    Search,
+    ChevronLeft,
+    ChevronRight,
+    Undo,
+    Redo,
+    Trash,
+    Save,
+    Info,
+    SignOut,
+    Device,
+    Check,
+    Close,
+    Sparkle,
+    ArrowUp,
+    Cube,
+    Sphere,
+    Camera,
+    Empty,
+    Sprite,
+    Light,
+    Audio,
+    Text,
+    Refresh,
+    More,
+    External,
+}
+
+/// What a hit area saw this frame (okay_ui_hit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hit {
+    /// Tapped or clicked (released over it; a drag that scrolled is not a tap).
+    pub pressed: bool,
+    pub hovered: bool,
+    /// Held down now.
+    pub held: bool,
+}
+
 /// A window with OkayUI over it. Dropping it closes the window.
 pub struct Ui {
     ptr: *mut ffi::okay_ui,
@@ -104,10 +210,22 @@ impl Ui {
         check(unsafe { ffi::okay_ui_save_png(self.ptr, p.as_ptr()) })
     }
 
+    /// Lay the window out as a phone with these insets (points: left, top, right, bottom), over what the platform says.
+    pub fn set_safe_area(&mut self, insets: [f32; 4]) {
+        unsafe { ffi::okay_ui_set_safe_area(insets[0], insets[1], insets[2], insets[3]) }
+    }
+
     pub fn set_title(&mut self, title: &str) {
         let t = cstr(title);
         unsafe { ffi::okay_ui_set_title(self.ptr, t.as_ptr()) }
     }
+}
+
+/// The OkaySpace app icon (`icon` true: the ringed planet, square and opaque) or the launch screen (false: the app's page colour
+/// with the icon centred) as a `width` x `height` PNG file (okay_ui_write_app_icon_png), for the iOS and Android packers.
+pub fn write_app_icon_png(path: &Path, width: i32, height: i32, icon: bool) -> Result<()> {
+    let p = cstr(&path.to_string_lossy());
+    check(unsafe { ffi::okay_ui_write_app_icon_png(p.as_ptr(), width, height, icon as c_int) })
 }
 
 impl Drop for Ui {
@@ -122,6 +240,15 @@ impl Frame {
     pub fn panel<F: FnOnce(&mut Frame)>(&mut self, id: &str, x: f32, y: f32, w: f32, h: f32, raised: bool, body: F) {
         let i = cstr(id);
         if unsafe { ffi::okay_ui_panel_begin(i.as_ptr(), x, y, w, h, raised as c_int) } == 1 {
+            body(self);
+        }
+        unsafe { ffi::okay_ui_panel_end() };
+    }
+    /// A panel over the ones drawn before it, filled with `fill` (any alpha: the dim behind a sheet). `body` draws inside it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layer<F: FnOnce(&mut Frame)>(&mut self, id: &str, x: f32, y: f32, w: f32, h: f32, fill: Rgba, body: F) {
+        let i = cstr(id);
+        if unsafe { ffi::okay_ui_layer_begin(i.as_ptr(), x, y, w, h, fill.0) } == 1 {
             body(self);
         }
         unsafe { ffi::okay_ui_panel_end() };
@@ -198,6 +325,10 @@ impl Frame {
         let p = |c: &Option<std::ffi::CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         unsafe { ffi::okay_ui_card(i.as_ptr(), t.as_ptr(), p(&l), p(&a), art_h, p(&b)) == 1 }
     }
+    /// The next [`Frame::input`]'s width (once).
+    pub fn next_width(&mut self, w: f32) {
+        unsafe { ffi::okay_ui_next_width(w) }
+    }
     /// A text box the width of the column; `id` ("##email") keeps boxes apart, `hint` shows while it is empty and `password`
     /// shows dots. True on a frame the text changed.
     pub fn input(&mut self, id: &str, hint: &str, b: &mut TextBox, password: bool) -> bool {
@@ -230,5 +361,154 @@ impl Frame {
         } else {
             None
         }
+    }
+
+    // ---- drawing your own widgets (screen points) ----------------------------------------------------------------------------
+
+    /// A colour of the design in force.
+    pub fn color(&self, c: DesignColor) -> Rgba {
+        Rgba(unsafe { ffi::okay_ui_color(c as c_int) })
+    }
+    /// Where the next item goes.
+    pub fn cursor(&self) -> (f32, f32) {
+        let (mut x, mut y) = (0.0, 0.0);
+        unsafe { ffi::okay_ui_cursor(&mut x, &mut y) };
+        (x, y)
+    }
+    pub fn set_cursor(&mut self, x: f32, y: f32) {
+        unsafe { ffi::okay_ui_set_cursor(x, y) }
+    }
+    /// The room left in the panel or scrolling area.
+    pub fn avail(&self) -> (f32, f32) {
+        let (mut w, mut h) = (0.0, 0.0);
+        unsafe { ffi::okay_ui_avail(&mut w, &mut h) };
+        (w, h)
+    }
+    /// An empty `w` x `h` item at the cursor: the layout (and the scroll height) moves past it.
+    pub fn reserve(&mut self, w: f32, h: f32) {
+        unsafe { ffi::okay_ui_reserve(w, h) }
+    }
+    /// A touch target over (x, y, w, h) that does not move the layout.
+    pub fn hit(&mut self, id: &str, x: f32, y: f32, w: f32, h: f32) -> Hit {
+        let i = cstr(id);
+        let r = unsafe { ffi::okay_ui_hit(i.as_ptr(), x, y, w, h) };
+        Hit { pressed: r & ffi::OKAY_UI_HIT_PRESSED != 0, hovered: r & ffi::OKAY_UI_HIT_HOVERED != 0, held: r & ffi::OKAY_UI_HIT_HELD != 0 }
+    }
+    pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba, radius: f32) {
+        unsafe { ffi::okay_ui_rect(x, y, w, h, c.0, radius, 0.0) }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba, radius: f32, thickness: f32) {
+        unsafe { ffi::okay_ui_rect(x, y, w, h, c.0, radius, thickness.max(0.5)) }
+    }
+    /// A top-to-bottom gradient (square corners).
+    pub fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, top: Rgba, bottom: Rgba) {
+        unsafe { ffi::okay_ui_gradient(x, y, w, h, top.0, bottom.0) }
+    }
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, c: Rgba) {
+        unsafe { ffi::okay_ui_circle(cx, cy, r, c.0, 0.0) }
+    }
+    pub fn stroke_circle(&mut self, cx: f32, cy: f32, r: f32, c: Rgba, thickness: f32) {
+        unsafe { ffi::okay_ui_circle(cx, cy, r, c.0, thickness.max(0.5)) }
+    }
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgba, thickness: f32) {
+        unsafe { ffi::okay_ui_line(x0, y0, x1, y1, c.0, thickness) }
+    }
+    /// One line of text with its top-left at (x, y), `size` points tall (0 = the body size).
+    pub fn draw_text(&mut self, x: f32, y: f32, s: &str, c: Rgba, size: f32) {
+        let t = cstr(s);
+        unsafe { ffi::okay_ui_draw_text(x, y, t.as_ptr(), c.0, size) }
+    }
+    /// The width and height of one line of `s` at `size`.
+    pub fn measure(&self, s: &str, size: f32) -> (f32, f32) {
+        let t = cstr(s);
+        let (mut w, mut h) = (0.0, 0.0);
+        unsafe { ffi::okay_ui_measure(t.as_ptr(), size, &mut w, &mut h) };
+        (w, h)
+    }
+    pub fn font_size(&self) -> f32 {
+        unsafe { ffi::okay_ui_font_size() }
+    }
+    pub fn icon(&mut self, icon: Icon, cx: f32, cy: f32, size: f32, c: Rgba) {
+        unsafe { ffi::okay_ui_icon(icon as c_int, cx, cy, size, c.0) }
+    }
+    /// The OkaySpace mark (the splash's cube) in the accent's shades.
+    pub fn mark(&mut self, cx: f32, cy: f32, size: f32) {
+        unsafe { ffi::okay_ui_mark(cx, cy, size) }
+    }
+    /// A game's cover (`art` = its scene path), or the launcher's no-cover art in the game's colour.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cover(&mut self, art: &str, title: &str, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+        let (a, t) = (cstr(art), cstr(title));
+        unsafe { ffi::okay_ui_cover(a.as_ptr(), t.as_ptr(), x, y, w, h, radius) }
+    }
+    /// Draw `body` cut to (x, y, w, h).
+    pub fn clipped<F: FnOnce(&mut Frame)>(&mut self, x: f32, y: f32, w: f32, h: f32, body: F) {
+        unsafe { ffi::okay_ui_clip_push(x, y, w, h) };
+        body(self);
+        unsafe { ffi::okay_ui_clip_pop() };
+    }
+    /// Seconds on OkayUI's clock.
+    pub fn time(&self) -> f64 {
+        unsafe { ffi::okay_ui_time() }
+    }
+    /// The mouse or the first finger, and whether it is down.
+    pub fn pointer(&self) -> (f32, f32, bool) {
+        let (mut x, mut y) = (0.0, 0.0);
+        let down = unsafe { ffi::okay_ui_pointer(&mut x, &mut y) } == 1;
+        (x, y, down)
+    }
+    /// How far the scrolling area being drawn is scrolled.
+    pub fn scroll_y(&self) -> f32 {
+        unsafe { ffi::okay_ui_scroll_y() }
+    }
+    pub fn set_scroll_y(&mut self, y: f32) {
+        unsafe { ffi::okay_ui_set_scroll_y(y) }
+    }
+    /// The safe area's insets (left, top, right, bottom) in points.
+    pub fn safe_area(&self) -> [f32; 4] {
+        let mut v = [0.0f32; 4];
+        let [a, b, c, d] = &mut v;
+        unsafe { ffi::okay_ui_safe_area(a, b, c, d) };
+        v
+    }
+    /// A short buzz on a phone (0 light, 1 success, 2 warning); false where there is none.
+    pub fn haptic(&mut self, kind: i32) -> bool {
+        unsafe { ffi::okay_ui_haptic(kind) == 1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_pack_as_okayui_takes_them() {
+        let c = Rgba::rgb(110, 96, 240);
+        assert_eq!(c.0, 0xFFF0_606E);
+        assert_eq!(c.parts(), (110, 96, 240, 255));
+        assert_eq!(c.alpha(0.5).parts().3, 128);
+        assert_eq!(Rgba::rgb(0, 0, 0).mix(Rgba::rgb(200, 100, 50), 0.5).parts(), (100, 50, 25, 255));
+        assert_eq!(c.mix(Rgba::rgb(0, 0, 0), 2.0), Rgba::rgb(0, 0, 0)); // clamped
+    }
+
+    #[test]
+    fn icon_numbers_match_the_header() {
+        // OKAY_UI_ICON_EXTERNAL is 34 and OKAY_UI_ICON_COUNT 35 in okay.h
+        assert_eq!(Icon::External as i32, 34);
+        assert_eq!(Icon::Cube as i32, 24);
+        assert_eq!(DesignColor::Ink as i32, 19);
+    }
+
+    #[test]
+    fn the_app_icon_as_a_png() {
+        let dir = std::env::temp_dir().join(format!("okay_ui_icon_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("icon.png");
+        write_app_icon_png(&p, 120, 120, true).unwrap();
+        assert_eq!(&std::fs::read(&p).unwrap()[..4], b"\x89PNG");
+        assert!(write_app_icon_png(&p, 120, 60, true).is_err()); // an icon is square
+        write_app_icon_png(&dir.join("launch.png"), 390, 844, false).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

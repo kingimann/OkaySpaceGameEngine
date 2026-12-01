@@ -161,6 +161,14 @@ impl Nav {
             s => SECTIONS.iter().find(|(x, _)| *x == s).map(|(_, n)| *n).unwrap_or(""),
         }
     }
+    /// The title of the page Back goes to (the one under the top), for the Back button's words.
+    pub fn parent_title(&self) -> &'static str {
+        if self.stack.len() > 1 {
+            self.stack[self.stack.len() - 2].title()
+        } else {
+            ""
+        }
+    }
     pub fn section_index(&self) -> usize {
         SECTIONS.iter().position(|(s, _)| *s == self.section).unwrap_or(0)
     }
@@ -188,6 +196,7 @@ mod tests {
         assert_eq!((n.section, n.page(), n.title()), (Section::Profile, ProfilePage::Settings, "Settings"));
         n.open(ProfilePage::Delete);
         assert!(n.can_go_back());
+        assert_eq!(n.parent_title(), "Settings");
         n.open(ProfilePage::Delete); // the page on top again: nothing changes
         assert!(n.back());
         assert_eq!(n.page(), ProfilePage::Settings);

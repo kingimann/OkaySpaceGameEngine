@@ -42,6 +42,9 @@ bool write_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
 // from g++" with exit code 0, found in the Round 30 full suite and reproduced with two runs started 5 seconds apart).
 const std::string kDir = "/tmp/okayms-el-" + std::to_string(static_cast<long>(getpid()));
 
+// The import libraries the programs are linked with (implib/<name>.def).
+const char* const kImportLibs[] = {"kernel32", "bcrypt", "winhttp", "advapi32", "crypt32"};
+
 // The C runtime as a static library, and the kernel32 imports it and the programs use.
 bool build_runtime(Tally& tally, const std::string& cl, const std::string& root) {
     const std::string rt = root + "/tools/okayms/runtime";
@@ -77,55 +80,21 @@ bool build_runtime(Tally& tally, const std::string& cl, const std::string& root)
     }
     const auto lib = okayms::write_archive(archive);
     CHECK(tally, lib.ok() && write_bytes(std::string(kDir) + "/okayrt.lib", lib.value));
-    okayms::Archive kernel;
-    for (const char* name : {"ExitProcess", "GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "HeapFree", "GetCommandLineA",
-                             "QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimeAsFileTime",
-                             "CreateThread", "WaitForSingleObject", "CloseHandle",
-                             // Round 36: the engine's lock (CoreThreads.hpp) in StringId.cpp
-                             "InitializeCriticalSection", "EnterCriticalSection", "LeaveCriticalSection",
-                             "DeleteCriticalSection",
-                             // Round 40: getenv (runtime/env.c)
-                             "GetEnvironmentVariableA",
-                             // Round 41: the file streams (runtime/file.c) and the engine tests' std::thread
-                             "CreateFileA", "ReadFile", "SetFilePointerEx", "AcquireSRWLockExclusive",
-                             "ReleaseSRWLockExclusive", "TryAcquireSRWLockExclusive", "SleepConditionVariableSRW",
-                             "WakeConditionVariable", "WakeAllConditionVariable", "GetCurrentThreadId", "Sleep",
-                             "SwitchToThread", "GetSystemInfo",
-                             // Round 42: runtime/fs.cpp, stdio.c and time.c
-                             "GetFileAttributesExW", "CreateDirectoryW", "RemoveDirectoryW", "DeleteFileW", "MoveFileExW",
-                             "CopyFileW", "GetFullPathNameW", "GetCurrentDirectoryW", "SetCurrentDirectoryW", "GetTempPathW",
-                             "FindFirstFileW", "FindNextFileW", "FindClose", "CreateFileW", "SetFileTime",
-                             "SetFileAttributesW", "CreateHardLinkW", "GetDiskFreeSpaceExW", "GetLastError",
-                             "FlushFileBuffers", "FileTimeToLocalFileTime", "LocalFileTimeToFileTime",
-                             "GetTimeZoneInformation", "CreateProcessA", "GetExitCodeProcess",
-                             // Round 42: Core/Jobs.cpp's waits
-                             "SleepConditionVariableCS", "InitializeConditionVariable",
-                             // Round 44: _putenv_s (runtime/putenv.c) and the engine tests' LoadLibraryW / GetProcAddress
-                             "SetEnvironmentVariableA", "LoadLibraryW", "GetProcAddress", "FreeLibrary",
-                             // Round 45: runtime/fs_links.cpp (symbolic links, canonical and weakly_canonical)
-                             "CreateSymbolicLinkW", "GetFinalPathNameByHandleW"}) {
-        okayms::ArchiveMember member;
-        member.name = name;
-        member.is_import = true;
-        member.import.symbol = name;
-        member.import.dll = "kernel32.dll";
-        kernel.members.push_back(member);
+    // The import libraries (Round 46: from the module-definition files in tools/okayms/implib, made by okay-lib; before,
+    // kernel32's and bcrypt's lists were written here). winhttp, advapi32 and crypt32 joined them for the engine tests that
+    // reach the network client and the account code (tests/test_account_data.cpp and others).
+    bool imports_ok = true;
+    for (const char* dll : kImportLibs) {
+        const int rc = run(root + "/tools/okayms/build/okay-lib /DEF:" + root + "/tools/okayms/implib/" + dll + ".def /OUT:" +
+                               kDir + "/" + dll + ".lib",
+                           kDir + "/implib.log");
+        CHECK(tally, rc == 0);
+        if (rc != 0) {
+            std::fprintf(stderr, "%s\n", slurp(kDir + "/implib.log").c_str());
+            imports_ok = false;
+        }
     }
-    const auto kbytes = okayms::write_archive(kernel);
-    CHECK(tally, kbytes.ok() && write_bytes(std::string(kDir) + "/kernel32.lib", kbytes.value));
-    // Round 42: bcrypt.dll's random source, which okay-ms's std::random_device reads (tests/test_dataasset_file_appears).
-    okayms::Archive bcrypt;
-    {
-        okayms::ArchiveMember member;
-        member.name = "BCryptGenRandom";
-        member.is_import = true;
-        member.import.symbol = "BCryptGenRandom";
-        member.import.dll = "bcrypt.dll";
-        bcrypt.members.push_back(member);
-    }
-    const auto bbytes = okayms::write_archive(bcrypt);
-    CHECK(tally, bbytes.ok() && write_bytes(std::string(kDir) + "/bcrypt.lib", bbytes.value));
-    return lib.ok() && kbytes.ok() && bbytes.ok();
+    return lib.ok() && imports_ok;
 }
 
 struct Program {
@@ -145,7 +114,30 @@ struct Program {
     // Round 44: only standard output is compared (a test that writes to both streams: MinGW's library keeps std::cout's
     // text until the end and okay-ms's does not, so the two streams interleave differently when both go to one file).
     bool stdout_only = false;
+    // Round 46: a line the test prints when it skips cases the system cannot run (test_path_safety's symbolic links).
+    // MinGW's library never makes links; okay-ms's runtime makes them where the system does (okay-winrun from its round
+    // 7; Wine 9 does not). When only the g++ build printed this line, the okay-ms build ran the extra cases: the line
+    // and both "N checks, M failures" lines are left out of the comparison, and the okay-ms build must still report
+    // 0 failures, so a failing extra case still fails (its FAIL line is in the compared text too).
+    std::string skip_marker{};
+    // Round 46: the test prints the framework's "N checks, M failures" line (tests/test_framework.hpp). False for a test
+    // with its own output (test_bmp_writer prints "bmp_writer OK"): then the exit code and the equal text are the checks.
+    bool summary = true;
 };
+
+// The text without the test framework's "N checks, M failures" summary line.
+std::string drop_summary(const std::string& text) {
+    std::string out;
+    size_t from = 0;
+    while (from < text.size()) {
+        size_t end = text.find('\n', from);
+        end = end == std::string::npos ? text.size() : end + 1;
+        const std::string line = text.substr(from, end - from);
+        if (!(line.find(" checks, ") != std::string::npos && line.find(" failures") != std::string::npos)) out += line;
+        from = end;
+    }
+    return out;
+}
 
 // The text without the lines that hold `marker` (none taken out when it is empty).
 std::string drop_lines(const std::string& text, const std::string& marker) {
@@ -192,7 +184,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         const int built = run(std::string("x86_64-w64-mingw32-g++ -static -O2 -w ") +
                                   (program.gpp_exceptions ? "" : "-fno-exceptions ") + "-fno-rtti -std=c++17 -I" + root +
                                   "/tools/okayms/linktests -I" + root + "/engine/include -I" + root + "/engine/src -I" + root +
-                                  "/shared -I" + root + "/tests -o " + exe + " " + sources + " -lbcrypt",
+                                  "/shared -I" + root + "/tests -o " + exe + " " + sources + " -lbcrypt -lwinhttp -ladvapi32 -lcrypt32",
                               dir + "/" + program.name + "-gpp.log");
         CHECK(tally, built == 0);
         if (built == 0) {
@@ -200,7 +192,7 @@ void check_program(Tally& tally, const std::string& root, const Program& program
             reference_text =
                 drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
             CHECK(tally, code == 0);
-            CHECK(tally, reference_text.find(" 0 failures") != std::string::npos);
+            CHECK(tally, !program.summary || reference_text.find(" 0 failures") != std::string::npos);
             if (code != 0) std::fprintf(stderr, "  %s: g++ exit %d\n%s\n", program.name, code, reference_text.c_str());
             have_reference = true;
         } else {
@@ -227,8 +219,9 @@ void check_program(Tally& tally, const std::string& root, const Program& program
         }
         if (!ok) continue;
         const std::string exe = dir + "/" + program.name + "-ok" + std::to_string(level) + ".exe";
-        const int linked = run(cl + " /ENTRY:mainCRTStartup /Fe" + exe + objects + " " + dir + "/okayrt.lib " + dir +
-                                   "/kernel32.lib " + dir + "/bcrypt.lib",
+        std::string import_libs;
+        for (const char* dll : kImportLibs) import_libs += " " + dir + "/" + dll + ".lib";
+        const int linked = run(cl + " /ENTRY:mainCRTStartup /Fe" + exe + objects + " " + dir + "/okayrt.lib" + import_libs,
                                dir + "/" + program.name + ".link.log");
         CHECK(tally, linked == 0);
         if (linked != 0) {
@@ -240,7 +233,15 @@ void check_program(Tally& tally, const std::string& root, const Program& program
             drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
         CHECK(tally, code == 0);
         if (code != 0) std::fprintf(stderr, "  %s /O%d: exit %d\n%s\n", program.name, level, code, text.c_str());
-        if (have_reference) {
+        if (have_reference && !program.skip_marker.empty() && reference_text.find(program.skip_marker) != std::string::npos &&
+            text.find(program.skip_marker) == std::string::npos) {
+            const std::string ref = drop_summary(drop_lines(reference_text, program.skip_marker));
+            const std::string own = drop_summary(text);
+            CHECK(tally, own == ref && text.find(" 0 failures") != std::string::npos);
+            if (own != ref || text.find(" 0 failures") == std::string::npos)
+                std::fprintf(stderr, "  %s /O%d: output differs from g++ (link cases run by okay-ms only)\n--- okay-cl\n%s--- g++\n%s",
+                             program.name, level, text.c_str(), reference_text.c_str());
+        } else if (have_reference) {
             CHECK(tally, text == reference_text);
             if (text != reference_text)
                 std::fprintf(stderr, "  %s /O%d: output differs from g++\n--- okay-cl\n%s--- g++\n%s", program.name, level,
@@ -360,7 +361,11 @@ int main(int argc, char** argv) {
         // readers (sscanf without std::, atol; the chat test found the range-for record bug and the public-name test the
         // missing string::erase(iterator), r45 found_while_linking).
         check_program(tally, root, {"link_round45", {}, true});
-        check_program(tally, root, {"link_path_safety", {}, true, "tests/test_path_safety.cpp"});
+        {
+            Program paths{"link_path_safety", {}, true, "tests/test_path_safety.cpp"};
+            paths.skip_marker = "symbolic links not available here";
+            check_program(tally, root, paths);
+        }
         check_program(tally, root, {"link_friends_json", {}, true, "tests/test_friends_json.cpp"});
         check_program(tally, root, {"link_member_moderation", {}, true, "tests/test_member_moderation.cpp"});
         check_program(tally, root, {"link_chat_json", {}, true, "tests/test_chat_json.cpp"});
@@ -375,6 +380,20 @@ int main(int argc, char** argv) {
                               "vehicle_seat_fit"}) {
             const std::string name = std::string("link_") + t;
             check_program(tally, root, {name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"});
+        }
+        // Round 46: directory iterators that close their search, string::insert(p, n, c) and strings that do not
+        // allocate when empty (link_round46), then ten more of the engine's unit tests, unchanged: the four Round 45
+        // found failing (wind_field at /O2: the inliner's `d += f(x)`; lightmap: namespace-scope auto lambdas;
+        // project_list: a range for left by a return kept a directory search open; user_reports: its crash at exit was
+        // not seen again) and six more from a scan of the tests that need no engine source (account_data needs the
+        // winhttp, advapi32 and crypt32 import libraries of implib/).
+        check_program(tally, root, {"link_round46", {}, true});
+        for (const char* t : {"wind_field", "lightmap", "project_list", "user_reports", "account_data", "bmp_writer",
+                              "platform_bmp_writer", "official_game", "official_publish", "project_delete"}) {
+            const std::string name = std::string("link_") + t;
+            Program p{name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"};
+            p.summary = std::string(t).find("bmp_writer") == std::string::npos;
+            check_program(tally, root, p);
         }
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.

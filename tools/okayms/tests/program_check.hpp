@@ -28,8 +28,20 @@ inline int run_shell(const std::string& cmd) {
 }
 
 // TMPDIR is left out: Wine 9 crashed at start in a sandbox with it set ("free(): invalid pointer", 2026-11-23).
+// A run that does not exit 0 and wrote to stderr prints that text (Wine's own messages included): Wine itself exits 1 when
+// it cannot start a program ("Application could not be started", a missing or half-written file), which is also what
+// CK(1) returns. Round 46 saw one unexplained exit 1 in about 11,000 runs of one program; the next one shows which.
+// Only a report: the exit code is returned and checked as before.
 inline int wine_exit(const std::string& exe) {
-    return run_shell("env -u TMPDIR WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 60 wine " + exe + " >/dev/null 2>&1");
+    const std::string err = exe + ".stderr";
+    const int code = run_shell("env -u TMPDIR WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 60 wine " + exe + " >/dev/null 2>" + err);
+    if (code != 0) {
+        std::ifstream in(err.c_str(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!text.empty()) std::fprintf(stderr, "  %s exited %d; its stderr: %s\n", exe.c_str(), code, text.substr(0, 2000).c_str());
+    }
+    std::remove(err.c_str());
+    return code;
 }
 
 inline bool write_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {

@@ -255,3 +255,16 @@ char *__okay_dyncast_ref(char *p, long *target) {
     }
     return r;
 }
+
+/* A copy of a class whose copy constructor is deleted, in code okay-cc made for a class or a
+ * template instance that the program does use after all ([class.copy.ctor] p6, p10): g++ refuses
+ * such a program; here it stops when the copy runs. */
+void __okay_deleted_copy(char *cls) {
+    char *msg;
+    msg = "okay-cc: copy of a class whose copy constructor is deleted: ";
+    write(2, msg, (int)strlen(msg));
+    write(2, cls, (int)strlen(cls));
+    write(2, "\n", 1);
+    syscall(62, syscall(39, 0, 0, 0), 6, 0); /* SIGABRT on this process (kill 62, getpid 39) */
+    syscall(60, 134, 0, 0);
+}

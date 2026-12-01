@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1501) - #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`
+Last updated: 2026-12-01 (after #1503) - OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -45,6 +45,10 @@ when one is done and we take it off.
    - OkayGuard (anti-cheat) D2 to D9 and D11 (ban scope per game, retention 90 days, children's mode on, ...): defaults in
      [okay_anticheat.md section 9](docs/online/okay_anticheat.md#9-owner-decisions).
    - Later, yours: Windows code signing, a privacy text check by a lawyer, a patent check before anti-cheat goes wide.
+7. **Deploy OkayGateway** (our own API gateway: checked admin actions, developer API keys, rate limits, a security log;
+   branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
+   deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
+   chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
 
 ## Works today (try it)
 
@@ -76,8 +80,8 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 
 | What | How far | Next |
 |---|---|---|
-| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 45: 536 of 541 engine files compile; 264 of 409 engine unit tests compile, 43 linked and run | test_jobs still needs a bigger stack than 1 MB; wrong code at /O2 in test_wind_field; link more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
-| OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 41 (branch `claude2/okaycc-41`): 543 of 544 engine files compile; of 272 pure-logic engine unit tests, 139 link and run and 118 match g++ (round 40: 84); not in the build | the 21 tests that still run differently, more tests compiling ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
+| OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 46 (branch `claude2/okayms-46`): 540 of 544 engine files compile; 53 engine unit tests linked and run with output equal to g++'s; the whole okay-ms suite exits 0 (95 programs, 7,856 checks) | test_jobs still needs a bigger stack than 1 MB; eleven more engine tests link but differ; link more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
+| OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 42 (branch `claude2/okaycc-42`): 548 of 549 engine files compile; of 275 pure-logic engine unit tests, 155 match g++ (round 41, measured the same day: 123) and 43 do not compile (was 91); nine silent wrong-code fixes; not in the build | the 32 tests that run differently (most time out or crash), 43 that do not compile ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |
 | OkayWinRun (`okay-winrun`, our own Wine replacement, a developer tool) | round 7 (branch `claude2/okay-winrun-7`, not merged): file sharing, locks, links and the Restart Manager; OkayInstaller's tests give Wine's output; the editor runs (round 6); 495 of 1,094 engine tests run (round 6; round 7 ran 40 more and stopped early) | the launcher, Direct3D 11, about 560 engine tests, sharing between processes ([okay_winrun.md](docs/platform/okay_winrun.md)) |
 | OkayVM (the script VM: OkayScript saved as bytecode files) | rounds 1-2 of 5 in PR #1443 (not merged) | debugger, precompiled scripts in games ([infrastructure_plan.md](docs/engine/infrastructure_plan.md)) |
@@ -91,6 +95,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
 | Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
+| OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |

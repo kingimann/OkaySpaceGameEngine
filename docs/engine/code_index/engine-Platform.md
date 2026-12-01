@@ -44,12 +44,12 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 
 ## `engine/include/okay/Platform/Admin.hpp`
 
-- `AdminUser` struct, line 21
-- `AdminBan` struct, line 29
-- `AdminLogEntry` struct, line 30
-- `AdminStats` struct, line 31
-- `MyBanInfo` struct, line 35
-- `Admin` class, line 37
+- `AdminUser` struct, line 30
+- `AdminBan` struct, line 38
+- `AdminLogEntry` struct, line 39
+- `AdminStats` struct, line 40
+- `MyBanInfo` struct, line 44
+- `Admin` class, line 46
 
 ## `engine/include/okay/Platform/BlockList.hpp`
 
@@ -92,12 +92,12 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 
 ## `engine/include/okay/Platform/Forums.hpp`
 
-- `ForumThread` struct, line 17
-- `ForumSection` struct, line 28: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
-- `ForumMember` struct, line 34
-- `ForumBan` struct, line 35
-- `ForumPost` struct, line 36
-- `Forums` class, line 41
+- `ForumThread` struct, line 18
+- `ForumSection` struct, line 29: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
+- `ForumMember` struct, line 35
+- `ForumBan` struct, line 36
+- `ForumPost` struct, line 37
+- `Forums` class, line 42
 
 ## `engine/include/okay/Platform/Friends.hpp`
 

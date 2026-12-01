@@ -62,6 +62,16 @@ public:
         pair<__tree_node<K, V> *, bool> r = __t.insertValue(kv);
         return pair<iterator, bool>(iterator(r.first, &__t.__root), r.second);
     }
+    // insert(P&&) ([map.modifiers] p3): a pair of another type (make_pair(k, std::move(p))) is
+    // moved into a value_type first
+    template <typename A, typename B>
+    pair<iterator, bool> insert(pair<A, B> &&p) {
+        return insert(value_type(std::move(p.first), std::move(p.second)));
+    }
+    pair<iterator, bool> insert(value_type &&kv) {
+        pair<__tree_node<K, V> *, bool> r = __t.insertMoved(std::move(kv));
+        return pair<iterator, bool>(iterator(r.first, &__t.__root), r.second);
+    }
     // a.insert(i, j) ([associative.reqmts], [unord.req]): each element of the range.
     template <typename It>
     void insert(It first, It last) {

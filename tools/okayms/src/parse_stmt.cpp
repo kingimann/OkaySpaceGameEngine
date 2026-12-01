@@ -8,6 +8,12 @@
 namespace okayms {
 namespace compiler {
 bool Parser::parse_init(Node* out) {
+    if (at == ginit_preset_at_) {  // read already (deduce_global_auto, Round 46)
+        *out = std::move(ginit_preset_);
+        at = ginit_preset_end_;
+        ginit_preset_at_ = static_cast<size_t>(-1);
+        return true;
+    }
     if (is(TLBrace)) {
         out->number = static_cast<uint64_t>(at);  // where the list starts (array_init_calls may read it again)
         next();
@@ -901,7 +907,7 @@ bool Parser::parse_stmt_inner(Node* out, std::vector<Local>* locals, int stmt_li
                 return false;
             if (!braced_ret && !cur_ret_ref) {
                 std::string what;
-                if (cur_ret.deduce == 0 && arith_ptr_mismatch(value, cur_ret, &what)) {  // [stmt.return] 2 (Round 37)
+                if (cur_ret.deduce == 0 && !lam_probe && arith_ptr_mismatch(value, cur_ret, &what)) {  // [stmt.return] 2 (Round 37; Round 46: not while a lambda's result is still being worked out, it is int then)
                     error = what;
                     return false;
                 }
@@ -1703,6 +1709,23 @@ bool Parser::parse_local_decl_one(const Type& type, bool is_typedef, bool is_sta
             return false;
         }
         if (obj_needs_dtor(decl.type)) {
+            // The object is recorded for unwinding once it is made ([except.ctor] 3: only objects whose initialization
+            // has completed are destroyed). Round 46: `H b = f();` recorded b before the call that makes it, so a throw
+            // from f destroyed b, which had never been made (tests/test_jobs.cpp's out-of-memory sweep lost a shared_ptr
+            // count that way and hung).
+            if (has_init) {
+                Node assign;
+                assign.kind = Node::Assign;
+                assign.number = 1;
+                assign.kids.push_back(node_name(decl.name));
+                assign.kids.push_back(std::move(init));
+                Node stmt;
+                stmt.kind = Node::ExprStmt;
+                stmt.line = stmt_line;
+                stmt.kids.push_back(std::move(assign));
+                out->kids.push_back(std::move(stmt));
+                has_init = false;
+            }
             std::vector<Node> rec_nodes;
             const long rec_before = eh_records_given_;
             eh_push_object(&rec_nodes, node_addr(node_name(decl.name)), decl.type.struct_id, 0, locals);
@@ -1956,6 +1979,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
     bool braced_class = false;
     int braced_sid = -1;
     size_t list_temps_from = 0;
+    size_t range_temps_from = static_cast<size_t>(-1);  // where the range expression's temporaries start (not a list)
     Type range_type;
     if (is(TLBrace)) {
         // for (T x : {a, b, c}): the list is stored in a hidden array that the loop runs over ([stmt.ranged]).
@@ -2001,7 +2025,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         braced_class = elem_type.base == 3 && elem_type.pointers == 0 && !elem_type.is_array() && elem_type.struct_id >= 0 &&
                        (obj_needs_ctor(elem_type) || obj_needs_dtor(elem_type));
         braced_sid = elem_type.struct_id;
-    } else if (!parse_expr(0, &range)) {
+    } else if ((range_temps_from = stmt_temps.size(), !parse_expr(0, &range))) {
         return false;
     } else if (!expect(TRParen, "')'")) {
         return false;
@@ -2043,9 +2067,30 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         stmt.kids.push_back(std::move(assign));
         stmt_pre.push_back(std::move(stmt));
         if (class_needs_dtor(structs[static_cast<size_t>(range_type.struct_id)]))
-            stmt_temps.push_back(Temp{hidden.name, range_type.struct_id});
+            add_stmt_temp(hidden.name, range_type.struct_id);  // recorded for unwinding too (Round 46)
         range = node_name(hidden.name);
     }
+    // The range's temporaries leave the statement's list here, before begin and end are called: a free begin(C) taking
+    // its argument by value gets a copy of the range, not the temporary itself (which the callee would destroy while the
+    // loop still uses it; Round 46: begin(directory_iterator) took the range's own iterator, and its search was closed
+    // and freed before the loop ran). They become objects of a scope around the loop below.
+    std::vector<DObj> range_objs;
+    if (!braced_range && range_temps_from != static_cast<size_t>(-1))
+        for (size_t i = range_temps_from; i < stmt_temps.size();) {
+            const Temp& t = stmt_temps[i];
+            if (!t.handed && !t.kept && (!eh_ || !t.rec.empty())) {
+                DObj d;
+                d.name = t.name;
+                d.sid = t.sid;
+                d.rec = t.rec;
+                d.unlink = true;
+                range_objs.push_back(d);
+                stmt_storage_.push_back(t.name);  // its bytes are free after the statement
+                stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
     // A class with begin() and end() that return pointers: the pointer runs from one to the other ([stmt.ranged]).
     bool class_range = false;
     bool iter_class = false;  // begin() and end() return iterator objects (path::iterator), not pointers
@@ -2061,8 +2106,15 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
             // (std::filesystem::directory_iterator); both must return the same iterator class.
             bool fb = false;
             bool fe = false;
-            if (!free_call("begin", {range}, &begin_call, &fb)) return false;
-            if (!free_call("end", {range}, &end_call, &fe)) return false;
+            // The range is an lvalue here ([stmt.ranged] 1: begin(__range) with `auto&& __range = range-init;`): a
+            // temporary range is copied for a by-value parameter, not moved from (Round 46: begin(directory_iterator)
+            // took the range's search by the move constructor, and end(range) then read an emptied iterator).
+            Node range_lv;
+            range_lv.kind = Node::Unary;
+            range_lv.op = TStar;
+            range_lv.kids.push_back(node_addr(range));
+            if (!free_call("begin", {range_lv}, &begin_call, &fb)) return false;
+            if (!free_call("end", {range_lv}, &end_call, &fe)) return false;
             Type tb;
             Type te;
             if (fb && fe && static_type(begin_call, &tb) && static_type(end_call, &te) && tb.base == 3 &&
@@ -2171,6 +2223,49 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         if (!parse_type(&declared, &imp, &exp)) return false;
     }
     const int saved_depth = scope_depth;
+    // The range's temporaries (`for (x : R())`, `for (e : fs::directory_iterator(dir))`) and the iterator objects live
+    // until the loop ends ([stmt.ranged] 1: they are variables of the block around the loop; [class.temporary] 6.4 for
+    // the range's temporary). Before Round 46 they were destroyed only at the loop's natural end: a return in the body
+    // left them alive (the engine's tests/test_project_list.cpp kept a directory_iterator's search handle open, and the
+    // folder it then removed was still there). They are objects of a scope around the loop now, so a return or a throw
+    // in the body destroys them too.
+    bool loop_objs = false;
+    if (!braced_range && range_temps_from != static_cast<size_t>(-1)) {
+        std::vector<DObj> objs = std::move(range_objs);
+        // The records of the arguments begin(C) and end(C) were given by value (the call took them over, their records
+        // stay on the runtime's list until the statement ends): ended with the loop too, so a return in the body does not
+        // leave them on the list after the function's frame is gone.
+        for (size_t i = range_temps_from; i < stmt_temps.size();) {
+            const Temp& t = stmt_temps[i];
+            if (eh_ && !t.rec.empty() && !t.kept) {
+                DObj d;
+                d.kind = 3;
+                d.name = t.name;
+                d.sid = t.sid;
+                d.rec = t.rec;
+                objs.push_back(d);
+                stmt_storage_.push_back(t.name);
+                stmt_temps.erase(stmt_temps.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+        if (iter_class && obj_needs_dtor(iter_type))
+            for (const std::string& n : {iter_name, iter_end_name}) {  // recorded below, once they are made
+                DObj d;
+                d.name = n;
+                d.sid = iter_type.struct_id;
+                d.unlink = true;
+                // The record is placed now, before the body is read: a record placed after it could take bytes the
+                // body's temporaries use while the record is on the runtime's list (found while writing this change).
+                if (eh_ && find_method(iter_type.struct_id, "<dtor>", 0) != nullptr) d.rec = eh_record_local(locals, 4);
+                objs.push_back(d);
+            }
+        if (!objs.empty()) {
+            dscopes.push_back(std::move(objs));
+            loop_objs = true;
+        }
+    }
     if (braced_class) {
         // The list's objects live around the loop: a return or a throw in the body destroys them too.
         dscopes.emplace_back();
@@ -2179,6 +2274,8 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
             list_obj.name = range.text;
             list_obj.sid = braced_sid;
             list_obj.count = range_type.array_len;
+            // Its record is placed before the body is read (Round 46; see the iterators' records above).
+            if (eh_ && find_method(braced_sid, "<dtor>", 0) != nullptr) list_obj.rec = eh_record_local(locals, 6);
             dscopes.back().push_back(list_obj);
         }
     }
@@ -2237,6 +2334,7 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
     init.op = TAssign;
     init.number = 1;
     init.kids.push_back(node_name(index.name));
+    const bool iters_in_scope = loop_objs && iter_class && obj_needs_dtor(iter_type);
     if (class_range) {
         init.kids.push_back(std::move(begin_call));
     } else {
@@ -2308,11 +2406,8 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         // object off the runtime's list; a later throw then unwound through a wrong list (test_chat_json.cpp hung).
         if (eh_ && !dscopes.empty())
             for (DObj& d : dscopes.back())
-                if (d.kind == 0 && d.name == range.text && d.count > 0) {
-                    const long rec_before = eh_records_given_;
-                    if (!eh_push_object(&out->kids, node_name(range.text), braced_sid, d.count, locals)) return false;
-                    d.rec = record_given_since(rec_before);
-                }
+                if (d.kind == 0 && d.name == range.text && d.count > 0 && !d.rec.empty())
+                    if (!eh_push_object(&out->kids, node_name(range.text), braced_sid, d.count, locals, d.rec)) return false;
     } else if (braced_range) {
         Node store;
         store.kind = Node::Assign;
@@ -2324,8 +2419,8 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         store_stmt.kids.push_back(std::move(store));
         out->kids.push_back(std::move(store_stmt));
     }
-    if (class_range) {
-        // The end pointer is taken once, before the loop.
+    // The end iterator (or pointer) is taken once, before the loop.
+    const auto store_end = [&]() {
         Node assign;
         assign.kind = Node::Assign;
         assign.op = TAssign;
@@ -2336,6 +2431,28 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(assign));
         out->kids.push_back(std::move(stmt));
+    };
+    if (iters_in_scope) {
+        // The begin iterator, then the end one ([stmt.ranged] 1), made before the loop and recorded as objects of the
+        // scope around it (Round 46).
+        Node begin_stmt;
+        begin_stmt.kind = Node::ExprStmt;
+        begin_stmt.kids.push_back(std::move(loop.kids[0]));
+        out->kids.push_back(std::move(begin_stmt));
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        loop.kids[0] = std::move(zero);
+        for (const std::string& n : {index.name, range_end.name}) {
+            if (n == range_end.name) store_end();
+            if (eh_)
+                for (const DObj& d : dscopes.back())
+                    if (d.name == n && !d.rec.empty() &&
+                        !eh_push_object(&out->kids, node_addr(node_name(n)), iter_type.struct_id, 0, locals, d.rec))
+                        return false;
+        }
+    } else if (class_range) {
+        store_end();
     }
     out->kids.push_back(std::move(loop));
     if (braced_class) {
@@ -2344,7 +2461,12 @@ bool Parser::parse_range_for(Node* out, std::vector<Local>* locals, int stmt_lin
         for (Node& n : list_dt) out->kids.push_back(std::move(n));
         close_dscope(locals);
     }
-    if (iter_class && obj_needs_dtor(iter_type)) {
+    if (loop_objs) {
+        std::vector<Node> objs_dt;
+        if (!dtor_nodes(dscopes.size() - 1, &objs_dt)) return false;
+        for (Node& n : objs_dt) out->kids.push_back(std::move(n));
+        close_dscope(locals);
+    } else if (iter_class && obj_needs_dtor(iter_type)) {
         for (const std::string& n : {range_end.name, index.name}) {
             Node call;
             if (!special_call(iter_type.struct_id, "<dtor>", node_addr(node_name(n)), {}, &call)) return false;

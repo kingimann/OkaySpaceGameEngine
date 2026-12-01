@@ -639,6 +639,15 @@ class directory_iterator {
 
 public:
     directory_iterator() : state_(nullptr) {}
+    // Copies share one position and one open search ([fs.class.directory.iterator] 2, [fs.class.rec.dir.itr] 1: an
+    // input iterator); the search ends when the last copy goes (Round 46: before, an iterator left before its end, as
+    // in a loop that returns early, kept its directory's search handle open for the rest of the program, and Windows
+    // refuses to remove a directory that is still being searched).
+    directory_iterator(const directory_iterator& o);
+    directory_iterator(directory_iterator&& o);
+    directory_iterator& operator=(const directory_iterator& o);
+    directory_iterator& operator=(directory_iterator&& o);
+    ~directory_iterator();
     explicit directory_iterator(const path& p);
     directory_iterator(const path& p, error_code& ec);
     directory_iterator(const path& p, directory_options options, error_code& ec);
@@ -657,6 +666,15 @@ class recursive_directory_iterator {
 
 public:
     recursive_directory_iterator() : state_(nullptr) {}
+    // Copies share one position and one open search ([fs.class.directory.iterator] 2, [fs.class.rec.dir.itr] 1: an
+    // input iterator); the search ends when the last copy goes (Round 46: before, an iterator left before its end, as
+    // in a loop that returns early, kept its directory's search handle open for the rest of the program, and Windows
+    // refuses to remove a directory that is still being searched).
+    recursive_directory_iterator(const recursive_directory_iterator& o);
+    recursive_directory_iterator(recursive_directory_iterator&& o);
+    recursive_directory_iterator& operator=(const recursive_directory_iterator& o);
+    recursive_directory_iterator& operator=(recursive_directory_iterator&& o);
+    ~recursive_directory_iterator();
     explicit recursive_directory_iterator(const path& p);
     recursive_directory_iterator(const path& p, error_code& ec);
     recursive_directory_iterator(const path& p, directory_options options, error_code& ec);

@@ -7,7 +7,8 @@
 //   <Name>.app/<Name>                     the player executable (0755)
 //   <Name>.app/Info.plist                 MakeInfoPlist (IosInfoPlist.hpp), XML
 //   <Name>.app/PkgInfo                    "APPL????"
-//   <Name>.app/AppIcon60x60@2x.png ...    the icons (CFBundleIconFiles; no asset catalog, so no Xcode is needed to pack)
+//   <Name>.app/AppIcon60x60@2x.png ...    the icons (CFBundleIconFiles; no asset catalog, so no Xcode is needed to pack): the
+//                                         OkaySpace app's logo (shared/AppIcon.hpp), a game's own picture, or a plain colour
 //   <Name>.app/game/...                   the game's files (--game-dir of the player, app/IosMain.mm)
 //   <Name>.ipa = zip of Payload/<Name>.app/...
 //
@@ -16,12 +17,14 @@
 // tools/sign_ipa.sh on a Mac (codesign), with the identity from environment variables, never from the repository.
 //
 // Written from Apple's "Bundle Structures" (iOS app bundle layout), "Information Property List" key reference
-// (CFBundleIcons / CFBundleIconFiles, CFBundleSupportedPlatforms), the human interface guidelines' app icon sizes, and the zip
+// (CFBundleIcons / CFBundleIconFiles, CFBundleSupportedPlatforms, UIUserInterfaceStyle), the human interface guidelines' app
+// icon sizes (120, 152, 167, 180 and the 1024 App Store size; opaque, no alpha), and the zip
 // APPNOTE (an .ipa is a zip with a Payload folder). No other project's code.
 #include "IosInfoPlist.hpp"
 #include "okay/Core/BuildPipeline.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Math/ColorSpace.hpp"
+#include "../../shared/AppIcon.hpp"   // okay::AppIconRgba: the OkaySpace app logo, drawn at each icon size
 
 #include <algorithm>
 #include <cstdint>
@@ -40,10 +43,13 @@ constexpr const char* kPlayerMinOs = "17.0";
 constexpr const char* kTestBundleId = "com.okayspace.testgame";
 
 struct AppIcon { const char* file; int px; };
-/// The icon files written into the bundle root: iPhone 60 pt @2x / @3x, iPad 76 pt @2x, iPad Pro 83.5 pt @2x.
+/// The icon files written into the bundle root: iPhone 60 pt @2x / @3x, iPad 76 pt @2x, iPad Pro 83.5 pt @2x (named in the
+/// plist's CFBundleIconFiles), and the 1024 px App Store size (not in the plist: iOS does not use it from a loose file; it is
+/// there for an App Store asset catalog and for sideloading tools that show the app's picture).
 inline const std::vector<AppIcon>& AppIcons() {
     static const std::vector<AppIcon> v = {{"AppIcon60x60@2x.png", 120}, {"AppIcon60x60@3x.png", 180},
-                                           {"AppIcon76x76@2x.png", 152}, {"AppIcon83.5x83.5@2x.png", 167}};
+                                           {"AppIcon76x76@2x.png", 152}, {"AppIcon83.5x83.5@2x.png", 167},
+                                           {"AppIcon1024x1024.png", 1024}};
     return v;
 }
 
@@ -62,7 +68,7 @@ struct PackRequest {
     std::string executablePath;    // the iOS player executable (platform/ios: okay-ios-player)
     std::string gameDir;           // the game's folder (game.okayscene, game.okayconfig, assets): copied to <Name>.app/game/
     bool noGame = false;           // an app that ships no game (the OkaySpace app, okay-ios-app): gameDir must be empty
-    std::string iconPng;           // a square PNG for every icon size; "" = a plain colour (iconColor)
+    std::string iconPng;           // a square PNG for every icon size; "" = the app logo (noGame) or a plain colour (iconColor)
     std::string iconColor = "#24427A";   // the plain icon's colour (hex); no outside artwork is used
 };
 
@@ -80,13 +86,16 @@ inline std::string PlainIconPng(int px, const std::string& hex) {
     return std::string(png.begin(), png.end());
 }
 
-/// The plist facts the packer sets on top of the request's: the platform, the icon names, no asset catalog colour.
+/// The plist facts the packer sets on top of the request's: the platform, the icon names, no asset catalog colour, and for
+/// the OkaySpace app the dark interface style (its launch screen is then the system's dark background, close to the app's
+/// page colour; a coloured or drawn launch screen needs an asset catalog, which only Xcode's actool can compile).
 inline PlistApp BundlePlistApp(const PackRequest& r) {
     PlistApp a = r.app;
     a.platform = r.simulator ? "iPhoneSimulator" : "iPhoneOS";
     a.iphoneIcons = {"AppIcon60x60"};
     a.ipadIcons = a.ipad ? std::vector<std::string>{"AppIcon60x60", "AppIcon76x76", "AppIcon83.5x83.5"} : std::vector<std::string>{};
     a.launchColorAsset = false;   // no Assets.car without Xcode's actool: the launch screen is the system background
+    if (r.noGame) a.interfaceStyle = "Dark";
     return a;
 }
 
@@ -118,8 +127,9 @@ inline std::vector<BundleFile> PlanBundle(const PackRequest& r, std::string* war
     out.push_back({"PkgInfo", "APPL????", "", 0644});
     out.push_back({r.app.executable, "", r.executablePath, 0755});
     for (const AppIcon& ic : AppIcons()) {
-        if (r.iconPng.empty()) out.push_back({ic.file, PlainIconPng(ic.px, r.iconColor), "", 0644});
-        else out.push_back({ic.file, "", r.iconPng, 0644});   // one picture for every size: iOS scales it
+        if (!r.iconPng.empty()) out.push_back({ic.file, "", r.iconPng, 0644});   // one picture for every size: iOS scales it
+        else if (r.noGame) out.push_back({ic.file, AppIconPng(ic.px, true), "", 0644});   // the OkaySpace app: its logo, opaque
+        else out.push_back({ic.file, PlainIconPng(ic.px, r.iconColor), "", 0644});
     }
     if (r.noGame) return out;
     std::vector<std::string> game;

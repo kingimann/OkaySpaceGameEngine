@@ -255,7 +255,7 @@ Details for every sub-area and numbered part: [docs/feature_map/06-physics.md](f
 
 Software stereo mixer, WAV/OGG/MP3 clips (mono or stereo) and streamed long sounds, audio sources with 3D falloff, doppler, occlusion and distance muffling, reverb zones, a music player and saved volume settings. Code is
 `engine/include/okay/Audio/*` (12 headers), `engine/src/Audio/*` and two components; the host programs
-(`player/main.cpp`, `editor/main.cpp`) open the sound device. Doc: `docs/audio/audio.md`. Nothing is in flight; #574 added a captions
+(`player/PlayerRun.cpp`, `editor/main.cpp`) open the sound device. Doc: `docs/audio/audio.md`. Nothing is in flight; #574 added a captions
 model (`Core/Subtitles`, see 10.1 and 32.2) that audio does not feed yet.
 
 Details for every sub-area and numbered part: [docs/feature_map/07-audio.md](feature_map/07-audio.md).
@@ -272,7 +272,7 @@ Details for every sub-area and numbered part: [docs/feature_map/07-audio.md](fea
 One input system (owner, 2026-11-23: "combine it so you have one"): polled keyboard, mouse, gamepad and touch state, ONE
 table of named actions with ONE rebinding store (the `.okayinput` asset plus the actions code defines; `InputActions`, the
 typed `ActionSet` calls, local players and both Controls screens all read and change it), cursor lock, rumble and gameplay
-input blocking. Code is the input core library `okay_input` (`okayinput/include/okay/Input/*`, `okayinput/src/*`, no engine link since OkayInput stage 4) plus the engine's part (`engine/include/okay/Input/GameInput.hpp`, `PlatformKeys.hpp`, `engine/src/Input/GameInput.cpp`, `TouchControls.cpp`, `EngineInputHost.cpp`); `player/main.cpp` and
+input blocking. Code is the input core library `okay_input` (`okayinput/include/okay/Input/*`, `okayinput/src/*`, no engine link since OkayInput stage 4) plus the engine's part (`engine/include/okay/Input/GameInput.hpp`, `PlatformKeys.hpp`, `engine/src/Input/GameInput.cpp`, `TouchControls.cpp`, `EngineInputHost.cpp`); `player/PlayerRun.cpp` and
 `editor/main.cpp` feed platform events in (`okay::platform`). Doc: `docs/engine/input.md`. Merged: #571 (F-keys, left/right modifiers, input contexts,
 dead zones, several controllers; in 2.849.0) and #574 (remap model for a Controls screen; in 2.850.0). Input wiring (`claude/input-wiring-1`, test `input_wiring`): a built game loads the project's `Assets/input.okayinput`, bound gestures drive actions, mouse side buttons and the sideways wheel, the Guide button, punctuation / numpad / lock keys, eight controllers, controller toasts. The editor's Play feeds the same keys and every controller (`PlatformKeys`, `PadSet`); it does not feed the mouse side buttons or the sideways wheel yet.
 
@@ -839,7 +839,7 @@ Details for every sub-area and numbered part: [docs/feature_map/36-math-geometry
 
 How the engine meets the operating system. `engine/include/okay/Platform/*` is NOT a windowing layer: it holds the online-service
 clients (accounts, friends, chat, Steam, PlayFab) and two OS helpers (`NativeHttp`, `GameIpc`). The window, DPI, focus, file dialog
-and web shims live in the host programs (`player/main.cpp`, `editor/main.cpp`, `launcher/main.cpp`, over `okay::platform`) plus `Core/DisplaySettings`,
+and web shims live in the host programs (`player/PlayerRun.cpp`, `editor/main.cpp`, `launcher/main.cpp`, over `okay::platform`) plus `Core/DisplaySettings`,
 `Core/Application`, `Input/Cursor` and `Graphics/TtfFont`. No engine window, DPI or thread API exists. Games copy and paste text through `Core/Clipboard` (`okay::platform` in the player and editor Play mode, a memory clipboard in tests). 37.9 maps the
 online clients, which area 17 also describes. Nothing here is in an open PR.
 
@@ -861,7 +861,7 @@ Details for every sub-area and numbered part: [docs/feature_map/37-platform-wind
 ## 38. Render backends & GPU (OkayRender)
 
 The things that actually put a 3D frame on screen: the OpenGL, Direct3D 11, Direct3D 12 and software renderers, the console renderer, the web path, the shader programs, GPU resources and the frame and present path in the editor and player.
-Covers the backend files of `engine/include/okay/Render` and `engine/src/Render` (`GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, `SoftwareRenderer`, `ConsoleRenderer`, `ShadowSetup`, `Renderer`), about 8k lines, plus the host code that calls them in `editor/main.cpp` and `player/main.cpp`.
+Covers the backend files of `engine/include/okay/Render` and `engine/src/Render` (`GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, `SoftwareRenderer`, `ConsoleRenderer`, `ShadowSetup`, `Renderer`), about 8k lines, plus the host code that calls them in `editor/main.cpp` and `player/PlayerRun.cpp`.
 Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11"). What the frame looks like (lights, sky, post effects, materials) stays in area 2. Nothing is open: #574 added GPU timing, render stats and a frame debugger as library code (not called by any renderer yet) and #575 made all four renderers skip children of an inactive parent.
 
 Details for every sub-area and numbered part: [docs/feature_map/38-render-backends.md](feature_map/38-render-backends.md).
@@ -980,7 +980,7 @@ Details for every sub-area and numbered part: [docs/feature_map/42-examples-samp
 | [42.3](feature_map/42-examples-samples.md#423-physics-demo) | Physics demo | Works | Boxes fall under gravity, bounce and settle on a floor between two walls, in the terminal. It shows Rigidbody2D, box colliders and the physics world... | 2D only; no 3D physics example |
 | [42.4](feature_map/42-examples-samples.md#424-account-server-example) | Account server example | Basic | A tiny, dependency-free Python server that speaks the exact contract the engine's account client expects, so you can try the online account backend... | possible issues: no request-size cap or rate limit, tokens are lost on restart; no test runs the server against the engine's... |
 | [42.5](feature_map/42-examples-samples.md#425-editor-plugin-examples) | Editor plugin examples | Works | Two ready-to-copy editor plugins in OkayScript: a window that aligns, spaces and drops the selected objects, and a one-click command that strips... | only two examples; no sample of a plugin that reacts to selection |
-| [42.6](feature_map/42-examples-samples.md#426-standalone-player-runtime) | Standalone player runtime | Works | `okay-player` (shipped as `OkaySpacePlayer.exe` or `<Game>.exe`): the runtime that plays a built game with only our own code (the `okay::platform`... | 2,674 lines in one file, with UI drawing, matchmaking windows and server startup mixed in (19.4); behaviour differs slightly from... |
+| [42.6](feature_map/42-examples-samples.md#426-standalone-player-runtime) | Standalone player runtime | Works | `okay-player` (shipped as `OkaySpacePlayer.exe` or `<Game>.exe`): the runtime that plays a built game with only our own code (the `okay::platform`... | about 3,400 lines in `PlayerRun.cpp`, with UI drawing, matchmaking windows and server startup mixed in (19.4); behaviour differs... |
 | [42.7](feature_map/42-examples-samples.md#427-starter-assets) | Starter assets | Basic | The small asset pack shipped in the Windows distribution under `Assets/`: four generated seamless textures and a font, so a new project has something... | no sample project, sample scenes or sample audio ship in the repo; the starter templates are in code (1.6) |
 | [42.8](feature_map/42-examples-samples.md#428-example-scenes-and-their-check) | Example scenes and their check | Works | The `.okayscene` files under `examples/` that File > Examples, File > Open and `docs/try_it.md` point at, and the test that runs every one. | where the editor finds `examples/` on Windows when it is started from another folder is unverified; nothing was run in a real... |
 

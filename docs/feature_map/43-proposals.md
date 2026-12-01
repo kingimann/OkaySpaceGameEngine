@@ -13,8 +13,8 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 43.1.1 Tilemap data - `Components/Tilemap` - grid of integer tile ids with cell and world conversion; saved in scene files as a `tilemap` record
   - 43.1.2 Tilemap collider - `Components/TilemapCollider2D` - builds static boxes from solid tiles, merging runs in a row
   - 43.1.3 Script editing - `Scripting/OkayScriptVM` - `set_tile`, `get_tile`, `tile_resize`, `tile_w`, `tile_h` on a sibling Tilemap
-  - 43.1.4 Drawing - `player/main.cpp`, `editor/main.cpp` - each non-empty cell is drawn as a coloured square chosen by id (`TileColor`); there is no tileset image
-- **Code:** `Components/Tilemap`, `Components/TilemapCollider2D`, `Scripting/OkayScriptVM`, `player/main.cpp`, `editor/main.cpp`
+  - 43.1.4 Drawing - `player/PlayerRun.cpp`, `editor/main.cpp` - each non-empty cell is drawn as a coloured square chosen by id (`TileColor`); there is no tileset image
+- **Code:** `Components/Tilemap`, `Components/TilemapCollider2D`, `Scripting/OkayScriptVM`, `player/PlayerRun.cpp`, `editor/main.cpp`
 - **API:** `Tilemap::Resize`, `SetTile`, `GetTile`, `CellToWorld`, `WorldToCell`; script `set_tile(x, y, id)`
 - **Editor:** GameObject > 2D Object > Tilemap (a 12-tile ground row), Add Component > Tilemap Collider 2D; no tile painting window or Inspector section (searched `editor/main.cpp`)
 - **Docs:** `docs/scripting/scripting.md` (tile built-ins)
@@ -405,9 +405,9 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 48.1.1 Editor crash handlers - `shared/CrashHandler.hpp`, `shared/CrashContext.hpp`, `editor/main.cpp` - a Windows exception filter, `std::terminate` and abort hooks and a Linux/macOS signal handler write `okay_crash.txt` (version, build, last step, exception, module, OS, CPU, RAM, GPU, scene name, the last steps, the last 200 Console lines, backtrace) and append `okay_crashlog.txt`
   - 48.1.2 Crash Log tab - `editor/main.cpp` - View > Crash Log shows past reports with a copy button for support
   - 48.1.3 Launcher crash page - `shared/CrashReports.hpp`, `launcher/main.cpp` - Settings > Crash reports parses the log, names the exception (for example "Access violation") and notifies once per new crash
-  - 48.1.4 Player crash handler - `player/main.cpp` - no crash handler found in the player (`okaycrash::handler::Install` is written to be reused there)
+  - 48.1.4 Player crash handler - `player/PlayerRun.cpp` - no crash handler found in the player (`okaycrash::handler::Install` is written to be reused there)
   - 48.1.5 Sending and issues - `shared/CrashScrub.hpp`, `shared/CrashUpload.hpp`, `scripts/crash_to_issue.py`, `docs/sql/crash_reports.sql` - scrubbed upload to an insert-only table, a GitHub job (opt-in by the repository variable `CRASH_ISSUES_ENABLED`) that makes one issue per crash signature, a Report on GitHub button (17.16); consent switch on by default with a one-time notice, `OKAY_CRASH_UPLOAD=0`
-- **Code:** `editor/main.cpp`, `shared/CrashHandler.hpp`, `shared/CrashContext.hpp`, `shared/CrashReports.hpp`, `shared/CrashScrub.hpp`, `shared/CrashUpload.hpp`, `launcher/main.cpp`, `scripts/crash_to_issue.py`, `player/main.cpp`
+- **Code:** `editor/main.cpp`, `shared/CrashHandler.hpp`, `shared/CrashContext.hpp`, `shared/CrashReports.hpp`, `shared/CrashScrub.hpp`, `shared/CrashUpload.hpp`, `launcher/main.cpp`, `scripts/crash_to_issue.py`, `player/PlayerRun.cpp`
 - **API:** `OKAY_BREADCRUMB("step")`, `okaycrash::handler::Install`, `okaycrash::ParseLog`, `okaycrash::Load`, `okaycrash::ExceptionName`, `okaycrash::Signature`, `okaycrash::Scrub`, `okaycrash::upload::Run`
 - **Editor:** View > Crash Log
 - **Docs:** `docs/online/crash_reports.md`, `docs/editor/editor.md`, `docs/online/multiplayer.md`
@@ -581,7 +581,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 50.1.1 Image saving - `Graphics/Image` - `Image::SavePNG`
   - 50.1.2 Scene view capture - `editor/main.cpp` - the Scene view options have a debug button "Save Scene view -> PNG" that writes `scene_capture.png` from the software renderer's raw pixels
   - 50.1.3 Software scene render (#572) - `Testing/Regression` - `RenderSceneToImage` renders meshes to an `Image`
-  - 50.1.4 In-game screenshot key - `player/main.cpp` - no screenshot key found in the player
+  - 50.1.4 In-game screenshot key - `player/PlayerRun.cpp` - no screenshot key found in the player
 - **Code:** `Graphics/Image`, `editor/main.cpp`, `Testing/Regression`
 - **API:** `Image::SavePNG`, `RenderSceneToImage`
 - **Editor:** Scene view options > Save Scene view -> PNG (debug)
@@ -962,7 +962,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 54.3.1 Console and cvar model (merged #571) - `Core/Console`, `Core/Cvar` - command registry (`help`, `list`, `set`, `get`, `toggle`, `reset`, `history`, `echo`), cvars with ranges and change callbacks, saved persistent values, command-line `--cvar`
   - 54.3.2 Command line - `Core/CommandLine` - `--flag`, `--key=value` parsing used by the player
   - 54.3.3 In-game console window - `-` - not built: neither the editor nor the player calls `Console` or `Cvars`; the player's F1 overlay is a widget demo (Test UI)
-- **Code:** `Core/Console`, `Core/Cvar`, `Core/CommandLine`, `player/main.cpp`
+- **Code:** `Core/Console`, `Core/Cvar`, `Core/CommandLine`, `player/PlayerRun.cpp`
 - **API:** `Console::Register`, `Console::Execute`, `Cvars::Int`, `Cvars::Bool`
 - **Editor:** none
 - **Docs:** `docs/engine/core_tools.md`

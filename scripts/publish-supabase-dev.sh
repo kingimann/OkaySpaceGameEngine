@@ -11,7 +11,7 @@
 #
 # What it writes (public bucket "releases"; it must already exist; nothing else is ever written, read the assert_dev function):
 #   dev/v<ver>/OkaySpace.exe, OkayEngine.exe, OkaySpacePlayer.exe, OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe,
-#              OkayConsole.exe
+#              OkayConsole.exe, okay.exe
 #                            the test build's files. Uploaded WITHOUT x-upsert: the storage service
 #                            itself refuses to overwrite a file that is there, so a published test build can never change.
 #   dev/v<ver>/install-manifest.json, OkaySpace-Setup.exe
@@ -47,7 +47,7 @@
 #   DEV_MAIN_COUNT, DEV_MAIN_SHA  the build's place on main (scripts/main_position.sh: git rev-list --count of the main commit it was built from
 #                or on top of, and that commit), written into dev/versions.json as mainCount / mainSha (optional; empty = not known)
 #   DIST_DIR     build output to publish (default build-win-dist): OkaySpace.exe, Tools/OkayEngine.exe, Tools/OkaySpacePlayer.exe,
-#                Tools/OkaySpaceBrowser.exe, Tools/OkaySpaceScriptEditor.exe, Tools/OkaySpaceVisualScript.exe, Tools/OkayConsole.exe, VERSION.txt,
+#                Tools/OkaySpaceBrowser.exe, Tools/OkaySpaceScriptEditor.exe, Tools/OkaySpaceVisualScript.exe, Tools/OkayConsole.exe, Tools/okay.exe, VERSION.txt,
 #                and optionally install-manifest.json and OkaySpace-Setup.exe
 #   DEV_KEEP     how many test builds to keep in the bucket (default 3, at most 10)
 #   SUPABASE_URL project URL (default: the one baked into CMakeLists.txt)
@@ -109,7 +109,7 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 BASE="${VER%.*}"                           # 2.876.0.17 -> 2.876.0 : the release it was made on
 # The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
 # PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe)
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe okay.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
@@ -118,6 +118,7 @@ declare -A SRC=(
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
     [OkayConsole.exe]="$DIST_DIR/Tools/OkayConsole.exe"
+    [okay.exe]="$DIST_DIR/Tools/okay.exe"   # the engine's command line: the editor's "Connect to Claude" starts `okay mcp` from Tools/
 )
 for n in "${NAMES[@]}"; do
     f="${SRC[$n]}"

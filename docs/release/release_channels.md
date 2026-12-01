@@ -166,7 +166,7 @@ release whatever branch it was made from (an `lts/` branch included). Shared rul
 
 | Path (bucket `releases`) | Written by | What |
 |---|---|---|
-| `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` (and `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `OkayConsole.exe`) | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
+| `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` (and `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `OkayConsole.exe`, `okay.exe`) | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
 | `dev/versions.json` | a test build | The list of test builds with the size and SHA-256 of the three programs, and the branch, commit and note of each. The only file the launcher trusts. Same format as `versions.json`, no `latest`, `lts` or `archive`. |
 | `dev/versions.json.sig` | a test build made with a signing key | The same ed25519 signature rule as the real list ([Signed releases](#signed-releases)). |
 | `dev/NOTES-DEV.txt` | a test build | "Test build of walk-vs-run (abc1234)", the note, the base release, then what changed since that release under `New:`, `Improved:`, `Fixed:` (the merged PRs and the branch's own PR; releasing.md "What's New"), at most 60 lines: the launcher's "what's new" lines. |

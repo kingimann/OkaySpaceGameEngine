@@ -357,6 +357,27 @@ if(((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD
     add_subdirectory(okayui)
 endif()
 
+# ---- okay_editor_core: the editor's model without a window or ImGui (docs/feature_map/09-editor.md) ----
+# One library for the editor's state and the code around it that draws nothing: the scene, selection, undo, Play and Stop,
+# prefab mode, the editor's automation commands, the menus' shared actions, the Inspector's model, the Project panel's
+# file operations, the project upgrade, autosave and recovery. The desktop editor, the okay program, the tests and (later)
+# the mobile app link it instead of each listing the files. No ImGui, no <thread>/<mutex> in its headers, and nothing that
+# starts another program: the Claude Code backend (AutomationClaudeCode.cpp), Build Game, Git and the Android build stay
+# with the programs that use them. A host that shows file dialogs hands EditorState::onObjectsRebuilt their cancel.
+add_library(okay_editor_core STATIC
+    editor/EditorState.cpp editor/AutomationEditor.cpp editor/AutomationVs.cpp editor/AutomationOps.cpp
+    editor/MenuActions.cpp editor/InspectorModel.cpp editor/PrefabEdit.cpp editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp
+    # header-only parts, listed so they show with the library: the template table, the Visual Script model, the Scene
+    # view's maths, the toolbar, the scene's undo commands, recovery, autosave
+    editor/TemplateTable.hpp editor/VisualScriptModel.hpp editor/SceneViewCore.hpp editor/ToolbarModel.hpp
+    editor/SceneUndo.hpp editor/DocRecovery.hpp editor/AutosaveModel.hpp)
+target_include_directories(okay_editor_core PUBLIC ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
+target_link_libraries(okay_editor_core PUBLIC okay::engine okayscript::lang)
+target_compile_features(okay_editor_core PUBLIC cxx_std_17)
+if(EMSCRIPTEN OR ANDROID)   # nothing links it there yet (the mobile app will): not built by default, so those builds stay as they were
+    set_target_properties(okay_editor_core PROPERTIES EXCLUDE_FROM_ALL ON)
+endif()
+
 # ---- Sample game ------------------------------------------------------
 if(OKAY_BUILD_SANDBOX)
     add_subdirectory(sandbox)
@@ -421,7 +442,9 @@ endif()
 # The editor's "Build Game" ships this runtime, so build it alongside the editor.
 if(OKAY_BUILD_PLAYER OR OKAY_BUILD_EDITOR)
     add_subdirectory(player)
-    if(OKAY_AC_PLAYER_TRUSTED_KEYS AND TARGET okay-player)
+    if(OKAY_AC_PLAYER_TRUSTED_KEYS AND TARGET okay_player_run)   # the game run (player/PlayerRun.cpp) checks the keys
+        target_compile_definitions(okay_player_run PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_PLAYER_TRUSTED_KEYS}")
+    elseif(OKAY_AC_PLAYER_TRUSTED_KEYS AND TARGET okay-player)   # the web player compiles it into itself
         target_compile_definitions(okay-player PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_PLAYER_TRUSTED_KEYS}")
     endif()
 endif()
@@ -467,25 +490,22 @@ if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
     add_library(okay_cli_lib STATIC tools/okay-cli/Cli.cpp tools/okay-cli/CommandTable.cpp tools/okay-cli/Vc.cpp tools/okay-cli/Engine.cpp tools/okay-cli/Content.cpp
                 tools/okay-cli/Git.cpp tools/okay-cli/Process.cpp
                 tools/okay-cli/CommandInput.cpp tools/okay-cli/CommandJob.cpp   # typed lines (shared with the launcher's page) and okay run inside a window
-                tools/okay-cli/AutomationCli.cpp   # the automation commands that are okay commands (project, assets, checks, build)
-                editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp)   # the editor's own import and project upgrade, no copy
+                tools/okay-cli/AutomationCli.cpp)   # the automation commands that are okay commands (project, assets, checks, build)
     target_include_directories(okay_cli_lib PUBLIC ${CMAKE_SOURCE_DIR}/tools/okay-cli
                                PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
-    target_link_libraries(okay_cli_lib PUBLIC okay::engine)
+    target_link_libraries(okay_cli_lib PUBLIC okay_editor_core okay::engine)   # the editor's own import and project upgrade, no copy
     target_compile_definitions(okay_cli_lib PRIVATE ${OKAY_VERSION_DEFINE})
     # okay mcp / okay automation (tools/okay-cli/Automation.cpp) run the automation commands on the editor's own state with
     # no window, so the program also builds the editor's EditorState and its automation commands (the editor links them itself).
     add_executable(okay_cli tools/okay-cli/main.cpp tools/okay-cli/Automation.cpp
-                   editor/AutomationEditor.cpp editor/AutomationVs.cpp editor/AutomationOps.cpp editor/MenuActions.cpp
-                   editor/AutomationClaudeCode.cpp
-                   editor/InspectorModel.cpp editor/EditorState.cpp shared/FileDialog.cpp)
+                   editor/AutomationClaudeCode.cpp)   # the AI agent's Claude Code backend (starts a program: not in okay_editor_core)
     target_include_directories(okay_cli PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
-    target_link_libraries(okay_cli PRIVATE okay_cli_lib)
+    target_link_libraries(okay_cli PRIVATE okay_cli_lib okay_editor_core)
     if(WIN32)
-        target_link_libraries(okay_cli PRIVATE shell32 comdlg32 ole32 user32)   # shared/FileDialog.cpp, as the editor links it
         okay_win_version(okay_cli "OkaySpace command line" "okay.exe")
     endif()
-    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay")
+    # bin/: beside the editor and the player, where build-windows-dist.sh copies it from and the editor's Connect to Claude looks.
+    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     # The Command Line panel (shared/CommandLinePanel.hpp): okay typed into a window, run inside the program (CommandJob.hpp),
     # drawn with OkayUI. The editor links it (View > Panels > Command Line); tests/test_command_line_panel.cpp checks it.
     if(TARGET okay_ui)
@@ -526,6 +546,11 @@ endif()
 # ---- Android (OFF by default; on with the NDK's toolchain file) -----------
 if(OKAY_BUILD_ANDROID)
     add_subdirectory(platform/android)
+    # The Android game library compiles player/main.cpp (main renamed to okay_player_main); the game run it calls is
+    # player/PlayerRun.cpp (split out of main.cpp), so it is compiled into the library here too.
+    if(TARGET okay-android-player)
+        target_sources(okay-android-player PRIVATE ${CMAKE_SOURCE_DIR}/player/PlayerRun.cpp)
+    endif()
 endif()
 
 # ---- Engine C interface (okay_c: okay/CApi/okay.h) -----------------------

@@ -196,7 +196,7 @@ int main() {
     }
 
     // ---- a player-style loop records Render and Audio sections ------------------------------------------
-    // The order of player/main.cpp's frame: profiler gate, BeginFrame, the loop (scene update), audio mix,
+    // The order of player/PlayerRun.cpp's frame: profiler gate, BeginFrame, the loop (scene update), audio mix,
     // render submit, UI, present, EndFrame. With debug.profile on the profiler records every frame even with
     // the F3 systems page closed.
     {

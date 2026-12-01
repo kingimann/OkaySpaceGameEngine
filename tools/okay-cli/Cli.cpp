@@ -313,21 +313,6 @@ std::string FindProjectRoot(const std::string& start) {
     return withAssets.string();
 }
 
-std::string MainScene(const std::string& root) {
-    std::error_code ec;
-    std::ifstream f(okayproj::layout::SettingsFile(fs::path(root), "scene_build.txt", ".okay/scene_build.txt").string());
-    for (std::string line; f && std::getline(f, line);) {   // "1|Assets/Level.okayscene": ticked, path (the Scene Manager's list)
-        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-        if (line.size() < 3 || line[0] != '1' || line[1] != '|') continue;
-        fs::path p(line.substr(2));
-        if (!p.is_absolute()) p = fs::path(root) / p;
-        if (fs::is_regular_file(p, ec)) return p.lexically_normal().string();
-    }
-    // else the scene named after the project (Assets/Scenes/<Name>, Assets/<Name>), else the shallowest scene in Assets:
-    // the launcher's rule (shared/ProjectList.hpp)
-    const std::string scene = okayproj::SceneIn(fs::path(root));
-    return !scene.empty() && fs::is_regular_file(scene, ec) ? scene : std::string();
-}
 
 bool CreateEmptyProject(const std::string& root, const std::string& name, const std::string& version, std::string& error) {
     okayproj::Made made;

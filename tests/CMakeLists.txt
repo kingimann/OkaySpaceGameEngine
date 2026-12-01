@@ -1133,27 +1133,27 @@ target_compile_definitions(test_runtime_ui PRIVATE OKAY_TEST_OUTPUT_DIR="${CMAKE
 add_test(NAME runtime_ui COMMAND test_runtime_ui)
 
 # File > Examples: the UI Gallery builds and saves itself into the project (ImGui-free part of the editor).
-add_executable(test_example_scenes test_example_scenes.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
+add_executable(test_example_scenes test_example_scenes.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
 target_include_directories(test_example_scenes PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_example_scenes PRIVATE OKAY_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(test_example_scenes PRIVATE okay::engine)
+target_link_libraries(test_example_scenes PRIVATE okay_editor_core okay::engine)
 add_test(NAME example_scenes COMMAND test_example_scenes)
 
 # Every project template is proven to work (docs/process/templates_check.md): the launcher's flow (CreateProject into a temp folder,
 # the version gate, reopen), one Main Camera, a stable save, the Problems model, 120 Play frames, and the family's own
 # interaction with simulated keys and mouse. Links the ImGui-free EditorState and the version gate, like test_example_scenes.
-add_executable(test_templates_work test_templates_work.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_templates_work test_templates_work.cpp)
 target_include_directories(test_templates_work PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_templates_work PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}" OKAY_TEST_ENGINE_VERSION="${PROJECT_VERSION}")
-target_link_libraries(test_templates_work PRIVATE okay::engine)
+target_link_libraries(test_templates_work PRIVATE okay_editor_core okay::engine)
 add_test(NAME templates_work COMMAND test_templates_work)
 
 # Every example scene in examples/ (from a copy) and every File > Examples entry loads, has no Problems error, shows
 # something to the camera and plays 60 frames; the Windows release carries the folders the menu needs.
-add_executable(test_examples_work test_examples_work.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
+add_executable(test_examples_work test_examples_work.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
 target_include_directories(test_examples_work PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_examples_work PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}" OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
-target_link_libraries(test_examples_work PRIVATE okay::engine)
+target_link_libraries(test_examples_work PRIVATE okay_editor_core okay::engine)
 add_test(NAME examples_work COMMAND test_examples_work)
 
 add_executable(test_ui_layering test_ui_layering.cpp)
@@ -1179,32 +1179,32 @@ target_link_libraries(test_ui_layout_containers PRIVATE okay::engine)
 add_test(NAME ui_layout_containers COMMAND test_ui_layout_containers)
 
 # UIFrame conversion and mirroring; also drives the editor's (ImGui-free) undo stack.
-add_executable(test_ui_frame test_ui_frame.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_ui_frame test_ui_frame.cpp)
 target_include_directories(test_ui_frame PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_ui_frame PRIVATE okay::engine)
+target_link_libraries(test_ui_frame PRIVATE okay_editor_core okay::engine)
 add_test(NAME ui_frame COMMAND test_ui_frame)
 
 # The editor's hooks into the core systems (Play on GameLoop, Pause / Step, Duplicate, tag lists); links the ImGui-free EditorState.
-add_executable(test_editor_hooks test_editor_hooks.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)   # EditorState cancels queued built-in dialogs on scene rebuilds (#732)
+add_executable(test_editor_hooks test_editor_hooks.cpp)   # EditorState cancels queued built-in dialogs on scene rebuilds (#732)
 target_include_directories(test_editor_hooks PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_editor_hooks PRIVATE okay::engine)
+target_link_libraries(test_editor_hooks PRIVATE okay_editor_core okay::engine)
 add_test(NAME editor_hooks COMMAND test_editor_hooks)
 # Issue #888 findings 140 (particle fade), 141 (Scene Manager rename keeps unsaved edits in memory),
 # 142 (quit request while another modal is open) and 131 (UIInputField repeat, Delete, caret).
-add_executable(test_fix_140_141_142_131 test_fix_140_141_142_131.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_fix_140_141_142_131 test_fix_140_141_142_131.cpp)
 target_include_directories(test_fix_140_141_142_131 PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_fix_140_141_142_131 PRIVATE okay::engine)
+target_link_libraries(test_fix_140_141_142_131 PRIVATE okay_editor_core okay::engine)
 add_test(NAME fix_140_141_142_131 COMMAND test_fix_140_141_142_131)
 # Issue #888 finding 154 (switching a parent off and on keeps a child that was off, off; editor/InspectorModel SetObjectActive)
 # and OkayScript particles_on() going through ParticleSystem::Play() / Stop() so a finished one-shot plays again.
-add_executable(test_grok_154 test_grok_154.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_grok_154 test_grok_154.cpp)
 target_include_directories(test_grok_154 PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_grok_154 PRIVATE okay::engine)
+target_link_libraries(test_grok_154 PRIVATE okay_editor_core okay::engine)
 add_test(NAME grok_154_particles_on COMMAND test_grok_154)
-add_executable(test_play_start_bench test_play_start_bench.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)   # times what Play does on the click frame and the first ticks
+add_executable(test_play_start_bench test_play_start_bench.cpp)   # times what Play does on the click frame and the first ticks
 target_include_directories(test_play_start_bench PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_play_start_bench PRIVATE OKAY_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}" OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
-target_link_libraries(test_play_start_bench PRIVATE okay::engine)
+target_link_libraries(test_play_start_bench PRIVATE okay_editor_core okay::engine)
 add_test(NAME play_start_bench COMMAND test_play_start_bench)
 
 # Frame-time benchmark: whole frames (scene update, physics, animation, software render, UI) split by phase, with output
@@ -1327,55 +1327,55 @@ target_link_libraries(test_component_cache PRIVATE okay::engine)
 add_test(NAME component_cache COMMAND test_component_cache)
 
 # The Hierarchy and Inspector logic (editor/InspectorModel, EditUndo; ImGui-free): search filter, drag-and-drop reparenting, mixed values, copy / paste / reset, prefab changes, one undo step per edit.
-add_executable(test_inspector_model test_inspector_model.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_inspector_model test_inspector_model.cpp)
 target_include_directories(test_inspector_model PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_inspector_model PRIVATE okay::engine)
+target_link_libraries(test_inspector_model PRIVATE okay_editor_core okay::engine)
 add_test(NAME inspector_model COMMAND test_inspector_model)
 
 # The display names table (okay/Scene/DisplayNames.hpp): every addable part and Add Part row has a row, Basic settings, old
 # and new names in search, scenes and prefabs save byte for byte the same with and without the words, Advanced state.
-add_executable(test_display_names test_display_names.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_display_names test_display_names.cpp)
 target_include_directories(test_display_names PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_display_names PRIVATE okay::engine)
+target_link_libraries(test_display_names PRIVATE okay_editor_core okay::engine)
 target_compile_definitions(test_display_names PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME display_names COMMAND test_display_names)
 
 # The editor's undo (EditorState + SceneUndo.hpp on okay::UndoStack): every kind of edit does / undoes / redoes to the same scene text, merging, delete restores GUIDs, limits, new scene / Play, saved tracking.
-add_executable(test_editor_undo test_editor_undo.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_editor_undo test_editor_undo.cpp)
 target_include_directories(test_editor_undo PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_editor_undo PRIVATE okay::engine)
+target_link_libraries(test_editor_undo PRIVATE okay_editor_core okay::engine)
 add_test(NAME editor_undo COMMAND test_editor_undo)
 
 # Issue #888 findings 85, 76, 77: Save in the Stop prompt writes the edit-time scene (SaveBeforePrompt.hpp + EditorState), a
 # dragged Timeline key passes other keys without deleting them (TimelineKeyMove.hpp), LOD distance mode keeps typed distances.
-add_executable(test_stop_save_timeline_lod test_stop_save_timeline_lod.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_stop_save_timeline_lod test_stop_save_timeline_lod.cpp)
 target_include_directories(test_stop_save_timeline_lod PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_stop_save_timeline_lod PRIVATE okay::engine)
+target_link_libraries(test_stop_save_timeline_lod PRIVATE okay_editor_core okay::engine)
 add_test(NAME stop_save_timeline_lod COMMAND test_stop_save_timeline_lod)
 
 # The Inspector lock and other editor object references (editor/ObjectRef.hpp): held by GUID, so undo / redo / delete / a new
 # scene never make them point at another object that reused a freed address; a lock on a gone object shows nothing.
-add_executable(test_inspector_lock test_inspector_lock.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_inspector_lock test_inspector_lock.cpp)
 target_include_directories(test_inspector_lock PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_inspector_lock PRIVATE okay::engine)
+target_link_libraries(test_inspector_lock PRIVATE okay_editor_core okay::engine)
 add_test(NAME inspector_lock COMMAND test_inspector_lock)
 
 # Prefab mode (EditorState): open a prefab on its own, edit, save, go back; nested levels, per-level undo, instance refresh, Play refused.
-add_executable(test_prefab_mode test_prefab_mode.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_prefab_mode test_prefab_mode.cpp)
 target_include_directories(test_prefab_mode PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_prefab_mode PRIVATE okay::engine)
+target_link_libraries(test_prefab_mode PRIVATE okay_editor_core okay::engine)
 add_test(NAME prefab_mode COMMAND test_prefab_mode)
 
 # The editor's prefab actions (editor/PrefabEdit; ImGui-free): override detection, per-field and per-component Revert / Apply, Apply updating the
 # other instances, nested prefabs and variants, objects added to or lost from an instance, Create Variant, and undo / redo that moves the prefab files too.
-add_executable(test_prefab_editor test_prefab_editor.cpp ${PROJECT_SOURCE_DIR}/editor/PrefabEdit.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_prefab_editor test_prefab_editor.cpp)
 target_include_directories(test_prefab_editor PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_prefab_editor PRIVATE okay::engine)
+target_link_libraries(test_prefab_editor PRIVATE okay_editor_core okay::engine)
 add_test(NAME prefab_editor COMMAND test_prefab_editor)
 
 # Save, load and unsaved changes in the editor (ImGui-free EditorState): atomic saves, all-or-nothing Open and New Project, Play edits never saved.
-add_executable(test_project_save test_project_save.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
-target_link_libraries(test_project_save PRIVATE okay::engine)
+add_executable(test_project_save test_project_save.cpp)
+target_link_libraries(test_project_save PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_save COMMAND test_project_save)
 
 # The project's own state (project.okayproj, build settings, profiles, tags, layers): every field set, written, read back; old files load.
@@ -1406,22 +1406,22 @@ target_link_libraries(test_data_load_checks PRIVATE okay::engine)
 add_test(NAME data_load_checks COMMAND test_data_load_checks)
 
 # Upgrading a project to the editor's version (editor/ProjectUpgrade.*, ImGui-free): backup, check and rewrite of scenes and prefabs, stamp, restore, failure injection at every step, and the gate that asks before anything is touched.
-add_executable(test_project_upgrade test_project_upgrade.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp)
+add_executable(test_project_upgrade test_project_upgrade.cpp)
 target_include_directories(test_project_upgrade PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_upgrade PRIVATE okay::engine)
+target_link_libraries(test_project_upgrade PRIVATE okay_editor_core okay::engine)
 target_compile_definitions(test_project_upgrade PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME project_upgrade COMMAND test_project_upgrade)
 
 # The Project panel's logic (editor/ProjectBrowser.*, ImGui-free): folder model, safe create / rename / move / copy / delete with undo, references rewritten, clipboard, failure injection at every file step.
-add_executable(test_project_panel test_project_panel.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_project_panel test_project_panel.cpp)
 target_include_directories(test_project_panel PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_panel PRIVATE okay::engine)
+target_link_libraries(test_project_panel PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_panel COMMAND test_project_panel)
 
 # The Project panel on the asset database and the thumbnail cache: listing / search / filters / used-by / info from the database, incremental refresh (5,000 assets timed), thumbnails by GUID + hash (hit, miss, invalidate, disk, frame budget), rename / move / delete keep GUIDs and badge broken references.
-add_executable(test_project_panel_db test_project_panel_db.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_project_panel_db test_project_panel_db.cpp)
 target_include_directories(test_project_panel_db PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_panel_db PRIVATE okay::engine)
+target_link_libraries(test_project_panel_db PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_panel_db COMMAND test_project_panel_db)
 
 # A Project panel thumbnail renders without shadow maps or post passes and leaves the Scene view's state (editor perf, 2026-11-25).
@@ -1435,9 +1435,9 @@ target_link_libraries(test_shader_compile_cache PRIVATE okay::engine)
 add_test(NAME shader_compile_cache COMMAND test_shader_compile_cache)
 
 # A picture changed on disk or reimported is shown changed in the Scene view: InvalidateTextureCacheForFile drops every cache key that names the file (relative, ./, absolute), and Browser::TakeChangedFiles hands out the files a scan found changed plus every hand reimport, once each.
-add_executable(test_texture_reimport test_texture_reimport.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_texture_reimport test_texture_reimport.cpp)
 target_include_directories(test_texture_reimport PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_texture_reimport PRIVATE okay::engine)
+target_link_libraries(test_texture_reimport PRIVATE okay_editor_core okay::engine)
 add_test(NAME texture_reimport COMMAND test_texture_reimport)
 
 # Why a model did not import, in plain words (DescribeModelImportProblem): missing, folder, empty, unknown extension, a picture renamed to .glb, text in a .glb, glTF 1, cut-off files, broken JSON, not an FBX, the seam reader's own error.
@@ -1452,9 +1452,9 @@ target_include_directories(test_project_context_model PRIVATE ${PROJECT_SOURCE_D
 add_test(NAME project_context_model COMMAND test_project_context_model)
 
 # What the new Project panel menu items do on real folders: the dialogue / quest / behavior tree / cutscene files the Create menu makes (read back and validated, written safely), Reimport All in Folder, folder numbers for Properties, Duplicate and Paste on a selection, and Move to... (the picker's rule and Browser::Move agree).
-add_executable(test_project_menu_ops test_project_menu_ops.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_project_menu_ops test_project_menu_ops.cpp)
 target_include_directories(test_project_menu_ops PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_menu_ops PRIVATE okay::engine)
+target_link_libraries(test_project_menu_ops PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_menu_ops COMMAND test_project_menu_ops)
 
 # The editor's launcher (editor/LaunchFile.cpp: Open with Default App, Open in External Editor, Show in Explorer) with fake programs on PATH: a hostile file name arrives as one argument, a name that starts with "-" is not an option, programs and scripts are refused, nothing goes through a shell. Linux only (fork + execv); the Windows half uses ShellExecuteW and is only compile-checked.
@@ -3363,7 +3363,7 @@ target_link_libraries(test_input_deep PRIVATE okay::engine)
 add_test(NAME input_deep COMMAND test_input_deep)
 
 # Keyboard and mouse regression suite (OkayInput stage 1, docs/engine/input_plan.md): made-up Windows messages through the
-# backend's pure message code (engine/src/Platform/Win32KeyMouse.hpp) to Input to actions, fed as player/main.cpp feeds them.
+# backend's pure message code (engine/src/Platform/Win32KeyMouse.hpp) to Input to actions, fed as player/PlayerRun.cpp feeds them.
 add_executable(test_input_keyboard_mouse test_input_keyboard_mouse.cpp)
 target_link_libraries(test_input_keyboard_mouse PRIVATE okay::engine)
 target_include_directories(test_input_keyboard_mouse PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
@@ -3618,15 +3618,13 @@ endif()
 # Automation (okay/Automation, editor/AutomationEditor.hpp, docs/engine/automation.md): the command table, its checks and errors, MCP
 # in process, the editor link, and each command group against the real system (scene text, undo, properties, bindings, physics, Play,
 # animation, modeling, UI layout, visual script files, screenshots, the log). tests/scripts/test_automation_mcp.py runs a real okay mcp.
-add_executable(test_automation test_automation.cpp ${PROJECT_SOURCE_DIR}/editor/AutomationEditor.cpp ${PROJECT_SOURCE_DIR}/editor/AutomationVs.cpp
-               ${PROJECT_SOURCE_DIR}/editor/AutomationOps.cpp ${PROJECT_SOURCE_DIR}/editor/MenuActions.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp
-               ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp
+add_executable(test_automation test_automation.cpp
                ${PROJECT_SOURCE_DIR}/editor/AutomationClaudeCode.cpp ${PROJECT_SOURCE_DIR}/tools/okay-cli/Process.cpp)   # the Claude Code backend
 target_include_directories(test_automation PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli)
 # The fake Claude Code (tests/scripts/fake_claude.py) the Claude Code backend's checks run, and the Python that runs it.
 target_compile_definitions(test_automation PRIVATE OKAY_TEST_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/tests/scripts/fake_claude.py"
                            $<$<BOOL:${OKAY_PYTHON}>:OKAY_TEST_PYTHON="${OKAY_PYTHON}">)
-target_link_libraries(test_automation PRIVATE okay::engine okayscript::lang)   # okayscript/Runtime.hpp (the step budget)
+target_link_libraries(test_automation PRIVATE okay_editor_core okay::engine okayscript::lang)   # okayscript/Runtime.hpp (the step budget)
 if(WIN32)
     target_link_libraries(test_automation PRIVATE comdlg32 ole32 shell32 user32)
 endif()
@@ -5442,9 +5440,9 @@ target_link_libraries(test_local_player_input PRIVATE okay::engine)
 add_test(NAME local_player_input COMMAND test_local_player_input)
 
 # Editor Play uses the project's Assets/input.okayinput (or the default asset) with no setup.
-add_executable(test_input_autoload test_input_autoload.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_input_autoload test_input_autoload.cpp)
 target_include_directories(test_input_autoload PRIVATE ${CMAKE_SOURCE_DIR}/editor)
-target_link_libraries(test_input_autoload PRIVATE okay::engine)
+target_link_libraries(test_input_autoload PRIVATE okay_editor_core okay::engine)
 add_test(NAME input_autoload COMMAND test_input_autoload)
 
 # Input pieces that were not connected: the built game's input asset, gesture bindings, mouse side buttons and sideways
@@ -5637,9 +5635,9 @@ target_link_libraries(test_anim_quat_slerp PRIVATE okay::engine)
 add_test(NAME anim_quat_slerp COMMAND test_anim_quat_slerp)
 # okay_run: plays a scene headless with scripted input and writes a per-frame trace, the log and pictures
 # (scripts/okay_run.py drives it; docs/process/okay_run.md). A tool, not a test; tests/scripts/test_okay_run.py checks it.
-add_executable(okay_run okay_run.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
+add_executable(okay_run okay_run.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
 target_include_directories(okay_run PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(okay_run PRIVATE okay::engine)
+target_link_libraries(okay_run PRIVATE okay_editor_core okay::engine)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME okay_run_selftest COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_okay_run.py $<TARGET_FILE:okay_run>)
@@ -6034,4 +6032,20 @@ if(TARGET okay_c)
     set_source_files_properties(test_capi_header.c PROPERTIES LANGUAGE C)
     set_property(TARGET test_capi PROPERTY C_STANDARD 11)
     add_test(NAME capi COMMAND test_capi)
+endif()
+
+# The editor's autosave model (editor/AutosaveModel.hpp, okay_editor_core): settings lines, a copy after N seconds of unsaved
+# edits, a simulated crash offering it at the next start, Restore and Discard, saved work dropping the copies.
+add_executable(test_autosave_model test_autosave_model.cpp)
+target_link_libraries(test_autosave_model PRIVATE okay_editor_core okay::engine)
+add_test(NAME autosave_model COMMAND test_autosave_model)
+
+# The player as a function (player/PlayerRun.hpp, okay_player_run; the mobile app's in-app player): a template project run
+# headless from its folder for N frames, the frame numbers and ms per system, a forced script error and a missing scene in the
+# on-screen error list, the debug views without F keys.
+if(TARGET okay_player_run)
+    add_executable(test_player_run test_player_run.cpp)
+    target_link_libraries(test_player_run PRIVATE okay_player_run okay_editor_core okay::engine)
+    add_test(NAME player_run COMMAND test_player_run)
+    set_tests_properties(player_run PROPERTIES TIMEOUT 120)
 endif()

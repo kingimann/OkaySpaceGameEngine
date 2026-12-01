@@ -129,4 +129,15 @@ ClaudeCodeStatus CheckClaudeCode() {
 
 std::unique_ptr<okay::automation::AgentProcess> MakeClaudeCodeProcess() { return std::make_unique<ChildProcess>(); }
 
+// A program that links this file can start Claude Code: the editor model's agents use it from then on
+// (DefaultClaudeCodeBackend, AutomationEditor.hpp). This file is compiled into each such program, never into a library,
+// so the registration always runs before main().
+namespace {
+[[maybe_unused]] const bool kClaudeCodeBackendRegistered = [] {
+    DefaultClaudeCodeBackend().check = &CheckClaudeCode;
+    DefaultClaudeCodeBackend().make = &MakeClaudeCodeProcess;
+    return true;
+}();
+}  // namespace
+
 } // namespace oked::automation

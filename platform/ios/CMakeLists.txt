@@ -51,7 +51,8 @@ if(OKAY_BUILD_IOS)
 
         # The player as the iOS app's executable: player/main.cpp with main renamed (no copy), app/IosMain.mm's main() runs it
         # inside the shell. A plain executable: okay-ipa (built on the host) makes the .app around it.
-        add_executable(okay-ios-player app/IosMain.mm ${CMAKE_SOURCE_DIR}/player/main.cpp ${CMAKE_SOURCE_DIR}/shared/PlatformDisplays.cpp)
+        add_executable(okay-ios-player app/IosMain.mm ${CMAKE_SOURCE_DIR}/player/main.cpp ${CMAKE_SOURCE_DIR}/player/PlayerRun.cpp
+                       ${CMAKE_SOURCE_DIR}/shared/PlatformDisplays.cpp)   # PlayerRun.cpp: the game run main.cpp calls
         set_source_files_properties(${CMAKE_SOURCE_DIR}/player/main.cpp PROPERTIES COMPILE_DEFINITIONS "main=okay_player_main")
         target_include_directories(okay-ios-player PRIVATE ${CMAKE_SOURCE_DIR}/shared)
         target_link_libraries(okay-ios-player PRIVATE okay::ios okay::engine okay_ui okay_ui_soft)

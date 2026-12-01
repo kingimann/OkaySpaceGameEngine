@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 83 headers, 1128 names.
+Back to the [code index](../code_index.md). 83 headers, 1129 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -1059,61 +1059,62 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 ## `shared/ProjectCreate.hpp`
 
-- `StandardFolders` function, line 33: The folders a new project starts with inside Assets (the Project panel's "Create >
-- `SettingsFileName` function, line 39: The project settings file's name (in <project>/ProjectSettings, or at the top of an older project).
-- `AssetsDir` function, line 60
-- `SettingsDir` function, line 61
-- `LibraryDir` function, line 62
-- `LogsDir` function, line 63
-- `TempDir` function, line 64
-- `BuildsDir` function, line 65
-- `ScenesDir` function, line 66
-- `SettingsFile` function, line 74: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
-- `FirstScenePath` function, line 85: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
-- `SaveTarget` enum, line 89
-- `CheckSaveTarget` function, line 96: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
-- `InsideCopyPath` function, line 105: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
-- `DefaultBuildDir` function, line 115: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
-- `ResolveInProject` function, line 118: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
-- `LogFile` function, line 127: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
-- `NameCheck` struct, line 143
-- `Utf8Length` function, line 149
-- `IsReservedDeviceName` function, line 155
-- `CheckName` function, line 166: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
-- `SanitizeName` function, line 194: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
-- `TemplateInfo` struct, line 214: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
-- `Templates` function, line 216
-- `TemplateGroups` function, line 239: Group names; index 0 is "All".
-- `FindTemplate` function, line 244: The template called 'title', or null.
-- `Absolute` function, line 251
-- `NearestExisting` function, line 258: The nearest folder at or above 'p' that exists ("" when none does).
-- `CanWriteIn` function, line 271: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
-- `CheckLocation` function, line 286: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
-- `LooksUsed` function, line 311: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
-- `Plan` struct, line 323
-- `Made` struct, line 366: What a creation step made, so a failure can take back exactly that and nothing else.
-- `MakeDirs` function, line 372: Make 'dir' and any missing parents, recording each one that did not exist before.
-- `Undo` function, line 392: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
-- `MakeSkeleton` function, line 403: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
-- `IsEmptyShell` function, line 416: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
-- `RemoveEmptyShell` function, line 427: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
-- `WriteTextAtomic` function, line 440: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
-- `ReadText` function, line 479: Read a whole file; false if it can't be opened.
-- `SettingsPath` function, line 488: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
-- `HasSettingsFile` function, line 492: True when the project in 'root' has a project.okayproj (in either place).
-- `IsStarterTemplate` function, line 502: True for the few templates the Create page shows before "All templates" is opened.
-- `TemplateFeatureLines` function, line 505: Three short, true points about a template, shown on its card when it is selected.
-- `CheckProjectVersion` function, line 532: A project version the editor can store in project.okayproj (its field holds 31 characters).
-- `WizardMove` enum, line 553: The New Project popup. It is a three-step wizard (template, details, review). Creating is
-- `NewProjectWizard` struct, line 555
-- `WizardCanAdvance` function, line 565
-- `WizardOpen` function, line 572
-- `WizardOpenOnTemplate` function, line 584: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
-- `WizardClose` function, line 592
-- `WizardNext` function, line 599
-- `WizardBack` function, line 606
-- `WizardBeginCreate` function, line 612
-- `ApplyWizardInput` function, line 621: Enter moves forward when the step is valid (and starts creation on the review step).
+- `StandardFolders` function, line 34: The folders a new project starts with inside Assets (the Project panel's "Create >
+- `SettingsFileName` function, line 40: The project settings file's name (in <project>/ProjectSettings, or at the top of an older project).
+- `AssetsDir` function, line 61
+- `SettingsDir` function, line 62
+- `LibraryDir` function, line 63
+- `LogsDir` function, line 64
+- `TempDir` function, line 65
+- `BuildsDir` function, line 66
+- `ScenesDir` function, line 67
+- `SettingsFile` function, line 75: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
+- `FirstScenePath` function, line 86: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
+- `SaveTarget` enum, line 90
+- `CheckSaveTarget` function, line 97: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
+- `InsideCopyPath` function, line 106: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
+- `DefaultBuildDir` function, line 116: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
+- `ResolveInProject` function, line 119: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
+- `LogFile` function, line 128: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
+- `NameCheck` struct, line 144
+- `Utf8Length` function, line 150
+- `IsReservedDeviceName` function, line 156
+- `CheckName` function, line 167: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
+- `SanitizeName` function, line 195: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
+- `TemplateInfo` struct, line 215: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
+- `Templates` function, line 217
+- `TemplateGroups` function, line 240: Group names; index 0 is "All".
+- `FindTemplate` function, line 245: The template called 'title', or null.
+- `Absolute` function, line 252
+- `NearestExisting` function, line 259: The nearest folder at or above 'p' that exists ("" when none does).
+- `CanWriteIn` function, line 272: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
+- `CheckLocation` function, line 287: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
+- `LooksUsed` function, line 312: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
+- `Plan` struct, line 324
+- `Made` struct, line 367: What a creation step made, so a failure can take back exactly that and nothing else.
+- `MakeDirs` function, line 373: Make 'dir' and any missing parents, recording each one that did not exist before.
+- `Undo` function, line 393: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
+- `MakeSkeleton` function, line 404: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
+- `IsEmptyShell` function, line 417: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
+- `RemoveEmptyShell` function, line 428: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
+- `WriteTextAtomic` function, line 441: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
+- `ReadText` function, line 480: Read a whole file; false if it can't be opened.
+- `SettingsPath` function, line 489: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
+- `HasSettingsFile` function, line 493: True when the project in 'root' has a project.okayproj (in either place).
+- `MainScene` function, line 501: The scene a project starts on: the first ticked scene of the Scene Manager's list (scene_build.txt, "1/Assets/Level.okayscene"),
+- `IsStarterTemplate` function, line 520: True for the few templates the Create page shows before "All templates" is opened.
+- `TemplateFeatureLines` function, line 523: Three short, true points about a template, shown on its card when it is selected.
+- `CheckProjectVersion` function, line 550: A project version the editor can store in project.okayproj (its field holds 31 characters).
+- `WizardMove` enum, line 571: The New Project popup. It is a three-step wizard (template, details, review). Creating is
+- `NewProjectWizard` struct, line 573
+- `WizardCanAdvance` function, line 583
+- `WizardOpen` function, line 590
+- `WizardOpenOnTemplate` function, line 602: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
+- `WizardClose` function, line 610
+- `WizardNext` function, line 617
+- `WizardBack` function, line 624
+- `WizardBeginCreate` function, line 630
+- `ApplyWizardInput` function, line 639: Enter moves forward when the step is valid (and starts creation on the review step).
 
 ## `shared/ProjectDelete.hpp`
 

@@ -333,7 +333,7 @@ This is **the one list of systems** (the registry). A **system** is a named part
 | System | What it does | Home | Entry | Doc | Lane | Also called | Status | Feature map |
 |---|---|---|---|---|---|---|---|---|
 | **Examples** | Example scenes, demos, starter assets and sample plugins people can open and learn from. | `examples/`, `sandbox/` | `examples/` | `README.md` | Coordinator | samples, demos, example scenes, sandbox | 5 Works, 1 Partial, 1 Basic (see [Still duplicated](#still-duplicated)) | [42.1](feature_map/42-examples-samples.md#421-sandbox-demo-solar-system), [42.2](feature_map/42-examples-samples.md#422-network-demo), [42.3](feature_map/42-examples-samples.md#423-physics-demo), [42.5](feature_map/42-examples-samples.md#425-editor-plugin-examples), [42.7](feature_map/42-examples-samples.md#427-starter-assets), [42.8](feature_map/42-examples-samples.md#428-example-scenes-and-their-check), [51.1](feature_map/43-proposals.md#511-sample-gallery) |
-| **Game Player** | The program that plays a built game (`OkaySpacePlayer.exe` or `<Game>.exe`). | `player/` | `player/main.cpp` | [release/packaging.md](release/packaging.md) | Coordinator | OkayPlayer, OkaySpacePlayer.exe, player, runtime | Works | [42.6](feature_map/42-examples-samples.md#426-standalone-player-runtime) |
+| **Game Player** | The program that plays a built game (`OkaySpacePlayer.exe` or `<Game>.exe`). | `player/` | `player/PlayerRun.hpp` | [release/packaging.md](release/packaging.md) | Coordinator | OkayPlayer, OkaySpacePlayer.exe, player, runtime, okay_player_run, in-app player | Works | [42.6](feature_map/42-examples-samples.md#426-standalone-player-runtime) |
 
 ## 44. Level design and blockout tools (OkayGameplay)
 

@@ -557,10 +557,10 @@ int main() {
         CHECK(files[g].path == "game/game.okayconfig" && files[g + 1].path == "game/game.okayscene" && files[g + 2].path == "game/sub/a.txt");
         CHECK(files[g + 2].mode == 0644);
         // The OkaySpace app (okay-ios-app) ships no game: no game folder is needed or allowed, and nothing goes under game/.
-        PackRequest app = r; app.noGame = true; app.gameDir.clear(); app.settings.ios.bundleId = "com.okayspace.app"; app.app.executable = "OkaySpace";
-        CHECK(CheckRequest(app).empty());
-        CHECK(PlanBundle(app).size() == 3 + AppIcons().size() && PlanBundle(app)[2].path == "OkaySpace");
-        PackRequest both = app; both.gameDir = r.gameDir;
+        PackRequest noGame = r; noGame.noGame = true; noGame.gameDir.clear(); noGame.settings.ios.bundleId = "com.okayspace.app"; noGame.app.executable = "OkaySpace";
+        CHECK(CheckRequest(noGame).empty());
+        CHECK(PlanBundle(noGame).size() == 3 + AppIcons().size() && PlanBundle(noGame)[2].path == "OkaySpace");
+        PackRequest both = noGame; both.gameDir = r.gameDir;
         CHECK(CheckRequest(both).size() == 1);
         // A plain icon: an opaque RGB PNG of the asked size (IHDR width / height big-endian at bytes 16..23, colour type 2).
         const std::string icon = PlainIconPng(120, "#336699");

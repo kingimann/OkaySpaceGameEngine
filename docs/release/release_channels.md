@@ -169,7 +169,7 @@ release whatever branch it was made from (an `lts/` branch included). Shared rul
 | `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` (and `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `OkayConsole.exe`) | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
 | `dev/versions.json` | a test build | The list of test builds with the size and SHA-256 of the three programs, and the branch, commit and note of each. The only file the launcher trusts. Same format as `versions.json`, no `latest`, `lts` or `archive`. |
 | `dev/versions.json.sig` | a test build made with a signing key | The same ed25519 signature rule as the real list ([Signed releases](#signed-releases)). |
-| `dev/NOTES-DEV.txt` | a test build | "Test build of walk-vs-run (abc1234)", the note, the base release: the launcher's "what's new" lines. |
+| `dev/NOTES-DEV.txt` | a test build | "Test build of walk-vs-run (abc1234)", the note, the base release, then what changed since that release under `New:`, `Improved:`, `Fixed:` (the merged PRs and the branch's own PR; releasing.md "What's New"), at most 60 lines: the launcher's "what's new" lines. |
 | `dev/DEV.txt` | a test build, **last** | The newest test version (for people and scripts). |
 
 Nothing else is written, ever: not `VERSION.txt`, `NOTES.txt`, `LTS.txt`, `versions.json` or a `v<version>/` folder at the root, and not the bucket

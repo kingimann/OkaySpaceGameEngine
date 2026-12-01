@@ -18,7 +18,7 @@ export OKAY_DEFAULT_ACCOUNT_URL=https://abcdefghij.supabase.co   # (an override;
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # Whatever the machine that runs this has in its environment (a real key on the publisher's machine!) must never reach these scripts.
-unset SUPABASE_SERVICE_KEY SUPABASE_ACCESS_TOKEN OKAY_UPDATE_SIGNING_SEED REQUIRE_SIGNED DRY_RUN DEV_KEEP DEV_BRANCH DEV_SHA DEV_NOTE DIST_DIR BUCKET MAX_MB INSTALLER_MAX_MB CHANNEL KEEP NOTES_FILE
+unset SUPABASE_SERVICE_KEY SUPABASE_ACCESS_TOKEN OKAY_UPDATE_SIGNING_SEED REQUIRE_SIGNED DRY_RUN DEV_KEEP DEV_BRANCH DEV_SHA DEV_NOTE DIST_DIR BUCKET MAX_MB INSTALLER_MAX_MB CHANNEL KEEP NOTES_FILE WHATS_NEW
 T="$(mktemp -d)"
 KEY="test-key-not-real"
 SERVER_PID=""
@@ -99,8 +99,13 @@ out | sed -n '/would write/,$p' | grep -E '^  ' | grep -vE '^  (dev/|\(delete\) 
 # ---- 2. a first publish: only dev/, in order, the real release untouched ------------------------------------------------------------------
 reset_store; mkdist 2.876.0.17
 stable_before="$(fp_stable)"
-code="$(publish)"
+# What changed since the release (fast_release.py gather writes this in dev-build.yml): only those PRs, grouped (owner, 2026-12-01).
+printf '%s' '{"changes": [{"pr": 31, "title": "Add rope physics (#31)", "files": ["engine/rope.cpp"]}, {"pr": 32, "title": "Lint: tidy (#32)", "files": ["scripts/lint.py"]}]}' > "$T/changes.json"
+code="$(publish WHATS_NEW="$T/changes.json")"
 [ "$code" = 0 ] || bad "first publish: exit $code ($(out | tail -4 | tr '\n' '|'))"
+sed -n '4,6p' "$REL/dev/NOTES-DEV.txt" | tr '\n' '|' | grep -qxF 'New:|- Add rope physics|Plus 1 behind-the-scenes change.|' ||
+    bad "first publish: NOTES-DEV.txt does not list the changes grouped: $(tr '\n' '|' < "$REL/dev/NOTES-DEV.txt")"
+grep -qF "What's in this build" "$REL/dev/NOTES-DEV.txt" && bad "first publish: NOTES-DEV.txt still lists the whole release"
 out | grep -qF "UNSIGNED" || bad "first publish: no warning that the list is unsigned"
 out | grep -qF "Test build of walk-vs-run (0123456)" || bad "first publish: the title is not said"
 [ "$(fp_stable)" = "$stable_before" ] || bad "first publish: a REAL release file changed"

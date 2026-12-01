@@ -853,6 +853,11 @@ inline int RunAndWait(const std::vector<std::string>& args, unsigned timeoutMs) 
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return (int)code;
+#elif defined(__ANDROID__) && __ANDROID_API__ < 28
+    // Android before API 28 has no posix_spawn (bionic), and an app does not start other programs there anyway (the OkaySpace
+    // app's okay_c, built for API 26): it could not be started.
+    (void)timeoutMs;
+    return -1;
 #else
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions) != 0) return -1;

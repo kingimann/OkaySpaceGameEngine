@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1511) - the OkaySpace app has five sections (Home, Games, Projects, Editor, Profile), sign-in, profile, friends, invites, notifications and account deletion through the C interface, a first Editor screen, and a browser (WebAssembly) build; the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512)
+Last updated: 2026-12-01 (after #1514) - the app's browser test version is published to GitHub Pages on every change (your one-time step is item 9); the OkaySpace app has five sections, account features through the C interface and a browser build (#1514); the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -54,6 +54,9 @@ when one is done and we take it off.
    again if OkayGateway is deployed (its audit knows the two new buckets). Then deploy `supabase/functions/delete-account`
    again (it now also removes cloud projects, test sessions, notifications and the two new buckets' files). Push
    notifications to a sleeping phone need Apple and Google push keys; not asked for yet.
+9. **Turn on GitHub Pages for the app's test link** (one time): repository Settings > Pages > Build and deployment >
+   Source: **GitHub Actions**. Then every change to main publishes the app to https://kingimann.github.io/OkaySpaceGameEngine/
+   (workflow `mobile-web`). It stays free while the repository is public.
 
 ## Works today (try it)
 

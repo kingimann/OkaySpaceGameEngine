@@ -217,6 +217,9 @@ then this file gets updated. Keep this file short and true.
     such as the password-reset page. Those come from our own Supabase project. GitHub stays our workspace: code, CI, pull
     requests, issues and the internal record of releases. The repository may become private at any time, so never add a
     public-facing link to github.com, and a repo check fails if one appears in shipped code or shipped files.
+    **One exception: the app's browser test link on GitHub Pages** (owner, 2026-12-01: "Can you host the app on GitHub", after
+    Supabase served HTML only as text/plain on its default domain). `.github/workflows/mobile-web.yml` publishes the OkaySpace app's
+    browser test version for the owner to open on a phone; nothing shipped links to it or needs it.
 
 19c. **No duplicate code, across the whole repository, every language.** (Owner rule, 2026-11-22: "create a system so
     duplicates can't happen again".) Before writing a helper or a system, look in `docs/engine/shared_code.md` and use or

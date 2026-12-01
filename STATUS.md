@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1516) - the app's browser test version is published to GitHub Pages on every change (your one-time step is item 10); the iPhone app builds, packs and runs in Apple's iPhone simulator on GitHub's macOS runners (#1516); the OkaySpace app has five sections, account features and a browser build (#1514); the mobile app's server side merged (your SQL step is item 9, #1511)
+Last updated: 2026-12-01 (after #1518) - okay.exe now ships with test builds, releases and launcher updates, and is built into bin/ so the installer has it too (Connect to Claude found no okay.exe); the app's browser test version is published to GitHub Pages (#1518); the iPhone app builds, packs and runs in Apple's iPhone simulator (#1516); the mobile app's server side merged (your SQL step is item 9, #1511)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -154,3 +154,4 @@ SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadma
 - No release since 2.904.0: 2.904.1 is on main but waits for a green main.
 - The editor and launcher have not been run on a Windows PC since the UI change (item 5).
 - Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.
+- The editor's Connect to Claude said "okay program: (not found)" on installs the launcher made or updated (v2.904.0.588): okay.exe was never published or installed by the updater. Fixed in the "ship okay.exe" PR; it shows up from the first test build after it merges, after an update or a Repair. Not yet tried on Windows.

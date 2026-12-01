@@ -9,7 +9,7 @@
 //
 //   <launcher dir>/Versions/<version>/Tools/OkayEngine.exe, OkaySpacePlayer.exe, SDL2.dll     a complete copy of one release
 //                                          (and OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe,
-//                                           OkayConsole.exe when it has them)
+//                                           OkayConsole.exe, okay.exe when it has them)
 //   <launcher dir>/Versions/<version>/install.txt                                              how it got there (kept / installed)
 //   <launcher dir>/Versions/<version>/.okayinstall/record.json                                 every file with its SHA-256 (Verify files reads it)
 //   <launcher dir>/Versions/.partial-*  and  .removing-*                                       scratch folders, never listed
@@ -60,15 +60,17 @@ constexpr int kDefaultKeepPrevious = 1;
 /// OkaySpaceVisualScript.exe; the launcher's Create and Browser pages start them, launcher/CommandLine.cpp ToolPrograms). Releases and test
 /// builds list them in versions.json since 2026-11-28; an older list does not, and then they are simply not installed (never an error).
 /// Console is OkayConsole.exe (console/, the launcher's "Console mode"), listed by test builds and releases since 2026-11-30; the same rules.
-enum class Asset { Editor, Player, Sdl, Browser, ScriptEditor, VisualScript, Console };
+/// CommandLine is okay.exe (tools/okay-cli, the engine's command line; the editor's "Connect to Claude" and Claude Code start `okay mcp` from
+/// it), listed by test builds and releases since 2026-12-01; the same rules.
+enum class Asset { Editor, Player, Sdl, Browser, ScriptEditor, VisualScript, Console, CommandLine };
 /// The tool programs above, in the order they are downloaded. Optional: installed only when the version list has them with a checksum.
-inline constexpr Asset kToolAssets[] = {Asset::Browser, Asset::ScriptEditor, Asset::VisualScript, Asset::Console};
+inline constexpr Asset kToolAssets[] = {Asset::Browser, Asset::ScriptEditor, Asset::VisualScript, Asset::Console, Asset::CommandLine};
 /// Every file a release can have, in plan order (the editor and the player first, then SDL2.dll, then the tools).
 inline constexpr Asset kReleaseAssets[] = {Asset::Editor, Asset::Player, Asset::Sdl, Asset::Browser, Asset::ScriptEditor, Asset::VisualScript,
-                                           Asset::Console};
+                                           Asset::Console, Asset::CommandLine};
 /// True for the tool programs (kToolAssets).
 constexpr bool IsToolAsset(Asset a) {
-    return a == Asset::Browser || a == Asset::ScriptEditor || a == Asset::VisualScript || a == Asset::Console;
+    return a == Asset::Browser || a == Asset::ScriptEditor || a == Asset::VisualScript || a == Asset::Console || a == Asset::CommandLine;
 }
 const char* IndexName(Asset a);          ///< the name in versions.json and on the server ("OkayEngine.exe")
 std::string DiskName(Asset a);           ///< the name inside Versions/<v>/Tools (the editor uses okayver::EditorExeName())

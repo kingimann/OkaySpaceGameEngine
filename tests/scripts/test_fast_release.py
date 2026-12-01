@@ -151,14 +151,14 @@ try:
     new = fr.new_entries(entries, ["old.txt", "README.txt"])
     check([x["id"] for x in new] == ["9.txt", "10.txt", "11.txt"], "an entry the last release had is not new")
     block = fr.render_block("2.881.0", new)
-    check(block == "v2.881.0\n  Sandbox\n  - Nine.\n  - Eleven.\n  - Eleven b.\n  Fixes and new things\n  - Ten.\n",
-          "block layout and section grouping: %r" % block)
+    check(block == "v2.881.0\n  Improved\n  - Nine.\n  - Ten.\n  - Eleven.\n  - Eleven b.\n",
+          "block layout: grouped New / Improved / Fixed (a section that names no group goes by each bullet's words): %r" % block)
     check(fr.roadmap_row("2.881.0", new) == "| 2.881.0 | Nine (#9); Ten (#10); Eleven (#11) |", "roadmap row: %s" % fr.roadmap_row("2.881.0", new))
     check(fr.notes_lines(new, 3) == ["- Nine.", "- Ten.", "- Eleven."] and len(fr.notes_lines(new)) == 4, "notes lines: first bullets first, capped")
 
     base = "OkaySpace Game Engine — Changelog\n\nv2.880.0\n  Old\n  - Old thing.\n\nv2.879.0\n  - Older.\n"
     merged = fr.merge_changelog(base, "2.881.0", block)
-    check(merged.startswith("OkaySpace Game Engine — Changelog\n\nv2.881.0\n  Sandbox\n"), "the new block goes above the newest release")
+    check(merged.startswith("OkaySpace Game Engine — Changelog\n\nv2.881.0\n  Improved\n"), "the new block goes above the newest release")
     check(merged.index("v2.881.0") < merged.index("v2.880.0") < merged.index("v2.879.0") and "\n\nv2.880.0\n" in merged, "old releases kept, blank line between")
     check("already" in (refused(fr.merge_changelog, merged, "2.881.0", block) or ""), "a version written up twice is refused")
     check(fr.merge_changelog("", "2.1.0", "v2.1.0\n  - a\n").startswith("OkaySpace Game Engine"), "an empty base gets the title")
@@ -166,7 +166,7 @@ try:
     files = fr.build_notes(ed, ["old.txt"], base, "2.881.0")
     check(set(files) == {"CHANGELOG.txt", "block.txt", "NOTES.txt", "ROADMAP_ROW.txt", "body.md", "entries.txt"}, "all notes files made")
     check(files["entries.txt"] == "9.txt\n10.txt\n11.txt\n", "entries.txt lists what was used")
-    check(files["body.md"].startswith("## What's new in v2.881.0") and "### Sandbox" in files["body.md"] and "- Nine." in files["body.md"], "release body: %r" % files["body.md"])
+    check(files["body.md"].startswith("## What's new in v2.881.0") and "### Improved" in files["body.md"] and "- Nine." in files["body.md"], "release body: %r" % files["body.md"])
     check("no new changelog entries" in (refused(fr.build_notes, ed, ["9.txt", "10.txt", "11.txt", "old.txt"], base, "2.881.0") or "").lower(), "nothing new is refused")
     check("Small fixes" in fr.build_notes(ed, ["9.txt", "10.txt", "11.txt", "old.txt"], base, "2.881.0", allow_empty=True)["CHANGELOG.txt"], "allow_empty releases anyway")
     put("bad.txt", "oops\n")
@@ -421,6 +421,119 @@ check(len(fr.notes_lines(long_ents)) == 20 and fr.notes_lines(long_ents)[0] == "
 check(len(fr.notes_lines(long_ents, 3)) == 3 and fr.notes_lines(long_ents, 3)[0].endswith("..."), "a positive limit still caps and shortens")
 ptext = open(os.path.join(ROOT, "scripts", "publish-supabase.sh")).read()
 check("changelog-notes" in ptext, "publish-supabase.sh takes NOTES.txt from the changelog block")
+
+# ---- What's New: only what changed, grouped New / Improved / Fixed (owner, 2026-12-01) -------------------------------------------
+check(fr.GROUPS == ("New", "Improved", "Fixed"), "the three groups, in this order")
+for text, want in [("Ragdoll joints no longer stretch", "Fixed"), ("Crash when opening a scene", "Fixed"), ("Fix the Play button", "Fixed"),
+                   ("Broken shadows on terrain", "Fixed"), ("Add a dark theme", "New"), ("First Android export", "New"),
+                   ("New C# Script in the Script Editor", "New"), ("Faster loading of big scenes", "Improved"), ("Prefix and fixture names", "Improved")]:
+    check(fr.classify(text) == want, "classify %r -> %s (got %s)" % (text, want, fr.classify(text)))
+check(fr.short_title("OkayInstaller stage 3: OkayInstaller.exe (simple and advanced pages, maintenance), recovery (#1478)") == "OkayInstaller: OkayInstaller.exe, recovery",
+      "short_title: no stage number, no brackets, first clause: %r" % fr.short_title("OkayInstaller stage 3: OkayInstaller.exe (simple and advanced pages, maintenance), recovery (#1478)"))
+check(fr.short_title("Physics: ragdolls no longer stretch; capsule fix (#12)") == "Physics: ragdolls no longer stretch", "short_title: up to ';'")
+check(fr.short_title("the launcher remembers the window size") == "The launcher remembers the window size", "short_title: capital first letter")
+check(len(fr.short_title("x" * 300)) <= fr.SHORT_TITLE_CHARS, "short_title: capped")
+check(fr.short_title("OkayInput stages 7 and 8: long paths (#1)") == "OkayInput: long paths" and fr.short_title("VM rounds 1-2: bytecode (#2)") == "VM: bytecode",
+      "short_title: 'stages 7 and 8', 'rounds 1-2' dropped")
+lt = fr.short_title("OkayConsole stage 2: Friends, Messages, on-screen controller keyboard, Store and the downloads queue, in sync with the launcher, and more (#1495)")
+check(lt == "OkayConsole: Friends, Messages, on-screen controller keyboard, Store and the downloads queue", "short_title: a long list is cut after a whole item: %r" % lt)
+check(fr.classify("Launcher: stop What's New switching to its other look") == "Improved" and fr.classify('The "New Scene" button is bigger') == "Improved"
+      and fr.classify("Faster saves. A new button too.") == "Improved", "classify: quoted names, What's New and later sentences do not count")
+body = "## Summary\nstuff\n## What's New\n- New: A dark theme\n- fixed: crash on start\n* Improved: faster saves\n- junk line\n## Tests\n- New: not this one\n"
+items, problems = fr.pr_body_notes(body)
+check(items == [("New", "A dark theme"), ("Fixed", "Crash on start"), ("Improved", "Faster saves")], "PR body What's New bullets: %r" % (items,))
+check(len(problems) == 1 and "junk line" in problems[0], "a bullet without New:/Improved:/Fixed: is a problem: %r" % (problems,))
+check(fr.pr_body_notes("## Summary\n- New: x\n") == (None, []), "no section: None (the section is optional)")
+check(fr.pr_body_notes("### What's new\n- None: nothing for players\n") == ([], []), "'None:' says the PR changes nothing players see")
+check(fr.behind_scenes_change(["tests/a.cpp", "docs/b.md", ".github/workflows/x.yml", "STATUS.md", "tools/okaycc/c.c", "scripts/x.py"], "x"), "internal paths only")
+check(not fr.behind_scenes_change(["tests/a.cpp", "engine/src/a.cpp"], "x"), "an engine file is not internal")
+check(fr.behind_scenes_change(None, "Fix main: test links okay_input (#1502)") and fr.behind_scenes_change(None, "okay-cc round 42: 155 tests (#1499)")
+      and fr.behind_scenes_change([], "CI: shard the tests (#9)") and fr.behind_scenes_change(["engine/a.cpp"], "OkayInput stage 4: own library, no change for players (#1494)"),
+      "internal by its title (files not known, or 'no change for players')")
+check(not fr.behind_scenes_change(None, "Launcher: skip a version (#7)"), "a player-facing title with no files is not internal")
+ent = "section: Fixes\n---\n- The editor no longer freezes on save.\n- Undo works\n  in the terrain tool.\n"
+changes = [
+    {"pr": 5, "title": "Terrain: brush fixes (#5)", "files": ["engine/t.cpp", "dist/changelog.d/t.txt"], "entries": [ent]},
+    {"pr": 6, "title": "CI: faster runs (#6)", "files": [".github/workflows/ci.yml"]},
+    {"pr": 7, "title": "Add a dark theme to the launcher (#7)", "files": ["launcher/a.cpp"]},
+    {"pr": 8, "title": "Big batch (#8)", "files": ["engine/a.cpp"], "body": "## What's New\n- Improved: Saving is twice as fast\n- New: Add a dark theme to the launcher\n"},
+    {"pr": 9, "title": "okay-ms round 46 (#9)", "files": ["tools/okayms/a.c"]},
+    {"pr": 10, "title": "Docs only (#10)", "files": ["engine/a.cpp"], "body": "## What's New\n- None: nothing players see\n"},
+    {"pr": 11, "title": "Physics: rope sway; capsule cleanup (#11)", "files": ["engine/p.cpp"]},
+]
+wn = fr.player_notes(changes)
+check(wn["groups"]["New"] == ["Add a dark theme to the launcher"], "New: one line, the copy from #8 is not listed twice: %r" % wn["groups"])
+check(wn["groups"]["Improved"] == ["Saving is twice as fast", "Physics: rope sway"], "Improved: body bullets and plain titles: %r" % wn["groups"]["Improved"])
+check(wn["groups"]["Fixed"] == ["The editor no longer freezes on save.", "Undo works in the terrain tool."], "Fixed: the entry's bullets (section 'Fixes'): %r" % wn["groups"]["Fixed"])
+check(wn["internal"] == 3, "three behind-the-scenes changes (CI, okay-ms, 'None:'): %d" % wn["internal"])
+check(fr.section_group("New features", "x") == "New" and fr.section_group("Bug fixes", "x") == "Fixed" and fr.section_group("Improvements", "x") == "Improved"
+      and fr.section_group("Fixes and new things", "Crash on start is gone") == "Fixed" and fr.section_group("Fixes and new things", "Faster") == "Improved",
+      "entry sections map to the groups; a mixed section goes by each bullet")
+gl = fr.grouped_lines(wn["groups"])
+check(gl == ["New:", "- Add a dark theme to the launcher", "Improved:", "- Saving is twice as fast", "- Physics: rope sway", "Fixed:",
+             "- The editor no longer freezes on save.", "- Undo works in the terrain tool."], "grouped lines: heading, bullets: %r" % gl)
+check(fr.grouped_lines({"New": [], "Improved": [], "Fixed": ["a"]}) == ["Fixed:", "- a"], "empty groups are left out")
+big = {"New": ["n%d" % i for i in range(30)], "Improved": ["i%d" % i for i in range(30)], "Fixed": ["f%d" % i for i in range(5)]}
+cut = fr.grouped_lines(big, 20)
+check(len(cut) <= 20 and cut[-1] == "And 49 more changes." and "Fixed:" in cut and "- f4" in cut, "cut lines: every group gets a share, 'And N more' last: %r" % cut)
+check(fr.player_notes([]) == {"groups": {"New": [], "Improved": [], "Fixed": []}, "internal": 0}, "nothing changed")
+# a release groups the same way
+with tempfile.TemporaryDirectory() as ed2:
+    open(os.path.join(ed2, "a.txt"), "w").write("section: Fixes and new things\npr: 21\n---\n- Crash on start is gone.\n- Faster\n  loading.\n")
+    open(os.path.join(ed2, "b.txt"), "w").write("section: New\n---\n- A dark theme.\n")
+    es, _ = fr.load_entries(ed2)
+    blk = fr.render_block("3.0.0", es)
+    check(blk == "v3.0.0\n  New\n  - A dark theme.\n  Improved\n  - Faster\n    loading.\n  Fixed\n  - Crash on start is gone.\n", "release block grouped New / Improved / Fixed: %r" % blk)
+    nf = fr.build_notes(ed2, [], "Changelog\n", "3.0.0", changes=[{"pr": 21, "title": "Crash fix (#21)", "files": ["engine/a.cpp"]},
+                                                                 {"pr": 22, "title": "Add rope physics (#22)", "files": ["engine/r.cpp"]},
+                                                                 {"pr": 23, "title": "CI tweak (#23)", "files": [".github/x.yml"]}])
+    check(nf["NOTES.txt"] == "New:\n- A dark theme.\n- Add rope physics\nImproved:\n- Faster loading.\nFixed:\n- Crash on start is gone.\n",
+          "release NOTES.txt: grouped, the PR with an entry (#21) not twice, PRs without one from their title, CI left out: %r" % nf["NOTES.txt"])
+    check("### New" in nf["body.md"] and "### Fixed" in nf["body.md"] and "- Add rope physics" in nf["body.md"], "release body grouped: %r" % nf["body.md"])
+    check("  New\n  - A dark theme.\n  - Add rope physics\n" in nf["block.txt"], "release block has the PR line under New: %r" % nf["block.txt"])
+    only_prs = fr.build_notes(ed2, ["a.txt", "b.txt"], "Changelog\n", "3.0.1", changes=[{"pr": 30, "title": "Fix the Play button (#30)", "files": ["launcher/a.cpp"]}])
+    check(only_prs["NOTES.txt"] == "Fixed:\n- Fix the Play button\n", "no new entries but merged PRs: the release lists the PRs: %r" % only_prs["NOTES.txt"])
+grouped_cl = "v4.0.0\n  New\n  - A dark theme.\n  Fixed\n  - Crash on start\n    is gone.\n\nv3.0.0\n  - Old.\n"
+check(fr.changelog_notes(grouped_cl, "4.0.0") == ["New:", "- A dark theme.", "Fixed:", "- Crash on start is gone."], "changelog-notes keeps the group headings")
+check(fr.changelog_notes(cl, "2.0.1")[0] == "- First thing changed, which is a long sentence that goes on the next line.", "an old block without groups reads as before")
+# gather: the merged PRs between a release tag and a commit, from git alone (no network)
+with tempfile.TemporaryDirectory() as gd:
+    def g(*a):
+        return subprocess.run(["git", "-C", gd] + list(a), capture_output=True, text=True, check=True).stdout
+    g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.invalid"); g("config", "user.name", "t")
+    def commit(path, text, msg):
+        os.makedirs(os.path.dirname(os.path.join(gd, path)) or gd, exist_ok=True)
+        open(os.path.join(gd, path), "w").write(text)
+        g("add", "-A"); g("commit", "-q", "-m", msg)
+    commit("engine/a.cpp", "1", "Release 1.0.0 (#1)"); g("tag", "v1.0.0")
+    commit("engine/b.cpp", "2", "Add rope physics (#2)")
+    commit(".github/ci.yml", "3", "CI: faster (#3)")
+    os.makedirs(os.path.join(gd, "dist", "changelog.d"))
+    commit("dist/changelog.d/x.txt", "section: Fixes\n---\n- Crash gone.\n", "Crash fix with an entry (#4)")
+    commit("docs/x.md", "4", "Regenerate docs [skip ci]")
+    g("checkout", "-q", "-b", "claude/feature")
+    commit("launcher/c.cpp", "5", "work in progress")
+    head = g("rev-parse", "HEAD").strip()
+    got = fr.gather_changes("v1.0.0", head, branch="claude/feature", main_ref="main", cwd=gd, api=None)
+    nums = [c.get("pr") for c in got["changes"]]
+    check(nums == [None, 4, 3, 2] and got["changes"][0].get("own") and got["changes"][0]["files"] == ["launcher/c.cpp"],
+          "gather: the branch's own change first, then the merged PRs newest first, commits without (#N) left out: %r" % got["changes"])
+    check(got["changes"][1]["entries"] == ["section: Fixes\n---\n- Crash gone.\n"] and got["changes"][2]["files"] == [".github/ci.yml"], "gather: files and added entries")
+    check(fr.gather_changes("v9.9.9", head, cwd=gd, api=None)["changes"] == [], "gather: an unknown tag gives no changes, never an error")
+    seen = []
+    def fake_api(path):
+        seen.append(path)
+        if "head=" in path:
+            return [{"number": 50, "title": "Launcher: a dark theme (#50)", "body": "## What's New\n- New: A dark theme\n"}]
+        return [{"number": 2, "title": "Add rope physics", "body": "## What's New\n- New: Ropes that swing\n"}]
+    got2 = fr.gather_changes("v1.0.0", head, branch="claude/feature", main_ref="main", cwd=gd, api=fake_api, repo="o/r")
+    check(got2["changes"][0]["pr"] == 50 and "dark theme" in got2["changes"][0]["body"] and got2["changes"][3]["body"].startswith("## What's New"),
+          "gather: PR bodies come from the REST list (pulls?head= for the branch's own PR): %r" % got2["changes"])
+    check(all(p.startswith("repos/o/r/pulls?") for p in seen), "gather: only REST pulls lists are asked: %r" % seen)
+    def broken_api(path):
+        raise OSError("no network")
+    check([c.get("pr") for c in fr.gather_changes("v1.0.0", head, branch="claude/feature", main_ref="main", cwd=gd, api=broken_api, repo="o/r")["changes"]] == [None, 4, 3, 2],
+          "gather: the API failing falls back to the git titles")
 
 # every real entry is valid
 _, problems = fr.load_entries(os.path.join(ROOT, "dist", "changelog.d"))

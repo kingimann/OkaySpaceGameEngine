@@ -50,7 +50,7 @@ int Run(const RunOptions& options);
 /// The command line player (`okay-player [scene] [--game-dir DIR] [--server ...]`, see --help): what main() calls.
 int RunCommandLine(int argc, char** argv);
 
-// ---- the debug views, without F keys ----------------------------------------------------------------------------
+// ---- the debug views, opened without the F keys ----
 enum class Overlay { Off, Frame, Systems };   ///< F3: off, the frame page, the systems page
 void SetOverlay(Overlay page);
 Overlay CurrentOverlay();

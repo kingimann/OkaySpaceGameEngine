@@ -20,7 +20,10 @@
 // social.sql.
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
+#include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
+#include "okay/Backend/SupabaseRoutes.hpp"   // IsServerPublicObjectUrl (avatars on our own server)
 #include <algorithm>
+#include <filesystem>
 #include <string>
 #include <vector>
 #include <ctime>
@@ -109,6 +112,7 @@ public:
     // Friendly display name (what others see); empty until set.
     std::string MyDisplayName() { return ProfileOf(MyId()).displayName; }
     bool SetDisplayName(const std::string& name) {
+        if (!textfilter::Default().Allowed(name)) return false;   // (okay/Platform/TextFilter.hpp)
         return PatchMe("{\"display_name\":" + JStr(name) + "}");
     }
     // Avatar image URL (public). Empty until set.
@@ -116,9 +120,64 @@ public:
     bool SetAvatar(const std::string& url) {
         return PatchMe("{\"avatar_url\":" + JStr(url) + "}");
     }
+    /// The biggest avatar picture the server keeps (docs/sql/avatars.sql: the "avatars" bucket's limit).
+    static constexpr std::uintmax_t kMaxAvatarBytes = 1024 * 1024;
+    /// Is `url` a picture in our own "avatars" bucket on `serverUrl`? (Any other address still works as an avatar; ours
+    /// can be moderated and removed with the account.)
+    static bool IsOwnAvatarUrl(const std::string& serverUrl, const std::string& url) {
+        return okay::backend::supabase::routes::IsServerPublicObjectUrl(serverUrl, "avatars", url);
+    }
+    /// The content type of an avatar file by its ending ("image/png", "image/jpeg", "image/webp"), "" for anything else.
+    static std::string AvatarContentType(const std::string& path) {
+        std::string ext = std::filesystem::u8path(path).extension().u8string();
+        for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+        if (ext == ".png") return "image/png";
+        if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+        if (ext == ".webp") return "image/webp";
+        return "";
+    }
+    /// Upload a picture (PNG, JPEG or WebP, at most 1 MB) into my own folder of the public "avatars" bucket and make it my
+    /// avatar. The previous picture of mine in that bucket is removed. Returns the picture's public address, or "" with
+    /// *err set.
+    std::string UploadAvatar(const std::string& localPath, std::string* err = nullptr) {
+        auto fail = [err](const char* why) { if (err) *err = why; return std::string(); };
+        if (!acct_.IsLoggedIn()) return fail("Sign in to change your picture.");
+        const std::string type = AvatarContentType(localPath);
+        if (type.empty()) return fail("Pick a PNG, JPEG or WebP picture.");
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(std::filesystem::u8path(localPath), ec);
+        if (ec) return fail("Couldn't read that picture.");
+        if (size == 0 || size > kMaxAvatarBytes) return fail("The picture must be 1 MB or smaller.");
+        std::string uid = acct_.UserId();
+        if (uid.empty()) uid = MyId();
+        if (uid.empty()) return fail("Couldn't resolve your account.");
+        const std::string rnd = okay::account::detail::RandomHex(8);   // the OS random source
+        const std::string ext = type == "image/png" ? ".png" : type == "image/jpeg" ? ".jpg" : ".webp";
+        if (rnd.empty()) return fail("Couldn't make a file name.");
+        const std::string object = uid + "/avatar-" + rnd + ext;
+        const std::string previous = MyAvatar();
+        okay::backend::UploadOptions opt;
+        opt.upsert = true;
+        opt.cacheSeconds = 3600;
+        auto storage = acct_.Storage();
+        const auto r = storage.Upload("avatars", object, localPath, type, opt);
+        if (!r.ok) {
+            if (r.status == 413 || r.body.find("too large") != std::string::npos) return fail("The picture must be 1 MB or smaller.");
+            if (r.status == 404 || r.body.find("Bucket not found") != std::string::npos)
+                return fail("Picture uploads aren't set up on the server yet (docs/sql/avatars.sql).");
+            return fail(r.reached ? "The server refused the picture." : "Couldn't reach the server.");
+        }
+        const std::string url = storage.PublicUrl("avatars", object);
+        if (!SetAvatar(url)) return fail("The picture was uploaded but couldn't be set as your avatar.");
+        const std::string mine = acct_.ServerUrl().empty() ? std::string() : storage.PublicUrl("avatars", uid + "/");
+        if (!previous.empty() && IsOwnAvatarUrl(acct_.ServerUrl(), previous) && previous.rfind(mine, 0) == 0 && previous != url)
+            storage.RemoveObject("avatars", previous.substr(storage.PublicUrl("avatars", "").size()));
+        return url;
+    }
     // Short "about me" bio shown on the profile card.
     std::string MyBio() { return ProfileOf(MyId()).bio; }
     bool SetBio(const std::string& bio) {
+        if (!textfilter::Default().Allowed(bio)) return false;
         return PatchMe("{\"bio\":" + JStr(bio) + "}");
     }
 
@@ -132,11 +191,11 @@ public:
     int  MyAccent()        { return ProfileOf(MyId()).accent; }
     bool SetAccent(int a)  { return PatchMe("{\"accent\":" + std::to_string(a) + "}"); }
     std::string MyStatus() { return ProfileOf(MyId()).status; }
-    bool SetStatus(const std::string& s)       { return PatchMe("{\"status\":" + JStr(s) + "}"); }
+    bool SetStatus(const std::string& s)       { if (!textfilter::Default().Allowed(s)) return false; return PatchMe("{\"status\":" + JStr(s) + "}"); }
     std::string MyFavoriteGame() { return ProfileOf(MyId()).favoriteGame; }
-    bool SetFavoriteGame(const std::string& g) { return PatchMe("{\"favorite_game\":" + JStr(g) + "}"); }
+    bool SetFavoriteGame(const std::string& g) { if (!textfilter::Default().Allowed(g)) return false; return PatchMe("{\"favorite_game\":" + JStr(g) + "}"); }
     std::string MyLocation() { return ProfileOf(MyId()).location; }
-    bool SetLocation(const std::string& l)     { return PatchMe("{\"location\":" + JStr(l) + "}"); }
+    bool SetLocation(const std::string& l)     { if (!textfilter::Default().Allowed(l)) return false; return PatchMe("{\"location\":" + JStr(l) + "}"); }
 
     // ---- requests ---------------------------------------------------------
     bool Request(const std::string& username, std::string* err = nullptr) {

@@ -126,10 +126,17 @@ export const STEPS: Step[] = [
   // a game server account's anti-cheat evidence log (docs/sql/anticheat_incidents.sql): server_user is not null and the
   // foreign key cascades, so the rows would go with the auth user anyway; deleting them here says so in the step list
   { id: "ac_incidents", kind: "delete", table: "ac_incidents", filter: eq("server_user") },
+  // the mobile app's server side (docs/sql/notifications.sql, test_sessions.sql, project_sync.sql): children before parents
+  { id: "notifications.recipient", kind: "delete", table: "notifications", filter: eq("recipient") },
+  { id: "notifications.actor", kind: "delete", table: "notifications", filter: eq("actor") },
+  { id: "test_feedback", kind: "delete", table: "test_feedback", filter: eq("tester") },
+  { id: "test_session_testers", kind: "delete", table: "test_session_testers", filter: eq("tester") },
+  { id: "test_sessions", kind: "delete", table: "test_sessions", filter: eq("owner") },
+  { id: "cloud_projects", kind: "delete", table: "cloud_projects", filter: eq("owner") },
   { id: "profiles", kind: "delete", table: "profiles", filter: eq("id") },
 ];
 
-export const BUCKETS = ["chat", "workshop"];
+export const BUCKETS = ["chat", "workshop", "projects", "avatars"];
 
 export interface StepResult { step: string; status: "done" | "skipped" }
 

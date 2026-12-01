@@ -14,8 +14,10 @@
 #include "okay/Graphics/TtfFont.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 namespace UI = OkayUI;
 using okayuitest::Sim;
@@ -310,6 +312,39 @@ int main() {
         CHECK(UI::GetDisplayScale() == 16.0f);
         UI::SetDisplayScale(1.0f);
         UI::UseLauncherLook(false);
+    }
+
+    // ---- the edge ramp at the display scale: one SCREEN pixel wide, not one point (3 pixels at 3x: a soft, blurred rim) -------------
+    {
+        // A white disc and a slanted white line on black, drawn at 1x and at 3x; a row through the disc's middle and a column through
+        // the line are scanned for pixels that are neither black nor white (the anti-aliased rim).
+        auto rim = [](int scale) {
+            Fresh(); UI::UseLauncherLook(true);
+            UI::SetDisplayScale((float)scale);
+            Sim sim(kW, kH);
+            sim.Frame([] {
+                const auto& dl = UI::GetForegroundDrawList();
+                dl->AddCircleFilled(UI::Vec2(100.2f, 100.0f), 40.0f, UI::RGBA(255, 255, 255, 255), 64);
+                dl->AddLine(UI::Vec2(20.0f, 300.0f), UI::Vec2(370.0f, 400.0f), UI::RGBA(255, 255, 255, 255), 3.0f);
+            });
+            UI::soft::Bitmap bm((int)kW * scale, (int)kH * scale);
+            bm.Clear(0, 0, 0);
+            auto be = UI::render::CreateSoftBackend(bm);
+            UI::render::Renderer r(*be, UI::render::Options());
+            UI::render::FrameInfo fi; fi.fbWidth = bm.w; fi.fbHeight = bm.h; fi.dpi = (float)scale;
+            r.Render(UI::GetDrawData(), fi);
+            auto grey = [&](int x, int y) { const int v = bm.rgba[((std::size_t)y * (std::size_t)bm.w + (std::size_t)x) * 4]; return v > 8 && v < 247; };
+            int disc = 0, line = 0;
+            for (int x = 0; x < bm.w; ++x) disc += grey(x, 100 * scale) ? 1 : 0;
+            for (int y = 0; y < bm.h; ++y) line += grey(200 * scale, y) ? 1 : 0;
+            UI::SetDisplayScale(1.0f); UI::UseLauncherLook(false);
+            return std::make_pair(disc, line);
+        };
+        const auto one = rim(1), three = rim(3);
+        std::printf("edge ramp: disc row %d grey pixels at 1x, %d at 3x; line column %d at 1x, %d at 3x\n", one.first, three.first, one.second, three.second);
+        CHECK(one.first >= 1 && one.first <= 2);       // 1x: at most one grey pixel at each side of the disc
+        CHECK(three.first >= 1 && three.first <= 2);   // 3x: still at most one at each side (it was two or three: a ramp one point wide)
+        CHECK(three.second >= 2 && three.second <= 4); // the slanted line's two long edges: one or two pixels each (it was three or more)
     }
 
     // ---- the host's InputCollector: platform finger events (0..1 of the window) become Input::touches in points ---------------------

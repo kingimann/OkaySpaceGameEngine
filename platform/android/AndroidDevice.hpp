@@ -70,6 +70,18 @@ inline int ScreenOrientationFor(std::uint32_t mask) {
 }
 
 /// The form factor from the screen's smallest width in dp (Configuration.smallestScreenWidthDp): 600 and up is a tablet.
+/// Screen pixels per dp (a density-independent pixel: 1/160 inch, the unit Android lays out in) for AConfiguration_getDensity's
+/// dots per inch. 0 (ACONFIGURATION_DENSITY_DEFAULT), 0xfffe (ANY), 0xffff (NONE) and nonsense count as 160: one pixel per dp.
+inline float DpScale(int density) { return density > 0 && density < 0xfffe ? (float)density / 160.0f : 1.0f; }
+/// The window in dp for a screen of `pw` x `ph` pixels: the size the OkaySpace app lays out and takes touches in (its frame is
+/// drawn at the pixels, so the UI is the same size on every phone and sharp). Rounded to the nearest dp, at least 1.
+inline void DpWindowSize(int pw, int ph, int density, int& w, int& h) {
+    const float s = DpScale(density);
+    w = (int)((float)pw / s + 0.5f); h = (int)((float)ph / s + 0.5f);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+}
+
 inline hw::FormFactor FormFactorFor(int smallestWidthDp) { return smallestWidthDp >= 600 ? hw::FormFactor::Tablet : hw::FormFactor::Phone; }
 
 } // namespace okay::android

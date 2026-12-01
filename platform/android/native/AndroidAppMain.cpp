@@ -34,6 +34,8 @@ int okay_player_main(int, char**) {
     std::vector<const char*> argv;
     for (const std::string& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);
+    // Laid out in dp and drawn at the screen's pixels (AndroidWindow): the UI has the same size on every phone and is sharp.
+    okay::android::TheApp().windowInDp = true;
     okay::android::LogLine(ANDROID_LOG_INFO, "starting the OkaySpace app (data in %s)", data.c_str());
     return okay_rust_app_main((int)args.size(), argv.data());
 }

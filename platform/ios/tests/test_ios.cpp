@@ -330,6 +330,8 @@ int main() {
         CHECK_NEAR(UISafeInsets().top, 141.0f / 2532.0f, 1e-6f);
         int ww = 0, wh = 0; w->GetSize(ww, wh);
         CHECK(ww == 1170 && wh == 2532 && w->Dpi() == 288 && w->IsFocused());
+        int wdw = 0, wdh = 0; w->GetDrawableSize(wdw, wdh);   // the player's window is in pixels: the frame is its size
+        CHECK(wdw == 1170 && wdh == 2532);
         CHECK(b.Life().Shared().Size().w == 1170);
         CHECK(!b.PushLayout(390, 844, 3.0f, in, mobile::Orientation::Portrait).Any());   // same layout: nothing
         CHECK(Drain(b).empty());
@@ -413,6 +415,16 @@ int main() {
             CHECK(pb.PushLayout(390, 844, 3.0f, pin, mobile::Orientation::Portrait).size);
             int pww = 0, pwh = 0; pw->GetSize(pww, pwh);
             CHECK(pww == 390 && pwh == 844 && pw->Dpi() == 96 && pb.Metrics().safeY == 47 && pb.Metrics().safeH == 844 - 47 - 34);
+            // ...but its frame is drawn at the screen's real pixels (3x: 1170 x 2532), so text and edges are sharp, not stretched
+            int pdw = 0, pdh = 0; pw->GetDrawableSize(pdw, pdh);
+            CHECK(pdw == 1170 && pdh == 2532);
+            pb.PushLayout(393, 852, 2.88f, pin, mobile::Orientation::Portrait);   // a zoomed display's nativeScale: rounded as drawableSize is
+            pw->GetDrawableSize(pdw, pdh); pw->GetSize(pww, pwh);
+            CHECK(pdw == 1132 && pdh == 2454 && pww == 393 && pwh == 852);
+            pb.PushLayout(393, 852, 3.0f, pin, mobile::Orientation::Portrait);    // only the scale changed: the drawable follows it
+            pw->GetDrawableSize(pdw, pdh);
+            CHECK(pdw == 1179 && pdh == 2556);
+            pb.PushLayout(390, 844, 3.0f, pin, mobile::Orientation::Portrait);
             pb.PushTouch(0xD, TouchPhase::Began, 100, 200);
             int pmx = 0, pmy = 0;
             CHECK(pb.MouseState(&pmx, &pmy) != 0 && pmx == 100 && pmy == 200);

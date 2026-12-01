@@ -72,6 +72,7 @@ struct App {
     std::unique_ptr<IosGame> game;
     bool started = false;
     rhi::PixelBlit blit;   // PresentPixels: a software frame over the back buffer
+    bool presented = false;   // PresentPixels drew a frame during this display-link tick
     BundleAssetReader* assets = nullptr;   // the bundle as the engine's asset reader (kept for the whole process)
     Paths::Env env;                        // the sandbox home for Paths' iOS folders
 };
@@ -110,7 +111,7 @@ bool AppStart(void* layer, void* viewController) {
     a.window = b.MakeWindow(platform::WindowDesc());
     a.device = rhi::CreateMetalDevice(nullptr, layer);
     if (!a.device) { b.ShowErrorBox("OkaySpace", "This device has no Metal GPU.", nullptr); return false; }
-    int w = 0, h = 0; a.window->GetSize(w, h);
+    int w = 0, h = 0; a.window->GetDrawableSize(w, h);   // pixels (a window in points has its frame at the screen's pixels)
     a.swap = a.device->CreateSwapChain(w > 0 ? w : 1, h > 0 ? h : 1);
     if (!a.game) { b.ShowErrorBox("OkaySpace", "No game was given to the iOS shell (okay::ios::SetGame).", nullptr); return false; }
     if (!a.game->Start(b, *a.window, *a.device)) return false;
@@ -122,13 +123,16 @@ bool AppStart(void* layer, void* viewController) {
 void AppFrame(double dt) {
     App& a = TheApp();
     if (!a.started || !a.backend || !a.backend->Life().ShouldRender()) return;
-    int w = 0, h = 0; a.window->GetSize(w, h);
+    int w = 0, h = 0; a.window->GetDrawableSize(w, h);
     int sw = 0, sh = 0;
     rhi::TextureHandle bb = a.device->BackBuffer(a.swap);
     if (a.device->TextureSize(bb, sw, sh) && (sw != w || sh != h) && w > 0 && h > 0) a.device->ResizeSwapChain(a.swap, w, h);
     a.device->BeginFrame();
+    a.presented = false;
     a.game->Frame(dt);
-    a.device->Present(a.swap);
+    // A game whose frames come only through PresentPixels (the OkaySpace app) and that sent none (nothing changed on its screen):
+    // the screen keeps the last frame, and no GPU work is done for it.
+    if (a.presented || !a.game->PresentsOnlyChangedFrames()) a.device->Present(a.swap);
     a.device->EndFrame();
 }
 
@@ -152,7 +156,9 @@ bool AppleHost::PresentPixels(const std::uint8_t* rgba, int w, int h) {
     App& a = TheApp();
     if (!a.device || !a.swap) return false;
     if (!a.blit.Ready() && !a.blit.Init(*a.device)) return false;
-    return a.blit.Draw(a.device->BackBuffer(a.swap), rgba, w, h);   // AppFrame presents it after the game's frame
+    const bool ok = a.blit.Draw(a.device->BackBuffer(a.swap), rgba, w, h);   // AppFrame presents it after the game's frame
+    if (ok) a.presented = true;
+    return ok;
 }
 
 } // namespace okay::ios

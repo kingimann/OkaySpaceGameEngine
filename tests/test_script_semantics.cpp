@@ -119,7 +119,7 @@ int main() {
         Run bad("void Hit(int dmg) { }\nvoid on_start() { Hit(\"lots\"); }\n");
         CHECK(AnyErrorContains("'dmg' is an int"));
         auto d = Check("void on_start() { return 5; }\nfunction Twice(x) { return x * 2; }\nvoid Ok() { var f = x => x + 1; return; }\n");
-        CHECK_EQ(Count(d, 0, "Start() is void"), 1);
+        CHECK_EQ(Count(d, 0, "on_start() is void"), 1);
         CHECK_EQ(Count(d, 0), 1);                              // lambdas and `return;` are fine
     }
 

@@ -8,6 +8,7 @@
 #include "okay/Math/Mathf.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Scripting/ScriptBindings.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -155,8 +156,10 @@ V ObjectsHasComponent(GameObject* self, Args& a) {
 V ObjectsAddComponent(GameObject* self, Args& a) {
     GameObject* g = Me(self, a[1]);
     auto info = PropertyRegistry::FindByName(a[0].AsString());
-    if (!info || !info->add) return V(false);
-    return V(info->add(*g) != nullptr);
+    if (info && info->add) return V(info->add(*g) != nullptr);
+    // a component scripts can use (the generated binding layer) that the property registry does not list
+    if (const scriptbind::ClassBinding* cls = scriptbind::FindClass(a[0].AsString()); cls && cls->add) return V(cls->add(*g) != nullptr);
+    return V(false);
 }
 V ObjectsParent(GameObject* self, Args& a) {
     Transform* p = TransformOf(Me(self, a[0])).Parent();
@@ -230,7 +233,6 @@ V MathClamp(GameObject*, Args& a) { return V(Mathf::Clamp(a[0].AsFloat(), a[1].A
 
 } // namespace okay::okayapi
 
-#include "okay/Scripting/ScriptBindings.hpp"
 
 namespace okay::okayapi {
 

@@ -2199,7 +2199,7 @@ inline std::string VsDataExpr(const VsEditGraph& g, int nodeId, int outPin) {
     }
     if (t == "Average")    return "((" + A() + " + " + B() + ") / 2)";
     if (t == "Distance2D") return "sqrt((" + C() + " - " + A() + ") * (" + C() + " - " + A() + ") + (" + In(3, "0") + " - " + B() + ") * (" + In(3, "0") + " - " + B() + "))";
-    if (t == "FindWithTag")    return "GameObject.FindWithTag(" + q(lit("Player")) + ")";
+    if (t == "FindWithTag")    return "Okay.Objects.find_tagged(" + q(lit("Player")) + ")";
     if (t == "CountWithTag")   return "count_with_tag(" + q(lit("Enemy")) + ")";
     if (t == "NearestWithTag") return "nearest_with_tag(" + q(lit("Enemy")) + ")";
     if (t == "Counter")        return "_cnt_" + std::to_string(nodeId);
@@ -2291,11 +2291,11 @@ inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
 
     if      (t=="SetVar")      out += ind + VsIdent(arg("x")) + " = " + in(0) + "\n";
     else if (t=="AddVar")      out += ind + VsIdent(arg("x")) + " += " + in(0) + "\n";
-    else if (t=="Print")       out += ind + "Debug.Log(" + (VsInputLinkedOrSet(g,nodeId,0) && VsInputLinkedOrSet(g,nodeId,1)
+    else if (t=="Print")       out += ind + "Okay.log(" + (VsInputLinkedOrSet(g,nodeId,0) && VsInputLinkedOrSet(g,nodeId,1)
                        ? "(" + in(0,"\"\"") + " + \": \" + " + in(1,"\"\"") + ")"
                        : VsInputLinkedOrSet(g,nodeId,1) ? in(1,"\"\"") : in(0,"\"\"")) + ")\n";
-    else if (t=="LogWarn")     out += ind + "Debug.LogWarning(" + in(0,"\"\"") + ")\n";
-    else if (t=="LogError")    out += ind + "Debug.LogError(" + in(0,"\"\"") + ")\n";
+    else if (t=="LogWarn")     out += ind + "Okay.warn(" + in(0,"\"\"") + ")\n";
+    else if (t=="LogError")    out += ind + "Okay.error(" + in(0,"\"\"") + ")\n";
     else if (t=="Translate")   out += ind + "move3(" + in(0)+", "+in(1)+", "+in(2)+")\n";
     else if (t=="SetPosition") out += ind + "set_pos3(" + in(0)+", "+in(1)+", "+in(2, "transform.localPosition.z")+")\n";
     else if (t=="Rotate")      out += ind + "rotate(" + in(0) + ")\n";
@@ -2840,9 +2840,9 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // The device's events as typed-language handlers (the engine calls them by these names, okay/Scene/SceneDeviceEvents.hpp).
     {
-        static const char* const kDevice[][2] = {{"OnApplicationPause", "void OnApplicationPause(bool paused)"}, {"OnLowMemory", "void OnLowMemory()"},
-            {"OnDeviceButton", "void OnDeviceButton(string event_name)"}, {"OnPermissionResult", "void OnPermissionResult(string event_name)"},
-            {"OnOrientationChanged", "void OnOrientationChanged(string event_name)"}, {"OnSafeAreaChanged", "void OnSafeAreaChanged()"}};
+        static const char* const kDevice[][2] = {{"OnApplicationPause", "void on_application_pause(bool paused)"}, {"OnLowMemory", "void on_low_memory()"},
+            {"OnDeviceButton", "void on_device_button(string event_name)"}, {"OnPermissionResult", "void on_permission_result(string event_name)"},
+            {"OnOrientationChanged", "void on_orientation_changed(string event_name)"}, {"OnSafeAreaChanged", "void on_safe_area_changed()"}};
         for (const auto& d : kDevice) {
             if (auto v = ofType(d[0]); !v.empty()) {
                 open(d[1]);
@@ -2853,7 +2853,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // A change of language: OnLanguageChanged(event_name), event_name = the new language's code.
     if (auto v = ofType("OnLanguageChanged"); !v.empty()) {
-        open("void OnLanguageChanged(string event_name)");
+        open("void on_language_changed(string event_name)");
         for (auto* n : v) chain(n->id, "        ");
         out += "    }\n";
     }
@@ -2862,7 +2862,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         bool opened = false;
         for (const auto& n : g.nodes) {
             if (n.type != "OnSequenceEvent") continue;
-            if (!opened) { open("void OnSequenceEvent(string event_name)"); opened = true; }
+            if (!opened) { open("void on_sequence_event(string event_name)"); opened = true; }
             if (n.arg.empty()) chain(n.id, "        ");
             else {
                 out += "        if (event_name == " + VsStrLit(n.arg) + ") {\n";

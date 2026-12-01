@@ -386,8 +386,10 @@ int main(int argc, char** argv) {
                 ++badSub;
                 CHECK(false);
             }
-            // The old place is still computable (it feeds the search words) and is one of the 19 old topics.
-            bool oldOk = false;
+            // The old place is still computable (it feeds the search words) and is one of the 19 old topics. The OkayEngine
+            // API's rows (Okay.*, 2026-11-30) are newer than the old topics, so they have none.
+            const bool newApiRow = r.id.rfind("Okay.", 0) == 0 || r.id.rfind("Fn.Okay.", 0) == 0;
+            bool oldOk = newApiRow && !r.was.category;
             for (int i = 0; i < VsLegacyCategoryCount(); ++i)
                 if (r.was.category && std::strcmp(r.was.category, kLegacyPaletteCategories[i].name) == 0) oldOk = true;
             CHECK(oldOk);

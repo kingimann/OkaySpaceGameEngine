@@ -1416,7 +1416,7 @@ void TestClaudeCodeBackend(Driver& d, const TempDir& tmp) {
     ea.CheckBackends();
     CHECK(ea.settings.backend == automation::AgentBackend::ClaudeCode);
     ea.okayProgram = {"/unused/okay"};   // the fake reaches the link itself
-    SetEnv("ANTHROPIC_API_KEY", "sk-must-not-reach-claude-code");   // the fake refuses to run when it sees one
+    SetEnv("ANTHROPIC_API_KEY", "dummy-value-that-must-not-reach-claude-code");   // the fake refuses to run when it sees one
 
     // 1. A full run in Auto: two commands through the link, each an undo step; Undo this run takes both back.
     CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);

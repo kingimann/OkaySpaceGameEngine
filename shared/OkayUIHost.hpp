@@ -23,6 +23,59 @@ namespace okayuihost {
 /// Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
 enum class HostKeys { None, Held, All };
 
+/// The fingers on a touch screen between two frames, for OkayUI::Input::touches: the one finger table both collectors below use
+/// (InputCollector and platform::EventCollector). The platform gives finger places as fractions of the window (0..1); Build turns
+/// them into OkayUI points with the size it is given. A finger that went down and up before a frame saw it is shown down (Began) on
+/// one frame and lifted (Ended) on the next, like a fast mouse click, so a quick tap is never lost. AppWillSuspend / AppSuspended
+/// cancel every finger (the system took the screen; nothing clicks). OkayUI turns the fingers into taps, scrolling and the rest.
+class FingerCollector {
+public:
+    /// Read a finger or suspend event; any other is ignored. True when the event was one of those.
+    bool Feed(const okay::platform::Event& e) {
+        using okay::platform::EventType;
+        switch (e.type) {
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp: {
+            Finger* f = Find(e.fingerId, e.type == EventType::FingerDown);
+            if (!f) return true;   // more fingers than OkayUI follows, or a motion / lift of one it never saw go down
+            f->fx = e.fx; f->fy = e.fy;
+            if (e.type == EventType::FingerMotion) f->moved = true;
+            if (e.type == EventType::FingerUp) f->up = true;
+            return true;
+        }
+        case EventType::AppWillSuspend: case EventType::AppSuspended:
+            for (Finger& f : m_fingers) if (f.used) f.cancelled = true;
+            return true;
+        default: return false;
+        }
+    }
+    /// Fill in.touches / touchCount for the frame about to start; `w` x `h` is the window in OkayUI points.
+    void Build(OkayUI::Input& in, float w, float h) {
+        in.touchCount = 0;
+        for (Finger& f : m_fingers) {
+            if (!f.used) continue;
+            int phase;
+            if (!f.shown) {
+                if (f.cancelled) { f = Finger(); continue; }   // taken away before OkayUI ever saw it
+                phase = OkayUI::Touch_Began; f.shown = true;
+            } else if (f.cancelled) { phase = OkayUI::Touch_Cancelled; f.used = false; }
+            else if (f.up) { phase = OkayUI::Touch_Ended; f.used = false; }
+            else phase = f.moved ? OkayUI::Touch_Moved : OkayUI::Touch_Stationary;
+            f.moved = false;
+            in.touches[in.touchCount++] = OkayUI::TouchPoint{f.id, f.fx * w, f.fy * h, phase};
+        }
+    }
+
+private:
+    struct Finger { long long id = 0; float fx = 0.0f, fy = 0.0f; bool used = false, shown = false, moved = false, up = false, cancelled = false; };
+    Finger m_fingers[OkayUI::kMaxTouches];
+    Finger* Find(long long id, bool create) {
+        for (Finger& f : m_fingers) if (f.used && f.id == id && !f.up && !f.cancelled) return &f;
+        if (!create) return nullptr;
+        for (Finger& f : m_fingers) if (!f.used) { f = Finger(); f.used = true; f.id = id; return &f; }
+        return nullptr;
+    }
+};
+
 /// Collects what OkayUI needs from okay::platform events between two frames.
 class InputCollector {
 public:
@@ -51,16 +104,9 @@ public:
         case EventType::MouseWheel:
             m_wheel += e.wheelY;   // already "up = +y" whatever the OS scrolling setting is
             break;
-        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp: {
-            Finger* f = FindFinger(e.fingerId, e.type == EventType::FingerDown);
-            if (!f) break;   // more fingers than OkayUI follows, or a motion / lift of one it never saw go down
-            f->x = e.fx * m_touchW; f->y = e.fy * m_touchH;
-            if (e.type == EventType::FingerMotion) f->moved = true;
-            if (e.type == EventType::FingerUp) f->up = true;
-            break;
-        }
-        case EventType::AppWillSuspend: case EventType::AppSuspended:   // the system takes the screen: every finger is cancelled, nothing clicks
-            for (Finger& f : m_fingers) if (f.used) f.cancelled = true;
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp:
+        case EventType::AppWillSuspend: case EventType::AppSuspended:
+            m_fingers.Feed(e);
             break;
         case EventType::KeyDown:
         case EventType::KeyUp: {
@@ -110,7 +156,7 @@ public:
         in.mouseX = mouseX; in.mouseY = mouseY;
         in.mouseDown = Button(leftDown, m_leftTaps, m_leftShown); in.rightDown = Button(rightDown, m_rightTaps, m_rightShown); in.blocked = blocked;
         in.wheel = m_wheel;
-        BuildTouches(in);
+        m_fingers.Build(in, m_touchW, m_touchH);
         if (deliverKeys) {
             std::memcpy(m_out, m_text, sizeof(m_out));
             in.text = m_out[0] ? m_out : nullptr;
@@ -181,32 +227,8 @@ public:
     void SetTouchArea(float w, float h) { m_touchW = w; m_touchH = h; }
 
 private:
-    // Fingers between two frames (Input::touches). A finger that went down and up before a frame saw it is shown down (Began) on one
-    // frame and lifted (Ended) on the next, like a fast mouse click, so a quick tap is never lost.
-    struct Finger { long long id = 0; float x = 0.0f, y = 0.0f; bool used = false, shown = false, moved = false, up = false, cancelled = false; };
-    Finger m_fingers[OkayUI::kMaxTouches];
-    float  m_touchW = 1.0f, m_touchH = 1.0f;
-    Finger* FindFinger(long long id, bool create) {
-        for (Finger& f : m_fingers) if (f.used && f.id == id && !f.up && !f.cancelled) return &f;
-        if (!create) return nullptr;
-        for (Finger& f : m_fingers) if (!f.used) { f = Finger(); f.used = true; f.id = id; return &f; }
-        return nullptr;
-    }
-    void BuildTouches(OkayUI::Input& in) {
-        in.touchCount = 0;
-        for (Finger& f : m_fingers) {
-            if (!f.used) continue;
-            int phase;
-            if (!f.shown) {
-                if (f.cancelled) { f = Finger(); continue; }   // taken away before OkayUI ever saw it
-                phase = OkayUI::Touch_Began; f.shown = true;
-            } else if (f.cancelled) { phase = OkayUI::Touch_Cancelled; f.used = false; }
-            else if (f.up) { phase = OkayUI::Touch_Ended; f.used = false; }
-            else phase = f.moved ? OkayUI::Touch_Moved : OkayUI::Touch_Stationary;
-            f.moved = false;
-            in.touches[in.touchCount++] = OkayUI::TouchPoint{f.id, f.x, f.y, phase};
-        }
-    }
+    FingerCollector m_fingers;
+    float m_touchW = 1.0f, m_touchH = 1.0f;
     /// Keep the preedit (UTF-8, cut at a whole character to fit) and its caret, given in code points, as a byte offset.
     void SetComposition(const char* text, int caretCodePoints) {
         std::size_t n = text ? std::strlen(text) : 0;
@@ -431,19 +453,11 @@ public:
             }
             break;
         }
-        // Touch (a phone's browser, the Xbox app): the first finger is the left button, and dragging it scrolls. Finger places
-        // are fractions of the window (0..1); Build turns them into pixels once it knows the display size.
-        case EventType::FingerDown:
-            if (m_finger != kNoFinger) break;
-            m_finger = e.fingerId; m_fx = e.fx; m_fy = e.fy; m_fingerPlace = true; m_left = true; m_leftTap = true; m_dragY = e.fy;
-            break;
-        case EventType::FingerMotion:
-            if (e.fingerId != m_finger) break;
-            m_fx = e.fx; m_fy = e.fy; m_fingerPlace = true; m_fingerScroll += e.fy - m_dragY; m_dragY = e.fy;
-            break;
-        case EventType::FingerUp:
-            if (e.fingerId != m_finger) break;
-            m_fx = e.fx; m_fy = e.fy; m_fingerPlace = true; m_left = false; m_finger = kNoFinger;
+        // Touch (a phone, a phone's browser, the Xbox app): the fingers go to OkayUI as Input::touches (FingerCollector), where a tap
+        // clicks and a drag scrolls the region under it
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp:
+        case EventType::AppWillSuspend: case EventType::AppSuspended:
+            m_fingers.Feed(e);
             break;
         case EventType::WindowResized: m_resized = true; break;
         case EventType::Quit: case EventType::WindowClose: m_quit = true; break;
@@ -456,13 +470,9 @@ public:
     bool TakeResized() { const bool r = m_resized; m_resized = false; return r; }
     /// The input of the frame about to start; the one-shot state is cleared. `displayW/H` are the painter's output size.
     OkayUI::Input Build(float displayW, float displayH, bool blocked = false, bool deliverKeys = true) {
-        if (m_fingerPlace) { m_x = m_fx * displayW; m_y = m_fy * displayH; m_havePos = true; m_fingerPlace = false; }
-        if (m_fingerScroll != 0.0f) {   // a finger dragged down shows what is above, as the wheel turned up does (one notch per 40 px)
-            m_wheel += m_fingerScroll * displayH / 40.0f;
-            m_fingerScroll = 0.0f;
-        }
         OkayUI::Input in;
         in.mouseX = m_x; in.mouseY = m_y; in.displayW = displayW; in.displayH = displayH;
+        m_fingers.Build(in, displayW, displayH);
         in.mouseDown = m_left || m_leftTap; in.rightDown = m_right || m_rightTap; in.blocked = blocked; in.wheel = m_wheel;
         if (deliverKeys) {
             std::memset(m_textBuf, 0, sizeof m_textBuf);
@@ -479,8 +489,7 @@ public:
         return in;
     }
 private:
-    static constexpr long long kNoFinger = -1;
-    long long m_finger = kNoFinger; float m_fx = 0, m_fy = 0, m_dragY = 0, m_fingerScroll = 0; bool m_fingerPlace = false;
+    FingerCollector m_fingers;
     float m_x = 0, m_y = 0, m_wheel = 0; bool m_havePos = false, m_left = false, m_right = false, m_leftTap = false, m_rightTap = false;
     bool m_ctrlAtPress = false, m_shiftAtPress = false;
     bool m_shift = false, m_ctrl = false, m_back = false, m_del = false, m_l = false, m_r = false, m_home = false, m_end = false, m_enter = false, m_escape = false;

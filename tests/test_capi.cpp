@@ -295,25 +295,56 @@ void TestLauncher(const fs::path& tmp) {
 
 
 void TestTouch() {
-    RUN_SUITE("OkayUI host: a finger is the left button (a tap clicks), a drag scrolls, a second finger is ignored");
+    RUN_SUITE("OkayUI host: fingers reach OkayUI as touches (a tap clicks a button, a drag scrolls a list and does not click), a second finger does not press");
     okayuihost::platform::EventCollector c;
+    OkayUI::ResetState();
+    int clicks[40] = {};
+    float scroll = 0.0f;
+    OkayUI::Rect first;
+    auto ui = [&] {
+        OkayUI::BareNextWindow();
+        if (OkayUI::Begin("touch", 0, 0, 400, 800)) {
+            OkayUI::BeginChild("list", 0, 600);
+            for (int i = 0; i < 40; ++i) {
+                char label[24]; std::snprintf(label, sizeof label, "Row %d", i);
+                if (OkayUI::Button(label, OkayUI::Vec2{-1.0f, 40.0f})) ++clicks[i];
+                if (i == 0) first = OkayUI::GetItemRect();
+            }
+            scroll = OkayUI::GetScrollY();
+            OkayUI::EndChild();
+        }
+        OkayUI::End();
+    };
+    auto frame = [&] { OkayUI::BeginFrame(c.Build(400.0f, 800.0f)); ui(); OkayUI::EndFrameData(); };
+    auto total = [&] { int n = 0; for (int k : clicks) n += k; return n; };
+    frame(); frame();   // (the second frame knows how far the list scrolls)
     okay::platform::Event e;
-    e.type = okay::platform::EventType::FingerDown; e.fingerId = 7; e.fx = 0.25f; e.fy = 0.5f;
+    // a fast tap on the first row: down and up before the frame, still one click
+    e.type = okay::platform::EventType::FingerDown; e.fingerId = 7; e.fx = (first.x + first.w * 0.5f) / 400.0f; e.fy = (first.y + first.h * 0.5f) / 800.0f;
     c.Feed(e);
-    e.type = okay::platform::EventType::FingerUp;   // up before the frame: still one click
-    c.Feed(e);
-    OkayUI::Input in = c.Build(400.0f, 800.0f);
-    CHECK(in.mouseDown && in.mouseX == 100.0f && in.mouseY == 400.0f);
-    in = c.Build(400.0f, 800.0f);
-    CHECK(!in.mouseDown);
-    e.type = okay::platform::EventType::FingerDown; e.fingerId = 8; e.fx = 0.5f; e.fy = 0.5f; c.Feed(e);
-    okay::platform::Event other = e; other.fingerId = 9; other.fx = 0.9f; c.Feed(other);   // a second finger moves nothing
-    e.type = okay::platform::EventType::FingerMotion; e.fy = 0.55f; c.Feed(e);           // dragged down 40 px on an 800 px screen
-    in = c.Build(400.0f, 800.0f);
-    CHECK(in.mouseDown && in.mouseX == 200.0f);
-    CHECK_NEAR(in.wheel, 1.0f, 1e-4f);
     e.type = okay::platform::EventType::FingerUp; c.Feed(e);
-    CHECK(!c.Build(400.0f, 800.0f).mouseDown);
+    frame();
+    CHECK(total() == 0);   // shown down this frame
+    frame();
+    CHECK(clicks[0] == 1 && total() == 1);
+    // a drag up the list: it scrolls with the finger, and the row under the finger does not click
+    e.type = okay::platform::EventType::FingerDown; e.fingerId = 8; e.fx = 0.5f; e.fy = 0.5f; c.Feed(e);
+    okay::platform::Event other = e; other.fingerId = 9; other.fx = 0.9f; other.fy = 0.9f;
+    frame();
+    for (int i = 1; i <= 8; ++i) { e.type = okay::platform::EventType::FingerMotion; e.fy = 0.5f - 0.025f * (float)i; c.Feed(e); frame(); }   // 20 px a frame
+    CHECK(scroll > 150.0f);
+    e.type = okay::platform::EventType::FingerUp; c.Feed(e);
+    frame(); frame();
+    CHECK(total() == 1);
+    // two fingers: a pinch, no press
+    const int before = total();
+    e.type = okay::platform::EventType::FingerDown; e.fingerId = 10; e.fx = 0.5f; e.fy = 0.2f; c.Feed(e);
+    other.type = okay::platform::EventType::FingerDown; c.Feed(other);
+    frame();
+    e.type = okay::platform::EventType::FingerUp; c.Feed(e);
+    other.type = okay::platform::EventType::FingerUp; c.Feed(other);
+    frame(); frame();
+    CHECK(total() == before);
 }
 
 }  // namespace

@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1503) - OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; automation round 3 (the AI Agent in the editor, `claude/automation-3`) under Being worked on now
+Last updated: 2026-12-01 (after #1507) - What's New lists only what changed since the last release (the merged PRs), grouped New, Improved and Fixed, for test builds and releases; behind-the-scenes changes (CI, docs, tests, our compilers) are only counted
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -73,7 +73,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayGuard (anti-cheat): bans, rule packs, cheat simulator | `Tools\OkaySpacePlayer.exe --server --cheat-sim` | [ac-cheat-sim](docs/try_it/ac-cheat-sim-anti-cheat-watch-the-server-catch-a-chea.md), [ac-bans](docs/try_it/ac-bans-anti-cheat-account-address-and-device-bans.md), [ac-detect](docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md) |
 | Device simulator (phones and tablets): rotate, Home, Lock, sensors, location, network, interruptions, recording | Editor: View > Simulator, or the Game view's Device menu (branch `claude2/device-simulator`, not merged; never run in a window yet) | [in_game_ui.md](docs/ui/in_game_ui.md) (Phones and tablets) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
-| Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
+| Test builds of a branch; What's New lists only what changed since the release, under New, Improved and Fixed | Launcher: Settings > Behavior > Get test builds; What's New | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
 | Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs. Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now

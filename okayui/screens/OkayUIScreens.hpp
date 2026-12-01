@@ -65,7 +65,17 @@ struct WhatsNewResult {
     bool checkAgain = false;             // "Check again" (the test builds' list could not be read)
     OkayUI::Rect sectionButtons[2];      // where the two section buttons are
     std::string statusLine;              // the update status line as drawn (for the host's tests)
+    int headingsDrawn = 0;               // notes lines drawn as group headings (WhatsNewHeading), for tests
 };
+
+/// A notes line that is a group heading ("New:", "Improved:", "Fixed:"; scripts/fast_release.py grouped_lines writes them, the
+/// launcher keeps them as plain lines): the heading without its ':', or "" for an ordinary note, which is drawn as a bullet.
+/// A heading is a short line (at most kNotesHeadingMax bytes before the ':') that ends in ':'.
+inline constexpr std::size_t kNotesHeadingMax = 24;
+inline std::string WhatsNewHeading(const std::string& line) {
+    if (line.size() < 2 || line.size() > kNotesHeadingMax + 1 || line.back() != ':') return {};
+    return line.substr(0, line.size() - 1);
+}
 
 /// The page's title line, shown above the content. Kept as text so the host and the tests agree on it.
 inline const char* WhatsNewTitle() { return "What's New"; }

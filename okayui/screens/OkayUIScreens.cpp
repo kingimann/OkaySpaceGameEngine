@@ -28,6 +28,22 @@ void BulletWrapped(const char* text) {
     UI::Unindent(UI::GetFontSize() * 0.35f + 8.0f);
 }
 
+// A list of notes: group headings ("New:", "Improved:", "Fixed:") as coloured, slightly larger lines, the rest as bullets.
+void DrawNotes(const std::vector<std::string>& notes, int& headings) {
+    bool first = true;
+    for (const std::string& n : notes) {
+        const std::string h = WhatsNewHeading(n);
+        if (h.empty()) { BulletWrapped(n.c_str()); first = false; continue; }
+        if (!first) UI::Spacing(3.0f);
+        const unsigned char* c = h == "New" ? kGreen : h == "Fixed" ? kAmber : kInfo;
+        UI::PushTextScale(1.06f);
+        UI::TextColored(c[0], c[1], c[2], h.c_str());
+        UI::PopTextScale();
+        ++headings;
+        first = false;
+    }
+}
+
 } // namespace
 
 // ---- What's New ------------------------------------------------------------------------------------------------------------
@@ -105,7 +121,7 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, float x, float y, float w, f
             UI::Text(r.version.c_str());
             UI::PopTextScale();
             if (latest) { UI::SameLine(); UI::Badge("Latest"); }
-            for (const std::string& n : r.notes) BulletWrapped(n.c_str());
+            DrawNotes(r.notes, res.headingsDrawn);
             UI::EndCard();
             UI::PopID();
         };
@@ -157,7 +173,7 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, float x, float y, float w, f
                     if (i == 0 && !m.testNotes.empty()) {
                         UI::Spacing(2.0f);
                         UI::TextDisabled("What changed in this build");
-                        for (const std::string& n : m.testNotes) BulletWrapped(n.c_str());
+                        DrawNotes(m.testNotes, res.headingsDrawn);
                     }
                     UI::EndCard();
                     UI::PopID();
@@ -178,7 +194,7 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, float x, float y, float w, f
                     if (i == 1) res.firstEarlierHeader = UI::GetItemRect();
                     if (open) {
                         UI::Indent(8.0f);
-                        for (const std::string& n : m.releases[i].notes) BulletWrapped(n.c_str());
+                        DrawNotes(m.releases[i].notes, res.headingsDrawn);
                         UI::Unindent(8.0f);
                     }
                     UI::PopID();

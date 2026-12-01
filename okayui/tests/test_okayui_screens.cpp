@@ -6,7 +6,9 @@
 #include "OkayUIScreens.hpp"
 #include "ConsoleScriptLink.hpp"
 
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -49,7 +51,39 @@ struct NewsRig {
     }
 };
 
+// OKAY_SHOT_DIR=<folder> and OKAY_SHOT_NOTES=<a NOTES-DEV.txt>: draw What's New with those notes as the newest test build's (read
+// the way the launcher's FetchNotesLines reads them: blank lines skipped, leading "- " dropped, at most 60 lines) and with the same
+// lines as a release card, and save whatsnew_test_build.png and whatsnew_release.png there. Pictures for a person, never goldens.
+static int ShotRun(const std::string& out, const char* notesPath) {
+    std::vector<std::string> notes;
+    std::ifstream f(notesPath ? notesPath : "");
+    for (std::string ln; notes.size() < 60 && std::getline(f, ln);) {
+        while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.pop_back();
+        const std::size_t a = ln.find_first_not_of(" \t-*");
+        if (a != std::string::npos) notes.push_back(ln.substr(a));
+    }
+    const float W = 760, H = 1700;   // (NewsRig's width)
+    NewsRig r(H);
+    r.model.showSections = true; r.model.section = 1; r.model.testView = S::WhatsNewModel::TestView::List;
+    r.model.currentVersion = "2.904.0.700";
+    r.model.testBuilds = {{"v2.904.0.700", "2026-12-01", "main", notes.size() > 1 ? notes[1] : "", true}};
+    r.model.testNotes = notes;
+    auto frame = [&] { r.sim.Frame([&] { r.res = S::DrawWhatsNew(r.model, 16, 12, W - 32, H - 24); }); };
+    for (int i = 0; i < 4; ++i) frame();
+    bool ok = WritePng(out + "/whatsnew_test_build.png", r.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2]));
+    const int testHeadings = r.res.headingsDrawn;
+    r.model.section = 0;
+    std::vector<std::string> rel;
+    for (std::size_t i = 3; i < notes.size(); ++i) rel.push_back(notes[i]);   // the change lines only (no title, note or built-on line)
+    r.model.releases = {{"v2.905.0", rel}, {"v2.904.0", {"Older release note."}}};
+    for (int i = 0; i < 4; ++i) frame();
+    ok = WritePng(out + "/whatsnew_release.png", r.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2])) && ok;
+    std::printf("shots %s in %s (%d notes, %d headings on the test build card)\n", ok ? "written" : "NOT written", out.c_str(), (int)notes.size(), testHeadings);
+    return ok ? 0 : 1;
+}
+
 int main() {
+    if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) return ShotRun(shots, std::getenv("OKAY_SHOT_NOTES"));
     RUN_SUITE("okayui screens");
     {   // library additions the screens rely on: a bare window, scroll accessors, a header that starts open
         Reset();
@@ -96,6 +130,22 @@ int main() {
             CHECK(verts("##hidden", combo) < verts("Name", combo));
             CHECK(verts("##hidden", combo) == verts("", combo));
         }
+    }
+    {   // What's New: notes grouped New / Improved / Fixed (scripts/fast_release.py grouped_lines) draw their headings as headings
+        CHECK(S::WhatsNewHeading("New:") == "New" && S::WhatsNewHeading("Improved:") == "Improved" && S::WhatsNewHeading("Fixed:") == "Fixed");
+        CHECK(S::WhatsNewHeading("A dark theme").empty() && S::WhatsNewHeading(":").empty() && S::WhatsNewHeading("").empty());
+        CHECK(S::WhatsNewHeading("Launcher: a long note that happens to end with a colon:").empty());
+        NewsRig g;
+        g.Frames(2);
+        CHECK(g.res.headingsDrawn == 0);   // old notes have no headings: every line is a bullet, as before
+        g.model.releases[0].notes = {"New:", "A dark theme", "Fixed:", "Crash on start"};
+        g.Frames(2);
+        CHECK(g.res.headingsDrawn == 2);
+        g.model.showSections = true; g.model.section = 1; g.model.testView = S::WhatsNewModel::TestView::List;
+        g.model.testBuilds = {{"v2.904.0.3", "2026-12-01", "main", "main: x", false}};
+        g.model.testNotes = {"Test build of main (abc1234)", "Built on release 2.904.0.", "Improved:", "Saves are faster", "And 3 more changes."};
+        g.Frames(2);
+        CHECK(g.res.headingsDrawn == 1);
     }
     {   // What's New: the idle page; each state offers the right button and it does what the ImGui page does
         NewsRig r;

@@ -58,6 +58,7 @@ jobs:
     permissions:
       contents: read
       actions: read        # to read main's CI run for this commit
+      pull-requests: read  # the merged PRs' What's New sections, for the notes (REST API, read only)
     outputs:
       version: ${{ steps.version.outputs.version }}
       latest: ${{ steps.version.outputs.latest }}
@@ -187,12 +188,16 @@ jobs:
               echo "::warning::v$LATEST has no CHANGELOG.txt asset; building on the repository's dist/CHANGELOG.txt instead."
               cp dist/CHANGELOG.txt base-changelog.txt
             fi
+            # The PRs merged since v$LATEST: those without a changelog entry are listed too, New / Improved / Fixed (docs/release/releasing.md).
+            python3 -I scripts/fast_release.py gather --base-ref "v$LATEST" --head "$SHA" --branch main --repo "$REPO" --out changes.json ||
+              echo '{"changes": []}' > changes.json
           else
             : > released.txt
             cp dist/CHANGELOG.txt base-changelog.txt
           fi
           extra=()
           [ "$ALLOW_EMPTY" = "true" ] && extra+=(--allow-empty)
+          [ -s changes.json ] && extra+=(--changes changes.json)
           python3 -I scripts/fast_release.py notes --entries-dir dist/changelog.d --released-list released.txt \
               --base base-changelog.txt --version "$VER" --out-dir release-notes "${extra[@]}" 2>err.txt || fail "$(cat err.txt)"
           cat >> release-notes/body.md <<EOF

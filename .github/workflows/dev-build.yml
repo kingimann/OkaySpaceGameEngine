@@ -310,6 +310,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      pull-requests: read  # the merged PRs' What's New sections (REST API, read only)
     concurrency:
       group: dev-build-publish
       cancel-in-progress: false
@@ -320,8 +321,29 @@ jobs:
       DEV_MAIN_SHA: ${{ needs.windows-exe.outputs.main_sha }}
       DEV_NOTE: ${{ inputs.note }}
       DIST_DIR: dev-dist
+      WHATS_NEW: whats-new.json
     steps:
       - uses: actions/checkout@v6
+
+      # What changed since the release this build is made on, for the launcher's What's New (owner, 2026-12-01: "only put whats actually
+      # being updated"): the PRs merged since its tag, plus this branch's own PR, grouped New / Improved / Fixed by scripts/fast_release.py
+      # (docs/release/releasing.md "What's New"). Only the history since the release is fetched (about 15 seconds). Read only, no secrets; a
+      # failure here only means a shorter list, never a failed publish.
+      - name: List what changed since the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.windows-exe.outputs.base }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo '{"changes": []}' > "$WHATS_NEW"
+          if git fetch -q --no-tags --depth=1 origin "+refs/tags/v$BASE:refs/tags/v$BASE"; then
+            since="$(git log -1 --format=%ct "v$BASE")"
+            git fetch -q --no-tags --shallow-since="$(date -u -d "@$((since - 172800))" +%F)" origin "+refs/heads/main:refs/remotes/origin/main" "$DEV_SHA" || true
+            python3 -I scripts/fast_release.py gather --base-ref "v$BASE" --head "$DEV_SHA" --branch "$DEV_BRANCH" --repo "$REPO" --out "$WHATS_NEW" ||
+              echo '{"changes": []}' > "$WHATS_NEW"
+          else
+            echo "::warning title=No list of changes::the tag v$BASE could not be fetched, so What's New lists no changes for this build."
+          fi
 
       - name: Fetch the files the build job collected
         uses: actions/download-artifact@v6

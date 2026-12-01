@@ -10,6 +10,10 @@ comment, or just a dash. A docs-only change (every changed file under docs/ or a
 
 'Existing code' lists what the PR reuses or replaces (names and files), or says
 'none: searched code_index.md for <words>' (which words you searched docs/engine/code_index.md for).
+
+'What's New' (optional): what players get from this PR, for the launcher's What's New (docs/release/releasing.md). Each bullet
+starts with 'New:', 'Improved:' or 'Fixed:' and is one plain line; 'None: ...' says the PR changes nothing players see. Without the
+section the PR title is used. When the section is there, a bullet without one of those words fails the check.
 Standard library only.
 """
 import argparse, os, re, subprocess, sys
@@ -77,6 +81,18 @@ def check_existing(body, files=None):
     return True, "ok"
 
 
+def check_whats_new(body):
+    """The optional 'What's New' section: every bullet starts with New:, Improved:, Fixed: or None: (fast_release.pr_body_whats_new)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from fast_release import pr_body_whats_new
+    items, problems = pr_body_whats_new(body)
+    if items is None:
+        return True, "no What's New section (optional): the PR title is used"
+    if problems:
+        return False, "; ".join(problems) + ". Start each bullet with New:, Improved:, Fixed: (or None: when players see no change)."
+    return True, "What's New: %d line(s) for players" % len(items)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--body-file")
@@ -101,7 +117,9 @@ def main():
         print("::warning title=PR needs an Existing code section::" + msg2 + " (PR opened before " + EXISTING_RULE_SINCE + ": warning only)")
     else:
         print("::error title=PR needs an Existing code section::" + msg2)
-    return 0 if ok and (ok2 or grandfathered) else 1
+    ok3, msg3 = check_whats_new(body)
+    print(("OK: " if ok3 else "::error title=What's New section::") + msg3)
+    return 0 if ok and ok3 and (ok2 or grandfathered) else 1
 
 
 if __name__ == "__main__":

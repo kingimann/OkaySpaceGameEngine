@@ -132,6 +132,8 @@ void okay_ui_set_title(okay_ui* ui, const char* title);
  * colour; okay_ui_panel_end must follow every okay_ui_panel_begin, whatever it returned. */
 int okay_ui_panel_begin(const char* id, float x, float y, float w, float h, int raised);
 void okay_ui_panel_end(void);
+/* A panel over the ones drawn before it, filled with `color` (any alpha: the dim behind a sheet), ended by okay_ui_panel_end. */
+int okay_ui_layer_begin(const char* id, float x, float y, float w, float h, unsigned color);
 void okay_ui_text(const char* text);
 void okay_ui_text_dim(const char* text);
 void okay_ui_text_wrapped(const char* text);
@@ -156,16 +158,120 @@ int okay_ui_button_sized(const char* label, float w, float h);
 int okay_ui_card(const char* id, const char* title, const char* line, const char* art, float art_h, const char* button);
 /* A row of `count` tabs across the column, 56 px high, the `selected` one marked. Returns the tab pressed, or -1. */
 int okay_ui_tab_bar(const char* const* labels, int count, int selected);
-/* A text box the width of the column (OkayUI::InputTextWithHint) editing the caller's buffer `buf` (capacity `cap` bytes, always
+/* A text box the width of the column, about 46 px high (OkayUI::InputTextWithHint) editing the caller's buffer `buf` (capacity `cap` bytes, always
  * NUL-terminated), with `hint` shown dimmed while it is empty and `label` (hidden; "##name" keeps boxes apart) as its id.
  * OKAY_UI_INPUT_PASSWORD shows one dot per byte. Returns 1 on a frame the text changed. */
 #define OKAY_UI_INPUT_PASSWORD 1
+/* The next okay_ui_input's width in points (once; 0 = the rest of the column, as without it). */
+void okay_ui_next_width(float w);
 int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags);
 /* A row that can be selected, the width of the column and `h` high (for touch, h >= 44), its text moved `indent` px right
  * (a tree's depth). Returns 1 when it was pressed. */
 int okay_ui_row(const char* label, int selected, float indent, float h);
 /* A tick box; `*value` is 0 or 1 and changes when it is pressed. Returns 1 on that frame. */
 int okay_ui_checkbox(const char* label, int* value);
+
+/* Drawing your own widgets (the OkaySpace app's design system is made of these): screen points, the window's draw list (clipped
+ * to the panel or scrolling area being drawn), colours packed 0xAABBGGRR (bytes R, G, B, A in memory, OkayUI's Color32). */
+/* The design in force's colours (the person's appearance.json, as the launcher and the editor): */
+#define OKAY_UI_COLOR_PAGE 0             /* the page behind everything */
+#define OKAY_UI_COLOR_SURFACE 1          /* cards and raised panels */
+#define OKAY_UI_COLOR_ELEVATED 2         /* sheets, menus, dialogs */
+#define OKAY_UI_COLOR_SUNKEN 3           /* grooves, tracks */
+#define OKAY_UI_COLOR_CONTROL 4          /* buttons */
+#define OKAY_UI_COLOR_CONTROL_HOVER 5
+#define OKAY_UI_COLOR_CONTROL_PRESSED 6
+#define OKAY_UI_COLOR_FIELD 7            /* text fields */
+#define OKAY_UI_COLOR_LINE 8             /* hairlines (see-through) */
+#define OKAY_UI_COLOR_TEXT 9
+#define OKAY_UI_COLOR_TEXT_DIM 10        /* secondary text */
+#define OKAY_UI_COLOR_TEXT_FAINT 11      /* hints */
+#define OKAY_UI_COLOR_ACCENT 12
+#define OKAY_UI_COLOR_ACCENT_HOVER 13
+#define OKAY_UI_COLOR_ON_ACCENT 14       /* text and icons on the accent */
+#define OKAY_UI_COLOR_SUCCESS 15
+#define OKAY_UI_COLOR_WARNING 16
+#define OKAY_UI_COLOR_DANGER 17
+#define OKAY_UI_COLOR_SELECTION 18
+#define OKAY_UI_COLOR_INK 19             /* light on a dark design, dark on a light one (soft fills) */
+unsigned okay_ui_color(int which);       /* 0 for an unknown number */
+void okay_ui_cursor(float* x, float* y); /* where the next item goes (screen points) */
+void okay_ui_set_cursor(float x, float y);
+void okay_ui_avail(float* w, float* h);  /* the room left in the panel or scrolling area */
+void okay_ui_reserve(float w, float h);  /* an empty w x h item at the cursor: the layout (and the scroll height) moves past it */
+/* A touch target over (x, y, w, h) that does not move the layout: OKAY_UI_HIT_PRESSED on the frame it was tapped or clicked (a
+ * drag that scrolls is not a tap), OKAY_UI_HIT_HOVERED while the pointer is over it, OKAY_UI_HIT_HELD while it is held down. */
+#define OKAY_UI_HIT_PRESSED 1
+#define OKAY_UI_HIT_HOVERED 2
+#define OKAY_UI_HIT_HELD 4
+int okay_ui_hit(const char* id, float x, float y, float w, float h);
+void okay_ui_rect(float x, float y, float w, float h, unsigned color, float radius, float thickness);   /* thickness <= 0: filled */
+void okay_ui_gradient(float x, float y, float w, float h, unsigned top, unsigned bottom);               /* square corners */
+void okay_ui_circle(float cx, float cy, float r, unsigned color, float thickness);                    /* thickness <= 0: filled */
+void okay_ui_line(float x0, float y0, float x1, float y1, unsigned color, float thickness);
+void okay_ui_draw_text(float x, float y, const char* text, unsigned color, float size);   /* one line; size in points, 0 = body */
+void okay_ui_measure(const char* text, float size, float* w, float* h);
+float okay_ui_font_size(void);            /* the body text's size */
+/* An icon of the shared drawn set (shared/HierarchyPanelModel.hpp: the editor's and the app's), `size` across, centred on (cx, cy): */
+#define OKAY_UI_ICON_HOME 0
+#define OKAY_UI_ICON_GAMEPAD 1
+#define OKAY_UI_ICON_FOLDER 2
+#define OKAY_UI_ICON_PENCIL 3
+#define OKAY_UI_ICON_PERSON 4
+#define OKAY_UI_ICON_FRIENDS 5
+#define OKAY_UI_ICON_PLUS 6
+#define OKAY_UI_ICON_PLAY 7
+#define OKAY_UI_ICON_GEAR 8
+#define OKAY_UI_ICON_BELL 9
+#define OKAY_UI_ICON_SEARCH 10
+#define OKAY_UI_ICON_CHEVRON_LEFT 11
+#define OKAY_UI_ICON_CHEVRON_RIGHT 12
+#define OKAY_UI_ICON_UNDO 13
+#define OKAY_UI_ICON_REDO 14
+#define OKAY_UI_ICON_TRASH 15
+#define OKAY_UI_ICON_SAVE 16
+#define OKAY_UI_ICON_INFO 17
+#define OKAY_UI_ICON_SIGN_OUT 18
+#define OKAY_UI_ICON_DEVICE 19
+#define OKAY_UI_ICON_CHECK 20
+#define OKAY_UI_ICON_CLOSE 21
+#define OKAY_UI_ICON_SPARKLE 22
+#define OKAY_UI_ICON_ARROW_UP 23
+#define OKAY_UI_ICON_CUBE 24
+#define OKAY_UI_ICON_SPHERE 25
+#define OKAY_UI_ICON_CAMERA 26
+#define OKAY_UI_ICON_EMPTY 27
+#define OKAY_UI_ICON_SPRITE 28
+#define OKAY_UI_ICON_LIGHT 29
+#define OKAY_UI_ICON_AUDIO 30
+#define OKAY_UI_ICON_TEXT 31
+#define OKAY_UI_ICON_REFRESH 32
+#define OKAY_UI_ICON_MORE 33
+#define OKAY_UI_ICON_EXTERNAL 34
+#define OKAY_UI_ICON_COUNT 35
+void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
+void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
+/* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
+void okay_ui_cover(const char* art, const char* title, float x, float y, float w, float h, float radius);
+void okay_ui_clip_push(float x, float y, float w, float h);   /* drawing is cut to this rectangle until okay_ui_clip_pop */
+void okay_ui_clip_pop(void);
+double okay_ui_time(void);                       /* seconds (OkayUI's clock, for motion) */
+int okay_ui_pointer(float* x, float* y);         /* the mouse or the first finger; 1 while it is down */
+float okay_ui_scroll_y(void);                    /* the scrolling area being drawn: how far it is scrolled */
+void okay_ui_set_scroll_y(float y);
+/* The safe area (points): how far the notch, the rounded corners and the home bar reach into each side. Set by the platform
+ * (iOS, Android) or by okay_ui_set_safe_area (a phone's layout tried on a desktop: it wins over the platform's from then on). */
+void okay_ui_safe_area(float* left, float* top, float* right, float* bottom);
+void okay_ui_set_safe_area(float left, float top, float right, float bottom);
+/* A short buzz on a phone (okay::mobile::Vibrate); 0 where there is none (a desktop, the browser). */
+#define OKAY_UI_HAPTIC_LIGHT 0
+#define OKAY_UI_HAPTIC_SUCCESS 1
+#define OKAY_UI_HAPTIC_WARNING 2
+int okay_ui_haptic(int kind);
+/* The OkaySpace app icon (icon 1: the ringed planet, square and opaque, width == height, up to 4096; the window icon's drawing,
+ * shared/AppIcon.hpp AppIconRgba) or the launch screen (icon 0: the app's page colour with the icon centred, up to 8192) as a
+ * width x height PNG, for the iOS and Android packers. OKAY_OK or an error. */
+int okay_ui_write_app_icon_png(const char* path, int width, int height, int icon);
 
 /* ---- the launcher's data: the same files and rules as the OkaySpace launcher and OkayConsole ------------------------- */
 

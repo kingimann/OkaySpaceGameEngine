@@ -98,6 +98,24 @@ void LinkShutdown();
 /// Every command the editor offers is in the table (the editor's own, and the okay command line's where this program has
 /// it). The link and the AI agent call it before they first use okay::automation::Commands().
 void EnsureEditorCommands();
+/// The person's Claude Code on this computer (AutomationClaudeCode.cpp), for the AI agent's "Claude Code (your Claude plan)"
+/// backend.
+struct ClaudeCodeStatus {
+    bool found = false;
+    bool signedIn = false;
+    std::vector<std::string> program;   ///< what starts it (the claude program; node and its script for an npm install)
+    std::string method;                 ///< how it is signed in (claude auth status: "claude.ai", ...)
+    std::string message;                ///< plain words for the panel: what is wrong and what to do
+};
+/// Where Claude Code is: OKAY_CLAUDE_CODE (words split by '|', for tests), PATH, then where its installers put it. Empty:
+/// not found.
+std::vector<std::string> FindClaudeCode();
+/// Find it and ask whether it is signed in (`claude auth status` exits 0 when it is). Runs a short program: call it when
+/// the panel opens or the person asks, not every frame.
+ClaudeCodeStatus CheckClaudeCode();
+/// Runs `claude -p` for the agent through okay's process starter, without the person's API key in its environment.
+std::unique_ptr<okay::automation::AgentProcess> MakeClaudeCodeProcess();
+
 /// The editor's AI agent (the AI Agent tab of the Connect to Claude window, AutomationPanel.cpp, draws it): one run at a
 /// time on the editor's own state, so its steps land in the editor's Undo history. ImGui-free.
 struct EditorAgent {
@@ -108,7 +126,18 @@ struct EditorAgent {
     /// How the agent reaches the API and finds the key (tests replace them).
     std::function<std::unique_ptr<okay::automation::AgentTransport>()> makeTransport = &okay::automation::MakeHttpAgentTransport;
     std::function<std::string(std::string*)> findKey = [](std::string* src) { return okay::automation::AgentApiKey(src); };
-    /// Begin a run of `task` on `ed`. False with `error` (no key, a run going on, an empty task).
+    /// The Claude Code backend: how it is found and started (tests replace them), what was found, the steps held for
+    /// approval (the link's sessions ask it), and the okay program Claude Code starts to reach this editor.
+    std::function<ClaudeCodeStatus()> checkClaudeCode = &CheckClaudeCode;
+    std::function<std::unique_ptr<okay::automation::AgentProcess>()> makeProcess = &MakeClaudeCodeProcess;
+    ClaudeCodeStatus claude;
+    bool claudeChecked = false;
+    okay::automation::ApprovalGate gate;
+    std::vector<std::string> okayProgram;
+    /// Look for Claude Code (once, or again with `force`); the first time, a signed-in Claude Code becomes the backend
+    /// (the owner's choice: the person's Claude plan first, an API key the other way).
+    void CheckBackends(bool force = false);
+    /// Begin a run of `task` on `ed`. False with `error` (no key or no signed-in Claude Code, a run going on, an empty task).
     bool Start(okay::editor::EditorState& ed, const std::string& task, std::string& error);
     bool Running() const { return agent && agent->Running(); }
 };

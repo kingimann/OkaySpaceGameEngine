@@ -5,6 +5,8 @@
 // found" error; prompts/list and prompts/get with arguments). Our own code.
 #include "okay/Automation/Mcp.hpp"
 
+#include "okay/Automation/Agent.hpp"   // ApprovalGate, Agent::Describe
+
 #include <algorithm>
 #include <exception>
 #include <istream>
@@ -108,6 +110,47 @@ json::Value ToolResultJson(const Result& r) {
     return out;
 }
 
+namespace {
+/// A call held for the person's decision (ApprovalGate): it waits, then runs the command (following its own job, if it
+/// becomes one) or answers that the person did not allow it.
+class ApprovalJob : public Job {
+public:
+    ApprovalJob(const Registry& r, ApprovalGate& g, std::string command, json::Value params)
+        : m_r(r), m_g(g), m_command(std::move(command)), m_params(std::move(params)) {
+        m_id = m_g.Request(m_command, m_params, Agent::Describe(m_r, m_command, m_params));
+    }
+    bool Step(Host& host, JobInfo& info) override {
+        if (!m_inner.empty()) {
+            const JobInfo* j = host.jobs().Find(m_inner);
+            if (!j) { info.result = Result::Fail(code::Internal, "The job was lost."); return true; }
+            if (info.cancelRequested) host.jobs().Cancel(m_inner);
+            info.Report(j->progress, j->total, j->message);
+            if (j->state == JobInfo::State::Running) return false;
+            info.result = j->result;
+            return true;
+        }
+        if (info.cancelRequested) { m_g.Decide(m_id, false); info.result = Result::Fail(code::Cancelled, "Cancelled before the person decided."); return true; }
+        const int d = m_g.Decision(m_id);
+        if (d == 0) { info.Report(0, 0, "Waiting for the person to allow it"); return false; }
+        if (d < 0) { info.result = Result::Fail(code::Refused, "The person did not allow this step."); return true; }
+        RunOptions ro;
+        ro.background = true;
+        Result r = m_r.Run(host, m_command, m_params, ro);
+        if (r.job.empty()) { info.result = std::move(r); return true; }
+        m_inner = r.job;
+        return false;
+    }
+
+private:
+    const Registry& m_r;
+    ApprovalGate& m_g;
+    std::string m_command;
+    json::Value m_params;
+    int m_id = 0;
+    std::string m_inner;
+};
+} // namespace
+
 json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcError, int& rpcCode, Result* deferred, bool background) const {
     const json::Value* name = params.Get("name");
     if (!name || !name->IsString()) { rpcCode = kInvalidParams; rpcError = "tools/call needs a tool name"; return {}; }
@@ -115,6 +158,16 @@ json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcErro
     if (!c) { rpcCode = kInvalidParams; rpcError = "Unknown tool: " + name->string; return {}; }
     json::Value args;
     if (const json::Value* a = params.Get("arguments")) args = *a;
+    if (m_gate && deferred && background && m_gate->Needs(*c, m_sessionTag)) {
+        // Held for the person (the AI Agent panel shows it). Wrong parameters are refused at once, not asked about.
+        const std::string bad = Registry::Validate(*c, args);
+        if (bad.empty()) {
+            Result r = Result::Ok();
+            r.job = m_host.jobs().Start(c->name, std::make_unique<ApprovalJob>(m_registry, *m_gate, c->name, args));
+            *deferred = r;
+            return {};
+        }
+    }
     RunOptions ro;
     ro.background = background;
     const Result r = m_registry.Run(m_host, c->name, args, ro);
@@ -269,6 +322,9 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply, bool inBat
 
     if (!hasId) {   // a notification: never answered (initialized, cancelled, progress ...)
         reply = false;
+        if (m == "notifications/okay/session") {   // okay mcp --session-tag: which AI agent run this connection belongs to
+            if (const json::Value* t = params.Get("tag")) if (t->IsString()) m_sessionTag = t->string;
+        }
         if (m == "notifications/cancelled") {
             // Stop the job of that request; its answer is then not sent (MCP: a cancelled request gets no response).
             if (const json::Value* rid = params.Get("requestId")) {

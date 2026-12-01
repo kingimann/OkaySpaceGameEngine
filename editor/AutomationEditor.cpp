@@ -100,7 +100,7 @@ void EditorHost::NoteScriptRun(const std::string& language, int lines) {
     okay::Log::Info("Automation ran a script (", lines, lines == 1 ? " line, " : " lines, ", language, ").");
 }
 
-int EditorHost::UndoCount() const { return (int)m_ed.undoStack().UndoCount(); }
+int EditorHost::UndoCount() const { return m_ed.UndoDepth(); }   // an open step not yet closed counts too (it is one Edit > Undo away)
 
 void EditorHost::RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) {
     EditorState::FileEdit fe;
@@ -809,8 +809,33 @@ void LinkFrame(EditorState& ed) {
 
 EditorAgent& TheEditorAgent() { static EditorAgent a; return a; }
 
+void EditorAgent::CheckBackends(bool force) {
+    if (claudeChecked && !force) return;
+    const bool first = !claudeChecked;
+    claudeChecked = true;
+    claude = checkClaudeCode ? checkClaudeCode() : ClaudeCodeStatus();
+    if (first && claude.found && claude.signedIn) settings.backend = okay::automation::AgentBackend::ClaudeCode;
+}
+
 bool EditorAgent::Start(EditorState& e, const std::string& task, std::string& error) {
     if (Running()) { error = "A run is going on; stop it first."; return false; }
+    if (settings.backend == okay::automation::AgentBackend::ClaudeCode) {
+        CheckBackends(true);
+        if (!claude.found || !claude.signedIn) { error = claude.message; return false; }
+        if (okayProgram.empty()) { error = "The okay program (okay.exe) was not found beside the editor or in its Tools folder; Claude Code needs it to reach this editor."; return false; }
+        EnsureEditorCommands();
+        // Claude Code reaches this editor through okay mcp and the Automation Link: it is turned on for the run.
+        if (!LinkFlag()) { LinkFlag() = true; okay::Log::Info("Automation Link turned on for the AI agent's Claude Code run."); }
+        if (!LinkPoll(e, true)) { error = "The Automation Link could not start: " + LinkStatus(); return false; }
+        if (!host || ed != &e) { host = std::make_unique<EditorHost>(e, "editor"); ed = &e; }
+        okay::automation::AgentSettings st = settings;
+        st.claudeProgram = claude.program;
+        st.okayProgram = okayProgram;
+        agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, st, makeProcess ? makeProcess() : nullptr, &gate);
+        if (!agent->Start(task)) { error = agent->error(); return false; }
+        okay::Log::Info("AI agent started on Claude Code (your Claude plan, ", settings.askFirst ? "asks before each change" : "auto", ").");
+        return true;
+    }
     std::string source;
     const std::string key = findKey ? findKey(&source) : std::string();
     if (key.empty()) { error = "No API key: set ANTHROPIC_API_KEY, or save a key for this user above."; return false; }
@@ -874,6 +899,7 @@ bool LinkPoll(EditorState& ed, bool on, const std::string& kind) {
             okay::automation::McpOptions o;
             o.serverName = "okay-editor";
             s = std::make_unique<okay::automation::McpServer>(okay::automation::Commands(), *l.host, o);
+            s->SetApprovalGate(&TheEditorAgent().gate);   // a Claude Code run of the AI agent asks before changes
         }
         return s->Handle(line);
     });

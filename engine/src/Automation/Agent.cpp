@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -237,7 +238,234 @@ const char* Agent::StateName(State s) {
 }
 
 Agent::Agent(const Registry& registry, Host& host, AgentSettings settings, std::unique_ptr<AgentTransport> transport, std::string apiKey)
-    : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_transport(std::move(transport)), m_key(std::move(apiKey)) {}
+    : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_transport(std::move(transport)), m_key(std::move(apiKey)) {
+    m_settings.backend = AgentBackend::Api;
+}
+
+Agent::Agent(const Registry& registry, Host& host, AgentSettings settings, std::unique_ptr<AgentProcess> process, ApprovalGate* gate)
+    : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_process(std::move(process)), m_gate(gate) {
+    m_settings.backend = AgentBackend::ClaudeCode;
+}
+
+// ---- ApprovalGate --------------------------------------------------------------------------------------------------
+
+bool ApprovalGate::Needs(const Command& c, const std::string& sessionTag) const {
+    if (!active || tag.empty() || sessionTag != tag) return false;
+    const std::string& name = c.aliasOf.empty() ? c.name : c.aliasOf;
+    if (name == "script.run") return !scriptsAllowed;
+    return askAll && (c.flags & flag::Mutates) != 0;
+}
+
+int ApprovalGate::Request(const std::string& command, const json::Value& params, const std::string& plain) {
+    Ask a;
+    a.id = m_next++;
+    a.command = command;
+    a.params = params;
+    a.plain = plain;
+    m_asks.push_back(std::move(a));
+    return m_asks.back().id;
+}
+
+int ApprovalGate::Decision(int id) const {
+    for (const Ask& a : m_asks) if (a.id == id) return a.decision;
+    return -2;
+}
+
+void ApprovalGate::Decide(int id, bool allow) {
+    for (Ask& a : m_asks) if (a.id == id && a.decision == 0) a.decision = allow ? 1 : -1;
+}
+
+const ApprovalGate::Ask* ApprovalGate::Waiting() const {
+    for (const Ask& a : m_asks) if (a.decision == 0) return &a;
+    return nullptr;
+}
+
+void ApprovalGate::Reset() {
+    for (Ask& a : m_asks) if (a.decision == 0) a.decision = -1;
+    if (m_asks.size() > 64) m_asks.erase(m_asks.begin(), m_asks.end() - 64);
+    active = false;
+    askAll = true;
+    tag.clear();
+}
+
+// ---- The Claude Code backend ---------------------------------------------------------------------------------------
+
+std::string Agent::ClaudeCodeToolName(const std::string& command) { return "mcp__okayspace__" + McpServer::ToolName(command); }
+
+std::vector<std::string> Agent::ClaudeCodeArgs(const AgentSettings& s, const std::string& task, const std::string& sessionTag) {
+    // Written from Claude Code's public CLI reference: print mode (-p), --output-format stream-json (with --verbose),
+    // --mcp-config as a JSON string, --strict-mcp-config, --tools "" (no built-in tools), --allowedTools with an MCP
+    // server rule, --permission-mode dontAsk (anything not allowed is refused, nothing prompts), --max-turns,
+    // --append-system-prompt, --model.
+    json::Value args = json::Value::Arr();
+    for (std::size_t i = 1; i < s.okayProgram.size(); ++i) args.Push(json::Value::Str(s.okayProgram[i]));
+    args.Push(json::Value::Str("mcp")).Push(json::Value::Str("--editor")).Push(json::Value::Str("--session-tag")).Push(json::Value::Str(sessionTag));
+    json::Value server = json::Value::Obj().Set("command", json::Value::Str(s.okayProgram.empty() ? std::string("okay") : s.okayProgram[0]))
+                             .Set("args", std::move(args));
+    const std::string mcp = json::Write(json::Value::Obj().Set("mcpServers", json::Value::Obj().Set("okayspace", std::move(server))));
+    std::vector<std::string> a = s.claudeProgram;
+    if (a.empty()) a.push_back("claude");
+    for (const char* x : {"-p", task.c_str()}) a.push_back(x);
+    a.insert(a.end(), {"--output-format", "stream-json", "--verbose", "--mcp-config", mcp, "--strict-mcp-config", "--tools", "",
+                       "--allowedTools", "mcp__okayspace", "--permission-mode", "dontAsk",
+                       "--max-turns", std::to_string(s.maxSteps < 1 ? 1 : s.maxSteps), "--append-system-prompt", kSystemPrompt});
+    if (!s.model.empty() && s.model != kDefaultAgentModel) a.insert(a.end(), {"--model", s.model});   // default: the person's own choice in Claude Code
+    return a;
+}
+
+namespace {
+/// Claude Code's error text in plain words, with what to do.
+std::string PlanError(const std::string& text) {
+    std::string low;
+    for (char c : text) low.push_back((char)std::tolower((unsigned char)c));
+    if (low.find("login") != std::string::npos || low.find("logged in") != std::string::npos || low.find("invalid api key") != std::string::npos ||
+        low.find("authenticat") != std::string::npos)
+        return "Claude Code is not signed in: run `claude` once in a terminal to sign in, then try again. (" + Cut(text, 200) + ")";
+    if (low.find("limit") != std::string::npos) return "Your Claude plan's limit was reached: " + Cut(text, 300);
+    return text;
+}
+}
+
+void Agent::TakeClaudeCodeEvent(const json::Value& ev) {
+    const json::Value* type = ev.Get("type");
+    if (!type || !type->IsString()) return;
+    auto usage = [&](const json::Value* u) {
+        if (!u) return;
+        auto n = [&](const char* k) { const json::Value* x = u->Get(k); return x && x->IsNumber() ? (long long)x->number : 0LL; };
+        m_inTokens += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+        m_outTokens += n("output_tokens");
+    };
+    if (type->string == "system") {
+        if (const json::Value* servers = ev.Get("mcp_servers")) for (const json::Value& sv : servers->array) {
+            const json::Value* name = sv.Get("name");
+            const json::Value* st = sv.Get("status");
+            if (name && name->IsString() && name->string == "okayspace" && st && st->IsString() && st->string != "connected")
+                Note("Claude Code could not reach this editor (" + st->string + "); is View > Automation Link on?");
+        }
+        return;
+    }
+    if (type->string == "assistant") {
+        const json::Value* msg = ev.Get("message");
+        const json::Value* content = msg ? msg->Get("content") : nullptr;
+        if (!content || !content->IsArray()) return;
+        for (const json::Value& b : content->array) {
+            const json::Value* bt = b.Get("type");
+            if (!bt || !bt->IsString()) continue;
+            if (bt->string == "text") {
+                const json::Value* t = b.Get("text");
+                if (!t || !t->IsString() || t->string.empty()) continue;
+                if (m_plan.empty()) m_plan = t->string;
+                m_final = t->string;
+                Note("Claude: " + Cut(t->string, 2000));
+            } else if (bt->string == "tool_use") {
+                AgentStep st;
+                st.index = (int)m_steps.size() + 1;
+                if (const json::Value* id = b.Get("id")) if (id->IsString()) st.toolUseId = id->string;
+                std::string tool;
+                if (const json::Value* n = b.Get("name")) if (n->IsString()) tool = n->string;
+                st.command = tool;
+                for (const Command* c : m_registry.List()) if (ClaudeCodeToolName(c->name) == tool) { st.command = c->name; break; }
+                if (const json::Value* in = b.Get("input")) st.params = *in;
+                st.plain = Describe(m_registry, st.command, st.params);
+                if (const Command* c = m_registry.Find(st.command)) st.changes = (c->flags & flag::Mutates) != 0;
+                st.state = AgentStep::State::Running;
+                Note("Step " + std::to_string(st.index) + ": " + st.plain + "...");
+                m_steps.push_back(std::move(st));
+            }
+        }
+        if (msg) usage(msg->Get("usage"));
+        return;
+    }
+    if (type->string == "user") {
+        const json::Value* msg = ev.Get("message");
+        const json::Value* content = msg ? msg->Get("content") : nullptr;
+        if (!content || !content->IsArray()) return;
+        for (const json::Value& b : content->array) {
+            const json::Value* bt = b.Get("type");
+            if (!bt || !bt->IsString() || bt->string != "tool_result") continue;
+            const json::Value* id = b.Get("tool_use_id");
+            const json::Value* err = b.Get("is_error");
+            for (AgentStep& st : m_steps) {
+                if (!id || !id->IsString() || st.toolUseId != id->string) continue;
+                std::string text;
+                if (const json::Value* c = b.Get("content")) {
+                    if (c->IsString()) text = c->string;
+                    else if (c->IsArray()) for (const json::Value& x : c->array) if (const json::Value* t = x.Get("text")) if (t->IsString()) text += t->string;
+                }
+                json::Value parsed;
+                bool ok = !(err && err->IsBool() && err->boolean);
+                std::string why;
+                if (json::Parse(text, parsed) && parsed.IsObject()) {
+                    if (const json::Value* k = parsed.Get("ok")) if (k->IsBool()) ok = ok && k->boolean;
+                    if (const json::Value* e = parsed.Get("error")) if (const json::Value* m = e->Get("message")) if (m->IsString()) why = m->string;
+                    st.result = ok ? Result::Ok(parsed.Get("data") ? *parsed.Get("data") : json::Value::Obj()) : Result::Fail(code::Failed, why);
+                } else {
+                    why = Cut(text, 200);
+                    st.result = ok ? Result::Ok() : Result::Fail(code::Failed, why);
+                }
+                st.state = ok ? AgentStep::State::Done : (why.find("did not allow") != std::string::npos ? AgentStep::State::Skipped : AgentStep::State::Failed);
+                st.summary = st.plain + (ok ? " - done" : " - did not work: " + why);
+                Note("Step " + std::to_string(st.index) + ": " + st.summary);
+            }
+        }
+        return;
+    }
+    if (type->string == "result") {
+        m_gotResult = true;
+        usage(ev.Get("usage"));
+        const json::Value* res = ev.Get("result");
+        const json::Value* isErr = ev.Get("is_error");
+        const json::Value* sub = ev.Get("subtype");
+        const std::string text = res && res->IsString() ? res->string : std::string();
+        const bool failed = (isErr && isErr->IsBool() && isErr->boolean) || (sub && sub->IsString() && sub->string != "success");
+        if (!failed) {
+            if (!text.empty()) m_final = text;
+            return;
+        }
+        if (sub && sub->IsString() && sub->string == "error_max_turns") { m_error = "The step limit (" + std::to_string(m_settings.maxSteps) + " turns) was reached."; return; }
+        m_error = PlanError(text.empty() ? (sub && sub->IsString() ? sub->string : std::string("Claude Code stopped with an error.")) : text);
+    }
+}
+
+void Agent::TickClaudeCode() {
+    if (!m_process) return;
+    std::string out, err;
+    const bool alive = m_process->Poll(out, err);
+    m_outBuf += out;
+    m_errBuf += err;
+    for (std::size_t nl; (nl = m_outBuf.find('\n')) != std::string::npos;) {
+        std::string line = m_outBuf.substr(0, nl);
+        m_outBuf.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        json::Value ev;
+        if (!line.empty() && json::Parse(line, ev) && ev.IsObject()) TakeClaudeCodeEvent(ev);
+    }
+    if (m_gate && m_gate->Waiting()) {
+        const ApprovalGate::Ask* w = m_gate->Waiting();
+        if (m_state != State::WaitingApproval) Note("Waiting for your approval: " + w->plain);
+        m_state = State::WaitingApproval;
+    } else if (Running()) {
+        bool open = false;
+        for (const AgentStep& st : m_steps) if (st.state == AgentStep::State::Running) open = true;
+        m_state = open ? State::Running : State::Thinking;
+    }
+    if (!alive) FinishClaudeCode();
+}
+
+void Agent::FinishClaudeCode() {
+    if (m_gate) m_gate->Reset();
+    const int after = m_host.UndoCount();
+    m_undoSteps = m_undoAtStart >= 0 && after > m_undoAtStart ? after - m_undoAtStart : 0;
+    for (AgentStep& st : m_steps) if (st.state == AgentStep::State::Running) st.state = AgentStep::State::Skipped;
+    if (!m_gotResult && m_error.empty()) {
+        std::string why = m_errBuf;
+        while (!why.empty() && (why.back() == '\n' || why.back() == '\r' || why.back() == ' ')) why.pop_back();
+        m_error = why.empty() ? "Claude Code ended without an answer (exit code " + std::to_string(m_process ? m_process->ExitCode() : -1) + ")."
+                              : PlanError(Cut(why, 400));
+    }
+    Finish(m_error.empty() ? State::Done : State::Failed, m_error);
+}
+
 
 Agent::~Agent() {
     if (m_transport && m_inFlight) m_transport->Abort();
@@ -273,6 +501,7 @@ json::Value Agent::RequestBody() const {
 void Agent::Note(const std::string& line) { m_log.push_back(line); }
 
 double Agent::costUsd() const {
+    if (onPlan()) return 0.0;   // on the person's Claude plan: no per-token price here
     double in = 0, out = 0;
     AgentPrices(m_settings.model, in, out);
     if (in == 0.0 && out == 0.0) AgentPrices(kDefaultAgentModel, in, out);   // an unknown model is estimated at the default's price
@@ -280,6 +509,7 @@ double Agent::costUsd() const {
 }
 
 bool Agent::OverLimit(std::string& why) const {
+    if (onPlan()) return false;   // Claude Code keeps its own limit (--max-turns)
     int ran = 0;
     for (const AgentStep& s : m_steps) if (s.state == AgentStep::State::Done || s.state == AgentStep::State::Failed) ++ran;
     if (ran >= m_settings.maxSteps) { why = "The step limit (" + std::to_string(m_settings.maxSteps) + " commands) was reached."; return true; }
@@ -298,8 +528,9 @@ bool Agent::Start(const std::string& task) {
     std::string t = task;
     while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
     if (t.empty()) { m_error = "Type what the agent should do."; return false; }
-    if (m_key.empty()) { m_error = "No API key: set ANTHROPIC_API_KEY or save a key for this user."; return false; }
-    if (!m_transport) { m_error = "This build has no way to reach the API."; return false; }
+    if (!onPlan() && m_key.empty()) { m_error = "No API key: set ANTHROPIC_API_KEY or save a key for this user."; return false; }
+    if (!onPlan() && !m_transport) { m_error = "This build has no way to reach the API."; return false; }
+    if (onPlan() && !m_process) { m_error = "Claude Code was not found on this computer."; return false; }
     m_task = t;
     m_plan.clear(); m_final.clear(); m_error.clear();
     m_steps.clear(); m_log.clear(); m_queue.clear();
@@ -312,6 +543,34 @@ bool Agent::Start(const std::string& task) {
     m_messages = json::Value::Arr();
     m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str(m_task)));
     Note("Task: " + m_task);
+    if (onPlan()) {
+        // A session tag the run's okay mcp hands to the editor, so the approval gate asks only for this run's calls.
+        std::uint8_t raw[12];
+        if (!account::detail::OsRandom(raw, sizeof raw)) for (std::size_t i = 0; i < sizeof raw; ++i) raw[i] = (std::uint8_t)(std::rand() & 0xFF);
+        m_tag.clear();
+        for (std::uint8_t b : raw) { static const char* h = "0123456789abcdef"; m_tag += h[b >> 4]; m_tag += h[b & 15]; }
+        m_outBuf.clear();
+        m_errBuf.clear();
+        m_gotResult = false;
+        if (m_gate) {
+            m_gate->Reset();
+            m_gate->active = true;
+            m_gate->askAll = m_settings.askFirst;
+            m_gate->scriptsAllowed = m_settings.allowScripts;
+            m_gate->tag = m_tag;
+        }
+        std::string err;
+        if (!m_process->Start(ClaudeCodeArgs(m_settings, m_task, m_tag), err)) {
+            if (m_gate) m_gate->Reset();
+            m_error = err.empty() ? "Claude Code could not be started." : err;
+            Note("Failed: " + m_error);
+            m_state = State::Failed;
+            return false;
+        }
+        m_state = State::Thinking;
+        Note("Claude Code is working on your Claude plan...");
+        return true;
+    }
     SendRequest();
     return true;
 }
@@ -332,6 +591,7 @@ void Agent::SendRequest() {
 }
 
 void Agent::Tick() {
+    if (onPlan()) { if (Running()) TickClaudeCode(); return; }
     if (m_state == State::Thinking && m_inFlight) {
         AgentHttpResponse r;
         if (m_transport->Poll(r)) { m_inFlight = false; TakeResponse(r); }
@@ -413,7 +673,20 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
 }
 
 const AgentStep* Agent::WaitingStep() const {
-    if (m_state != State::WaitingApproval || m_queue.empty()) return nullptr;
+    if (m_state != State::WaitingApproval) return nullptr;
+    if (onPlan()) {
+        const ApprovalGate::Ask* w = m_gate ? m_gate->Waiting() : nullptr;
+        if (!w) return nullptr;
+        static thread_local AgentStep view;   // a view of the gate's request in the shape the panel draws
+        view = AgentStep();
+        view.index = (int)m_steps.size();
+        view.command = w->command;
+        view.params = w->params;
+        view.plain = w->plain;
+        view.state = AgentStep::State::WaitingApproval;
+        return &view;
+    }
+    if (m_queue.empty()) return nullptr;
     return &m_steps[m_queue.front()];
 }
 
@@ -477,6 +750,13 @@ void Agent::FinishTool(AgentStep& s, Result r) {
 }
 
 void Agent::Approve(bool yes, bool always) {
+    if (onPlan()) {
+        if (m_state != State::WaitingApproval || !m_gate || !m_gate->Waiting()) return;
+        if (yes && always) m_gate->askAll = false;
+        m_gate->Decide(m_gate->Waiting()->id, yes);
+        m_state = State::Running;
+        return;
+    }
     if (m_state != State::WaitingApproval || m_queue.empty()) return;
     AgentStep& s = m_steps[m_queue.front()];
     m_state = State::Running;
@@ -499,6 +779,15 @@ void Agent::Approve(bool yes, bool always) {
 
 void Agent::Stop() {
     if (!Running()) return;
+    if (onPlan()) {
+        if (m_process) m_process->Stop();
+        if (m_gate) m_gate->Reset();   // a held call is answered "not allowed" and the program is gone anyway
+        const int after = m_host.UndoCount();
+        m_undoSteps = m_undoAtStart >= 0 && after > m_undoAtStart ? after - m_undoAtStart : 0;
+        for (AgentStep& st : m_steps) if (st.state == AgentStep::State::Running) st.state = AgentStep::State::Skipped;
+        Finish(State::Stopped, "Stopped by the person.");
+        return;
+    }
     if (m_inFlight) { m_transport->Abort(); m_inFlight = false; }
     for (std::size_t i : m_queue) {
         AgentStep& s = m_steps[i];
@@ -517,7 +806,8 @@ void Agent::Finish(State s, const std::string& why) {
     char cost[32];
     std::snprintf(cost, sizeof cost, "%.3f", costUsd());
     Note(std::string(s == State::Done ? "Done" : s == State::Stopped ? "Stopped" : "Failed") + (why.empty() ? std::string() : ": " + why) +
-         " (" + std::to_string(tokensUsed()) + " tokens, about $" + cost + ", " + std::to_string(m_undoSteps) + " undo steps)");
+         " (" + std::to_string(tokensUsed()) + " tokens, " + (onPlan() ? std::string("on your Claude plan") : std::string("about $") + cost) + ", " +
+         std::to_string(m_undoSteps) + " undo steps)");
 }
 
 bool Agent::UndoRun() {

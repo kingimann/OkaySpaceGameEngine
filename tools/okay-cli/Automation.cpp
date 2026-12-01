@@ -248,6 +248,7 @@ int CmdMcp(const std::vector<std::string>& args, const std::string& project, con
     cl.Value("scene", "S", "The scene to open (default: the project's start scene).");
     cl.Flag("editor", "Only talk to a running editor (fail when none has its automation link on).");
     cl.Flag("headless", "Never talk to a running editor: load the project with no window.");
+    cl.Value("session-tag", "T", "Tell the editor this connection belongs to the AI agent's run T (its approval gate asks for it).");
     if (!detail::ParseArgs(cl, args, "mcp", io)) return 2;
     if (cl.Has("help")) { io.Say(HelpText("mcp")); return 0; }
     if (cl.Has("editor") && cl.Has("headless")) { io.Warn("Choose --editor or --headless, not both."); return 2; }
@@ -263,6 +264,9 @@ int CmdMcp(const std::vector<std::string>& args, const std::string& project, con
             } else {
                 okay::automation::LinkClient link;
                 if (link.Connect(info.port, info.token, &why)) {
+                    if (cl.Has("session-tag"))   // the AI agent's Claude Code run: the editor asks the person before this run's changes
+                        link.Send(okay::json::Write(Value::Obj().Set("jsonrpc", Value::Str("2.0")).Set("method", Value::Str("notifications/okay/session"))
+                                                        .Set("params", Value::Obj().Set("tag", Value::Str(cl.Get("session-tag"))))));
                     std::cerr << "okay mcp: talking to the running editor" << (info.project.empty() ? std::string() : " (project " + info.project + ")") << ".\n";
                     return Bridge(link);
                 }

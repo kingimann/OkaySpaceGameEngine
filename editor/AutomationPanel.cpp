@@ -17,6 +17,7 @@ namespace oked::automation {
 
 namespace {
 
+std::string s_exeDir;   // the editor's folder (where okay.exe is looked for), from DrawConnectPanel
 const ImVec4 kMuted(0.66f, 0.68f, 0.72f, 1.0f);
 const ImVec4 kGood(0.45f, 0.85f, 0.50f, 1.0f);
 const ImVec4 kBad(0.96f, 0.50f, 0.45f, 1.0f);
@@ -32,8 +33,37 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     static std::string note;
     if (!model[0]) std::snprintf(model, sizeof model, "%s", a.settings.model.c_str());
 
+    a.CheckBackends();
+    if (a.okayProgram.empty()) { const std::string o = okay::claudeconnect::FindOkayProgram(s_exeDir); if (!o.empty()) a.okayProgram = {o}; }
+    const bool running0 = a.Running();
+    // Which way to reach Claude: the person's Claude plan through their Claude Code (the default when it is signed in), or
+    // an Anthropic API key.
+    {
+        using okay::automation::AgentBackend;
+        if (running0) ImGui::BeginDisabled();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Use");
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Claude Code (your Claude plan)", a.settings.backend == AgentBackend::ClaudeCode)) a.settings.backend = AgentBackend::ClaudeCode;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Runs the Claude Code on this computer, signed in with your Claude plan. It works in this editor\nthrough its own commands only (no shell, no other files). No API key is used.");
+        ImGui::SameLine();
+        if (ImGui::RadioButton("API key", a.settings.backend == AgentBackend::Api)) a.settings.backend = AgentBackend::Api;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Calls the Anthropic API with your API key, billed per token.");
+        if (running0) ImGui::EndDisabled();
+        if (a.settings.backend == AgentBackend::ClaudeCode) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Check again")) a.CheckBackends(true);
+            if (!a.claude.found || !a.claude.signedIn) {
+                ImGui::TextColored(kAsk, "%s", a.claude.found ? "Claude Code is not signed in." : "Claude Code was not found on this computer.");
+                ImGui::TextWrapped("%s", a.claude.message.c_str());
+                ImGui::TextColored(kMuted, "Or choose API key above.");
+                return;
+            }
+            ImGui::TextColored(kMuted, "%s", a.claude.message.c_str());
+        }
+    }
     std::string source;
-    const bool haveKey = !a.findKey(&source).empty();
+    const bool haveKey = a.settings.backend == okay::automation::AgentBackend::ClaudeCode || !a.findKey(&source).empty();
     if (!haveKey) {
         ImGui::TextWrapped("The AI Agent does a task in this editor for you: you type what you want, Claude plans it and does it "
                            "step by step with the editor's own commands. Every step is one Undo step.");
@@ -54,7 +84,7 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
         if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
         return;
     }
-    ImGui::TextColored(kMuted, "Key: %s.", source.c_str());
+    if (!source.empty()) ImGui::TextColored(kMuted, "Key: %s.", source.c_str());
     if (source.find("saved") != std::string::npos) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Forget key")) note = okay::automation::SaveAgentKey("") ? "The saved key was removed." : "The saved key could not be removed.";
@@ -103,6 +133,8 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     ImGui::InputInt("##agentsteps", &a.settings.maxSteps, 1, 10);
     if (a.settings.maxSteps < 1) a.settings.maxSteps = 1;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The run stops after this many commands.");
+    const bool onPlan = a.settings.backend == okay::automation::AgentBackend::ClaudeCode;
+    if (!onPlan) {
     ImGui::SameLine(0.0f, 18.0f);
     ImGui::TextUnformatted("Cost limit ($)");
     ImGui::SameLine();
@@ -110,6 +142,7 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     ImGui::SetNextItemWidth(130.0f);
     if (ImGui::InputFloat("##agentcost", &cost, 0.5f, 1.0f, "%.2f")) a.settings.maxCostUsd = cost < 0.05f ? 0.05f : cost;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The run stops when its estimated price (from the model's list price) reaches this.");
+    }
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Model");
     ImGui::SameLine();
@@ -149,7 +182,7 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     char cost[32];
     std::snprintf(cost, sizeof cost, "%.2f", g.costUsd());
     const std::string line = std::string(Agent::StateName(g.state())) + "  \xC2\xB7  step " + std::to_string(g.steps().size()) + "  \xC2\xB7  " +
-                             grouped(g.tokensUsed()) + " tokens  \xC2\xB7  about $" + cost;
+                             grouped(g.tokensUsed()) + " tokens  \xC2\xB7  " + (g.onPlan() ? std::string("on your Claude plan") : "about $" + std::string(cost));
     const ImVec4 stateColor = g.state() == Agent::State::Failed ? kBad : g.state() == Agent::State::Done ? kGood
                             : g.state() == Agent::State::WaitingApproval ? kAsk : kMuted;
     ImGui::TextColored(stateColor, "%s", line.c_str());
@@ -204,6 +237,7 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
 }  // namespace
 
 void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) {
+    s_exeDir = exeDir;
     bool& open = PanelFlag();
     if (!open) return;
     ImGui::SetNextWindowSize(ImVec2(640, 700), ImGuiCond_FirstUseEver);

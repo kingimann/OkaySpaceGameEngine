@@ -28,6 +28,7 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Platform/Account/AccountDetail.hpp"   // NapMs
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okayscript/Runtime.hpp"   // okayscript::StepBudget
@@ -1354,6 +1355,134 @@ void TestAgent(Driver& d) {
     }
 }
 
+
+// ---- The AI agent on Claude Code (the person's Claude plan), against a fake claude program --------------------------
+
+#if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
+void SetEnv(const char* k, const std::string& v) { if (v.empty()) unsetenv(k); else setenv(k, v.c_str(), 1); }
+
+/// Run the editor's frames (the link and the agent) until `done` or 30 seconds.
+template <class F> bool Frames(Driver& d, F done) {
+    for (int i = 0; i < 15000; ++i) {
+        if (done()) return true;
+        oked::automation::LinkPoll(d.ed, true);
+        oked::automation::AgentFrame(d.ed);
+        okay::account::detail::NapMs(2);
+    }
+    return done();
+}
+
+void TestClaudeCodeBackend(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("AI agent on Claude Code (your Claude plan): detection, the command line, a run through the link, approval, Stop, undo, sign-in errors (fake claude)");
+    using automation::Agent;
+    namespace oa = oked::automation;
+    const std::vector<std::string> fake = {OKAY_TEST_PYTHON, "-I", OKAY_TEST_FAKE_CLAUDE};
+    // Detection: OKAY_CLAUDE_CODE names the program; `auth status` says signed in or not.
+    SetEnv("OKAY_CLAUDE_CODE", std::string(OKAY_TEST_PYTHON) + "|-I|" + OKAY_TEST_FAKE_CLAUDE);
+    SetEnv("FAKE_CLAUDE_MODE", "");
+    oa::ClaudeCodeStatus st = oa::CheckClaudeCode();
+    CHECK(st.found && st.signedIn && st.method == "claude.ai" && st.program == fake);
+    SetEnv("FAKE_CLAUDE_MODE", "signed_out");
+    st = oa::CheckClaudeCode();
+    CHECK(st.found && !st.signedIn && st.message.find("run `claude` once") != std::string::npos);
+    // Not installed: nothing named, nothing on PATH, nothing in the install folders.
+    const std::string path = std::getenv("PATH") ? std::getenv("PATH") : "", home = std::getenv("HOME") ? std::getenv("HOME") : "";
+    SetEnv("OKAY_CLAUDE_CODE", "");
+    SetEnv("PATH", tmp.Sub("nothing-here"));
+    SetEnv("HOME", tmp.root);
+    st = oa::CheckClaudeCode();
+    CHECK(!st.found && st.message.find("not installed") != std::string::npos);
+    SetEnv("PATH", path);
+    SetEnv("HOME", home);
+    SetEnv("OKAY_CLAUDE_CODE", std::string(OKAY_TEST_PYTHON) + "|-I|" + OKAY_TEST_FAKE_CLAUDE);
+    SetEnv("FAKE_CLAUDE_MODE", "");
+
+    // The command line: our MCP server only, no built-in tools, only our tools, the session tag, the step limit.
+    automation::AgentSettings cs;
+    cs.claudeProgram = {"claude"};
+    cs.okayProgram = {"/x/okay"};
+    cs.maxSteps = 7;
+    const std::vector<std::string> args = Agent::ClaudeCodeArgs(cs, "do it", "TAG1");
+    auto after = [&](const char* k) { for (std::size_t i = 0; i + 1 < args.size(); ++i) if (args[i] == k) return args[i + 1]; return std::string("?"); };
+    CHECK(after("-p") == "do it" && after("--output-format") == "stream-json" && after("--tools") == "" && after("--max-turns") == "7");
+    CHECK(after("--allowedTools") == "mcp__okayspace" && after("--permission-mode") == "dontAsk");
+    CHECK(std::find(args.begin(), args.end(), "--strict-mcp-config") != args.end());
+    CHECK(after("--mcp-config").find("\"--session-tag\",\"TAG1\"") != std::string::npos && after("--mcp-config").find("/x/okay") != std::string::npos);
+
+    // The editor's agent: the signed-in Claude Code becomes the default backend.
+    oa::EditorAgent& ea = oa::TheEditorAgent();
+    ea.claudeChecked = false;
+    ea.settings = automation::AgentSettings();
+    ea.CheckBackends();
+    CHECK(ea.settings.backend == automation::AgentBackend::ClaudeCode);
+    ea.okayProgram = {"/unused/okay"};   // the fake reaches the link itself
+    SetEnv("ANTHROPIC_API_KEY", "sk-must-not-reach-claude-code");   // the fake refuses to run when it sees one
+
+    // 1. A full run in Auto: two commands through the link, each an undo step; Undo this run takes both back.
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    ea.settings.askFirst = false;
+    std::string err;
+    CHECK(ea.Start(d.ed, "make a box and lift it", err));
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent && ea.agent->state() == Agent::State::Done);
+    if (ea.agent && ea.agent->state() != Agent::State::Done) std::cout << "  (claude code run: " << ea.agent->error() << ")\n";
+    GameObject* box = d.ed.scene().Find("PlanBox");
+    CHECK(box && std::fabs(box->transform->localPosition.y - 2.0f) < 1e-4f);
+    CHECK(ea.agent && ea.agent->steps().size() == 2 && ea.agent->steps()[0].state == automation::AgentStep::State::Done &&
+          ea.agent->steps()[0].command == "object.create" && ea.agent->plan().find("1. Make a box") == 0 &&
+          ea.agent->finalText() == "Made PlanBox and lifted it." && ea.agent->costUsd() == 0.0 && ea.agent->undoSteps() == 2);
+    CHECK(ea.agent && ea.agent->UndoRun() && !d.ed.scene().Find("PlanBox"));
+
+    // 2. Ask first: the link holds the call; the panel's Skip answers "not allowed" and nothing is made.
+    SetEnv("FAKE_CLAUDE_MODE", "one");
+    ea.settings.askFirst = true;
+    CHECK(ea.Start(d.ed, "make a box", err));
+    CHECK(Frames(d, [&] { return ea.agent->state() == Agent::State::WaitingApproval || !ea.Running(); }));
+    const automation::AgentStep* w = ea.agent->WaitingStep();
+    CHECK(w && w->command == "object.create" && w->plain.find("Create a cube called \"PlanBox\"") == 0);
+    CHECK(!d.ed.scene().Find("PlanBox"));   // held, not run
+    ea.agent->Approve(false);
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent->state() == Agent::State::Done && !d.ed.scene().Find("PlanBox") &&
+          !ea.agent->steps().empty() && ea.agent->steps()[0].state == automation::AgentStep::State::Skipped);
+    // ... and Allow runs it.
+    CHECK(ea.Start(d.ed, "make a box", err));
+    CHECK(Frames(d, [&] { return ea.agent->state() == Agent::State::WaitingApproval || !ea.Running(); }));
+    ea.agent->Approve(true);
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent->state() == Agent::State::Done && d.ed.scene().Find("PlanBox") && ea.agent->undoSteps() == 1);
+    CHECK(ea.agent->UndoRun());
+
+    // 3. Stop ends the program mid-run; what it made stays undoable.
+    SetEnv("FAKE_CLAUDE_MODE", "slow");
+    ea.settings.askFirst = false;
+    CHECK(ea.Start(d.ed, "make a box slowly", err));
+    CHECK(Frames(d, [&] { return !ea.agent->steps().empty() && ea.agent->steps()[0].state == automation::AgentStep::State::Done; }));
+    const auto t0 = std::chrono::steady_clock::now();
+    ea.agent->Stop();
+    CHECK(ea.agent->state() == Agent::State::Stopped && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+    CHECK(ea.agent->undoSteps() == 1 && ea.agent->UndoRun() && !d.ed.scene().Find("PlanBox"));
+
+    // 4. Claude Code not signed in during a run: said plainly.
+    SetEnv("FAKE_CLAUDE_MODE", "fail_login");
+    CHECK(ea.Start(d.ed, "anything", err));
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent->state() == Agent::State::Failed && ea.agent->error().find("not signed in") != std::string::npos);
+    // ... and before a run: Start refuses with the reason.
+    SetEnv("FAKE_CLAUDE_MODE", "signed_out");
+    CHECK(!ea.Start(d.ed, "anything", err) && err.find("not signed in") != std::string::npos);
+
+    SetEnv("FAKE_CLAUDE_MODE", "");
+    SetEnv("ANTHROPIC_API_KEY", "");
+    SetEnv("OKAY_CLAUDE_CODE", "");
+    ea.agent.reset();
+    ea.host.reset();
+    ea.ed = nullptr;
+    oa::LinkFlag() = false;
+    oa::LinkPoll(d.ed, false);
+}
+#endif
+
 void TestClaudeConnect(const TempDir& tmp) {
     RUN_SUITE("Connect to Claude: the Claude Desktop config merge, its backup, broken JSON refused, the Claude Code line");
     namespace cc = okay::claudeconnect;
@@ -1429,6 +1558,9 @@ int main() {
         TestMcpResourcesPrompts(d);
         TestSystemCommands(d, tmp);
         TestAgent(d);
+#if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
+        TestClaudeCodeBackend(d, tmp);
+#endif
     }
     TestJobs();
     TestMcpJobs();

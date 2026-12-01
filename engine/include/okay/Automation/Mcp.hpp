@@ -24,6 +24,8 @@
 
 namespace okay::automation {
 
+class ApprovalGate;   // Agent.hpp
+
 struct McpOptions {
     std::string serverName = "okay-engine";
     std::string serverVersion;   ///< the engine version ("" = "dev")
@@ -44,6 +46,11 @@ public:
     std::vector<std::string> Pump(double budgetMs = 8.0);
     /// tools/call requests that wait for their job.
     bool Busy() const { return !m_pending.empty(); }
+    /// Ask `gate` before a changing command from this connection runs, when the gate's run is the one this connection
+    /// belongs to (its session tag, sent by `okay mcp --session-tag` as the notification notifications/okay/session).
+    /// The call then waits as a job until the person decides. Null: never ask (the default).
+    void SetApprovalGate(ApprovalGate* gate) { m_gate = gate; }
+    const std::string& SessionTag() const { return m_sessionTag; }
 
     /// True once the client sent initialize.
     bool Initialized() const { return m_initialized; }
@@ -82,6 +89,8 @@ private:
     bool m_initialized = false;
     std::string m_version;
     std::vector<Pending> m_pending;
+    ApprovalGate* m_gate = nullptr;
+    std::string m_sessionTag;
 };
 
 /// The tool result MCP sends for a command's Result: its JSON as text and as structuredContent, images as image content,

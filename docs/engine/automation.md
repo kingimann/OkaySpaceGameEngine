@@ -117,6 +117,23 @@ Windows) on an `EngineJobs` worker, so nothing waits; tests use a fake one.
 - Each command is one undo step (the table's own rule); the agent counts the steps each command made
   (`Host::UndoCount`), and "Undo this run" runs `undo.undo` with that count, refusing if the history changed since.
 - Stop drops the request and cancels a running job. A long command runs as a job between ticks.
+- Two ways to reach Claude (owner, 2026-12-01: "run on the person's Claude plan"): **Claude Code (your Claude plan)**,
+  the default whenever a signed-in Claude Code is found on the computer, and **API key**. The Claude Code backend
+  (`AgentBackend::ClaudeCode`, `editor/AutomationClaudeCode.cpp`) finds `claude` (OKAY_CLAUDE_CODE for tests, PATH,
+  `~/.local/bin`, `~/.claude/local`; on Windows `%USERPROFILE%\.local\bin\claude.exe`, or node with the npm package's
+  `cli.js` since okay starts no shell for a `.cmd`), asks `claude auth status` (exit 0 = signed in), and runs
+  `claude -p <task> --output-format stream-json --verbose --mcp-config <okay mcp --editor --session-tag T>
+  --strict-mcp-config --tools "" --allowedTools mcp__okayspace --permission-mode dontAsk --max-turns <step limit>
+  --append-system-prompt <ours>` through okay's process starter (okaycli::Child), with ANTHROPIC_API_KEY and
+  ANTHROPIC_AUTH_TOKEN taken out of its environment (the person's key never reaches it; nothing is written to disk: the
+  MCP config is passed as a string). Its stream-json events become the same plan, step lines and summary; Stop ends the
+  program; the step limit is its --max-turns; the cost line says "on your Claude plan". The Automation Link is turned on
+  for the run. Claude Code cannot ask the panel, so "Ask before changing anything" works in the editor: `okay mcp
+  --session-tag` tells the link which run a connection belongs to, and the link's McpServer holds a changing call from
+  that connection in an `ApprovalGate` (as a job) until the person clicks Allow, Allow all or Skip. "Undo this run" counts
+  the undo steps the run made, as for the API backend. Not installed, not signed in and plan-limit messages are said in
+  plain words. Written from Claude Code's public CLI reference only (flags, stream-json, `auth status`); nothing of it is
+  copied or shipped.
 - What the person sees is in plain words: `Agent::Describe` turns a call into a sentence ("Create a cylinder called
   "Pillar NE" at 4, 1, 4"; other commands: their summary and their parameters), used by the approval card (with a
   Details switch for the exact parameters) and the step log. The task box wraps and grows to six lines; Enter adds a

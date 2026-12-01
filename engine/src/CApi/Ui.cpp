@@ -253,7 +253,8 @@ int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int f
     buf[cap - 1] = '\0';
     OkayUI::SetNextItemWidth(g_nextWidth > 0.0f ? g_nextWidth : OkayUI::GetContentRegionAvail().x);
     g_nextWidth = 0.0f;
-    const unsigned f = (flags & OKAY_UI_INPUT_PASSWORD) ? (unsigned)OkayUI::InputText_Password : 0u;
+    unsigned f = (flags & OKAY_UI_INPUT_PASSWORD) ? (unsigned)OkayUI::InputText_Password : 0u;
+    if (flags & OKAY_UI_INPUT_EMAIL) f |= (unsigned)OkayUI::InputText_Email;   // the phone's email keyboard (mobile::KeyboardKind::Email)
     // A touch-sized field: 12 points inside on the left and right, about 46 points tall, rounder corners.
     OkayUI::PushStyleVar(OkayUI::StyleVar_FramePadding, OkayUI::Vec2(12.0f, 13.0f));
     OkayUI::PushStyleVar(OkayUI::StyleVar_FrameRounding, 10.0f);

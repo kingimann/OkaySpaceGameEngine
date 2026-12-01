@@ -89,6 +89,7 @@ pub const OKAY_UI_HIT_PRESSED: c_int = 1;
 pub const OKAY_UI_HIT_HOVERED: c_int = 2;
 pub const OKAY_UI_HIT_HELD: c_int = 4;
 pub const OKAY_UI_INPUT_PASSWORD: c_int = 1;
+pub const OKAY_UI_INPUT_EMAIL: c_int = 2;
 
 #[repr(C)]
 pub struct okay_profile_info {

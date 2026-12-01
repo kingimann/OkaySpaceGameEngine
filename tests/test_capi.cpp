@@ -450,6 +450,41 @@ void TestTouch() {
 }
 
 
+void TestInputKinds() {
+    RUN_SUITE("okay_ui_input: OKAY_UI_INPUT_EMAIL and OKAY_UI_INPUT_PASSWORD reach OkayUI, so a phone picks its email or secure keyboard");
+    okayuihost::platform::EventCollector c;
+    OkayUI::ResetState();
+    char email[64] = "", pass[64] = "";
+    OkayUI::Rect emailRect, passRect;
+    auto ui = [&] {
+        OkayUI::BareNextWindow();
+        if (OkayUI::Begin("kinds", 0, 0, 400, 800)) {
+            okay_ui_input("##email", "you@example.com", email, (int)sizeof email, OKAY_UI_INPUT_EMAIL);
+            emailRect = OkayUI::GetItemRect();
+            okay_ui_input("##password", "Password", pass, (int)sizeof pass, OKAY_UI_INPUT_PASSWORD);
+            passRect = OkayUI::GetItemRect();
+        }
+        OkayUI::End();
+    };
+    auto frame = [&] { OkayUI::BeginFrame(c.Build(400.0f, 800.0f)); ui(); OkayUI::EndFrameData(); };
+    auto tap = [&](const OkayUI::Rect& r, int id) {
+        okay::platform::Event e;
+        e.type = okay::platform::EventType::FingerDown; e.fingerId = id;
+        e.fx = (r.x + r.w * 0.5f) / 400.0f; e.fy = (r.y + r.h * 0.5f) / 800.0f;
+        c.Feed(e);
+        e.type = okay::platform::EventType::FingerUp; c.Feed(e);
+        frame(); frame();
+    };
+    frame(); frame();
+    tap(emailRect, 1);
+    CHECK(OkayUI::WantsTextInput());
+    CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Email) != 0u);
+    CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Password) == 0u);
+    tap(passRect, 2);
+    CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Password) != 0u);
+    CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Email) == 0u);
+}
+
 void TestDrawing(const fs::path& tmp) {
     RUN_SUITE("OkayUI drawing calls (the app's design system): colours, a tap on a hit area, icons and the mark draw, the safe area, the icon PNG");
     okayuihost::platform::EventCollector c;
@@ -540,6 +575,7 @@ int main() {
     TestCHeader();
     TestTouch();
     TestDrawing(tmp);
+    TestInputKinds();
     TestJson();
     TestEngine(tmp);
     TestEditor(tmp);

@@ -160,8 +160,10 @@ int okay_ui_card(const char* id, const char* title, const char* line, const char
 int okay_ui_tab_bar(const char* const* labels, int count, int selected);
 /* A text box the width of the column, about 46 px high (OkayUI::InputTextWithHint) editing the caller's buffer `buf` (capacity `cap` bytes, always
  * NUL-terminated), with `hint` shown dimmed while it is empty and `label` (hidden; "##name" keeps boxes apart) as its id.
- * OKAY_UI_INPUT_PASSWORD shows one dot per byte. Returns 1 on a frame the text changed. */
+ * OKAY_UI_INPUT_PASSWORD shows one dot per byte; OKAY_UI_INPUT_EMAIL asks a phone for its email keyboard. Returns 1 on a frame
+ * the text changed. */
 #define OKAY_UI_INPUT_PASSWORD 1
+#define OKAY_UI_INPUT_EMAIL 2
 /* The next okay_ui_input's width in points (once; 0 = the rest of the column, as without it). */
 void okay_ui_next_width(float w);
 int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags);

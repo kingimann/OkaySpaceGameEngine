@@ -1034,7 +1034,7 @@ impl App {
         f.reserve(k.col, space::M);
         k.label(f, "Email");
         f.next_width(k.col);
-        f.input("##email", "you@example.com", &mut self.signin.email, false);
+        f.input_email("##email", "you@example.com", &mut self.signin.email);
         f.reserve(k.col, space::M);
         k.label(f, "Password");
         f.next_width(k.col);

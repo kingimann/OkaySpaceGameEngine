@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 40 headers, 435 names.
+Back to the [code index](../code_index.md). 41 headers, 451 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -25,7 +25,7 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 
 ## `engine/include/okay/Platform/Account/AccountDetail.hpp`
 
-- `PublicName` function, line 47: The name shown to OTHER people for an account: never an email address. Names come from the server as free text
+- `PublicName` function, line 48: The name shown to OTHER people for an account: never an email address. Names come from the server as free text
 
 ## `engine/include/okay/Platform/Account/AccountService.hpp`
 
@@ -35,7 +35,7 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 - `Provider` enum, line 109: Which backend signs players in.
 - `SessionCheck` enum, line 112: How a check of the saved session with the server went (AccountService::CheckSession).
 - `AccountService` class, line 118: A client-side account service. Construct it with a config directory (where a
-- `DefaultConfigDir` function, line 1013: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
+- `DefaultConfigDir` function, line 1012: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
 
 ## `engine/include/okay/Platform/Achievements.hpp`
 
@@ -192,6 +192,12 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 - `Report` function, line 284: Several lines, everything in the snapshot (the editor's Help > System Information and its Copy button).
 - `FormatBytes` function, line 286: "12.0 GB", "512 MB" (binary units, one decimal from 1 GB).
 
+## `engine/include/okay/Platform/HttpCache.hpp`
+
+- `CacheOptions` struct, line 38
+- `CachedAnswer` struct, line 46: What Get gives back. 'reached' is true when there is an answer (from the network or the disk).
+- `ResponseCache` class, line 153
+
 ## `engine/include/okay/Platform/Invites.hpp`
 
 - `GameInvite` struct, line 29
@@ -227,58 +233,68 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 
 ## `engine/include/okay/Platform/Mobile.hpp`
 
-- `Orientation` enum, line 42: ---- Orientation (the numbers are UICanvas::Orientation's and the simulator's devemu::Orientation) --------------------------
-- `OrientationBits` enum, line 44: Bits of an allow-list: one per Orientation (1 << value).
-- `OrientationBit` function, line 50
-- `OrientationName` function, line 52: "portrait", "landscape_left", "portrait_upside_down", "landscape_right" (the script names, Screen.orientation's).
-- `ParseOrientation` function, line 54: Those names, any case; also "landscape" (left). False for anything else.
-- `ParseOrientationMask` function, line 57: An allow-list from text: names separated by commas or spaces, plus "portrait" (both portraits only when "upside_down" is also
-- `OrientationMaskText` function, line 59: The allow-list as text, in the order above ("portrait,landscape_left,landscape_right"); "" for 0.
-- `ChooseOrientation` function, line 62: Which way the screen should be drawn (pure): the way the device is held when the allow-list has it; else the current one when
-- `Permission` enum, line 65: ---- Permissions ---------------------------------------------------------------------------------------------------------------
-- `PermissionName` function, line 66
-- `ParsePermission` function, line 67
-- `PermissionStatus` enum, line 70: NotDetermined: never asked. Denied: refused, may be asked again. DeniedAlways: refused with "don't ask again" (Android) or
-- `PermissionStatusName` function, line 71
-- `ParsePermissionStatus` function, line 72
-- `Vibration` struct, line 77: ---- Vibration ------------------------------------------------------------------------------------------------------------------
-- `MakeVibration` function, line 86: "100,50,100" (commas or spaces) into a clean vibration: each time 0..5000 ms, at most 64 steps, the whole cut at 5 s, strength
-- `SafeArea` struct, line 92: ---- Safe area -------------------------------------------------------------------------------------------------------------------
-- `SafeAreaFromFractions` function, line 98: From inset fractions (UISafeInsets' kind) for a screen of 'screenW' x 'screenH' pixels (pure). Bad fractions (NaN, negative, a
-- `Services` class, line 104: ---- The seam -------------------------------------------------------------------------------------------------------------------
-- `DesktopServices` class, line 133: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
-- `SetServices` function, line 172: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
-- `ActiveServices` function, line 173
-- `Desktop` function, line 175: The built-in desktop one (what ActiveServices is when nothing was installed).
-- `Vibrate` function, line 178: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
-- `CancelVibration` function, line 179
-- `GetPermission` function, line 180
-- `RequestPermission` function, line 181
-- `ShouldShowRationale` function, line 182
-- `RationaleText` function, line 185: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
-- `SetRationaleText` function, line 186
-- `PostPermissionResult` function, line 188: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
-- `LastPermissionResult` function, line 190: The answer last posted for 'p' (NotDetermined when none came yet).
-- `AllowedOrientations` function, line 193: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
-- `SetAllowedOrientations` function, line 194
-- `LockOrientation` function, line 195
-- `CurrentOrientation` function, line 198: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
-- `CurrentSafeArea` function, line 200: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
-- `Device` function, line 204: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
-- `Tier` function, line 205
-- `Thermal` function, line 206
-- `LowPowerMode` function, line 207
-- `BatteryLevel` function, line 209: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
-- `Charging` function, line 210
-- `KeepScreenOn` function, line 212
-- `KeepScreenOnWanted` function, line 213
-- `OpenAppSettings` function, line 214
-- `ShareText` function, line 215
-- `ShowKeyboard` function, line 218: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
-- `HideKeyboard` function, line 219
-- `KeyboardWanted` function, line 220
-- `OnPlatformEvent` function, line 227: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
-- `ResetSession` function, line 231: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
+- `Orientation` enum, line 46: ---- Orientation (the numbers are UICanvas::Orientation's and the simulator's devemu::Orientation) --------------------------
+- `OrientationBits` enum, line 48: Bits of an allow-list: one per Orientation (1 << value).
+- `OrientationBit` function, line 54
+- `OrientationName` function, line 56: "portrait", "landscape_left", "portrait_upside_down", "landscape_right" (the script names, Screen.orientation's).
+- `ParseOrientation` function, line 58: Those names, any case; also "landscape" (left). False for anything else.
+- `ParseOrientationMask` function, line 61: An allow-list from text: names separated by commas or spaces, plus "portrait" (both portraits only when "upside_down" is also
+- `OrientationMaskText` function, line 63: The allow-list as text, in the order above ("portrait,landscape_left,landscape_right"); "" for 0.
+- `ChooseOrientation` function, line 66: Which way the screen should be drawn (pure): the way the device is held when the allow-list has it; else the current one when
+- `Permission` enum, line 69: ---- Permissions ---------------------------------------------------------------------------------------------------------------
+- `PermissionName` function, line 70
+- `ParsePermission` function, line 71
+- `PermissionStatus` enum, line 74: NotDetermined: never asked. Denied: refused, may be asked again. DeniedAlways: refused with "don't ask again" (Android) or
+- `PermissionStatusName` function, line 75
+- `ParsePermissionStatus` function, line 76
+- `Vibration` struct, line 81: ---- Vibration ------------------------------------------------------------------------------------------------------------------
+- `MakeVibration` function, line 90: "100,50,100" (commas or spaces) into a clean vibration: each time 0..5000 ms, at most 64 steps, the whole cut at 5 s, strength
+- `SafeArea` struct, line 96: ---- Safe area -------------------------------------------------------------------------------------------------------------------
+- `SafeAreaFromFractions` function, line 102: From inset fractions (UISafeInsets' kind) for a screen of 'screenW' x 'screenH' pixels (pure). Bad fractions (NaN, negative, a
+- `Notification` struct, line 108: ---- Local notifications and links -------------------------------------------------------------------------------------------
+- `CheckNotification` function, line 120: "" when 'n' can be shown, else the reason in plain words: an id of 1..64 letters, digits, '_', '-' or '.'; the same for a
+- `WithNotificationDefaults` function, line 122: 'n' with the defaults filled in ("game" / "Game" for an empty channel and its name).
+- `CheckOpenUrl` function, line 125: "" when 'url' may be handed to the system to open, else why not: http, https and mailto only (no file:, javascript:,
+- `Services` class, line 131: ---- The seam -------------------------------------------------------------------------------------------------------------------
+- `DesktopServices` class, line 170: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
+- `SetServices` function, line 218: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
+- `ActiveServices` function, line 219
+- `Desktop` function, line 221: The built-in desktop one (what ActiveServices is when nothing was installed).
+- `Vibrate` function, line 224: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
+- `CancelVibration` function, line 225
+- `GetPermission` function, line 226
+- `RequestPermission` function, line 227
+- `ShouldShowRationale` function, line 228
+- `RationaleText` function, line 231: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
+- `SetRationaleText` function, line 232
+- `PostPermissionResult` function, line 234: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
+- `LastPermissionResult` function, line 236: The answer last posted for 'p' (NotDetermined when none came yet).
+- `AllowedOrientations` function, line 239: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
+- `SetAllowedOrientations` function, line 240
+- `LockOrientation` function, line 241
+- `CurrentOrientation` function, line 244: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
+- `CurrentSafeArea` function, line 246: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
+- `Device` function, line 250: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
+- `Tier` function, line 251
+- `Thermal` function, line 252
+- `LowPowerMode` function, line 253
+- `BatteryLevel` function, line 255: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
+- `Charging` function, line 256
+- `KeepScreenOn` function, line 258
+- `KeepScreenOnWanted` function, line 259
+- `OpenAppSettings` function, line 260
+- `ShareText` function, line 261
+- `ShowKeyboard` function, line 264: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
+- `HideKeyboard` function, line 265
+- `KeyboardWanted` function, line 266
+- `PostNotification` function, line 271: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
+- `ScheduleNotification` function, line 272
+- `CancelNotification` function, line 273
+- `PostNotificationOpened` function, line 276: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
+- `LastNotificationOpened` function, line 278: The last notification the game was opened from (id and payload; both "" when none yet).
+- `OpenUrl` function, line 280: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
+- `OnPlatformEvent` function, line 287: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
+- `ResetSession` function, line 291: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
 
 ## `engine/include/okay/Platform/MobilePower.hpp`
 
@@ -293,45 +309,48 @@ Back to the [code index](../code_index.md). 40 headers, 435 names.
 - `TouchControlsName` function, line 29
 - `PowerSettings` struct, line 32: How the game saves battery (the player's frame pacing reads it through DecidePower, okay/Platform/MobilePower.hpp).
 - `AndroidSettings` struct, line 45
-- `IosSigning` enum, line 63
-- `IosSettings` struct, line 65
-- `Settings` struct, line 85
-- `WriteSettings` function, line 110: The "mobile_*" lines for 's': only those that differ from the defaults ("" for a default Settings).
-- `WriteRuntimeSettings` function, line 114: Only what the game needs while it runs (for game.okayconfig): orientation, safe area, touch controls, battery, tiers,
-- `ApplySettingLine` function, line 117: Apply one key=value line. False for a key that is not a Mobile setting. A value that is not usable keeps the old one and, like a
-- `Issue` struct, line 119
-- `Target` enum, line 124
-- `Validate` function, line 126: Every problem with 's' for building 'target' (Any: both platforms' rules). Empty = fine.
-- `HasErrors` function, line 127
-- `IsValidAndroidPackageId` function, line 130: Pure checks the validation uses (also for the build tools).
-- `IsValidIosBundleId` function, line 131
-- `IsValidAppleTeamId` function, line 132
-- `IsValidAppleVersion` function, line 133
-- `IsValidEnvVarName` function, line 134
-- `AndroidManifestPermissions` function, line 138: The Android manifest permissions for one (Camera -> "android.permission.CAMERA"; Location gives fine and coarse; Notifications
-- `IosUsageKey` function, line 140: The Info.plist key iOS needs before asking ("NSCameraUsageDescription"; "" for Notifications, which needs none).
-- `ApplyAtStart` function, line 144: Put the run-time part into the engine: the orientation allow-list (SetAllowedOrientations), the rationale texts, and the safe
+- `IosSigning` enum, line 66
+- `IosSettings` struct, line 68
+- `Settings` struct, line 88
+- `WriteSettings` function, line 113: The "mobile_*" lines for 's': only those that differ from the defaults ("" for a default Settings).
+- `WriteRuntimeSettings` function, line 117: Only what the game needs while it runs (for game.okayconfig): orientation, safe area, touch controls, battery, tiers,
+- `ApplySettingLine` function, line 120: Apply one key=value line. False for a key that is not a Mobile setting. A value that is not usable keeps the old one and, like a
+- `Issue` struct, line 122
+- `Target` enum, line 127
+- `Validate` function, line 129: Every problem with 's' for building 'target' (Any: both platforms' rules). Empty = fine.
+- `HasErrors` function, line 130
+- `IsValidAndroidPackageId` function, line 133: Pure checks the validation uses (also for the build tools).
+- `IsValidIosBundleId` function, line 134
+- `IsValidAppleTeamId` function, line 135
+- `IsValidAppleVersion` function, line 136
+- `IsValidEnvVarName` function, line 137
+- `AndroidManifestPermissions` function, line 141: The Android manifest permissions for one (Camera -> "android.permission.CAMERA"; Location gives fine and coarse; Notifications
+- `IosUsageKey` function, line 143: The Info.plist key iOS needs before asking ("NSCameraUsageDescription"; "" for Notifications, which needs none).
+- `ApplyAtStart` function, line 147: Put the run-time part into the engine: the orientation allow-list (SetAllowedOrientations), the rationale texts, and the safe
 
 ## `engine/include/okay/Platform/NativeFetch.hpp`
 
-- `OwnOutcome` enum, line 40
-- `OwnDownloadSpec` struct, line 50
-- `OwnDownloadResult` struct, line 64
-- `OwnDownload` function, line 86: GET 'url' into the file 'path' (replacing it), like 'curl -L -f [--max-filesize N] [--retry N] -o path url' with a
-- `FetchToFile` function, line 330: GET 'url' into the file 'path' (replacing it only when the whole file arrived), like 'curl -L -f [--max-filesize N]
-- `HeadDump` function, line 354: A HEAD request that follows redirects, like 'curl -sIL': true when a final answer arrived (any status, as curl -I
+- `OwnOutcome` enum, line 41
+- `OwnDownloadSpec` struct, line 51
+- `OwnDownloadResult` struct, line 65
+- `OwnDownload` function, line 87: GET 'url' into the file 'path' (replacing it), like 'curl -L -f [--max-filesize N] [--retry N] -o path url' with a
+- `FetchToFile` function, line 341: GET 'url' into the file 'path' (replacing it only when the whole file arrived), like 'curl -L -f [--max-filesize N]
+- `HeadDump` function, line 373: A HEAD request that follows redirects, like 'curl -sIL': true when a final answer arrived (any status, as curl -I
 
 ## `engine/include/okay/Platform/NativeHttp.hpp`
 
-- `Result` struct, line 46
-- `CleanHeaderLine` function, line 61: A header line with every CR, LF and NUL taken out, so a value that came
-- `CleanHeaderLines` function, line 68: CleanHeaderLine on each line; a line that is empty afterwards is dropped.
-- `HeaderCarriesSecret` function, line 77: True when the header line's NAME looks like it carries a credential (Authorization, X-Authorization, apikey, a token,
-- `AnyHeaderCarriesSecret` function, line 84
-- `NativeAvailable` function, line 123: True where the native client exists: Windows (WinHTTP), or POSIX built with OKAY_OWN_HTTP (our own client, always on;
-- `NoClientReason` function, line 134: Why a call failed on a build with no native client (the error text of Request, RequestEx and the seam).
-- `RequestOptions` struct, line 144: Extra controls for downloads (the own client on Linux, WinHTTP on Windows; elsewhere RequestEx returns
-- `ExResult` struct, line 183: Result of RequestEx: Result plus what a resumable download needs.
+- `Result` struct, line 50
+- `CleanHeaderLine` function, line 65: A header line with every CR, LF and NUL taken out, so a value that came
+- `CleanHeaderLines` function, line 72: CleanHeaderLine on each line; a line that is empty afterwards is dropped.
+- `HeaderCarriesSecret` function, line 81: True when the header line's NAME looks like it carries a credential (Authorization, X-Authorization, apikey, a token,
+- `AnyHeaderCarriesSecret` function, line 88
+- `PlatformClient` struct, line 133: The operating system's own HTTP client on a phone, installed by the platform code at start: Android's HttpsURLConnection
+- `SetPlatformClient` function, line 147: Install the phone's client (null takes it out again). The caller keeps it alive for the rest of the process. While one is
+- `ActivePlatformClient` function, line 149: The installed platform client, or null.
+- `NativeAvailable` function, line 154: True where a client exists: an installed platform client (Android, iOS), Windows (WinHTTP), or POSIX built with
+- `NoClientReason` function, line 166: Why a call failed on a build with no native client (the error text of Request, RequestEx and the seam).
+- `RequestOptions` struct, line 177: Extra controls for downloads (the own client on Linux, WinHTTP on Windows; elsewhere RequestEx returns
+- `ExResult` struct, line 216: Result of RequestEx: Result plus what a resumable download needs.
 
 ## `engine/include/okay/Platform/OwnHttp.hpp`
 

@@ -42,15 +42,15 @@ cmake --build "$BUILD" --target okay_c -j "${OKAY_WEB_JOBS:-$(nproc 2>/dev/null 
 (cd rust && OKAY_BUILD_DIR="$BUILD" CARGO_TARGET_DIR="$BUILD/cargo" \
     cargo build --release --target wasm32-unknown-emscripten --bin okay-launcher)
 BIN="$BUILD/cargo/wasm32-unknown-emscripten/release"
-[ -f "$BIN/okay-launcher.js" ] && [ -f "$BIN/okay-launcher.wasm" ] || { echo "error: the build made no okay-launcher.js / .wasm in $BIN" >&2; exit 1; }
+[ -f "$BIN/okay-launcher.js" ] && [ -f "$BIN/okay_launcher.wasm" ] || { echo "error: the build made no okay-launcher.js / okay_launcher.wasm in $BIN" >&2; exit 1; }
 
 # Content-hashed names, and the page that names them.
 hash12() { sha256sum "$1" | cut -c1-12; }
-WASM="okay-app.$(hash12 "$BIN/okay-launcher.wasm").wasm"
+WASM="okay-app.$(hash12 "$BIN/okay_launcher.wasm").wasm"
 JS="okay-app.$(hash12 "$BIN/okay-launcher.js").js"
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp "$BIN/okay-launcher.wasm" "$OUT/$WASM"
+cp "$BIN/okay_launcher.wasm" "$OUT/$WASM"
 cp "$BIN/okay-launcher.js" "$OUT/$JS"
 sed -e "s/%APP_WASM%/$WASM/g" -e "s/%APP_JS%/$JS/g" web/app/index.html > "$OUT/index.html"
 grep -q '%APP_' "$OUT/index.html" && { echo "error: index.html still has a placeholder" >&2; exit 1; }

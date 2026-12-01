@@ -53,5 +53,5 @@ cmake --build "$host" --target okay-apk -j "$JOBS"
 exp="$BUILD/export"
 rm -rf "$exp"; mkdir -p "$exp/assets"; cp -R "$GAME"/. "$exp/assets/"
 "$host/bin/okay-apk" build --sdk "$SDK" --export "$exp" --work "$BUILD/apk-work" --out "$OUT" --package com.okayspace.testgame \
-    --label "OkaySpace Test" --version 1.0.0 --permission VIBRATE "${LIBS[@]}" --debuggable
+    --label "OkaySpace Test" --version 1.0.0 --permission VIBRATE --permission INTERNET --permission POST_NOTIFICATIONS "${LIBS[@]}" --debuggable
 echo "build_android: $OUT"

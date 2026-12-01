@@ -64,6 +64,11 @@ struct FakeHost : IosHost {
     bool OpenSettings() override { return true; }
     bool ShareText(const std::string& t, const std::string& subj) override { shared = t; sharedSubject = subj; return true; }
     bool ShowKeyboard(bool on) override { keyboard = on; return true; }
+    std::vector<std::pair<mobile::Notification, int>> notes;
+    std::vector<std::string> cancelled, urls;
+    bool PostNotification(const mobile::Notification& n, int delay) override { notes.emplace_back(n, delay); return true; }
+    bool CancelNotification(const std::string& id) override { cancelled.push_back(id); return true; }
+    bool OpenUrl(const std::string& u) override { urls.push_back(u); return true; }
 };
 
 std::vector<platform::Event> Drain(IosBackend& b) {
@@ -434,8 +439,18 @@ int main() {
         CHECK(posted.size() == 1 && posted[0].name == "on_permission_result" && posted[0].arg == "camera:granted");
         CHECK(mobile::RequestPermission(Permission::Camera) && host.prompts == 1);   // decided: answered at once, no second prompt
         device::TakeEvents();
-        CHECK(mobile::RequestPermission(Permission::Notifications) && host.prompts == 2);   // needs no usage key
-        device::TakeEvents();
+        {   // Notifications: never asked -> the first post asks and returns false; refused -> false; allowed -> the request is added
+            mobile::Notification n; n.id = "lives"; n.title = "Lives"; n.body = "Full again"; n.payload = "p1";
+            CHECK(!mobile::PostNotification(n) && host.prompts == 2 && host.notes.empty());   // asks (no usage key needed)
+            device::TakeEvents();
+            CHECK(mobile::PostNotification(n) && host.notes.size() == 1 && host.notes[0].second == 0 && host.notes[0].first.channel == "game");
+            CHECK(mobile::ScheduleNotification(n, 90) && host.notes.size() == 2 && host.notes[1].second == 90);
+            CHECK(mobile::CancelNotification("lives") && host.cancelled.size() == 1);
+            host.status[(int)Permission::Notifications] = PermissionStatus::DeniedAlways;
+            CHECK(!mobile::PostNotification(n) && host.notes.size() == 2 && host.prompts == 2);
+            host.status[(int)Permission::Notifications] = PermissionStatus::Granted;
+            CHECK(mobile::OpenUrl("https://okayspace.example/") && host.urls.size() == 1 && !mobile::OpenUrl("file:///x") && host.urls.size() == 1);
+        }
         CHECK(!mobile::ShouldShowRationale(Permission::Camera));
         CHECK(mobile::SetAllowedOrientations(mobile::kOrientLandscape) && host.orient == mobile::kOrientLandscape);
         CHECK(mobile::LockOrientation(mobile::Orientation::Portrait) && host.orient == mobile::kOrientPortrait);

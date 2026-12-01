@@ -32,7 +32,7 @@ function Invoke-Checked([string]$what, [scriptblock]$block) {
 # 1. okay-link and okay-pedump, built with cl.exe.
 $tools = Join-Path $Work "tools"
 New-Item -ItemType Directory -Force -Path $tools | Out-Null
-$sources = @("coff", "archive", "link", "link_amd64", "implib") | ForEach-Object { Join-Path $okayms "src\$_.cpp" }
+$sources = @("coff", "archive", "link", "link_amd64", "implib", "link_gnu", "link_delay", "link_rsrc") | ForEach-Object { Join-Path $okayms "src\$_.cpp" }
 Push-Location $tools
 try {
     Invoke-Checked "building okay-link" { cl.exe /nologo /std:c++17 /EHsc /O2 /W3 /I (Join-Path $okayms "include") (Join-Path $okayms "cmd\okay-link.cpp") $sources /Fe:okay-link.exe }

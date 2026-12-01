@@ -31,6 +31,15 @@
 namespace {
 const GUID kSubtypePcm   = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 const GUID kSubtypeFloat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+// The device-enumerator class and the four audio interface IDs, written out from Microsoft's public pages for
+// MMDeviceEnumerator, IMMDeviceEnumerator, IAudioClient, IAudioRenderClient and IAudioCaptureClient. The SDK headers only
+// declare them (MSVC's link then needs a library that defines them, and a test program that pulls this object in failed
+// with "unresolved external symbol kIidDeviceEnumerator"), so both compilers use these.
+const GUID kClsidDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+const GUID kIidDeviceEnumerator   = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+const GUID kIidAudioClient        = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
+const GUID kIidAudioRenderClient  = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
+const GUID kIidAudioCaptureClient = {0xC8ADBD64, 0xE71E, 0x48A0, {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}};
 }
 #include <algorithm>
 #include <atomic>
@@ -99,7 +108,7 @@ std::string FriendlyName(IMMDevice* d) {
 }
 
 HRESULT Enumerator(Com<IMMDeviceEnumerator>& e) {
-    return CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void**)e.Out());
+    return CoCreateInstance(kClsidDeviceEnumerator, nullptr, CLSCTX_ALL, kIidDeviceEnumerator, (void**)e.Out());
 }
 
 /// Active endpoint names in the order Windows lists them.
@@ -175,7 +184,7 @@ private:
             const HRESULT hr = en->GetDefaultAudioEndpoint(Flow(m_capture), eConsole, dev.Out());
             if (FAILED(hr)) { err = "no default audio device (" + Hex(hr) + ")"; return false; }
         }
-        const HRESULT hr = dev->Activate(IID_IAudioClient, CLSCTX_ALL, nullptr, (void**)cl.Out());
+        const HRESULT hr = dev->Activate(kIidAudioClient, CLSCTX_ALL, nullptr, (void**)cl.Out());
         if (FAILED(hr)) { err = "IMMDevice::Activate failed (" + Hex(hr) + ")"; return false; }
         return true;
     }
@@ -253,8 +262,8 @@ private:
         if (FAILED(hr)) { err = "SetEventHandle failed (" + Hex(hr) + ")"; return false; }
         hr = m_client->GetBufferSize(&m_bufferFrames);
         if (FAILED(hr)) { err = "GetBufferSize failed (" + Hex(hr) + ")"; return false; }
-        hr = m_capture ? m_client->GetService(IID_IAudioCaptureClient, (void**)m_cap.Out())
-                       : m_client->GetService(IID_IAudioRenderClient, (void**)m_render.Out());
+        hr = m_capture ? m_client->GetService(kIidAudioCaptureClient, (void**)m_cap.Out())
+                       : m_client->GetService(kIidAudioRenderClient, (void**)m_render.Out());
         if (FAILED(hr)) { err = "GetService failed (" + Hex(hr) + ")"; return false; }
         return true;
     }

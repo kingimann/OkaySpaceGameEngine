@@ -208,9 +208,11 @@ the check: a kept editor checks its own `Versions/<v>` folder, the main editor t
 - Test builds (since 2026-11-30) get the list too: dev-build.yml makes it without a zip (no `package`), so a damaged program is downloaded
   again on its own and any other damaged file is put back by reinstalling.
 - Without it (every release before the first one made with this change, and test builds before 2026-11-30), only the programs
-  are checked, from `versions.json`, and the result says "Full check not available for this version".
-- **The installer** (`OkaySpace-Setup.exe`, NSIS) is offered ("Download the installer") only when the check was not complete or a damaged
-  file cannot be repaired file by file, and only when the version's entry in `versions.json` / `dev/versions.json` lists
+  are checked, from `versions.json`. The result is never green then: "The 6 programs are OK." in plain text, with a line saying the other
+  files (examples, starter assets, fonts) could not be checked and why, and a **Download the 6 programs again** button (each program
+  downloaded again with its checksum, then checked again). There is no "reinstall it" dead end any more (owner, 2026-11-30).
+- **The installer** (`OkaySpace-Setup.exe`, NSIS) is offered ("Download the installer") only when a damaged file cannot be repaired file
+  by file (no download of its own and no release zip), and only when the version's entry in `versions.json` / `dev/versions.json` lists
   `OkaySpace-Setup.exe` with a size and SHA-256 (`okayverify::InstallerUrl`): `publish-supabase.sh` and `publish-supabase-dev.sh` list it
   when they upload it. Otherwise the page says there is no installer for this version and that Repair downloads its programs again; it never
   shows an address that does not exist (owner, v2.904.0.540: the button opened a "not found" page because test builds had no installer).
@@ -242,8 +244,16 @@ come from `v<version>/<name>`; every other file comes out of the release zip `v<
 `publish-supabase-downloads.sh`), downloaded once per repair and read with the engine's own zip reader. A file of the editor is not replaced
 while that editor is open ("Close the editor first"); no repair while the launcher's own update runs. A repaired `OkaySpace.exe` (the
 running launcher) keeps its previous file as `OkaySpace.exe.old` (a journaled step of its own, so a crash puts it back) and restarts through the self-update path (same helper, same start-up
-check and rollback). Results: "All 214 files OK.", "3 files were damaged and have been repaired.", and every file on its own line in
-`okay_update.log` (lines start with `verify files:`).
+check and rollback).
+
+**What the page shows** (owner, 2026-11-30: "upgrade verify files and version to work better"): while it runs, a progress bar with "File 3
+of 214" and the bytes, and Cancel (the work is on a worker thread; the window never waits). Then one headline (`okayverify::DescribeScan`):
+"All 214 files are OK." (green, only for a complete check), "The 6 programs are OK." (plain, when only the programs could be checked), or
+"3 of 214 files need repair: 2 missing, 1 changed." with one line per file saying what is wrong and what Repair does with it ("Repair
+downloads it again", or "It can't be repaired on its own" when there is no download for it). One **Repair N files** button repairs them
+all, with a progress bar over all their bytes, and then checks the same files again: "3 files were repaired. Checked again: all 214 files
+are OK." A check of a version next to this one opens right under its row. Every file is also on its own line in `okay_update.log` (lines
+start with `verify files:`), including any file still bad after the repair.
 
 **Note.** The in-app update replaces only the programs, so after an update the examples, the starter assets and `Tools/VERSION.txt` are
 still the older release's: Verify files reports them as changed and Repair brings them to the installed version. That is expected.

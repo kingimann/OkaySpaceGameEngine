@@ -54,7 +54,7 @@ struct NewsRig {
 // OKAY_SHOT_DIR=<folder> and OKAY_SHOT_NOTES=<a NOTES-DEV.txt>: draw What's New with those notes as the newest test build's (read
 // the way the launcher's FetchNotesLines reads them: blank lines skipped, leading "- " dropped, at most 60 lines) and with the same
 // lines as a release card, and save whatsnew_test_build.png and whatsnew_release.png there. Pictures for a person, never goldens.
-static int ShotRun(const std::string& out, const char* notesPath) {
+static int NotesShotRun(const std::string& out, const char* notesPath) {
     std::vector<std::string> notes;
     std::ifstream f(notesPath ? notesPath : "");
     for (std::string ln; notes.size() < 60 && std::getline(f, ln);) {
@@ -83,7 +83,7 @@ static int ShotRun(const std::string& out, const char* notesPath) {
 }
 
 int main() {
-    if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) return ShotRun(shots, std::getenv("OKAY_SHOT_NOTES"));
+    if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) return NotesShotRun(shots, std::getenv("OKAY_SHOT_NOTES"));
     RUN_SUITE("okayui screens");
     {   // library additions the screens rely on: a bare window, scroll accessors, a header that starts open
         Reset();
@@ -132,9 +132,9 @@ int main() {
         }
     }
     {   // What's New: notes grouped New / Improved / Fixed (scripts/fast_release.py grouped_lines) draw their headings as headings
-        CHECK(S::WhatsNewHeading("New:") == "New" && S::WhatsNewHeading("Improved:") == "Improved" && S::WhatsNewHeading("Fixed:") == "Fixed");
-        CHECK(S::WhatsNewHeading("A dark theme").empty() && S::WhatsNewHeading(":").empty() && S::WhatsNewHeading("").empty());
-        CHECK(S::WhatsNewHeading("Launcher: a long note that happens to end with a colon:").empty());
+        CHECK(S::NotesHeading("New:") == "New" && S::NotesHeading("Improved:") == "Improved" && S::NotesHeading("Fixed:") == "Fixed");
+        CHECK(S::NotesHeading("A dark theme").empty() && S::NotesHeading(":").empty() && S::NotesHeading("").empty());
+        CHECK(S::NotesHeading("Launcher: a long note that happens to end with a colon:").empty());
         NewsRig g;
         g.Frames(2);
         CHECK(g.res.headingsDrawn == 0);   // old notes have no headings: every line is a bullet, as before

@@ -64,6 +64,7 @@ jobs:
       latest: ${{ steps.version.outputs.latest }}
     env:
       GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}   # (fast_release.py gather reads PR bodies with it)
       SHA: ${{ github.sha }}
       REF: ${{ github.ref }}
       REPO: ${{ github.repository }}

@@ -81,11 +81,11 @@ def check_existing(body, files=None):
     return True, "ok"
 
 
-def check_whats_new(body):
-    """The optional 'What's New' section: every bullet starts with New:, Improved:, Fixed: or None: (fast_release.pr_body_whats_new)."""
+def check_player_notes(body):
+    """The optional 'What's New' section: every bullet starts with New:, Improved:, Fixed: or None: (fast_release.pr_body_notes)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from fast_release import pr_body_whats_new
-    items, problems = pr_body_whats_new(body)
+    from fast_release import pr_body_notes
+    items, problems = pr_body_notes(body)
     if items is None:
         return True, "no What's New section (optional): the PR title is used"
     if problems:
@@ -117,7 +117,7 @@ def main():
         print("::warning title=PR needs an Existing code section::" + msg2 + " (PR opened before " + EXISTING_RULE_SINCE + ": warning only)")
     else:
         print("::error title=PR needs an Existing code section::" + msg2)
-    ok3, msg3 = check_whats_new(body)
+    ok3, msg3 = check_player_notes(body)
     print(("OK: " if ok3 else "::error title=What's New section::") + msg3)
     return 0 if ok and ok3 and (ok2 or grandfathered) else 1
 

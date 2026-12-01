@@ -307,7 +307,7 @@ def _entry_chunks(e):
 def render_block(version, entries, pr_groups=None):
     """The changelog text of one release, in the layout of dist/CHANGELOG.txt, under the headings New / Improved / Fixed (in that
     order, empty ones left out). Each entry bullet goes under its section's group (section_group); `pr_groups` ({group: [line]},
-    from whats_new) adds the merged PRs that wrote no entry, after the entries."""
+    from player_notes) adds the merged PRs that wrote no entry, after the entries."""
     groups = {g: [] for g in GROUPS}
     for e in entries:
         for ch, text in zip(_entry_chunks(e), e["bullets"]):
@@ -450,18 +450,18 @@ def short_title(title):
     return _plain(t.strip(" :,;"))
 
 
-def internal_path(path):
+def behind_scenes_path(path):
     return path.startswith(INTERNAL_PREFIXES) or "/tests/" in path or path.endswith(".md")
 
 
-def internal_change(files, title):
+def behind_scenes_change(files, title):
     """True when a change is behind the scenes: its title says so, or every file it touched is internal."""
     if _INTERNAL_TITLE_RE.search(title or ""):
         return True
-    return bool(files) and all(internal_path(f) for f in files)
+    return bool(files) and all(behind_scenes_path(f) for f in files)
 
 
-def pr_body_whats_new(body):
+def pr_body_notes(body):
     """The optional '## What's New' section of a PR body -> (items, problems). items: [(group, text)], or None when there is no
     section; a bullet 'None: ...' means the PR changes nothing players see (items == [])."""
     m = _WN_HEAD_RE.search(re.sub(r"<!--.*?-->", "", body or "", flags=re.S))
@@ -485,11 +485,11 @@ def pr_body_whats_new(body):
     return items, problems
 
 
-def whats_new(changes):
+def player_notes(changes):
     """The player-facing list of a set of changes -> {"groups": {group: [line]}, "internal": n}.
     A change: {"pr": n, "title": "...", "body": "..." or None, "files": [...] or None, "entries": [entry text, ...]}. Its lines come
     from, in order: the PR body's '## What's New' bullets; else the dist/changelog.d entries it added; else its title (shortened),
-    unless it is behind the scenes (internal_change), which is only counted. The same line is never listed twice."""
+    unless it is behind the scenes (behind_scenes_change), which is only counted. The same line is never listed twice."""
     groups = {g: [] for g in GROUPS}
     seen = set()
     internal = 0
@@ -500,7 +500,7 @@ def whats_new(changes):
             groups[g].append(text)
 
     for c in changes or []:
-        items, _ = pr_body_whats_new(c.get("body"))
+        items, _ = pr_body_notes(c.get("body"))
         if items is not None:
             if not items:
                 internal += 1
@@ -519,7 +519,7 @@ def whats_new(changes):
                 add(g, t)
             continue
         title = c.get("title") or ""
-        if internal_change(c.get("files"), title) or not short_title(title):
+        if behind_scenes_change(c.get("files"), title) or not short_title(title):
             internal += 1
             continue
         s = short_title(title)
@@ -582,7 +582,7 @@ def changelog_notes(changelog_text, version, limit=0):
 
 
 def gather_changes(base_ref, head, branch="main", main_ref="origin/main", cwd=None, api=None, repo="", max_prs=300):
-    """What changed from the release `base_ref` (a tag) to `head`, for whats_new(): every squash-merged PR ('... (#N)') newest first,
+    """What changed from the release `base_ref` (a tag) to `head`, for player_notes(): every squash-merged PR ('... (#N)') newest first,
     with the files it touched and the dist/changelog.d entries it added (from git), and its body from the REST API when `api` (a
     function path -> parsed JSON) is given. A branch other than main adds its own change first (its files since it left main).
     Never raises: git or the API failing gives fewer details, at worst {"changes": []}."""
@@ -667,24 +667,16 @@ def gather_changes(base_ref, head, branch="main", main_ref="origin/main", cwd=No
     return out
 
 
-def gh_api(path):
-    """GET one GitHub REST path with the gh command (GH_TOKEN from the workflow); the parsed JSON."""
-    r = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github+json", path], capture_output=True, text=True, timeout=60)
-    if r.returncode != 0:
-        raise OSError(r.stderr.strip()[:200])
-    return json.loads(r.stdout)
-
-
 def build_notes(entries_dir, released_names, base_text, version, allow_empty=False, changes=None):
     """-> dict of file name -> text, everything the release needs from the entries. Raises Refused.
     `changes` (optional, gather_changes()["changes"]): the PRs merged since the last release; those that wrote no entry are listed
-    too, from their PR body's What's New section or their title (whats_new), so a release lists everything players get."""
+    too, from their PR body's What's New section or their title (player_notes), so a release lists everything players get."""
     entries, problems = load_entries(entries_dir)
     if problems:
         raise Refused("Changelog entries are not valid:\n  " + "\n  ".join(problems))
     new = new_entries(entries, released_names)
     covered = {p for e in new for p in e["prs"]}
-    pr_groups = whats_new([c for c in (changes or []) if c.get("pr") not in covered and not c.get("entries")])["groups"]
+    pr_groups = player_notes([c for c in (changes or []) if c.get("pr") not in covered and not c.get("entries")])["groups"]
     has_prs = any(pr_groups[g] for g in GROUPS)
     if not new and not has_prs and not allow_empty:
         raise Refused("No new changelog entries since the last release: players would see nothing under v%s. Every change adds a file "
@@ -924,7 +916,10 @@ def main(argv):
                     f.write(t)
             print("notes written to %s: %d new entries" % (args.out_dir, len([x for x in files["entries.txt"].split("\n") if x])))
         elif args.cmd == "gather":
-            got = gather_changes(args.base_ref, args.head, args.branch, args.main_ref, api=gh_api if args.repo else None, repo=args.repo)
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from collab_lib import gh_api   # (the REST helper the collaboration scripts use; GITHUB_TOKEN from the workflow)
+            api = (lambda path: gh_api("https://api.github.com/" + path)) if args.repo else None
+            got = gather_changes(args.base_ref, args.head, args.branch, args.main_ref, api=api, repo=args.repo)
             with open(args.out, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(got, f, indent=1)
             print("gathered %d changes from %s to %s%s" % (len(got["changes"]), args.base_ref, args.head[:12],

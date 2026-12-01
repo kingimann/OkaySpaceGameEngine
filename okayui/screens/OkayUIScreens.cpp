@@ -32,7 +32,7 @@ void BulletWrapped(const char* text) {
 void DrawNotes(const std::vector<std::string>& notes, int& headings) {
     bool first = true;
     for (const std::string& n : notes) {
-        const std::string h = WhatsNewHeading(n);
+        const std::string h = NotesHeading(n);
         if (h.empty()) { BulletWrapped(n.c_str()); first = false; continue; }
         if (!first) UI::Spacing(3.0f);
         const unsigned char* c = h == "New" ? kGreen : h == "Fixed" ? kAmber : kInfo;

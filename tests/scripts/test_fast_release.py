@@ -440,17 +440,17 @@ check(lt == "OkayConsole: Friends, Messages, on-screen controller keyboard, Stor
 check(fr.classify("Launcher: stop What's New switching to its other look") == "Improved" and fr.classify('The "New Scene" button is bigger') == "Improved"
       and fr.classify("Faster saves. A new button too.") == "Improved", "classify: quoted names, What's New and later sentences do not count")
 body = "## Summary\nstuff\n## What's New\n- New: A dark theme\n- fixed: crash on start\n* Improved: faster saves\n- junk line\n## Tests\n- New: not this one\n"
-items, problems = fr.pr_body_whats_new(body)
+items, problems = fr.pr_body_notes(body)
 check(items == [("New", "A dark theme"), ("Fixed", "Crash on start"), ("Improved", "Faster saves")], "PR body What's New bullets: %r" % (items,))
 check(len(problems) == 1 and "junk line" in problems[0], "a bullet without New:/Improved:/Fixed: is a problem: %r" % (problems,))
-check(fr.pr_body_whats_new("## Summary\n- New: x\n") == (None, []), "no section: None (the section is optional)")
-check(fr.pr_body_whats_new("### What's new\n- None: nothing for players\n") == ([], []), "'None:' says the PR changes nothing players see")
-check(fr.internal_change(["tests/a.cpp", "docs/b.md", ".github/workflows/x.yml", "STATUS.md", "tools/okaycc/c.c", "scripts/x.py"], "x"), "internal paths only")
-check(not fr.internal_change(["tests/a.cpp", "engine/src/a.cpp"], "x"), "an engine file is not internal")
-check(fr.internal_change(None, "Fix main: test links okay_input (#1502)") and fr.internal_change(None, "okay-cc round 42: 155 tests (#1499)")
-      and fr.internal_change([], "CI: shard the tests (#9)") and fr.internal_change(["engine/a.cpp"], "OkayInput stage 4: own library, no change for players (#1494)"),
+check(fr.pr_body_notes("## Summary\n- New: x\n") == (None, []), "no section: None (the section is optional)")
+check(fr.pr_body_notes("### What's new\n- None: nothing for players\n") == ([], []), "'None:' says the PR changes nothing players see")
+check(fr.behind_scenes_change(["tests/a.cpp", "docs/b.md", ".github/workflows/x.yml", "STATUS.md", "tools/okaycc/c.c", "scripts/x.py"], "x"), "internal paths only")
+check(not fr.behind_scenes_change(["tests/a.cpp", "engine/src/a.cpp"], "x"), "an engine file is not internal")
+check(fr.behind_scenes_change(None, "Fix main: test links okay_input (#1502)") and fr.behind_scenes_change(None, "okay-cc round 42: 155 tests (#1499)")
+      and fr.behind_scenes_change([], "CI: shard the tests (#9)") and fr.behind_scenes_change(["engine/a.cpp"], "OkayInput stage 4: own library, no change for players (#1494)"),
       "internal by its title (files not known, or 'no change for players')")
-check(not fr.internal_change(None, "Launcher: skip a version (#7)"), "a player-facing title with no files is not internal")
+check(not fr.behind_scenes_change(None, "Launcher: skip a version (#7)"), "a player-facing title with no files is not internal")
 ent = "section: Fixes\n---\n- The editor no longer freezes on save.\n- Undo works\n  in the terrain tool.\n"
 changes = [
     {"pr": 5, "title": "Terrain: brush fixes (#5)", "files": ["engine/t.cpp", "dist/changelog.d/t.txt"], "entries": [ent]},
@@ -461,7 +461,7 @@ changes = [
     {"pr": 10, "title": "Docs only (#10)", "files": ["engine/a.cpp"], "body": "## What's New\n- None: nothing players see\n"},
     {"pr": 11, "title": "Physics: rope sway; capsule cleanup (#11)", "files": ["engine/p.cpp"]},
 ]
-wn = fr.whats_new(changes)
+wn = fr.player_notes(changes)
 check(wn["groups"]["New"] == ["Add a dark theme to the launcher"], "New: one line, the copy from #8 is not listed twice: %r" % wn["groups"])
 check(wn["groups"]["Improved"] == ["Saving is twice as fast", "Physics: rope sway"], "Improved: body bullets and plain titles: %r" % wn["groups"]["Improved"])
 check(wn["groups"]["Fixed"] == ["The editor no longer freezes on save.", "Undo works in the terrain tool."], "Fixed: the entry's bullets (section 'Fixes'): %r" % wn["groups"]["Fixed"])
@@ -476,7 +476,7 @@ check(fr.grouped_lines({"New": [], "Improved": [], "Fixed": ["a"]}) == ["Fixed:"
 big = {"New": ["n%d" % i for i in range(30)], "Improved": ["i%d" % i for i in range(30)], "Fixed": ["f%d" % i for i in range(5)]}
 cut = fr.grouped_lines(big, 20)
 check(len(cut) <= 20 and cut[-1] == "And 49 more changes." and "Fixed:" in cut and "- f4" in cut, "cut lines: every group gets a share, 'And N more' last: %r" % cut)
-check(fr.whats_new([]) == {"groups": {"New": [], "Improved": [], "Fixed": []}, "internal": 0}, "nothing changed")
+check(fr.player_notes([]) == {"groups": {"New": [], "Improved": [], "Fixed": []}, "internal": 0}, "nothing changed")
 # a release groups the same way
 with tempfile.TemporaryDirectory() as ed2:
     open(os.path.join(ed2, "a.txt"), "w").write("section: Fixes and new things\npr: 21\n---\n- Crash on start is gone.\n- Faster\n  loading.\n")

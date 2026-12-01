@@ -331,7 +331,7 @@ jobs:
       # failure here only means a shorter list, never a failed publish.
       - name: List what changed since the release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           BASE: ${{ needs.windows-exe.outputs.base }}
           REPO: ${{ github.repository }}
         run: |

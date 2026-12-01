@@ -100,10 +100,10 @@ out | sed -n '/would write/,$p' | grep -E '^  ' | grep -vE '^  (dev/|\(delete\) 
 reset_store; mkdist 2.876.0.17
 stable_before="$(fp_stable)"
 # What changed since the release (fast_release.py gather writes this in dev-build.yml): only those PRs, grouped (owner, 2026-12-01).
-printf '%s' '{"changes": [{"pr": 7, "title": "Add a dark theme (#7)", "files": ["launcher/a.cpp"]}, {"pr": 8, "title": "CI: faster (#8)", "files": [".github/x.yml"]}]}' > "$T/changes.json"
+printf '%s' '{"changes": [{"pr": 31, "title": "Add rope physics (#31)", "files": ["engine/rope.cpp"]}, {"pr": 32, "title": "Lint: tidy (#32)", "files": ["scripts/lint.py"]}]}' > "$T/changes.json"
 code="$(publish WHATS_NEW="$T/changes.json")"
 [ "$code" = 0 ] || bad "first publish: exit $code ($(out | tail -4 | tr '\n' '|'))"
-sed -n '4,6p' "$REL/dev/NOTES-DEV.txt" | tr '\n' '|' | grep -qxF 'New:|- Add a dark theme|Plus 1 behind-the-scenes change.|' ||
+sed -n '4,6p' "$REL/dev/NOTES-DEV.txt" | tr '\n' '|' | grep -qxF 'New:|- Add rope physics|Plus 1 behind-the-scenes change.|' ||
     bad "first publish: NOTES-DEV.txt does not list the changes grouped: $(tr '\n' '|' < "$REL/dev/NOTES-DEV.txt")"
 grep -qF "What's in this build" "$REL/dev/NOTES-DEV.txt" && bad "first publish: NOTES-DEV.txt still lists the whole release"
 out | grep -qF "UNSIGNED" || bad "first publish: no warning that the list is unsigned"

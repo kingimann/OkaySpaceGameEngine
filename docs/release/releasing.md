@@ -243,7 +243,7 @@ patches are not done here (`docs/release/release_channels.md`, "Cutting an LTS")
 ### What's New: only what changed, grouped New / Improved / Fixed
 
 Owner, 2026-12-01: "only put whats actually being updated. orignize the updates with fixes, new, etx". One classifier in
-`scripts/fast_release.py` (`gather_changes`, `whats_new`, `grouped_lines`) makes the list for both test builds (`dev-build.yml` step
+`scripts/fast_release.py` (`gather_changes`, `player_notes`, `grouped_lines`) makes the list for both test builds (`dev-build.yml` step
 "List what changed since the release", then `dev_index.py notes --changes`) and releases (`fast-release.yml`, `notes --changes`):
 
 * **What is listed:** the PRs squash-merged to main since the release tag (titles ending `(#N)`), newest first; for a test build of a branch,
@@ -260,7 +260,7 @@ Owner, 2026-12-01: "only put whats actually being updated. orignize the updates 
   CI / Docs / Tests / Lint / Fix main / Release, or names okay-cc, okay-ms, okay-build or "no change for players".
 * **Layout:** heading lines `New:`, `Improved:`, `Fixed:` (empty ones left out), each followed by `- ` lines. A test build's notes stay within
   the launcher's 60 lines (`kNotesMaxLines`): each group gets its share in turn and the last line says "And N more changes.". The launcher
-  draws a short line ending in `:` as a heading (`okayui/screens/OkayUIScreens.hpp` `WhatsNewHeading`); older launchers show it as a bullet.
+  draws a short line ending in `:` as a heading (`okayui/screens/OkayUIScreens.hpp` `NotesHeading`); older launchers show it as a bullet.
   A release's changelog block uses the same headings (`  New`, `  Improved`, `  Fixed`); `changelog-notes` keeps them for NOTES.txt.
 
 ### Changelog entries: one small file per change

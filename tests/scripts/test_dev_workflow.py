@@ -145,7 +145,7 @@ pnames = [s.get("name", s.get("uses")) for s in publish["steps"]]
 check(wn_step and pnames.index("List what changed since the release") < pnames.index("Publish to the dev folder"), "the changes are listed before the publish")
 check("scripts/fast_release.py gather" in wn_step.get("run", "") and publish.get("env", {}).get("WHATS_NEW") == "whats-new.json",
       "the list comes from fast_release.py gather into WHATS_NEW, which publish-supabase-dev.sh reads")
-check(wn_step.get("env", {}).get("GH_TOKEN") == "${{ github.token }}" and "secrets." not in json.dumps(wn_step), "the list step uses only the run's own read-only token")
+check(wn_step.get("env", {}).get("GITHUB_TOKEN") == "${{ github.token }}" and "secrets." not in json.dumps(wn_step), "the list step uses only the run's own read-only token")
 
 # ---- nothing typed reaches a shell ---------------------------------------------------------------------------------------------------
 for name, st in {**bsteps, **psteps}.items():

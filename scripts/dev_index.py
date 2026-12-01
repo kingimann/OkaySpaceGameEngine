@@ -170,7 +170,7 @@ def _fast_release():
 
 
 def notes_text(version, base, branch, sha, note, whats=None):
-    """The newest test build's notes: the launcher's "what's new" card. `whats` is fast_release.whats_new() of the PRs merged since
+    """The newest test build's notes: the launcher's "what's new" card. `whats` is fast_release.player_notes() of the PRs merged since
     the release (and the branch's own change): 'New:' / 'Improved:' / 'Fixed:' headings with their lines, the behind-the-scenes count,
     one short footer; never more than NOTES_MAX_LINES lines (owner, 2026-12-01: "only put whats actually being updated")."""
     lines = [title(branch, sha)]
@@ -479,7 +479,7 @@ def _cmd_notes(a):
         if err or not isinstance(data, dict):
             sys.stderr.write("dev_index: no list of changes (%s)\n" % (err or "not a JSON object"))
         else:
-            whats = _fast_release().whats_new(data.get("changes") or [])
+            whats = _fast_release().player_notes(data.get("changes") or [])
     _write_atomic(a.out, notes_text(a.version, a.base, a.branch, a.sha, a.note, whats))
     return 0
 

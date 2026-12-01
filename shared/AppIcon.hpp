@@ -1,7 +1,9 @@
 #pragma once
+#include "okay/Core/ImageWrite.hpp"
 #include "okay/Platform/Platform.hpp"
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace okay {
@@ -10,8 +12,9 @@ namespace okay {
 // top-left with a darker rim, a thin white ring tilted up to the right, and four faint stars: the art of the Windows icon
 // (launcher/okayspace.ico, editor/okayspace.ico), its sizes and colours measured from that file's 256 px picture. One drawing at
 // any size (AppIconRgba): the window icon of the editor, the launcher and the OkayUI programs (SetAppIcon, 64 px), the phone
-// app's home-screen icons (the iOS and Android sizes, opaque), and the launch screen (AppLaunchRgba). The shapes are laid out on a
-// 64-unit grid and scaled; each pixel is the average of 4 x 4 (3 x 3 above 128 px) samples, so edges stay smooth at 1024 px.
+// app's home-screen icons (the iOS and Android sizes: AppIconPng, written by the .ipa and .apk packers), and the launch screen
+// (AppLaunchRgba). The shapes are laid out on a 64-unit grid and scaled; each pixel is the average of 4 x 4 (3 x 3 above
+// 128 px) samples, so edges stay smooth at 1024 px.
 // Our own drawing; no artwork from anywhere else.
 
 /// The icon as `n` x `n` RGBA8 pixels (bytes R, G, B, A). `opaque` (a phone's home screen: iOS wants no transparency and rounds
@@ -102,6 +105,21 @@ inline std::vector<std::uint8_t> AppLaunchRgba(int w, int h) {
             for (int i = 0; i < 3; ++i) d[i] = (std::uint8_t)(d[i] + (s[i] - d[i]) * a + 0.5f);
         }
     return out;
+}
+
+/// The icon as PNG file bytes (the engine's PNG writer), for the phone packers (platform/ios/IosPackage.hpp,
+/// platform/android/AndroidPackage.hpp). `opaque`: RGB with no alpha channel (iOS icons, the Play store icon); otherwise RGBA
+/// with the rounded, see-through corners (Android launcher icons). Empty for a size outside 1..4096.
+inline std::string AppIconPng(int n, bool opaque) {
+    std::vector<std::uint8_t> px = AppIconRgba(n, opaque);
+    if (px.empty()) return {};
+    if (opaque) {   // drop the alpha bytes (all 255 here): a PNG with no alpha channel at all
+        std::size_t o = 0;
+        for (std::size_t i = 0; i < px.size(); i += 4) { px[o++] = px[i]; px[o++] = px[i + 1]; px[o++] = px[i + 2]; }
+        px.resize(o);
+    }
+    const std::vector<std::uint8_t> png = ImageWrite::EncodePNG(n, n, opaque ? 3 : 4, px.data());
+    return std::string(png.begin(), png.end());
 }
 
 /// The icon as the window icon of every OkaySpace program (64 px, rounded corners).

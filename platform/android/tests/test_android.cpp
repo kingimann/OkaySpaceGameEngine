@@ -9,6 +9,12 @@
 #include "AndroidManifest.hpp"
 #include "AndroidPackage.hpp"
 #include "AndroidSigning.hpp"
+#include "okay/Core/ImageDecode.hpp"
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cstdio>
 #include <cmath>
 #include <map>
@@ -362,11 +368,17 @@ struct FakeRunner : ProcessRunner {
     void Stop() override {}
 };
 
-static void TestPlanAndJob() {
-    std::set<std::string> have;
+/// A request on a fake SDK at /sdk: every tool PlanBuild looks for is in `have`.
+static BuildRequest FakeSdkRequest(std::set<std::string>& have) {
     BuildRequest r;
     r.sdk.root = "/sdk";
     for (const std::string& p : {r.sdk.Aapt2(), r.sdk.Zipalign(), r.sdk.Apksigner(), r.sdk.AndroidJar(), r.sdk.Adb(), r.sdk.NdkToolchainFile()}) have.insert(p);
+    return r;
+}
+
+static void TestPlanAndJob() {
+    std::set<std::string> have;
+    BuildRequest r = FakeSdkRequest(have);
     auto ex = [&](const std::string& p) { return have.count(p) > 0; };
     r.app.packageId = "com.okay.demo";
     r.exportDir = "/ex"; r.workDir = "/w"; r.outApk = "/out/demo.apk";
@@ -434,6 +446,76 @@ static void TestPlanAndJob() {
     CHECK(job2.Progress() < 1.0f);
 }
 
+// The OkaySpace app (--no-game, no --icon) gets the app logo (shared/AppIcon.hpp AppIconRgba) as its launcher icon at every
+// density (mdpi 48 .. xxxhdpi 192) and a 512 px store icon next to the APK; a game keeps its own icon (one PNG) or none.
+static std::string ReadAll(const std::filesystem::path& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); }
+static void TestAppIcons() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / ("okay_android_icons_" + std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(tmp / "ex" / "assets");
+    std::set<std::string> have;
+    BuildRequest r = FakeSdkRequest(have);
+    r.prebuiltLibs = {{Abi::Arm64, "/prebuilt/libokayapp.so"}}; have.insert("/prebuilt/libokayapp.so");
+    auto ex = [&](const std::string& p) { return have.count(p) > 0; };
+    r.app.packageId = "com.okayspace.app";
+    r.noGame = true;
+    r.exportDir = (tmp / "ex").string(); r.workDir = (tmp / "w").string(); r.outApk = (tmp / "out" / "OkaySpace.apk").string();
+    std::vector<std::string> probs;
+    std::vector<Step> plan = PlanBuild(r, probs, ex);
+    CHECK(probs.empty() && !plan.empty());
+    const Step* draw = nullptr; const Step* comp = nullptr; const Step* man = nullptr; const Step* link = nullptr;
+    for (const Step& s : plan) {
+        if (Has(s.label, "Drawing the app's launcher icons")) draw = &s;
+        if (Has(s.label, "Compiling the launcher icon")) comp = &s;
+        if (Has(s.label, "Writing AndroidManifest.xml")) man = &s;
+        if (Has(s.label, "Linking the manifest")) link = &s;
+    }
+    CHECK(draw && draw->internal && comp && man && link);
+    if (draw && draw->internal && comp && man && link) {
+        std::string err;
+        CHECK(draw->internal(err) && err.empty());
+        const fs::path res = tmp / "w" / "stage" / "res";
+        const std::pair<const char*, int> dens[] = {{"mipmap-mdpi", 48}, {"mipmap-hdpi", 72}, {"mipmap-xhdpi", 96}, {"mipmap-xxhdpi", 144}, {"mipmap-xxxhdpi", 192}};
+        CHECK(LauncherIcons().size() == 5);
+        for (const auto& d : dens) {
+            okay::DecodedImage img;
+            const fs::path f = res / d.first / "ic_launcher.png";
+            CHECK(okay::DecodeImageFile(f.string(), img) && img.width == d.second && img.height == d.second);
+            CHECK(img.rgba == okay::AppIconRgba(d.second, false));   // the logo, rounded tile (Android shows it as drawn)
+            const std::string b = ReadAll(f);
+            CHECK(b.size() > 25 && b[25] == 6);   // RGBA: the rounded corners are see-through
+        }
+        const fs::path store = tmp / "out" / "OkaySpace-store-icon-512.png";
+        CHECK(StoreIconPath(r.outApk) == store.string());
+        okay::DecodedImage big;
+        CHECK(okay::DecodeImageFile(store.string(), big) && big.width == 512 && big.height == 512 && big.rgba == okay::AppIconRgba(512, true));
+        const std::string sb = ReadAll(store);
+        CHECK(sb.size() > 25 && sb[25] == 2);   // the store icon is a full opaque square (RGB, no alpha)
+        if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) {   // a picture for a person (never committed)
+            std::error_code ec;
+            fs::copy_file(res / "mipmap-xxxhdpi" / "ic_launcher.png", fs::path(shots) / "android_ic_launcher_192.png", fs::copy_options::overwrite_existing, ec);
+        }
+        // One aapt2 compile of the whole res/ folder into a zip the link step takes.
+        CHECK(HasArg(comp->cmd, "--dir") && HasArg(comp->cmd, res.string()) && Has(comp->cmd.back(), ".zip"));
+        CHECK(link->cmd.back() == comp->cmd.back());
+        CHECK(man->internal(err));
+        CHECK(Has(ReadAll(tmp / "w" / "stage" / "AndroidManifest.xml"), "android:icon=\"@mipmap/ic_launcher\""));
+    }
+    // A game with its own icon: that picture, copied once and compiled as one file (no drawing, no store icon).
+    BuildRequest g = r; g.noGame = false; have.insert(r.exportDir + "/assets/game.okayscene");
+    g.iconPng = "/my/icon.png";
+    plan = PlanBuild(g, probs, ex);
+    std::vector<std::string> labels; for (const Step& s : plan) labels.push_back(s.label);
+    CHECK(AnyHas(labels, "Copying the launcher icon") && !AnyHas(labels, "Drawing the app's launcher icons"));
+    for (const Step& s : plan) if (Has(s.label, "Compiling the launcher icon")) CHECK(!HasArg(s.cmd, "--dir") && Has(s.cmd[2], "mipmap-xxxhdpi"));
+    // A game with no icon: none (the system's default), as before.
+    g.iconPng.clear();
+    plan = PlanBuild(g, probs, ex);
+    labels.clear(); for (const Step& s : plan) labels.push_back(s.label);
+    CHECK(!AnyHas(labels, "launcher icon"));
+    std::error_code ec; fs::remove_all(tmp, ec);
+}
+
 int main() {
     TestKeys();
     TestTouchAndPads();
@@ -446,6 +528,7 @@ int main() {
     TestDevices();
     TestAssets();
     TestPlanAndJob();
+    TestAppIcons();
     std::printf("android: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

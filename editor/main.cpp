@@ -1027,6 +1027,7 @@ static void RunEditorPlayKeyTest(int& failures) {
 namespace okaycli { void AddAutomationCommands(okay::automation::Registry& r); }   // tools/okay-cli/AutomationCli.cpp
 #endif
 #include "AutomationOps.hpp"      // every menu item as an automation op (op.<id>), run here through the code below
+#include "AutosaveModel.hpp"      // File > Autosave and the recovery question: the model (okay_editor_core)
 #include "MenuActions.hpp"        // the menus' scene actions (Edit, GameObject, the Hierarchy menus), shared with the ops
 #include "LaunchFile.hpp"         // open a file with the system's program, in a text editor, or show it in the file manager (no shell)
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)

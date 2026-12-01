@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 86 headers, 556 names.
+Back to the [code index](../code_index.md). 86 headers, 557 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -684,7 +684,8 @@ Back to the [code index](../code_index.md). 86 headers, 556 names.
 - `EqualsNoCaseAscii` function, line 51: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
 - `Trim` function, line 63: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
 - `SplitTrimmed` function, line 72: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
-- `HexDigitValue` function, line 86: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
+- `SplitExact` function, line 87: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
+- `HexDigitValue` function, line 96: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 
 ## `engine/include/okay/Core/Subtitles.hpp`
 

@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 79 headers, 1084 names.
+Back to the [code index](../code_index.md). 83 headers, 1124 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -73,9 +73,10 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 - `SafeUserFileName` function, line 24: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
 - `SeenFile` function, line 26: chat_seen_<account>.cfg in 'dir'.
 - `ReadSeen` function, line 28: The marks in a file (empty when there is none).
-- `WriteSeen` function, line 30: Write the marks (a temporary file, then renamed over the old one). False when it could not be written.
-- `SeenChecksum` function, line 32: A cheap checksum (changed marks give another number).
-- `MergeSeen` function, line 34: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
+- `SeenFromText` function, line 29
+- `WriteSeen` function, line 32: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
+- `SeenChecksum` function, line 34: A cheap checksum (changed marks give another number).
+- `MergeSeen` function, line 36: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
 
 ## `shared/ClaudeConnect.hpp`
 
@@ -369,19 +370,19 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 
 ## `shared/DownloadQueue.hpp`
 
-- `Status` enum, line 24: An item's state. The numbers are the launcher's old ones (0..4) plus Paused.
-- `Finished` function, line 25
-- `InFlight` function, line 26
-- `StatusText` function, line 27
-- `View` struct, line 34: What an item looks like to the UI (a copy, taken under the queue's lock).
-- `SecondsLeft` function, line 45: Seconds left at 'bytesPerSec' (-1 when it cannot be told: size or speed not known).
-- `TimeLeftText` function, line 47: The time left in words: "About 3 min left", "Less than a minute left", "" when not known.
-- `HumanBytes` function, line 49: "12.4 MB" ("--" for 0 or less).
-- `FileNameFromUrl` function, line 51: A file name from a URL (its last path segment, query and fragment stripped, made safe for the file system).
-- `HeadSize` function, line 53: The size the server announces for 'url' (a HEAD request through the HTTP seam; 0 when not known).
-- `ExtractZip` function, line 56: Unpack a .zip into 'destDir' with the system's own tar (Windows 10 and later have it), else PowerShell's Expand-Archive
-- `DefaultFetch` function, line 62
-- `Queue` class, line 64
+- `Status` enum, line 34: An item's state. The numbers are the launcher's old ones (0..4) plus Paused.
+- `Finished` function, line 35
+- `InFlight` function, line 36
+- `StatusText` function, line 37
+- `View` struct, line 44: What an item looks like to the UI (a copy, taken under the queue's lock).
+- `SecondsLeft` function, line 57: Seconds left at 'bytesPerSec' (-1 when it cannot be told: size or speed not known).
+- `TimeLeftText` function, line 59: The time left in words: "About 3 min left", "Less than a minute left", "" when not known.
+- `HumanBytes` function, line 61: "12.4 MB" ("--" for 0 or less).
+- `FileNameFromUrl` function, line 63: A file name from a URL (its last path segment, query and fragment stripped, made safe for the file system).
+- `HeadSize` function, line 65: The size the server announces for 'url' (a HEAD request through the HTTP seam; 0 when not known).
+- `ExtractZip` function, line 68: Unpack a .zip into 'destDir' with the system's own tar (Windows 10 and later have it), else PowerShell's Expand-Archive
+- `DefaultFetch` function, line 74
+- `Queue` class, line 76
 
 ## `shared/EditorPanelModels.hpp`
 
@@ -590,6 +591,13 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 - `CancelBuiltin` function, line 190
 - `AnswerBuiltinForTests` function, line 193: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
 
+## `shared/FileLock.hpp`
+
+- `FileLock` class, line 20
+- `LockPathFor` function, line 40: The lock file that guards 'file' ("<file>.lock" beside it).
+- `ReplaceFile` function, line 51: Write 'text' to 'file' through a temporary file in the same folder and a rename (readers see the old or the new file,
+- `ReadAll` function, line 53: The whole file ("" when it is missing).
+
 ## `shared/GameContent.hpp`
 
 - `GameContentConfig` struct, line 39
@@ -620,16 +628,23 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 - `History` struct, line 56
 - `ApplyHistoryPref` function, line 63: One launcher.cfg line 'k=v' into 'h': true when the key was one of the history's.
 - `ReadHistory` function, line 65: Only the history's keys from a launcher.cfg file (OkayConsole reads the launcher's file; the launcher writes it).
-- `IsFavorite` function, line 66
-- `RecentRank` function, line 67
-- `RecordPlay` function, line 71: A play of 'path' at 'now' (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
-- `MergeHistory` function, line 75: Fold the play history another program wrote ('disk', read from launcher.cfg) into 'mine': per game the higher count and the
-- `RecordPlayInFile` function, line 79: Record a play straight in launcher.cfg (OkayConsole, which does not own the file): read it, RecordPlay, write the
-- `PlaytimeKeyFor` function, line 82: The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
-- `WritePlaytime` function, line 88: Write every entry (key/title/seconds/last per line; a temporary file, then renamed).
-- `ReadPlaytime` function, line 91: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
-- `ReadPlaytimeSeconds` function, line 92
-- `PlaytimeLabel` function, line 93
+- `HistoryFromText` function, line 66
+- `IsFavorite` function, line 67
+- `RecentRank` function, line 68
+- `RecordPlay` function, line 72: A play of 'path' at 'now' (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
+- `MergeHistory` function, line 76: Fold the play history another program wrote ('disk', read from launcher.cfg) into 'mine': per game the higher count and the
+- `RecordPlayInFile` function, line 81: Record a play straight in launcher.cfg (OkayConsole, which does not own the file): under the file's lock
+- `PlaytimeKeyFor` function, line 84: The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
+- `WritePlaytime` function, line 90: Write every entry (key/title/seconds/last per line; under the file's lock, a temporary file, then renamed).
+- `ReadPlaytime` function, line 93: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
+- `PlaytimeFromText` function, line 94
+- `PlaytimeText` function, line 95
+- `ReadPlaytimeSeconds` function, line 96
+- `PlaytimeLabel` function, line 97
+- `BuiltGameRoot` function, line 103: The folder of the built game a scene belongs to (game.okayconfig beside it, or the scene is in the game's Data/ folder);
+- `AntiCheatModeOf` function, line 105: The anti-cheat setting the launcher saved in launcher.cfg (anticheat=off/report/enforce; Settings > Behavior): 0, 1 or 2.
+- `LaunchCheck` struct, line 106
+- `CheckGameLaunch` function, line 114: Whether a scene may be played, as the launcher's Launch decides it (okaylib::IsExportedGame's rule and anti-cheat; the
 
 ## `shared/HierarchyPanelModel.hpp`
 
@@ -735,11 +750,20 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 - `IsEmptyDir` function, line 328: True when 'dir' is a folder with nothing in it (std::filesystem::is_empty for folders, safe for long paths).
 - `RemoveAll` function, line 336: std::filesystem::remove_all, safe for long paths: a link is removed, never followed. Returns how many entries were
 
+## `shared/NewsFeed.hpp`
+
+- `Release` struct, line 16
+- `ParseHistory` function, line 18
+- `HistoryText` function, line 30
+- `ReadHistory` function, line 38
+- `Card` struct, line 45: One news card: a note of a release and the line under it ("What's new in v2.910.0").
+- `Cards` function, line 47: Up to 'max' cards: the newest release's notes first, then the one before it. A note's leading "- " / "* " is dropped.
+
 ## `shared/NotificationFeed.hpp`
 
-- `Kind` enum, line 30: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
-- `Item` struct, line 32
-- `Feed` class, line 43
+- `Kind` enum, line 31: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
+- `Item` struct, line 33
+- `Feed` class, line 44
 
 ## `shared/OfficialGame.hpp`
 
@@ -865,9 +889,9 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 
 - `FrameLoop` class, line 43
 - `ProgramHooks` struct, line 77: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 84
-- `AppHooks` function, line 92: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 99: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `ProgramDesc` struct, line 85
+- `AppHooks` function, line 93: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 100: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
@@ -1005,6 +1029,29 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 
 - `ListMonitors` function, line 12: Every connected monitor of 'b' (the default backend when null) and the video modes it lists. Empty when the
 - `Apply` function, line 16: Put 'want' on a window: windowed size, borderless desktop fullscreen, or exclusive fullscreen at a listed mode on the
+
+## `shared/ProgramLink.hpp`
+
+- `Program` enum, line 35
+- `Name` function, line 36
+- `Instance` class, line 41: Holds the program's single-instance lock while it lives (the launcher and OkayConsole keep one for the whole run).
+- `IsRunning` function, line 57: Is a copy of 'p' running now (in any process, this one included when it holds the lock)?
+- `Note` struct, line 61
+- `NoteFile` function, line 68: The note file of 'p' in the temporary folder (or the test folder).
+- `AppendNote` function, line 70: Add a note to 'file' (under its lock). False when it could not be written.
+- `TakeNotes` function, line 72: Take every note in 'file' (under its lock; the file is removed). Notes more than two minutes from 'now' are dropped.
+- `Ask` function, line 74: Ask a running 'to' for something: the note, and on Windows the foreground permission and the broadcast "show" message.
+- `ShowMessage` function, line 76: The registered window message a program comes forward on (RegisterWindowMessageW; 0 off Windows).
+- `SetFolderForTests` function, line 79: Tests: keep the lock and note files in 'dir' instead of the temporary folder ("" = back to the temporary folder).
+- `SharedDataFolder` function, line 86: The folder the launcher and OkayConsole share data in (launcher.cfg, downloads/, notifications.cfg, chat_seen_*.cfg): the
+- `LauncherProgram` function, line 88: The launcher program in 'dataFolder' ("" when it is not there).
+- `ConsoleOpen` enum, line 93: What the launcher's Console mode (the button, --console, the pad's Guide button) does.
+- `DecideConsoleOpen` function, line 94
+- `StartStep` enum, line 100: What a start does when another copy of the same program already runs: ask it to come forward and end.
+- `DecideStart` function, line 101
+- `Leave` enum, line 104: How OkayConsole is being left.
+- `LeaveStep` struct, line 110
+- `DecideLeave` function, line 118: 'launcherRunning': a launcher runs now; 'launcherFound': the launcher program is there to start.
 
 ## `shared/ProjectCreate.hpp`
 
@@ -1206,15 +1253,20 @@ Back to the [code index](../code_index.md). 79 headers, 1084 names.
 
 ## `shared/Splash.hpp`
 
-- `SplashStyle` struct, line 35: How the splash looks — lets a host customize the loading screen: the accent
-- `SplashProgress` struct, line 47: What the splash says and how far start-up is. Every field is optional.
-- `SplashLayout` struct, line 61: Where the parts of the splash go on a w x h output (the drawing and the tests use the same numbers).
-- `SplashClamp01` function, line 72
-- `ComputeSplashLayout` function, line 74
-- `DrawSplashStyled` function, line 110: Draw one animated splash frame (into 'style') and present it:
+- `SplashStyle` struct, line 36: How the splash looks — lets a host customize the loading screen: the accent
+- `SplashProgress` struct, line 48: What the splash says and how far start-up is. Every field is optional.
+- `SplashLayout` struct, line 62: Where the parts of the splash go on a w x h output (the drawing and the tests use the same numbers).
+- `SplashClamp01` function, line 73
+- `ComputeSplashLayout` function, line 75
+- `DrawSplashStyled` function, line 111: Draw one animated splash frame (into 'style') and present it:
 - `DrawSplash` function, line 305: Backward-compatible helper: draw the splash with just an accent colour.
-- `SplashSteps` class, line 314: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
-- `SplashFinish` class, line 357: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
+
+## `shared/SplashSteps.hpp`
+
+- `SplashCubeMark` struct, line 16: The OkaySpace mark of the splash: an isometric cube centred on (cx, cy), 'size' across (100 in the splash). Its seven
+- `SplashCube` function, line 20
+- `SplashSteps` class, line 33: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
+- `SplashFinish` class, line 76: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
 
 ## `shared/StartupUpdate.hpp`
 

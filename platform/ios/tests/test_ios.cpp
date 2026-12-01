@@ -403,10 +403,19 @@ int main() {
         {
             static IosBackend* s_b = nullptr;
             static double s_last = -1.0;
+            static int s_innerPumps = -1;
             s_b = &b;
-            b.SetPump([](double secs) { s_last = secs; platform::Event inner; CHECK(!s_b->PollEvent(inner)); s_b->PushKey((int)platform::Key::Q, true); });
+            b.SetPump([](double secs) {
+                s_last = secs;
+                const int before = s_b->PumpCalls();
+                platform::Event inner;
+                (void)s_b->PollEvent(inner);   // a UIKit callback that polls: the pump does not run inside itself
+                s_innerPumps = s_b->PumpCalls() - before;
+                s_b->PushKey((int)platform::Key::Q, true);
+            });
             platform::Event pe;
             CHECK(b.PollEvent(pe) && pe.type == ET::KeyDown && pe.key == platform::Key::Q && s_last == 0.0 && b.PumpCalls() == 1);
+            CHECK(s_innerPumps == 0);
             b.PushKey((int)platform::Key::Q, false);
             b.DelayMs(250); CHECK(s_last == 0.25 && b.PumpCalls() == 2);
             Drain(b);

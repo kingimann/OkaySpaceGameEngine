@@ -159,8 +159,59 @@ bool DesktopServices::SetAllowedOrientations(std::uint32_t mask) { allowedOrient
 bool DesktopServices::SetKeepScreenOn(bool on) { keepScreenOn = on; return canKeepScreenOn; }
 bool DesktopServices::ShareText(const std::string& text, const std::string& subject) { shares.emplace_back(text, subject); return canShare; }
 void DesktopServices::ResetLogs() {
-    vibrations.clear(); shares.clear(); cancelCount = 0; keyboardVisible = false; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
+    vibrations.clear(); shares.clear(); notifications.clear(); scheduled.clear(); cancelledNotifications.clear(); openedUrls.clear(); cancelCount = 0; keyboardVisible = false; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
     for (int i = 0; i < (int)Permission::Count; ++i) { asked[i] = false; status[i] = PermissionStatus::NotDetermined; }
+}
+
+// ---- Notifications and links (pure rules) --------------------------------------------------------------------------------------
+namespace {
+bool NameChars(const std::string& s) {   // 1..64 of letters, digits, '_', '-', '.'
+    if (s.empty() || s.size() > 64) return false;
+    for (unsigned char c : s)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) return false;
+    return true;
+}
+}
+
+std::string CheckNotification(const Notification& n) {
+    if (!NameChars(n.id)) return "The notification id must be 1 to 64 letters, digits, '_', '-' or '.'.";
+    if (!n.channel.empty() && !NameChars(n.channel)) return "The notification channel must be 1 to 64 letters, digits, '_', '-' or '.'.";
+    if (n.title.empty() && n.body.empty()) return "A notification needs a title or a text.";
+    if (n.title.size() > kMaxNotificationText || n.body.size() > kMaxNotificationText) return "A notification's title and text are 4096 bytes at most.";
+    if (n.channelName.size() > 256) return "A notification channel's name is 256 bytes at most.";
+    if (n.payload.size() > kMaxNotificationPayload) return "A notification's payload is 1024 bytes at most.";
+    return std::string();
+}
+
+Notification WithNotificationDefaults(Notification n) {
+    if (n.channel.empty()) n.channel = "game";
+    if (n.channelName.empty()) n.channelName = n.channel == "game" ? "Game" : n.channel;
+    return n;
+}
+
+std::string CheckOpenUrl(const std::string& url) {
+    if (url.empty()) return "The link is empty.";
+    if (url.size() > 4096) return "The link is longer than 4096 bytes.";
+    for (unsigned char c : url)
+        if (c <= 0x20 || c == 0x7f) return "The link has a space or a control character in it.";
+    // RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), then ':'; compared without case.
+    const std::size_t colon = url.find(':');
+    if (colon == std::string::npos || colon == 0) return "The link has no scheme (it should start with https://).";
+    std::string scheme;
+    for (std::size_t i = 0; i < colon; ++i) {
+        const unsigned char c = (unsigned char)url[i];
+        const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (!(alpha || (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')))) return "The link's scheme is not valid.";
+        scheme.push_back((char)(c >= 'A' && c <= 'Z' ? c + 32 : c));
+    }
+    if (scheme == "http" || scheme == "https") {
+        if (url.compare(colon, 3, "://") != 0 || url.size() <= colon + 3) return "A web link needs a host (https://host/...).";
+        const char h = url[colon + 3];
+        if (h == '/' || h == '?' || h == '#') return "A web link needs a host (https://host/...).";
+        return std::string();
+    }
+    if (scheme == "mailto") return url.size() > colon + 1 ? std::string() : std::string("A mail link needs an address.");
+    return "Only web (http, https) and mail (mailto) links can be opened, not \"" + scheme + ":\".";
 }
 
 // ---- The installed services and the shared state ------------------------------------------------------------------------------
@@ -172,6 +223,7 @@ struct State {
     bool keyboard = false;
     std::string rationale[(int)Permission::Count];
     PermissionStatus results[(int)Permission::Count] = {};
+    std::pair<std::string, std::string> opened;   // the last notification the game was opened from
 };
 State& S() { static State s; return s; }
 }
@@ -222,6 +274,26 @@ bool ShowKeyboard() { S().keyboard = true; return ActiveServices().SetKeyboardVi
 bool HideKeyboard() { S().keyboard = false; return ActiveServices().SetKeyboardVisible(false); }
 bool KeyboardWanted() { return S().keyboard; }
 
+bool PostNotification(const Notification& n) {
+    if (!CheckNotification(n).empty()) return false;
+    return ActiveServices().PostNotification(WithNotificationDefaults(n));
+}
+bool ScheduleNotification(const Notification& n, int delaySeconds) {
+    if (!CheckNotification(n).empty() || delaySeconds < 1 || delaySeconds > kMaxNotificationDelaySeconds) return false;
+    return ActiveServices().ScheduleNotification(WithNotificationDefaults(n), delaySeconds);
+}
+bool CancelNotification(const std::string& id) {
+    Notification probe; probe.id = id; probe.title = "x";
+    if (!CheckNotification(probe).empty()) return false;   // the same id rule
+    return ActiveServices().CancelNotification(id);
+}
+void PostNotificationOpened(const std::string& id, const std::string& payload) {
+    S().opened = {id, payload};
+    device::Post("on_notification_opened", payload);
+}
+std::pair<std::string, std::string> LastNotificationOpened() { return S().opened; }
+bool OpenUrl(const std::string& url) { return CheckOpenUrl(url).empty() && ActiveServices().OpenUrl(url); }
+
 bool OnPlatformEvent(const platform::Event& e) {
     using ET = platform::EventType;
     device::Status& st = device::Current();
@@ -259,6 +331,7 @@ void ResetSession() {
     s.keepScreenOn = false;
     s.keyboard = false;
     for (int i = 0; i < (int)Permission::Count; ++i) { s.rationale[i].clear(); s.results[i] = PermissionStatus::NotDetermined; }
+    s.opened = {};
     Desktop().ResetLogs();
 }
 

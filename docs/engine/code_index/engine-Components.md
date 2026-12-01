@@ -1377,19 +1377,19 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/UITouchScroll.hpp`
 
-- `UITouchScroll` struct, line 16: Finger drag-scrolling for Scroll Views and List Views: a finger that lands in
-- `UIMinTouchTargetDp` function, line 76: The smallest area a finger should have to hit, in dp (1/160 inch, Android's density-independent pixel; an iOS point is the same
-- `UIScreenPxPerDp` function, line 79: Screen pixels per dp on the screen now (UIPhysicalScale(160): UICanvas::Dpi() / 160 on a phone or tablet, 1:1 on a desktop).
-- `UITouchReachPx` function, line 83: The extra reach on each side (x, y), in screen pixels, for a control drawn 'drawnPx' big so a finger has at least 'minDp' of
-- `UITouchOtherTargetUnder` function, line 96: Is screen point 'sp' ('lp': mapped into the control's layout frame by UIControlPoint, whose rect is 'o', 'extent') within
-- `UITouchNear` function, line 98
-- `UITouchNearRect` function, line 113: The touch-target test for a widget with the usual rect fields: 'sp' is within its margin (see UITouchNear).
-- `UITouchOwner` struct, line 121: Which control holds each finger: a control whose own shape is under the finger wins it from one that only reaches it through
-- `UITouchOwners` function, line 122
-- `UIFindTouchOwner` function, line 123
-- `UIPruneTouchOwners` function, line 128: Forget fingers that are no longer on the screen (each control calls it; a few fingers, no allocation once warm).
-- `UITouchPress` struct, line 145: One finger pressing one control (a button, a toggle). Each control follows its own finger, so two thumbs press two buttons at
-- `UIWidgetPointer` struct, line 218: The pointer one widget follows this frame, the same for the mouse and a finger, so a widget's press / drag code is written
+- `UITouchScroll` struct, line 17: Finger drag-scrolling for Scroll Views and List Views: a finger that lands in
+- `UIMinTouchTargetDp` function, line 74: The smallest area a finger should have to hit, in dp (1/160 inch, Android's density-independent pixel; an iOS point is the same
+- `UIScreenPxPerDp` function, line 77: Screen pixels per dp on the screen now (UIPhysicalScale(160): UICanvas::Dpi() / 160 on a phone or tablet, 1:1 on a desktop).
+- `UITouchReachPx` function, line 81: The extra reach on each side (x, y), in screen pixels, for a control drawn 'drawnPx' big so a finger has at least 'minDp' of
+- `UITouchOtherTargetUnder` function, line 91: Is screen point 'sp' ('lp': mapped into the control's layout frame by UIControlPoint, whose rect is 'o', 'extent') within
+- `UITouchNear` function, line 93
+- `UITouchNearRect` function, line 108: The touch-target test for a widget with the usual rect fields: 'sp' is within its margin (see UITouchNear).
+- `UITouchOwner` struct, line 116: Which control holds each finger: a control whose own shape is under the finger wins it from one that only reaches it through
+- `UITouchOwners` function, line 117
+- `UIFindTouchOwner` function, line 118
+- `UIPruneTouchOwners` function, line 123: Forget fingers that are no longer on the screen (each control calls it; a few fingers, no allocation once warm).
+- `UITouchPress` struct, line 140: One finger pressing one control (a button, a toggle). Each control follows its own finger, so two thumbs press two buttons at
+- `UIWidgetPointer` struct, line 213: The pointer one widget follows this frame, the same for the mouse and a finger, so a widget's press / drag code is written
 
 ## `engine/include/okay/Components/UIVars.hpp`
 

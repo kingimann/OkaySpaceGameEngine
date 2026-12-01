@@ -718,7 +718,7 @@ bool WriteZipEntries(const std::string& zipPath, const std::vector<ZipInput>& en
     const std::uint32_t dosTime = (std::uint32_t)((tmv.tm_hour << 11) | (tmv.tm_min << 5) | (tmv.tm_sec / 2));
     const std::uint32_t dosDate = (std::uint32_t)((std::max(0, tmv.tm_year - 80) << 9) | ((tmv.tm_mon + 1) << 5) | tmv.tm_mday);
 
-    struct Central { std::string name; std::uint32_t crc, csize, usize, offset; std::uint16_t method; };
+    struct Central { std::string name; std::uint32_t crc, csize, usize, offset; std::uint16_t method; std::uint32_t mode; };
     std::vector<Central> dir;
     std::uint64_t pos = 0;
     ZipStats st;
@@ -739,6 +739,7 @@ bool WriteZipEntries(const std::string& zipPath, const std::vector<ZipInput>& en
         c.usize = (std::uint32_t)data.size();
         c.offset = (std::uint32_t)pos;
         c.method = 0;
+        c.mode = f.unixMode & 07777;
         std::vector<std::uint8_t> packed;
         if (compress && !data.empty() && !AlreadyCompressed(f.name)) {
             packed = ImageWrite::Deflate(d, data.size());
@@ -764,12 +765,14 @@ bool WriteZipEntries(const std::string& zipPath, const std::vector<ZipInput>& en
     std::string cd;
     for (const Central& c : dir) {
         Put32(cd, 0x02014b50);
-        Put16(cd, 20); Put16(cd, c.method == 8 ? 20 : 10);
+        // Version made by: the high byte 3 (Unix) when a mode is given, so the external attributes' high 16 bits are read as
+        // st_mode (a regular file, 0100000, plus the permissions) by unzip and Apple's installer (the zip APPNOTE, 4.4.2 / 4.4.15).
+        Put16(cd, c.mode ? (3u << 8) | 20u : 20u); Put16(cd, c.method == 8 ? 20 : 10);
         Put16(cd, 0x0800); Put16(cd, c.method);
         Put16(cd, dosTime); Put16(cd, dosDate);
         Put32(cd, c.crc); Put32(cd, c.csize); Put32(cd, c.usize);
         Put16(cd, (std::uint32_t)c.name.size()); Put16(cd, 0); Put16(cd, 0);
-        Put16(cd, 0); Put16(cd, 0); Put32(cd, 0);
+        Put16(cd, 0); Put16(cd, 0); Put32(cd, c.mode ? ((0100000u | c.mode) << 16) : 0u);
         Put32(cd, c.offset);
         cd += c.name;
     }
@@ -810,6 +813,7 @@ bool ReadZipDirectory(const std::string& zipPath, std::vector<ZipEntry>& out, st
         e.crc = Get32(z, p + 16);
         e.packed = Get32(z, p + 20);
         e.size = Get32(z, p + 24);
+        if ((Get16(z, p + 4) >> 8) == 3) e.unixMode = (Get32(z, p + 38) >> 16) & 07777;   // made by Unix: st_mode in the high half
         const std::uint32_t nl = Get16(z, p + 28), xl = Get16(z, p + 30), cl = Get16(z, p + 32);
         if (p + 46 + nl > z.size()) { if (error) *error = "bad entry name"; return false; }
         e.name = z.substr(p + 46, nl);

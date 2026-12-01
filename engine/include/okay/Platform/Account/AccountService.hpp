@@ -120,7 +120,8 @@ public:
     explicit AccountService(fs::path configDir, std::string serverUrl = {},
                             std::string apiKey = {}, Provider provider = Provider::Auto)
         : configDir_(std::move(configDir)), serverUrl_(std::move(serverUrl)),
-          apiKey_(std::move(apiKey)), provider_(Resolve(FromBackendConfig(provider, configDir_), serverUrl_, apiKey_)) {
+          apiKey_(std::move(apiKey)), provider_(Resolve(FromBackendConfig(provider, configDir_), serverUrl_, apiKey_)),
+          services_(okay::backend::LoadServices(configDir_)) {
         std::error_code ec;
         fs::create_directories(configDir_, ec);
         LoadSession();
@@ -395,11 +396,14 @@ public:
                 return ApiAnon(path, method, body, extra);
             });
     }
-    /// The Storage calls (OkayBackend, okay/Backend/Storage.hpp) through this account: requests go through Api and uploads
-    /// through ApiUpload, so they carry the signed-in token and send nothing when offline or signed out. Public addresses
-    /// are built from this account's server address.
-    okay::backend::supabase::Storage Storage() const {
-        return okay::backend::supabase::Storage(
+    /// The Storage calls (OkayBackend, okay/Backend/Storage.hpp) through this account, following the storage switch
+    /// (okay/Backend/Backend.hpp LoadServices; "supabase" unless config/backend.json, backend.json in the config folder or
+    /// OKAY_BACKEND_STORAGE says otherwise). Supabase: requests go through Api and uploads through ApiUpload, so they carry
+    /// the signed-in token and send nothing when offline or signed out; public addresses are built from this account's server
+    /// address. AWS (S3): public reads through the CDN, everything else signed by the server's presign function, asked through
+    /// Functions() with the signed-in token; this computer never holds an AWS key.
+    okay::backend::StorageSwitch Storage() const {
+        auto sb = std::make_shared<okay::backend::supabase::Storage>(
             serverUrl_,
             [this](const std::string& method, const std::string& path, const std::string& body, const std::string& extra) {
                 return Api(path, method, body, extra);
@@ -407,7 +411,17 @@ public:
             [this](const std::string& path, const std::string& file, const std::string& type, const std::string& extra) {
                 return ApiUpload(path, file, type, extra);
             });
+        std::shared_ptr<okay::backend::Storage> aws;
+        const okay::backend::ServiceMode mode = services_.Effective("storage");
+        if (mode != okay::backend::ServiceMode::Supabase) {
+            const std::string fn = services_.presignFunction;
+            auto presign = okay::backend::aws::FunctionPresigner([this, fn](const std::string& json) { return Functions().Invoke(fn, json, 30); });
+            aws = std::make_shared<okay::backend::aws::Storage>(services_.aws, okay::backend::aws::Signer::WithPresigner(presign), transport_);
+        }
+        return okay::backend::StorageSwitch(sb, aws, mode);
     }
+    /// The per-service switches in force (read once, when this account service was made).
+    const okay::backend::Services& BackendServices() const { return services_; }
     /// The Functions calls (OkayBackend, okay/Backend/Functions.hpp) through this account: through ApiTimed, so a call carries
     /// the signed-in token, sends nothing when offline or signed out, re-reads a newer saved token after a 401, and keeps its
     /// time limit.
@@ -689,6 +703,7 @@ private:
     std::string resetRedirect_;   // see SetResetRedirect
     std::string apiKey_;
     Provider    provider_;
+    okay::backend::Services services_;   // the per-service switches (the move to AWS); every one "supabase" unless configured
     mutable Session session_;   // mutable: Api() picks up a token refreshed by another instance
 
     fs::path SessionPath() const { return configDir_ / "session.txt"; }

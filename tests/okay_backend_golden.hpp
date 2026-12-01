@@ -24,6 +24,46 @@
 
 namespace golden {
 
+/// Write `s` to `p` (folders made first). Shared by the OkayBackend tests.
+inline void WriteText(const std::filesystem::path& p, const std::string& s) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << s;
+}
+/// Set an environment variable, or remove it when `value` is null.
+inline void SetEnv(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1); else unsetenv(name);
+#endif
+}
+/// A Storage listing in Supabase's JSON shape for the objects whose "<bucket>/<path>" key starts with `full` ("<bucket>/<folder>/"):
+/// one entry per name directly under it, folders with "id": null, files with their size (and, when `typed`, a mimetype and a
+/// 30 second cacheControl). `objects` is sorted by key, so names come out sorted. Fake stores of the AWS move tests use it.
+template <class Map>
+inline std::string StorageListing(const Map& objects, const std::string& full, std::size_t offset = 0, std::size_t limit = 1000,
+                                  bool typed = false) {
+    std::vector<std::string> names;
+    std::vector<std::string> rows;
+    for (const auto& kv : objects) {
+        if (kv.first.compare(0, full.size(), full) != 0) continue;
+        const std::string rest = kv.first.substr(full.size());
+        const std::size_t slash = rest.find('/');
+        const std::string n = slash == std::string::npos ? rest : rest.substr(0, slash);
+        if (!names.empty() && names.back() == n) continue;
+        names.push_back(n);
+        std::string row = "{\"name\":\"" + n + "\"";
+        if (slash != std::string::npos) row += ",\"id\":null}";
+        else row += ",\"id\":\"i\",\"metadata\":{\"size\":" + std::to_string(kv.second.size()) +
+                    (typed ? ",\"mimetype\":\"text/plain\",\"cacheControl\":\"max-age=30\"" : "") + "}}";
+        rows.push_back(row);
+    }
+    std::string body = "[";
+    for (std::size_t i = offset; i < rows.size() && i < offset + limit; ++i) body += (i > offset ? "," : "") + rows[i];
+    return body + "]";
+}
+
 inline const char* const kUrl = "https://backend.example.test/";   // trailing slash on purpose: every flow must drop it
 inline const char* const kKey = "test-publishable-key-0000";
 inline const long long kFuture = 4102444800LL;   // 2100-01-01 (long long: `long` is 32 bits on Windows and cut this to 1909)

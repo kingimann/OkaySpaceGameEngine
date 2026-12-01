@@ -317,6 +317,7 @@ upload() {
     [ "$code" != 000 ] || die "upload of $2 failed (the server could not be reached)"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(head -c 400 "$RESP")"
     echo "  uploaded $2 ($(( $(stat -c %s "$1") / 1024 )) KB)"
+    okay_s3_mirror "$1" "$BUCKET/$2" "$3" "$4"   # (the move to AWS: the same file to S3 when its keys are set; storage-bucket.sh)
 }
 
 # The installer goes FIRST: it is the one file that may be over the project's upload limit. When it is over MAX_MB the bucket's own limit is
@@ -332,6 +333,7 @@ if [ -n "${SRC[OkaySpace-Setup.exe]:-}" ]; then
     code="$(send "${SRC[OkaySpace-Setup.exe]}" "$AREA/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600 0)"
     if [ "$code" = 200 ]; then
         echo "  uploaded $AREA/v$VER/OkaySpace-Setup.exe ($((sz / 1024)) KB)"
+        okay_s3_mirror "${SRC[OkaySpace-Setup.exe]}" "$BUCKET/$AREA/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600
     else
         note "(the server answered $code: $(head -c 200 "$RESP"))"
         okay_installer_refused_note OkaySpace-Setup.exe "$sz"
@@ -387,8 +389,12 @@ for v in $OLD; do
     [ "${#paths[@]}" -gt 0 ] || continue
     body="$(printf '%s\n' "${paths[@]}" | python3 -c 'import sys, json; print(json.dumps({"prefixes": [l.strip() for l in sys.stdin if l.strip()]}))')"
     code=$(curl -sS -o "$RESP" -w '%{http_code}' -X DELETE "$API/object/$BUCKET" "${AUTH[@]}" -H "Content-Type: application/json" -d "$body") || code=000
-    if [ "$code" = 200 ]; then echo "  removed old test build v$v"; else note "WARNING: could not remove old test build v$v ($code); it stays until the next publish"; fi
+    if [ "$code" = 200 ]; then
+        echo "  removed old test build v$v"
+        s3keys=(); for f in "${paths[@]}"; do s3keys+=("$BUCKET/$f"); done; okay_s3_remove "${s3keys[@]}"
+    else note "WARNING: could not remove old test build v$v ($code); it stays until the next publish"; fi
 done
+okay_s3_summary
 
 echo "Done: test build v$VER ($TITLE). Launchers with 'Get test builds' on will see it at $PUBLIC/$AREA/versions.json"
 # In a GitHub job, say it in plain words on the run page too (the text is made, and the note escaped, by dev_index.py).

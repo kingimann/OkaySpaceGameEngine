@@ -24,5 +24,7 @@ int okay_capi_c_check(void) {
     okay_string_free(answer);
     if (okay_engine_step(e, 0.016f) != 1) ok = 0;
     okay_engine_destroy(e);
+    /* The account part in C: a null account is never ready to delete. */
+    if (okay_account_delete_ready(0, "a", "b", 1) != 0) ok = 0;
     return ok;
 }

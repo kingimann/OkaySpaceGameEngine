@@ -84,10 +84,11 @@ fn headless_program_lists_everything() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}\n{}", text, String::from_utf8_lossy(&out.stderr));
     print!("{}", text);
-    assert!(text.contains("Library (1):\n  - Starfall [0 plays]"), "{}", text);
+    assert!(text.contains("Sections: Home, Games, Projects, Editor, Profile"), "{}", text);
+    assert!(text.contains("Games (1):\n  - Starfall [0 plays]"), "{}", text);
     assert!(text.contains("Projects (1):\n  - Moss (v2.900.0)"), "{}", text);
-    assert!(text.contains("Versions (1):\n  - 2.899.0"), "{}", text);
-    assert!(text.contains("News (2):\n  - Faster start (What's new in v2.910.0)"), "{}", text);
+    assert!(text.contains("This device: versions (1):\n  - 2.899.0"), "{}", text);
+    assert!(text.contains("Home: news (2):\n  - Faster start (What's new in v2.910.0)"), "{}", text);
     let bad = Command::new(env!("CARGO_BIN_EXE_okay-launcher")).arg("--page").arg("store").output().unwrap();
     assert_eq!(bad.status.code(), Some(2));
     let _ = fs::remove_dir_all(&dir);

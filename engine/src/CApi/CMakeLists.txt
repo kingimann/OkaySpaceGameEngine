@@ -1,7 +1,9 @@
 # Engine C interface (okay/CApi/okay.h, docs/feature_map/41-build-tools-infra.md 41.17): one static library, okay_c, that
 # other languages link to run on the engine (the Rust library in rust/ is the first user). On in every build that has its
 # parts (rule 17): the engine, OkayUI's software painter and OkayInstaller's core (Verify files and the Versions page use it).
-if(NOT TARGET okay_engine OR NOT TARGET okay_ui_soft OR NOT TARGET okayinstall_core)
+# In the browser (Emscripten, OKAY_BUILD_WEB_APP) there are no installs: OkayInstaller's core is not built there, and the
+# Versions page, Verify files and the download queue answer "not on this device" (Launcher.cpp, OKAY_CAPI_NO_INSTALLS).
+if(NOT TARGET okay_engine OR NOT TARGET okay_ui_soft OR (NOT TARGET okayinstall_core AND NOT EMSCRIPTEN))
     message(STATUS "Engine C interface (okay_c): not built, it needs okay_engine, okay_ui_soft and okayinstall_core in the build")
     return()
 endif()
@@ -12,6 +14,7 @@ add_library(okay_c STATIC
     Ui.cpp          # a window drawn by OkayUI
     Editor.cpp      # okay_editor_open: the editor's state and Automation host, no window
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
+    Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
     # The editor's ImGui-free state and Automation commands, as the okay command line builds them for `okay mcp --headless`:
     ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp
@@ -27,11 +30,17 @@ add_library(okay_c STATIC
     ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
     ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp
-    ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp
-    ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp
-    ${CMAKE_SOURCE_DIR}/launcher/VersionsInstall.cpp
-    ${CMAKE_SOURCE_DIR}/launcher/VersionsNet.cpp
-    ${CMAKE_SOURCE_DIR}/launcher/InstallVerify.cpp)
+    ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+if(NOT EMSCRIPTEN)   # installed versions and Verify files: a desktop's (OkayInstaller's core)
+    target_sources(okay_c PRIVATE
+        ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp
+        ${CMAKE_SOURCE_DIR}/launcher/VersionsInstall.cpp
+        ${CMAKE_SOURCE_DIR}/launcher/VersionsNet.cpp
+        ${CMAKE_SOURCE_DIR}/launcher/InstallVerify.cpp)
+    target_link_libraries(okay_c PUBLIC okayinstall_core)
+else()
+    target_compile_definitions(okay_c PRIVATE OKAY_CAPI_NO_INSTALLS=1)
+endif()
 target_include_directories(okay_c PUBLIC ${CMAKE_SOURCE_DIR}/engine/include)
 target_include_directories(okay_c BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's (shared/CoverArt is in those names)
 target_include_directories(okay_c PRIVATE
@@ -41,7 +50,7 @@ target_include_directories(okay_c PRIVATE
     ${CMAKE_SOURCE_DIR}/tools/okay-cli
     ${CMAKE_SOURCE_DIR}/engine/src/Render)   # InstallVerify.cpp's zip reader uses the engine's inflate header there
 target_compile_features(okay_c PUBLIC cxx_std_17)
-target_link_libraries(okay_c PUBLIC okay::engine okay_ui_soft okay_ui okayinstall_core okay::crypto)
+target_link_libraries(okay_c PUBLIC okay::engine okay_ui_soft okay_ui okay::crypto)
 find_package(Threads)
 if(TARGET Threads::Threads)
     target_link_libraries(okay_c PUBLIC Threads::Threads)

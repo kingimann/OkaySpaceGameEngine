@@ -9,14 +9,16 @@
 
 pub mod ffi;
 
+mod account;
 mod engine;
 mod launcher;
 pub mod launcher_app;
 mod ui;
 
+pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
 pub use engine::{json_string, Answer, Engine};
 pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
-pub use ui::{Frame, Ui};
+pub use ui::{Frame, TextBox, Ui};
 
 use std::ffi::{CStr, CString};
 use std::fmt;

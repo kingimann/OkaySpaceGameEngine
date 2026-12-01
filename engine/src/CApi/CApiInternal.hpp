@@ -7,11 +7,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <string>
 
 namespace okay { class Scene; }
 namespace okay::automation { class Host; }
+namespace okay::account { class AccountService; }
 
 namespace okay::capi {
 
@@ -33,6 +35,14 @@ struct SceneSource {
 void RegisterEditorCommandsOnce();
 /// An engine over `source` (desc as okay_engine_create takes it); null with the last error set when its window failed.
 okay_engine* EngineOver(std::unique_ptr<SceneSource> source, const okay_engine_desc* desc);
+
+/// The data folder a call names (`dataDir`), or with none the one the launcher and OkayConsole share, found from this program's
+/// folder (okaylink::SharedDataFolder; Launcher.cpp).
+std::filesystem::path DataFolder(const char* dataDir);
+/// The account service for a data folder, on the launcher's account server (account_server.txt / account_apikey.txt there,
+/// else the one built in) with the saved sign-in in `configDir` (empty = okay::account::DefaultConfigDir). Account.cpp.
+std::unique_ptr<okay::account::AccountService> OpenAccountService(const std::filesystem::path& dataDir,
+                                                                  const std::filesystem::path& configDir);
 
 /// The text okay_last_error returns.
 std::string& LastError();

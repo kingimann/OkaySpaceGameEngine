@@ -16,8 +16,8 @@
 #if !defined(OKAY_CAPI_NO_INSTALLS)
 #include "InstallVerify.hpp"
 #include "VersionsManager.hpp"
-#include "JoinPlan.hpp"        // which game a join link starts (the launcher's rule)
 #endif
+#include "JoinPlan.hpp"        // which game a join link starts (the launcher's rule; phones refuse joining, but the link is still checked)
 #include "NewsFeed.hpp"
 #include "Process.hpp"
 #include "ProgramLink.hpp"

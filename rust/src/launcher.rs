@@ -26,6 +26,8 @@ pub struct Project {
     pub scene: String,
     /// The editor version it was saved with ("" = not recorded).
     pub version: String,
+    /// The project's folder (what [`crate::Engine::editor`] opens).
+    pub dir: String,
 }
 
 /// An installed editor version.
@@ -58,7 +60,7 @@ pub struct Launcher {
     ptr: *mut ffi::okay_launcher,
 }
 
-fn list<T, I: Default>(n: c_int, mut get: impl FnMut(c_int, &mut I) -> c_int, mut map: impl FnMut(&I) -> T) -> Vec<T> {
+pub(crate) fn list<T, I: Default>(n: c_int, mut get: impl FnMut(c_int, &mut I) -> c_int, mut map: impl FnMut(&I) -> T) -> Vec<T> {
     let mut out = Vec::with_capacity(n.max(0) as usize);
     for i in 0..n.max(0) {
         let mut info = I::default();
@@ -79,6 +81,7 @@ macro_rules! zeroed_default {
         }
     )*};
 }
+pub(crate) use zeroed_default;
 zeroed_default!(ffi::okay_game_info, ffi::okay_project_info, ffi::okay_version_info, ffi::okay_news_info, ffi::okay_download_info);
 
 impl Launcher {
@@ -132,7 +135,7 @@ impl Launcher {
         list(
             unsafe { ffi::okay_launcher_project_count(p) },
             |i, o| unsafe { ffi::okay_launcher_project(p, i, o) },
-            |x: &ffi::okay_project_info| Project { name: text(x.name), scene: text(x.scene), version: text(x.version) },
+            |x: &ffi::okay_project_info| Project { name: text(x.name), scene: text(x.scene), version: text(x.version), dir: text(x.dir) },
         )
     }
     /// Open project `index` in the editor beside the launcher.

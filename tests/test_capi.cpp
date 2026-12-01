@@ -1,7 +1,8 @@
 // The Engine C interface (okay/CApi/okay.h, engine/src/CApi): every call through the C header only, as a C or Rust program
 // makes them. The engine headless (a scene file loaded, objects and transforms read and changed through Automation, keys fed
 // and read, the frame loop, a picture), the editor's state through okay_editor_open (object.create, undo, redo, scene.save),
-// the JSON readers, the launcher's data on a temporary folder (an exported game played with a stand-in player and the play
+// the JSON readers, the account against a fake server (sign-in, profile, a friend request, notifications, deleting),
+// the launcher's data on a temporary folder (an exported game played with a stand-in player and the play
 // recorded, a project, an installed version checked by Verify files and found changed, news, launcher.cfg settings kept line
 // by line, the download queue), the touch feed, and the header compiled as C. No window is opened (the OkayUI part is run
 // by the Rust launcher's screenshots under Xvfb, not here).
@@ -294,6 +295,106 @@ void TestLauncher(const fs::path& tmp) {
 }
 
 
+// ---- the account, against a fake server (okay_account_set_http: no request leaves the process) ----------------------
+struct FakeServer {
+    int calls = 0;
+    std::string lastPatch, lastDeleteBody, deleteAnswer = "404";
+    bool accepted = false;
+};
+const char* const kToken = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1LW1lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.sig";   // sub u-me, expires in 2100
+
+void Answer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    FakeServer& s = *static_cast<FakeServer*>(user);
+    ++s.calls;
+    const std::string m = method, u = url, b = body ? body : "";
+    (void)headers;
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    if (u.find("/auth/v1/token?grant_type=password") != std::string::npos) {
+        if (b.find("\"password\":\"pw-123\"") == std::string::npos) return say(400, "{\"error_description\":\"Invalid login credentials\"}");
+        return say(200, std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}");
+    }
+    if (u.find("/functions/v1/delete-account") != std::string::npos) {
+        s.lastDeleteBody = b;
+        return s.deleteAnswer == "ok" ? say(200, "{\"ok\":true}") : say(404, "{}");
+    }
+    if (u.find("/rest/v1/friendships") != std::string::npos) {
+        if (m == "PATCH") { s.accepted = u.find("id=eq.7") != std::string::npos; return say(204, ""); }
+        return say(200, std::string("[{\"id\":7,\"requester\":\"u-sam\",\"addressee\":\"u-me\",\"status\":\"") + (s.accepted ? "accepted" : "pending") + "\"}]");
+    }
+    if (u.find("/rest/v1/game_invites") != std::string::npos) return say(200, "[]");
+    if (u.find("/rest/v1/profiles") != std::string::npos) {
+        if (m == "PATCH") { s.lastPatch = b; return say(204, ""); }
+        if (m == "POST") return say(201, "");
+        if (u.find("select=id&") != std::string::npos) return say(200, u.find("username=eq.maya") != std::string::npos ? "[{\"id\":\"u-me\"}]" : "[]");
+        if (u.find("id=eq.u-me") != std::string::npos) return say(200, "[{\"username\":\"maya\",\"friend_code\":\"MAYA42\",\"display_name\":\"Maya\",\"bio\":\"Hi\",\"avatar_url\":\"\"}]");
+        if (u.find("id=eq.u-sam") != std::string::npos) return say(200, "[{\"username\":\"sam\",\"display_name\":\"Sam\"}]");
+        return say(200, "[]");
+    }
+    // anything else: no answer (the server was not reached)
+}
+
+void TestAccount(const fs::path& tmp) {
+    RUN_SUITE("account: sign-in, profile, a friend request accepted, notifications, deleting (fake server)");
+    const fs::path data = tmp / "account", config = data / "config";
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    CHECK(okay_account_open((tmp / "nowhere").string().c_str(), nullptr) == nullptr);
+    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    CHECK(a != nullptr);
+    if (!a) return;
+    FakeServer srv;
+    CHECK(okay_account_set_http(a, &Answer, &srv) == OKAY_OK);
+    CHECK(okay_account_online(a) == 1 && okay_account_signed_in(a) == 0 && std::string(okay_account_username(a)).empty());
+    okay_profile_info p{};
+    CHECK(okay_account_profile(a, &p) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_sign_in(a, "maya@example.com", "wrong-pw") == OKAY_ERR);
+    CHECK(std::string(okay_account_message(a)).find("Invalid login credentials") != std::string::npos);
+    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+    CHECK(okay_account_signed_in(a) == 1 && std::string(okay_account_username(a)) == "maya");
+    CHECK(fs::exists(config / "session.txt"));
+
+    CHECK(okay_account_profile(a, &p) == OKAY_OK);
+    CHECK(std::string(p.display_name) == "Maya" && std::string(p.bio) == "Hi" && std::string(p.friend_code) == "MAYA42");
+    CHECK(okay_account_set_profile(a, nullptr, "Builds moss games", nullptr) == OKAY_OK);
+    CHECK(srv.lastPatch.find("\"bio\":\"Builds moss games\"") != std::string::npos && srv.lastPatch.find("display_name") == std::string::npos);
+
+    CHECK(okay_account_friends_refresh(a) == OKAY_OK);
+    CHECK(okay_account_friend_count(a) == 1);
+    okay_friend_info fr{};
+    CHECK(okay_account_friend(a, 0, &fr) == OKAY_OK && fr.pending == 1 && fr.incoming == 1 && fr.row == 7 && std::string(fr.name) == "Sam");
+    CHECK(okay_account_friend(a, 1, &fr) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_invites_refresh(a) == OKAY_OK && okay_account_invite_count(a) == 0);
+    CHECK(okay_account_notifications_refresh(a) == OKAY_OK);
+    CHECK(okay_account_notification_count(a) == 1);
+    okay_notification_info n{};
+    CHECK(okay_account_notification(a, 0, &n) == OKAY_OK && std::string(n.key) == "friend-requests" && n.read == 0);
+    CHECK(Read(data / "notifications.cfg").find("1 person wants to be your friend.") != std::string::npos);
+    CHECK(okay_account_notification_read(a, "friend-requests") == OKAY_OK);
+    CHECK(okay_account_notification(a, 0, &n) == OKAY_OK && n.read == 1);
+    CHECK(okay_account_friend_accept(a, 7) == OKAY_OK && srv.accepted);
+    CHECK(okay_account_friends_refresh(a) == OKAY_OK && okay_account_friend(a, 0, &fr) == OKAY_OK && fr.pending == 0);
+    CHECK(okay_account_notifications_refresh(a) == OKAY_OK && okay_account_notification_count(a) == 0);
+
+    // Deleting: refused until confirmed (nothing sent), a server without the function, then the real thing.
+    const int before = srv.calls;
+    CHECK(okay_account_delete_ready(a, "maya", "pw-123", 0) == 0);
+    CHECK(okay_account_delete_ready(a, " MAYA ", "pw-123", 1) == 1);
+    CHECK(okay_account_delete(a, "sam", "pw-123", 1) == OKAY_ERR_REFUSED && srv.calls == before);
+    CHECK(okay_account_delete(a, "maya", "pw-123", 1) == OKAY_ERR);
+    CHECK(std::string(okay_account_message(a)).find("not set up on this server") != std::string::npos);
+    CHECK(srv.lastDeleteBody.find("\"confirm_username\":\"maya\"") != std::string::npos && okay_account_signed_in(a) == 1);
+    srv.deleteAnswer = "ok";
+    CHECK(okay_account_delete(a, "maya", "pw-123", 1) == OKAY_OK);
+    CHECK(okay_account_signed_in(a) == 0 && !fs::exists(config / "session.txt"));
+
+    // No function: the network again (nothing answers here, so a sign-in says it could not reach the server).
+    CHECK(okay_account_set_http(a, nullptr, nullptr) == OKAY_OK);
+    CHECK(okay_account_sign_out(a) == OKAY_OK);
+    okay_account_close(a);
+    okay_account_close(nullptr);
+    okay_http_reply_set(nullptr, 200, "x", 1);
+}
+
 void TestTouch() {
     RUN_SUITE("OkayUI host: a finger is the left button (a tap clicks), a drag scrolls, a second finger is ignored");
     okayuihost::platform::EventCollector c;
@@ -329,6 +430,7 @@ int main() {
     TestEngine(tmp);
     TestEditor(tmp);
     TestLauncher(tmp);
+    TestAccount(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

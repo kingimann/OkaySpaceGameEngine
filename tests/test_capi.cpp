@@ -347,7 +347,7 @@ void TestAccount(const fs::path& tmp) {
     CHECK(okay_account_online(a) == 1 && okay_account_signed_in(a) == 0 && std::string(okay_account_username(a)).empty());
     okay_profile_info p{};
     CHECK(okay_account_profile(a, &p) == OKAY_ERR_REFUSED);
-    CHECK(okay_account_sign_in(a, "maya@example.com", "wrong") == OKAY_ERR);
+    CHECK(okay_account_sign_in(a, "maya@example.com", "wrong-pw") == OKAY_ERR);
     CHECK(std::string(okay_account_message(a)).find("Invalid login credentials") != std::string::npos);
     CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
     CHECK(okay_account_signed_in(a) == 1 && std::string(okay_account_username(a)) == "maya");

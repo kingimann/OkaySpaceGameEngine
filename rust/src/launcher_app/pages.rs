@@ -8,7 +8,26 @@ use super::{break_path, play_line, App, MARGIN, TOUCH};
 use crate::Frame;
 use std::path::PathBuf;
 
+/// Accept and Decline side by side, each `w` wide: Some(true) / Some(false) on the frame one was pressed.
+fn accept_or_decline(f: &mut Frame, w: f32) -> Option<bool> {
+    let mut r = None;
+    if f.button_sized("Accept", w, TOUCH) {
+        r = Some(true);
+    }
+    f.same_line();
+    if f.button_sized("Decline", w, TOUCH) {
+        r = Some(false);
+    }
+    r
+}
+
 impl App {
+    /// The width of each of `n` buttons side by side across the page's column (its scroll bar and the gaps left out).
+    fn split(&self, n: usize) -> f32 {
+        let n = n.max(1) as f32;
+        ((self.column - 22.0 - (n - 1.0) * 10.0) / n).floor().max(60.0)
+    }
+
     /// The height of a game's picture: wide and short on a phone, a fixed band on a PC.
     fn art_height(&self, f: &Frame) -> f32 {
         if self.phone {
@@ -38,6 +57,7 @@ impl App {
         let who = self.account.as_ref().filter(|a| a.signed_in()).map(|a| a.username());
         match who {
             Some(u) => {
+                self.refresh_social();
                 if f.card("##who", &format!("Signed in as {}", u), None, None, 0.0, Some("Your profile")) {
                     self.open(ProfilePage::Main);
                 }
@@ -56,7 +76,14 @@ impl App {
                 }
             }
             None => {
-                if f.card("##who", "Not signed in", Some("Sign in to see your friends, invites and notifications."), None, 0.0, Some("Sign in")) {
+                if f.card(
+                    "##who",
+                    "Not signed in",
+                    Some("Sign in to see your friends, invites and notifications."),
+                    None,
+                    0.0,
+                    Some("Sign in"),
+                ) {
                     self.open(ProfilePage::Main);
                 }
             }
@@ -178,13 +205,12 @@ impl App {
         );
         f.card("##scene", &title, Some(&line), None, 0.0, None);
         // The tools: four buttons across the column.
-        let w = f.width.min(760.0);
-        let bw = ((w - 2.0 * MARGIN - 3.0 * 8.0) / 4.0).floor().max(60.0);
-        if f.button_sized(if self.editor.can_undo { "Undo" } else { "(Undo)" }, bw, TOUCH) {
+        let bw = self.split(4);
+        if f.button_sized("Undo", bw, TOUCH) {
             self.editor.undo();
         }
         f.same_line();
-        if f.button_sized(if self.editor.can_redo { "Redo" } else { "(Redo)" }, bw, TOUCH) {
+        if f.button_sized("Redo", bw, TOUCH) {
             self.editor.redo();
         }
         f.same_line();
@@ -198,7 +224,7 @@ impl App {
         if self.adding {
             f.spacing(6.0);
             f.text_dim("Add an object:");
-            let kw = ((w - 2.0 * MARGIN - 2.0 * 8.0) / 3.0).floor().max(60.0);
+            let kw = self.split(3);
             for (i, (kind, label)) in ADD_KINDS.iter().enumerate() {
                 if i % 3 != 0 {
                     f.same_line();
@@ -339,11 +365,9 @@ impl App {
         }
         let username = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
         let (name, bio, code) = match &self.profile.loaded {
-            Some(p) => (
-                if p.display_name.is_empty() { username.clone() } else { p.display_name.clone() },
-                p.bio.clone(),
-                p.friend_code.clone(),
-            ),
+            Some(p) => {
+                (if p.display_name.is_empty() { username.clone() } else { p.display_name.clone() }, p.bio.clone(), p.friend_code.clone())
+            }
             None => (username.clone(), String::new(), String::new()),
         };
         let mut line = format!("@{}", username);
@@ -366,7 +390,11 @@ impl App {
             "{} friend{}{}",
             friends,
             if friends == 1 { "" } else { "s" },
-            if requests > 0 { format!(" \u{b7} {} request{} waiting", requests, if requests == 1 { "" } else { "s" }) } else { String::new() }
+            if requests > 0 {
+                format!(" \u{b7} {} request{} waiting", requests, if requests == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            }
         );
         if f.card("##friends", "Friends and invites", Some(&fl), None, 0.0, Some("Friends")) {
             self.open(ProfilePage::Friends);
@@ -451,16 +479,15 @@ impl App {
             f.spacing(4.0);
         }
         let mut action: Option<(i64, bool)> = None;
+        let half = self.split(2);
         for (row, name) in &incoming {
-            if f.card(&format!("##req{}", row), name, Some("Wants to be your friend"), None, 0.0, Some("Accept")) {
-                action = Some((*row, true));
-            }
+            f.card(&format!("##req{}", row), name, Some("Wants to be your friend"), None, 0.0, None);
             f.with_id(*row as i32, |f| {
-                if f.button_sized("Decline", -1.0, 44.0) {
-                    action = Some((*row, false));
+                if let Some(yes) = accept_or_decline(f, half) {
+                    action = Some((*row, yes));
                 }
             });
-            f.spacing(8.0);
+            f.spacing(10.0);
         }
         // Invites.
         let invites = self.social.invites.clone();
@@ -470,17 +497,14 @@ impl App {
         }
         let mut answer: Option<(i64, bool)> = None;
         for v in &invites {
-            let pressed = f.card(&format!("##inv{}", v.id), &v.text, Some(&v.sub), None, 0.0, if v.can_accept { Some("Accept") } else { None });
-            if pressed {
-                answer = Some((v.id, true));
-            }
+            f.card(&format!("##inv{}", v.id), &v.text, Some(&v.sub), None, 0.0, None);
             if v.can_accept {
-                f.with_id(v.id as i32, |f| {
-                    if f.button_sized("Decline", -1.0, 44.0) {
-                        answer = Some((v.id, false));
+                f.with_id(1_000_000 + v.id as i32, |f| {
+                    if let Some(yes) = accept_or_decline(f, half) {
+                        answer = Some((v.id, yes));
                     }
                 });
-                f.spacing(8.0);
+                f.spacing(10.0);
             }
         }
         // Friends.
@@ -529,8 +553,7 @@ impl App {
             }
         }
         if !notes.is_empty() {
-            let w = f.width.min(760.0);
-            let bw = ((w - 2.0 * MARGIN - 8.0) / 2.0).floor().max(80.0);
+            let bw = self.split(2);
             if f.button_sized("Mark all read", bw, TOUCH) {
                 if let Some(a) = self.account.as_mut() {
                     self.social.mark_all_read(a);
@@ -623,7 +646,7 @@ impl App {
         f.card(
             "##warn",
             "This deletes your account and everything in it",
-            Some("Your profile, friends, messages, cloud saves and published items are removed from the server. It cannot be undone."),
+            Some("Your profile, friends, messages, cloud saves, uploads and sign-in are removed from the server. It cannot be undone."),
             None,
             0.0,
             None,
@@ -649,9 +672,14 @@ impl App {
         let dir = self.launcher.data_dir().display().to_string();
         let per_line = (((f.width.min(760.0) - 2.0 * MARGIN - 40.0) / 7.5) as usize).max(20);
         let (title, line) = match self.device {
-            Device::Web => ("OkaySpace, browser test version", "The same app as on a phone and a computer, built for the browser. It updates by itself when changes are made."),
+            Device::Web => (
+                "OkaySpace, browser test version",
+                "The same app as on a phone and a computer, built for the browser. It updates by itself when changes are made.",
+            ),
             Device::Phone => ("OkaySpace", "The OkaySpace app: your games, projects, the editor and your account."),
-            Device::Desktop => ("OkaySpace, Rust app", "The same library, projects and account as the OkaySpace launcher, through its own code."),
+            Device::Desktop => {
+                ("OkaySpace, Rust app", "The same library, projects and account as the OkaySpace launcher, through its own code.")
+            }
         };
         f.card("##app", title, Some(line), None, 0.0, None);
         f.card("##data", "Data folder", Some(&break_path(&dir, per_line)), None, 0.0, None);

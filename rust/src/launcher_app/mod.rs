@@ -176,6 +176,8 @@ pub struct App {
     editor: EditorView,
     /// The add-object choices are shown.
     adding: bool,
+    /// The width of the page's column this frame (buttons side by side are split from it).
+    column: f32,
     status: String,
 }
 
@@ -203,6 +205,7 @@ impl App {
             delete: DeleteForm::default(),
             editor: EditorView::default(),
             adding: false,
+            column: 358.0,
             status: String::new(),
         };
         if let Some(a) = app.account.as_mut() {
@@ -243,6 +246,7 @@ impl App {
         let mut go_to = None;
         if self.phone {
             let tabs_h = 72.0f32;
+            self.column = w - 2.0 * MARGIN;
             f.panel("##page", 0.0, 0.0, w, h - tabs_h, false, |f| {
                 f.indent(MARGIN);
                 f.spacing(14.0);
@@ -257,6 +261,7 @@ impl App {
             });
         } else {
             let side = 220.0f32;
+            self.column = (w - side - 48.0).min(760.0);
             f.panel("##side", 0.0, 0.0, side, h, true, |f| {
                 f.indent(MARGIN);
                 f.spacing(14.0);

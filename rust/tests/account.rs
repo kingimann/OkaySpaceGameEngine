@@ -212,7 +212,7 @@ fn sign_in_states_and_the_saved_session() {
     assert!(fx.server.borrow().log.is_empty(), "nothing is sent for an empty form");
 
     form.email.set("maya@example.com");
-    form.password.set("wrong");
+    form.password.set("wrong-pw");
     assert!(form.can_submit());
     match form.submit(&mut a) {
         SignInState::Failed(why) => assert!(why.contains("Invalid login credentials"), "{}", why),

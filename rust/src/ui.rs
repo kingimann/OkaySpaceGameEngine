@@ -203,7 +203,9 @@ impl Frame {
     pub fn input(&mut self, id: &str, hint: &str, b: &mut TextBox, password: bool) -> bool {
         let (i, h) = (cstr(id), cstr(hint));
         let flags = if password { ffi::OKAY_UI_INPUT_PASSWORD } else { 0 };
-        unsafe { ffi::okay_ui_input(i.as_ptr(), h.as_ptr(), b.buf.as_mut_ptr() as *mut std::os::raw::c_char, b.buf.len() as c_int, flags) == 1 }
+        unsafe {
+            ffi::okay_ui_input(i.as_ptr(), h.as_ptr(), b.buf.as_mut_ptr() as *mut std::os::raw::c_char, b.buf.len() as c_int, flags) == 1
+        }
     }
     /// A row that can be selected, the column's width and `h` high, its text moved `indent` right. True when pressed.
     pub fn row(&mut self, label: &str, selected: bool, indent: f32, h: f32) -> bool {

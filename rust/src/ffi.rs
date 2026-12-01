@@ -258,12 +258,7 @@ extern "C" {
     pub fn okay_account_notification(a: *mut okay_account, index: c_int, out: *mut okay_notification_info) -> c_int;
     pub fn okay_account_notification_read(a: *mut okay_account, key: *const c_char) -> c_int;
     pub fn okay_account_notification_clear(a: *mut okay_account, key: *const c_char) -> c_int;
-    pub fn okay_account_delete_ready(
-        a: *mut okay_account,
-        typed: *const c_char,
-        password: *const c_char,
-        understood: c_int,
-    ) -> c_int;
+    pub fn okay_account_delete_ready(a: *mut okay_account, typed: *const c_char, password: *const c_char, understood: c_int) -> c_int;
     pub fn okay_account_delete(a: *mut okay_account, typed: *const c_char, password: *const c_char, understood: c_int) -> c_int;
     pub fn okay_account_set_http(a: *mut okay_account, f: okay_http_fn, user: *mut c_void) -> c_int;
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);

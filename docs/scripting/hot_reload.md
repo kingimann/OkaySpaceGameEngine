@@ -1,10 +1,12 @@
 # Script hot reload
 
-> **Status (2026-11-30):** written and syntax-checked (Linux and MinGW); its test `script_debug_reload` was NOT built or run yet.
+> **Status (2026-12-01, branch `claude/okay-api`, the five scripting branches combined):** built and run on Linux:
+> `script_debug_reload` passes, and `lua_js_debug` and `csharp_script` cover the other languages' hot reload. Not run
+> on Windows; the editor's save-during-Play was not clicked in a window.
 
 > **What this is:** while the game runs, a saved script is compiled again and swapped into every object that runs it. The
 > objects keep their values. A version that does not compile leaves the old one running and says why.
-> **Last checked:** 2026-11-30 (branch `claude2/script-tools-1`).
+> **Last checked:** 2026-12-01 (branch `claude/okay-api`).
 
 ## Using it
 

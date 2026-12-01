@@ -35,15 +35,18 @@ bool VisualScriptApp::Impl::takeLoaded() {
     return true;
 }
 
+// At most this many blocks built or checked a frame, so a large graph always shows its bar for a few frames on a fast PC.
+constexpr std::size_t kBlocksPerFrame = 500;
+
 void VisualScriptApp::Impl::pumpWork(double budgetMs) {
     if (loadJob) {
-        if (!loadJob->Pump(budgetMs)) {
+        if (!loadJob->Pump(budgetMs, kBlocksPerFrame)) {
             if (loadJob->Done()) takeLoaded();
             else loadJob.reset();   // cancelled
         }
     }
     if (checkJob) {
-        if (!checkJob->Pump(budgetMs) && checkJob->Done()) {
+        if (!checkJob->Pump(budgetMs, kBlocksPerFrame) && checkJob->Done()) {
             vsed::VsEditState& s = st();
             const std::string key = vsed::VsCheckKey(s.g.toText());
             if (key == checkJobKey) {   // still the graph it checked: these are its problems

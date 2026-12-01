@@ -1,11 +1,13 @@
 # Debugging scripts
 
-> **Status (2026-11-30):** the interface, the editor side and the tests are written. Syntax-checked (Linux and MinGW);
-> the tests were NOT built or run (the machine was too slow). No language reports to the debugger yet.
+> **Status (2026-12-01, branch `claude/okay-api`, the five scripting branches combined):** OkayScript, C#, Lua and
+> JavaScript report to the debugger. Run on Linux: `script_debug_reload`, `lua_js_debug`, `csharp_script` (debugger
+> part), `okayui_script_ide_app` (the panel's data). The editor's stops were not clicked in a real window; nothing run
+> on Windows.
 
 > **What this is:** the script debugger: breakpoints, stepping, the call stack, locals and watches, for every script language
 > (OkayScript, C#, Lua, JavaScript) through one interface, and the bridge to the visual-script debugger.
-> **Last checked:** 2026-11-30 (branch `claude2/script-tools-1`).
+> **Last checked:** 2026-12-01 (branch `claude/okay-api`).
 
 ## Using it in the editor
 

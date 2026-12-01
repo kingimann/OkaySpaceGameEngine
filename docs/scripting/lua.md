@@ -1,10 +1,10 @@
 # Lua scripts (okay::lua)
 
-> **Status (2026-11-30, branch `claude2/lua-js-okay-1`):** Lua is bound to the OkayEngine script API (`Okay.*`), the
-> other engine's names are refused, and the shared debugger and hot reload work. Tested on Linux: `lua_js_debug`
-> (101 checks, 0 failures), `lua_script` (172 checks, 0 failures), `js_script` (174 checks, 0 failures). Not run: `starter_script`, `script_ide`, `scripting`, `vs_types`,
-> `examples_work`, `display_names`, `okay_api`, `scripting_examples`, precheck. Unfinished: `setting` lines in the
-> Inspector, okay.js (web) still on the older API, nothing built on Windows.
+> **Status (2026-12-01, branch `claude/okay-api`, the five scripting branches combined):** Lua is bound to the
+> OkayEngine script API (`Okay.*`), the other engine's names are refused, and the shared debugger and hot reload work.
+> Run on Linux: `lua_script`, `js_script`, `lua_js_debug`, `okay_api`, `scripting_examples`, `examples_work`,
+> `display_names` and the rest of the scripting batch (see the PR). okay.js (the web library) is on the same API; its
+> Node tests were not run (agents do not run Node). Unfinished: `setting` lines in the Inspector.
 
 Internal record of our own Lua interpreter and how `.lua` scripts bind to the engine. Feature map row 13.3.
 

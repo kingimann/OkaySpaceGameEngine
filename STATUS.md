@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1482) - #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4)
+Last updated: 2026-12-01 (after #1502) - the scripting rewrite onto our own OkayEngine API (all languages, okay.js, example scenes) is one branch, `claude/okay-api` (Being worked on now)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -76,6 +76,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 
 | What | How far | Next |
 |---|---|---|
+| OkayEngine API (one script API for OkayScript, C#, Lua, JavaScript, visual scripts and okay.js: `Okay.<Area>.<name>`) | branch `claude/okay-api` (Claude 2's five branches combined, not merged): every language bound, the other engine's names refused with line and column, the debugger and hot reload in every language, example scenes in `examples\scripting\` that run as an exported game; tested on Linux, never on Windows ([okay_api.md](docs/scripting/okay_api.md)) | merge it; okay.js tests need Node (not run here); a Windows run of the editor's debugger and the examples |
 | OkayMS (`okay-ms`, our own Microsoft-style C++ compiler) | round 46 (branch `claude2/okayms-46`): 540 of 544 engine files compile; 53 engine unit tests linked and run with output equal to g++'s; the whole okay-ms suite exits 0 (95 programs, 7,856 checks) | test_jobs still needs a bigger stack than 1 MB; eleven more engine tests link but differ; link more engine tests ([own_msvc_plan.md](docs/platform/own_msvc_plan.md)) |
 | OkayCC (`okay-cc`, our own GCC-style C++ compiler) | round 42 (branch `claude2/okaycc-42`): 548 of 549 engine files compile; of 275 pure-logic engine unit tests, 155 match g++ (round 41, measured the same day: 123) and 43 do not compile (was 91); nine silent wrong-code fixes; not in the build | the 32 tests that run differently (most time out or crash), 43 that do not compile ([own_compiler_plan.md](docs/platform/own_compiler_plan.md)) |
 | OkayLink (our own linker) | round 2: the player links and runs the same as with GNU ld; off, releases refuse it | link the launcher and editor; run the link.exe CI job ([okaylink.md](docs/platform/okaylink.md)) |

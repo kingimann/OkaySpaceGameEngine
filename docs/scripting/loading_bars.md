@@ -1,11 +1,14 @@
 # Loading bars in the Script Editor and the Visual Script editor
 
-> **Status (2026-11-30):** written and syntax-checked (Linux and MinGW); the tests `okayui_script_ide_work` and
-> `okayui_visual_script_work` were NOT built or run yet, so the goldens of the app tests are also unverified.
+> **Status (2026-12-01, branch `claude/okay-api`, the five scripting branches combined):** built and run on Linux.
+> `okayui_script_ide_work` passes; a large file is read at most 256 KB a frame and a large graph is built and checked
+> at most 500 blocks a frame, so the bars show on a fast PC too. The Visual Script window opens a file over frames
+> through `BeginOpenFile` (the Open menu and a dropped file); `OpenFile` from code opens it at once. Not run on
+> Windows.
 
 > **What this is:** the bars at the bottom of both editors while long work runs. Each counts real items done, can be
 > cancelled, and does its work a few milliseconds per frame (or on a worker thread), so the window keeps drawing.
-> **Last checked:** 2026-11-30 (branch `claude2/script-tools-1`).
+> **Last checked:** 2026-12-01 (branch `claude/okay-api`).
 
 | Bar | Counts | Where the work runs | Cancel |
 |---|---|---|---|

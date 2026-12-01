@@ -1,11 +1,9 @@
 # C# scripts (our own interpreter)
 
-> **Status (2026-11-30, branch `claude2/csharp-okay-1`, unfinished):** built on Linux; `csharp_script` was run once.
-> Passing up to the cross-language part: registry, basics, hooks, settings, and the engine areas (transform, objects,
-> physics, audio, animation, UI, camera, store, inventory, timers, C# to Lua / JavaScript / visual script). Failing:
-> Lua calling back into C# (`Okay.Scripts.call("take_hit", ...)` from Lua's `on_start` gives 0), and the run then
-> crashes (segfault) later in the suite, so the removed-name, language-feature, debugger, hot-reload, example and
-> editor tests have **not** run yet. The language features below are written and compile; they are unverified.
+> **Status (2026-12-01, branch `claude/okay-api`, the five scripting branches combined):** built and run on Linux:
+> `csharp_script` passes (229 checks: language, engine areas, calls to and from Lua, JavaScript, OkayScript and visual
+> scripts, debugger, hot reload, examples). Fixed on the way: a method called on `this` crashed (the interpreter moved
+> `this` out from under its own argument). Not run on Windows.
 
 C# game scripts (language id `csharp`, files `.cs`) run on our own interpreter: the typed OkayScript pipeline in
 `engine/src/Script/` (lexer, parser, checker, interpreter) reading C#. There is no .NET, Mono, Roslyn, IL or any other

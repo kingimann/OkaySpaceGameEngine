@@ -41,10 +41,11 @@ public:
     VsGraphLoadJob(const std::string& path, const std::string& text) : m_path(path) { Begin(text); }
 
     /// Work for `budgetMs` (at least one line). False once done, failed or cancelled.
-    bool Pump(double budgetMs) {
+    /// Work for `budgetMs` (and at most `maxItems` nodes or wires; 0 = no cap). False once done, failed or cancelled.
+    bool Pump(double budgetMs, std::size_t maxItems = 0) {
         if (m_failed || m_done || m_cancelled) return false;
-        if (m_nodes->Running()) { m_nodes->Pump(budgetMs); return true; }
-        if (m_rest->Running()) { m_rest->Pump(budgetMs); if (m_rest->Running()) return true; }
+        if (m_nodes->Running()) { m_nodes->Pump(budgetMs, maxItems); return true; }
+        if (m_rest->Running()) { m_rest->Pump(budgetMs, maxItems); if (m_rest->Running()) return true; }
         if (!m_rest->Progress().finished) return false;
         m_graph.endText(m_state);
         m_graph.path = m_path;
@@ -111,7 +112,7 @@ public:
             else { std::vector<okay::vs::VsIssue> exp; CompileToOkayScript(m_graph, &exp); m_export = std::move(exp); }
         }));
     }
-    bool Pump(double budgetMs) { return m_job->Pump(budgetMs); }
+    bool Pump(double budgetMs, std::size_t maxItems = 0) { return m_job->Pump(budgetMs, maxItems); }
     void Finish() { m_job->Finish(); }
     void Cancel() { m_job->Cancel(); }
     const WorkProgress& Progress() const { return m_job->Progress(); }

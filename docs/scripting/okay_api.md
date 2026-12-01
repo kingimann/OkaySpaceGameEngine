@@ -4,10 +4,9 @@
 > visual scripts. It says what the names are, how they are spelled in each language, and how scripts in different
 > languages talk to each other.
 >
-> **Status:** design and description done (2026-11-30, branch `claude2/okay-api-1`). The shared native layer and
-> OkayScript / visual scripts are being bound to it on that branch; C#, Lua and JavaScript are bound on their own
-> branches (`claude2/csharp-okay-1`, `claude2/lua-js-okay-1`). See "Where each language is" at the end.
->
+> **Status (2026-12-01, branch `claude/okay-api`, the five scripting branches combined):** every language uses it on
+> Linux (OkayScript, C#, Lua, JavaScript, visual scripts, and okay.js in a web page for the areas a page has);
+> `okay_api`, `scripting_examples` and the scripting batch pass. Nothing run on Windows.
 > **Last checked:** 2026-11-30.
 >
 > **State when work stopped (2026-11-30):** built and run on Linux: `okay_api` (488 checks, 0 failures), `scripting`,

@@ -1,0 +1,19 @@
+# The Rust library for the engine (okay) and the Rust launcher (okay-launcher), on the Engine C interface
+# (engine/include/okay/CApi/okay.h). Rust's standard library only: no crates (CLAUDE.md rule 19a). One package, so the
+# build script's link arguments reach the library's tests, the launcher and the example alike.
+# Build the engine first (the okay_c target), then: OKAY_BUILD_DIR=<cmake build folder> cargo test
+[package]
+name = "okay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "okay-launcher"
+path = "launcher/main.rs"
+
+[dependencies]

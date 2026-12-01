@@ -5,6 +5,7 @@
 // one copy; the texture caches stay with each program (they own their painters). Drawing through Dear ImGui's names
 // (OkayUI's imgui.h first on the include path).
 #include "imgui.h"
+#include "okay/Platform/Painter.hpp"   // okay::platform::Painter: a cover made into a texture of a program's painter
 
 #include <filesystem>
 #include <string>
@@ -18,6 +19,9 @@ std::vector<std::filesystem::path> CoverCandidates(const std::string& scenePath)
 /// An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most `maxSide` (0 = as is,
 /// area-averaged down); nullptr on failure.
 unsigned char* LoadRgbaFile(const std::string& path, int* w, int* h, int maxSide = 0);
+/// A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
+/// `painter`, its size in `w` and `h`; null when it has none. OkayConsole and the Engine C interface cache what it returns.
+okay::ui2d::Tex LoadCoverTexture(okay::platform::Painter& painter, const std::string& scenePath, int* w, int* h);
 /// The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
 ImVec4 NameColor(const std::string& s);
 /// A `texW` x `texH` picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).

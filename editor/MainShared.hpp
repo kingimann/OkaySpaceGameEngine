@@ -62,9 +62,9 @@ void AddAnimationsFromFilesUI(okay::editor::EditorState& ed, okay::GameObject* m
 
 // Scene-view snapping (Snap toggle, or Ctrl held) and gizmo axes; the spline point
 // gizmo follows them like the move gizmo does.
-extern bool  g_snap;
-extern float g_snapSize;
-extern bool  g_gizmoLocal;
+extern bool&  g_snap;        // references into oked::toolbar::Current() (ToolbarModel.hpp)
+extern float& g_snapSize;
+extern bool&  g_gizmoLocal;
 // An image file (or "proc:" texture) as a cached painter texture, null when it can't load.
 okay::ui2d::Tex GetThumb(const std::string& path);
 

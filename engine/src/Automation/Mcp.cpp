@@ -1,8 +1,13 @@
 // Automation over MCP (okay/Automation/Mcp.hpp). Written from the JSON-RPC 2.0 specification (message objects, error
 // codes -32700 / -32600 / -32601 / -32602 / -32603, batches) and the Model Context Protocol specification (initialize and
-// version negotiation, ping, tools/list, tools/call results with content, structuredContent and isError). Our own code.
+// version negotiation, ping, tools/list, tools/call results with content, structuredContent and isError; progress
+// notifications with a progressToken; notifications/cancelled; resources/list and resources/read with the -32002 "not
+// found" error; prompts/list and prompts/get with arguments). Our own code.
 #include "okay/Automation/Mcp.hpp"
 
+#include "okay/Automation/Agent.hpp"   // ApprovalGate, Agent::Describe
+
+#include <algorithm>
 #include <exception>
 #include <istream>
 #include <ostream>
@@ -17,6 +22,7 @@ constexpr int kInvalidRequest = -32600;
 constexpr int kMethodNotFound = -32601;
 constexpr int kInvalidParams = -32602;
 constexpr int kInternalError = -32603;
+constexpr int kResourceNotFound = -32002;   // MCP: resources/read of a URI the server does not have
 
 const char* const kVersions[] = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
 constexpr int kVersionCount = (int)(sizeof kVersions / sizeof kVersions[0]);
@@ -87,15 +93,7 @@ json::Value McpServer::ToolsList() const {
     return json::Value::Obj().Set("tools", std::move(tools));
 }
 
-json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcError, int& rpcCode) const {
-    const json::Value* name = params.Get("name");
-    if (!name || !name->IsString()) { rpcCode = kInvalidParams; rpcError = "tools/call needs a tool name"; return {}; }
-    const Command* c = FindTool(name->string);
-    if (!c) { rpcCode = kInvalidParams; rpcError = "Unknown tool: " + name->string; return {}; }
-    json::Value args;
-    if (const json::Value* a = params.Get("arguments")) args = *a;
-    const Result r = m_registry.Run(m_host, c->name, args);
-
+json::Value ToolResultJson(const Result& r) {
     // The result twice, as MCP asks of a tool with structured output: as structuredContent (an object) and as text
     // for clients that only read content. A command's own failure is a tool result with isError, not a JSON-RPC error,
     // so the agent sees the message and can correct itself.
@@ -112,7 +110,194 @@ json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcErro
     return out;
 }
 
-json::Value McpServer::HandleOne(const json::Value& msg, bool& reply) {
+namespace {
+/// A call held for the person's decision (ApprovalGate): it waits, then runs the command (following its own job, if it
+/// becomes one) or answers that the person did not allow it.
+class ApprovalJob : public Job {
+public:
+    ApprovalJob(const Registry& r, ApprovalGate& g, std::string command, json::Value params)
+        : m_r(r), m_g(g), m_command(std::move(command)), m_params(std::move(params)) {
+        m_id = m_g.Request(m_command, m_params, Agent::Describe(m_r, m_command, m_params));
+    }
+    bool Step(Host& host, JobInfo& info) override {
+        if (!m_inner.empty()) {
+            const JobInfo* j = host.jobs().Find(m_inner);
+            if (!j) { info.result = Result::Fail(code::Internal, "The job was lost."); return true; }
+            if (info.cancelRequested) host.jobs().Cancel(m_inner);
+            info.Report(j->progress, j->total, j->message);
+            if (j->state == JobInfo::State::Running) return false;
+            info.result = j->result;
+            return true;
+        }
+        if (info.cancelRequested) { m_g.Decide(m_id, false); info.result = Result::Fail(code::Cancelled, "Cancelled before the person decided."); return true; }
+        const int d = m_g.Decision(m_id);
+        if (d == 0) { info.Report(0, 0, "Waiting for the person to allow it"); return false; }
+        if (d < 0) { info.result = Result::Fail(code::Refused, "The person did not allow this step."); return true; }
+        RunOptions ro;
+        ro.background = true;
+        Result r = m_r.Run(host, m_command, m_params, ro);
+        if (r.job.empty()) { info.result = std::move(r); return true; }
+        m_inner = r.job;
+        return false;
+    }
+
+private:
+    const Registry& m_r;
+    ApprovalGate& m_g;
+    std::string m_command;
+    json::Value m_params;
+    int m_id = 0;
+    std::string m_inner;
+};
+} // namespace
+
+json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcError, int& rpcCode, Result* deferred, bool background) const {
+    const json::Value* name = params.Get("name");
+    if (!name || !name->IsString()) { rpcCode = kInvalidParams; rpcError = "tools/call needs a tool name"; return {}; }
+    const Command* c = FindTool(name->string);
+    if (!c) { rpcCode = kInvalidParams; rpcError = "Unknown tool: " + name->string; return {}; }
+    json::Value args;
+    if (const json::Value* a = params.Get("arguments")) args = *a;
+    if (m_gate && deferred && background && m_gate->Needs(*c, m_sessionTag)) {
+        // Held for the person (the AI Agent panel shows it). Wrong parameters are refused at once, not asked about.
+        const std::string bad = Registry::Validate(*c, args);
+        if (bad.empty()) {
+            Result r = Result::Ok();
+            r.job = m_host.jobs().Start(c->name, std::make_unique<ApprovalJob>(m_registry, *m_gate, c->name, args));
+            *deferred = r;
+            return {};
+        }
+    }
+    RunOptions ro;
+    ro.background = background;
+    const Result r = m_registry.Run(m_host, c->name, args, ro);
+    if (!r.job.empty() && deferred) { *deferred = r; return {}; }   // answered by Pump when the job ends
+    return ToolResultJson(r);
+}
+
+// ---- Resources and prompts -----------------------------------------------------------------------------------------
+
+namespace {
+
+struct ResourceDef { const char* uri; const char* name; const char* title; const char* description; const char* mime; const char* command; };
+const ResourceDef kResources[] = {
+    {"okay://scene/hierarchy", "scene-hierarchy", "Open scene", "The open scene's objects as a tree (ids, names, paths, components, transforms), as scene.hierarchy with deep true.", "application/json", "scene.hierarchy"},
+    {"okay://scene/problems", "scene-problems", "Scene problems", "What the Problems panel finds in the open scene and its visual script graphs (scene.validate).", "application/json", "scene.validate"},
+    {"okay://project/files", "project-files", "Project files", "Every asset of the open project with its type (asset.list).", "application/json", "asset.list"},
+    {"okay://console/log", "console-log", "Console log", "The newest lines of the engine log: errors, warnings and script prints (log.read).", "application/json", "log.read"},
+    {"okay://commands", "command-reference", "Command reference", "Every automation command with its parameters and what it returns, as Markdown.", "text/markdown", ""},
+};
+
+struct PromptArg { const char* name; const char* description; bool required; };
+struct PromptDef { const char* name; const char* title; const char* description; std::vector<PromptArg> args; const char* text; };
+const std::vector<PromptDef>& Prompts() {
+    static const std::vector<PromptDef> v = {
+        {"build_level", "Build a level from a description", "Plan and build a level in the open scene from a description, one undoable step at a time.",
+         {{"description", "What the level should be: its layout, mood, gameplay.", true}, {"style", "A look to aim for (low poly, cartoon, realistic ...).", false}},
+         "Build a level in the open OkaySpace scene: {description}{style}\n\n"
+         "First read the scene (scene_hierarchy, or the okay://scene/hierarchy resource) and write a short numbered plan. Then build it with "
+         "object_create, transform_set, component_add / component_set, material_create / material_assign, terrain_stroke and prefab_instantiate. "
+         "Every edit is one undo step. Check your work with viewport_screenshot and scene_validate, fix what is wrong, and finish with a short "
+         "summary of what you made."},
+        {"fix_validation", "Fix the scene's problems", "Find what the Problems panel reports for the open scene and fix each one.", {},
+         "Run scene_validate on the open OkaySpace scene (or read okay://scene/problems). For each problem, find its cause with scene_find, "
+         "object_inspect and component_get, fix it with the smallest change (component_set, object_delete, vs_* for graph problems), and run "
+         "scene_validate again until nothing is left. Do not delete anything you are not sure about: say so instead. End with what you fixed."},
+        {"playtest", "Play-test the scene", "Start Play, drive the game with input for a while and report what happened.",
+         {{"goal", "What to try (reach the door, jump on the platforms ...).", true}},
+         "Play-test the open OkaySpace scene: {goal}\n\nStart Play (play_start), drive it with play_step (keys, frames), read the state with "
+         "object_inspect, physics_bodies and log_read, take a viewport_screenshot where it helps, then play_stop. Report what worked, what did "
+         "not, and any errors from the log."},
+        {"tidy_hierarchy", "Tidy the hierarchy", "Group and rename the open scene's objects so the Hierarchy reads well.", {},
+         "Tidy the open OkaySpace scene's Hierarchy: read it (scene_hierarchy), group related objects under clearly named empty parents "
+         "(object_create kind empty, object_reparent keepWorld true), give unclear names plain ones (object_rename), and change nothing else. "
+         "Each change is one undo step. End with the new top-level layout."},
+    };
+    return v;
+}
+
+std::string Fill(std::string text, const std::string& key, const std::string& value) {
+    const std::string k = "{" + key + "}";
+    for (std::size_t at = text.find(k); at != std::string::npos; at = text.find(k, at + value.size())) text.replace(at, k.size(), value);
+    return text;
+}
+
+} // namespace
+
+json::Value McpServer::ResourcesList() const {
+    json::Value list = json::Value::Arr();
+    for (const ResourceDef& d : kResources) {
+        if (*d.command && !m_registry.Find(d.command)) continue;   // a host without that command does not offer it
+        list.Push(json::Value::Obj().Set("uri", json::Value::Str(d.uri)).Set("name", json::Value::Str(d.name)).Set("title", json::Value::Str(d.title))
+                      .Set("description", json::Value::Str(d.description)).Set("mimeType", json::Value::Str(d.mime)));
+    }
+    return json::Value::Obj().Set("resources", std::move(list));
+}
+
+json::Value McpServer::ResourcesRead(const json::Value& params, std::string& rpcError, int& rpcCode) const {
+    const json::Value* uri = params.Get("uri");
+    if (!uri || !uri->IsString()) { rpcCode = kInvalidParams; rpcError = "resources/read needs a uri"; return {}; }
+    const ResourceDef* d = nullptr;
+    for (const ResourceDef& k : kResources) if (uri->string == k.uri && (!*k.command || m_registry.Find(k.command))) d = &k;
+    if (!d) { rpcCode = kResourceNotFound; rpcError = "Resource not found: " + uri->string; return {}; }
+    std::string text;
+    if (!*d->command) {
+        // The command reference: what automation.describe gives, as Markdown, one section per command.
+        text = "# OkaySpace automation commands\n\nTool names are these names with '.' as '_'.\n";
+        for (const Command* c : m_registry.List()) {
+            if (!c->aliasOf.empty()) continue;
+            text += "\n## " + c->name + "\n" + c->summary + "\n";
+            for (const Param& p : c->params) {
+                text += "- `" + p.name + "` (" + ParamTypeName(p.type) + (p.required ? ", required" : "") + ")";
+                if (!p.description.empty()) text += ": " + p.description;
+                if (!p.options.empty()) { text += " One of:"; for (const auto& o : p.options) text += " " + o; text += "."; }
+                text += "\n";
+            }
+            if (!c->result.empty()) text += "Returns " + c->result + ".\n";
+        }
+    } else {
+        json::Value args = json::Value::Obj();
+        if (std::string(d->command) == "scene.hierarchy") args.Set("deep", json::Value::Boolean(true));
+        const Result r = m_registry.Run(m_host, d->command, args);
+        text = json::Write(r.ToJson());
+    }
+    json::Value item = json::Value::Obj().Set("uri", json::Value::Str(d->uri)).Set("mimeType", json::Value::Str(d->mime)).Set("text", json::Value::Str(text));
+    return json::Value::Obj().Set("contents", json::Value::Arr().Push(std::move(item)));
+}
+
+json::Value McpServer::PromptsList() const {
+    json::Value list = json::Value::Arr();
+    for (const PromptDef& p : Prompts()) {
+        json::Value args = json::Value::Arr();
+        for (const PromptArg& a : p.args)
+            args.Push(json::Value::Obj().Set("name", json::Value::Str(a.name)).Set("description", json::Value::Str(a.description)).Set("required", json::Value::Boolean(a.required)));
+        list.Push(json::Value::Obj().Set("name", json::Value::Str(p.name)).Set("title", json::Value::Str(p.title))
+                      .Set("description", json::Value::Str(p.description)).Set("arguments", std::move(args)));
+    }
+    return json::Value::Obj().Set("prompts", std::move(list));
+}
+
+json::Value McpServer::PromptsGet(const json::Value& params, std::string& rpcError, int& rpcCode) const {
+    const json::Value* name = params.Get("name");
+    if (!name || !name->IsString()) { rpcCode = kInvalidParams; rpcError = "prompts/get needs a prompt name"; return {}; }
+    const PromptDef* p = nullptr;
+    for (const PromptDef& k : Prompts()) if (name->string == k.name) p = &k;
+    if (!p) { rpcCode = kInvalidParams; rpcError = "Unknown prompt: " + name->string; return {}; }
+    const json::Value* given = params.Get("arguments");
+    std::string text = p->text;
+    for (const PromptArg& a : p->args) {
+        const json::Value* v = given && given->IsObject() ? given->Get(a.name) : nullptr;
+        std::string value = v && v->IsString() ? v->string : std::string();
+        if (a.required && value.empty()) { rpcCode = kInvalidParams; rpcError = std::string("The prompt ") + p->name + " needs the argument " + a.name; return {}; }
+        if (std::string(a.name) == "style" && !value.empty()) value = " (look: " + value + ")";
+        text = Fill(text, a.name, value);
+    }
+    json::Value msg = json::Value::Obj().Set("role", json::Value::Str("user"))
+                          .Set("content", json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(text)));
+    return json::Value::Obj().Set("description", json::Value::Str(p->description)).Set("messages", json::Value::Arr().Push(std::move(msg)));
+}
+
+json::Value McpServer::HandleOne(const json::Value& msg, bool& reply, bool inBatch) {
     reply = true;
     const json::Value kNullId;
     if (!msg.IsObject()) return RpcError(kNullId, kInvalidRequest, "A JSON-RPC message must be an object");
@@ -137,6 +322,20 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply) {
 
     if (!hasId) {   // a notification: never answered (initialized, cancelled, progress ...)
         reply = false;
+        if (m == "notifications/okay/session") {   // okay mcp --session-tag: which AI agent run this connection belongs to
+            if (const json::Value* t = params.Get("tag")) if (t->IsString()) m_sessionTag = t->string;
+        }
+        if (m == "notifications/cancelled") {
+            // Stop the job of that request; its answer is then not sent (MCP: a cancelled request gets no response).
+            if (const json::Value* rid = params.Get("requestId")) {
+                for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+                    if (json::Write(it->id) != json::Write(*rid)) continue;
+                    m_host.jobs().Cancel(it->job);
+                    m_pending.erase(it);
+                    break;
+                }
+            }
+        }
         return {};
     }
     if (m == "initialize") {
@@ -147,6 +346,8 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply) {
         m_initialized = true;
         json::Value caps = json::Value::Obj();
         caps.Set("tools", json::Value::Obj().Set("listChanged", json::Value::Boolean(false)));
+        caps.Set("resources", json::Value::Obj().Set("subscribe", json::Value::Boolean(false)).Set("listChanged", json::Value::Boolean(false)));
+        caps.Set("prompts", json::Value::Obj().Set("listChanged", json::Value::Boolean(false)));
         json::Value info = json::Value::Obj();
         info.Set("name", json::Value::Str(m_opt.serverName));
         info.Set("title", json::Value::Str("OkayEngine automation"));
@@ -158,7 +359,10 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply) {
         res.Set("instructions", json::Value::Str(m_opt.instructions.empty()
             ? std::string("Every engine and editor command of OkayEngine is a tool. Objects are named by their id (a GUID "
                           "from scene_hierarchy), a path such as Parent/Child, or a unique name. Edits are one undo step "
-                          "each (undo_undo / undo_redo). automation_describe gives any command's full description.")
+                          "each (undo_undo / undo_redo). automation_describe gives any command's full description. Long commands "
+                          "(build_run, a long play_step, light_bake, nav_bake) report progress and can be cancelled. The resources "
+                          "okay://scene/hierarchy, okay://scene/problems, okay://project/files, okay://console/log and okay://commands "
+                          "describe the open project.")
             : m_opt.instructions));
         return RpcResult(idv, std::move(res));
     }
@@ -167,7 +371,29 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply) {
     if (m == "tools/call") {
         std::string err;
         int code = 0;
-        json::Value r = ToolsCall(params, err, code);
+        Result deferred;
+        // A long command goes on as a job; its answer is sent by Pump. (In a batch every answer must be in the batch's
+        // one reply, so there it is waited for.)
+        json::Value r = ToolsCall(params, err, code, &deferred, !inBatch);
+        if (code) return RpcError(idv, code, err);
+        if (!deferred.job.empty()) {
+            Pending p;
+            p.id = idv;
+            p.job = deferred.job;
+            if (const json::Value* meta = params.Get("_meta")) if (const json::Value* t = meta->Get("progressToken")) if (t->IsString() || t->IsNumber()) p.token = *t;
+            m_pending.push_back(std::move(p));
+            reply = false;
+            return {};
+        }
+        return RpcResult(idv, std::move(r));
+    }
+    if (m == "resources/list") return RpcResult(idv, ResourcesList());
+    if (m == "resources/templates/list") return RpcResult(idv, json::Value::Obj().Set("resourceTemplates", json::Value::Arr()));
+    if (m == "prompts/list") return RpcResult(idv, PromptsList());
+    if (m == "resources/read" || m == "prompts/get") {
+        std::string err;
+        int code = 0;
+        json::Value r = m == "resources/read" ? ResourcesRead(params, err, code) : PromptsGet(params, err, code);
         if (code) return RpcError(idv, code, err);
         return RpcResult(idv, std::move(r));
     }
@@ -184,13 +410,13 @@ std::string McpServer::Handle(const std::string& message) {
             json::Value all = json::Value::Arr();
             for (const json::Value& one : msg.array) {
                 bool reply = false;
-                json::Value r = HandleOne(one, reply);
+                json::Value r = HandleOne(one, reply, true);
                 if (reply) all.Push(std::move(r));
             }
             return all.array.empty() ? std::string() : json::Write(all);
         }
         bool reply = false;
-        json::Value r = HandleOne(msg, reply);
+        json::Value r = HandleOne(msg, reply, false);
         return reply ? json::Write(r) : std::string();
     } catch (const std::exception& ex) {
         const json::Value* id = msg.IsObject() ? msg.Get("id") : nullptr;
@@ -198,17 +424,65 @@ std::string McpServer::Handle(const std::string& message) {
     }
 }
 
-int ServeStdio(McpServer& server, std::istream& in, std::ostream& out) {
+std::vector<std::string> McpServer::Pump(double budgetMs) {
+    std::vector<std::string> out;
+    if (m_host.jobs().Running() > 0) m_host.jobs().Pump(m_host, budgetMs);
+    for (auto it = m_pending.begin(); it != m_pending.end();) {
+        const JobInfo* j = m_host.jobs().Find(it->job);
+        if (!j) {   // dropped from the table (cannot happen while it runs): answer with an error rather than never
+            out.push_back(json::Write(RpcError(it->id, kInternalError, "The job " + it->job + " was lost.")));
+            it = m_pending.erase(it);
+            continue;
+        }
+        if (!it->token.IsNull() && j->changes != it->sent && j->state == JobInfo::State::Running) {
+            // MCP progress: progress must increase from one notification to the next, so only a real step forward is sent.
+            it->sent = j->changes;
+            if (j->progress > it->lastProgress) {
+                it->lastProgress = j->progress;
+                json::Value p = json::Value::Obj().Set("progressToken", it->token).Set("progress", json::Value::Num(j->progress));
+                if (j->total > 0.0) p.Set("total", json::Value::Num(j->total));
+                if (!j->message.empty()) p.Set("message", json::Value::Str(j->message));
+                out.push_back(json::Write(json::Value::Obj().Set("jsonrpc", json::Value::Str("2.0"))
+                                              .Set("method", json::Value::Str("notifications/progress")).Set("params", std::move(p))));
+            }
+        }
+        if (j->state == JobInfo::State::Running) { ++it; continue; }
+        json::Value res = ToolResultJson(j->result);
+        out.push_back(json::Write(RpcResult(it->id, std::move(res))));
+        it = m_pending.erase(it);
+    }
+    return out;
+}
+
+int ServeLines(McpServer& server, const std::function<int(std::string& line, int waitMs)>& readLine, std::ostream& out) {
+    auto flush = [&](const std::vector<std::string>& lines) {
+        for (const std::string& l : lines) out << l << '\n';
+        if (!lines.empty()) out.flush();
+    };
     std::string line;
-    while (std::getline(in, line)) {
+    for (;;) {
+        // While jobs run, keep them going (their progress flowing) between short waits for input.
+        const int got = readLine(line, server.Busy() ? 2 : -1);
+        if (got < 0) break;
+        if (got == 0) { flush(server.Pump(20.0)); continue; }
         if (!line.empty() && line.back() == '\r') line.pop_back();
         bool blank = true;
         for (char c : line) if (c != ' ' && c != '\t') { blank = false; break; }
         if (blank) continue;
         const std::string answer = server.Handle(line);
         if (!answer.empty()) { out << answer << '\n'; out.flush(); }
+        flush(server.Pump(0.0));   // a job that is already done answers at once
     }
+    while (server.Busy()) flush(server.Pump(50.0));
     return 0;
+}
+
+int ServeStdio(McpServer& server, std::istream& in, std::ostream& out) {
+    // A stream has no "nothing yet": each job is finished before the next line is read.
+    return ServeLines(server, [&](std::string& line, int) {
+        while (server.Busy()) for (const std::string& l : server.Pump(50.0)) { out << l << '\n'; out.flush(); }
+        return std::getline(in, line) ? 1 : -1;
+    }, out);
 }
 
 } // namespace okay::automation

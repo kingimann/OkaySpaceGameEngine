@@ -1012,7 +1012,7 @@ void TestSceneCommands(const fs::path& tmp) {
         hero->AddComponent<okay::ScriptComponent>()->SetPath("Assets/Scripts/Missing.okay");
         okay::GameObject* cam = sc.CreateGameObject("Cam");
         cam->AddComponent<okay::ScriptComponent>()->SetPath("Assets/Scripts/Real.okay");
-        Write(proj / "Assets" / "Scripts" / "Real.okay", "void Start()\n{\n}\n");
+        Write(proj / "Assets" / "Scripts" / "Real.okay", "void on_start()\n{\n}\n");
         Write(proj / "Assets" / "Scenes" / "Broken.okayscene", okay::SceneSerializer::Serialize(sc));
     }
     CHECK(Cli({"--project", P, "scene", "check", "Assets/Scenes/Broken.okayscene"}, s) == 1 && Has(s.err, "Missing.okay") && Has(s.err, "error"));

@@ -514,7 +514,7 @@ inline const VsRule kNodeRules[] = {
 // Text-script functions (the Fn.* nodes), matched on the name without "Fn.".
 inline const VsRule kBuiltinRules[] = {
     // ---- The OkayEngine script API (scripts/okay_api.json): one topic per area
-    {"Okay.Log", "Debug", ""}, {"Okay.Warn", "Debug", ""}, {"Okay.Error", "Debug", ""}, {"Okay.log", "Debug", ""}, {"Okay.warn", "Debug", ""}, {"Okay.error", "Debug", ""},
+    {"Okay.Automation.*", "Debug", ""}, {"Okay.Log", "Debug", ""}, {"Okay.Warn", "Debug", ""}, {"Okay.Error", "Debug", ""}, {"Okay.log", "Debug", ""}, {"Okay.warn", "Debug", ""}, {"Okay.error", "Debug", ""},
     {"Okay.Time.*", "Time & Game Speed", ""}, {"Okay.Objects.*", "Create & Destroy", ""}, {"Okay.Transform.*", "Position", ""},
     {"Okay.Physics.*", "Forces & Velocity", ""}, {"Okay.Input.*", "Keyboard", ""}, {"Okay.Audio.*", "Sound Effects", ""},
     {"Okay.Animation.*", "Animation", ""}, {"Okay.UI.*", "Screen Text", ""}, {"Okay.Camera.*", "Camera", ""},
@@ -1036,7 +1036,7 @@ inline const VsRule kBuiltinRules[] = {
 // Engine-API nodes, matched on "Type.member".
 inline const VsRule kApiRules[] = {
     // ---- The OkayEngine script API (scripts/okay_api.json): one topic per area
-    {"Okay.Log", "Debug", ""}, {"Okay.Warn", "Debug", ""}, {"Okay.Error", "Debug", ""}, {"Okay.log", "Debug", ""}, {"Okay.warn", "Debug", ""}, {"Okay.error", "Debug", ""},
+    {"Okay.Automation.*", "Debug", ""}, {"Okay.Log", "Debug", ""}, {"Okay.Warn", "Debug", ""}, {"Okay.Error", "Debug", ""}, {"Okay.log", "Debug", ""}, {"Okay.warn", "Debug", ""}, {"Okay.error", "Debug", ""},
     {"Okay.Time.*", "Time & Game Speed", ""}, {"Okay.Objects.*", "Create & Destroy", ""}, {"Okay.Transform.*", "Position", ""},
     {"Okay.Physics.*", "Forces & Velocity", ""}, {"Okay.Input.*", "Keyboard", ""}, {"Okay.Audio.*", "Sound Effects", ""},
     {"Okay.Animation.*", "Animation", ""}, {"Okay.UI.*", "Screen Text", ""}, {"Okay.Camera.*", "Camera", ""},

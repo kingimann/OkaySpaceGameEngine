@@ -1,61 +1,90 @@
-//! The Rust launcher app (the okay-launcher program): a front end for the OkaySpace launcher. It is NOT a second launcher:
-//! every list and every action is the C++ launcher's own code, reached through the Engine C interface, on the same data
-//! folder, and the window is drawn by OkayUI. Pages in this first round: Home (sign-in, continue playing, news), Library
-//! (cards with covers, Play), Projects (Open), Versions (Verify files) and About (the data folder, the account). The phone
-//! layout is the main design (the owner wants it as a native phone app): one column of cards with a 16 px side margin,
-//! buttons at least 48 px high and the pages as a tab bar along the bottom; touches are clicks and a drag scrolls (the OkayUI
-//! host's touch feed). A wide window (a PC) gets a sidebar. It lives in the library so a platform's glue can start it
-//! through [`okay_rust_app_main`], or [`okay_rust_app_start`] and one [`okay_rust_app_frame`] per display frame (a phone's
-//! own frame loop).
+//! The OkaySpace app (the okay-launcher program): the phone-first front end for OkaySpace, in five sections along the bottom
+//! of a phone (a sidebar on a PC): Home (the sign-in, continue playing, news), Games (the library), Projects, Editor (the
+//! current project's objects, edited through the editor's own commands) and Profile (sign-in, the profile, friends and
+//! requests, invites, notifications, settings, deleting the account, about). It is NOT a second launcher or editor: every list
+//! and every action is the C++ launcher's, account service's or editor's own code, reached through the Engine C interface
+//! on the same data folder, and the window is drawn by OkayUI. The same app runs as a desktop program, on a phone (the
+//! platform's frame loop calls [`okay_rust_app_frame`]) and in a browser (the WebAssembly test version, web/app/).
+//! Installed editor versions and Verify files are desktop only (Profile > Settings > This device); a phone and a browser do
+//! not show them.
 //! docs/feature_map/17-launcher-platform.md 17.1.15.
 //!
-//!   okay-launcher [--data DIR] [--page home|library|projects|versions|about] [--frames N] [--screenshot FILE.png] [--size WxH]
-//!   okay-launcher --headless [--data DIR]     the library, projects, versions and news as text (tests)
+//!   okay-launcher [--data DIR] [--config DIR] [--page NAME] [--project DIR] [--frames N] [--screenshot FILE.png] [--size WxH]
+//!   okay-launcher --headless [--data DIR]     the sections as text (tests)
 
-use crate::{Frame, Launcher, Ui};
+pub mod editor;
+pub mod forms;
+pub mod nav;
+mod pages;
+
+use crate::{Account, Frame, Launcher, Ui};
+use editor::EditorView;
+use forms::{DeleteForm, ProfileForm, SignInForm, Social};
+use nav::{Device, Nav, ProfilePage, Section, SECTIONS};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Page {
-    Home,
-    Library,
-    Projects,
-    Versions,
-    About,
+/// `--page` names: a section, or a Profile page (the old page names still work: library, versions).
+fn page_named(n: &str) -> Option<(Section, Option<ProfilePage>)> {
+    let n = n.to_ascii_lowercase();
+    Some(match n.as_str() {
+        "home" => (Section::Home, None),
+        "games" | "library" => (Section::Games, None),
+        "projects" => (Section::Projects, None),
+        "editor" => (Section::Editor, None),
+        "profile" | "signin" => (Section::Profile, None),
+        "edit" => (Section::Profile, Some(ProfilePage::Edit)),
+        "friends" => (Section::Profile, Some(ProfilePage::Friends)),
+        "notifications" => (Section::Profile, Some(ProfilePage::Notifications)),
+        "settings" => (Section::Profile, Some(ProfilePage::Settings)),
+        "device" | "versions" => (Section::Profile, Some(ProfilePage::Device)),
+        "delete" => (Section::Profile, Some(ProfilePage::Delete)),
+        "about" => (Section::Profile, Some(ProfilePage::About)),
+        _ => return None,
+    })
 }
-
-const PAGES: [(Page, &str); 5] =
-    [(Page::Home, "Home"), (Page::Library, "Library"), (Page::Projects, "Projects"), (Page::Versions, "Versions"), (Page::About, "About")];
 
 struct Args {
     headless: bool,
     data: Option<PathBuf>,
+    config: Option<PathBuf>,
+    project: Option<PathBuf>,
     frames: i32,
     screenshot: Option<PathBuf>,
-    page: Page,
+    page: (Section, Option<ProfilePage>),
     size: (i32, i32),
 }
 
 pub fn usage() -> &'static str {
-    "Usage: okay-launcher [--data DIR] [--page home|library|projects|versions|about] [--frames N] [--screenshot FILE.png] [--size WxH]\n\
+    "Usage: okay-launcher [--data DIR] [--config DIR] [--page NAME] [--project DIR] [--frames N] [--screenshot FILE.png] [--size WxH]\n\
      \x20      okay-launcher --headless [--data DIR]\n\
-     A Rust front end for the OkaySpace launcher, on the launcher's own code (the Engine C interface).\n"
+     The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
+     Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about.\n"
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { headless: false, data: None, frames: 0, screenshot: None, page: Page::Home, size: (1100, 700) };
+    let mut a = Args {
+        headless: false,
+        data: None,
+        config: None,
+        project: None,
+        frames: 0,
+        screenshot: None,
+        page: (Section::Home, None),
+        size: (1100, 700),
+    };
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--headless" => a.headless = true,
             "--data" => a.data = Some(PathBuf::from(it.next().ok_or("--data needs a folder")?)),
+            "--config" => a.config = Some(PathBuf::from(it.next().ok_or("--config needs a folder")?)),
+            "--project" => a.project = Some(PathBuf::from(it.next().ok_or("--project needs a folder")?)),
             "--frames" => a.frames = it.next().and_then(|n| n.parse().ok()).ok_or("--frames needs a number")?,
             "--screenshot" => a.screenshot = Some(PathBuf::from(it.next().ok_or("--screenshot needs a file")?)),
             "--page" => {
                 let p = it.next().ok_or("--page needs a name")?;
-                a.page =
-                    PAGES.iter().find(|(_, n)| n.eq_ignore_ascii_case(&p)).map(|(pg, _)| *pg).ok_or(format!("no page called {}", p))?;
+                a.page = page_named(&p).ok_or(format!("no page called {}", p))?;
             }
             "--size" => {
                 let v = it.next().ok_or("--size needs WIDTHxHEIGHT")?;
@@ -95,20 +124,23 @@ fn play_line(g: &crate::Game) -> String {
     s
 }
 
-fn print_text(l: &Launcher) {
-    println!("OkaySpace launcher (Rust front end)");
+fn print_text(l: &Launcher, account: Option<&Account>) {
+    println!("OkaySpace (Rust app)");
     println!("Data folder: {}", l.data_dir().display());
-    match l.signed_in_as() {
-        Some(u) => println!("Signed in as {}", u),
+    let names: Vec<&str> = SECTIONS.iter().map(|(_, n)| *n).collect();
+    println!("Sections: {}", names.join(", "));
+    match account {
+        Some(a) if a.signed_in() => println!("Signed in as {}", a.username()),
+        Some(a) => println!("Not signed in ({})", if a.online() { "online accounts" } else { "accounts on this device only" }),
         None => println!("Not signed in"),
     }
     let news = l.news();
-    println!("News ({}):", news.len());
+    println!("Home: news ({}):", news.len());
     for n in &news {
         println!("  - {} ({})", n.title, n.line);
     }
     let games = l.games();
-    println!("Library ({}):", games.len());
+    println!("Games ({}):", games.len());
     for g in &games {
         println!("  - {} [{}] {}", g.title, play_line(g), g.path);
     }
@@ -118,41 +150,103 @@ fn print_text(l: &Launcher) {
         let v = if p.version.is_empty() { "version not recorded".to_string() } else { format!("v{}", p.version) };
         println!("  - {} ({}) {}", p.name, v, p.scene);
     }
-    let versions = l.versions();
-    println!("Versions ({}):", versions.len());
-    for v in &versions {
-        println!("  - {}{}", v.version, if v.source.is_empty() { String::new() } else { format!(" ({})", v.source) });
+    if Device::current().has_installs() {
+        let versions = l.versions();
+        println!("Profile > Settings > This device: versions ({}):", versions.len());
+        for v in &versions {
+            println!("  - {}{}", v.version, if v.source.is_empty() { String::new() } else { format!(" ({})", v.source) });
+        }
     }
     println!("Downloads ({})", l.downloads().len());
 }
 
 /// What the window keeps between frames.
 pub struct App {
-    page: Page,
+    nav: Nav,
+    device: Device,
     phone: bool,
     launcher: Launcher,
+    /// None when the account could not be opened (then Profile says why).
+    account: Option<Account>,
+    account_error: String,
+    signin: SignInForm,
+    profile: ProfileForm,
+    social: Social,
+    delete: DeleteForm,
+    editor: EditorView,
+    /// The add-object choices are shown.
+    adding: bool,
     status: String,
 }
 
 /// The side margin on a phone (the content never touches the screen's edge).
 const MARGIN: f32 = 16.0;
+/// A touch target's height.
+const TOUCH: f32 = 48.0;
 
 impl App {
-    /// The phone layout is the main design (the owner wants it as a native phone app): one column, cards, big touch
-    /// targets and the pages as a tab bar along the bottom. A wide window (a PC) gets a sidebar instead.
+    fn new(launcher: Launcher, account: Result<Account, String>) -> App {
+        let (account, account_error) = match account {
+            Ok(a) => (Some(a), String::new()),
+            Err(e) => (None, e),
+        };
+        let mut app = App {
+            nav: Nav::default(),
+            device: Device::current(),
+            phone: false,
+            launcher,
+            account,
+            account_error,
+            signin: SignInForm::default(),
+            profile: ProfileForm::default(),
+            social: Social::default(),
+            delete: DeleteForm::default(),
+            editor: EditorView::default(),
+            adding: false,
+            status: String::new(),
+        };
+        if let Some(a) = app.account.as_mut() {
+            if a.signed_in() {
+                a.keep_alive();
+            }
+        }
+        app
+    }
+
+    fn signed_in(&self) -> bool {
+        self.account.as_ref().is_some_and(|a| a.signed_in())
+    }
+
+    /// Go somewhere (and leave what the last page said behind).
+    fn go(&mut self, s: Section) {
+        self.nav.go(s);
+        self.status.clear();
+    }
+    fn open(&mut self, p: ProfilePage) {
+        self.nav.open(p);
+        self.status.clear();
+        match p {
+            ProfilePage::Friends | ProfilePage::Notifications => self.social.fresh = false,
+            ProfilePage::Edit => self.profile.loaded = None,
+            ProfilePage::Delete => self.delete = DeleteForm::default(),
+            _ => {}
+        }
+    }
+
+    /// The phone layout is the main design: a title bar (with Back inside Profile), one column of cards and the sections as a
+    /// tab bar along the bottom. A wide window (a PC) gets a sidebar instead.
     fn draw(&mut self, f: &mut Frame) {
         let (w, h) = (f.width, f.height);
         self.phone = w < 700.0 || h > w;
-        let page = self.page;
-        let names: Vec<&str> = PAGES.iter().map(|(_, n)| *n).collect();
-        let current = PAGES.iter().position(|(p, _)| *p == page).unwrap_or(0);
+        let names: Vec<&str> = SECTIONS.iter().map(|(_, n)| *n).collect();
+        let current = self.nav.section_index();
         let mut go_to = None;
         if self.phone {
             let tabs_h = 72.0f32;
             f.panel("##page", 0.0, 0.0, w, h - tabs_h, false, |f| {
                 f.indent(MARGIN);
                 f.spacing(14.0);
-                f.heading(names[current]);
+                self.title_bar(f);
                 f.spacing(6.0);
                 f.scroll("##body", w - 2.0 * MARGIN, 0.0, |f| self.body(f));
                 f.unindent(MARGIN);
@@ -167,11 +261,11 @@ impl App {
                 f.indent(MARGIN);
                 f.spacing(14.0);
                 f.heading("OkaySpace");
-                f.text_dim("Rust front end");
+                f.text_dim(if self.device == Device::Web { "Test version" } else { "Rust app" });
                 f.spacing(12.0);
                 f.unindent(MARGIN);
                 for (i, name) in names.iter().enumerate() {
-                    if f.selectable(name, i == current) {
+                    if f.row(name, i == current, 12.0, 40.0) {
                         go_to = Some(i);
                     }
                 }
@@ -179,16 +273,26 @@ impl App {
             f.panel("##page", side, 0.0, w - side, h, false, |f| {
                 f.indent(24.0);
                 f.spacing(14.0);
-                f.heading(names[current]);
+                self.title_bar(f);
                 f.spacing(6.0);
                 f.scroll("##body", (w - side - 48.0).min(760.0), 0.0, |f| self.body(f));
                 f.unindent(24.0);
             });
         }
         if let Some(i) = go_to {
-            self.page = PAGES[i].0;
-            self.status.clear();
+            self.go(SECTIONS[i].0);
         }
+    }
+
+    fn title_bar(&mut self, f: &mut Frame) {
+        if self.nav.can_go_back() {
+            if f.button_sized("< Back", 96.0, 40.0) {
+                self.nav.back();
+                self.status.clear();
+            }
+            f.spacing(4.0);
+        }
+        f.heading(self.nav.title());
     }
 
     fn body(&mut self, f: &mut Frame) {
@@ -196,146 +300,14 @@ impl App {
             let s = self.status.clone();
             f.card("##status", &s, None, None, 0.0, None);
         }
-        match self.page {
-            Page::Home => self.home(f),
-            Page::Library => self.library(f),
-            Page::Projects => self.projects(f),
-            Page::Versions => self.versions(f),
-            Page::About => self.about(f),
+        match self.nav.section {
+            Section::Home => self.home(f),
+            Section::Games => self.games(f),
+            Section::Projects => self.projects(f),
+            Section::Editor => self.editor_page(f),
+            Section::Profile => self.profile_page(f),
         }
-    }
-
-    /// The height of a game's picture: wide and short on a phone, a fixed band on a PC.
-    fn art_height(&self, f: &Frame) -> f32 {
-        if self.phone {
-            ((f.width - 2.0 * MARGIN - 28.0) * 0.45).clamp(120.0, 220.0)
-        } else {
-            180.0
-        }
-    }
-
-    fn home(&mut self, f: &mut Frame) {
-        let who = match self.launcher.signed_in_as() {
-            Some(u) => format!("Signed in as {}", u),
-            None => "Not signed in".to_string(),
-        };
-        f.card("##who", &who, Some("Sign in from the OkaySpace launcher: this app shares its sign-in."), None, 0.0, None);
-        let mut games = self.launcher.games();
-        games.retain(|g| g.last_played > 0);
-        games.sort_by_key(|g| std::cmp::Reverse(g.last_played));
-        if let Some(g) = games.first() {
-            f.text("Continue playing");
-            f.spacing(6.0);
-            let art_h = self.art_height(f);
-            if f.card("##recent", &g.title, Some(&play_line(g)), Some(&g.path), art_h, Some("Play")) {
-                let all = self.launcher.games();
-                if let Some(i) = all.iter().position(|x| x.path == g.path) {
-                    self.play(i, &g.title);
-                }
-            }
-        }
-        f.text("What's new");
-        f.spacing(6.0);
-        let news = self.launcher.news();
-        if news.is_empty() {
-            f.card("##nonews", "No release notes yet", Some("The launcher records them when it checks for updates."), None, 0.0, None);
-        }
-        for (i, n) in news.iter().take(8).enumerate() {
-            let version = n.line.strip_prefix("What's new in ").unwrap_or(&n.line);
-            f.card(&format!("##news{}", i), &n.title, Some(version), None, 0.0, None);
-        }
-    }
-
-    fn play(&mut self, i: usize, title: &str) {
-        self.status = match self.launcher.play(i) {
-            Ok(()) => self.launcher.message(),
-            Err(e) => format!("Can't play {}: {}", title, e),
-        };
-    }
-
-    fn library(&mut self, f: &mut Frame) {
-        let games = self.launcher.games();
-        if games.is_empty() {
-            f.card(
-                "##none",
-                "No games yet",
-                Some("Exported games and web games show here, as in the launcher's Library."),
-                None,
-                0.0,
-                None,
-            );
-        }
-        let art_h = self.art_height(f);
-        let mut play = None;
-        for (i, g) in games.iter().enumerate() {
-            let label = if g.web { "Open" } else { "Play" };
-            if f.card(&format!("##game{}", i), &g.title, Some(&play_line(g)), Some(&g.path), art_h, Some(label)) {
-                play = Some(i);
-            }
-        }
-        if let Some(i) = play {
-            self.play(i, &games[i].title);
-        }
-    }
-
-    fn projects(&mut self, f: &mut Frame) {
-        let projects = self.launcher.projects();
-        if projects.is_empty() {
-            f.card("##none", "No projects yet", Some("Projects in the launcher's projects folder show here."), None, 0.0, None);
-        }
-        let mut open = None;
-        for (i, p) in projects.iter().enumerate() {
-            let v = if p.version.is_empty() { "Editor version not recorded".to_string() } else { format!("Made with v{}", p.version) };
-            if f.card(&format!("##project{}", i), &p.name, Some(&v), None, 0.0, Some("Open in the editor")) {
-                open = Some(i);
-            }
-        }
-        if let Some(i) = open {
-            self.status = match self.launcher.open_project(i) {
-                Ok(()) => self.launcher.message(),
-                Err(e) => e.message,
-            };
-        }
-    }
-
-    fn versions(&mut self, f: &mut Frame) {
-        let versions = self.launcher.versions();
-        if versions.is_empty() {
-            f.card("##none", "No other editor versions", Some("The launcher's Versions page installs them."), None, 0.0, None);
-        }
-        let mut verify = None;
-        for (i, v) in versions.iter().enumerate() {
-            let src = match v.source.as_str() {
-                "kept" => "Kept when the launcher updated",
-                "installed" => "Installed from the Versions page",
-                _ => "Put there by hand",
-            };
-            if f.card(&format!("##version{}", i), &format!("v{}", v.version), Some(src), None, 0.0, Some("Verify files")) {
-                verify = Some(i);
-            }
-        }
-        if let Some(i) = verify {
-            self.status = match self.launcher.verify(i) {
-                Ok(s) => s,
-                Err(e) => e.message,
-            };
-        }
-    }
-
-    fn about(&mut self, f: &mut Frame) {
-        let dir = self.launcher.data_dir().display().to_string();
-        let per_line = (((f.width.min(760.0) - 2.0 * MARGIN - 40.0) / 7.5) as usize).max(20);
-        f.card("##data", "Data folder", Some(&break_path(&dir, per_line)), None, 0.0, None);
-        let who = self.launcher.signed_in_as().unwrap_or_else(|| "Not signed in".to_string());
-        f.card("##account", "Account", Some(&who), None, 0.0, None);
-        f.card(
-            "##app",
-            "OkaySpace launcher, Rust front end",
-            Some("The same library, projects and versions as the OkaySpace launcher, through its own code."),
-            None,
-            0.0,
-            None,
-        );
+        f.spacing(24.0);
     }
 }
 
@@ -406,8 +378,9 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
             return Err(1);
         }
     };
+    let account = Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message);
     if args.headless {
-        print_text(&launcher);
+        print_text(&launcher, account.as_ref().ok());
         return Ok(None);
     }
     // One launcher at a time: when the OkaySpace launcher (or another front end) runs, bring it forward instead.
@@ -427,7 +400,20 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
             return Err(1);
         }
     };
-    let app = App { page: args.page, phone: false, launcher, status: String::new() };
+    let mut app = App::new(launcher, account);
+    match args.page {
+        (s, None) => app.go(s),
+        (_, Some(p)) => app.open(p),
+    }
+    if let Some(dir) = args.project.as_deref() {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Err(e) = app.editor.open(Some((&name, dir))) {
+            app.editor.message = e.message;
+        }
+        if args.page.0 == Section::Home {
+            app.go(Section::Editor);
+        }
+    }
     Ok(Some(Running { app, ui, frames: 0, max_frames: args.frames, screenshot: args.screenshot, code: 0 }))
 }
 
@@ -524,8 +510,13 @@ mod tests {
         let a = parse(&["--headless", "--data", "/x", "--page", "versions", "--frames", "3"]).unwrap();
         assert!(a.headless);
         assert_eq!(a.data, Some(PathBuf::from("/x")));
-        assert_eq!(a.page, Page::Versions);
+        assert_eq!(a.page, (Section::Profile, Some(ProfilePage::Device)));
         assert_eq!(a.frames, 3);
+        assert_eq!(parse(&["--page", "library"]).unwrap().page, (Section::Games, None));
+        assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Editor, None));
+        assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(ProfilePage::Delete)));
+        let b = parse(&["--project", "/p", "--config", "/c"]).unwrap();
+        assert_eq!((b.project, b.config), (Some(PathBuf::from("/p")), Some(PathBuf::from("/c"))));
         assert!(parse(&["--page", "store"]).is_err());
         assert!(parse(&["--frames"]).is_err());
         assert_eq!(parse(&["--size", "390x844"]).unwrap().size, (390, 844));

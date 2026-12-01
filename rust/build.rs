@@ -57,7 +57,28 @@ fn main() {
     for s in &system {
         println!("cargo:rustc-link-arg={}", s);
     }
-    if !msvc {
+    if target.contains("emscripten") {
+        // The browser test version (scripts/build-web-app.sh): emcc links, and these are its settings (Emscripten's documented
+        // -s options, as player/CMakeLists.txt gives the web player): WebGL 2 for the OpenGL painter, memory that grows, a
+        // browser page only, a 1 MB stack, and the C++ runtime (emcc picks libc++ itself). The page (web/app/index.html) loads it.
+        for a in [
+            "-sMAX_WEBGL_VERSION=2",
+            "-sGL_ENABLE_GET_PROC_ADDRESS",
+            "-sALLOW_MEMORY_GROWTH=1",
+            "-sEXIT_RUNTIME=0",
+            "-sENVIRONMENT=web",
+            "-sSTACK_SIZE=1048576",
+            "-sMODULARIZE=0",
+        ] {
+            println!("cargo:rustc-link-arg={}", a);
+        }
+        if let Ok(extra) = env::var("OKAY_WEB_LINK_ARGS") {
+            println!("cargo:rerun-if-env-changed=OKAY_WEB_LINK_ARGS");
+            for a in extra.split_whitespace() {
+                println!("cargo:rustc-link-arg={}", a);
+            }
+        }
+    } else if !msvc {
         // The engine is C++: its runtime library (Rust links with the C compiler driver).
         println!("cargo:rustc-link-arg=-lstdc++");
         println!("cargo:rustc-link-arg=-lm");

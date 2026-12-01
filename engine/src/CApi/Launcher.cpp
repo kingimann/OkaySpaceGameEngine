@@ -10,17 +10,18 @@
 // here. Our own code.
 #include "CApiInternal.hpp"
 
-#include "AccountSetup.hpp"
 #include "DownloadQueue.hpp"
 #include "FileLock.hpp"
 #include "GameLibrary.hpp"
+#if !defined(OKAY_CAPI_NO_INSTALLS)
 #include "InstallVerify.hpp"
+#include "VersionsManager.hpp"
+#endif
 #include "NewsFeed.hpp"
 #include "Process.hpp"
 #include "ProgramLink.hpp"
 #include "ProjectList.hpp"
 #include "ProjectVersion.hpp"
-#include "VersionsManager.hpp"
 #include "AppRestart.hpp"   // okay::restart::CurrentExecutable
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Achievements.hpp"
@@ -46,19 +47,13 @@
 #endif
 #endif
 
-#ifndef OKAY_DEFAULT_ACCOUNT_URL
-#define OKAY_DEFAULT_ACCOUNT_URL ""
-#endif
-#ifndef OKAY_DEFAULT_ACCOUNT_KEY
-#define OKAY_DEFAULT_ACCOUNT_KEY ""
-#endif
 
 namespace fs = std::filesystem;
 using okay::capi::Fail;
 using okay::capi::Guard;
 
 namespace {
-struct ProjectRow { std::string name, scene, version; };
+struct ProjectRow { std::string name, scene, version, dir; };
 struct VersionRow { std::string version, source; long long lastUsed = 0; fs::path dir; };
 struct NewsRow { std::string title, line; };
 struct DownloadRow { int id = 0; std::string title, status; float fraction = 0.0f; };
@@ -126,30 +121,36 @@ struct okay_launcher {
             okayproj::ApplyPrefLine(ln.substr(0, eq), v, extras, hidden);
         }
         projects.clear();
-        for (const okayproj::ListedProject& p : okayproj::ScanProjects(fs::u8path(projectsDir), hidden, extras))
-            projects.push_back({p.name, p.scene, okayver::ReadProjectVersion(okayproj::SceneRoot(p.scene).string())});
+        for (const okayproj::ListedProject& p : okayproj::ScanProjects(fs::u8path(projectsDir), hidden, extras)) {
+            const std::string root = okayproj::SceneRoot(p.scene).u8string();
+            projects.push_back({p.name, p.scene, okayver::ReadProjectVersion(root), root});
+        }
 
         // Installed editor versions under <data>/Versions.
         versions.clear();
+#if !defined(OKAY_CAPI_NO_INSTALLS)   // (a browser has no installed versions)
         for (const okayversions::Installed& i : okayversions::ListInstalled(dir))
             versions.push_back({i.version, i.source, i.lastUsed, i.dir});
+#endif
 
         // News cards from news.cfg (the launcher records the notes; this only reads them).
         news.clear();
         for (const okaynews::Card& c : okaynews::Cards(okaynews::ReadHistory(dir / "news.cfg"), 12)) news.push_back({c.title, c.line});
 
         // The shared sign-in (session.txt under the account folder), read as OkayConsole reads it.
-        const std::string url = okayaccountsetup::FromEnvOrFile(dir, "OKAY_ACCOUNT_SERVER", "account_server.txt");
-        std::string key = okayaccountsetup::FromEnvOrFile(dir, "OKAY_ACCOUNT_API_KEY", "account_apikey.txt");
-        if (key.empty()) key = OKAY_DEFAULT_ACCOUNT_KEY;
-        okay::account::AccountService account(okay::account::DefaultConfigDir(dir),
-                                              okay::account::detail::ChooseServerUrl(url, OKAY_DEFAULT_ACCOUNT_URL), key);
-        signedIn = account.IsLoggedIn();
-        username = signedIn ? account.CurrentSession().username : std::string();
+        const std::unique_ptr<okay::account::AccountService> account = okay::capi::OpenAccountService(dir, fs::path());
+        signedIn = account->IsLoggedIn();
+        username = signedIn ? account->CurrentSession().username : std::string();
 
         ReadDownloads();
     }
 };
+
+fs::path okay::capi::DataFolder(const char* dataDir) {
+    if (dataDir && *dataDir) return fs::u8path(dataDir);
+    const fs::path self = okay::restart::CurrentExecutable();
+    return okaylink::SharedDataFolder(self.empty() ? fs::current_path() : self.parent_path());
+}
 
 namespace {
 /// Start a program on its own (the game keeps running when this program ends). The one place this file starts one. A phone
@@ -173,16 +174,14 @@ extern "C" {
 okay_launcher* okay_launcher_open(const char* data_dir) {
     return okay::capi::GuardPtr<okay_launcher>([&]() -> okay_launcher* {
         std::unique_ptr<okay_launcher> l(new okay_launcher());
-        if (data_dir && *data_dir) l->dir = fs::u8path(data_dir);
-        else {
-            const fs::path self = okay::restart::CurrentExecutable();
-            l->dir = okaylink::SharedDataFolder(self.empty() ? fs::current_path() : self.parent_path());
-        }
+        l->dir = okay::capi::DataFolder(data_dir);
         std::error_code ec;
         if (!fs::is_directory(l->dir, ec)) { Fail(OKAY_ERR_NOT_FOUND, "no such folder: " + l->dir.u8string()); return nullptr; }
         l->dirText = l->dir.u8string();
+#if !defined(OKAY_CAPI_NO_INSTALLS)   // (a browser page downloads nothing into folders: no queue there)
         l->queue.reset(new okaydl::Queue(l->dir / "downloads", okaydl::DefaultFetch(), 2));
         l->queue->Share();   // one queue with the launcher and OkayConsole: the program that runs first runs the downloads
+#endif
         l->Refresh();
         return l.release();
     });
@@ -266,6 +265,7 @@ int okay_launcher_project(okay_launcher* l, int i, okay_project_info* out) {
     out->name = p.name.c_str();
     out->scene = p.scene.c_str();
     out->version = p.version.c_str();
+    out->dir = p.dir.c_str();
     return OKAY_OK;
 }
 
@@ -304,6 +304,9 @@ int okay_launcher_verify_version(okay_launcher* l, int i) {
     return Guard([&] {
         if (Bad(l, i, l ? l->versions.size() : 0)) return BadIndex();
         const VersionRow v = l->versions[(std::size_t)i];
+#if defined(OKAY_CAPI_NO_INSTALLS)
+        return Fail(OKAY_ERR_REFUSED, v.version + ": Verify files is not available on this device");
+#else
         okayverify::Expected expected;
         std::string err;
         if (!okayverify::FromRecord(v.dir, expected, err)) {
@@ -313,6 +316,7 @@ int okay_launcher_verify_version(okay_launcher* l, int i) {
         const okayverify::Report report = okayverify::Scan(v.dir, expected);
         l->message = v.version + ": " + okayverify::ScanSummary(report);
         return report.bad.empty() ? (int)OKAY_OK : Fail(OKAY_ERR, l->message);
+#endif
     });
 }
 

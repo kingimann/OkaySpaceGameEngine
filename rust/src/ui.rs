@@ -11,6 +11,44 @@ pub struct Ui {
     ptr: *mut ffi::okay_ui,
 }
 
+/// A text box's text, kept between frames: a fixed-size buffer OkayUI edits in place (okay_ui_input).
+#[derive(Clone, Debug)]
+pub struct TextBox {
+    buf: Vec<u8>,
+}
+
+impl TextBox {
+    /// An empty box that holds up to `cap - 1` bytes of UTF-8.
+    pub fn new(cap: usize) -> TextBox {
+        TextBox { buf: vec![0u8; cap.max(2)] }
+    }
+    /// A box holding `s` (cut to fit, at a whole character).
+    pub fn with(cap: usize, s: &str) -> TextBox {
+        let mut b = TextBox::new(cap);
+        b.set(s);
+        b
+    }
+    /// The text now.
+    pub fn text(&self) -> String {
+        let end = self.buf.iter().position(|&c| c == 0).unwrap_or(self.buf.len());
+        String::from_utf8_lossy(&self.buf[..end]).into_owned()
+    }
+    pub fn set(&mut self, s: &str) {
+        let mut n = s.len().min(self.buf.len() - 1);
+        while n > 0 && !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        self.buf.iter_mut().for_each(|c| *c = 0);
+        self.buf[..n].copy_from_slice(&s.as_bytes()[..n]);
+    }
+    pub fn clear(&mut self) {
+        self.set("");
+    }
+    pub fn is_empty(&self) -> bool {
+        self.buf[0] == 0
+    }
+}
+
 /// One frame's drawing: the OkayUI calls a page makes. Only valid inside [`Ui::frame`].
 pub struct Frame {
     /// The window's size in pixels this frame.
@@ -159,6 +197,26 @@ impl Frame {
         let b = button.map(cstr);
         let p = |c: &Option<std::ffi::CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         unsafe { ffi::okay_ui_card(i.as_ptr(), t.as_ptr(), p(&l), p(&a), art_h, p(&b)) == 1 }
+    }
+    /// A text box the width of the column; `id` ("##email") keeps boxes apart, `hint` shows while it is empty and `password`
+    /// shows dots. True on a frame the text changed.
+    pub fn input(&mut self, id: &str, hint: &str, b: &mut TextBox, password: bool) -> bool {
+        let (i, h) = (cstr(id), cstr(hint));
+        let flags = if password { ffi::OKAY_UI_INPUT_PASSWORD } else { 0 };
+        unsafe { ffi::okay_ui_input(i.as_ptr(), h.as_ptr(), b.buf.as_mut_ptr() as *mut std::os::raw::c_char, b.buf.len() as c_int, flags) == 1 }
+    }
+    /// A row that can be selected, the column's width and `h` high, its text moved `indent` right. True when pressed.
+    pub fn row(&mut self, label: &str, selected: bool, indent: f32, h: f32) -> bool {
+        let l = cstr(label);
+        unsafe { ffi::okay_ui_row(l.as_ptr(), selected as c_int, indent, h) == 1 }
+    }
+    /// A tick box; true on the frame it was pressed.
+    pub fn checkbox(&mut self, label: &str, value: &mut bool) -> bool {
+        let l = cstr(label);
+        let mut v = *value as c_int;
+        let changed = unsafe { ffi::okay_ui_checkbox(l.as_ptr(), &mut v) == 1 };
+        *value = v != 0;
+        changed
     }
     /// A row of tabs across the column, the `selected` one marked. The tab pressed, if any.
     pub fn tab_bar(&mut self, labels: &[&str], selected: usize) -> Option<usize> {

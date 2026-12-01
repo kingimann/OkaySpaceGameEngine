@@ -3029,6 +3029,16 @@ private:
         if (scopedEnums().count(a.enumOf)) return -1;
         return p.kind == Type::Kind::Int && !p.unsign && p.enumOf.empty() ? 1 : 4;
     }
+    // The type a member conversion function gives (a reference's referred type), or null when f is not
+    // one that converts implicitly ([class.conv.fct] p2: an explicit one does not).
+    static const Type* implicitConvResult(const Param& f) {
+        if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
+            explicitMembers().count(f.mangled))
+            return nullptr;
+        const Type* rt = f.type->inner.get();
+        if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+        return rt;
+    }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
         {
@@ -3103,11 +3113,8 @@ private:
             if (convertsByCtor(*arg.type, param)) return 6;
             if (const Type* ac = canonOf(arg.type.get()))
                 for (const Param& f : ac->params) {
-                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
-                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
-                        continue;
-                    const Type* rt = f.type->inner.get();
-                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    const Type* rt = implicitConvResult(f);
+                    if (!rt) continue;
                     if (rt->kind == Type::Kind::Struct && sameType(*rt, param)) return 6;
                 }
             return -1;
@@ -3119,11 +3126,8 @@ private:
             // operator int): a user-defined conversion ([over.ics.user]), the worst rank.
             if (const Type* ac = canonOf(arg.type.get()))
                 for (const Param& f : ac->params) {
-                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
-                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
-                        continue;
-                    const Type* rt = f.type->inner.get();
-                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    const Type* rt = implicitConvResult(f);
+                    if (!rt) continue;
                     if (rt->kind != Type::Kind::Struct && rt->kind != Type::Kind::Pointer) return 6;
                 }
             return -1;
@@ -3285,6 +3289,33 @@ private:
     // step of fitScore, so it only breaks ties; a binding the standard forbids (a temporary to a
     // non-const reference, a const int * to int *) costs more but is not dropped, as const is not
     // tracked everywhere (const written after the type name).
+    // Of two user-defined conversions by the same conversion function, the one whose second standard
+    // conversion is better wins ([over.ics.rank] p3.3, [over.ics.user] p1): an object with operator bool
+    // given to Val(bool) or Val(float) takes Val(bool); with operator int, f(int) beats f(long). 0 when
+    // the conversion function's result is the parameter's type, 1 a promotion, 2 any other conversion
+    // (fitScore's ranks, made smaller than its step of 4 so they only break ties). Round 43.
+    int userSecond(const Type& param, const ET& arg) {
+        if (arg.bad || !arg.type || arg.type->kind != Type::Kind::Struct) return 0;
+        const Type* pv = &param;
+        if (pv->kind == Type::Kind::Reference && pv->inner) pv = pv->inner.get();
+        if (pv->kind == Type::Kind::Struct || pv->kind == Type::Kind::Pointer) return 0;
+        const Type* ac = canonOf(arg.type.get());
+        if (!ac) return 0;
+        int best = 2;
+        for (const Param& f : ac->params) {
+            const Type* rt = implicitConvResult(f);
+            if (!rt) continue;
+            if (rt->kind == Type::Kind::Struct || rt->kind == Type::Kind::Pointer || rt->kind == Type::Kind::Void) continue;
+            ET r;
+            r.type = cloneType(*rt);
+            r.type.mut()->cnst = false;
+            const int sc = fitScore(*pv, r);
+            if (sc < 0) continue;
+            const int rank = sc == 0 ? 0 : sc == 1 ? 1 : 2;
+            if (rank < best) best = rank;
+        }
+        return best;
+    }
     static int cvPenalty(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type || !param.inner) return 0;
         if (param.kind == Type::Kind::Reference && !param.rref) {
@@ -3404,6 +3435,7 @@ private:
                         sc = 0;
                 }
                 total += 4 * sc + cvPenalty(*c->type->params[i].type, ets[i]);
+                if (sc == 6) total += userSecond(*c->type->params[i].type, ets[i]);
             }
             for (std::size_t k = 0; tsig && ok && k < tb.size(); ++k)
                 if (!tb[k]) ok = false;  // a parameter no argument deduces: not viable

@@ -22,6 +22,7 @@ __declspec(dllimport) int GetFileAttributesExW(const wchar_t* name, int level, v
 __declspec(dllimport) unsigned char CreateSymbolicLinkW(const wchar_t* link, const wchar_t* target, unsigned int flags);
 __declspec(dllimport) void* FindFirstFileW(const wchar_t* pattern, void* data);
 __declspec(dllimport) int FindClose(void* find);
+__declspec(dllimport) int FindNextFileW(void* find, void* data);
 __declspec(dllimport) void* CreateFileW(const wchar_t* name, unsigned int access, unsigned int share, void* security,
                                         unsigned int disposition, unsigned int flags, void* template_file);
 __declspec(dllimport) unsigned int GetFinalPathNameByHandleW(void* file, wchar_t* buffer, unsigned int size,
@@ -166,6 +167,17 @@ bool is_symlink(const path& p) {
     return is_symlink(p, ec);
 }
 
+// [fs.op.symlink.status] (Round 47): a symbolic link is file_type::symlink; anything else is what status() says (status
+// follows only links, so for an entry that is not one the two agree).
+file_status symlink_status(const path& p, error_code& ec) {
+    if (is_symlink(p, ec)) return file_status(file_type::symlink);
+    return status(p, ec);
+}
+file_status symlink_status(const path& p) {
+    error_code ec;
+    return symlink_status(p, ec);
+}
+
 // [fs.op.canonical]: the absolute path of an existing file with every link followed and no "." or "..".
 path canonical(const path& p, error_code& ec) {
     const path a = absolute(p, ec);
@@ -244,3 +256,56 @@ path weakly_canonical(const path& p) {
 
 }  // namespace filesystem
 }  // namespace std
+
+// _wfindfirst64, _wfindnext64 and _findclose (Round 47; Microsoft's C runtime reference: the pages of these functions and
+// of _wfinddata64_t; shared/LongPathForm.hpp's ListDir). Written on FindFirstFileW, FindNextFileW and FindClose: the
+// handle is the search's own handle (own choice), -1 when there is none. The times are FILETIMEs (100-nanosecond steps
+// since 1601-01-01 UTC) made __time64_t seconds since 1970-01-01 UTC (11,644,473,600 seconds apart); attrib keeps the
+// file attributes (the _A_ values are the same bits).
+namespace {
+struct FindData64 {  // _wfinddata64_t, as <io.h> has it
+    unsigned attrib;
+    long long time_create;
+    long long time_access;
+    long long time_write;
+    long long size;
+    wchar_t name[260];
+};
+struct Win32Find {  // WIN32_FIND_DATAW
+    unsigned int attrs;
+    unsigned int times[6];
+    unsigned int size_hi, size_lo;
+    unsigned int reserved0, reserved1;
+    wchar_t name[260];
+    wchar_t short_name[14];
+};
+long long unix_seconds(unsigned int lo, unsigned int hi) {
+    const unsigned long long ft = (static_cast<unsigned long long>(hi) << 32) | lo;
+    return static_cast<long long>(ft / 10000000ULL) - 11644473600LL;
+}
+void fill_find(const Win32Find& w, FindData64* out) {
+    out->attrib = w.attrs;
+    out->time_create = unix_seconds(w.times[0], w.times[1]);
+    out->time_access = unix_seconds(w.times[2], w.times[3]);
+    out->time_write = unix_seconds(w.times[4], w.times[5]);
+    out->size = static_cast<long long>((static_cast<unsigned long long>(w.size_hi) << 32) | w.size_lo);
+    int i = 0;
+    for (; i < 259 && w.name[i] != 0; ++i) out->name[i] = w.name[i];
+    out->name[i] = 0;
+}
+}  // namespace
+
+extern "C" long long _wfindfirst64(const wchar_t* filespec, FindData64* fileinfo) {
+    Win32Find w;
+    void* h = FindFirstFileW(filespec, &w);
+    if (h == reinterpret_cast<void*>(static_cast<long long>(-1))) return -1;
+    fill_find(w, fileinfo);
+    return reinterpret_cast<long long>(h);
+}
+extern "C" int _wfindnext64(long long handle, FindData64* fileinfo) {
+    Win32Find w;
+    if (FindNextFileW(reinterpret_cast<void*>(handle), &w) == 0) return -1;
+    fill_find(w, fileinfo);
+    return 0;
+}
+extern "C" int _findclose(long long handle) { return FindClose(reinterpret_cast<void*>(handle)) != 0 ? 0 : -1; }

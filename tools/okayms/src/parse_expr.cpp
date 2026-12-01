@@ -2440,11 +2440,13 @@ bool Parser::parse_unary(Node* out) {
                 ns = ns.substr(0, cut);
             }
         }
+        std::string bare_call_name;  // set when a bare call found a function of its own (pick_with_using; Round 47)
         if (name.find("::") == std::string::npos && is(TLParen) && !member_call && !local_visible(name) &&
             !using_namespaces.empty()) {
             // A bare call that names no function of its own: look in the namespaces of `using namespace`.
             bool own = false;
             if (first_func(name) != nullptr) own = true;
+            if (own && !from_global) bare_call_name = name;  // the using-directives' functions compete after the arguments
             if (!own) {
                 // `using namespace detail;` inside namespace okay names okay::detail ([namespace.udir] 2): the
                 // namespace is looked for from the namespace being read outward.
@@ -3210,6 +3212,13 @@ bool Parser::parse_unary(Node* out) {
                 if (!picked.empty()) {
                     name = picked;
                     out->text = picked;
+                }
+                // A function of a namespace named by `using namespace` that is a better match than the file's own
+                // (Round 47, [namespace.udir] 2, [over.ics.rank] 3.2.6).
+                const std::string via_using = member_call ? std::string() : pick_with_using(bare_call_name, out->kids);
+                if (!via_using.empty()) {
+                    name = via_using;
+                    out->text = via_using;
                 }
             }
             if (!pad_func_defaults(name, &out->kids)) return false;

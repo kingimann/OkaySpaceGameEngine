@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 45 headers, 476 names.
+Back to the [code index](../code_index.md). 46 headers, 478 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -35,7 +35,7 @@ Back to the [code index](../code_index.md). 45 headers, 476 names.
 - `Provider` enum, line 109: Which backend signs players in.
 - `SessionCheck` enum, line 112: How a check of the saved session with the server went (AccountService::CheckSession).
 - `AccountService` class, line 118: A client-side account service. Construct it with a config directory (where a
-- `DefaultConfigDir` function, line 1012: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
+- `DefaultConfigDir` function, line 1018: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
 
 ## `engine/include/okay/Platform/Achievements.hpp`
 
@@ -599,6 +599,11 @@ Back to the [code index](../code_index.md). 45 headers, 476 names.
 - `Default` function, line 215: The filter the programs share (the built-in list plus whatever the player added). Not locked: set it up on one thread
 - `Check` function, line 220: Default().Check(text).
 - `AllAllowed` function, line 222: True when every text in 'texts' passes Default().
+
+## `engine/include/okay/Platform/WebFetch.hpp`
+
+- `StorageGet` function, line 20: The page's localStorage: the value of 'key' ("" when it is not there or storage is off), and a write ("" removes it).
+- `StorageSet` function, line 21
 
 ## `engine/include/okay/Platform/WindowLogic.hpp`
 

@@ -108,6 +108,7 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 #     OkayEngine.exe         (the editor)
 #     OkaySpacePlayer.exe    (standalone game runtime)
 #     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe, OkayConsole.exe   (the programs of their own)
+#     okay.exe               (the engine's command line; the editor's "Connect to Claude" starts `okay mcp` from here)
 #     okayspace-relay.exe    (multiplayer NAT relay, if built)
 #     okayscript.exe         (the OkayScript command line: run and compile scripts without the editor)
 #     VERSION.txt
@@ -118,11 +119,12 @@ mkdir -p "$OUT_DIR/Tools"
 cp "$BUILD_DIR/bin/OkaySpace.exe" "$OUT_DIR/"
 
 # Tools/: the editor, the player, and the programs of their own the launcher's Create and Browser pages start: the Script Editor
-# (scripteditor/), Visual Script (visualscript/), the Browser (browser/) and OkayConsole (console/, the launcher's Console mode). All six are
+# (scripteditor/), Visual Script (visualscript/), the Browser (browser/) and OkayConsole (console/, the launcher's Console mode), and okay.exe,
+# the engine's command line (tools/okay-cli; the editor's "Connect to Claude" and Claude Code start `okay mcp` from it). All seven are
 # REQUIRED: a missing one stops the build here, because test builds and releases publish them with their checksums (publish-supabase*.sh) and
 # the launcher's updater installs them.
-for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe OkayConsole.exe; do
-    [ -s "$BUILD_DIR/bin/$f" ] || { echo "error: $BUILD_DIR/bin/$f was not built; the Windows package needs it (is OkayUI on?)" >&2; exit 1; }
+for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe OkayConsole.exe okay.exe; do
+    [ -s "$BUILD_DIR/bin/$f" ] || { echo "error: $BUILD_DIR/bin/$f was not built; the Windows package needs it (is OkayUI on? is OKAY_BUILD_CLI on?)" >&2; exit 1; }
     cp "$BUILD_DIR/bin/$f" "$OUT_DIR/Tools/"
 done
 [ -f "$BUILD_DIR/bin/okayspace-relay.exe" ] && cp "$BUILD_DIR/bin/okayspace-relay.exe" "$OUT_DIR/Tools/"
@@ -132,9 +134,7 @@ done
 [ -f "$BUILD_DIR/bin/okay-content.exe" ] && cp "$BUILD_DIR/bin/okay-content.exe" "$OUT_DIR/Tools/"
 # okayac-rules: builds, signs and checks OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2).
 [ -f "$BUILD_DIR/bin/okayac-rules.exe" ] && cp "$BUILD_DIR/bin/okayac-rules.exe" "$OUT_DIR/Tools/"
-# okay: the engine's command line (tools/okay-cli): new, open, play, build, test, and version control with git (okay vc).
-# It sits beside the editor and the player so it finds them.
-[ -f "$BUILD_DIR/bin/okay.exe" ] && cp "$BUILD_DIR/bin/okay.exe" "$OUT_DIR/Tools/"
+# (okay.exe, the engine's command line, is copied by the loop above: it sits beside the editor and the player so it finds them.)
 # okayscript.exe: the OkayScript command line (okayscript/cli): runs a script without the editor, compiles it to a bytecode
 # file (--compile) and runs that (docs/scripting/okayscript_bytecode.md; examples\okayscript_bytecode shows how).
 [ -f "$BUILD_DIR/okayscript/okayscript.exe" ] && cp "$BUILD_DIR/okayscript/okayscript.exe" "$OUT_DIR/Tools/"

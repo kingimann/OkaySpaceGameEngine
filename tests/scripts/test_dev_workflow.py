@@ -37,7 +37,8 @@ fails = []
 
 
 # The programs of their own every test build ships in Tools/ (scripts/build-windows-dist.sh, launcher/UpdaterCore.hpp PlanTools).
-TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe")
+# okay.exe (the engine's command line, tools/okay-cli) since 2026-12-01: the editor's "Connect to Claude" starts `okay mcp` from Tools/.
+TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe", "okay.exe")
 
 
 def check(cond, what):

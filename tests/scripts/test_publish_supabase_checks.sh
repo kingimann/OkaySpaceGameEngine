@@ -37,6 +37,17 @@ case "$out" in
     *"no SUPABASE_URL (or OKAY_DEFAULT_ACCOUNT_URL)"*) ;;
     *) echo "FAIL: missing address not reported (output: '$out')"; fail=1 ;;
 esac
+# okay.exe (the engine's command line; the editor's "Connect to Claude" starts `okay mcp` from Tools/) is required like the other programs:
+# a build without it is refused and the message names it (owner's v2.904.0.588: "okay program: (not found)").
+for n in OkaySpace.exe Tools/OkayEngine.exe Tools/OkaySpacePlayer.exe Tools/OkaySpaceBrowser.exe Tools/OkaySpaceScriptEditor.exe \
+         Tools/OkaySpaceVisualScript.exe Tools/OkayConsole.exe; do mkdir -p "$(dirname "$T/dist/$n")"; printf 'MZ %s' "$n" > "$T/dist/$n"; done
+out="$(env -u SUPABASE_SERVICE_KEY -u SUPABASE_ACCESS_TOKEN DIST_DIR="$T/dist" INSTALL_MANIFEST="$T/none.json" INSTALLER="$T/none.exe" \
+       bash "$REPO/scripts/publish-supabase.sh" 2>&1)"; code=$?
+[ "$code" -ne 0 ] || { echo "FAIL: a build without okay.exe was published"; fail=1; }
+case "$out" in
+    *"missing $T/dist/Tools/okay.exe"*) ;;
+    *) echo "FAIL: a build without okay.exe was not refused by name (output: '$out')"; fail=1 ;;
+esac
 # scripts/publish-supabase-downloads.sh: a file over the size limit (the installer passed 100 MB once OkayConsole.exe was added)
 # is skipped with a warning, like a missing one; the release's other downloads still go out.
 { printf 'MZ'; head -c $((2 * 1024 * 1024)) /dev/zero; } > "$T/big-setup.exe"; printf 'PK small' > "$T/small.zip"

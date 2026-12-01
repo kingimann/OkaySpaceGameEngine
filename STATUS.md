@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1511) - the OkaySpace app has five sections (Home, Games, Projects, Editor, Profile), sign-in, profile, friends, invites, notifications and account deletion through the C interface, a first Editor screen, and a browser (WebAssembly) build; the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512)
+Last updated: 2026-12-01 (after #1511) - the OkaySpace app has five sections (Home, Games, Projects, Editor, Profile), sign-in, profile, friends, invites, notifications and account deletion through the C interface, a first Editor screen, and a browser (WebAssembly) build; the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512); okay.exe now ships with test builds, releases and launcher updates (the editor's Connect to Claude said "okay program: (not found)")
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -146,3 +146,4 @@ SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadma
 - No release since 2.904.0: 2.904.1 is on main but waits for a green main.
 - The editor and launcher have not been run on a Windows PC since the UI change (item 5).
 - Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.
+- The editor's Connect to Claude said "okay program: (not found)" on installs the launcher made or updated (v2.904.0.588): okay.exe was never published or installed by the updater. Fixed in the "ship okay.exe" PR; it shows up from the first test build after it merges, after an update or a Repair. Not yet tried on Windows.

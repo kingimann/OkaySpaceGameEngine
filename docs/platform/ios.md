@@ -121,7 +121,10 @@ build_ios.sh pack --app --exe <exe> --out OkaySpace.ipa [--simulator]  # any hos
   calls `okay_rust_app_frame`. No run loop pump: UIKit's callbacks push events between ticks and OkayUI drains them each
   frame. Its OkayUI window comes from `platform::Default()`, which is the shell's backend. The app's window is in points
   (`IosBackend::SetWindowInPoints`): size, safe area, touches and the mouse are in points, so the app is laid out as in a
-  390 x 844 browser window, and its software frame is stretched to the screen's pixels by `PixelBlit` (linear filtering).
+  390 x 844 browser window; its drawable (`GetDrawableSize`) is in pixels (points x the view's scale), and the Engine C
+  interface's OkayUI host draws the frame at that size (`Host::SetWindow`: text baked and shapes drawn at the screen's pixels),
+  so `PixelBlit` copies it one to one. The host draws and presents only frames that changed (`Host::SetRedrawOnChange`,
+  `IosGame::PresentsOnlyChangedFrames`): a still screen costs no drawing and no present.
 - `okay-ipa --no-game` packs an app with no `game/` folder.
 
 - The top-level `CMakeLists.txt` turns an iOS configure into an app-only build, as for Android: no tests, launcher, editor,
@@ -163,8 +166,7 @@ The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second render
 ## Not done
 
 - The OkaySpace app on iOS: never compiled or linked by Apple's tools until `ios-build` is green, never run on an iPhone.
-  Its text is drawn at one pixel per point and stretched (soft on a Retina screen) until OkayUI's display scale
-  (`claude/okayui-touch`) is used by the software painter; a finger is both a touch and the mouse for OkayUI (the backend's
+  Its frame is drawn at the screen's pixels (branch `claude/app-sharp`; tested on Linux, not on an iPhone); a finger is both a touch and the mouse for OkayUI (the backend's
   first-finger mouse), so taps may need checking once the touch branch is in. Signing in uses the phone's NSURLSession client;
   not tried against the real server. Games cannot be played from the app on a phone yet (another program cannot be started).
 

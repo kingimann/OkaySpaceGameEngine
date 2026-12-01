@@ -8,7 +8,9 @@
 // backend's events (UIKit pushed them from its callbacks between two ticks, so no run loop pump is needed), draws, and its
 // software painter hands the frame to the window's PresentPixels -> the Metal back buffer, which AppFrame then presents.
 // The window is measured in points (IosBackend::SetWindowInPoints), so the app has the sizes it has in a phone-sized browser
-// window, stretched to the screen's pixels.
+// window, and its drawable is in pixels: OkayUI lays out in points and draws at the screen's own pixels (Host::SetWindow in the
+// Engine C interface's okay_ui_open), so text and edges are as sharp as a native app's. Frames are drawn and presented only when
+// something changed (no touch, no animation, nothing new: the last frame stays on the screen; PresentsOnlyChangedFrames).
 //
 // The app's data folder (the launcher's library, projects, settings and the account's sign-in) is inside the sandbox: the
 // backend's PrefPath (Application Support, IosBundle.hpp PrefPath on the Paths::Env the shell set), in a folder "App".
@@ -37,6 +39,7 @@ namespace {
 class RustApp final : public okay::ios::IosGame {
 public:
     bool WindowInPoints() const override { return true; }
+    bool PresentsOnlyChangedFrames() const override { return true; }
 
     bool Start(okay::ios::IosBackend& backend, okay::platform::Window&, okay::rhi::Device&) override {
         const std::string pref = backend.PrefPath(std::string(), std::string());   // ".../Library/Application Support/<app>/"

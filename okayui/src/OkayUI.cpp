@@ -668,7 +668,8 @@ void gradQuad(float x, float y, float w, float h,
 }
 
 // ---- Edge anti-aliasing -------------------------------------------------------------------------------------------------
-// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp:
+// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp (one
+// SCREEN pixel: 1 / SetDisplayScale points, so a phone at 3x has edges as sharp as its screen, not a 3-pixel blur; 2026-12-01):
 // the shape is drawn half a pixel smaller than its true outline in the full colour, and a fringe of triangles runs from there
 // to half a pixel outside it with the alpha going from full to nothing. Sampled at pixel centres, which is what every backend
 // does, the ramp is a box filter one pixel wide: each edge pixel gets the share of it the shape covers, so a diagonal is a
@@ -717,8 +718,9 @@ void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned 
         m[i] = Vec2{ (n0x + n1x) / k, (n0y + n1y) / k };
     }
     Mesh M; if (!M.open(2 * n, 3 * (tris ? ntri : n - 2) + 6 * n, c)) return;
-    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * 0.5f, p[i].y - m[i].y * 0.5f, 1.0f);
-    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * 0.5f, p[i].y + m[i].y * 0.5f, 0.0f);
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * hp, p[i].y - m[i].y * hp, 1.0f);
+    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * hp, p[i].y + m[i].y * hp, 0.0f);
     if (tris) for (int t = 0; t < ntri; ++t) M.tri(tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
     else for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
     for (int i = 0; i < n; ++i) {
@@ -733,7 +735,8 @@ void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) { fillPolyAA(p
 // pixel keeps one pixel's width and loses alpha instead (the coverage a thin line really has). `p` has no repeated points.
 void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]) {
     if (m < 2 || m > 256) return;
-    const float plateau = std::fabs(th - 1.0f) * 0.5f, outer = (th + 1.0f) * 0.5f, peak = th < 1.0f ? th : 1.0f;
+    const float px = 1.0f / displayScale();   // one screen pixel, in points
+    const float plateau = std::fabs(th - px) * 0.5f, outer = (th + px) * 0.5f, peak = th < px ? th / px : 1.0f;
     Vec2 off[256];
     auto segNormal = [&](int a, int b) {
         const float dx = p[b].x - p[a].x, dy = p[b].y - p[a].y, l = std::sqrt(dx * dx + dy * dy);
@@ -816,11 +819,12 @@ int smoothSegments(float radius, int segments) {
 void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments, bool smooth) {
     if (!(radius > 0.0f)) return;
     if (segments < 3) segments = 3;
-    if (smooth && segments >= 8) segments = smoothSegments(radius, segments);
+    if (smooth && segments >= 8) segments = smoothSegments(radius * displayScale(), segments);   // the sag is measured in screen pixels
     if (segments > 128) segments = 128;
     Mesh M; if (!M.open(2 * segments + 1, 9 * segments, c)) return;
     const float* u = unitCircle(segments);
-    const float ri = radius > 0.5f ? radius - 0.5f : 0.0f, ro = radius + 0.5f, peak = radius >= 0.5f ? 1.0f : radius * 2.0f;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    const float ri = radius > hp ? radius - hp : 0.0f, ro = radius + hp, peak = radius >= hp ? 1.0f : radius / hp;
     M.vert(cx, cy, peak);
     for (int i = 0; i < segments; ++i) M.vert(cx + ri * u[i * 2], cy + ri * u[i * 2 + 1], peak);
     for (int i = 0; i < segments; ++i) M.vert(cx + ro * u[i * 2], cy + ro * u[i * 2 + 1], 0.0f);
@@ -849,7 +853,8 @@ struct CornerTable {
 void cornerFan(float cx, float cy, float r, int q, const unsigned char c[4]) {
     static const CornerTable T;
     Mesh M; if (!M.open(13, 45, c)) return;
-    const float ri = r > 0.5f ? r - 0.5f : 0.0f, ro = r + 0.5f;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    const float ri = r > hp ? r - hp : 0.0f, ro = r + hp;
     M.vert(cx, cy, 1.0f);
     for (int i = 0; i <= 5; ++i) M.vert(cx + ri * T.c[q][i], cy + ri * T.s[q][i], 1.0f);
     for (int i = 0; i <= 5; ++i) M.vert(cx + ro * T.c[q][i], cy + ro * T.s[q][i], 0.0f);

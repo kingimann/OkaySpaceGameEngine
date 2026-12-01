@@ -9,7 +9,7 @@
 // orientation (UIWindowScene.interfaceOrientation) becomes okay::mobile::Orientation and an OrientationChanged event (e.x),
 // and the game's allow-list (mobile::OrientationBits) becomes UIInterfaceOrientationMask in app/IosViewController.mm.
 //
-// Written from Apple's UIKit documentation (UIView.safeAreaInsets, UIScreen.scale / nativeScale, UIInterfaceOrientation,
+// Written from Apple's UIKit documentation (UIView.safeAreaInsets, UIKeyboardFrameEndUserInfoKey, UIScreen.scale / nativeScale, UIInterfaceOrientation,
 // UIWindowScene.interfaceOrientation).
 #include "okay/Platform/Mobile.hpp"
 
@@ -62,6 +62,17 @@ inline MetricsChange Compare(const ViewMetrics& a, const ViewMetrics& b) {
     c.safeArea = a.safeX != b.safeX || a.safeY != b.safeY || a.safeW != b.safeW || a.safeH != b.safeH;
     c.orientation = a.orientation != b.orientation;
     return c;
+}
+
+/// How many points of the view the on-screen keyboard covers at the bottom, from the keyboard's end frame in the view's
+/// coordinates (UIKeyboardFrameEndUserInfoKey converted with -[UIView convertRect:fromCoordinateSpace:]). Only a keyboard that
+/// reaches the view's bottom edge (a docked keyboard) covers anything; a floating or split iPad keyboard, an empty frame and
+/// bad numbers cover nothing. At most the whole view.
+inline float KeyboardCoverPt(float viewHeightPt, float kbTopPt, float kbHeightPt) {
+    if (!(viewHeightPt > 0.0f) || !(kbHeightPt > 0.0f) || !(kbTopPt == kbTopPt)) return 0.0f;   // NaN fails the last test
+    if (kbTopPt + kbHeightPt < viewHeightPt - 1.0f) return 0.0f;   // does not reach the bottom edge: floating
+    const float c = viewHeightPt - kbTopPt;
+    return c <= 0.0f ? 0.0f : c > viewHeightPt ? viewHeightPt : c;
 }
 
 } // namespace okay::ios

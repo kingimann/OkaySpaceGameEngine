@@ -124,6 +124,11 @@ Notification WithNotificationDefaults(Notification n);
 /// intent: or app-internal schemes), no spaces or control characters, at most 4096 bytes.
 std::string CheckOpenUrl(const std::string& url);
 
+// ---- The on-screen keyboard ---------------------------------------------------------------------------------------------------
+/// The keyboard a text field wants: letters, an email address (an @ key, no autocapital), a password (secure entry: nothing
+/// remembered or suggested), numbers.
+enum class KeyboardKind : int { Text = 0, Email = 1, Password = 2, Number = 3 };
+
 // ---- The seam -------------------------------------------------------------------------------------------------------------------
 /// What the OS does when a game asks. A platform backend implements it (Android over JNI, iOS over UIKit) and installs it with
 /// SetServices; the simulator may install its own (usually a DesktopServices with answers set). Every function has a desktop-like
@@ -153,6 +158,9 @@ public:
     /// Show (true) or hide (false) the on-screen keyboard for a text field (Android InputMethodManager.showSoftInput /
     /// hideSoftInputFromWindow, iOS becomeFirstResponder / resignFirstResponder). False when there is none (a desktop).
     virtual bool SetKeyboardVisible(bool visible) { (void)visible; return false; }
+    /// Which on-screen keyboard the next SetKeyboardVisible(true) shows (iOS UITextInputTraits keyboardType / secureTextEntry;
+    /// set before it, and again when the focus moves to a field of another kind while the keyboard is up). False when ignored.
+    virtual bool SetKeyboardKind(KeyboardKind kind) { (void)kind; return false; }
     /// Show a notification now (already checked with CheckNotification). False when it could not be shown (no permission, none
     /// on this platform).
     virtual bool PostNotification(const Notification& n) { (void)n; return false; }
@@ -180,6 +188,7 @@ public:
     bool OpenAppSettings() override { ++settingsOpened; return canOpenSettings; }
     bool ShareText(const std::string& text, const std::string& subject) override;
     bool SetKeyboardVisible(bool visible) override { keyboardVisible = visible; ++keyboardCalls; return hasKeyboard; }
+    bool SetKeyboardKind(KeyboardKind kind) override { keyboardKind = kind; return hasKeyboard; }
     bool PostNotification(const Notification& n) override { notifications.push_back(n); return canNotify; }
     bool ScheduleNotification(const Notification& n, int delaySeconds) override { scheduled.emplace_back(n, delaySeconds); return canNotify; }
     bool CancelNotification(const std::string& id) override { cancelledNotifications.push_back(id); return canNotify; }
@@ -188,6 +197,7 @@ public:
     std::string name = "desktop";
     bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
     bool keyboardVisible = false;
+    KeyboardKind keyboardKind = KeyboardKind::Text;
     int keyboardCalls = 0;
     // What the "device" can do. Desktop: no motor, the orientation does not turn, no screen lock to hold off, no share sheet.
     bool canVibrate = false, canRotate = false, canKeepScreenOn = false, canOpenSettings = false, canShare = false;
@@ -262,6 +272,8 @@ bool ShareText(const std::string& text, const std::string& subject = std::string
 /// The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
 /// the physical keyboard types).
 bool ShowKeyboard();
+/// The same for a field of `kind` (Services::SetKeyboardKind first). Calling it again while the keyboard is up changes its kind.
+bool ShowKeyboard(KeyboardKind kind);
 bool HideKeyboard();
 bool KeyboardWanted();   ///< what was asked last
 

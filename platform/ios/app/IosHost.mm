@@ -56,6 +56,7 @@ public:
     bool OpenSettings() override { return apple::OpenSettings(); }
     bool ShareText(const std::string& t, const std::string& subject) override { return apple::ShareText(t, subject, vc); }
     bool ShowKeyboard(bool on) override { return vc && [vc showKeyboard:on ? YES : NO]; }
+    bool SetKeyboardKind(mobile::KeyboardKind k) override { if (!vc) return false; [vc setKeyboardKind:(int)k]; return true; }
     bool PostNotification(const mobile::Notification& n, int delaySeconds) override { return apple::PostNotification(n, delaySeconds); }
     bool CancelNotification(const std::string& id) override { return apple::CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return apple::OpenUrl(url); }

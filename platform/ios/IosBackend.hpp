@@ -28,6 +28,7 @@
 #include "IosPermissions.hpp"
 #include "IosServices.hpp"
 #include "IosTouch.hpp"
+#include "okay/Components/UIAnchor.hpp"     // UICanvas::KeyboardHeight
 #include "okay/Components/UISafeArea.hpp"
 #include "okay/Core/DeviceStatus.hpp"
 #include "okay/Platform/Hardware.hpp"
@@ -163,6 +164,16 @@ public:
     }
     void PushText(const std::string& utf8) { if (!textInput_ || utf8.empty()) return; platform::Event e = Base(platform::EventType::TextInput); e.text = utf8; q_.push_back(e); }
     void PushBackspace() { PushKey((int)platform::Key::Backspace, true); PushKey((int)platform::Key::Backspace, false); }
+    /// The on-screen keyboard's height (UIKeyboardWillChangeFrame / UIKeyboardWillHide: KeyboardCoverPt of its end frame), in
+    /// points -> the engine's one keyboard fact, UICanvas::KeyboardHeight(), in the window's units (pixels, or points for a
+    /// window in points), at most the view's height. OkayUI's frame loop hands it to OkayUI::SetKeyboardInset, so the focused
+    /// field scrolls above the keyboard; a game's UI reads the same fact (UIKeyboardAvoid).
+    void PushKeyboard(float coveredPt) {
+        const float s = pointsWindow_ ? 1.0f : metrics_.scale;
+        float px = coveredPt == coveredPt && coveredPt > 0.0f ? coveredPt * s : 0.0f;
+        if (haveMetrics_ && px > (float)metrics_.heightPx) px = (float)metrics_.heightPx;
+        UICanvas::KeyboardHeight() = px;
+    }
 
     /// Battery, network and language into okay::device::Status, thermal state and Low Power Mode into hw::SetPower (the host
     /// calls it at start and on UIDeviceBatteryStateDidChange / thermal / power-state / path notifications).
@@ -197,6 +208,8 @@ public:
     int TouchDeviceCount() override { return 1; }
     // Typed characters arrive as TextInput while this is on; the on-screen keyboard is the services' SetKeyboardVisible
     // (mobile::ShowKeyboard), as on Android: the player turns text input on at start, and a keyboard must not cover the game then.
+    // OkayUI programs (the OkaySpace app) get it from their frame loop (shared/OkayUIFrameLoop.hpp), which calls ShowKeyboard /
+    // HideKeyboard when a text field takes or loses the keyboard.
     void StartTextInput() override { textInput_ = true; }
     void StopTextInput() override { textInput_ = false; }
     bool IsKeyDown(platform::Key k) override { const int i = (int)k; return i > 0 && i < platform::kKeyCount && keys_[(std::size_t)i]; }

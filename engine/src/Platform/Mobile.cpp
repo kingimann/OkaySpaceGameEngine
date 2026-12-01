@@ -159,7 +159,7 @@ bool DesktopServices::SetAllowedOrientations(std::uint32_t mask) { allowedOrient
 bool DesktopServices::SetKeepScreenOn(bool on) { keepScreenOn = on; return canKeepScreenOn; }
 bool DesktopServices::ShareText(const std::string& text, const std::string& subject) { shares.emplace_back(text, subject); return canShare; }
 void DesktopServices::ResetLogs() {
-    vibrations.clear(); shares.clear(); notifications.clear(); scheduled.clear(); cancelledNotifications.clear(); openedUrls.clear(); cancelCount = 0; keyboardVisible = false; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
+    vibrations.clear(); shares.clear(); notifications.clear(); scheduled.clear(); cancelledNotifications.clear(); openedUrls.clear(); cancelCount = 0; keyboardVisible = false; keyboardKind = KeyboardKind::Text; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
     for (int i = 0; i < (int)Permission::Count; ++i) { asked[i] = false; status[i] = PermissionStatus::NotDetermined; }
 }
 
@@ -270,7 +270,12 @@ bool KeepScreenOn(bool on) { S().keepScreenOn = on; return ActiveServices().SetK
 bool KeepScreenOnWanted() { return S().keepScreenOn; }
 bool OpenAppSettings() { return ActiveServices().OpenAppSettings(); }
 bool ShareText(const std::string& text, const std::string& subject) { return ActiveServices().ShareText(text, subject); }
-bool ShowKeyboard() { S().keyboard = true; return ActiveServices().SetKeyboardVisible(true); }
+bool ShowKeyboard() { return ShowKeyboard(KeyboardKind::Text); }
+bool ShowKeyboard(KeyboardKind kind) {
+    S().keyboard = true;
+    ActiveServices().SetKeyboardKind(kind);
+    return ActiveServices().SetKeyboardVisible(true);
+}
 bool HideKeyboard() { S().keyboard = false; return ActiveServices().SetKeyboardVisible(false); }
 bool KeyboardWanted() { return S().keyboard; }
 

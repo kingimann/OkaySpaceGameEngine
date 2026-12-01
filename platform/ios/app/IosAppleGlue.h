@@ -15,6 +15,7 @@
 - (void)stopFrames;
 - (void)setPreferredFps:(int)fps;
 - (BOOL)showKeyboard:(BOOL)show;
+- (void)setKeyboardKind:(int)kind;   // okay::mobile::KeyboardKind: the UITextInputTraits the keyboard is shown with
 @end
 
 namespace okay::ios::apple {

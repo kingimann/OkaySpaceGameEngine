@@ -1931,5 +1931,98 @@ int main() {
         for (const PlanFile& f : plan.files) CHECK(f.indexName != "OkaySpace-Setup.exe" && f.indexName != "install-manifest.json");
     }
 
+    // ---- the Versions page, each installed version and each available one (owner, 2026-11-30: "upgrade verify files and version to work better") ----
+    {
+        // Last used: written when the launcher starts that version's editor, read back with the list; a dot-file, so Verify files never lists it as extra.
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.905.0");
+        for (const char* v : {"2.904.0", "2.903.0"}) Put(okayver::InstalledEditorPath(launcher, v), EditorOf(v));
+        CHECK(MarkUsed(launcher, "2.904.0", 1800000000));
+        CHECK(!MarkUsed(launcher, "2.902.0", 1800000000));                       // not installed: nothing written, no folder made
+        CHECK(!fs::exists(okayver::VersionsDir(launcher) / "2.902.0"));
+        CHECK(!MarkUsed(launcher, "../evil", 1800000000));
+        const std::vector<Installed> inst = ListInstalled(launcher);
+        CHECK(inst.size() == 2);
+        for (const Installed& i : inst) CHECK(i.lastUsed == (i.version == "2.904.0" ? 1800000000 : 0));
+        CHECK(std::string(kLastUsedFile)[0] == '.');
+        CHECK(LastUsedText(0, 1800000000) == "Last used: not recorded yet");
+        CHECK(LastUsedText(1800000000 - 600, 1800000000) == "Last used today");
+        CHECK(LastUsedText(1800000000 - 86400 - 60, 1800000000) == "Last used yesterday");
+        CHECK(LastUsedText(1800000000 - 5 * 86400, 1800000000) == "Last used 5 days ago");
+        CHECK(LastUsedText(1800000000 + 999, 1800000000) == "Last used today");   // a clock that moved back is not "in the future"
+
+        // Which projects were saved with a version's line.
+        const std::vector<ProjectStamp> projects = {{"Boat", "2.904.0"}, {"Racer", "2.904.1"}, {"Old", "2.850.2"}, {"Fresh", ""}, {"Cave", "2.904.0"}};
+        CHECK((ProjectsMadeWith("2.904.0", projects) == std::vector<std::string>{"Boat", "Racer", "Cave"}));
+        CHECK(ProjectsMadeWith("2.903.0", projects).empty());
+        CHECK(ProjectsLine("2.904.0", {"Boat", "Racer", "Cave", "Lake", "Sky"}) == "Projects saved with v2.904.x: Boat, Racer, Cave and 2 more");
+        CHECK(ProjectsLine("2.904.0", {"Boat"}) == "Projects saved with v2.904.x: Boat");
+        CHECK(ProjectsLine("2.903.0", {}) == "No projects saved with v2.903.x in your project list");
+
+        // Remove: the running version never; an open editor's version not now; the default editor only after a new default is chosen.
+        RemoveGuards g;
+        g.running = "2.905.0";
+        g.launcher = "2.905.0";
+        g.inUse = [](const std::string& v) { return v == "2.903.0"; };
+        const std::vector<std::string> installed = {"2.904.0", "2.903.0", "2.902.0"};
+        RemoveCheck rc = CheckRemove("2.905.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Blocked && Has(rc.reason, "running"));
+        rc = CheckRemove("2.903.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Blocked && Has(rc.reason, "Close it"));
+        rc = CheckRemove("2.904.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Allowed && rc.reason.empty());
+        rc = CheckRemove("2.904.0", g, "2.904.0", installed);
+        CHECK(rc.kind == RemoveCheck::NeedsNewDefault && Has(rc.reason, "default editor"));
+        CHECK((rc.newDefaults == std::vector<std::string>{"", "2.903.0", "2.902.0"}));   // this version's editor first, never the one being removed
+        g.keep.push_back({"2.902.0", "it is the long-term-support copy."});
+        rc = CheckRemove("2.902.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Blocked && Has(rc.reason, "long-term-support"));
+
+        // Disk space: an install that will not fit (with the space the launcher keeps free) is said before it starts.
+        SpaceCheck sc = CheckSpace(120 * kMiB, 80 * kMiB, true);
+        CHECK(!sc.fits && Has(sc.text, "136.0 MB") && Has(sc.text, "80.0 MB"));   // (120 MB + the 16 MB margin Install keeps)
+        sc = CheckSpace(120 * kMiB, 120 * kMiB + kInstallMargin - 1, true);
+        CHECK(!sc.fits);                                                          // the margin counts, the same one Install uses
+        sc = CheckSpace(120 * kMiB, 120 * kMiB + kInstallMargin, true);
+        CHECK(sc.fits && sc.text.empty());
+        sc = CheckSpace(120 * kMiB, 0, false);
+        CHECK(sc.fits && sc.text.empty());                                        // free space not known: not blocked (the install checks again)
+        CHECK(DiskSummaryText(3ull * 1024 * kMiB, 3, 45ull * 1024 * kMiB, true) == "Installed versions use 3.0 GB (3 versions). 45.0 GB is free on this drive.");
+        CHECK(DiskSummaryText(0, 0, 45ull * 1024 * kMiB, true) == "No other versions are installed. 45.0 GB is free on this drive.");
+        CHECK(DiskSummaryText(2 * kMiB, 1, 0, false) == "Installed versions use 2.0 MB (1 version).");
+
+        // The status at the top: one of a few states, one short sentence; the matching row's button is "Update to", every other one "Install beside".
+        {
+            using namespace okaytestlists;
+            const std::string s1(64, 'a');
+            const Index list = ParseIndex(List({ListEntry("2.906.0", "2026-12-02", true, Files(s1)), ListEntry("2.905.0", "2026-11-30", true, Files(s1))}, "2.906.0"));
+            TopStatus top = DescribeTop("2.905.0", false, true, list, Channel::Latest, "", "");
+            CHECK(top.kind == TopStatus::UpdateAvailable && top.version == "2.906.0" && top.label == "Update available: v2.906.0");
+            CHECK(AvailableAction("2.906.0", top) == "Update to v2.906.0" && AvailableAction("2.904.0", top) == "Install beside");
+            CHECK(DescribeTop("2.905.0", false, true, list, Channel::Latest, "", "2.906.0").kind == TopStatus::UpToDate);   // skipped: not offered here
+            CHECK(DescribeTop("2.906.0", false, true, list, Channel::Latest, "", "").kind == TopStatus::UpToDate);
+            CHECK(DescribeTop("2.906.0", true, true, list, Channel::Latest, "", "").kind == TopStatus::NeedsRepair);       // a repair comes first
+            CHECK(DescribeTop("2.906.0", false, false, list, Channel::Latest, "", "").kind == TopStatus::Checking);
+            CHECK(DescribeTop("2.906.0", false, true, Index{}, Channel::Latest, "", "").kind == TopStatus::Unknown);
+            CHECK(DescribeTop("", false, true, list, Channel::Latest, "", "").kind == TopStatus::DevBuild);
+            top = DescribeTop("2.906.0", false, true, list, Channel::Latest, "2.906.0.12", "");                            // a newer main test build
+            CHECK(top.kind == TopStatus::UpdateAvailable && top.version == "2.906.0.12" && Has(top.label, "(test build)"));
+            CHECK(AvailableAction("2.906.0", DescribeTop("2.906.0", false, true, list, Channel::Latest, "", "")) == "Install beside");
+        }
+        // Available rows say how big a download is, and an older release than the running one says so.
+        using namespace okaytestlists;
+        const std::string e1(64, 'a');
+        const Index rel = ParseIndex(List({ListEntry("2.906.0", "2026-12-02", true, Files(e1)), ListEntry("2.905.0", "2026-11-30", true, Files(e1)),
+                                           ListEntry("2.904.0", "2026-11-28", true, Files(e1))}, "2.906.0"));
+        const std::vector<AvailableRow> rows = AvailableRows(rel, Index{}, "2.905.0", {});
+        CHECK(rows.size() == 2 && !rows[0].older && rows[1].older && Has(rows[1].detail, "older than the version you're running"));
+        CHECK(rows.size() == 2 && rows[0].bytes == 1500);   // editor 1000 + player 500 (the launcher is not installed next to this one)
+        // What's New for a row: a release's own notes (never another version's), a test build's one-line note.
+        const std::vector<std::pair<std::string, std::vector<std::string>>> history = {{"v2.906.0", {"New: a thing."}}, {"v2.904", {"Old notes."}}};
+        CHECK((ReleaseNotesFor("2.906.0", history) == std::vector<std::string>{"New: a thing."}));
+        CHECK((ReleaseNotesFor("2.904.0", history) == std::vector<std::string>{"Old notes."}));
+        CHECK(ReleaseNotesFor("2.905.0", history).empty());
+    }
+
     TEST_MAIN_RESULT();
 }

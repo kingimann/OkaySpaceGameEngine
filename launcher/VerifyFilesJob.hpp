@@ -44,6 +44,9 @@ struct Job {
     okayverify::Expected expected;
     okayverify::Report report;
     okayverify::RepairResult repair;
+    okayverify::Report recheck;                ///< after a repair: the same files checked again (valid when `rechecked`)
+    bool rechecked = false;
+    bool everything = false;                   ///< this repair downloads every checked file again ("Download the programs again")
     std::string bucketPath;                    ///< from the version list
     bool inBucket = true;                      ///< the version's files can still be downloaded
     bool launcherReplaced = false;             ///< the running launcher's file was repaired: restart to finish
@@ -55,8 +58,10 @@ struct Job {
 
 /// Start checking. Null when the thread could not start.
 std::unique_ptr<Job> StartVerify(const Request& req);
-/// Start repairing what `checked` (a finished check) found bad. Takes its results over. Null when the thread could not start.
-std::unique_ptr<Job> StartRepair(std::unique_ptr<Job> checked, bool editorBusy);
+/// Start repairing what `checked` (a finished check) found bad, then check the same files again. Takes its results over. `everything`: download
+/// every checked file again (the programs of a version without a per-file list, when they are fine but the person wants them fresh). Null when
+/// the thread could not start.
+std::unique_ptr<Job> StartRepair(std::unique_ptr<Job> checked, bool editorBusy, bool everything = false);
 /// Wait for the thread (after `done`, or after setting `cancel`).
 void Join(Job& j);
 /// The step text (thread-safe copy).

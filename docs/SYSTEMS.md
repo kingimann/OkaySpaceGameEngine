@@ -42,7 +42,7 @@ This is **the one list of systems** (the registry). A **system** is a named part
 - [36. Math & geometry (OkayCore)](#36-math--geometry-okaycore): Math
 - [37. Platform & windowing (OkayPlatform)](#37-platform--windowing-okayplatform): Mobile
 - [38. Render backends & GPU (OkayRender)](#38-render-backends--gpu-okayrender): Render Backends, Shaders, Graphics Interface
-- [39. Security & anti-cheat (OkayGuard, OkayCrypto)](#39-security--anti-cheat-okayguard-okaycrypto): Network Security, Game File Safety
+- [39. Security & anti-cheat (OkayGuard, OkayCrypto)](#39-security--anti-cheat-okayguard-okaycrypto): Network Security, Game File Safety, OkayGateway
 - [40. OkayUI standalone library](#40-okayui-standalone-library): OkayUI
 - [41. Build, tools & infrastructure (OkayBuild, OkayCC, OkayMS, OkayLink, OkayCLI, OkayAutomate, OkayBackend)](#41-build-tools--infrastructure-okaybuild-okaycc-okayms-okaylink-okaycli-okayautomate-okaybackend): Build System, Server Database and Functions, Third-Party Replacement Switch, Lanes and Claims, Duplicate Guard, Okay Command Line, Automation Commands, Build Tool (okay-build), C and C++ Compiler (okay-cc), Windows Compiler (okay-ms)
 - [42. Examples, samples & sandbox (OkayPlayer)](#42-examples-samples--sandbox-okayplayer): Examples, Game Player
@@ -304,6 +304,7 @@ This is **the one list of systems** (the registry). A **system** is a named part
 |---|---|---|---|---|---|---|---|---|
 | **Network Security** | Encrypts game traffic, blocks replayed packets and gives players signed passes to join servers. | `engine/include/okay/Net/SecureChannel.hpp`, `engine/include/okay/Net/SessionTicket.hpp` | `engine/include/okay/Net/SecureChannel.hpp` | [online/anticheat.md](online/anticheat.md) | Coordinator | SecureChannel, encryption, session tickets, sealed join | 2 Partial, 1 Works | [39.2](feature_map/39-security-anticheat.md#392-transport-security-encryption-replay-protection-sealed-join-host-keys), [17.11](feature_map/17-launcher-platform.md#1711-security-plan-sec1), [39.3](feature_map/39-security-anticheat.md#393-session-tickets-and-the-ticket-service) |
 | **Game File Safety** | Stops scripts, visual scripts and network spawns touching files outside the game. (The signed manifest and trusted keys, 39.4 and 39.7, moved to OkayAntiCheat in its round 2.) | `engine/include/okay/Core/SaveData.hpp` | `engine/include/okay/Core/SaveData.hpp` | [online/anticheat.md](online/anticheat.md) | open | PathSafety, path safety | Works | [39.9](feature_map/39-security-anticheat.md#399-script-and-file-path-safety) |
+| **OkayGateway** | one checked door to the online backend: who may call what, how often and with how much data, and a log of every refusal. | `supabase/functions/okay-gateway/gateway.ts` | `supabase/functions/okay-gateway/routes.ts` | [online/okay_gateway.md](online/okay_gateway.md) | Coordinator | API gateway, okay-gateway, gateway | Partial | [39.15](feature_map/39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) |
 
 ## 40. OkayUI standalone library
 

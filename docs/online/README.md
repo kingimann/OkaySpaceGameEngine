@@ -12,6 +12,7 @@
 - [OkayAntiCheat audit and design](okay_anticheat.md): what anti-cheat exists today, its privacy and false-positive risks, and the plan to make it one module in rounds.
 - [Crash reports: what is saved, what is sent, how an issue is made](crash_reports.md): If the editor crashes, it writes a detailed report.
 - [Dedicated servers](dedicated-server.md): Any OkaySpace game can run as its own **headless, authoritative game server**: the same player executable, with no window, GPU or audio.
+- [OkayGateway: our own API gateway in front of Supabase](okay_gateway.md): the five route groups (public, auth, developer, internal, admin), API keys, signed service calls, rate limits, the security log, the database lock-down and the rollout order.
 - [Kick, ban and admins in community servers and group chats](member_moderation.md): The Members list of a community server (right side of the Servers page) and of a group chat (group menu, Members) now has moderation.
 - [Multiplayer](multiplayer.md): Multiplayer in the launcher (Steam-style) and the multiplayer audit.
 - [Net providers: extension points only](net_providers.md): The engine has two provider seams, `INetTransport` (realtime transport) and `INetBackend` (online services).

@@ -1574,6 +1574,12 @@ add_test(NAME okay_backend_golden_storage COMMAND test_okay_backend_golden_stora
 # OkayBackend round 5: every table request and database function call of the community headers, part 1 (Profiles, Friends,
 # BlockList, Privacy's ProfilesGet, Invites, Parties) must send byte-identical requests to the golden texts recorded before the
 # move, and the Supabase provider called directly the same. Fake server only. Header-only, like test_okay_backend.
+# OkayGateway on the client (docs/online/okay_gateway.md): admin writes go to the gateway's admin routes with the session,
+# fall back to the direct table write only when the gateway is not deployed, and never after a refusal. Fake server only.
+add_executable(test_gateway_client test_gateway_client.cpp)
+target_compile_features(test_gateway_client PRIVATE cxx_std_17)
+target_include_directories(test_gateway_client PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME gateway_client COMMAND test_gateway_client)
 add_executable(test_okay_backend_golden_community1 test_okay_backend_golden_community1.cpp)
 target_compile_features(test_okay_backend_golden_community1 PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend_golden_community1 PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
@@ -4491,6 +4497,10 @@ if(OKAY_NODE)
     add_test(NAME delete_account_function
              COMMAND ${OKAY_NODE} --experimental-strip-types --test
                      ${CMAKE_SOURCE_DIR}/supabase/functions/delete-account/delete_account_test.ts)
+    # OkayGateway (supabase/functions/okay-gateway): every route group's checks, keys, signing, limits, validation, against a fake
+    add_test(NAME okay_gateway_function
+             COMMAND ${OKAY_NODE} --experimental-strip-types --test
+                     ${CMAKE_SOURCE_DIR}/supabase/functions/okay-gateway/gateway_test.ts)
 endif()
 
 # Our own FBX reader (okay::fbx): fixtures from scripts/gen_fbx_fixtures.py, checked against hand-computed values and the importer output

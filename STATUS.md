@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-11-30 (after #1501) - #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; Versions page and Verify files reworked on `claude/launcher-versions-2` (not merged)
+Last updated: 2026-12-01 (after #1503) - the launcher Versions page and Verify files redesigned (claude/launcher-versions-2); OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit (the owner raised Supabase's upload limit to 500 MB on 2026-11-30); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; Versions page and Verify files reworked on `claude/launcher-versions-2` (not merged)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -31,8 +31,6 @@ when one is done and we take it off.
      `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
    - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
      ([voice-server.md](docs/audio/voice-server.md));
-   - the installer is over 100 MB: raise the project's upload limit to 500 MB in Supabase > Settings > Storage. Until
-     then the publish leaves `OkaySpace-Setup.exe` out with a warning and the launcher offers Repair (#1501);
    - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run
      `select public.ac_purge_old();` by hand).
 5. **Try the next test build on Windows.** Since SDL2 and Dear ImGui were removed (2026-11-27), the editor and the
@@ -45,6 +43,10 @@ when one is done and we take it off.
    - OkayGuard (anti-cheat) D2 to D9 and D11 (ban scope per game, retention 90 days, children's mode on, ...): defaults in
      [okay_anticheat.md section 9](docs/online/okay_anticheat.md#9-owner-decisions).
    - Later, yours: Windows code signing, a privacy text check by a lawyer, a patent check before anti-cheat goes wide.
+7. **Deploy OkayGateway** (our own API gateway: checked admin actions, developer API keys, rate limits, a security log;
+   branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
+   deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
+   chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
 
 ## Works today (try it)
 
@@ -91,6 +93,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
 | Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
+| OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |

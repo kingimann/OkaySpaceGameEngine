@@ -1530,6 +1530,14 @@ void TestClaudeConnect(const TempDir& tmp) {
     { std::ofstream f(tmp.Sub(std::string("install/Tools/") + exe)); f << "x"; }
     CHECK(!cc::FindOkayProgram(tmp.Sub("install")).empty() && !cc::FindOkayProgram(tmp.Sub("install/Tools")).empty());
     CHECK(cc::FindOkayProgram(tmp.Sub("nowhere")).empty());
+    // The launcher's layouts (owner, v2.904.0.588: "okay program: (not found)"): the updater puts okay.exe in Tools/ beside the editor, both
+    // for the launcher's own install and for a version on the Versions page (Versions/<v>/Tools); the editor runs from that Tools folder.
+    fs::create_directories(tmp.Sub("launcher/Versions/2.910.0/Tools"));
+    { std::ofstream f(tmp.Sub(std::string("launcher/Versions/2.910.0/Tools/") + exe)); f << "x"; }
+    const std::string inVersion = cc::FindOkayProgram(tmp.Sub("launcher/Versions/2.910.0/Tools"));
+    CHECK(!inVersion.empty() && fs::path(inVersion).parent_path().filename() == "Tools" &&
+          fs::path(inVersion).parent_path().parent_path().filename() == "2.910.0");
+    CHECK(cc::FindOkayProgram(tmp.Sub("launcher/Versions/2.910.0")) == inVersion);
 }
 
 } // namespace

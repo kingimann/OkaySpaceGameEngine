@@ -39,6 +39,7 @@ SOURCES = {
     "Tools/OkaySpaceScriptEditor.exe": "OkaySpaceScriptEditor.exe",
     "Tools/OkaySpaceVisualScript.exe": "OkaySpaceVisualScript.exe",
     "Tools/OkayConsole.exe": "OkayConsole.exe",
+    "Tools/okay.exe": "okay.exe",
 }
 _VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")

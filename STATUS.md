@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1514) - OkayUI works with fingers on phones (tap, drag scroll with momentum, long press, pinch, safe area, keyboard, sharp text at 3x); the OkaySpace app has five sections (Home, Games, Projects, Editor, Profile), account features through the C interface and a browser build (#1514); the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512)
+Last updated: 2026-12-01 (after #1519) - OkayUI works with fingers on phones (tap, drag scroll with momentum, long press, pinch, safe area, keyboard, sharp text at 3x); okay.exe ships with test builds, releases and launcher updates (#1519); the app's browser test version is on GitHub Pages (#1518); the iPhone app builds and runs in the iPhone simulator (#1516); the mobile app's server side merged (your SQL step is item 9, #1511)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -47,13 +47,18 @@ when one is done and we take it off.
    branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
    deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
    chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
+8. **Later: an Apple developer account** (paid) for TestFlight and the App Store. Not needed for testing: the iOS test
+   .ipa is unsigned and Sideloadly signs it with your free Apple ID ([ios.md](docs/platform/ios.md)).
 
-8. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
+9. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
    order: `docs/sql/project_sync.sql`, `docs/sql/test_sessions.sql`, `docs/sql/notifications.sql` (run it again after the
    other two if you ran it first), `docs/sql/avatars.sql`, `docs/sql/workshop_platforms.sql`, then `docs/sql/gateway.sql`
    again if OkayGateway is deployed (its audit knows the two new buckets). Then deploy `supabase/functions/delete-account`
    again (it now also removes cloud projects, test sessions, notifications and the two new buckets' files). Push
    notifications to a sleeping phone need Apple and Google push keys; not asked for yet.
+10. **Turn on GitHub Pages for the app's test link** (one time): repository Settings > Pages > Build and deployment >
+   Source: **GitHub Actions**. Then every change to main publishes the app to https://kingimann.github.io/OkaySpaceGameEngine/
+   (workflow `mobile-web`). It stays free while the repository is public.
 
 ## Works today (try it)
 
@@ -110,6 +115,9 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayConsole (TV / controller home) with the launcher | on main, with (#1505): one copy of each program and the hand-off both ways, an Exit button and "Exit OkayConsole", one download queue, one notifications list, a lock on the shared files, the launcher's news; tested on Linux only | a run on Windows: Console mode, Exit, Alt+F4, a Get in one program seen in the other |
 | OkaySpace app (Rust on the engine: the Engine C interface, a Rust library, one app for phones, the browser and PCs) | round 1 merged (#1510); round 2 on branch `claude/rust-app-2` (not merged): five sections (Home, Games, Projects, Editor, Profile); signing in, the profile and editing it, friends with Accept and Decline, game invites, notifications and deleting the account, all through the launcher's own account code; the Editor section lists a project's objects and adds, deletes, undoes and saves through the editor's own commands; a browser test version (WebAssembly) builds; tested on Linux against a fake server, the window seen under Xvfb | publishing the browser version needs your choice: Supabase shows HTML as plain text on its own address (a custom domain fixes it); the touch editor (scene view, inspector); the native phone apps; not run on Windows, a phone or Safari ([feature map 17.1.15](docs/feature_map/17-launcher-platform.md)) |
 | Phone services (Android and iOS: HTTPS, saved sign-in, notifications, links, a GET cache) | built (branch `claude/mobile-services`, not merged): Android HTTPS through the phone's own HttpURLConnection, the saved sign-in sealed with an AndroidKeyStore key, notifications now / cancel, links; iOS on NSURLSession, the Keychain and UNUserNotificationCenter (also scheduled); a GET cache with ETag / 304 and a size cap. Tested on Linux with fakes; Android compiled and linked with the NDK and packed into a debug APK; iOS not compiled here | a run on a real phone (no emulator here); Android scheduled notifications need Java code (the app has none); the iOS compile on `claude/ios-pipeline` ([android.md](docs/platform/android.md), [ios.md](docs/platform/ios.md)) |
+| Rust on the engine (the Engine C interface, a Rust library, a Rust launcher app) | round 1 on branch `claude/rust-app-1` (not merged): a C interface over the engine, its Automation commands, OkayUI and the launcher's data; the Rust library `okay` (standard library only); the Rust launcher app (Home, Library with Play, Projects with Open, Versions with Verify files) on the C++ launcher's own code, not a second launcher; tested on Linux, the window seen under Xvfb | round 2: a Rust editor through the Automation commands; the phone apps (Android and iOS, native) build on it next; not run on Windows ([feature map 41.17](docs/feature_map/41-build-tools-infra.md)) |
+| Phone services (Android and iOS: HTTPS, saved sign-in, notifications, links, a GET cache) | merged (#1512): Android HTTPS through the phone's own HttpURLConnection, the saved sign-in sealed with an AndroidKeyStore key, notifications now / cancel, links; iOS on NSURLSession, the Keychain and UNUserNotificationCenter (also scheduled); a GET cache with ETag / 304 and a size cap. Tested on Linux with fakes; Android compiled and linked with the NDK and packed into a debug APK; iOS not compiled here | a run on a real phone (no emulator here); Android scheduled notifications need Java code (the app has none); the iOS compile on `claude/ios-pipeline` ([android.md](docs/platform/android.md), [ios.md](docs/platform/ios.md)) |
+| iOS app (a real installable iPhone app, your 2026-12-01 decision) | branch `claude/ios-pipeline`: the player builds as an iOS app on GitHub's macOS runners (workflow `ios-build`, by hand or on `claude/ios-*` pushes, not a required check), our own `okay-ipa` packs the test game into an unsigned .ipa, and the Simulator runs it with a screenshot; green since 2026-12-01: both builds link, the Simulator run starts the test game and it is still running after 30 s (never run on a real iPhone) | the Rust app in place of the test game; you install `OkaySpaceTest.ipa` from the run's artifacts with Sideloadly ([ios.md](docs/platform/ios.md)) |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).
@@ -147,3 +155,4 @@ SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadma
 - No release since 2.904.0: 2.904.1 is on main but waits for a green main.
 - The editor and launcher have not been run on a Windows PC since the UI change (item 5).
 - Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.
+- The editor's Connect to Claude said "okay program: (not found)" on installs the launcher made or updated (v2.904.0.588): okay.exe was never published or installed by the updater. Fixed in the "ship okay.exe" PR; it shows up from the first test build after it merges, after an update or a Repair. Not yet tried on Windows.

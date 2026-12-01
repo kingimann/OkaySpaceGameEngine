@@ -107,7 +107,22 @@ if(ANDROID)
         set(${_okay_off} OFF CACHE BOOL "" FORCE)
     endforeach()
 endif()
-option(OKAY_BUILD_IOS "iOS platform code (platform/ios): WRITTEN, NOT COMPILED here. ON builds the app library only when CMAKE_SYSTEM_NAME is iOS (a Mac with Xcode); the pure headers' tests are built on every host. docs/platform/ios.md" OFF)
+option(OKAY_BUILD_IOS "iOS (platform/ios, docs/platform/ios.md): on the host the IPA packer okay-ipa and the pure headers' tests; with CMake's iOS toolchain (CMAKE_SYSTEM_NAME iOS, Xcode on a Mac or a GitHub macOS runner) the app library and the player as an iOS app executable. OFF by default" OFF)
+# CMake's own iOS support (-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos|iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64;
+# platform/ios/tools/build_ios.sh): build only what goes into the app (the engine, OkayUI's software painter, the player), as on
+# Android. libsodium is off there too (no iOS build of it here). OKAY_PLATFORM_IOS tells the engine (Paths, the GL header) it is iOS.
+set(OKAY_IOS FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(OKAY_IOS TRUE)
+    set(OKAY_BUILD_IOS ON CACHE BOOL "" FORCE)
+    set(CMAKE_MACOSX_BUNDLE OFF)   # CMake makes every iOS executable a bundle by default; okay-ipa builds the .app itself
+    foreach(_okay_off OKAY_BUILD_TESTS OKAY_BUILD_LAUNCHER OKAY_BUILD_SANDBOX OKAY_BUILD_EDITOR OKAY_BUILD_PLAYER OKAY_BUILD_CLI
+                      OKAY_BUILD_CONTENT_TOOL OKAY_BUILD_ACRULES_TOOL OKAY_BUILD_TOOLS OKAY_BUILD_XBOX_UWP OKAY_BUILD_PLATFORM_SELFTEST
+                      OKAY_BUILD_INSTALLER OKAY_BUILD_OKAYUI_TESTS OKAY_USE_SODIUM)
+        set(${_okay_off} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    add_compile_definitions(OKAY_PLATFORM_IOS=1)
+endif()
 option(OKAY_BUILD_XBOX_UWP "EXPERIMENTAL, UNVERIFIED Xbox One Developer Mode (UWP) export: its tests, the editor entry and (on a UWP toolchain) the app. platform/xbox_uwp, docs/platform/xbox_uwp.md" OFF)
 
 # ---- One switch to dogfood the whole own stack (docs/status/own_stack_rollout.md) -------------------------------------
@@ -325,7 +340,7 @@ include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 okay_modules_read()
 add_subdirectory(engine)
 # OkayInput's test tool okay-input-cli (stage 6): needs okay_platform, which engine/ makes.
-if(NOT EMSCRIPTEN AND NOT ANDROID)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(tools/okay-input-cli)
 endif()
 
@@ -337,7 +352,7 @@ endif()
 # web build that takes OkayUI: its Direct3D 11 files compile to nothing off Windows, and it draws with the OpenGL painter on
 # WebGL 2.
 option(OKAY_BUILD_WEB_APP "Emscripten: build OkayUI and the Engine C interface (okay_c) for the app's browser test version" OFF)
-if(((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS OR ANDROID) AND NOT EMSCRIPTEN)
+if(((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS OR ANDROID OR OKAY_IOS) AND NOT EMSCRIPTEN)
    OR (EMSCRIPTEN AND OKAY_BUILD_WEB_APP))
     add_subdirectory(okayui)
 endif()
@@ -383,7 +398,7 @@ endif()
 # ---- Browser program --------------------------------------------------
 # Our own browser (system "Browser", docs/platform/browser_plan.md): pages with our page engine and OkaySpace web games
 # run natively by the player. On whenever OkayUI is built (it returns quietly otherwise).
-if(NOT EMSCRIPTEN AND NOT ANDROID)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(browser)
     add_subdirectory(tools/sitecheck)   # Site check (okay-sitecheck): real sites through our own browser, failures ranked
 endif()
@@ -391,14 +406,14 @@ endif()
 # ---- Script Editor program --------------------------------------------
 # The script editor in a window of its own (system "Script Editor", shared/ScriptIdeApp: the editor shows the same one). On
 # whenever OkayUI is built (it returns quietly otherwise).
-if(NOT EMSCRIPTEN AND NOT ANDROID)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(scripteditor)
 endif()
 
 # ---- Visual Script program --------------------------------------------
 # The Visual Script editor in a window of its own (system "Visual Script", shared/VisualScriptApp: the editor shows the same one).
 # On whenever OkayUI is built (it returns quietly otherwise).
-if(NOT EMSCRIPTEN AND NOT ANDROID)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(visualscript)
 endif()
 
@@ -470,7 +485,8 @@ if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
         target_link_libraries(okay_cli PRIVATE shell32 comdlg32 ole32 user32)   # shared/FileDialog.cpp, as the editor links it
         okay_win_version(okay_cli "OkaySpace command line" "okay.exe")
     endif()
-    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay")
+    # bin/: beside the editor and the player, where build-windows-dist.sh copies it from and the editor's Connect to Claude looks.
+    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     # The Command Line panel (shared/CommandLinePanel.hpp): okay typed into a window, run inside the program (CommandJob.hpp),
     # drawn with OkayUI. The editor links it (View > Panels > Command Line); tests/test_command_line_panel.cpp checks it.
     if(TARGET okay_ui)
@@ -492,17 +508,17 @@ endif()
 # ---- Reference relay (NAT traversal) ---------------------------------
 # A tiny console UDP forwarder; no graphics deps, always built — except on
 # Emscripten/WebGL, where raw UDP sockets don't exist in the browser sandbox.
-if(NOT EMSCRIPTEN AND NOT ANDROID)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(relay)
 endif()
 
 # ---- okay-texture: command line texture tool (mips, atlas, compress), no graphics deps -----
-if(NOT EMSCRIPTEN AND NOT ANDROID)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(tools/okaytexture)
 endif()
 
 # ---- Xbox One Developer Mode export (experimental, OFF by default) -----
-# iOS: always added so its pure, Apple-free headers are tested on Linux; the Objective-C++ app library only on an iOS toolchain.
+# iOS: always added so its pure, Apple-free headers are tested on Linux; the Objective-C++ app and the player only on an iOS toolchain.
 add_subdirectory(platform/ios)
 if(OKAY_BUILD_XBOX_UWP)
     add_subdirectory(platform/xbox_uwp)

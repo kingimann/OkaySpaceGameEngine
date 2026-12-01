@@ -35,7 +35,8 @@ export SUPABASE_URL="http://127.0.0.1:$(cat "$T/port")"
 
 REL="$T/store/releases"
 # The programs of their own every build ships in Tools/ and publishes with a checksum (launcher/UpdaterCore.hpp PlanTools installs them).
-TOOLS="OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe"
+# okay.exe (the engine's command line) since 2026-12-01: the editor's "Connect to Claude" starts `okay mcp` from Tools/.
+TOOLS="OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe okay.exe"
 SHA=0123456789abcdef0123456789abcdef01234567
 
 # ---- helpers -------------------------------------------------------------------------------------------------------------------------
@@ -89,7 +90,7 @@ code="$(publish -u SUPABASE_SERVICE_KEY DRY_RUN=1)"
 out | grep -qF "DRY_RUN would write, and only these:" || bad "dry run: no list of what would be written"
 for want in "dev/v2.876.0.17/OkaySpace.exe" "dev/v2.876.0.17/OkayEngine.exe" "dev/v2.876.0.17/OkaySpacePlayer.exe" "dev/versions.json" "dev/NOTES-DEV.txt" "dev/DEV.txt" \
             "dev/v2.876.0.17/OkaySpaceBrowser.exe" "dev/v2.876.0.17/OkaySpaceScriptEditor.exe" "dev/v2.876.0.17/OkaySpaceVisualScript.exe" \
-            "dev/v2.876.0.17/OkayConsole.exe"; do
+            "dev/v2.876.0.17/OkayConsole.exe" "dev/v2.876.0.17/okay.exe"; do
     out | grep -qF "  $want" || bad "dry run: '$want' is not in the list"
 done
 out | sed -n '/would write/,$p' | grep -E '^  ' | grep -vE '^  (dev/|\(delete\) dev/)' && bad "dry run: it lists a path outside dev/"
@@ -111,7 +112,7 @@ out | grep -qF "Test build of walk-vs-run (0123456)" || bad "first publish: the 
 [ "$(fp_stable)" = "$stable_before" ] || bad "first publish: a REAL release file changed"
 for f in dev/v2.876.0.17/OkaySpace.exe dev/v2.876.0.17/OkayEngine.exe dev/v2.876.0.17/OkaySpacePlayer.exe dev/versions.json dev/NOTES-DEV.txt dev/DEV.txt \
          dev/v2.876.0.17/OkaySpaceBrowser.exe dev/v2.876.0.17/OkaySpaceScriptEditor.exe dev/v2.876.0.17/OkaySpaceVisualScript.exe \
-         dev/v2.876.0.17/OkayConsole.exe; do
+         dev/v2.876.0.17/OkayConsole.exe dev/v2.876.0.17/okay.exe; do
     [ -s "$REL/$f" ] || bad "first publish: $f was not written"
 done
 [ "$(cat "$REL/dev/DEV.txt" 2>/dev/null)" = "2.876.0.17" ] || bad "first publish: DEV.txt does not say 2.876.0.17"
@@ -134,7 +135,8 @@ e = j["versions"][0]
 assert e["version"] == "2.876.0.17" and e["channel"] == "dev" and e["inBucket"] is True and e["branch"] == "claude/walk-vs-run" and e["sha"] == "0123456789abcdef0123456789abcdef01234567", e
 for name, rel in (("OkaySpace.exe", "OkaySpace.exe"), ("OkayEngine.exe", "Tools/OkayEngine.exe"), ("OkaySpacePlayer.exe", "Tools/OkaySpacePlayer.exe"),
                   ("OkaySpaceBrowser.exe", "Tools/OkaySpaceBrowser.exe"), ("OkaySpaceScriptEditor.exe", "Tools/OkaySpaceScriptEditor.exe"),
-                  ("OkaySpaceVisualScript.exe", "Tools/OkaySpaceVisualScript.exe"), ("OkayConsole.exe", "Tools/OkayConsole.exe")):
+                  ("OkaySpaceVisualScript.exe", "Tools/OkaySpaceVisualScript.exe"), ("OkayConsole.exe", "Tools/OkayConsole.exe"),
+                  ("okay.exe", "Tools/okay.exe")):
     data = open(os.path.join(d, rel), "rb").read()
     assert e["files"][name] == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, name
 assert "OkaySpace-Setup.exe" not in e["files"] and "install-manifest.json" not in e["files"], "a build without an installer must not list one"

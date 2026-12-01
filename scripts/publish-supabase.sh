@@ -9,7 +9,7 @@
 #
 # What it uploads (public bucket "releases"; created on first use):
 #   v<ver>/OkaySpace.exe, v<ver>/OkayEngine.exe, v<ver>/OkaySpacePlayer.exe,
-#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe, v<ver>/OkayConsole.exe,
+#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe, v<ver>/OkayConsole.exe, v<ver>/okay.exe,
 #   v<ver>/CHANGELOG.txt     the version's files, in their own folder
 #   v<ver>/install-manifest.json  every file of the release with its size and SHA-256 (scripts/install_manifest.py, made by release.yml
 #                            before the zip), for the launcher's "Verify files"; its own size and SHA-256 go into versions.json, so
@@ -97,7 +97,7 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 # name in the bucket -> file on disk
 # The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
 # PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe)
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe okay.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
@@ -106,6 +106,7 @@ declare -A SRC=(
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
     [OkayConsole.exe]="$DIST_DIR/Tools/OkayConsole.exe"
+    [okay.exe]="$DIST_DIR/Tools/okay.exe"   # the engine's command line: the editor's "Connect to Claude" starts `okay mcp` from Tools/
 )
 # The per-file list for "Verify files" (not a program: published and indexed beside them, checked here on its own).
 declare -a EXTRA=()

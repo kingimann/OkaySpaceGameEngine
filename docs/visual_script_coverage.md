@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1780 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1783 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -145,6 +145,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Objects.create` | `Fn.Okay.Objects.create` |
 | `Okay.Objects.exists` | `Fn.Okay.Objects.exists` |
 | `Okay.Objects.find` | `Fn.Okay.Objects.find` |
+| `Okay.Objects.find_any` | `Fn.Okay.Objects.find_any` |
 | `Okay.Objects.find_tagged` | `Fn.Okay.Objects.find_tagged` |
 | `Okay.Objects.from_prefab` | `Fn.Okay.Objects.from_prefab` |
 | `Okay.Objects.has_component` | `Fn.Okay.Objects.has_component` |
@@ -563,6 +564,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `flee` | `Fn.flee` |
 | `flip_x` | `Fn.flip_x` |
 | `flip_y` | `Fn.flip_y` |
+| `float` | `Fn.float` |
 | `float.Parse` | `Fn.float.Parse` |
 | `floor` | `Fn.floor` |
 | `fog_set` | `Fn.fog_set` |
@@ -711,6 +713,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `input_record` | `Fn.input_record` |
 | `input_vertical` | `Fn.input_vertical` |
 | `insert_at` | `Fn.insert_at` |
+| `int` | `Fn.int` |
 | `int.Parse` | `Fn.int.Parse` |
 | `int64` | `Fn.int64` |
 | `interact` | `Fn.interact` |

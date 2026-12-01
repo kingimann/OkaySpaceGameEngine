@@ -569,7 +569,7 @@ int main(int argc, char** argv) {
         {
             const VsDef* weather = FindDef("SetWeather");
             CHECK(weather && Lower(VsPaletteKeywords(*weather)).find("atmosphere") != std::string::npos);
-            const std::string pal = ReadFile(std::string(OKAY_SOURCE_DIR) + "/shared/VisualScriptAppCanvas.cpp");
+            const std::string pal = ReadFile(std::string(OKAY_SOURCE_DIR) + "/shared/VisualScriptAppCanvas.cpp") + ReadFile(std::string(OKAY_SOURCE_DIR) + "/editor/VisualScriptLoad.hpp")   /* the block library job builds the rows */;
             CHECK(pal.find("VsPaletteKeywords(d)") != std::string::npos && pal.find("VsPaletteStepKeywords(si, cond)") != std::string::npos);
         }
     }
@@ -599,7 +599,7 @@ int main(int argc, char** argv) {
             if (byKey.count(k)) ++resolved;
         }
         CHECK(total == 6 && resolved == 6);
-        const std::string pal = ReadFile(std::string(OKAY_SOURCE_DIR) + "/shared/VisualScriptAppCanvas.cpp");   // the Add Block list
+        const std::string pal = ReadFile(std::string(OKAY_SOURCE_DIR) + "/shared/VisualScriptAppCanvas.cpp") + ReadFile(std::string(OKAY_SOURCE_DIR) + "/editor/VisualScriptLoad.hpp")   /* the block library job builds the rows */;   // the Add Block list
         CHECK(pal.find("VsPaletteNodeKey(d.type)") != std::string::npos);
         CHECK(pal.find("VsPaletteStepKey(cond, si.op.c_str())") != std::string::npos);
         CHECK(pal.find("std::string(\"n:\")") == std::string::npos);   // no second way of making a key

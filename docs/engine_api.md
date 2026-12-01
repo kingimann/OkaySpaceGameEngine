@@ -1071,7 +1071,8 @@ Maths helpers.
 | `Okay.Time.Frame()` | `Okay.Time.Frame/0` | value | - | Result (Number) | Frames since the game started. |
 | `Okay.Time.Scale()` | `Okay.Time.Scale/0` | value | - | Result (Number) | How fast game time runs (1 = normal, 0.5 = half speed). |
 | `Okay.Time.SetScale(scale)` | `Okay.Time.SetScale/1` | step | scale (Number) | - | Change how fast game time runs (0 stops it). |
-| `Okay.Time.HitStop(seconds)` | `Okay.Time.HitStop/1` | step | seconds (Number) | - | Freeze game time for a moment (a heavy hit). |
+| `Okay.Time.HitStop(seconds)` | `Okay.Time.HitStop/1` | step | seconds (Number) | - | Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed). |
+| `Okay.Time.HitStop(seconds, scale)` | `Okay.Time.HitStop/2` | step | seconds (Number), scale (Number) | - | Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed). |
 
 ## Okay.Objects
 
@@ -1081,6 +1082,7 @@ Maths helpers.
 |---|---|---|---|---|---|
 | `Okay.Objects.Self()` | `Okay.Objects.Self/0` | value | - | Result (Object) | This script's own object. |
 | `Okay.Objects.Find(name)` | `Okay.Objects.Find/1` | value | name (Text) | Result (Object) | The first switched-on object with this name, or a "Parent/Child" path; none when there is none. |
+| `Okay.Objects.FindAny(name)` | `Okay.Objects.FindAny/1` | value | name (Text) | Result (Object) | Like find, but also an object that is switched off. |
 | `Okay.Objects.FindTagged(tag)` | `Okay.Objects.FindTagged/1` | value | tag (Text) | Result (Object) | The first switched-on object with this tag. |
 | `Okay.Objects.AllTagged(tag)` | `Okay.Objects.AllTagged/1` | value | tag (Text) | Result (Any) | Every switched-on object with this tag. |
 | `Okay.Objects.NearestTagged(tag)` | `Okay.Objects.NearestTagged/1` | value | tag (Text) | Result (Object) | The object with this tag nearest to the target. |

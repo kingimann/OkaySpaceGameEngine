@@ -5,7 +5,7 @@
 // desktop builds. Against the old pictures (SDL's software renderer) most differing pixels were off by 1 or 2 levels (SDL
 // truncates blends, our painter rounds); the rest were text placed up to one pixel apart and textures inside rounded and round
 // masks sampled smoothly instead of nearest. Checked by eye on side-by-side pictures; nothing was missing or misplaced.
-// Those PNGs were captured from the player's own UI pass (player/main.cpp) before it
+// Those PNGs were captured from the player's own UI pass (player/PlayerRun.cpp) before it
 // moved into the engine, so this pins "the engine renderer draws what the player
 // drew". Each scene is also drawn through ui2d::BatchPainter (the player's batched
 // path) and must match up to a few glyph-edge pixels. A later change that alters UI

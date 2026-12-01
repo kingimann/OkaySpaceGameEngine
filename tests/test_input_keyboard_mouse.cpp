@@ -1,7 +1,7 @@
 // Keyboard and mouse regression suite (OkayInput stage 1, docs/engine/input_plan.md): from an operating-system message
 // to the engine's Input to an action, headless. The "OS" is the Windows backend's own message handling
 // (engine/src/Platform/Win32KeyMouse.hpp + HeldInput.hpp, pure code), fed made-up WM_* messages; each frame is fed to
-// Input the way player/main.cpp does it (the same shared helpers from okay/Input/PlatformKeys.hpp), then
+// Input the way player/PlayerRun.cpp does it (the same shared helpers from okay/Input/PlatformKeys.hpp), then
 // InputActions::Tick runs. Later input stages must keep every check here green.
 //
 // Covered: press, release, held and auto-repeat; modifiers; all five mouse buttons; the wheel and the sideways wheel;
@@ -80,7 +80,7 @@ struct FakeWindows {
         Event f = Base(); f.type = EventType::WindowFocusLost; events.push_back(f);
     }
 
-    // One player frame: the event part of player/main.cpp's loop, then the held keys, the mouse and the tick.
+    // One player frame: the event part of player/PlayerRun.cpp's loop, then the held keys, the mouse and the tick.
     void Frame(float dt = 1.0f / 60.0f) {
         Input::ClearTypedText();
         for (const Event& e : events) {
@@ -388,7 +388,7 @@ int main() {
             return go ? go->GetComponent<LocalPlayerInput>() : nullptr;
         };
         CHECK(player() && player()->Set() && player()->Set()->Held("Jump"));
-        // The game reloads its level (the frame order of player/main.cpp: feed, tick, then the scene, which applies the load).
+        // The game reloads its level (the frame order of player/PlayerRun.cpp: feed, tick, then the scene, which applies the load).
         scene.CreateGameObject("MadeAtRunTime");   // gone after the reload: proves the scene was really replaced
         scene.RequestLoad(path);
         os.Frame(); scene.Update(1.0f / 60.0f);

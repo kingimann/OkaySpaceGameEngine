@@ -119,6 +119,25 @@ ConsoleSource ParseConsoleSource(const std::string& m) {
             }
         }
     }
+    // 3. An OkayScript error the VM logged ("OkayScript: line 3, column 5: ...", "OkayScript update(): line 12: ..."): a
+    //    script source with its line and column. The script's file comes from an active ConsoleSourceScope, when there is one.
+    if (m.compare(0, 10, "OkayScript") == 0) {
+        const std::size_t at = m.find("line ");
+        if (at != std::string::npos) {
+            int line = 0, col = 0;
+            std::size_t k = at + 5;
+            while (k < m.size() && m[k] >= '0' && m[k] <= '9') line = line * 10 + (m[k++] - '0');
+            if (m.compare(k, 9, ", column ") == 0) {
+                k += 9;
+                while (k < m.size() && m[k] >= '0' && m[k] <= '9') col = col * 10 + (m[k++] - '0');
+            }
+            if (line > 0 && k < m.size() && m[k] == ':') {
+                src.kind = ConsoleSource::Kind::Script;
+                src.line = line;
+                src.column = col;
+            }
+        }
+    }
     return src;
 }
 

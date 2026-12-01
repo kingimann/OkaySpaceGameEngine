@@ -181,6 +181,11 @@ public:
     /// the project version gate here, so a scene of a project nobody has answered the version question for can't be
     /// opened by a path that skipped it. Unset (tests, tools): every file may be opened.
     static inline std::function<bool(const std::string& path, std::string* why)> beforeLoad;
+    /// Called just before the scene's objects are rebuilt, replaced or deleted (Undo, Redo, Load, New, a scene text
+    /// applied, a delete): whatever holds raw pointers into them lets go first. The desktop editor hands it
+    /// okay::filedialog::CancelBuiltin, so a queued built-in file dialog never writes through a dead pointer (#732);
+    /// hosts without file dialogs (the okay program, tests, the mobile app) leave it unset.
+    static inline std::function<void()> onObjectsRebuilt;
 
     // ---- Project (a folder on disk holding the scenes + assets) ---------
     const std::string& projectDir() const { return m_projectDir; }

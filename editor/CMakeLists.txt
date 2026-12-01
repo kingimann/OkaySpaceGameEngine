@@ -8,9 +8,8 @@ if(NOT TARGET okay_ui OR NOT TARGET okay_ui_screens OR NOT TARGET okay_ui_soft)
     return()
 endif()
 
-add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
-    AutomationEditor.cpp AutomationVs.cpp                              # automation: the editor's commands and View > Automation Link (okay mcp talks to it)
-    AutomationOps.cpp MenuActions.cpp AutomationClaudeCode.cpp                                  # every menu item as an automation op; the menus' shared scene actions
+add_executable(okay-editor main.cpp FpHandsWindow.cpp
+    AutomationClaudeCode.cpp                                           # the AI agent's Claude Code backend (starts a program, so not in okay_editor_core)
     AutomationPanel.cpp                                                # the Connect to Claude panel (View > Automation Link)
     HangWatchdog.cpp                                                   # the hang watchdog: a stuck main loop is reported (okay_hang.txt) and, on Windows, Wait / Close is offered
     BuildStamp.cpp                                                     # __DATE__ " " __TIME__ for the crash handler, out of main.cpp so ccache can reuse main.cpp
@@ -57,7 +56,7 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     UIInspectorLayout.cpp                                              # flex / mask / list view inspectors
     UIInspectorOverlay.cpp                                             # modal / context menu / keybind inspectors
     UIInspectorWidgetsMore.cpp                                         # search, date, files, accordion, crumbs, pages, skeleton, sheet
-    InspectorPanel.cpp InspectorModel.cpp PrefabEdit.cpp                              # Inspector / Hierarchy: reference fields, generic component card, filter, drag-drop logic
+    InspectorPanel.cpp                                                 # Inspector / Hierarchy: reference fields, generic component card, filter, drag-drop logic
     UIPreviewPainter.cpp                                               # engine UI renderer -> the UI's draw list
     ExampleScenes.cpp                                                  # File > Examples scenes saved into the project
     UIRuntimeTools.cpp                                                 # UI themes, runtime UI widgets, File > Examples > UI Gallery
@@ -68,14 +67,14 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     ModelingSidebarUi.cpp                                              # the Modeling window's page list (icons + names, folds to icons)
     GuidedPanel.cpp                                                    # Guided page of the Modeling window (templates, parts, regeneration)
     ContentEditors.cpp                                                 # Items, Loot & Recipes (.okayitems, .okayloot, .okayrecipes)
-    ProjectBrowser.cpp ProjectPanelUI.cpp                              # the Project panel: folder model + safe file operations, name prompt / delete confirm / import settings
+    ProjectPanelUI.cpp                                                 # the Project panel: name prompt / delete confirm / import settings (its model is in okay_editor_core)
     ProjectMenuDraw.cpp                                                # drawing of the Project panel's right-click menus and the Properties rows (ImGui only; drawn headless for the screenshots)
     LaunchFile.cpp                                                     # open a file with the system's program, in a text editor, or show it in the file manager (no shell; never a program or script)
     WebRun.cpp                                                         # Build Settings > Web: web build sizes and the local Run in browser server (127.0.0.1 only)
     ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp                  # the version list reader + download plan (checksums required), shared with the launcher updater
     ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp                        # the launcher's note hand-off (VersionsManager's --versions note)
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp                           # the file lock the notes are written under
-    ProjectUpgrade.cpp ProjectUpgradeUI.cpp                            # the project version question, backup + upgrade, File > Project Upgrade...
+    ProjectUpgradeUI.cpp                                               # the project version question, File > Project Upgrade... (the upgrade itself is in okay_editor_core)
     VsGraphShot.cpp                                                    # --vs-shot: screenshots of example graphs
     ${CMAKE_SOURCE_DIR}/shared/PlatformDisplays.cpp                    # monitor list and display-mode changes (okay::platform, shared with the player)
     ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp                          # open / save / folder dialogs: system dialogs or the built-in browser (model)
@@ -89,7 +88,9 @@ target_compile_features(okay-editor PRIVATE cxx_std_17)
 target_include_directories(okay-editor BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's
 target_include_directories(okay-editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher   # editor/: shared/ScriptIdeApp.hpp includes ScriptIde.hpp
     ${CMAKE_SOURCE_DIR}/okayui/include ${CMAKE_SOURCE_DIR}/okayui/screens ${CMAKE_SOURCE_DIR}/okayui/soft ${CMAKE_SOURCE_DIR}/tools/okay-cli)
-target_link_libraries(okay-editor PRIVATE okay::engine okay_ui okay_ui_screens okay_ui_soft)
+# The editor's model (EditorState, automation, menus' actions, Inspector model, Project panel model, upgrade, autosave): the
+# okay_editor_core library (top CMakeLists.txt), shared with the okay program, the tests and the mobile app.
+target_link_libraries(okay-editor PRIVATE okay_editor_core okay::engine okay_ui okay_ui_screens okay_ui_soft)
 # View > Panels > Command Line (shared/CommandLinePanel.hpp): okay's commands run inside the editor. okay_cli_panel is made after
 # this folder (top CMakeLists.txt, with okay_cli_lib), so it is named through generator expressions; without it the panel is absent.
 target_link_libraries(okay-editor PRIVATE $<TARGET_NAME_IF_EXISTS:okay_cli_panel>)

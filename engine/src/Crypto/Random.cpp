@@ -19,7 +19,9 @@
 #elif defined(__linux__)
   #include <errno.h>
   #include <sys/random.h>
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__EMSCRIPTEN__)
+#elif defined(__APPLE__)
+  #include <stdlib.h>   // arc4random_buf: the system CSPRNG on macOS and iOS (the iOS SDK has no sys/random.h)
+#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__EMSCRIPTEN__)
   #include <unistd.h>
 #else
   #include <cstdio>
@@ -46,7 +48,9 @@ void RandomBytes(void* out, std::size_t n) {
         if (r < 0) { if (errno == EINTR) continue; Die("getrandom"); }
         p += r; n -= static_cast<std::size_t>(r);
     }
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__EMSCRIPTEN__)
+#elif defined(__APPLE__)
+    arc4random_buf(p, n);     // cannot fail; backed by the kernel's random source
+#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__EMSCRIPTEN__)
     while (n > 0) {
         const std::size_t chunk = n > 256 ? 256 : n;      // getentropy's limit
         if (getentropy(p, chunk) != 0) Die("getentropy");

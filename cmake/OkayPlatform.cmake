@@ -1,7 +1,8 @@
 # okay_platform: the seam between the engine and the OS (engine/include/okay/Platform).
 #
 # One backend, our own code, everywhere: Linux X11/GLX + ALSA + evdev through dlopen; Windows Win32/WGL/WASAPI/XInput/HID;
-# the web (Emscripten) the browser page through html5.h, WebGL 2, Web Audio and the Gamepad API (src/Platform/WebBackend.cpp).
+# the web (Emscripten) the browser page through html5.h, WebGL 2, Web Audio and the Gamepad API (src/Platform/WebBackend.cpp);
+# Android (platform/android/native) and iOS (platform/ios, linked by the iOS app).
 # SDL2 left the desktop programs and then the web player on 2026-11-27 (docs/platform/sdl_removal_plan.md); no program uses it.
 # OKAY_PLATFORM_BACKEND stays as a read-only cache value ("own") because tests/CMakeLists.txt passes it to test_own_stack.
 set(OKAY_PLATFORM_BACKEND "own" CACHE STRING "okay::platform backend: our own on every platform" FORCE)
@@ -24,6 +25,10 @@ function(okay_add_platform_library)
         list(APPEND _srcs ${_and}/AndroidBackend.cpp ${_and}/AndroidGlue.cpp ${_and}/AndroidJni.cpp ${_and}/AndroidHttp.cpp)
         list(APPEND _defs OKAY_PLATFORM_HAVE_OWN)
         list(APPEND _libs android log EGL GLESv3 aaudio)
+    elseif(OKAY_IOS)
+        # iOS: the backend is platform/ios (IosBackend.hpp over UIKit); its CreateOwnBackend is in platform/ios/app/IosHost.mm,
+        # in the okay_ios library the iOS app links (docs/platform/ios.md). Nothing to add here but the switch.
+        list(APPEND _defs OKAY_PLATFORM_HAVE_OWN)
     elseif(WIN32)
         list(APPEND _srcs src/Platform/OwnWin32.cpp src/Platform/OwnWin32Audio.cpp src/Platform/OwnWin32Hid.cpp)
         list(APPEND _defs OKAY_PLATFORM_HAVE_OWN)

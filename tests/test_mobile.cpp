@@ -480,6 +480,8 @@ static void ScriptTests() {
 
     // Notifications and links from a script; the tap's payload reaches on_notification_opened / OnNotificationOpened.
     sim.canNotify = true; sim.canOpenUrl = true;
+    Scene s2("MobileNotify"); s2.physicsEnabled = false;   // a fresh scene, so start() runs
+    sc = s2.CreateGameObject("Logic")->AddComponent<ScriptComponent>("okayscript");
     CHECK(sc->LoadSource("var posted = 0\nvar later = 0\nvar opened = \"\"\nvar link = 0\n"
                          "function on_notification_opened(p) { opened = p }\n"
                          "function start() {\n"
@@ -488,18 +490,18 @@ static void ScriptTests() {
                          "  device_cancel_notification(\"lives\")\n"
                          "  if (device_open_url(\"https://okayspace.example/help\")) { link = 1 }\n"
                          "}\n"));
-    s.Start(); s.Update(1.0f / 60.0f);
+    s2.Start(); s2.Update(1.0f / 60.0f);
     m::PostNotificationOpened("reward", "shop");
-    DispatchDeviceEvents(s, device::TakeEvents());
+    DispatchDeviceEvents(s2, device::TakeEvents());
     vm = sc->VM();
     CHECK(vm && vm->GetGlobal("posted").AsFloat() == 1.0f && vm->GetGlobal("later").AsFloat() == 1.0f && vm->GetGlobal("link").AsFloat() == 1.0f);
     CHECK(vm && vm->GetGlobal("opened").AsString() == "shop");
     CHECK(sim.notifications.size() == 1 && sim.notifications[0].body == "Ready" && sim.scheduled.size() == 1 && sim.scheduled[0].second == 600);
     CHECK(sim.cancelledNotifications.size() == 1 && sim.openedUrls.size() == 1);
     CHECK(sc->LoadSource("var o = \"\"\nfunction OnNotificationOpened(p) { o = p }\n"));
-    s.Start(); s.Update(1.0f / 60.0f);
+    s2.Start(); s2.Update(1.0f / 60.0f);
     m::PostNotificationOpened("reward", "inbox");
-    DispatchDeviceEvents(s, device::TakeEvents());
+    DispatchDeviceEvents(s2, device::TakeEvents());
     vm = sc->VM();
     CHECK(vm && vm->GetGlobal("o").AsString() == "inbox");
     m::SetServices(nullptr); m::ResetSession(); device::Reset();

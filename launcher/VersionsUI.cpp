@@ -17,6 +17,7 @@
 #include "VersionsNet.hpp"
 #include "VerifyFilesJob.hpp"   // "Verify files": the check and the repair on a worker thread
 #include "TestBuild.hpp"   // V(): a test build says so
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "NavIcons.hpp"   // okl::SlateCombo: the launcher's one dropdown look
 #include "OkayTheme.hpp"   // the theme palette's colours
 
@@ -111,6 +112,9 @@ struct State {
     bool verifyRequested = false;                       // --verify-files: start a check on the next frame
     std::string verifyRequestVersion;
     bool verifyShowExtra = false;
+    std::vector<NeedsCheck> needsCheck;                 // version folders only a full check can make usable (a damaged journal)
+    // Recovery of cut-off version installs at launcher start (stage 7, follow-up 14): null when there was nothing to recover.
+    StartupRecovery* startupRecovery = nullptr;
 };
 State& S() {
     static State s;
@@ -198,6 +202,7 @@ void RefreshInstalled(const Host& h) {
     st.installedVersions.clear();
     for (const Installed& i : st.installed) st.installedVersions.push_back(i.version);
     st.usage = DiskUsage(h.launcherDir);
+    st.needsCheck = VersionsNeedingCheck(h.launcherDir);
     st.installedDirty = false;
     st.installedAt = okay::platform::TicksMs32();
 }
@@ -281,7 +286,7 @@ bool EditorBusyFor(const Host& h, const std::string& version, bool sideBySide) {
     return rv.empty() || rv == okayver::NormalizeVersion(h.currentVersion);
 }
 
-void StartVerify(const Host& h, const std::string& version, bool sideBySide) {
+void StartVerify(const Host& h, const std::string& version, bool sideBySide, bool setAsideJournal = false) {
     State& st = S();
     if (st.verify && !st.verify->done) return;
     if (st.verify) okayverifyjob::Join(*st.verify);
@@ -295,6 +300,7 @@ void StartVerify(const Host& h, const std::string& version, bool sideBySide) {
     req.sources = h.sources;
     req.fetchText = h.fetchText;
     req.editorBusy = EditorBusyFor(h, v, sideBySide);
+    req.setAsideJournal = setAsideJournal;
     st.verify = okayverifyjob::StartVerify(req);
     st.verifyReported = false;
     st.verifyShowExtra = false;
@@ -322,6 +328,15 @@ void TickVerify(const Host& h) {
     okayverifyjob::Job& j = *st.verify;
     auto log = [&](const std::string& line) { if (h.log) h.log("verify files: " + line); };
     if (!j.error.empty()) { log(j.error); Toast(h, j.error, 2); return; }
+    if (!j.setAsideTo.empty()) log("the damaged journal was set aside as " + j.setAsideTo + " (kept); every file was checked");
+    st.installedDirty = true;   // (a version whose full check was owed may be listed again)
+    if (!j.repairing && j.req.setAsideJournal && !j.report.bad.empty() && !j.report.cancelled && j.inBucket && !h.updateBusy &&
+        !EditorBusyFor(h, j.req.version, j.req.sideBySide)) {
+        // "Set the damaged journal aside and check all files" repairs what the full check found without a second click.
+        log(V(j.req.version) + ": " + okayverify::ScanSummary(j.report) + " Repairing them.");
+        StartVerifyRepair(h);
+        return;
+    }
     if (!j.repairing) {
         const std::string sum = okayverify::ScanSummary(j.report);
         log(V(j.req.version) + ": " + sum);
@@ -366,9 +381,18 @@ void DrawVerify(const Host& h) {
         return;
     }
     bool close = false, again = false;
+    bool setAside = false;
     if (!j.error.empty()) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kRed), "%s", j.error.c_str());
+        if (!j.damagedJournal.empty()) {   // stage 7, follow-up 13: the one way out, never taken without the person
+            ImGui::Dummy(ImVec2(0, 4));
+            const char* label = "Set the damaged journal aside and check all files";
+            ImGui::BeginDisabled(h.updateBusy);
+            if (AccentButton(h, label, ImVec2(okl::FitButtonW(label, okl::UiPx(140.0f)), okl::UiPx(30.0f)))) setAside = true;
+            ImGui::EndDisabled();
+        }
     } else if (!j.repairing) {
+        if (!j.setAsideTo.empty()) ImGui::TextDisabled("The damaged journal was set aside (kept as %s).", j.setAsideTo.c_str());
         const okayverify::Report& r = j.report;
         const bool good = r.bad.empty() && !r.cancelled;
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(good ? kGreen : kAmber), "%s", (what + ": " + okayverify::ScanSummary(r)).c_str());
@@ -426,7 +450,8 @@ void DrawVerify(const Host& h) {
     if (ImGui::Button("Close")) close = true;
     ImGui::PopTextWrapPos();
     CardEnd();
-    if (again) StartVerify(h, j.req.version, j.req.sideBySide);
+    if (setAside) StartVerify(h, j.req.version, j.req.sideBySide, true);
+    else if (again) StartVerify(h, j.req.version, j.req.sideBySide);
     else if (close) st.verify.reset();
 }
 
@@ -498,7 +523,7 @@ void DrawThisVersion(const Host& h) {
     ImGui::SameLine(0, gap);
     if (ImGui::Button("Open install folder", ImVec2(b2, bh))) {
         std::error_code ec;
-        fs::create_directories(okayver::VersionsDir(h.launcherDir), ec);
+        okaylongpath::MakeDirs(okayver::VersionsDir(h.launcherDir), ec);
         if (h.openFolder) h.openFolder(okayver::VersionsDir(h.launcherDir).string());
     }
     ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + rowH));
@@ -686,6 +711,33 @@ float RowTitle(const Host& h, const Row& r, const std::string& version, bool lat
     if (lts) x += DrawPill(r.dl, ImVec2(x, py), "LTS", okaytheme::SuccessFillU32(0.353f), fg) + okl::UiPx(6.0f);
     if (isDefault) x += DrawPill(r.dl, ImVec2(x, py), "Default editor", okaytheme::Ink(30), fg) + okl::UiPx(6.0f);
     return x;
+}
+
+/// Version folders that only a full check can make usable again (a damaged journal; stage 7, follow-up 13). No list shows them until then.
+void DrawNeedsCheck(const Host& h) {
+    State& st = S();
+    if (st.needsCheck.empty()) return;
+    CardBegin(h, "##verneedscheck", "NEEDS A FULL CHECK");
+    ImGui::PushTextWrapPos(0.0f);
+    for (const NeedsCheck& n : st.needsCheck) {
+        ImGui::PushID(n.version.c_str());
+        if (n.damagedJournal)
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kAmber), "%s: an install or repair was cut off, and its journal is damaged and cannot be read "
+                               "(%s). Nothing can be undone from it.", V(n.version).c_str(), n.journalFile.u8string().c_str());
+        else
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kAmber), "%s: a damaged journal was set aside; its files have not all been checked yet.",
+                               V(n.version).c_str());
+        const char* label = n.damagedJournal ? "Set the damaged journal aside and check all files" : "Check all files";
+        ImGui::BeginDisabled(VerifyRunning() || h.updateBusy);
+        if (ImGui::Button(label)) StartVerify(h, n.version, true, n.damagedJournal);
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 10);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("The journal is kept (renamed); every file is checked and the wrong ones are downloaded again.");
+        ImGui::PopID();
+    }
+    ImGui::PopTextWrapPos();
+    CardEnd();
 }
 
 void DrawInstalled(const Host& h) {
@@ -930,7 +982,16 @@ void InvalidateInstalled() { S().installedDirty = true; }
 
 void Tick(const Host& h) {
     State& st = S();
-    if (!st.staleCleaned) { st.staleCleaned = true; CleanStale(h.launcherDir, std::chrono::minutes(15)); }   // (not a copy the update thread is still making)
+    if (st.startupRecovery && StartupRecoveryDone(st.startupRecovery)) {   // the start-up recovery finished: the lists may change
+        const int removed = FinishStartupRecovery(st.startupRecovery);
+        st.startupRecovery = nullptr;
+        st.installedDirty = true;
+        if (h.log) h.log("versions: recovered the version installs a crash had cut off" + (removed ? " (" + std::to_string(removed) + " removed)" : std::string()));
+    }
+    if (!st.staleCleaned && !st.startupRecovery) {   // (after the start-up recovery: one recovery at a time)
+        st.staleCleaned = true;
+        CleanStale(h.launcherDir, std::chrono::minutes(15));   // (not a copy the update thread is still making)
+    }
     st.running = h.currentVersion;
     TickVerify(h);
     if (st.verifyRequested && !VerifyRunning()) {   // --verify-files [<version>]: an editor version under Versions/ when it is one, else this install
@@ -994,6 +1055,7 @@ void DrawPage(const Host& h) {
     DrawRequestBanner(h);
     DrawThisVersion(h);
     DrawVerify(h);
+    DrawNeedsCheck(h);
     DrawChannel(h);
     DrawInstalled(h);
     DrawAvailable(h);
@@ -1011,8 +1073,17 @@ bool DrawChannelCombo(const Host& h, float width) {
     return true;
 }
 
+void BeginStartupRecovery(const fs::path& launcherDir) {
+    State& st = S();
+    if (!st.startupRecovery) st.startupRecovery = StartStartupRecovery(launcherDir);
+}
+
 void Shutdown() {
     State& st = S();
+    if (st.startupRecovery) {   // (it finishes its folder first: a recovery is never cut off half-way on purpose)
+        FinishStartupRecovery(st.startupRecovery);
+        st.startupRecovery = nullptr;
+    }
     if (st.verify) {
         st.verify->cancel = true;
         okayverifyjob::Join(*st.verify);

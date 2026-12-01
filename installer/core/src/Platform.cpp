@@ -7,6 +7,7 @@
 //  * POSIX: the XDG Base Directory specification ($XDG_DATA_HOME, default ~/.local/share), the Filesystem Hierarchy
 //    Standard (/opt for add-on programs, /var/lib for their state), access(2), geteuid(2) and flock(2).
 #include "okayinstall/Platform.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <cstdlib>
 #include <system_error>
@@ -70,7 +71,7 @@ public:
         const fs::path at = okayproj::NearestExisting(dir);
         if (at.empty()) return false;
         const fs::path probe = at / (L".okayinstall-probe-" + fs::u8path(RandomTag()).wstring());
-        HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        HANDLE h = CreateFileW(SysPath(probe).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
         if (h == INVALID_HANDLE_VALUE) return false;
         CloseHandle(h);
@@ -140,9 +141,9 @@ fs::path IndexFolder(const Platform& p, Scope scope) {
 bool FileLock::Acquire(const fs::path& file, std::string& err) {
     Release();
     std::error_code ec;
-    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+    if (file.has_parent_path()) MakeDirs(file.parent_path(), ec);
 #if defined(_WIN32)
-    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(SysPath(file).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         err = GetLastError() == ERROR_SHARING_VIOLATION ? "another installer is working on this install right now"
                                                         : "cannot create the lock file " + PathText(file);

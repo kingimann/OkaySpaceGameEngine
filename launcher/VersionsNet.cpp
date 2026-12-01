@@ -4,6 +4,7 @@
 #include <ctime>
 
 #include "AppRestart.hpp"   // Utf8, QuoteWindowsArg, the posix_spawn headers
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "okay/Platform/NativeFetch.hpp"   // the HTTP seam: WinHTTP / our own client
 
 // (No std::thread / std::mutex here: the launcher is built with the MinGW win32 thread model. A native sleep is all this file needs.)
@@ -101,8 +102,8 @@ DownloadResult DownloadFile(const std::string& url, const fs::path& dest, std::u
     DownloadResult out;
     if (!IsAcceptableUrl(url)) { out.error = "That download address is not allowed."; return out; }
     std::error_code ec;
-    fs::create_directories(dest.parent_path(), ec);
-    fs::remove(dest, ec);
+    okaylongpath::MakeDirs(dest.parent_path(), ec);
+    fs::remove(okaylongpath::SysPath(dest), ec);
     // The HTTP seam (NativeFetch.hpp): WinHTTP on Windows, our own client on Linux (an https -> http redirect is always
     // refused). The file goes to a temporary "<dest>.<...>.part" first and is renamed when complete; a dropped connection
     // is resumed with Range (two more tries, with backoff). The caller still checks the SHA-256 against versions.json.
@@ -116,7 +117,7 @@ DownloadResult DownloadFile(const std::string& url, const fs::path& dest, std::u
     sp.retries = 2;
     sp.onBytes = onBytes;
     sp.cancelled = cancelled;
-    const okay::http::OwnDownloadResult r = okay::http::FetchToFile(url, dest, sp);
+    const okay::http::OwnDownloadResult r = okay::http::FetchToFile(url, okaylongpath::SysPath(dest), sp);   // the long form on Windows (LongPathForm.hpp)
     switch (r.outcome) {
     case okay::http::OwnOutcome::Ok: out.status = DownloadStatus::Ok; return out;
     case okay::http::OwnOutcome::Cancelled: out.status = DownloadStatus::Cancelled; out.error = "Cancelled."; break;
@@ -131,7 +132,7 @@ DownloadResult DownloadFile(const std::string& url, const fs::path& dest, std::u
         out.error = "The download failed (" + (r.error.empty() ? std::string("no answer from the server") : r.error) + ").";
         break;
     }
-    fs::remove(dest, ec);
+    fs::remove(okaylongpath::SysPath(dest), ec);
     return out;
 }
 

@@ -6,6 +6,7 @@
 
 #include "okay/Core/StringUtil.hpp"
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"
 #include "okayinstall/SafePath.hpp"
 
 namespace okayinstall::win {
@@ -60,7 +61,7 @@ bool PlanShortcuts(const std::vector<ShortcutWish>& wishes, const Manifest& m, c
         if (name.empty()) { err = "a shortcut has no usable name"; return false; }
         if (!names.insert(okay::str::LowerAscii(name)).second) { err = "two shortcuts are both called \"" + name + "\""; return false; }
         LinkSpec spec;
-        spec.target = root / RelPath(w.target);
+        spec.target = PlainPath(root) / RelPath(w.target);   // kept inside the .lnk: never the "\\?\" form
         spec.args = w.args;
         spec.workDir = spec.target.parent_path();
         spec.icon = spec.target;
@@ -77,12 +78,37 @@ bool PlanShortcuts(const std::vector<ShortcutWish>& wishes, const Manifest& m, c
     return true;
 }
 
+LinkSpec StoredLinkSpec(const LinkSpec& spec) {
+    LinkSpec s = spec;
+    s.target = PlainPath(spec.target);
+    s.workDir = PlainPath(spec.workDir);
+    s.icon = PlainPath(spec.icon);
+    return s;
+}
+
+std::vector<std::string> LinkFieldsPastMaxPath(const LinkSpec& spec) {
+    std::vector<std::string> out;
+    if (PastMaxPath(spec.target)) out.push_back("target");
+    if (PastMaxPath(spec.workDir)) out.push_back("working folder");
+    if (!spec.icon.empty() && PastMaxPath(spec.icon)) out.push_back("icon");
+    return out;
+}
+
+std::string LongLinkNote(const LinkSpec& spec) {
+    const std::vector<std::string> f = LinkFieldsPastMaxPath(spec);
+    if (f.empty()) return {};
+    std::string names;
+    for (std::size_t i = 0; i < f.size(); ++i) names += (i ? (i + 1 == f.size() ? " and " : ", ") : "") + f[i];
+    return "its " + names + " " + (f.size() == 1 ? "is" : "are") +
+           " 260 characters or longer: Windows opens it only when long paths are turned on for this PC";
+}
+
 // ---- FakeShell: "okay-fake-link" then one line per field ----------------------------------------------------------
 
 bool FakeShell::WriteLink(const fs::path& link, const LinkSpec& spec, std::string& err) {
     if (failWrites) { err = "the shell refused to save the shortcut (test)"; return false; }
     std::error_code ec;
-    if (!fs::is_directory(link.parent_path(), ec)) { err = "the folder for the shortcut does not exist"; return false; }
+    if (!fs::is_directory(SysPath(link.parent_path()), ec)) { err = "the folder for the shortcut does not exist"; return false; }
     std::string text = "okay-fake-link\n" + spec.target.u8string() + "\n" + spec.args + "\n" + spec.workDir.u8string() + "\n" +
                        spec.icon.u8string() + "\n" + std::to_string(spec.iconIndex) + "\n" + spec.description + "\n";
     return WriteDurable(link, text, err);

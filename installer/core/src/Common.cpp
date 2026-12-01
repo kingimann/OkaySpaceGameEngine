@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "okay/Crypto/Sha256.hpp"
+#include "okayinstall/LongPath.hpp"
 
 namespace okayinstall {
 
@@ -36,7 +37,7 @@ std::string HexOf(const std::uint8_t* p, std::size_t n) {
 bool HashFile(const fs::path& file, std::string& sha256, const std::function<bool()>& cancelled,
               const std::function<void(std::uint64_t)>& onBytes) {
     sha256.clear();
-    std::ifstream in(file, std::ios::binary);
+    std::ifstream in(SysPath(file), std::ios::binary);
     if (!in) return false;
     okay::crypto::Sha256 h;
     std::vector<char> buf(1u << 20);
@@ -58,7 +59,13 @@ bool HashFile(const fs::path& file, std::string& sha256, const std::function<boo
     return true;
 }
 
-std::string PathText(const fs::path& p) { return p.u8string(); }
+std::string PathText(const fs::path& p) {
+#if defined(_WIN32)
+    return fs::path(FromExtendedLength(p.native())).u8string();   // never show the "\\?\" form (LongPath.hpp)
+#else
+    return p.u8string();
+#endif
+}
 
 fs::path RelPath(std::string_view utf8) { return fs::u8path(std::string(utf8)); }
 

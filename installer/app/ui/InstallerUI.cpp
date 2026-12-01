@@ -70,6 +70,7 @@ Options OptionsForJob(const JobRequest& j, const Options& cli) {
     o.startMenu = j.startMenu;
     o.desktop = j.desktop;
     o.sideBySide = j.sideBySide;
+    o.setAsideJournal = j.setAsideJournal && j.action == Action::Repair;
     o.payload = cli.payload;
     o.sourceUrl = cli.sourceUrl;
     o.manifestSha256 = cli.manifestSha256;
@@ -429,6 +430,15 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 UI::EndDisabled();
                 UI::SameLine();
                 Dim("Add or remove optional components.");
+                const Installation* sel = model_.Selected();
+                if (sel && sel->journalDamaged) {
+                    Colored(kWarn, "Its journal is damaged and cannot be read: " + PathText(sel->journalFile));
+                    if (UI::Button("Set the damaged journal aside and check all files")) model_.RequestSetAsideJournal(why);
+                    UI::SameLine();
+                    Dim("The journal is kept, renamed; then every file is checked and the wrong ones put back.");
+                } else if (sel && sel->fullCheckOwed) {
+                    Colored(kWarn, "A damaged journal was set aside; Repair checks every file and puts back what is wrong.");
+                }
                 if (UI::Button("Repair")) model_.RequestRepair(why);
                 UI::SameLine();
                 Dim("Put back every file that is missing or changed. Your own files are not touched.");
@@ -487,7 +497,16 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 for (const Installation* in : model_.Pending())
                     Colored(kWarn, in->entry.displayName + " " + in->entry.version + "   " + PathText(in->entry.root));
                 UI::Spacing(8.0f);
-                Dim("Undo is always possible. Finish needs the files the change had already fetched.");
+                if (const Installation* d = model_.DamagedJournal()) {
+                    // Stage 7, follow-up 13: the journal itself cannot be read, so the change can be neither finished nor undone.
+                    Colored(kWarn, "The record of that change (its journal) is damaged and cannot be read: " + PathText(d->journalFile));
+                    Wrapped("Finish and Undo cannot help, and nothing is ever guessed from a damaged journal. \"Set the damaged journal "
+                            "aside and check all files\" renames it (it is kept, as .okayinstall/txn-<date>.damaged), then checks every "
+                            "file against the install's record and puts back the ones that are missing or changed. Your own files are "
+                            "not touched.");
+                } else {
+                    Dim("Undo is always possible. Finish needs the files the change had already fetched.");
+                }
                 break;
             }
             case Page::Progress: {
@@ -562,6 +581,11 @@ void InstallerWindow::Frame(float X, float Y, float W, float H) {
                 if (button("Back")) model_.Back();
                 break;
             case Page::Recovery:
+                if (model_.DamagedJournal()) {
+                    if (button("Set the damaged journal aside and check all files")) notice_ = model_.RequestSetAsideJournal(why) ? "" : why;
+                    if (!model_.installs().empty() && button("Back to the installs")) { model_.selected = 0; model_.Go(Page::Maintenance); }
+                    break;
+                }
                 if (button("Finish it")) notice_ = model_.RequestRecover(RecoverChoice::Finish, why) ? "" : why;
                 if (button("Undo it")) notice_ = model_.RequestRecover(RecoverChoice::Undo, why) ? "" : why;
                 break;

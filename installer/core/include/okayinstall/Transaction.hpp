@@ -125,9 +125,54 @@ struct RecoverResult {
     bool rootIsNew = false;  ///< the change was a fresh install into a new folder
     Outcome outcome = Outcome::Ok;   ///< Ok: finished (Resume or an already committed journal); RolledBack; RollbackFailed
     std::string error;
+    /// RollbackFailed because the journal itself cannot be read (InspectJournal): nothing was touched, and nothing ever
+    /// will be from it. The way out is SetAsideDamagedJournal, then a full check and repair.
+    bool damaged = false;
+    fs::path journalFile;    ///< the damaged file (plan.json or state.json)
 };
 /// Finish an interrupted transaction: roll it back (the default) or resume it. A committed journal is always finished.
 /// Resume falls back to a rollback when a step cannot be finished (its staged file is gone or wrong).
 RecoverResult Recover(const fs::path& root, RecoverMode mode, TxnHooks& hooks);
+
+// ---- a journal damaged beyond reading (stage 7, follow-up 13) -----------------------------------------------------------
+//
+// WriteDurable never leaves a half-written journal file, but a disk fault, a person editing the file or another program
+// can still damage one. Recover then refuses to touch anything (it never guesses an undo from a journal it cannot read),
+// and every later change to the folder answers Busy. The explicit way out, offered to the person and never taken on its
+// own: SetAsideDamagedJournal renames the whole journal folder (txn/, with its backups) to
+// ".okayinstall/txn-<UTC date and time>.damaged" (never deleted: the person may want to look at it, and an old file may be
+// in its backups), after writing a "full check owed" marker. Then every file is checked against the manifest or record
+// and the bad ones repaired; ClearFullCheckOwed removes the marker when that check is complete. A crash before the
+// rename leaves the damaged journal as it was (setting it aside can be asked again); a crash after it leaves the marker,
+// so the folder still says it needs its full check (the launcher's version lists skip such a version).
+
+/// What the journal of `root` is like, read without changing anything.
+struct JournalCheck {
+    bool pending = false;    ///< a journal is there (HasPending)
+    bool damaged = false;    ///< ... and it cannot be read or makes no sense (recovery refuses it)
+    fs::path file;           ///< the damaged file
+    std::string why;         ///< plain words
+};
+JournalCheck InspectJournal(const fs::path& root);
+
+/// The suffix of a journal folder that was set aside.
+inline constexpr const char* kDamagedSuffix = ".damaged";
+/// <root>/.okayinstall/full-check-owed: written before a damaged journal is set aside, removed by ClearFullCheckOwed.
+fs::path FullCheckMarker(const fs::path& root);
+bool FullCheckOwed(const fs::path& root);
+/// Remove the marker (after a complete check found or made every file right). True when it is gone.
+bool ClearFullCheckOwed(const fs::path& root);
+
+struct SetAsideResult {
+    bool ok = false;
+    bool busy = false;       ///< another program holds the folder's lock
+    bool crashed = false;    ///< tests: a Fault::Crash stopped it
+    fs::path movedTo;        ///< the journal's new name
+    std::string error;       ///< plain words when not ok
+};
+/// Set a damaged journal aside (see above). Takes the folder's lock. Refuses a journal that can be read (that one is
+/// recovered, never set aside) and a folder without a journal. Fault points: "set-aside:begin", "set-aside:marked",
+/// "set-aside:moved".
+SetAsideResult SetAsideDamagedJournal(const fs::path& root, const FaultHook& fault = {}, InstallLog* log = nullptr);
 
 }  // namespace okayinstall

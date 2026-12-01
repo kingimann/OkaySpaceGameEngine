@@ -6,6 +6,8 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"   // SysPath / MakeDirs: paths over 260 characters on Windows (stage 8)
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/win/WinHttp.hpp"   // AllowedUrl (pure, built on every platform), WinHttpTransfer on Windows
 
@@ -53,7 +55,7 @@ void BrandingFromContainer(const Container& c, LoadedBranding& b) {
 void BrandingFromFolder(const fs::path& folder, LoadedBranding& b) {
     b = LoadedBranding();
     std::error_code ec;
-    if (!fs::is_regular_file(folder / kBrandingName, ec)) return;
+    if (!fs::is_regular_file(SysPath(folder / kBrandingName), ec)) return;
     std::string text, why;
     if (!ReadSmallFile(folder / kBrandingName, text, kMaxBrandingBytes, why) || !ParseBranding(text, b.branding, why)) { b.problem = why; return; }
     auto picture = [&](const std::string& name, int maxSide, const char* what, std::vector<std::uint8_t>& bytes) {
@@ -155,7 +157,7 @@ bool FetchTextHttp(const std::string& url, std::string& body, std::string& err) 
     if (!win::AllowedUrl(url, why)) return Fail(err, why);
     const fs::path dir = fs::temp_directory_path() / ("okayinstall-fetch-" + RandomTag());
     std::error_code ec;
-    fs::create_directories(dir, ec);
+    MakeDirs(dir, ec);
     TransferRequest q;
     q.url = url;
     q.dest = dir / "body";
@@ -163,7 +165,7 @@ bool FetchTextHttp(const std::string& url, std::string& body, std::string& err) 
     const TransferResult r = PlatformTransfer()(q);
     bool ok = r.status == TransferStatus::Ok && ReadSmallFile(q.dest, body, kMaxManifestBytes, err);
     if (r.status != TransferStatus::Ok) err = "cannot download " + win::UrlForLog(url) + ": " + (r.message.empty() ? "failed" : r.message);
-    fs::remove_all(dir, ec);
+    okaylongpath::RemoveAll(dir, ec);
     return ok;
 }
 
@@ -201,8 +203,8 @@ bool FindSource(const FindSourceInput& in, Source& out, std::string& err) {
     std::error_code ec;
     if (!o.payload.empty()) {
         const fs::path p = fs::u8path(o.payload);
-        if (fs::is_directory(p, ec)) { if (!FromFolder(p, out, err)) return false; }
-        else if (!fs::is_regular_file(p, ec)) return Fail(err, "the payload " + o.payload + " was not found");
+        if (fs::is_directory(SysPath(p), ec)) { if (!FromFolder(p, out, err)) return false; }
+        else if (!fs::is_regular_file(SysPath(p), ec)) return Fail(err, "the payload " + o.payload + " was not found");
         else if (!FromContainer(p, SourceKind::ContainerFile, out, err)) return false;
     } else if (!o.sourceUrl.empty()) {
         // A branded online installer started with --source-url keeps its own look.
@@ -230,8 +232,8 @@ bool FindSource(const FindSourceInput& in, Source& out, std::string& err) {
         }
         if (probe.Found()) return Fail(err, "the files built into this installer are damaged: " + why);
         const fs::path dir = in.selfExe.parent_path();
-        if (fs::is_directory(dir / "payload", ec)) { if (!FromFolder(dir / "payload", out, err)) return false; }
-        else if (fs::is_regular_file(dir / "payload.okpk", ec)) { if (!FromContainer(dir / "payload.okpk", SourceKind::ContainerFile, out, err)) return false; }
+        if (fs::is_directory(SysPath(dir / "payload"), ec)) { if (!FromFolder(dir / "payload", out, err)) return false; }
+        else if (fs::is_regular_file(SysPath(dir / "payload.okpk"), ec)) { if (!FromContainer(dir / "payload.okpk", SourceKind::ContainerFile, out, err)) return false; }
     }
     // No branding with the files: a branding next to the program (installer-branding.json and branding/) still applies.
     if (!out.brand.has && out.brand.problem.empty() && !in.selfExe.empty()) BrandingFromFolder(in.selfExe.parent_path(), out.brand);
@@ -249,7 +251,7 @@ Payload PayloadFor(const Source& s, Downloader* downloader) {
                 const fs::path from = ResolveInside(folder, f.path, &err);
                 if (from.empty()) return false;
                 std::error_code ec;
-                fs::copy_file(from, dest, fs::copy_options::overwrite_existing, ec);
+                fs::copy_file(SysPath(from), SysPath(dest), fs::copy_options::overwrite_existing, ec);
                 if (ec) { err = "cannot copy " + PathText(from) + ": " + ec.message(); return false; }
                 return true;
             };

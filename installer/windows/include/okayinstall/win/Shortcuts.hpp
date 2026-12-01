@@ -76,6 +76,17 @@ std::string SafeLinkName(const std::string& name);
 /// True when `target` is `root` or inside it (compared without case, either kind of slash).
 bool PointsInside(const fs::path& target, const fs::path& root);
 
+/// Long paths (stage 8). What is written inside the .lnk: the target, working folder and icon in the ordinary form
+/// (PlainPath, never "\\?\"). The shell reads these back and opens them the ordinary way, and Microsoft's IShellLinkW
+/// pages size their buffers by MAX_PATH; only the .lnk file itself is saved and loaded through SysPath.
+LinkSpec StoredLinkSpec(const LinkSpec& spec);
+/// The fields of `spec` ("target", "working folder", "icon") that are MAX_PATH (260) characters or longer: such a shortcut
+/// is written as it is, but Windows opens it only when the PC's LongPathsEnabled setting is on. Counted as Windows counts
+/// (PastMaxPath), on every OS.
+std::vector<std::string> LinkFieldsPastMaxPath(const LinkSpec& spec);
+/// "" or the plain-words note the change's step carries for such a shortcut (in the install log and the op list).
+std::string LongLinkNote(const LinkSpec& spec);
+
 class Shell {
 public:
     virtual ~Shell() = default;

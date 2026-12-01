@@ -53,6 +53,11 @@ std::string AppsEntryKeyName(const std::string& product, const fs::path& root);
 std::string AppsEntryKeyPath(const std::string& keyName);
 /// The values of the entry. False with a reason (an empty name, a relative folder, a program path with a quote).
 bool BuildAppsEntry(const AppsEntryInfo& info, RegValues& out, std::string& err);
+/// Long paths (stage 8). Paths in the entry are the ordinary form (never "\\?\"): Apps & features and Explorer read
+/// them as they are. The values ("InstallLocation", "DisplayIcon", "UninstallString") whose path is MAX_PATH (260)
+/// characters or longer, counted as Windows counts (on every OS): Windows may not open those without the PC's
+/// LongPathsEnabled setting. Empty for an ordinary install.
+std::vector<std::string> EntryValuesPastMaxPath(const AppsEntryInfo& info);
 /// "2.905.0" -> major 2, minor 905. False when the text does not start with a number.
 bool VersionParts(const std::string& version, std::uint32_t& major, std::uint32_t& minor);
 /// Kilobytes, rounded up and capped at the largest DWORD.

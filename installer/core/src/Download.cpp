@@ -1,6 +1,7 @@
 // OkayInstaller core: the download queue (Download.hpp). Our own design: exponential back-off between tries (the
 // general idea, in our own words), and an independent SHA-256 check with the engine's own hash after every download.
 #include "okayinstall/Download.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <chrono>
 #include <system_error>
@@ -53,15 +54,15 @@ void NapMs(int ms) {
 
 bool HasRightFile(const fs::path& p, const std::string& sha, std::uint64_t size) {
     std::error_code ec;
-    if (!fs::is_regular_file(p, ec)) return false;
-    if (size && fs::file_size(p, ec) != size) return false;
+    if (!fs::is_regular_file(SysPath(p), ec)) return false;
+    if (size && fs::file_size(SysPath(p), ec) != size) return false;
     std::string got;
     return HashFile(p, got) && got == sha;
 }
 
 std::uint64_t SizeOr0(const fs::path& p) {
     std::error_code ec;
-    const auto n = fs::file_size(p, ec);
+    const auto n = fs::file_size(SysPath(p), ec);
     return ec ? 0 : std::uint64_t(n);
 }
 
@@ -97,7 +98,7 @@ DownloadReport Downloader::Run(const std::vector<DownloadItem>& items) {
         }
         if (Paused()) { r.paused = true; r.states[i] = SizeOr0(PartPathFor(it.dest)) ? ItemState::Partial : ItemState::Pending; return r; }
         std::error_code ec;
-        fs::create_directories(it.dest.parent_path(), ec);
+        MakeDirs(it.dest.parent_path(), ec);
         bool freshRetryUsed = false;
         int tries = 0;
         for (;;) {
@@ -128,17 +129,17 @@ DownloadReport Downloader::Run(const std::vector<DownloadItem>& items) {
                     log(LogLevel::Info, "downloaded and checked: " + PathText(it.dest.filename()));
                     break;
                 }
-                fs::remove(it.dest, ec);   // the transfer said Ok but our own check disagrees: never keep it
+                fs::remove(SysPath(it.dest), ec);   // the transfer said Ok but our own check disagrees: never keep it
                 log(LogLevel::Error, "SHA-256 mismatch after download: " + RedactUrl(it.url));
-                if (!freshRetryUsed) { freshRetryUsed = true; fs::remove(q.part, ec); continue; }
+                if (!freshRetryUsed) { freshRetryUsed = true; fs::remove(SysPath(q.part), ec); continue; }
                 r.states[i] = ItemState::Failed;
                 r.errors[i] = "the downloaded file does not match its SHA-256";
                 return r;
             }
             if (tr.status == TransferStatus::Cancelled) continue;   // the loop top sees the pause
             if (tr.status == TransferStatus::Mismatch) {
-                fs::remove(q.part, ec);
-                fs::remove(it.dest, ec);
+                fs::remove(SysPath(q.part), ec);
+                fs::remove(SysPath(it.dest), ec);
                 log(LogLevel::Error, "SHA-256 mismatch: " + RedactUrl(it.url) + ": " + tr.message);
                 if (!freshRetryUsed) { freshRetryUsed = true; continue; }
                 r.states[i] = ItemState::Failed;

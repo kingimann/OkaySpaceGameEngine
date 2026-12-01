@@ -355,6 +355,11 @@ static void TestPlanAndJob() {
     std::vector<std::string> probs;
     auto plan = PlanBuild(r, probs, ex);
     CHECK(plan.empty() && AnyHas(probs, "assets/game.okayscene") && AnyHas(probs, "no player library"));
+    {   // The OkaySpace app (okay-android-app) ships no game: an export with no game is not a problem then.
+        BuildRequest app = r; app.noGame = true;
+        std::vector<std::string> ap;
+        CHECK(PlanBuild(app, ap, ex).empty() && !AnyHas(ap, "assets/game.okayscene") && AnyHas(ap, "no player library"));
+    }
     have.insert("/ex/assets/game.okayscene");
     r.engineSource = "/engine"; have.insert("/engine/CMakeLists.txt");
     r.abis = {Abi::Arm64, Abi::X86_64};

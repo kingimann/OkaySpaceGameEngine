@@ -4,7 +4,7 @@
 > it was compiled, tested or run.
 >
 > **Status:** Internal record (rule 5). Written 2026-11-30 on `claude/mobile-ios-1`; the build and packing added 2026-12-01 on
-> `claude/ios-pipeline`.
+> `claude/ios-pipeline`; the OkaySpace app (the Rust app) as an iOS app added 2026-12-01 on `claude/ios-rust-app`.
 >
 > **Last checked:** 2026-12-01 (against the files listed below).
 
@@ -17,11 +17,16 @@ developer account, so the app is built on GitHub's macOS runners. So:
   behind the CMake option `OKAY_BUILD_IOS` (OFF). With CMake's own iOS support (`CMAKE_SYSTEM_NAME=iOS`) the engine, OkayUI's
   software painter, the Objective-C++ library `okay_ios` and the player build into one iOS executable,
   `okay-ios-player` (`OkaySpacePlayer`), for the Simulator (`iphonesimulator`, arm64) and for iPhones (`iphoneos`, arm64).
+- The OkaySpace app (the Rust app in `rust/`: Home, Games, Projects, Editor, Profile) is a second iOS executable,
+  `okay-ios-app` (`OkaySpace`, bundle id `com.okayspace.app`): the same shell and engine, `okay_c` (the Engine C interface)
+  and the Rust crate as a static library that cargo builds for `aarch64-apple-ios` / `aarch64-apple-ios-sim`.
 - `okay-ipa` (`platform/ios/tool/okay_ipa.cpp` over `IosPackage.hpp`) packs that executable and a game into `<Name>.app`
   and an unsigned `.ipa`. It needs no Apple tool, so it runs on Linux, Windows or a Mac: one player build serves every game.
 - `.github/workflows/ios-build.yml` (by hand, and on pushes to `claude/ios-*`; not in `ci.yml`, not a required check):
-  builds both executables on `macos-latest`, packs the test game on Linux, and runs it in an iPhone Simulator (install,
-  launch, 30 s, screenshot, fail on a crash). Artifacts: the device .ipa, the simulator .ipa, the screenshot, the logs.
+  builds the player and the app for both SDKs on `macos-latest`, packs the test game and the app on Linux, and runs each in
+  an iPhone Simulator (install, launch, 30 s, screenshot, fail on a crash; the app's screenshot must not be blank).
+  Artifacts: `OkaySpaceTest-ipa` and `OkaySpace-app-ipa` (the device .ipa files), the simulator .ipa files, the screenshots,
+  the logs.
 - No Apple file is in the repository, no Xcode project is generated, and no unofficial copy of Apple's headers is used.
   `ios_sources` checks that the Objective-C++ files include only Apple system frameworks, the standard library and our own
   headers, and that no `.xcodeproj` or `.framework` is committed.
@@ -61,6 +66,7 @@ are under way: see "Build and pack"), **[device]** needs an iPhone or iPad to kn
 | Header checks | `platform/ios/tests/check_ios_sources.py` (`ios_sources`) | **[Linux]** | - |
 | The app's main, run loop pump | `platform/ios/app/IosMain.mm` (the player inside the shell), `IosBackend::SetPump` | pump **[Linux]** (`ios`); `IosMain.mm` **[written]** | CFRunLoopRunInMode, CFRunLoopTimerCreateWithHandler, NSBundle |
 | Bundle and .ipa plans, okay-ipa | `platform/ios/IosPackage.hpp`, `platform/ios/tool/okay_ipa.cpp`; `buildpipe::ZipInput::unixMode` | **[Linux]** (`ios`: plist, file list, zip entries with Unix modes, the folder) | Apple's "Bundle Structures", Information Property List keys, the zip APPNOTE |
+| The OkaySpace app (Rust) | `platform/ios/app/IosAppMain.mm` (`okay-ios-app`), `IosBackend::SetWindowInPoints`, `IosGame::WindowInPoints`, `okay-ipa --no-game`, `rust/build.rs` (links nothing for iOS) | window in points and the no-game pack **[Linux]** (`ios`); the Rust static library built here for `aarch64-apple-ios-sim` and `aarch64-apple-ios`; `IosAppMain.mm` and the link **[written]** until `ios-build` is green | the Rust app's C entry points (`okay_rust_app_start` / `_frame` / `_stop`), `IosApp.hpp`, the Cargo book (`cargo rustc --crate-type`) |
 | Build, simulator run, signing scripts | `platform/ios/tools/build_ios.sh`, `run_simulator.sh`, `sign_ipa.sh`; `.github/workflows/ios-build.yml` | **[written]** until the first green run | CMake's iOS cross-compiling documentation, `xcrun simctl` help, codesign(1), security(1) |
 
 ## How the pieces fit
@@ -100,7 +106,23 @@ Touch and pads go through the engine's normal finger and pad paths to the device
 build_ios.sh player --sdk iphonesimulator    # a Mac: build-ios-iphonesimulator/bin/OkaySpacePlayer
 build_ios.sh player --sdk iphoneos           # a Mac: the iPhone executable
 build_ios.sh pack --exe <exe> --out OkaySpaceTest.ipa [--simulator]   # any host: okay-ipa with tests/web/webtest_game
+build_ios.sh app --sdk iphoneos              # a Mac with Rust: cargo's static library, then build-ios-iphoneos/bin/OkaySpace
+build_ios.sh pack --app --exe <exe> --out OkaySpace.ipa [--simulator]  # any host: the app, no game, com.okayspace.app
 ```
+
+- The OkaySpace app: `build_ios.sh app` runs `cargo rustc --lib --crate-type staticlib --target aarch64-apple-ios` (or
+  `-sim`) with `IPHONEOS_DEPLOYMENT_TARGET` set to the app's minimum iOS, then configures with
+  `-DOKAY_IOS_RUST_LIB=<libokay.a>` and builds `okay-ios-app`. `rust/build.rs` links nothing for iOS and Android (the app's
+  CMake target links the crate with `okay_c`), so no engine build folder is needed for cargo. Rust needs only `-lSystem -lc
+  -lm` (`--print native-static-libs`), which the C++ link brings in. `okay_c` is built on iOS without OkayInstaller's core
+  (`OKAY_CAPI_NO_INSTALLS`, as in the browser): no installed versions, no Verify files and no download queue on a phone.
+- `IosAppMain.mm` gives the shell a game whose `Start` calls `okay_rust_app_start` with `--data <Application
+  Support>/<app>/App --config <that>/account` (the backend's `PrefPath` in the sandbox) and whose `Frame` (the display link)
+  calls `okay_rust_app_frame`. No run loop pump: UIKit's callbacks push events between ticks and OkayUI drains them each
+  frame. Its OkayUI window comes from `platform::Default()`, which is the shell's backend. The app's window is in points
+  (`IosBackend::SetWindowInPoints`): size, safe area, touches and the mouse are in points, so the app is laid out as in a
+  390 x 844 browser window, and its software frame is stretched to the screen's pixels by `PixelBlit` (linear filtering).
+- `okay-ipa --no-game` packs an app with no `game/` folder.
 
 - The top-level `CMakeLists.txt` turns an iOS configure into an app-only build, as for Android: no tests, launcher, editor,
   tools or installer, `OKAY_USE_SODIUM=OFF` (no libsodium build for iOS, so no packet encryption: test builds only, rule 18),
@@ -139,6 +161,12 @@ The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second render
   first use.
 
 ## Not done
+
+- The OkaySpace app on iOS: never compiled or linked by Apple's tools until `ios-build` is green, never run on an iPhone.
+  Its text is drawn at one pixel per point and stretched (soft on a Retina screen) until OkayUI's display scale
+  (`claude/okayui-touch`) is used by the software painter; a finger is both a touch and the mouse for OkayUI (the backend's
+  first-finger mouse), so taps may need checking once the touch branch is in. Signing in uses the phone's NSURLSession client;
+  not tried against the real server. Games cannot be played from the app on a phone yet (another program cannot be started).
 
 - Phone services (`claude/mobile-services`): not compiled here (the `claude/ios-pipeline` macOS job compiles the .mm files). `apple::InstallNotificationDelegate()` is called in `AppStart` (the scene's connection); Apple asks for the delegate before `application:didFinishLaunchingWithOptions:` returns, so `IosAppDelegate.mm` should call it there (and read `UISceneConnectionOptions.notificationResponse`) or a tap that launches the app may be missed. The per-task delegate needs iOS 15 (the default deployment target).
 - Not yet compiled by Apple's compiler: the first macOS runs of `ios-build.yml` are expected to find compile errors, fixed

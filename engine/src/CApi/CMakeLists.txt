@@ -1,9 +1,15 @@
 # Engine C interface (okay/CApi/okay.h, docs/feature_map/41-build-tools-infra.md 41.17): one static library, okay_c, that
 # other languages link to run on the engine (the Rust library in rust/ is the first user). On in every build that has its
 # parts (rule 17): the engine, OkayUI's software painter and OkayInstaller's core (Verify files and the Versions page use it).
-# In the browser (Emscripten, OKAY_BUILD_WEB_APP) there are no installs: OkayInstaller's core is not built there, and the
-# Versions page, Verify files and the download queue answer "not on this device" (Launcher.cpp, OKAY_CAPI_NO_INSTALLS).
-if(NOT TARGET okay_engine OR NOT TARGET okay_ui_soft OR (NOT TARGET okayinstall_core AND NOT EMSCRIPTEN))
+# In the browser (Emscripten, OKAY_BUILD_WEB_APP) and in a phone app (iOS: okay-ios-app) there are no installs: OkayInstaller's
+# core is not built there, and the Versions page, Verify files and the download queue answer "not on this device" (Launcher.cpp,
+# OKAY_CAPI_NO_INSTALLS).
+# A browser page and a phone app (iOS, Android) install no editor versions: no OkayInstaller core there (OKAY_CAPI_NO_INSTALLS).
+set(_okay_c_installs ON)
+if(EMSCRIPTEN OR OKAY_IOS OR ANDROID)
+    set(_okay_c_installs OFF)
+endif()
+if(NOT TARGET okay_engine OR NOT TARGET okay_ui_soft OR (_okay_c_installs AND NOT TARGET okayinstall_core))
     message(STATUS "Engine C interface (okay_c): not built, it needs okay_engine, okay_ui_soft and okayinstall_core in the build")
     return()
 endif()
@@ -31,7 +37,7 @@ add_library(okay_c STATIC
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
     ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
-if(NOT EMSCRIPTEN)   # installed versions and Verify files: a desktop's (OkayInstaller's core)
+if(_okay_c_installs)   # installed versions and Verify files: a desktop's (OkayInstaller's core)
     target_sources(okay_c PRIVATE
         ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp
         ${CMAKE_SOURCE_DIR}/launcher/VersionsInstall.cpp

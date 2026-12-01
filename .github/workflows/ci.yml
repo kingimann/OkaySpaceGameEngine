@@ -848,7 +848,8 @@ jobs:
         run: pwsh -NoProfile -File tools/okayms/linkcompat/run_linkexe_compat.ps1 -Work "${{ runner.temp }}\okaylink-compat"
 
   # Android (platform/android, docs/platform/android.md): the game library for arm64-v8a with the NDK's CMake toolchain file,
-  # the host APK tool, and a debug APK of the web job's test game, uploaded as an artifact. NOT required (continue-on-error):
+  # the host APK tool, and a debug APK of the web job's test game, uploaded as an artifact; then the OkaySpace app (the Rust
+  # app) as a second debug APK. NOT required (continue-on-error):
   # a red step here does not make the full run red. The SDK and NDK are downloaded from dl.google.com by our script into a
   # cache outside the checkout (checked against Google's checksums; the licence accepted with the script's flag, owner
   # decision 2026-11-30); no SDK file is uploaded. Nothing runs on a device or an emulator here.
@@ -890,6 +891,19 @@ jobs:
           path: |
             build-android/okayspace-test-debug.apk
             build-android/arm64-v8a/platform/android/libokayplayer.so
+          if-no-files-found: ignore
+      # The OkaySpace app (the Rust app in rust/) as an APK: the same engine build folder, the crate as a static library for
+      # aarch64-linux-android (rustup, preinstalled on the runner), libokayapp.so, packed with no game (package com.okayspace.app).
+      - name: Add Rust's Android target
+        run: rustup target add aarch64-linux-android
+      - name: Build libokayapp.so (arm64-v8a) and the OkaySpace app's debug APK
+        run: bash platform/android/tools/build_android.sh --app --sdk "$HOME/android-sdk-cache/sdk" --abi arm64-v8a --jobs 4 --out build-android/okayspace-app-debug.apk
+      - name: Upload the app's debug APK
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: okayspace-android-app-apk
+          path: build-android/okayspace-app-debug.apk
           if-no-files-found: ignore
       - name: Save compiler cache (main only)
         if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}

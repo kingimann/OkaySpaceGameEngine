@@ -25,6 +25,9 @@ public:
     virtual void Frame(double dt) = 0;
     /// The app is going away (applicationWillTerminate) or the scene was dropped.
     virtual void Stop() {}
+    /// True for a game whose window is measured in points (IosBackend::SetWindowInPoints; the OkaySpace app, app/IosAppMain.mm).
+    /// Asked once, before the backend sees the first layout.
+    virtual bool WindowInPoints() const { return false; }
 };
 
 /// Give the shell the game; call before RunApp.

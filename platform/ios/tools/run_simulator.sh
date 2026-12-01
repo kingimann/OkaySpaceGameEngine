@@ -3,16 +3,19 @@
 # runs only signed arm64 code), boot an iPhone, install, launch, wait, take a screenshot, and fail when the app is no longer
 # running (a crash or an early exit). Used by .github/workflows/ios-build.yml.
 #
-#   run_simulator.sh FILE.ipa OUT_DIR [BUNDLE_ID] [SECONDS]
+#   run_simulator.sh FILE.ipa OUT_DIR [BUNDLE_ID] [SECONDS] [MIN_COLOURS]
 #
+# MIN_COLOURS (optional): the screenshot must not be blank, with at least that many colours and no colour over 97% of it
+# (check_screenshot.py); the OkaySpace app's run uses it so a plain screen fails the run.
 # OUT_DIR gets simulator.png, app_stdout.log, app_stderr.log, app_os_log.txt and any crash report. The picture is a CI
 # artifact only: never commit it (CLAUDE.md rule 4b). Uses only Xcode's own tools (xcrun simctl, codesign) and Python's
 # standard library to read simctl's JSON.
 set -euo pipefail
-IPA="${1:?usage: run_simulator.sh FILE.ipa OUT_DIR [BUNDLE_ID] [SECONDS]}"
-OUT="${2:?usage: run_simulator.sh FILE.ipa OUT_DIR [BUNDLE_ID] [SECONDS]}"
+IPA="${1:?usage: run_simulator.sh FILE.ipa OUT_DIR [BUNDLE_ID] [SECONDS] [MIN_COLOURS]}"
+OUT="${2:?usage: run_simulator.sh FILE.ipa OUT_DIR [BUNDLE_ID] [SECONDS] [MIN_COLOURS]}"
 ID="${3:-com.okayspace.testgame}"
 WAIT="${4:-30}"
+COLOURS="${5:-0}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 work="$(mktemp -d)"
@@ -53,4 +56,8 @@ if [ "$alive" != 1 ]; then
   exit 1
 fi
 echo "run_simulator: the app is still running after ${WAIT}s"
+if [ "$COLOURS" != 0 ]; then
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/check_screenshot.py" "$OUT/simulator.png" "$COLOURS" || {
+    xcrun simctl terminate "$udid" "$ID" || true; exit 1; }
+fi
 xcrun simctl terminate "$udid" "$ID" || true

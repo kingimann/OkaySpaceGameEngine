@@ -403,6 +403,22 @@ int main() {
         ev = Drain(b);
         CHECK(Count(ev, ET::KeyDown) == 2 && Count(ev, ET::TextInput) == 1);
         b.StopTextInput(); CHECK(!host.keyboard);
+        // The OkaySpace app (app/IosAppMain.mm): a window in points; its size, safe area, touches and mouse are in points.
+        {
+            IosBackend pb(&host);
+            CHECK(!pb.WindowInPoints());
+            pb.SetWindowInPoints(true);
+            auto pw = pb.MakeWindow(platform::WindowDesc());
+            InsetsPt pin; pin.top = 47; pin.bottom = 34;
+            CHECK(pb.PushLayout(390, 844, 3.0f, pin, mobile::Orientation::Portrait).size);
+            int pww = 0, pwh = 0; pw->GetSize(pww, pwh);
+            CHECK(pww == 390 && pwh == 844 && pw->Dpi() == 96 && pb.Metrics().safeY == 47 && pb.Metrics().safeH == 844 - 47 - 34);
+            pb.PushTouch(0xD, TouchPhase::Began, 100, 200);
+            int pmx = 0, pmy = 0;
+            CHECK(pb.MouseState(&pmx, &pmy) != 0 && pmx == 100 && pmy == 200);
+            auto pev = Drain(pb);
+            CHECK(Find(pev, ET::WindowResized) && Find(pev, ET::WindowResized)->width == 390 && Count(pev, ET::FingerDown) == 1);
+        }
         // The run loop pump (app/IosMain.mm): PollEvent runs it when the queue is empty, DelayMs runs it for the wait, never
         // inside itself; what the pump pushes (a touch, a lifecycle callback) is returned by the same PollEvent.
         {
@@ -540,6 +556,12 @@ int main() {
         const std::size_t g = 3 + AppIcons().size();
         CHECK(files[g].path == "game/game.okayconfig" && files[g + 1].path == "game/game.okayscene" && files[g + 2].path == "game/sub/a.txt");
         CHECK(files[g + 2].mode == 0644);
+        // The OkaySpace app (okay-ios-app) ships no game: no game folder is needed or allowed, and nothing goes under game/.
+        PackRequest noGame = r; noGame.noGame = true; noGame.gameDir.clear(); noGame.settings.ios.bundleId = "com.okayspace.app"; noGame.app.executable = "OkaySpace";
+        CHECK(CheckRequest(noGame).empty());
+        CHECK(PlanBundle(noGame).size() == 3 + AppIcons().size() && PlanBundle(noGame)[2].path == "OkaySpace");
+        PackRequest both = noGame; both.gameDir = r.gameDir;
+        CHECK(CheckRequest(both).size() == 1);
         // A plain icon: an opaque RGB PNG of the asked size (IHDR width / height big-endian at bytes 16..23, colour type 2).
         const std::string icon = PlainIconPng(120, "#336699");
         CHECK(icon.size() > 33 && (unsigned char)icon[18] == 0 && (unsigned char)icon[19] == 120 && (unsigned char)icon[23] == 120 && icon[25] == 2);

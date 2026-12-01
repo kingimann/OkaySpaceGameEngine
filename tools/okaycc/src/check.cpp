@@ -3029,6 +3029,16 @@ private:
         if (scopedEnums().count(a.enumOf)) return -1;
         return p.kind == Type::Kind::Int && !p.unsign && p.enumOf.empty() ? 1 : 4;
     }
+    // The type a member conversion function gives (a reference's referred type), or null when f is not
+    // one that converts implicitly ([class.conv.fct] p2: an explicit one does not).
+    static const Type* implicitConvResult(const Param& f) {
+        if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
+            explicitMembers().count(f.mangled))
+            return nullptr;
+        const Type* rt = f.type->inner.get();
+        if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+        return rt;
+    }
     int fitScore(const Type& param, const ET& arg) {
         if (arg.bad || !arg.type) return 0;
         {
@@ -3103,11 +3113,8 @@ private:
             if (convertsByCtor(*arg.type, param)) return 6;
             if (const Type* ac = canonOf(arg.type.get()))
                 for (const Param& f : ac->params) {
-                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
-                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
-                        continue;
-                    const Type* rt = f.type->inner.get();
-                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    const Type* rt = implicitConvResult(f);
+                    if (!rt) continue;
                     if (rt->kind == Type::Kind::Struct && sameType(*rt, param)) return 6;
                 }
             return -1;
@@ -3119,11 +3126,8 @@ private:
             // operator int): a user-defined conversion ([over.ics.user]), the worst rank.
             if (const Type* ac = canonOf(arg.type.get()))
                 for (const Param& f : ac->params) {
-                    if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
-                        explicitMembers().count(f.mangled))  // not an implicit conversion ([class.conv.fct] p2)
-                        continue;
-                    const Type* rt = f.type->inner.get();
-                    if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+                    const Type* rt = implicitConvResult(f);
+                    if (!rt) continue;
                     if (rt->kind != Type::Kind::Struct && rt->kind != Type::Kind::Pointer) return 6;
                 }
             return -1;
@@ -3299,11 +3303,8 @@ private:
         if (!ac) return 0;
         int best = 2;
         for (const Param& f : ac->params) {
-            if (f.name.compare(0, 9, "operator ") != 0 || f.mangled.empty() || !f.type || !f.type->inner ||
-                explicitMembers().count(f.mangled))
-                continue;
-            const Type* rt = f.type->inner.get();
-            if (rt->kind == Type::Kind::Reference && rt->inner) rt = rt->inner.get();
+            const Type* rt = implicitConvResult(f);
+            if (!rt) continue;
             if (rt->kind == Type::Kind::Struct || rt->kind == Type::Kind::Pointer || rt->kind == Type::Kind::Void) continue;
             ET r;
             r.type = cloneType(*rt);

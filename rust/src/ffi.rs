@@ -85,6 +85,9 @@ pub struct okay_http_reply {
     _private: [u8; 0],
 }
 
+pub const OKAY_UI_HIT_PRESSED: c_int = 1;
+pub const OKAY_UI_HIT_HOVERED: c_int = 2;
+pub const OKAY_UI_HIT_HELD: c_int = 4;
 pub const OKAY_UI_INPUT_PASSWORD: c_int = 1;
 
 #[repr(C)]
@@ -170,6 +173,7 @@ extern "C" {
     pub fn okay_ui_set_title(ui: *mut okay_ui, title: *const c_char);
     pub fn okay_ui_panel_begin(id: *const c_char, x: c_float, y: c_float, w: c_float, h: c_float, raised: c_int) -> c_int;
     pub fn okay_ui_panel_end();
+    pub fn okay_ui_layer_begin(id: *const c_char, x: c_float, y: c_float, w: c_float, h: c_float, color: u32) -> c_int;
     pub fn okay_ui_text(text: *const c_char);
     pub fn okay_ui_text_dim(text: *const c_char);
     pub fn okay_ui_text_wrapped(text: *const c_char);
@@ -195,9 +199,36 @@ extern "C" {
         button: *const c_char,
     ) -> c_int;
     pub fn okay_ui_tab_bar(labels: *const *const c_char, count: c_int, selected: c_int) -> c_int;
+    pub fn okay_ui_next_width(w: c_float);
     pub fn okay_ui_input(label: *const c_char, hint: *const c_char, buf: *mut c_char, cap: c_int, flags: c_int) -> c_int;
     pub fn okay_ui_row(label: *const c_char, selected: c_int, indent: c_float, h: c_float) -> c_int;
     pub fn okay_ui_checkbox(label: *const c_char, value: *mut c_int) -> c_int;
+    pub fn okay_ui_color(which: c_int) -> u32;
+    pub fn okay_ui_cursor(x: *mut c_float, y: *mut c_float);
+    pub fn okay_ui_set_cursor(x: c_float, y: c_float);
+    pub fn okay_ui_avail(w: *mut c_float, h: *mut c_float);
+    pub fn okay_ui_reserve(w: c_float, h: c_float);
+    pub fn okay_ui_hit(id: *const c_char, x: c_float, y: c_float, w: c_float, h: c_float) -> c_int;
+    pub fn okay_ui_rect(x: c_float, y: c_float, w: c_float, h: c_float, color: u32, radius: c_float, thickness: c_float);
+    pub fn okay_ui_gradient(x: c_float, y: c_float, w: c_float, h: c_float, top: u32, bottom: u32);
+    pub fn okay_ui_circle(cx: c_float, cy: c_float, r: c_float, color: u32, thickness: c_float);
+    pub fn okay_ui_line(x0: c_float, y0: c_float, x1: c_float, y1: c_float, color: u32, thickness: c_float);
+    pub fn okay_ui_draw_text(x: c_float, y: c_float, text: *const c_char, color: u32, size: c_float);
+    pub fn okay_ui_measure(text: *const c_char, size: c_float, w: *mut c_float, h: *mut c_float);
+    pub fn okay_ui_font_size() -> c_float;
+    pub fn okay_ui_icon(icon: c_int, cx: c_float, cy: c_float, size: c_float, color: u32);
+    pub fn okay_ui_mark(cx: c_float, cy: c_float, size: c_float);
+    pub fn okay_ui_cover(art: *const c_char, title: *const c_char, x: c_float, y: c_float, w: c_float, h: c_float, radius: c_float);
+    pub fn okay_ui_clip_push(x: c_float, y: c_float, w: c_float, h: c_float);
+    pub fn okay_ui_clip_pop();
+    pub fn okay_ui_time() -> f64;
+    pub fn okay_ui_pointer(x: *mut c_float, y: *mut c_float) -> c_int;
+    pub fn okay_ui_scroll_y() -> c_float;
+    pub fn okay_ui_set_scroll_y(y: c_float);
+    pub fn okay_ui_safe_area(left: *mut c_float, top: *mut c_float, right: *mut c_float, bottom: *mut c_float);
+    pub fn okay_ui_set_safe_area(left: c_float, top: c_float, right: c_float, bottom: c_float);
+    pub fn okay_ui_haptic(kind: c_int) -> c_int;
+    pub fn okay_ui_write_app_icon_png(path: *const c_char, width: c_int, height: c_int, icon: c_int) -> c_int;
 
     pub fn okay_launcher_open(data_dir: *const c_char) -> *mut okay_launcher;
     pub fn okay_launcher_close(l: *mut okay_launcher);

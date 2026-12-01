@@ -15,9 +15,11 @@
 //
 // Written from the panel's own behaviour (editor/main.cpp DrawHierarchy and its helpers); no code from any other project.
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,7 +41,14 @@ constexpr std::uint32_t HierCol(unsigned r, unsigned g, unsigned b, unsigned a =
 enum HierIcon : int {
     HierIconDot = 0, HierIconCamera, HierIconLight, HierIconCanvas, HierIconButton, HierIconToggle, HierIconBar, HierIconField,
     HierIconDropdown, HierIconImage, HierIconPanel, HierIconRadial, HierIconEventSystem, HierIconMesh, HierIconText, HierIconParticles,
-    HierIconTilemap, HierIconSprite, HierIconAudio, HierIconFolder, HierIconCount
+    HierIconTilemap, HierIconSprite, HierIconAudio, HierIconFolder,
+    // The OkaySpace app's icons (rust/src/launcher_app, drawn through the Engine C interface's okay_ui_icon): the same set and pen,
+    // drawn in the caller's tint. Each is a few strokes in the icon's square, our own drawings.
+    HierIconHome, HierIconGamepad, HierIconPencil, HierIconPerson, HierIconFriends, HierIconPlus, HierIconPlay, HierIconGear,
+    HierIconBell, HierIconSearch, HierIconChevronLeft, HierIconChevronRight, HierIconUndo, HierIconRedo, HierIconTrash, HierIconSave,
+    HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose, HierIconSparkle, HierIconArrowUp, HierIconSphere,
+    HierIconEmpty, HierIconRefresh, HierIconMore, HierIconExternal,
+    HierIconCount
 };
 
 /// The coloured letters at a row's right edge (what is attached).
@@ -302,11 +311,182 @@ inline float HierRevealScroll(int row, float rowHeight, float scrollY, float vie
 //   polyline(const float* xy, n, col, closed, thickness)   arc(cx, cy, r, a0, a1, segments, col, thickness)
 //   text(x, y, col, const char*)
 
-/// The type icon in an `sz` square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+/// The app icons (HierIconHome and after) in an `sz` square whose centre is (cx, cy), stroked and filled in `ic`. Our own drawings:
+/// a house, a game controller, a pencil, a head and shoulders, and so on (the comments say what each is).
 template <class Pen>
-void HierDrawIcon(Pen& p, int icon, float x, float y, float sz) {
+void HierDrawAppIcon(Pen& p, int icon, float cx, float cy, float sz, std::uint32_t ic) {
+    const float r = sz * 0.42f, t = sz < 18.0f ? 1.5f : sz * 0.085f;
+    const float pi = 3.14159265f;
+    auto poly = [&](std::initializer_list<float> xy, bool closed) {
+        float pts[32]; int n = 0;
+        for (float v : xy) if (n < 32) pts[n++] = v;
+        p.polyline(pts, n / 2, ic, closed, t);
+    };
+    switch (icon) {
+    case HierIconHome:   // a roof and a house with a door
+        poly({cx - r, cy - 0.05f * r, cx, cy - 0.95f * r, cx + r, cy - 0.05f * r}, false);
+        poly({cx - 0.72f * r, cy - 0.3f * r, cx - 0.72f * r, cy + 0.9f * r, cx + 0.72f * r, cy + 0.9f * r, cx + 0.72f * r, cy - 0.3f * r}, false);
+        p.rectFilled(cx - 0.2f * r, cy + 0.32f * r, cx + 0.2f * r, cy + 0.9f * r, ic, 1.0f);
+        break;
+    case HierIconGamepad:   // a rounded controller with a cross and two buttons
+        p.rect(cx - r, cy - 0.58f * r, cx + r, cy + 0.58f * r, ic, 0.52f * r, t);
+        p.line(cx - 0.72f * r, cy, cx - 0.22f * r, cy, ic, t);
+        p.line(cx - 0.47f * r, cy - 0.25f * r, cx - 0.47f * r, cy + 0.25f * r, ic, t);
+        p.circleFilled(cx + 0.36f * r, cy + 0.14f * r, 0.12f * r + 0.5f, ic, 10);
+        p.circleFilled(cx + 0.62f * r, cy - 0.14f * r, 0.12f * r + 0.5f, ic, 10);
+        break;
+    case HierIconPencil: {   // a pencil lying from bottom left to top right: its body, its tip and the band at its end
+        const float dx = 0.7071f, dy = -0.7071f, nx = 0.7071f, ny = 0.7071f, w = 0.24f * r;
+        const float ax = cx - 0.55f * r, ay = cy + 0.55f * r, bx = cx + 0.78f * r, by = cy - 0.78f * r;
+        poly({ax + nx * w, ay + ny * w, bx + nx * w, by + ny * w, bx - nx * w, by - ny * w, ax - nx * w, ay - ny * w}, true);
+        p.triangleFilled(ax + nx * w, ay + ny * w, ax - nx * w, ay - ny * w, ax - dx * 0.5f * r, ay - dy * 0.5f * r, ic);
+        p.line(bx - dx * 0.3f * r + nx * w, by - dy * 0.3f * r + ny * w, bx - dx * 0.3f * r - nx * w, by - dy * 0.3f * r - ny * w, ic, t);
+        break;
+    }
+    case HierIconPerson:   // a head and shoulders
+        p.circle(cx, cy - 0.42f * r, 0.4f * r, ic, 20, t);
+        p.arc(cx, cy + 0.95f * r, 0.78f * r, pi, 2.0f * pi, 16, ic, t);
+        break;
+    case HierIconFriends:   // two heads and shoulders, one behind the other
+        p.circle(cx - 0.3f * r, cy - 0.38f * r, 0.32f * r, ic, 18, t);
+        p.arc(cx - 0.3f * r, cy + 0.9f * r, 0.6f * r, pi, 2.0f * pi, 14, ic, t);
+        p.circle(cx + 0.45f * r, cy - 0.5f * r, 0.27f * r, ic, 16, t);
+        p.arc(cx + 0.45f * r, cy + 0.6f * r, 0.5f * r, pi * 1.25f, 2.0f * pi, 12, ic, t);
+        break;
+    case HierIconPlus:
+        p.line(cx - 0.8f * r, cy, cx + 0.8f * r, cy, ic, t * 1.1f);
+        p.line(cx, cy - 0.8f * r, cx, cy + 0.8f * r, ic, t * 1.1f);
+        break;
+    case HierIconPlay:   // a triangle pointing right
+        p.triangleFilled(cx - 0.55f * r, cy - 0.8f * r, cx + 0.85f * r, cy, cx - 0.55f * r, cy + 0.8f * r, ic);
+        break;
+    case HierIconGear: {   // a ring with eight teeth and a hole
+        for (int k = 0; k < 8; ++k) {
+            const float a = k * pi * 0.25f, c = std::cos(a), s = std::sin(a);
+            p.line(cx + c * 0.55f * r, cy + s * 0.55f * r, cx + c * 0.95f * r, cy + s * 0.95f * r, ic, t * 1.7f);
+        }
+        p.circle(cx, cy, 0.62f * r, ic, 24, t * 1.2f);
+        p.circle(cx, cy, 0.24f * r, ic, 14, t);
+        break;
+    }
+    case HierIconBell:   // a bell: a dome, flared sides, a rim and a clapper
+        p.arc(cx, cy - 0.2f * r, 0.58f * r, pi, 2.0f * pi, 14, ic, t);
+        p.line(cx - 0.58f * r, cy - 0.2f * r, cx - 0.72f * r, cy + 0.5f * r, ic, t);
+        p.line(cx + 0.58f * r, cy - 0.2f * r, cx + 0.72f * r, cy + 0.5f * r, ic, t);
+        p.line(cx - 0.92f * r, cy + 0.52f * r, cx + 0.92f * r, cy + 0.52f * r, ic, t);
+        p.circleFilled(cx, cy + 0.82f * r, 0.17f * r + 0.5f, ic, 10);
+        break;
+    case HierIconSearch:   // a magnifying glass
+        p.circle(cx - 0.15f * r, cy - 0.15f * r, 0.58f * r, ic, 22, t);
+        p.line(cx + 0.28f * r, cy + 0.28f * r, cx + 0.85f * r, cy + 0.85f * r, ic, t * 1.2f);
+        break;
+    case HierIconChevronLeft:
+        poly({cx + 0.3f * r, cy - 0.75f * r, cx - 0.4f * r, cy, cx + 0.3f * r, cy + 0.75f * r}, false);
+        break;
+    case HierIconChevronRight:
+        poly({cx - 0.3f * r, cy - 0.75f * r, cx + 0.4f * r, cy, cx - 0.3f * r, cy + 0.75f * r}, false);
+        break;
+    case HierIconUndo: case HierIconRedo: {   // a U-turn arrow: the head on the left (undo) or the right (redo)
+        const float m = icon == HierIconUndo ? 1.0f : -1.0f;
+        p.triangleFilled(cx - m * 0.95f * r, cy - 0.35f * r, cx - m * 0.45f * r, cy - 0.75f * r, cx - m * 0.45f * r, cy + 0.05f * r, ic);
+        p.line(cx - m * 0.5f * r, cy - 0.35f * r, cx + m * 0.15f * r, cy - 0.35f * r, ic, t);
+        if (m > 0.0f) p.arc(cx + 0.15f * r, cy + 0.15f * r, 0.5f * r, -0.5f * pi, 0.5f * pi, 12, ic, t);
+        else p.arc(cx - 0.15f * r, cy + 0.15f * r, 0.5f * r, 0.5f * pi, 1.5f * pi, 12, ic, t);
+        p.line(cx + m * 0.15f * r, cy + 0.65f * r, cx - m * 0.35f * r, cy + 0.65f * r, ic, t);
+        break;
+    }
+    case HierIconTrash:   // a lid with a handle and a bin with two ribs
+        p.line(cx - 0.85f * r, cy - 0.6f * r, cx + 0.85f * r, cy - 0.6f * r, ic, t);
+        poly({cx - 0.28f * r, cy - 0.6f * r, cx - 0.28f * r, cy - 0.88f * r, cx + 0.28f * r, cy - 0.88f * r, cx + 0.28f * r, cy - 0.6f * r}, false);
+        poly({cx - 0.62f * r, cy - 0.45f * r, cx - 0.5f * r, cy + 0.9f * r, cx + 0.5f * r, cy + 0.9f * r, cx + 0.62f * r, cy - 0.45f * r}, false);
+        p.line(cx - 0.18f * r, cy - 0.2f * r, cx - 0.18f * r, cy + 0.6f * r, ic, t * 0.8f);
+        p.line(cx + 0.18f * r, cy - 0.2f * r, cx + 0.18f * r, cy + 0.6f * r, ic, t * 0.8f);
+        break;
+    case HierIconSave:   // a tray with an arrow down into it
+        poly({cx - 0.85f * r, cy + 0.15f * r, cx - 0.85f * r, cy + 0.85f * r, cx + 0.85f * r, cy + 0.85f * r, cx + 0.85f * r, cy + 0.15f * r}, false);
+        p.line(cx, cy - 0.9f * r, cx, cy + 0.35f * r, ic, t);
+        poly({cx - 0.4f * r, cy - 0.05f * r, cx, cy + 0.38f * r, cx + 0.4f * r, cy - 0.05f * r}, false);
+        break;
+    case HierIconInfo:   // an i in a circle
+        p.circle(cx, cy, 0.9f * r, ic, 24, t);
+        p.circleFilled(cx, cy - 0.42f * r, 0.11f * r + 0.6f, ic, 8);
+        p.line(cx, cy - 0.12f * r, cx, cy + 0.5f * r, ic, t * 1.1f);
+        break;
+    case HierIconSignOut:   // a door frame open on the right and an arrow leaving it
+        poly({cx + 0.1f * r, cy - 0.85f * r, cx - 0.8f * r, cy - 0.85f * r, cx - 0.8f * r, cy + 0.85f * r, cx + 0.1f * r, cy + 0.85f * r}, false);
+        p.line(cx - 0.3f * r, cy, cx + 0.9f * r, cy, ic, t);
+        poly({cx + 0.5f * r, cy - 0.4f * r, cx + 0.92f * r, cy, cx + 0.5f * r, cy + 0.4f * r}, false);
+        break;
+    case HierIconDevice:   // a screen on a stand
+        p.rect(cx - 0.95f * r, cy - 0.75f * r, cx + 0.95f * r, cy + 0.45f * r, ic, 0.12f * r, t);
+        p.line(cx, cy + 0.45f * r, cx, cy + 0.8f * r, ic, t);
+        p.line(cx - 0.45f * r, cy + 0.85f * r, cx + 0.45f * r, cy + 0.85f * r, ic, t);
+        break;
+    case HierIconCheck:
+        poly({cx - 0.75f * r, cy + 0.02f * r, cx - 0.22f * r, cy + 0.55f * r, cx + 0.8f * r, cy - 0.55f * r}, false);
+        break;
+    case HierIconClose:
+        p.line(cx - 0.62f * r, cy - 0.62f * r, cx + 0.62f * r, cy + 0.62f * r, ic, t);
+        p.line(cx + 0.62f * r, cy - 0.62f * r, cx - 0.62f * r, cy + 0.62f * r, ic, t);
+        break;
+    case HierIconSparkle:   // a four-pointed star and a small one
+        p.triangleFilled(cx - 0.18f * r, cy - 0.05f * r, cx - 0.05f * r, cy - 0.95f * r, cx + 0.08f * r, cy - 0.05f * r, ic);
+        p.triangleFilled(cx - 0.18f * r, cy - 0.05f * r, cx - 0.05f * r, cy + 0.85f * r, cx + 0.08f * r, cy - 0.05f * r, ic);
+        p.triangleFilled(cx - 0.05f * r, cy - 0.18f * r, cx - 0.85f * r, cy - 0.05f * r, cx - 0.05f * r, cy + 0.08f * r, ic);
+        p.triangleFilled(cx - 0.05f * r, cy - 0.18f * r, cx + 0.75f * r, cy - 0.05f * r, cx - 0.05f * r, cy + 0.08f * r, ic);
+        p.circleFilled(cx + 0.62f * r, cy - 0.62f * r, 0.14f * r + 0.5f, ic, 8);
+        break;
+    case HierIconArrowUp:
+        p.line(cx, cy + 0.85f * r, cx, cy - 0.75f * r, ic, t);
+        poly({cx - 0.55f * r, cy - 0.2f * r, cx, cy - 0.8f * r, cx + 0.55f * r, cy - 0.2f * r}, false);
+        break;
+    case HierIconSphere: {   // a ball with the front half of its equator (a flat ellipse)
+        p.circle(cx, cy, 0.85f * r, ic, 24, t);
+        float pts[26];
+        for (int k = 0; k <= 12; ++k) {
+            const float a = pi * (float)k / 12.0f;
+            pts[k * 2] = cx + std::cos(a) * 0.85f * r;
+            pts[k * 2 + 1] = cy + std::sin(a) * 0.3f * r;
+        }
+        p.polyline(pts, 13, ic, false, t * 0.85f);
+        break;
+    }
+    case HierIconEmpty: {   // the four corners of a square
+        const float a = 0.8f * r, b = 0.35f * r;
+        poly({cx - a, cy - a + b, cx - a, cy - a, cx - a + b, cy - a}, false);
+        poly({cx + a - b, cy - a, cx + a, cy - a, cx + a, cy - a + b}, false);
+        poly({cx + a, cy + a - b, cx + a, cy + a, cx + a - b, cy + a}, false);
+        poly({cx - a + b, cy + a, cx - a, cy + a, cx - a, cy + a - b}, false);
+        break;
+    }
+    case HierIconRefresh:   // three quarters of a circle with an arrow head
+        p.arc(cx, cy, 0.75f * r, -0.35f * pi, 1.3f * pi, 20, ic, t);
+        p.triangleFilled(cx + 0.35f * r, cy - 0.95f * r, cx + 0.85f * r, cy - 0.62f * r, cx + 0.3f * r, cy - 0.35f * r, ic);
+        break;
+    case HierIconMore:
+        for (int k = -1; k <= 1; ++k) p.circleFilled(cx + k * 0.6f * r, cy, 0.14f * r + 0.7f, ic, 10);
+        break;
+    case HierIconExternal:   // a box with an arrow leaving its top-right corner
+        poly({cx + 0.1f * r, cy - 0.75f * r, cx - 0.8f * r, cy - 0.75f * r, cx - 0.8f * r, cy + 0.8f * r, cx + 0.75f * r, cy + 0.8f * r, cx + 0.75f * r, cy - 0.1f * r}, false);
+        p.line(cx - 0.1f * r, cy + 0.1f * r, cx + 0.85f * r, cy - 0.85f * r, ic, t);
+        poly({cx + 0.3f * r, cy - 0.85f * r, cx + 0.85f * r, cy - 0.85f * r, cx + 0.85f * r, cy - 0.3f * r}, false);
+        break;
+    default:
+        p.circleFilled(cx, cy, r * 0.3f, ic, 8);
+        break;
+    }
+}
+
+/// The type icon in an `sz` square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+/// `tint` (not 0) draws it in that colour instead of its own; the app icons (HierIconHome and after) go to HierDrawAppIcon.
+template <class Pen>
+void HierDrawIcon(Pen& p, int icon, float x, float y, float sz, std::uint32_t tint = 0) {
+    if (icon >= HierIconHome && icon < HierIconCount) {
+        HierDrawAppIcon(p, icon, x + sz * 0.5f, y + sz * 0.5f, sz, tint ? tint : HierCol(214, 218, 226));
+        return;
+    }
     const float cx = x + sz * 0.5f, cy = y + sz * 0.55f, r = sz * 0.36f;
-    auto col = [](unsigned cr, unsigned cg, unsigned cb) { return HierCol(cr, cg, cb, 235); };
+    auto col = [tint](unsigned cr, unsigned cg, unsigned cb) { return tint ? tint : HierCol(cr, cg, cb, 235); };
     switch (icon) {
     case HierIconCamera: {
         const std::uint32_t ic = col(120, 170, 250);

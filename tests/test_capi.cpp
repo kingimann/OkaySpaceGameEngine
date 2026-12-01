@@ -9,6 +9,7 @@
 #define OKAYUI_HOST_PLATFORM 1
 #include "test_framework.hpp"
 #include "OkayUIHost.hpp"            // the touch feed the Rust launcher's window gets on a phone
+#include "AppIcon.hpp"               // okay::AppIconRgba / AppLaunchRgba: the app icon and the launch screen
 #include "okay/CApi/okay.h"
 
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
@@ -448,6 +449,87 @@ void TestTouch() {
     CHECK(total() == before);
 }
 
+
+void TestDrawing(const fs::path& tmp) {
+    RUN_SUITE("OkayUI drawing calls (the app's design system): colours, a tap on a hit area, icons and the mark draw, the safe area, the icon PNG");
+    okayuihost::platform::EventCollector c;
+    OkayUI::ResetState();
+    int presses = 0, shapes = 0;
+    float cx = -1.0f, cy = -1.0f, tw = 0.0f, th = 0.0f, after = 0.0f;
+    auto ui = [&] {
+        OkayUI::BareNextWindow();
+        if (OkayUI::Begin("draw", 0, 0, 400, 800)) {
+            okay_ui_cursor(&cx, &cy);
+            okay_ui_rect(cx, cy, 100.0f, 40.0f, okay_ui_color(OKAY_UI_COLOR_ACCENT), 8.0f, 0.0f);
+            const int r = okay_ui_hit("##b", cx, cy, 100.0f, 40.0f);
+            if (r & OKAY_UI_HIT_PRESSED) ++presses;
+            float x2 = 0.0f, y2 = 0.0f;
+            okay_ui_cursor(&x2, &y2);
+            CHECK(x2 == cx && y2 == cy);   // a hit area does not move the layout
+            okay_ui_reserve(100.0f, 40.0f);
+            okay_ui_cursor(&x2, &after);
+            okay_ui_measure("Hello", 0.0f, &tw, &th);
+            okay_ui_draw_text(cx, after, "Hello", okay_ui_color(OKAY_UI_COLOR_TEXT), 20.0f);
+            if (shapes & 1) okay_ui_icon(OKAY_UI_ICON_HOME, 200.0f, 200.0f, 24.0f, okay_ui_color(OKAY_UI_COLOR_TEXT));
+            if (shapes & 2) okay_ui_mark(300.0f, 300.0f, 60.0f);
+            okay_ui_icon(-1, 0, 0, 24.0f, 0u);                  // out of range: nothing, no crash
+            okay_ui_icon(OKAY_UI_ICON_COUNT, 0, 0, 24.0f, 0u);
+        }
+        OkayUI::End();
+    };
+    auto frame = [&] { OkayUI::BeginFrame(c.Build(400.0f, 800.0f)); ui(); OkayUI::EndFrameData(); };
+    frame(); frame();
+    const int plain = OkayUI::GetDrawData().vertexCount;
+    shapes = 1; frame();
+    const int vertsIcon = OkayUI::GetDrawData().vertexCount - plain;
+    shapes = 2; frame();
+    const int vertsMark = OkayUI::GetDrawData().vertexCount - plain;
+    shapes = 0;
+    CHECK(okay_ui_color(OKAY_UI_COLOR_ACCENT) != 0u && okay_ui_color(OKAY_UI_COLOR_ACCENT) != okay_ui_color(OKAY_UI_COLOR_PAGE));
+    CHECK(okay_ui_color(999) == 0u && okay_ui_color(-1) == 0u);
+    CHECK(after >= cy + 40.0f);          // reserve moved the layout down
+    CHECK(tw > 10.0f && th > 4.0f);
+    CHECK(vertsIcon > 0 && vertsMark > 0);
+    okay::platform::Event e;
+    e.type = okay::platform::EventType::FingerDown; e.fingerId = 3; e.fx = (cx + 50.0f) / 400.0f; e.fy = (cy + 20.0f) / 800.0f;
+    c.Feed(e);
+    e.type = okay::platform::EventType::FingerUp; c.Feed(e);
+    frame(); frame();
+    CHECK(presses == 1);
+    // the safe area: set by hand, it is read back as given
+    okay_ui_set_safe_area(0.0f, 47.0f, 0.0f, 34.0f);
+    float l = -1, t = -1, r = -1, b = -1;
+    okay_ui_safe_area(&l, &t, &r, &b);
+    CHECK(l == 0.0f && t == 47.0f && r == 0.0f && b == 34.0f);
+    okay_ui_set_safe_area(-5.0f, 0.0f, 0.0f, 0.0f);
+    okay_ui_safe_area(&l, &t, &r, &b);
+    CHECK(l == 0.0f);                    // never negative
+    // a desktop has no haptics
+    CHECK(okay_ui_haptic(OKAY_UI_HAPTIC_LIGHT) == 0);
+    // the app icon (the window icon's planet at any size) and the launch screen
+    const std::vector<std::uint8_t> icon = okay::AppIconRgba(180, true);
+    CHECK(icon.size() == 180u * 180u * 4u);
+    if (icon.size() == 180u * 180u * 4u) {
+        const std::uint8_t* planet = &icon[(98u * 180u + 80u) * 4u];   // inside the planet (grid 30.5, 34.5 -> 86, 97 px): cyan
+        const std::uint8_t* corner = &icon[0];                         // opaque: the corner is navy, not see-through
+        CHECK(planet[2] > 120 && planet[1] > 80 && planet[0] < planet[2]);
+        CHECK(corner[3] == 255 && corner[2] > corner[0]);
+    }
+    const std::vector<std::uint8_t> round = okay::AppIconRgba(64, false);
+    CHECK(round.size() == 64u * 64u * 4u && round[3] == 0);           // the window icon keeps see-through rounded corners
+    const std::vector<std::uint8_t> launch = okay::AppLaunchRgba(390, 844);
+    CHECK(launch.size() == 390u * 844u * 4u && launch[0] == 23 && launch[1] == 23 && launch[2] == 26);
+    CHECK(okay::AppIconRgba(0, true).empty() && okay::AppLaunchRgba(10, 0).empty());
+    const std::string png = (tmp / "icon.png").string();
+    CHECK(okay_ui_write_app_icon_png(png.c_str(), 180, 180, 1) == OKAY_OK);
+    std::ifstream in(png, std::ios::binary);
+    char sig[8] = {};
+    in.read(sig, 8);
+    CHECK(std::memcmp(sig, "\x89PNG\r\n\x1a\n", 8) == 0);
+    CHECK(okay_ui_write_app_icon_png(png.c_str(), 180, 120, 1) == OKAY_ERR_ARGUMENT);   // an icon is square
+    CHECK(okay_ui_write_app_icon_png(png.c_str(), 390, 844, 0) == OKAY_OK);
+}
+
 }  // namespace
 
 int main() {
@@ -457,6 +539,7 @@ int main() {
     fs::create_directories(tmp, ec);
     TestCHeader();
     TestTouch();
+    TestDrawing(tmp);
     TestJson();
     TestEngine(tmp);
     TestEditor(tmp);

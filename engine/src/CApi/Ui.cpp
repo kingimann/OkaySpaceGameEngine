@@ -6,16 +6,23 @@
 #include "CApiInternal.hpp"
 
 #include "imgui.h"          // OkayUI's Dear ImGui names (okayui/probe), which shared/CoverArt is written in
+#include "AppIcon.hpp"       // AppIconRgba / AppLaunchRgba: the app icon (the ringed planet) and the launch screen
 #include "CoverArt.hpp"      // the launcher's game covers and its no-cover art
+#include "HierarchyPanelModel.hpp"   // the shared drawn icons (HierDrawIcon)
 #include "OkayUIAppKit.hpp"
 #include "OkayUIFrameLoop.hpp"
+#include "OkayUIPen.hpp"
+#include "okay/Components/UISafeArea.hpp"   // the platform's safe-area insets (fractions of the screen)
 #include "okay/Core/ImageWrite.hpp"
+#include "okay/Platform/Mobile.hpp"   // okay::mobile::Vibrate (a phone's haptics)
 #include "okay/Platform/Painter.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/UI/OkayUI.hpp"
+#include "okay/UI/OkayUICompat.hpp"   // BeginChild's flags form (the slim scroll bar)
 #include "okay/UI/OkayUIDesign.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -46,6 +53,10 @@ struct okay_ui {
 
 namespace {
 okay_ui* g_drawing = nullptr;   // the window whose frame is being drawn (okay_ui_frame), for the calls that need its painter
+float g_nextWidth = 0.0f;         // okay_ui_next_width: the next text field's width (0 = the column's)
+bool g_safeOverride = false;      // okay_ui_set_safe_area was called: its insets win over the platform's
+float g_safe[4] = {0, 0, 0, 0};   // left, top, right, bottom (points)
+OkayUI::Color32 Pack(const unsigned char* v) { return OkayUI::RGBA(v[0], v[1], v[2], v[3]); }
 ImVec4 AccentV4() {
     const unsigned char* a = OkayUI::Style().accent;
     return ImVec4(a[0] / 255.0f, a[1] / 255.0f, a[2] / 255.0f, 1.0f);
@@ -124,6 +135,9 @@ void okay_ui_set_title(okay_ui* ui, const char* title) {
 int okay_ui_panel_begin(const char* id, float x, float y, float w, float h, int raised) {
     return okayuiapp::BeginFilled(id ? id : "panel", x, y, w, h, raised ? okayuiapp::kPanel : okayuiapp::kBack, raised != 0) ? 1 : 0;
 }
+int okay_ui_layer_begin(const char* id, float x, float y, float w, float h, unsigned color) {
+    return okayuiapp::BeginFilled(id ? id : "layer", x, y, w, h, color) ? 1 : 0;
+}
 void okay_ui_panel_end(void) { OkayUI::End(); }
 void okay_ui_text(const char* text) { OkayUI::Text(text ? text : ""); }
 void okay_ui_text_dim(const char* text) { OkayUI::TextDisabled(text ? text : ""); }
@@ -145,7 +159,11 @@ int okay_ui_child_begin(const char* id, float w, float h) {
         const float rest = OkayUI::GetContentRegionAvail().y;
         h = rest > 40.0f ? rest : 40.0f;
     }
-    return OkayUI::BeginChild(id ? id : "child", w, h, false) ? 1 : 0;
+    // A slim scroll bar (8 points, a 4-point thumb), as phones draw theirs, instead of the desktop's wide one.
+    OkayUI::PushStyleVar(OkayUI::StyleVar_ScrollbarSize, 8.0f);
+    const bool open = OkayUI::BeginChild(id ? id : "child", OkayUI::Vec2(w, h), OkayUI::Child_None, 0);
+    OkayUI::PopStyleVar();
+    return open ? 1 : 0;
 }
 void okay_ui_child_end(void) { OkayUI::EndChild(); }
 
@@ -228,12 +246,20 @@ int okay_ui_tab_bar(const char* const* labels, int count, int selected) {
     return clicked;
 }
 
+void okay_ui_next_width(float w) { g_nextWidth = w > 0.0f ? w : 0.0f; }
+
 int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags) {
     if (!buf || cap <= 0) return 0;
     buf[cap - 1] = '\0';
-    OkayUI::SetNextItemWidth(OkayUI::GetContentRegionAvail().x);
+    OkayUI::SetNextItemWidth(g_nextWidth > 0.0f ? g_nextWidth : OkayUI::GetContentRegionAvail().x);
+    g_nextWidth = 0.0f;
     const unsigned f = (flags & OKAY_UI_INPUT_PASSWORD) ? (unsigned)OkayUI::InputText_Password : 0u;
-    return OkayUI::InputTextWithHint(label ? label : "##input", hint ? hint : "", buf, cap, f) ? 1 : 0;
+    // A touch-sized field: 12 points inside on the left and right, about 46 points tall, rounder corners.
+    OkayUI::PushStyleVar(OkayUI::StyleVar_FramePadding, OkayUI::Vec2(12.0f, 13.0f));
+    OkayUI::PushStyleVar(OkayUI::StyleVar_FrameRounding, 10.0f);
+    const bool changed = OkayUI::InputTextWithHint(label ? label : "##input", hint ? hint : "", buf, cap, f);
+    OkayUI::PopStyleVar(2);
+    return changed ? 1 : 0;
 }
 
 int okay_ui_row(const char* label, int selected, float indent, float h) {
@@ -249,6 +275,206 @@ int okay_ui_checkbox(const char* label, int* value) {
     const bool changed = OkayUI::Checkbox(label ? label : "", &v);
     *value = v ? 1 : 0;
     return changed ? 1 : 0;
+}
+
+// ---- drawing your own widgets ------------------------------------------------------------------------------------------------
+
+unsigned okay_ui_color(int which) {
+    const OkayUI::Theme& t = OkayUI::Style();
+    switch (which) {
+    case OKAY_UI_COLOR_PAGE: return Pack(t.panel);
+    case OKAY_UI_COLOR_SURFACE: return Pack(t.raised);
+    case OKAY_UI_COLOR_ELEVATED: return Pack(t.overlay);
+    case OKAY_UI_COLOR_SUNKEN: return Pack(t.track);
+    case OKAY_UI_COLOR_CONTROL: return Pack(t.bg);
+    case OKAY_UI_COLOR_CONTROL_HOVER: return Pack(t.bgHover);
+    case OKAY_UI_COLOR_CONTROL_PRESSED: return Pack(t.bgDown);
+    case OKAY_UI_COLOR_FIELD: return Pack(t.field);
+    case OKAY_UI_COLOR_LINE: return Pack(t.border);
+    case OKAY_UI_COLOR_TEXT: return Pack(t.text);
+    case OKAY_UI_COLOR_TEXT_DIM: return Pack(t.textDim);
+    case OKAY_UI_COLOR_TEXT_FAINT: return Pack(t.textFaint);
+    case OKAY_UI_COLOR_ACCENT: return Pack(t.accent);
+    case OKAY_UI_COLOR_ACCENT_HOVER: return Pack(t.accentHover);
+    case OKAY_UI_COLOR_ON_ACCENT: return Pack(t.onAccent);
+    case OKAY_UI_COLOR_SUCCESS: return Pack(t.success);
+    case OKAY_UI_COLOR_WARNING: return Pack(t.warning);
+    case OKAY_UI_COLOR_DANGER: return Pack(t.danger);
+    case OKAY_UI_COLOR_SELECTION: return Pack(t.selection);
+    case OKAY_UI_COLOR_INK: return Pack(t.ink);
+    default: return 0u;
+    }
+}
+
+void okay_ui_cursor(float* x, float* y) {
+    const OkayUI::Vec2 p = OkayUI::GetCursorScreenPos();
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+void okay_ui_set_cursor(float x, float y) { OkayUI::SetCursorScreenPos(OkayUI::Vec2(x, y)); }
+void okay_ui_avail(float* w, float* h) {
+    const OkayUI::Vec2 a = OkayUI::GetContentRegionAvail();
+    if (w) *w = a.x;
+    if (h) *h = a.y;
+}
+void okay_ui_reserve(float w, float h) { OkayUI::Dummy(w > 0.0f ? w : 0.0f, h > 0.0f ? h : 0.0f); }
+
+int okay_ui_hit(const char* id, float x, float y, float w, float h) {
+    if (!(w > 0.0f) || !(h > 0.0f)) return 0;
+    const OkayUI::Vec2 back = OkayUI::GetCursorScreenPos();
+    OkayUI::SetCursorScreenPos(OkayUI::Vec2(x, y));
+    int r = OkayUI::InvisibleButton(id && *id ? id : "##hit", w, h) ? OKAY_UI_HIT_PRESSED : 0;
+    if (OkayUI::IsItemHovered()) r |= OKAY_UI_HIT_HOVERED;
+    if (OkayUI::IsItemActive()) r |= OKAY_UI_HIT_HELD;
+    OkayUI::SetCursorScreenPos(back);   // the hit area does not move the layout
+    return r;
+}
+
+void okay_ui_rect(float x, float y, float w, float h, unsigned color, float radius, float thickness) {
+    const auto& dl = OkayUI::GetWindowDrawList();
+    if (thickness > 0.0f) dl->AddRect(OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h), color, radius, thickness);
+    else dl->AddRectFilled(OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h), color, radius);
+}
+void okay_ui_gradient(float x, float y, float w, float h, unsigned top, unsigned bottom) {
+    OkayUI::GetWindowDrawList()->AddRectFilledMultiColor(OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h), top, top, bottom, bottom);
+}
+void okay_ui_circle(float cx, float cy, float r, unsigned color, float thickness) {
+    const auto& dl = OkayUI::GetWindowDrawList();
+    if (thickness > 0.0f) dl->AddCircle(OkayUI::Vec2(cx, cy), r, color, 0, thickness);
+    else dl->AddCircleFilled(OkayUI::Vec2(cx, cy), r, color, 0);
+}
+void okay_ui_line(float x0, float y0, float x1, float y1, unsigned color, float thickness) {
+    OkayUI::GetWindowDrawList()->AddLine(OkayUI::Vec2(x0, y0), OkayUI::Vec2(x1, y1), color, thickness > 0.0f ? thickness : 1.0f);
+}
+
+void okay_ui_draw_text(float x, float y, const char* text, unsigned color, float size) {
+    if (!text || !*text) return;
+    const float px = size > 0.0f ? size : OkayUI::GetFontSize();
+    OkayUI::GetWindowDrawList()->AddText(OkayUI::GetFont(), px, OkayUI::Vec2(x, y), color, text);
+}
+void okay_ui_measure(const char* text, float size, float* w, float* h) {
+    const float px = size > 0.0f ? size : OkayUI::GetFontSize();
+    OkayUI::Vec2 s(0.0f, px);
+    if (text && *text) {
+        const OkayUI::Font* f = OkayUI::GetFont();
+        s = f ? f->CalcTextSizeA(px, 1.0e9f, 0.0f, text) : OkayUI::CalcTextSize(text);
+    }
+    if (w) *w = s.x;
+    if (h) *h = s.y;
+}
+float okay_ui_font_size(void) { return OkayUI::GetFontSize(); }
+
+void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color) {
+    using namespace okaypanels;
+    static const int kMap[] = {HierIconHome, HierIconGamepad, HierIconFolder, HierIconPencil, HierIconPerson, HierIconFriends,
+        HierIconPlus, HierIconPlay, HierIconGear, HierIconBell, HierIconSearch, HierIconChevronLeft, HierIconChevronRight, HierIconUndo,
+        HierIconRedo, HierIconTrash, HierIconSave, HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose,
+        HierIconSparkle, HierIconArrowUp, HierIconMesh, HierIconSphere, HierIconCamera, HierIconEmpty, HierIconSprite, HierIconLight,
+        HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal};
+    if (icon < 0 || icon >= (int)(sizeof(kMap) / sizeof(kMap[0])) || !(size > 0.0f)) return;
+    OkayUIPen pen{OkayUI::GetWindowDrawList()};
+    HierDrawIcon(pen, kMap[icon], cx - size * 0.5f, cy - size * 0.5f, size, color);
+}
+
+void okay_ui_mark(float cx, float cy, float size) {
+    // The app icon (shared/AppIcon.hpp AppIconRgba: the navy tile, the sky-blue planet lit from the top-left, the thin white tilted
+    // ring, four faint stars) with the draw list's shapes, so it is sharp at any size: the same 64-unit layout, `size` across.
+    const auto& dl = OkayUI::GetWindowDrawList();
+    const float s = size / 64.0f, x0 = cx - size * 0.5f, y0 = cy - size * 0.5f;
+    auto P = [&](float gx, float gy) { return OkayUI::Vec2(x0 + gx * s, y0 + gy * s); };
+    // the tile: two rounded halves and a gradient band between them, navy getting lighter downwards
+    const OkayUI::Color32 top = OkayUI::RGBA(20, 28, 48), mid = OkayUI::RGBA(24, 34, 58), bottom = OkayUI::RGBA(29, 41, 69);
+    dl->AddRectFilled(P(0, 0), P(64, 32), top, 13.0f * s);
+    dl->AddRectFilled(P(0, 32), P(64, 64), bottom, 13.0f * s);
+    dl->AddRectFilledMultiColor(P(0, 13), P(64, 51), top, top, bottom, bottom);
+    (void)mid;
+    static const float stars[][2] = {{19.0f, 12.75f}, {46.0f, 15.25f}, {51.0f, 39.5f}, {14.0f, 44.75f}};
+    for (const auto& st : stars) dl->AddCircleFilled(P(st[0], st[1]), std::max(0.6f, 0.35f * s), OkayUI::RGBA(232, 233, 235, 220));
+    // the planet: its rim, then discs from the deep blue at its edge to the bright blue at the light, each a little smaller and
+    // nearer the light (a radial light in steps)
+    const float pcx = 28.6f, pcy = 33.3f, pr = 15.2f, hx = 24.0f, hy = 28.0f;
+    dl->AddCircleFilled(P(pcx, pcy), pr * s, OkayUI::RGBA(57, 117, 147), 0);
+    const int steps = 14;
+    for (int k = 0; k < steps; ++k) {
+        const float f = (float)k / (float)(steps - 1);   // 0 = the edge, 1 = the light
+        const float r = (pr - 0.45f) * (1.0f - 0.92f * f);
+        const float x = pcx + (hx - pcx) * f, y = pcy + (hy - pcy) * f;
+        dl->AddCircleFilled(P(x, y), r * s, OkayUI::RGBA((unsigned)(83 + 101 * f), (unsigned)(187 + 50 * f), (unsigned)(228 + 25 * f)), 0);
+    }
+    // the ring over everything
+    const float ca = std::cos(-0.4992f), sa = std::sin(-0.4992f);
+    OkayUI::Vec2 pts[65];
+    for (int i = 0; i <= 64; ++i) {
+        const float a = 3.14159265f * 2.0f * i / 64.0f, u = 24.6f * std::cos(a), v = 8.2f * std::sin(a);
+        pts[i] = P(pcx + u * ca - v * sa, pcy + u * sa + v * ca);
+    }
+    dl->AddPolyline(pts, 65, OkayUI::RGBA(219, 231, 254), false, std::max(1.0f, 0.55f * s));
+}
+
+void okay_ui_cover(const char* art, const char* title, float x, float y, float w, float h, float radius) {
+    const auto& dl = OkayUI::GetWindowDrawList();
+    const ImVec2 a(x, y), b(x + w, y + h);
+    const okay_ui::Cover* c = (g_drawing && art && *art) ? &g_drawing->CoverOf(art) : nullptr;
+    if (c && c->tex) okaycover::DrawCoverFill(dl, (ImTextureID)c->tex, c->w, c->h, a, b, radius);
+    else okaycover::DrawCoverPlaceholder(dl, title ? title : "", AccentV4(), a, b, radius);
+}
+
+void okay_ui_clip_push(float x, float y, float w, float h) {
+    OkayUI::GetWindowDrawList()->PushClipRect(OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h), true);
+}
+void okay_ui_clip_pop(void) { OkayUI::GetWindowDrawList()->PopClipRect(); }
+
+double okay_ui_time(void) { return OkayUI::GetTime(); }
+
+int okay_ui_pointer(float* x, float* y) {
+    const OkayUI::Vec2 p = OkayUI::GetMousePos();
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+    return OkayUI::IsMouseDown(0) ? 1 : 0;
+}
+
+float okay_ui_scroll_y(void) { return OkayUI::GetScrollY(); }
+void okay_ui_set_scroll_y(float y) { OkayUI::SetScrollY(y); }
+
+void okay_ui_set_safe_area(float left, float top, float right, float bottom) {
+    g_safe[0] = left > 0.0f ? left : 0.0f; g_safe[1] = top > 0.0f ? top : 0.0f;
+    g_safe[2] = right > 0.0f ? right : 0.0f; g_safe[3] = bottom > 0.0f ? bottom : 0.0f;
+    g_safeOverride = true;
+}
+void okay_ui_safe_area(float* left, float* top, float* right, float* bottom) {
+    float v[4] = {0, 0, 0, 0};
+    if (g_safeOverride) {
+        for (int i = 0; i < 4; ++i) v[i] = g_safe[i];
+    } else {   // OkayUI's own (SetSafeArea), else the platform's fractions (iOS and Android set them) times the display
+        const OkayUI::Rect r = OkayUI::GetSafeRect();
+        const OkayUI::Vec2 d = OkayUI::GetIO().DisplaySize;
+        v[0] = r.x; v[1] = r.y; v[2] = d.x - r.x - r.w; v[3] = d.y - r.y - r.h;
+        const okay::UISafeInsetFractions& f = okay::UISafeInsets();
+        const float pf[4] = {f.left * d.x, f.top * d.y, f.right * d.x, f.bottom * d.y};
+        for (int i = 0; i < 4; ++i) if (!(v[i] > 0.0f)) v[i] = pf[i] > 0.0f ? pf[i] : 0.0f;
+    }
+    if (left) *left = v[0];
+    if (top) *top = v[1];
+    if (right) *right = v[2];
+    if (bottom) *bottom = v[3];
+}
+
+int okay_ui_haptic(int kind) {
+    okay::mobile::Vibration v;
+    v.pattern = {kind == OKAY_UI_HAPTIC_SUCCESS ? 18 : kind == OKAY_UI_HAPTIC_WARNING ? 30 : 10};
+    v.strength = kind == OKAY_UI_HAPTIC_LIGHT ? 0.35f : 0.6f;
+    return okay::mobile::Vibrate(v) ? 1 : 0;
+}
+
+int okay_ui_write_app_icon_png(const char* path, int width, int height, int icon) {
+    return Guard([&] {
+        if (!path || !*path) return Fail(OKAY_ERR_ARGUMENT, "no path");
+        if (icon && width != height) return Fail(OKAY_ERR_ARGUMENT, "an icon is square");
+        const std::vector<std::uint8_t> px = icon ? okay::AppIconRgba(width, true) : okay::AppLaunchRgba(width, height);
+        if (px.empty()) return Fail(OKAY_ERR_ARGUMENT, "the size must be 1 to 4096 pixels (an icon) or 8192 (a launch screen)");
+        if (!okay::ImageWrite::WritePNG(path, width, height, 4, px.data())) return Fail(OKAY_ERR, std::string("could not write ") + path);
+        return (int)OKAY_OK;
+    });
 }
 
 }  // extern "C"

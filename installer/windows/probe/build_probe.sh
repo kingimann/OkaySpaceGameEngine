@@ -12,7 +12,7 @@ core="$root/installer/core/src"
 win="$root/installer/windows/src"
 $cxx -std=c++17 -O1 -Wall -Wextra -static -mconsole \
   -I "$root/installer/core/include" -I "$root/installer/windows/include" -I "$root/engine/include" -I "$root/shared" \
-  "$core/Common.cpp" "$core/Manifest.cpp" "$core/SafePath.cpp" "$core/Durable.cpp" "$core/Platform.cpp" \
+  "$core/Common.cpp" "$core/LongPath.cpp" "$core/Manifest.cpp" "$core/SafePath.cpp" "$core/Durable.cpp" "$core/Platform.cpp" \
   "$core/InstallLog.cpp" "$core/Transaction.cpp" "$core/Detect.cpp" "$core/Preflight.cpp" "$core/Download.cpp" \
   "$core/HttpTransfer.cpp" "$core/Operations.cpp" \
   "$win"/*.cpp "$here/okayinstall_winprobe.cpp" \

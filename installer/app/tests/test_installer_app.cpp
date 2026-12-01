@@ -475,6 +475,41 @@ void TestJobs() {
     CHECK(SweepMaintenancePrograms(mc.env) == 1);
 }
 
+// Stage 8 (follow-up 15): the program's own file code under folders of more than 300 characters: a payload folder and an
+// OKPK container there, the install folder there, and install, verify, repair, update and uninstall through the job.
+void TestLongFolders() {
+    Machine mc("long");
+    const fs::path deep = mc.base / ("payloads " + std::string(150, 'P')) / ("release " + std::string(150, 'Q'));
+    CHECK(PathText(deep).size() > 300);
+    const Release r1 = MakeRelease(deep / "rel1", "2.900.0");
+    const Release r2 = MakeRelease(deep / "rel2", "2.901.0", "-new");
+    const Source s1 = FolderSource(r1);
+    std::string err;
+    std::vector<WriteEntry> ents{{kManifestName, r2.folder / kManifestName}, {kLicenceName, r2.folder / kLicenceName}};
+    for (const FileEntry& f : r2.m.files) ents.push_back({f.path, r2.folder / RelPath(f.path)});
+    CHECK_MSG(WriteContainer(deep / "rel2.okpk", ents, err), err);
+    Source s2;
+    FindSourceInput in;
+    in.options.payload = PathText(deep / "rel2.okpk");
+    CHECK_MSG(FindSource(in, s2, err) && s2.kind == SourceKind::ContainerFile, err);
+    const fs::path root = mc.Programs() / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+    CHECK(PathText(root / "examples/b/scene.okayscene").size() > 320);
+    JobResult res = RunJob(mc, &s1, Job(Action::Install, root));
+    CHECK_MSG(res.ok() && Get(root / "Tools/OkayEngine.exe") == "editor 2.900.0" && Exists(root / "examples/b/scene.okayscene"), res.message);
+    Put(root / "Tools/OkayEngine.exe", "tampered");
+    res = RunJob(mc, nullptr, Job(Action::Verify, root));
+    CHECK(res.exitCode == kExitDamaged && res.bad.size() == 1);
+    res = RunJob(mc, &s1, Job(Action::Repair, root));
+    CHECK_MSG(res.ok() && Get(root / "Tools/OkayEngine.exe") == "editor 2.900.0", res.message);
+    res = RunJob(mc, &s2, Job(Action::Update, root));   // from the container: each file extracted under the long folder
+    CHECK_MSG(res.ok() && Get(root / "OkaySpace.exe") == "launcher 2.901.0-new", res.message);
+    auto all = DetectInstalls(mc.env);
+    CHECK(all.size() == 1 && all[0].entry.version == "2.901.0" && all[0].entry.root == root);
+    res = RunJob(mc, nullptr, Job(Action::Uninstall, root));
+    CHECK_MSG(res.ok() && !Exists(root), res.message);
+    CHECK(DetectInstalls(mc.env).empty());
+}
+
 void TestRightsSpaceBusy() {
     Machine mc("rights");
     const Release r1 = MakeRelease(mc.base / "rel1", "2.900.0");
@@ -875,6 +910,103 @@ void TestSdksArgsAndToolsModel() {
     fs::remove_all(dir, ec);
 }
 
+// Stage 7, follow-up 13: an install whose journal is damaged beyond reading. --repair alone says so (exit 13, the file
+// named, nothing changed); --repair --set-aside-damaged-journal (and the window's button) sets it aside (kept, renamed),
+// checks every file against the record and repairs the wrong ones; a crash at each point of the set-aside is safe.
+void TestDamagedJournal() {
+    // The command line.
+    Options o;
+    std::string err;
+    CHECK(Parse({"--repair", "--set-aside-damaged-journal", "--dir", "/x"}, o) && o.setAsideJournal && o.action == Action::Repair);
+    CHECK(ToArgs(o) == std::vector<std::string>({"--repair", "--dir", "/x", "--set-aside-damaged-journal"}));
+    CHECK(!Parse({"--verify", "--set-aside-damaged-journal"}, o, &err) && err.find("only for --repair") != std::string::npos);
+    CHECK(!Parse({"--set-aside-damaged-journal"}, o, &err));
+    CHECK(UsageText().find("--set-aside-damaged-journal") != std::string::npos);
+    CHECK(std::string(ExitCodeText(kExitJournalDamaged)).find("damaged") != std::string::npos);
+    OpReport rep;
+    rep.outcome = Outcome::RollbackFailed;
+    rep.journalDamaged = true;
+    CHECK(ExitCodeFor(rep, false) == kExitJournalDamaged);
+
+    const std::vector<std::string> points = {"", "set-aside:begin", "set-aside:marked", "set-aside:moved"};
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        Machine mc("damaged-journal-" + std::to_string(k));
+        const Release r1 = MakeRelease(mc.base / "rel1", "2.900.0");
+        const Release r2 = MakeRelease(mc.base / "rel2", "2.901.0", "-new");
+        const Source s1 = FolderSource(r1), s2 = FolderSource(r2);
+        const fs::path root = mc.Programs() / "OkaySpace";
+        CHECK(RunJob(mc, &s1, Job(Action::Install, root)).ok());
+        Put(root / "examples/a/mine.txt", "my notes");
+        // An update cut off half-way, then its journal damaged.
+        mc.env.fault = [](const std::string& point) { return point == "op3:mid" ? Fault::Crash : Fault::None; };
+        CHECK(RunJob(mc, &s2, Job(Action::Update, root)).outcome == Outcome::Crashed);
+        mc.env.fault = nullptr;
+        Put(JournalPath(root), "{\"schema\": 1, \"id\": \"cut");
+        const std::string damaged = Get(JournalPath(root));
+        // Detect, the window's pages and every action that would touch it.
+        auto all = DetectInstalls(mc.env);
+        CHECK(all.size() == 1 && all[0].state == InstallState::Pending && all[0].journalDamaged && all[0].journalFile == JournalPath(root));
+        Model m;
+        Options cli;
+        m.Start(cli, &s1, *mc.platform, all, false);
+        CHECK(m.page() == Page::Recovery && m.DamagedJournal() == &m.installs()[0]);
+        JobResult res = RunJob(mc, &s1, Job(Action::Repair, root));
+        CHECK(res.exitCode == kExitJournalDamaged && res.journalDamaged && res.journalFile == JournalPath(root));
+        CHECK_MSG(res.message.find("plan.json") != std::string::npos && res.message.find("--set-aside-damaged-journal") != std::string::npos,
+                  res.message);
+        res = RunJob(mc, nullptr, Job(Action::Verify, root));
+        CHECK(res.exitCode == kExitJournalDamaged);
+        res = RunJob(mc, &s2, Job(Action::Update, root));
+        CHECK(res.exitCode == kExitJournalDamaged && res.journalDamaged);
+        JobRequest rec;
+        rec.action = Action::Recover;
+        rec.recover = RecoverChoice::Undo;
+        res = RunJob(mc, &s1, rec);
+        CHECK(res.exitCode == kExitJournalDamaged && res.message.find("--set-aside-damaged-journal") != std::string::npos);
+        CHECK(Get(JournalPath(root)) == damaged && !FullCheckOwed(root));
+
+        // The window's button queues the set-aside repair.
+        std::string why;
+        CHECK(m.RequestSetAsideJournal(why) && m.page() == Page::Progress);
+        JobRequest j = m.TakeJob();
+        CHECK(j.action == Action::Repair && j.setAsideJournal && j.root == root);
+        CHECK(m.JobTitle().find("damaged journal") != std::string::npos);
+        if (!points[k].empty()) {   // a crash at this point: the folder still says what is left to do
+            const std::string pt = points[k];
+            mc.env.fault = [pt](const std::string& point) { return point == pt ? Fault::Crash : Fault::None; };
+            res = RunJob(mc, &s1, j);
+            mc.env.fault = nullptr;
+            CHECK_MSG(res.outcome == Outcome::Crashed, pt);
+            CHECK(FullCheckOwed(root) == (pt != "set-aside:begin"));
+            CHECK(HasPending(root) == (pt != "set-aside:moved"));
+            CHECK(Get(root / "examples/a/mine.txt") == "my notes");
+            all = DetectInstalls(mc.env);
+            CHECK(all.size() == 1 && (all[0].journalDamaged || all[0].fullCheckOwed));
+        }
+        res = RunJob(mc, &s1, j);
+        CHECK_MSG(res.ok(), res.message);
+        CHECK(!HasPending(root) && !FullCheckOwed(root));
+        CHECK((res.message.find("set aside") != std::string::npos) == (points[k] != "set-aside:moved"));   // (after that crash it was already aside)
+        // Every file is the 2.900.0 one again (the record's version), the person's file untouched, the journal kept.
+        CHECK(Get(root / "Tools/OkayEngine.exe") == "editor 2.900.0" && Get(root / "OkaySpace.exe") == "launcher 2.900.0");
+        CHECK(Get(root / "examples/a/mine.txt") == "my notes");
+        CHECK(RunJob(mc, nullptr, Job(Action::Verify, root)).ok());
+        int kept = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(MetaFolder(root), ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".damaged") { ++kept; CHECK(Get(it->path() / "plan.json") == damaged); }
+        CHECK(kept == 1);
+        all = DetectInstalls(mc.env);
+        CHECK(all.size() == 1 && all[0].state == InstallState::Installed && !all[0].fullCheckOwed);
+        // The update can now run, and asking to set aside a journal that is not damaged is a plain repair.
+        CHECK(RunJob(mc, &s2, Job(Action::Update, root)).ok());
+        JobRequest plain = Job(Action::Repair, root);
+        plain.setAsideJournal = true;
+        res = RunJob(mc, &s2, plain);
+        CHECK_MSG(res.ok() && res.setAsideTo.empty(), res.message);
+    }
+}
+
 void TestExitCodes() {
     OpReport r;
     r.outcome = Outcome::Ok;
@@ -912,6 +1044,8 @@ int main() {
     TestModel();
     TestSdksArgsAndToolsModel();
     TestExitCodes();
+    TestDamagedJournal();
+    TestLongFolders();
     std::error_code ec;
     fs::remove_all(g_base, ec);
     std::printf("installer_app: %d checks, %d failed\n", g_checks, g_fail);

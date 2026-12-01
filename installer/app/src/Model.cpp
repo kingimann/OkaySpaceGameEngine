@@ -277,7 +277,7 @@ std::string Model::JobTitle() const {
     switch (job_.action) {
         case Action::Install: return "Installing";
         case Action::Modify: return "Changing the components";
-        case Action::Repair: return "Repairing";
+        case Action::Repair: return job_.setAsideJournal ? "Setting the damaged journal aside and checking all files" : "Repairing";
         case Action::Verify: return "Checking the files";
         case Action::Update: return "Updating";
         case Action::Uninstall: return "Removing";
@@ -391,6 +391,26 @@ bool Model::RequestRecover(RecoverChoice c, std::string& why) {
     JobRequest j;
     j.action = Action::Recover;
     j.recover = c;
+    Queue(j);
+    return true;
+}
+
+const Installation* Model::DamagedJournal() const {
+    const Installation* sel = Selected();
+    if (sel && sel->journalDamaged) return sel;
+    for (const Installation& in : installs_)
+        if (in.journalDamaged) return &in;
+    return nullptr;
+}
+
+bool Model::RequestSetAsideJournal(std::string& why) {
+    const Installation* in = DamagedJournal();
+    if (!in) { why = "No install has a damaged journal."; return false; }
+    JobRequest j;
+    j.action = Action::Repair;
+    j.setAsideJournal = true;
+    j.root = in->entry.root;
+    j.scope = in->entry.scope;
     Queue(j);
     return true;
 }

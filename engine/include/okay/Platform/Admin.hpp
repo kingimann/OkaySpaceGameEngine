@@ -5,7 +5,16 @@
 // log and the dashboard numbers. Everything is enforced server-side by RLS;
 // this class only issues the requests, so a non-moderator simply gets
 // failures / empty lists.
+//
+// The writes (ban, unban, roles, verify, settings) go to OkayGateway's admin
+// routes first (docs/online/okay_gateway.md): the gateway re-checks the role,
+// the permission and the rank in the database and logs every action. Only when
+// the server has no gateway yet (Supabase itself answers 404) does the old
+// direct table write run, still checked by row-level security; once the owner
+// runs docs/sql/gateway_lockdown.sql that direct write is refused. A refusal
+// from the gateway is final: it never falls back.
 // ---------------------------------------------------------------------------
+#include "okay/Backend/SupabaseRoutes.hpp"
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
 #include <algorithm>
@@ -86,15 +95,30 @@ public:
     }
 
     bool SetBadge(const std::string& uid, const std::string& badge, bool on) {
+        const int g = GatewayPost("admin/users/badge", "{\"user_id\":" + JStr(uid) + ",\"badge\":" + JStr(badge) + ",\"on\":" +
+                                                       (on ? "true" : "false") + "}");
+        if (g >= 0) return g == 1;
         if (on) return acct_.Api("/rest/v1/profile_badges", "POST", "{\"owner\":" + JStr(uid) + ",\"badge\":" + JStr(badge) + "}",
                                  "Prefer: resolution=ignore-duplicates").ok;
         return acct_.Api("/rest/v1/profile_badges?owner=eq." + Url(uid) + "&badge=eq." + Url(badge), "DELETE").ok;
     }
     bool SetVerified(const std::string& uid, bool on) {
+        const int g = GatewayPost("admin/users/verify", "{\"user_id\":" + JStr(uid) + ",\"on\":" + (on ? "true" : "false") + "}");
+        if (g >= 0) return g == 1;
         return acct_.Api("/rest/v1/profiles?id=eq." + Url(uid), "PATCH", on ? "{\"verified\":true}" : "{\"verified\":false}").ok;
     }
     /// Ban for `hours` (0 = permanent). Replaces an existing ban.
     bool Ban(const std::string& uid, const std::string& reason, long hours) {
+        // the gateway takes one line of at most 300 characters and at most ten years
+        std::string line;
+        for (char c : reason) line += (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) ? ' ' : c;
+        if (line.size() > 300) line.resize(300);
+        while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0x80) line.pop_back();   // no cut UTF-8 tail
+        if (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0xC0) line.pop_back();
+        const long h = hours < 0 ? 0 : hours > 87600 ? 87600 : hours;
+        const int g = GatewayPost("admin/users/ban", "{\"user_id\":" + JStr(uid) + ",\"reason\":" + JStr(line) + ",\"hours\":" +
+                                                     std::to_string(h) + "}");
+        if (g >= 0) return g == 1;
         std::string until = "null";
         if (hours > 0) until = JStr(IsoAt((long)std::time(nullptr) + hours * 3600));
         return acct_.Api("/rest/v1/site_bans?on_conflict=user_id", "POST",
@@ -102,6 +126,8 @@ public:
                          "Prefer: resolution=merge-duplicates").ok;
     }
     bool Unban(const std::string& uid) {
+        const int g = GatewayPost("admin/users/unban", "{\"user_id\":" + JStr(uid) + "}");
+        if (g >= 0) return g == 1;
         return acct_.Api("/rest/v1/site_bans?user_id=eq." + Url(uid), "DELETE").ok;
     }
     std::vector<AdminBan> Bans() {
@@ -146,6 +172,9 @@ public:
         return m;
     }
 
+    /// What the last write's gateway answer said when it refused ("" after a success or the old direct path).
+    const std::string& LastGatewayError() const { return gatewayError_; }
+
     /// Site-wide settings (docs/sql/app_config.sql): anyone can read, admins write.
     /// Returns "" when unset or the table doesn't exist yet.
     std::string GetConfig(const std::string& key) {
@@ -155,6 +184,8 @@ public:
         return o.empty() ? std::string() : Field(o[0], "value");
     }
     bool SetConfig(const std::string& key, const std::string& value) {
+        const int g = GatewayPost("admin/config", "{\"key\":" + JStr(key) + ",\"value\":" + JStr(value) + "}");
+        if (g >= 0) return g == 1;
         return acct_.Api("/rest/v1/app_config?on_conflict=key", "POST",
                          "{\"key\":" + JStr(key) + ",\"value\":" + JStr(value) + "}",
                          "Prefer: resolution=merge-duplicates").ok;
@@ -163,6 +194,19 @@ public:
 private:
     okay::account::AccountService& acct_;
     std::string myUid_;
+    std::string gatewayError_;
+
+    /// POST to an OkayGateway admin route with the signed-in session (never another key). 1 done, 0 refused or not
+    /// reached (final: no fallback), -1 no gateway on this server (Supabase answered 404 itself).
+    int GatewayPost(const std::string& route, const std::string& json) {
+        gatewayError_.clear();
+        auto r = acct_.Api(okay::backend::supabase::routes::Gateway(route), "POST", json);
+        if (r.ok) return 1;
+        if (r.reached && okay::backend::supabase::routes::GatewayMissing(r.status, r.body)) return -1;
+        gatewayError_ = r.reached ? Field(r.body, "message") : (r.error.empty() ? std::string("no answer") : r.error);
+        if (gatewayError_.empty()) gatewayError_ = "HTTP " + std::to_string(r.status);
+        return 0;
+    }
 
     void FillRolesAndBans(std::vector<AdminUser>& us) {
         if (us.empty()) return;

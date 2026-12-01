@@ -3,6 +3,7 @@
 #include "okayinstall/win/Signature.hpp"
 
 #include "okay/Core/StringUtil.hpp"
+#include "okayinstall/LongPath.hpp"
 
 namespace okayinstall::win {
 
@@ -97,7 +98,7 @@ TransferFn WithSignatureCheck(TransferFn inner, SignatureChecker checker, Signat
         std::string why;
         if (!SignatureAllowed(rep, policy, why)) {
             std::error_code ec;
-            fs::remove(q.dest, ec);
+            fs::remove(SysPath(q.dest), ec);
             r.status = TransferStatus::Fatal;
             r.message = why;
         }

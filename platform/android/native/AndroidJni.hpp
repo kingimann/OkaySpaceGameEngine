@@ -1,9 +1,11 @@
 #pragma once
-// Calls into the Android framework through JNI, from the game thread (AndroidJni.cpp). Every call returns a "did not work"
+// Calls into the Android framework through JNI, from the game thread (AndroidJni.cpp; the phone services below from any thread). Every call returns a "did not work"
 // value instead of throwing when the method is missing (an older Android) or a permission is not granted.
 // okay::mobile::Services on Android (AndroidBackend.cpp, AndroidServices), hw's probe and DeviceStatus call these.
 #include "okay/Platform/Mobile.hpp"
+#include "okay/Platform/NativeHttp.hpp"   // ExResult, RequestOptions (HttpRequestEx)
 #include <cstdint>
+#include <jni.h>
 #include <string>
 #include <vector>
 
@@ -40,5 +42,54 @@ bool PowerSaveMode();                                   // PowerManager.isPowerS
 std::string CacheDir();                                 // Context.getCacheDir()
 std::string Manufacturer();                             // android.os.Build.MANUFACTURER
 std::uint64_t TotalMemoryBytes();                       // ActivityManager.MemoryInfo.totalMem (0 = unknown)
+
+// ---- Added with the phone services: secure storage, notifications, links (AndroidJni.cpp), HTTPS (AndroidHttp.cpp) ----
+// These may run on any thread (a download worker, the account service's thread): each takes a ScopedEnv, which attaches the
+// thread to the Java VM for the call and detaches it again when it was not attached before. Never on Android's UI thread
+// (the network calls would throw NetworkOnMainThreadException there); the game thread is not the UI thread.
+
+/// The calling thread's JNIEnv for this scope (null when there is no Java VM yet).
+class ScopedEnv {
+public:
+    ScopedEnv();
+    ~ScopedEnv();
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+    JNIEnv* get() const { return env_; }
+private:
+    JNIEnv* env_ = nullptr;
+    bool attachedHere_ = false;
+};
+/// Remember the process's Java VM (InstallPlatformServices calls it on the game thread; the activity may be gone later).
+void RememberVm();
+/// Clear a pending Java exception. True when there was one; `what` gets "ClassName: message".
+bool TakeException(JNIEnv* e, std::string* what = nullptr, std::string* className = nullptr);
+/// A Java String from real UTF-8 (NewStringUTF wants modified UTF-8, which breaks emoji): new String(bytes, "UTF-8").
+jstring JavaString(JNIEnv* e, const std::string& s);
+/// A Java String as real UTF-8 (String.getBytes("UTF-8")).
+std::string StringUtf8(JNIEnv* e, jstring s);
+/// Java byte[] from bytes, and bytes from a Java byte[].
+jbyteArray JavaBytes(JNIEnv* e, const std::string& bytes);
+std::string BytesOf(JNIEnv* e, jbyteArray a);
+
+/// okay::account::detail::PlatformSecretStore's functions: AES-256-GCM with a key that lives in the AndroidKeyStore
+/// (KeyGenerator "AES" / "AndroidKeyStore", KeyGenParameterSpec PURPOSE_ENCRYPT | PURPOSE_DECRYPT, GCM, NoPadding; made on the
+/// first save), Cipher "AES/GCM/NoPadding" with a 128-bit tag. The blob is "OKA1", the IV's length, the IV, the ciphertext.
+bool KeystoreProtect(const std::string& plain, std::string& blob);
+bool KeystoreUnprotect(const std::string& blob, std::string& plain);
+
+/// NotificationManager.notify(tag = id, 0, ...) on its NotificationChannel (made when missing), Notification.Builder with the
+/// app's icon, auto-cancel and a PendingIntent that opens the app the way its launcher icon does, carrying the id and payload.
+bool PostNotification(const okay::mobile::Notification& n);
+bool CancelNotification(const std::string& id);          // NotificationManager.cancel(tag = id, 0)
+bool OpenUrl(const std::string& url);                    // startActivity(new Intent(ACTION_VIEW, Uri.parse(url)))
+/// The notification the activity was started from (its intent's extras), once: the extras are removed when read.
+bool TakeLaunchNotification(std::string& id, std::string& payload);
+
+/// okay::http::PlatformClient over java.net.URL / HttpURLConnection (HttpsURLConnection for https: the platform's
+/// certificate checks, never turned off). AndroidHttp.cpp.
+okay::http::ExResult HttpRequestEx(const std::string& method, const std::string& url, const std::vector<std::string>& headers,
+                                   const std::string& body, const std::string& bodyFile, const std::string& outFile,
+                                   const okay::http::RequestOptions& ro);
 
 } // namespace okay::android::jni

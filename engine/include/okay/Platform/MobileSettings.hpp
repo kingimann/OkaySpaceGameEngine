@@ -53,8 +53,11 @@ struct AndroidSettings {
     std::string keyAlias;
     std::string keystorePasswordEnv = "OKAY_ANDROID_KEYSTORE_PASSWORD";   ///< the environment variable the build reads it from
     std::string keyPasswordEnv = "OKAY_ANDROID_KEY_PASSWORD";
+    /// The game talks to the network (accounts, the backend, downloads): the manifest gets android.permission.INTERNET. On by
+    /// default, because the engine's sign-in and online services need it; an offline game can turn it off.
+    bool internet = true;
     bool operator==(const AndroidSettings& o) const {
-        return packageId == o.packageId && versionCode == o.versionCode && versionName == o.versionName && minSdk == o.minSdk &&
+        return internet == o.internet && packageId == o.packageId && versionCode == o.versionCode && versionName == o.versionName && minSdk == o.minSdk &&
                targetSdk == o.targetSdk && icon == o.icon && keystorePath == o.keystorePath && keyAlias == o.keyAlias &&
                keystorePasswordEnv == o.keystorePasswordEnv && keyPasswordEnv == o.keyPasswordEnv;
     }

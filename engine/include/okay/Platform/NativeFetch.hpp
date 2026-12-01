@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <ctime>       // nanosleep (fetch_detail::SleepUnlessCancelled off Windows)
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -225,24 +226,34 @@ inline std::string IfRangeValidator(const std::string& etag, const std::string& 
     return trim(lastModified);
 }
 
-#if defined(OKAY_HTTP_WINHTTP)
+/// Wait `ms`, checking `cancelled` about every 50 ms. False when it said stop. (Sleep on Windows, nanosleep elsewhere: no
+/// <thread> in this header, CLAUDE.md rule 21a.)
 inline bool SleepUnlessCancelled(int ms, const std::function<bool()>& cancelled) {
     for (int waited = 0; waited < ms; waited += 50) {
         if (cancelled && cancelled()) return false;
-        Sleep((DWORD)(ms - waited < 50 ? ms - waited : 50));
+        const int step = ms - waited < 50 ? ms - waited : 50;
+#if defined(_WIN32)
+        Sleep((DWORD)step);
+#else
+        timespec ts; ts.tv_sec = 0; ts.tv_nsec = (long)step * 1000000L;
+        nanosleep(&ts, nullptr);
+#endif
     }
     return !(cancelled && cancelled());
 }
 
 inline bool RetryableStatus(long s) { return s == 408 || s == 429 || s == 500 || s == 502 || s == 503 || s == 504; }
 
-/// FetchToFile on WinHTTP: a temporary file next to `path`, a dropped transfer resumed with Range on the next try,
-/// 408/429/5xx tried again with a doubling wait, a cancel or a cap that ends it at once. A resume sends If-Range with
+/// One try of a download: the request lines and options for this try, the temporary file to write.
+using DownloadTry = std::function<ExResult(const std::vector<std::string>& headers, const std::filesystem::path& tmp, const RequestOptions& ro)>;
+
+/// FetchToFile on a client that answers RequestEx (WinHTTP; the phones' platform clients): a temporary file next to `path`,
+/// a dropped transfer resumed with Range on the next try, 408/429/5xx tried again with a doubling wait, a cancel or a cap that ends it at once. A resume sends If-Range with
 /// the first answer's validator (as OwnHttpDownload.hpp does), so a file that changed comes back whole (200: the file
 /// starts again); with no validator and no expected SHA-256 the next try starts from byte 0 instead of resuming,
 /// and with only the expected SHA-256 a resumed file that fails the checksum is fetched once more from byte 0.
 /// A 407 from a proxy is no answer here (NotHandled, error "proxy-auth ..."): WinHTTP does not answer that challenge.
-inline OwnDownloadResult WinDownload(const std::string& url, const std::filesystem::path& path, const OwnDownloadSpec& sp) {
+inline OwnDownloadResult ResumableDownload(const DownloadTry& tryOnce, const std::filesystem::path& path, const OwnDownloadSpec& sp) {
     OwnDownloadResult out;
     std::error_code ec;
     const std::filesystem::path tmp = std::filesystem::path(path).concat(".okdl-" + RandomHex8() + ".part");
@@ -280,7 +291,7 @@ inline OwnDownloadResult WinDownload(const std::string& url, const std::filesyst
             if (sp.onBytes && now - lastTick >= std::chrono::milliseconds(100)) { lastTick = now; sp.onBytes(done); }
             return true;
         };
-        const ExResult r = okay::http::detail::WinRequestEx("GET", url, hdrs, std::string(), std::string(), tmp, ro);
+        const ExResult r = tryOnce(hdrs, tmp, ro);
         out.status = r.status;
         if (r.resumed) ++out.resumes;
         if (r.answerStatus == 200) validator = IfRangeValidator(r.etag, r.lastModified);   // the file started again from this answer
@@ -320,12 +331,12 @@ inline OwnDownloadResult WinDownload(const std::string& url, const std::filesyst
     out.outcome = OwnOutcome::NotHandled;   // no clear answer; `error` says why
     return out;
 }
-#endif
 
 } // namespace fetch_detail
 
 /// GET `url` into the file `path` (replacing it only when the whole file arrived), like `curl -L -f [--max-filesize N]
-/// [--retry N] -o path url` with a progress callback and a cancel check. Windows: WinHTTP; Linux: our own client.
+/// [--retry N] -o path url` with a progress callback and a cancel check. Windows: WinHTTP; Linux: our own client; Android and
+/// iOS: the platform client (NativeHttp.hpp SetPlatformClient), through the same resumable loop as WinHTTP.
 /// NotHandled means no clear answer came (`error` says why; NoClientReason() on a build with no client).
 inline OwnDownloadResult FetchToFile(const std::string& url, const std::filesystem::path& path, const OwnDownloadSpec& spIn) {
     OwnDownloadSpec sp = spIn;   // header lines lose any CR/LF (CleanHeaderLine)
@@ -335,13 +346,21 @@ inline OwnDownloadResult FetchToFile(const std::string& url, const std::filesyst
     if (sp.cancelled && sp.cancelled()) r.outcome = OwnOutcome::Cancelled;
     else if (!NativeAvailable()) r.error = NoClientReason();
     else {
+        if (ActivePlatformClient()) {   // the phone's own client (Android, iOS): RequestEx goes to it
+            r = fetch_detail::ResumableDownload([&](const std::vector<std::string>& h, const std::filesystem::path& tmp, const RequestOptions& ro) {
+                return RequestEx("GET", url, h, std::string(), std::string(), fetch_detail::Utf8(tmp), ro);
+            }, path, sp);
+        } else {
 #if defined(OKAY_OWN_HTTP_ACTIVE)
-        r = OwnDownload(url, fetch_detail::Utf8(path), sp);
+            r = OwnDownload(url, fetch_detail::Utf8(path), sp);
 #elif defined(OKAY_HTTP_WINHTTP)
-        r = fetch_detail::WinDownload(url, path, sp);
+            r = fetch_detail::ResumableDownload([&](const std::vector<std::string>& h, const std::filesystem::path& tmp, const RequestOptions& ro) {
+                return okay::http::detail::WinRequestEx("GET", url, h, std::string(), std::string(), tmp, ro);
+            }, path, sp);
 #else
-        (void)url;
+            (void)url;
 #endif
+        }
     }
     // On anything but Ok an existing `path` is removed too, so a caller cannot take a stale file for this download's result.
     if (r.outcome != OwnOutcome::Ok) { std::error_code ec; std::filesystem::remove(path, ec); }

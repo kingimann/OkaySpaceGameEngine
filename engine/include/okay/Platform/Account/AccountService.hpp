@@ -190,8 +190,7 @@ public:
     void Logout() {
         if (provider_ == Provider::Supabase) Sb().SignOut(session_.token);   // sends nothing (OkayBackend Auth::SignOut)
         session_ = {};
-        std::error_code ec;
-        fs::remove(SessionPath(), ec);
+        detail::RemoveSecretFile(SessionPath());   // and, on iOS, the Keychain item the file names
     }
 
     /// Where the emailed reset link should land (the hosted page from

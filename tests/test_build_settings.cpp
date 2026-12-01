@@ -315,9 +315,20 @@ int main() {
         oa::AppSettings a = andr::AppSettingsFrom(s, m, "Moon Game");
         // No package id in the project: the Player page's Identifier (it is a valid Android id); no version name: the project version.
         CHECK(a.packageId == "com.acme.moon_game" && a.label == "Moon Game" && a.versionName == "1.2.3" && oa::EffectiveVersionCode(a) == 10203);
-        // The project's runtime permissions in the manifest's words, then the install-time extras.
-        CHECK(a.permissions.size() == 5 && a.permissions[0] == "android.permission.CAMERA" && a.permissions[1] == "android.permission.ACCESS_FINE_LOCATION" &&
-              a.permissions[3] == "VIBRATE" && a.permissions[4] == "INTERNET");
+        // The project's runtime permissions in the manifest's words, INTERNET for the HTTPS seam (on by default), then the
+        // install-time extras (the manifest writes a repeated one once).
+        CHECK(a.permissions.size() == 6 && a.permissions[0] == "android.permission.CAMERA" && a.permissions[1] == "android.permission.ACCESS_FINE_LOCATION" &&
+              a.permissions[3] == "android.permission.INTERNET" && a.permissions[4] == "VIBRATE" && a.permissions[5] == "INTERNET");
+        {
+            const std::string xml = oa::ManifestXml(a);
+            size_t n = 0;
+            for (size_t at = xml.find("android.permission.INTERNET"); at != std::string::npos; at = xml.find("android.permission.INTERNET", at + 1)) ++n;
+            CHECK(n == 1);
+            okay::mobile::Settings offline = m; offline.android.internet = false;   // an offline game: no INTERNET from the project
+            BuildSettings noExtras = s; noExtras.androidPermissions[0] = 0;
+            const oa::AppSettings o = andr::AppSettingsFrom(noExtras, offline, "Moon Game");
+            CHECK(oa::ManifestXml(o).find("android.permission.INTERNET") == std::string::npos);
+        }
         CHECK(a.orientation == oa::Orientation::Portrait && a.debuggable);
         CHECK(a.minSdk == 26 && m.android.minSdk == 24);   // the project's API 24 is raised to the engine's 26 in the APK
         m.android.packageId = "com.acme.moon"; m.android.versionName = "2.0 beta"; m.android.minSdk = 28; m.android.targetSdk = 27;

@@ -49,4 +49,16 @@ std::string Home();
 std::string ResourceRoot();
 std::vector<std::string> Locales();
 
+// IosServices.mm, the phone services: HTTPS on NSURLSession (okay::http::PlatformClient), saved secrets in the Keychain
+// (okay::account::detail::PlatformSecretStore), local notifications (UNUserNotificationCenter) and opening a link.
+/// Install the HTTP client and the secret store (IosHost.mm AppStart; best before anything signs in).
+void InstallNetAndSecrets();
+/// Make our UNUserNotificationCenter delegate the center's delegate, so a tap reaches mobile::PostNotificationOpened. Apple asks
+/// for this before application:didFinishLaunchingWithOptions: returns; AppStart calls it too (later), so a tap that launched
+/// the app may be missed until the app delegate calls it first.
+void InstallNotificationDelegate();
+bool PostNotification(const mobile::Notification& n, int delaySeconds);
+bool CancelNotification(const std::string& id);
+bool OpenUrl(const std::string& url);
+
 } // namespace okay::ios::apple

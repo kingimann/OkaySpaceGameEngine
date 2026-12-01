@@ -4,21 +4,39 @@
 // BatteryManager.EXTRA_LEVEL / EXTRA_SCALE / EXTRA_STATUS, ConnectivityManager.getActiveNetwork / getNetworkCapabilities,
 // NetworkCapabilities.hasTransport, Activity.getWindow / Window.getDecorView / View.getRootWindowInsets,
 // WindowInsets.getDisplayCutout / getSystemWindowInset*, DisplayCutout.getSafeInset*, Activity.requestPermissions,
-// android.os.Build.MODEL and Build.VERSION.SDK_INT. Android only.
+// android.os.Build.MODEL and Build.VERSION.SDK_INT. The phone services at the end were written from the JNI specification
+// (GetEnv / AttachCurrentThread / DetachCurrentThread, NewByteArray, ExceptionOccurred) and Google's reference for
+// java.security.KeyStore ("AndroidKeyStore" provider, load, getKey), android.security.keystore.KeyGenParameterSpec.Builder
+// (PURPOSE_ENCRYPT / PURPOSE_DECRYPT, setBlockModes, setEncryptionPaddings, setKeySize), javax.crypto.KeyGenerator,
+// javax.crypto.Cipher ("AES/GCM/NoPadding", init, updateAAD, doFinal, getIV), javax.crypto.spec.GCMParameterSpec,
+// android.app.NotificationManager / NotificationChannel / Notification.Builder / PendingIntent.getActivity (FLAG_IMMUTABLE,
+// FLAG_UPDATE_CURRENT), PackageManager.getLaunchIntentForPackage, Intent.putExtra / getStringExtra / removeExtra,
+// Intent.ACTION_VIEW and Uri.parse. No cipher of our own (CLAUDE.md rule 18): the AndroidKeyStore does the encrypting. Android only.
 #include "AndroidJni.hpp"
 #include "AndroidApp.hpp"
 #include "../AndroidDevice.hpp"
+#include "okay/Core/StringId.hpp"   // StringId::HashOf (a notification's request code)
+#include <atomic>
 #include <jni.h>
 
 namespace okay::android::jni {
 namespace {
 
-JNIEnv* Env() {
-    static thread_local JNIEnv* env = nullptr;
-    if (env) return env;
+std::atomic<JavaVM*> g_vm{nullptr};
+JavaVM* Vm() {
+    if (JavaVM* vm = g_vm.load()) return vm;
     ANativeActivity* a = TheApp().activity;
-    if (!a || !a->vm) return nullptr;
-    if (a->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) env = nullptr;
+    return a ? a->vm : nullptr;
+}
+
+// The game thread's JNIEnv: attached on first use and kept attached (the game thread lives as long as the app). Asked of the VM
+// each time (GetEnv is cheap), so a ScopedEnv that detached a worker thread never leaves a stale pointer behind.
+JNIEnv* Env() {
+    JavaVM* vm = Vm();
+    if (!vm) return nullptr;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) return env;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
     return env;
 }
 bool Clear(JNIEnv* e) { if (e->ExceptionCheck()) { e->ExceptionClear(); return true; } return false; }
@@ -590,6 +608,447 @@ std::uint64_t TotalMemoryBytes() {
 void Detach() {
     ANativeActivity* a = TheApp().activity;
     if (a && a->vm) a->vm->DetachCurrentThread();
+}
+
+// ---- The phone services: any thread ----------------------------------------------------------------------------------------------
+
+ScopedEnv::ScopedEnv() {
+    JavaVM* vm = Vm();
+    if (!vm) return;
+    const jint got = vm->GetEnv(reinterpret_cast<void**>(&env_), JNI_VERSION_1_6);
+    if (got == JNI_OK) return;
+    env_ = nullptr;
+    if (got == JNI_EDETACHED && vm->AttachCurrentThread(&env_, nullptr) == JNI_OK) attachedHere_ = true;
+    else env_ = nullptr;
+}
+ScopedEnv::~ScopedEnv() {
+    if (attachedHere_) if (JavaVM* vm = Vm()) vm->DetachCurrentThread();
+}
+
+void RememberVm() {
+    ANativeActivity* a = TheApp().activity;
+    if (a && a->vm) g_vm.store(a->vm);
+}
+
+bool TakeException(JNIEnv* e, std::string* what, std::string* className) {
+    jthrowable t = e->ExceptionOccurred();
+    if (!t) return false;
+    e->ExceptionClear();
+    if (what || className) {
+        jclass tc = e->GetObjectClass(t);
+        jclass cc = e->FindClass("java/lang/Class");
+        jmethodID getName = cc ? e->GetMethodID(cc, "getName", "()Ljava/lang/String;") : nullptr;
+        jmethodID toStr = e->GetMethodID(tc, "toString", "()Ljava/lang/String;");
+        if (e->ExceptionCheck()) e->ExceptionClear();
+        std::string cls, text;
+        if (getName) {
+            jstring n = (jstring)e->CallObjectMethod(tc, getName);
+            if (e->ExceptionCheck()) e->ExceptionClear(); else if (n) { cls = StringUtf8(e, n); e->DeleteLocalRef(n); }
+        }
+        if (toStr) {
+            jstring n = (jstring)e->CallObjectMethod(t, toStr);
+            if (e->ExceptionCheck()) e->ExceptionClear(); else if (n) { text = StringUtf8(e, n); e->DeleteLocalRef(n); }
+        }
+        if (className) *className = cls;
+        if (what) *what = text.empty() ? cls : text;
+        if (cc) e->DeleteLocalRef(cc);
+        e->DeleteLocalRef(tc);
+    }
+    e->DeleteLocalRef(t);
+    return true;
+}
+
+jbyteArray JavaBytes(JNIEnv* e, const std::string& bytes) {
+    jbyteArray a = e->NewByteArray((jsize)bytes.size());
+    if (!a) { e->ExceptionClear(); return nullptr; }
+    if (!bytes.empty()) e->SetByteArrayRegion(a, 0, (jsize)bytes.size(), reinterpret_cast<const jbyte*>(bytes.data()));
+    return a;
+}
+
+std::string BytesOf(JNIEnv* e, jbyteArray a) {
+    std::string out;
+    if (!a) return out;
+    const jsize n = e->GetArrayLength(a);
+    out.resize((size_t)n);
+    if (n > 0) e->GetByteArrayRegion(a, 0, n, reinterpret_cast<jbyte*>(&out[0]));
+    return out;
+}
+
+jstring JavaString(JNIEnv* e, const std::string& s) {
+    jclass sc = e->FindClass("java/lang/String");
+    if (!sc) { e->ExceptionClear(); return nullptr; }
+    jmethodID ctor = e->GetMethodID(sc, "<init>", "([BLjava/lang/String;)V");
+    jstring out = nullptr;
+    if (ctor && !e->ExceptionCheck()) {
+        jbyteArray b = JavaBytes(e, s);
+        jstring cs = e->NewStringUTF("UTF-8");
+        if (b && cs) out = (jstring)e->NewObject(sc, ctor, b, cs);
+        if (e->ExceptionCheck()) { e->ExceptionClear(); out = nullptr; }
+        if (b) e->DeleteLocalRef(b);
+        if (cs) e->DeleteLocalRef(cs);
+    } else e->ExceptionClear();
+    e->DeleteLocalRef(sc);
+    return out;
+}
+
+std::string StringUtf8(JNIEnv* e, jstring s) {
+    if (!s) return std::string();
+    jclass sc = e->GetObjectClass(s);
+    jmethodID gb = e->GetMethodID(sc, "getBytes", "(Ljava/lang/String;)[B");
+    std::string out;
+    if (gb && !e->ExceptionCheck()) {
+        jstring cs = e->NewStringUTF("UTF-8");
+        jbyteArray b = (jbyteArray)e->CallObjectMethod(s, gb, cs);
+        if (e->ExceptionCheck()) e->ExceptionClear(); else { out = BytesOf(e, b); }
+        if (b) e->DeleteLocalRef(b);
+        if (cs) e->DeleteLocalRef(cs);
+    } else e->ExceptionClear();
+    e->DeleteLocalRef(sc);
+    return out;
+}
+
+namespace {
+// Small helpers for the calls below: each looks a method up on an object's class or a named class and clears any exception.
+jmethodID Method(JNIEnv* e, jclass c, const char* name, const char* sig) {
+    if (!c) return nullptr;
+    jmethodID m = e->GetMethodID(c, name, sig);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return nullptr; }
+    return m;
+}
+jmethodID StaticMethod(JNIEnv* e, jclass c, const char* name, const char* sig) {
+    if (!c) return nullptr;
+    jmethodID m = e->GetStaticMethodID(c, name, sig);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return nullptr; }
+    return m;
+}
+jclass Class(JNIEnv* e, const char* name) {
+    jclass c = e->FindClass(name);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return nullptr; }
+    return c;
+}
+jobjectArray StringArray(JNIEnv* e, const char* one) {
+    jclass sc = Class(e, "java/lang/String");
+    if (!sc) return nullptr;
+    jstring v = e->NewStringUTF(one);
+    jobjectArray a = e->NewObjectArray(1, sc, v);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); a = nullptr; }
+    return a;
+}
+
+// Local references made inside a call are freed together (PushLocalFrame / PopLocalFrame).
+struct LocalFrame {
+    JNIEnv* e;
+    bool ok;
+    explicit LocalFrame(JNIEnv* env, jint n = 64) : e(env), ok(env && env->PushLocalFrame(n) == 0) { if (env && !ok) env->ExceptionClear(); }
+    ~LocalFrame() { if (ok) e->PopLocalFrame(nullptr); }
+};
+
+constexpr const char* kKeyAlias = "okay_saved_secrets_v1";
+constexpr const char kBlobMagic[4] = {'O', 'K', 'A', '1'};
+// Bound into every ciphertext as GCM's associated data: a blob made for something else does not open as a saved secret.
+constexpr const char kAad[] = "OkaySpace saved secret v1";
+constexpr int kGcmTagBits = 128;
+
+// The AndroidKeyStore's AES key for saved secrets; made (AES-256, GCM, no padding, encrypt + decrypt) when `create` and missing.
+jobject KeystoreKey(JNIEnv* e, bool create) {
+    jclass ksc = Class(e, "java/security/KeyStore");
+    jmethodID getInstance = StaticMethod(e, ksc, "getInstance", "(Ljava/lang/String;)Ljava/security/KeyStore;");
+    if (!getInstance) return nullptr;
+    jstring prov = e->NewStringUTF("AndroidKeyStore");
+    jobject ks = e->CallStaticObjectMethod(ksc, getInstance, prov);
+    if (TakeException(e) || !ks) return nullptr;
+    jmethodID load = Method(e, ksc, "load", "(Ljava/security/KeyStore$LoadStoreParameter;)V");
+    if (!load) return nullptr;
+    e->CallVoidMethod(ks, load, (jobject)nullptr);
+    if (TakeException(e)) return nullptr;
+    jmethodID getKey = Method(e, ksc, "getKey", "(Ljava/lang/String;[C)Ljava/security/Key;");
+    jstring alias = e->NewStringUTF(kKeyAlias);
+    jobject key = getKey ? e->CallObjectMethod(ks, getKey, alias, (jobject)nullptr) : nullptr;
+    if (TakeException(e)) key = nullptr;
+    if (key || !create) return key;
+    // KeyGenParameterSpec.Builder(alias, PURPOSE_ENCRYPT | PURPOSE_DECRYPT).setBlockModes("GCM").setEncryptionPaddings("NoPadding")
+    //     .setKeySize(256).build(); KeyGenerator.getInstance("AES", "AndroidKeyStore").init(spec); generateKey().
+    jclass bc = Class(e, "android/security/keystore/KeyGenParameterSpec$Builder");
+    jmethodID ctor = Method(e, bc, "<init>", "(Ljava/lang/String;I)V");
+    if (!ctor) return nullptr;
+    jobject b = e->NewObject(bc, ctor, alias, (jint)(1 | 2));
+    if (TakeException(e) || !b) return nullptr;
+    const char* builderSig = "([Ljava/lang/String;)Landroid/security/keystore/KeyGenParameterSpec$Builder;";
+    jmethodID modes = Method(e, bc, "setBlockModes", builderSig);
+    jmethodID pads = Method(e, bc, "setEncryptionPaddings", builderSig);
+    jmethodID size = Method(e, bc, "setKeySize", "(I)Landroid/security/keystore/KeyGenParameterSpec$Builder;");
+    jmethodID build = Method(e, bc, "build", "()Landroid/security/keystore/KeyGenParameterSpec;");
+    if (!modes || !pads || !size || !build) return nullptr;
+    e->CallObjectMethod(b, modes, StringArray(e, "GCM"));
+    e->CallObjectMethod(b, pads, StringArray(e, "NoPadding"));
+    e->CallObjectMethod(b, size, (jint)256);
+    if (TakeException(e)) return nullptr;
+    jobject spec = e->CallObjectMethod(b, build);
+    if (TakeException(e) || !spec) return nullptr;
+    jclass kgc = Class(e, "javax/crypto/KeyGenerator");
+    jmethodID kgGet = StaticMethod(e, kgc, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/KeyGenerator;");
+    jmethodID kgInit = Method(e, kgc, "init", "(Ljava/security/spec/AlgorithmParameterSpec;)V");
+    jmethodID kgGen = Method(e, kgc, "generateKey", "()Ljavax/crypto/SecretKey;");
+    if (!kgGet || !kgInit || !kgGen) return nullptr;
+    jobject kg = e->CallStaticObjectMethod(kgc, kgGet, e->NewStringUTF("AES"), prov);
+    if (TakeException(e) || !kg) return nullptr;
+    e->CallVoidMethod(kg, kgInit, spec);
+    if (TakeException(e)) return nullptr;
+    key = e->CallObjectMethod(kg, kgGen);
+    if (TakeException(e)) return nullptr;
+    return key;
+}
+
+jobject AesGcmCipher(JNIEnv* e) {
+    jclass cc = Class(e, "javax/crypto/Cipher");
+    jmethodID get = StaticMethod(e, cc, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;");
+    if (!get) return nullptr;
+    jobject c = e->CallStaticObjectMethod(cc, get, e->NewStringUTF("AES/GCM/NoPadding"));
+    if (TakeException(e)) return nullptr;
+    return c;
+}
+
+// cipher.updateAAD(kAad); cipher.doFinal(in) -> out. False on any exception (AEADBadTagException: not ours, or changed).
+bool AadAndFinal(JNIEnv* e, jobject cipher, const std::string& in, std::string& out) {
+    jclass cc = e->GetObjectClass(cipher);
+    jmethodID aad = Method(e, cc, "updateAAD", "([B)V");
+    jmethodID fin = Method(e, cc, "doFinal", "([B)[B");
+    if (!aad || !fin) return false;
+    e->CallVoidMethod(cipher, aad, JavaBytes(e, std::string(kAad, sizeof(kAad) - 1)));
+    if (TakeException(e)) return false;
+    jbyteArray r = (jbyteArray)e->CallObjectMethod(cipher, fin, JavaBytes(e, in));
+    if (TakeException(e) || !r) return false;
+    out = BytesOf(e, r);
+    return true;
+}
+} // namespace
+
+bool KeystoreProtect(const std::string& plain, std::string& blob) {
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    LocalFrame frame(e, 128);
+    if (!e || !frame.ok) return false;
+    jobject key = KeystoreKey(e, true);
+    jobject cipher = key ? AesGcmCipher(e) : nullptr;
+    if (!cipher) return false;
+    jclass cc = e->GetObjectClass(cipher);
+    jmethodID init = Method(e, cc, "init", "(ILjava/security/Key;)V");
+    jmethodID getIv = Method(e, cc, "getIV", "()[B");
+    if (!init || !getIv) return false;
+    e->CallVoidMethod(cipher, init, (jint)1 /* ENCRYPT_MODE */, key);   // the keystore picks a fresh random IV
+    if (TakeException(e)) return false;
+    std::string ct;
+    if (!AadAndFinal(e, cipher, plain, ct)) return false;
+    jbyteArray ivArr = (jbyteArray)e->CallObjectMethod(cipher, getIv);
+    if (TakeException(e) || !ivArr) return false;
+    const std::string iv = BytesOf(e, ivArr);
+    if (iv.empty() || iv.size() > 255 || ct.size() < (size_t)kGcmTagBits / 8) return false;
+    blob.assign(kBlobMagic, sizeof(kBlobMagic));
+    blob.push_back((char)iv.size());
+    blob += iv;
+    blob += ct;
+    return true;
+}
+
+bool KeystoreUnprotect(const std::string& blob, std::string& plain) {
+    if (blob.size() < sizeof(kBlobMagic) + 1 || blob.compare(0, sizeof(kBlobMagic), kBlobMagic, sizeof(kBlobMagic)) != 0) return false;
+    const size_t ivLen = (unsigned char)blob[sizeof(kBlobMagic)];
+    const size_t at = sizeof(kBlobMagic) + 1;
+    if (ivLen == 0 || blob.size() < at + ivLen + (size_t)kGcmTagBits / 8) return false;
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    LocalFrame frame(e, 128);
+    if (!e || !frame.ok) return false;
+    jobject key = KeystoreKey(e, false);   // no key (a reset phone, another device's file): cannot be opened
+    jobject cipher = key ? AesGcmCipher(e) : nullptr;
+    if (!cipher) return false;
+    jclass gc = Class(e, "javax/crypto/spec/GCMParameterSpec");
+    jmethodID gctor = Method(e, gc, "<init>", "(I[B)V");
+    if (!gctor) return false;
+    jobject spec = e->NewObject(gc, gctor, (jint)kGcmTagBits, JavaBytes(e, blob.substr(at, ivLen)));
+    if (TakeException(e) || !spec) return false;
+    jclass cc = e->GetObjectClass(cipher);
+    jmethodID init = Method(e, cc, "init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V");
+    if (!init) return false;
+    e->CallVoidMethod(cipher, init, (jint)2 /* DECRYPT_MODE */, key, spec);
+    if (TakeException(e)) return false;
+    return AadAndFinal(e, cipher, blob.substr(at + ivLen), plain);
+}
+
+namespace {
+constexpr const char* kExtraId = "okay.notification.id";
+constexpr const char* kExtraPayload = "okay.notification.payload";
+
+jobject SystemService(JNIEnv* e, jobject act, const char* name) {
+    jmethodID m = Method(e, e->GetObjectClass(act), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+    if (!m) return nullptr;
+    jobject svc = e->CallObjectMethod(act, m, e->NewStringUTF(name));
+    if (TakeException(e)) return nullptr;
+    return svc;
+}
+
+void PutStringExtra(JNIEnv* e, jobject intent, const char* key, const std::string& value) {
+    jmethodID put = Method(e, e->GetObjectClass(intent), "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+    if (!put) return;
+    e->CallObjectMethod(intent, put, e->NewStringUTF(key), JavaString(e, value));
+    TakeException(e);
+}
+
+// What opens the app on a tap: the launcher's own intent (MAIN / LAUNCHER, NEW_TASK), so a running game is brought to the front
+// instead of a second activity being started, carrying the id and payload as extras.
+jobject OpenAppIntent(JNIEnv* e, jobject act, const mobile::Notification& n) {
+    jclass ac = e->GetObjectClass(act);
+    jmethodID gpm = Method(e, ac, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+    jmethodID gpn = Method(e, ac, "getPackageName", "()Ljava/lang/String;");
+    if (!gpm || !gpn) return nullptr;
+    jobject pm = e->CallObjectMethod(act, gpm);
+    jobject pkg = e->CallObjectMethod(act, gpn);
+    if (TakeException(e) || !pm || !pkg) return nullptr;
+    jmethodID li = Method(e, e->GetObjectClass(pm), "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;");
+    jobject it = li ? e->CallObjectMethod(pm, li, pkg) : nullptr;
+    if (TakeException(e)) it = nullptr;
+    if (!it) {   // no launcher entry (a test package): this activity's class, in a new task
+        jclass ic = Class(e, "android/content/Intent");
+        jmethodID ctor = Method(e, ic, "<init>", "(Landroid/content/Context;Ljava/lang/Class;)V");
+        if (!ctor) return nullptr;
+        it = e->NewObject(ic, ctor, act, ac);
+        if (TakeException(e) || !it) return nullptr;
+        jmethodID add = Method(e, ic, "addFlags", "(I)Landroid/content/Intent;");
+        if (add) { e->CallObjectMethod(it, add, (jint)0x10000000 /* FLAG_ACTIVITY_NEW_TASK */); TakeException(e); }
+    }
+    PutStringExtra(e, it, kExtraId, n.id);
+    PutStringExtra(e, it, kExtraPayload, n.payload);
+    return it;
+}
+
+int IconFor(JNIEnv* e, jobject act) {
+    jmethodID gai = Method(e, e->GetObjectClass(act), "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+    int icon = 0;
+    if (gai) {
+        jobject ai = e->CallObjectMethod(act, gai);
+        if (!TakeException(e) && ai) {
+            jfieldID f = e->GetFieldID(e->GetObjectClass(ai), "icon", "I");
+            if (f && !TakeException(e)) icon = e->GetIntField(ai, f);
+            TakeException(e);
+        }
+    }
+    if (icon == 0) icon = StaticInt(e, "android/R$drawable", "ic_dialog_info");   // a package with no icon of its own
+    return icon;
+}
+} // namespace
+
+bool PostNotification(const mobile::Notification& n) {
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    jobject act = Activity();
+    LocalFrame frame(e, 128);
+    if (!e || !act || !frame.ok) return false;
+    jobject nm = SystemService(e, act, "notification");
+    if (!nm) return false;
+    jclass nmc = e->GetObjectClass(nm);
+    // The channel (API 26+, the engine's minimum): made once, kept by the system; creating it again only updates its name.
+    jclass chc = Class(e, "android/app/NotificationChannel");
+    jmethodID chCtor = Method(e, chc, "<init>", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V");
+    jmethodID create = Method(e, nmc, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V");
+    if (!chCtor || !create) return false;
+    jobject ch = e->NewObject(chc, chCtor, JavaString(e, n.channel), JavaString(e, n.channelName), (jint)3 /* IMPORTANCE_DEFAULT */);
+    if (TakeException(e) || !ch) return false;
+    e->CallVoidMethod(nm, create, ch);
+    if (TakeException(e)) return false;
+    // The tap: PendingIntent.getActivity(context, requestCode per id, intent, UPDATE_CURRENT | IMMUTABLE).
+    jobject open = OpenAppIntent(e, act, n);
+    jclass pic = Class(e, "android/app/PendingIntent");
+    jmethodID getAct = StaticMethod(e, pic, "getActivity", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
+    if (!open || !getAct) return false;
+    // A request code per id (the engine's string hash): one PendingIntent per notification, so each keeps its own extras.
+    const std::uint64_t h = okay::StringId::HashOf(n.id);
+    jobject pi = e->CallStaticObjectMethod(pic, getAct, act, (jint)(h & 0x7fffffff), open, (jint)(0x08000000 | 0x04000000));
+    if (TakeException(e) || !pi) return false;
+    // new Notification.Builder(context, channel).setSmallIcon(...).setContentTitle(...).setContentText(...)
+    //     .setAutoCancel(true).setContentIntent(pi).build()
+    jclass bc = Class(e, "android/app/Notification$Builder");
+    jmethodID bCtor = Method(e, bc, "<init>", "(Landroid/content/Context;Ljava/lang/String;)V");
+    const char* bs = "Landroid/app/Notification$Builder;";
+    jmethodID icon = Method(e, bc, "setSmallIcon", (std::string("(I)") + bs).c_str());
+    jmethodID title = Method(e, bc, "setContentTitle", (std::string("(Ljava/lang/CharSequence;)") + bs).c_str());
+    jmethodID text = Method(e, bc, "setContentText", (std::string("(Ljava/lang/CharSequence;)") + bs).c_str());
+    jmethodID autoCancel = Method(e, bc, "setAutoCancel", (std::string("(Z)") + bs).c_str());
+    jmethodID content = Method(e, bc, "setContentIntent", (std::string("(Landroid/app/PendingIntent;)") + bs).c_str());
+    jmethodID build = Method(e, bc, "build", "()Landroid/app/Notification;");
+    if (!bCtor || !icon || !title || !text || !autoCancel || !content || !build) return false;
+    jobject b = e->NewObject(bc, bCtor, act, JavaString(e, n.channel));
+    if (TakeException(e) || !b) return false;
+    e->CallObjectMethod(b, icon, (jint)IconFor(e, act));
+    if (!n.title.empty()) e->CallObjectMethod(b, title, JavaString(e, n.title));
+    if (!n.body.empty()) e->CallObjectMethod(b, text, JavaString(e, n.body));
+    e->CallObjectMethod(b, autoCancel, (jboolean)JNI_TRUE);
+    e->CallObjectMethod(b, content, pi);
+    if (TakeException(e)) return false;
+    jobject note = e->CallObjectMethod(b, build);
+    if (TakeException(e) || !note) return false;
+    jmethodID notify = Method(e, nmc, "notify", "(Ljava/lang/String;ILandroid/app/Notification;)V");
+    if (!notify) return false;
+    e->CallVoidMethod(nm, notify, JavaString(e, n.id), (jint)0, note);
+    return !TakeException(e);
+}
+
+bool CancelNotification(const std::string& id) {
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    jobject act = Activity();
+    LocalFrame frame(e);
+    if (!e || !act || !frame.ok) return false;
+    jobject nm = SystemService(e, act, "notification");
+    jmethodID cancel = nm ? Method(e, e->GetObjectClass(nm), "cancel", "(Ljava/lang/String;I)V") : nullptr;
+    if (!cancel) return false;
+    e->CallVoidMethod(nm, cancel, JavaString(e, id), (jint)0);
+    return !TakeException(e);
+}
+
+bool OpenUrl(const std::string& url) {
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    jobject act = Activity();
+    LocalFrame frame(e);
+    if (!e || !act || !frame.ok) return false;
+    jclass uc = Class(e, "android/net/Uri");
+    jmethodID parse = StaticMethod(e, uc, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+    jclass ic = Class(e, "android/content/Intent");
+    jmethodID ctor = Method(e, ic, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V");
+    jmethodID start = Method(e, e->GetObjectClass(act), "startActivity", "(Landroid/content/Intent;)V");
+    if (!parse || !ctor || !start) return false;
+    jobject uri = e->CallStaticObjectMethod(uc, parse, JavaString(e, url));
+    if (TakeException(e) || !uri) return false;
+    jobject it = e->NewObject(ic, ctor, e->NewStringUTF("android.intent.action.VIEW"), uri);
+    if (TakeException(e) || !it) return false;
+    e->CallVoidMethod(act, start, it);
+    return !TakeException(e);   // ActivityNotFoundException: nothing on the phone opens it
+}
+
+bool TakeLaunchNotification(std::string& id, std::string& payload) {
+    id.clear(); payload.clear();
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    jobject act = Activity();
+    LocalFrame frame(e);
+    if (!e || !act || !frame.ok) return false;
+    jmethodID gi = Method(e, e->GetObjectClass(act), "getIntent", "()Landroid/content/Intent;");
+    jobject it = gi ? e->CallObjectMethod(act, gi) : nullptr;
+    if (TakeException(e) || !it) return false;
+    jclass ic = e->GetObjectClass(it);
+    jmethodID get = Method(e, ic, "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;");
+    jmethodID rm = Method(e, ic, "removeExtra", "(Ljava/lang/String;)V");
+    if (!get || !rm) return false;
+    jstring kId = e->NewStringUTF(kExtraId), kPayload = e->NewStringUTF(kExtraPayload);
+    jstring vId = (jstring)e->CallObjectMethod(it, get, kId);
+    jstring vPayload = (jstring)e->CallObjectMethod(it, get, kPayload);
+    if (TakeException(e) || !vId) return false;   // not started from one of our notifications
+    id = StringUtf8(e, vId);
+    payload = StringUtf8(e, vPayload);
+    e->CallVoidMethod(it, rm, kId);   // once: a later resume of the same activity does not deliver it again
+    e->CallVoidMethod(it, rm, kPayload);
+    TakeException(e);
+    return true;
 }
 
 } // namespace okay::android::jni

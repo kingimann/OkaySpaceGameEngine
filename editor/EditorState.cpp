@@ -24,7 +24,6 @@
 #include <fstream>
 #include <sstream>
 #include "../shared/ProjectCreate.hpp"
-#include "../shared/FileDialog.hpp"      // CancelBuiltin: scene rebuilds drop queued built-in dialogs (#732)
 
 namespace {
 // Every new 3D primitive ships with a collider fitted to its mesh, so
@@ -139,7 +138,7 @@ SelectionRef EditorState::CaptureSelection() const {
 // selection). Every object is rebuilt, so the pointers change and the GUIDs carry the selection across.
 bool EditorState::ApplySceneText(const std::string& text, const SelectionRef& sel) {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
-    okay::filedialog::CancelBuiltin();   // every object is rebuilt; a queued dialog may hold one of its pointers (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // every object is rebuilt; a queued dialog may hold one of its pointers (#732)
     const SelectionRef want = sel.valid ? sel : CaptureSelection();
     StopNetwork();
     if (!SceneSerializer::Deserialize(m_scene, text)) return false;   // all or nothing: the scene is as it was
@@ -297,7 +296,7 @@ bool EditorState::Undo() {
     if (m_playing) return false;
     // The step's objects go away: a built-in dialog queued earlier would write through a
     // pointer into them on accept (#732). The same for Redo and Load.
-    okay::filedialog::CancelBuiltin();
+    if (onObjectsRebuilt) onObjectsRebuilt();
     ++m_undoSerial;
     SyncHistory();
     if (!m_stack->CanUndo()) return false;
@@ -306,7 +305,7 @@ bool EditorState::Undo() {
 
 bool EditorState::Redo() {
     if (m_playing) return false;
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer into the rebuilt scene (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer into the rebuilt scene (#732)
     ++m_undoSerial;
     SyncHistory();
     if (!m_stack->CanRedo()) return false;
@@ -505,7 +504,7 @@ GameObject* EditorState::GroupSelected(const std::string& name) {
 void EditorState::DeleteSelected() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (m_multi.empty() && !m_selected) return;
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer to a deleted object (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer to a deleted object (#732)
     PushUndo();
     // Delete the whole selection (multi-select), not just the primary object.
     std::vector<GameObject*> targets = m_multi.empty() ? std::vector<GameObject*>{m_selected} : m_multi;
@@ -544,7 +543,7 @@ void EditorState::NewScene() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (m_playing) Stop();
     StopNetwork();
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer into the cleared scene (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer into the cleared scene (#732)
     m_scene.Clear();
     m_scene.SetName("Untitled");
     // New scenes use the Improved physics (stacks stand, bodies sleep together, fast bodies stop at walls); a scene loaded
@@ -1034,7 +1033,7 @@ bool EditorState::Load(const std::string& path, std::string* error) {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (m_playing) Stop();
     StopNetwork();
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer into the replaced scene (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer into the replaced scene (#732)
     if (!SceneSerializer::LoadFromFile(m_scene, path, error)) return false;   // all or nothing: the scene is as it was
     m_path = path;
     if (const int v = SceneViewFor(m_scene); v >= 0) view3D = (v == 1);   // open the scene in the view it is made for
@@ -1182,7 +1181,7 @@ void EditorState::Play() {
 void EditorState::Stop() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (!m_playing) return;
-    okay::filedialog::CancelBuiltin();   // the deserialize below rebuilds every object (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // the deserialize below rebuilds every object (#732)
     m_playing = false;
     m_scene.UseFixedStepPhysics(false);
     m_loop.BeginSession();   // unpause, clear quit and any script's time scale, so the next Play starts clean

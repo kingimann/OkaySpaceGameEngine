@@ -1364,7 +1364,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Parts:**
   - 32.3.1 Colour vision maths (#574) - `Graphics/ColorVision` - simulate and correct for protanopia, deuteranopia, tritanopia, achromatopsia on colours and images; a colour-vision-safe palette; contrast checks
   - 32.3.2 Accessibility settings (#574) - `Core/AccessibilitySettings` - `colorblind` mode and strength, high contrast, text scale, reduce motion and flashing, subtitles, hold-to-toggle and aim assist, saved in Prefs, with change listeners; those rows are on the Settings screen (12.8.4). Screen-reader hints still have no reader and no control
-  - 32.3.3 Colour filter - `Graphics/ColorVision`, `player/main.cpp` - the rendered 3D frame of every renderer and the flat colours and text of the screen UI are daltonized (protanopia, deuteranopia, tritanopia); UI images are not; the editor has no preview
+  - 32.3.3 Colour filter - `Graphics/ColorVision`, `player/PlayerRun.cpp` - the rendered 3D frame of every renderer and the flat colours and text of the screen UI are daltonized (protanopia, deuteranopia, tritanopia); UI images are not; the editor has no preview
 - **Code:** `Graphics/ColorVision`, `Core/AccessibilitySettings`
 - **API:** `SimulateColorblind`, `DaltonizeColor`, `Accessibility::FilterColor`, `TextColor`, `SetColorblind`
 - **Editor:** none

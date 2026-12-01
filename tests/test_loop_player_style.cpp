@@ -1,6 +1,6 @@
 // 1.1 The safety net for moving the windowed player (and the editor's Play loop) onto GameLoop.
 //
-// player/main.cpp ran this every frame until the third pass, when it moved onto GameLoop exactly as the
+// player/PlayerRun.cpp ran this every frame until the third pass, when it moved onto GameLoop exactly as the
 // "adopting" sketch in docs/engine/loop_and_time.md says (the editor's Play loop is still on it). The lines below
 // are the old per-frame code, kept here as the reference the new one is compared with, with the SDL timer
 // replaced by made-up frame times:
@@ -94,7 +94,7 @@ Trace Snap(int updates, float sceneDt, bool running) {
                  Time::FrameCount(), updates, sceneDt, running};
 }
 
-// ---- the player's loop, as it is in player/main.cpp ------------------------------------------------------------------------------------------
+// ---- the player's loop, as it is in player/PlayerRun.cpp ------------------------------------------------------------------------------------------
 // `pollute` = whether SmoothDelta sees the frames of an unfocused window (the player calls it on every frame).
 std::vector<Trace> RunPlayer(const Seq& seq, const Cfg& cfg, bool pollute = true) {
     Fresh();
@@ -354,7 +354,7 @@ int main() {
                 p.push_back(Snap(updates, sceneDt, true));
             }
         }
-        // the new one, as player/main.cpp does it
+        // the new one, as player/PlayerRun.cpp does it
         std::vector<Trace> l;
         {
             Fresh();

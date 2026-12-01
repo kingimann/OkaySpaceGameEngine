@@ -1023,6 +1023,9 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "ProjectList.hpp"        // okayproj::Normalized / IsSameOrInside / RootOfScene / SceneIn: the launcher's project rules (includes ProjectDelete.hpp)
 #include "WebRun.hpp"             // Build Settings > Web: the web build's size and the local Run in browser server
 #include "AutomationEditor.hpp"   // View > Automation Link: the automation commands for okay mcp, on this editor's state
+#if defined(OKAY_HAVE_CLI_PANEL)
+namespace okaycli { void AddAutomationCommands(okay::automation::Registry& r); }   // tools/okay-cli/AutomationCli.cpp
+#endif
 #include "AutomationOps.hpp"      // every menu item as an automation op (op.<id>), run here through the code below
 #include "MenuActions.hpp"        // the menus' scene actions (Edit, GameObject, the Hierarchy menus), shared with the ops
 #include "LaunchFile.hpp"         // open a file with the system's program, in a text editor, or show it in the file manager (no shell)
@@ -2510,10 +2513,8 @@ static void EmptyState(const char* glyph, const char* title, const char* hint = 
     centered(title, ImVec4(0.66f, 0.68f, 0.72f, 1.0f), 1.0f);
     if (hint) { ImGui::Spacing(); centered(hint, ImVec4(0.46f, 0.47f, 0.51f, 1.0f), 1.0f); }
 }
-bool g_autosave = true;          // recovery-folder autosave (File > Autosave)
-float  g_docAutosaveSec = 30.0f;     // seconds between recovery copies (graphs, scripts, scene)
-bool   g_autosaveToFile = false;     // also overwrite the real file (off unless chosen)
-double g_autosaveStamp = 0.0;    // time of the last successful autosave (for UI)
+okay::editor::autosave::Settings g_autosaveCfg;   // File > Autosave: on, the interval, also save the real file (editor/AutosaveModel.hpp)
+static okay::editor::autosave::Model& TheAutosave();   // the model behind it (below, with the recovery question)
 std::string g_recoverPath;       // a newer ".autosave" found on load (recovery prompt)
 std::uint64_t g_lastSavedAt = 0;        // okay::platform::TicksMs() of the last successful scene save (0 = none this session)
 bool g_quitRequested = false;    // quit pending (may prompt to save first)
@@ -2626,8 +2627,7 @@ void LoadSettings() {
         else if (k == "uisubdivy") g_uiSubdivY = (v < 1 ? 1 : (v > 32 ? 32 : v));
         else if (k == "sidetabs") g_sideTabs = (v < 0 || v > 2) ? 0 : v;
         else if (ApplySideAnchorSetting(k)) {}
-        else if (k == "docautosave") g_docAutosaveSec = (float)(v < 5 ? 5 : (v > 600 ? 600 : v));
-        else if (k == "autosavetofile") g_autosaveToFile = (v != 0);
+        else if (g_autosaveCfg.Apply(k, v)) {}   // docautosave, autosavetofile
         else if (k == "consolecollapse") g_consoleCollapse = (v != 0);
         else if (ApplyPanelOpenSetting(k, v)) {}   // which panels (tabs) were open when the editor was last used
         else if (oked::AdvancedOpen().Apply(k, v)) {}   // which parts' Advanced sections are open (InspectorModel.hpp)
@@ -2689,8 +2689,7 @@ void SaveSettings() {
       << "uisubdivy " << g_uiSubdivY << "\n"
       << "sidetabs " << g_sideTabs << "\n"
       << SideAnchorSettingLine()
-      << "docautosave " << (int)(g_docAutosaveSec + 0.5f) << "\n"
-      << "autosavetofile " << (g_autosaveToFile ? 1 : 0) << "\n"
+      << g_autosaveCfg.Write()
       << "consolecollapse " << (g_consoleCollapse ? 1 : 0) << "\n"
       << PanelOpenSettingLines();
     okayproj::WriteTextAtomic(EditorFile("okay_settings.txt"), f.str());   // whole or not at all: a crash never leaves a cut-off file
@@ -6210,17 +6209,17 @@ static void DrawExampleMenuItems(EditorState& ed) {
 }
 
 static void DrawAutosaveMenuItems() {
-    ImGui::MenuItem("Enabled", nullptr, &g_autosave);
+    ImGui::MenuItem("Enabled", nullptr, &g_autosaveCfg.enabled);
     ImGui::SetNextItemWidth(150);
-    if (ImGui::SliderFloat("Interval (s)", &g_docAutosaveSec, 5.0f, 300.0f, "%.0f")) SaveSettings();
-    if (g_autosaveStamp > 0.0)
+    if (ImGui::SliderFloat("Interval (s)", &g_autosaveCfg.intervalSec, 5.0f, 300.0f, "%.0f")) SaveSettings();
+    if (TheAutosave().LastAutosave() > 0.0)
         ImGui::TextDisabled("Last autosave: %.0fs ago",
-                            okay::platform::TicksMs() / 1000.0 - g_autosaveStamp);
+                            okay::platform::TicksMs() / 1000.0 - TheAutosave().LastAutosave());
     ImGui::TextDisabled("Unsaved graphs, scripts and the scene go to the");
     ImGui::TextDisabled("recovery folder. Real files stay as you saved them.");
     ImGui::TextDisabled("A leftover <scene>.autosave is still offered on open");
     ImGui::TextDisabled("when it is newer than the scene. New ones are not written.");
-    if (ImGui::MenuItem("Also save the real file", nullptr, &g_autosaveToFile)) SaveSettings();
+    if (ImGui::MenuItem("Also save the real file", nullptr, &g_autosaveCfg.alsoSaveRealFile)) SaveSettings();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: recovery copies only. On: also overwrite the file you saved.");
 }
 
@@ -43253,19 +43252,13 @@ static std::string EditorDataDir(const char* name, const char* oldName) {
     if (!fs::exists(dir, ec) && fs::is_directory(oldName, ec)) fs::copy(oldName, dir, fs::copy_options::recursive, ec);
     return dir.u8string();
 }
-static okay::RecoveryManager& DocRecovery() {
-    static okay::RecoveryManager* r = nullptr;
-    if (!r) {
-        okay::RecoveryManager::Config cfg;
-        cfg.directory = EditorDataDir("Recovery", "okay_recovery");
-        cfg.baseName = "editor";
-        cfg.intervalSeconds = 30.0f;
-        cfg.slots = 3;
-        r = new okay::RecoveryManager(cfg);
-    }
-    return *r;
+// Autosave and the recovery copies (editor/AutosaveModel.hpp, okay_editor_core): made on first use, in the editor's
+// Recovery folder. Its offers are read once at start, one per crashed session.
+static okay::editor::autosave::Model& TheAutosave() {
+    static okay::editor::autosave::Model* m = nullptr;
+    if (!m) m = new okay::editor::autosave::Model(okay::editor::autosave::DefaultConfig(EditorDataDir("Recovery", "okay_recovery")));
+    return *m;
 }
-static std::vector<okay::editor::docrec::Offer> g_docRecover;   // read once at start (MakeOffers), one per crashed session
 static bool g_docCompare = false;
 static std::vector<std::string> g_docCompareRows;              // read when Compare is pressed, not every frame
 static std::string g_docRestoreError;                          // why the last Restore did not finish (the copy is kept)
@@ -43542,7 +43535,7 @@ static void DrawActionPrompt(EditorState& ed) {
     ImGui::EndPopup();
 }
 // Restore puts each recovered buffer back where it belongs (editor/DocRecovery.hpp routes them and collects failures).
-static okay::editor::docrec::RestoreOutcome ApplyRecoveredBundle(EditorState& ed, const std::vector<okay::editor::docrec::Buffer>& docs) {
+static okay::editor::docrec::RestoreOutcome ApplyRecoveredBundle(EditorState& ed) {
     okay::editor::docrec::RestoreSinks to;
     bool graphs = false;
     to.graph = [&graphs](const okay::editor::docrec::Buffer& b, std::string&) {
@@ -43556,11 +43549,7 @@ static okay::editor::docrec::RestoreOutcome ApplyRecoveredBundle(EditorState& ed
         ScriptEditorRestore(b.key, b.text);   // a tab with the recovered text, unsaved
         return true;
     };
-    to.scene = [&ed](const okay::editor::docrec::Buffer& b, std::string& err) {
-        const std::string keep = (b.key == "untitled-scene") ? std::string() : b.key;
-        return ed.LoadRecoveredText(b.text, keep, &err);
-    };
-    const okay::editor::docrec::RestoreOutcome r = okay::editor::docrec::ApplyBundle(docs, to);
+    const okay::editor::docrec::RestoreOutcome r = TheAutosave().RestoreFront(ed, to);   // the scene goes into `ed`
     if (graphs) g_showVisualScript = true;
     if (!r.Ok()) ConsoleLog("Some recovered work could not be restored (the recovery copy was kept):\n" + r.Describe(), 2);
     return r;
@@ -43572,12 +43561,12 @@ static bool DocRecoveryMayAsk(EditorState& ed, bool projectsAllowed) {
            !ProjectGateBusy() && !ed.isPlaying();
 }
 static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
-    if (g_docRecover.empty() || !DocRecoveryMayAsk(ed, projectsAllowed)) return;
+    if (TheAutosave().Offers().empty() || !DocRecoveryMayAsk(ed, projectsAllowed)) return;
     if (!okayed::modalguard::OpenModalWhenFree("Restore recovered work?")) return;   // after "Recover Autosave" is answered (DrawRecoveryPopup)
     ImGui::SetNextWindowSize(ImVec2(640, 0), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal("Restore recovered work?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    const okay::editor::docrec::Offer& o = g_docRecover.front();
+    const okay::editor::docrec::Offer& o = TheAutosave().Offers().front();
     const ImVec4 red(1, 0.5f, 0.45f, 1);
     ImGui::TextWrapped("The editor closed without a clean exit. A recovery copy from that session is still here.");
     ImGui::TextDisabled("%s", o.label.c_str());
@@ -43599,9 +43588,9 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     }
     ImGui::Spacing();
     auto finish = [](bool discard) {
-        if (discard && okay::editor::docrec::DiscardOffer(DocRecovery(), g_docRecover.front()) > 0)
+        if (!discard) TheAutosave().KeepFront();
+        else if (TheAutosave().DiscardFront() > 0)
             ConsoleLog("Couldn't delete every recovery file of that session (in the okay_recovery folder).", 1);
-        g_docRecover.erase(g_docRecover.begin());
         g_docCompare = false; g_docCompareRows.clear(); g_docRestoreError.clear();
         ImGui::CloseCurrentPopup();
     };
@@ -43609,7 +43598,7 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     bool restored = false;
     ImGui::BeginDisabled(!o.readable || tried);
     if (ImGui::Button("Restore", ImVec2(120, 0))) {
-        const okay::editor::docrec::RestoreOutcome r = ApplyRecoveredBundle(ed, o.docs);
+        const okay::editor::docrec::RestoreOutcome r = ApplyRecoveredBundle(ed);
         if (r.Ok()) restored = true;   // the copy is deleted below, once nothing here reads `o` any more
         else g_docRestoreError = r.Describe();
     }
@@ -44207,7 +44196,7 @@ static void UpdateCrashContext(EditorState& ed, bool slow) {
     okaycrash::ctx::SetUiBackend("okayui");
     // "Recovery copy": did this session write a recovery autosave (the recovery folder), or does the scene have an older-style .autosave beside it?
     std::error_code ec;
-    const bool recovered = DocRecovery().AutosaveCount() > 0 || (!ed.path().empty() && std::filesystem::exists(ed.path() + ".autosave", ec));
+    const bool recovered = TheAutosave().Recovery().AutosaveCount() > 0 || (!ed.path().empty() && std::filesystem::exists(ed.path() + ".autosave", ec));
     okaycrash::ctx::SetAutosave(recovered ? 1 : 0);
 }
 
@@ -44291,6 +44280,11 @@ int main(int argc, char** argv) {
     if (int code = okay::restart::DispatchHelper(argc, argv); code >= 0) return code;
     if (int code = okay::selfupdate::SelfCheck(argc, argv, OKAY_ENGINE_VERSION); code >= 0) return code;   // `--okay-selfcheck <v>`: the updater asks the new file who it is
     okay::restart::RememberArguments(argc, argv);
+    // The editor model (okay_editor_core) knows nothing of file dialogs or the okay command line: the editor hands it both.
+    okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
+#if defined(OKAY_HAVE_CLI_PANEL)
+    oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
+#endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program
     okay::ownswitches::Startup();   // View > Rendering & Performance > Experimental (same file as the launcher's Settings page): set the variables before anything reads them
@@ -44864,35 +44858,25 @@ int main(int argc, char** argv) {
     bool running = true;
     std::string lastTitle;
     std::uint64_t last = okay::platform::PerfCounter();
-    DocRecovery().SetInterval(g_docAutosaveSec);
-    DocRecovery().SetEnabled(true);
-    DocRecovery().SetProvider([&](std::string& payload, std::string& label) {
-        std::vector<okay::editor::docrec::Buffer> docs;
-        okay::editor::vsed::VsCollectUnsaved(docs);
-        for (const auto& kt : ScriptEditorUnsavedTexts()) {
-            okay::editor::docrec::Buffer b;
-            b.kind = "script";
-            b.key = kt.first;
-            b.text = kt.second;
-            docs.push_back(std::move(b));
-        }
-        for (const auto& c : okay::editor::docrec::ClosedStack()) {
-            if (c.kind != "script") continue;
-            docs.push_back({"closed-script", c.key, c.text});   // "closed" alone is a closed graph (VsCollectUnsaved)
-        }
-        if (ed.dirty && !ed.isPlaying() && !ed.InPrefabMode()) {   // (a prefab being edited has no recovery copy; its Save is explicit)
-            okay::editor::docrec::Buffer b;
-            b.kind = "scene";
-            b.key = ed.path().empty() ? "untitled-scene" : ed.path();
-            b.text = SceneSerializer::Serialize(ed.scene());
-            docs.push_back(std::move(b));
-        }
-        if (docs.empty()) return false;
-        payload = okay::editor::docrec::EncodeBundle(docs);
-        label = std::to_string(docs.size()) + " unsaved";
-        return true;
-    });
-    if (DocRecovery().StartSession()) g_docRecover = okay::editor::docrec::MakeOffers(DocRecovery(), DocRecovery().FindRecoverable());
+    {   // Autosave (editor/AutosaveModel.hpp): the model writes the unsaved scene; the editor adds its graphs and scripts,
+        // saves the real files when "Also save the real file" is on, and says what is unsaved.
+        okay::editor::autosave::Model& as = TheAutosave();
+        as.hooks.collectDocs = [](std::vector<okay::editor::docrec::Buffer>& docs) {
+            okay::editor::vsed::VsCollectUnsaved(docs);
+            for (const auto& kt : ScriptEditorUnsavedTexts()) docs.push_back({"script", kt.first, kt.second});
+            for (const auto& c : okay::editor::docrec::ClosedStack()) {
+                if (c.kind != "script") continue;
+                docs.push_back({"closed-script", c.key, c.text});   // "closed" alone is a closed graph (VsCollectUnsaved)
+            }
+        };
+        as.hooks.saveRealFiles = [&ed] {
+            okay::editor::vsed::VsSaveAllTabs(ed.projectDir());
+            ScriptEditorSaveAll(true);   // the changed tabs that have a file
+            if (ed.dirty && !ed.isPlaying() && !ed.InPrefabMode() && !ed.path().empty()) SaveSceneTo(ed, ed.path());
+        };
+        as.hooks.anyUnsaved = [&ed] { return AnyUnsavedWork(ed); };
+        as.Start(ed);
+    }
 #ifdef OKAY_ENABLE_TEST_HOOKS
     okay::testhooks::Runner testHooks;
     testHooks.Start(plat, winSeam->Id());
@@ -45025,7 +45009,7 @@ int main(int argc, char** argv) {
                 g_quitRequested = true;
             if (e.type == EvT::WindowFocusLost) {
                 if (ed.isPlaying()) g_gameCursorReleased = true;   // alt-tab: never leave the pointer trapped
-                if (g_autosave) DocRecovery().Autosave();
+                TheAutosave().FocusLost(g_autosaveCfg);
             }
             // Route typed characters to the playing game's UI input fields (but not
             // while an ImGui field — inspector/markup box — is capturing text).
@@ -45523,29 +45507,11 @@ int main(int argc, char** argv) {
 
         // Recovery copies of dirty graphs, scripts and the scene. The real files
         // are overwritten only when "Also save the real file" is on.
-        DocRecovery().SetInterval(g_docAutosaveSec);
-        DocRecovery().SetEnabled(g_autosave);
-        if (g_autosave && DocRecovery().Tick(dt)) {
-            g_autosaveStamp = okay::platform::TicksMs() / 1000.0;
-            if (g_autosaveToFile) {
-                okay::editor::vsed::VsSaveAllTabs(ed.projectDir());
-                ScriptEditorSaveAll(true);   // the changed tabs that have a file
-                if (ed.dirty && !ed.isPlaying() && !ed.InPrefabMode() && !ed.path().empty()) SaveSceneTo(ed, ed.path());
-            }
-        }
-        // The unsaved-work check serializes the whole scene and hashes it whenever the dirty flag is
-        // down (the normal state while playing or after a save), so paying it every frame costs real
-        // frame time on large scenes. Like the prefab bar's forgotten-edit sweep, run it every 20th
-        // frame: autosave writes are interval-gated anyway, and clearing stale recovery copies a
-        // third of a second later is invisible. OnSaved() then fires only when work actually went
-        // from unsaved to saved, instead of touching the file system on every clean frame.
-        static int s_unsavedTick = 0;
-        static bool s_hadUnsaved = true;   // assume unsaved, so a clean session still clears old copies once
-        if ((s_unsavedTick++ % 20) == 0) {
-            const bool unsaved = AnyUnsavedWork(ed);
-            if (s_hadUnsaved && !unsaved) DocRecovery().OnSaved();
-            s_hadUnsaved = unsaved;
-        }
+        TheAutosave().Tick(dt, okay::platform::TicksMs() / 1000.0, g_autosaveCfg);
+        // The unsaved-work check serializes the whole scene and hashes it whenever the dirty flag is down (the normal state
+        // while playing or after a save), so the model runs it every 20th frame; when work went from unsaved to saved the
+        // recovery copies are dropped.
+        TheAutosave().UnsavedCheck();
         SyncProjectFiles(ed);   // project + build settings follow their edits to disk
 
         // Pump audio while playing through the shared feed (the player uses the same one): it tops the queue up to a
@@ -46618,7 +46584,7 @@ int main(int argc, char** argv) {
         if (updater::pendingQuit) running = false; // auto-update relaunched
     }
     if (okay::MemoryReportWanted()) okay::EmitMemoryReport("[memory] editor at exit");   // before anything is freed
-    DocRecovery().EndSession(true);   // clean exit: the user saved or chose not to
+    TheAutosave().End(true);   // clean exit: the user saved or chose not to
     FinishFrozenTick();   // quitting while frozen at a breakpoint: let that frame end first
     SyncProjectFiles(ed, true);   // the project's settings and build settings are never lost with the window
     SaveDockLayout(true); SaveSettings();   // the panel layout and the open panels, for the next start

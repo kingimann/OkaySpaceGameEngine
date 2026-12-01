@@ -248,6 +248,15 @@ int main() {
         CHECK(s.kind == ConsoleSource::Kind::Asset && s.path == "Assets/Level1.okayscene" && s.line == 12 && s.column == 0);
         s = ParseConsoleSource("error in script.okayscript:12:5: unexpected token");
         CHECK(s.path == "script.okayscript" && s.line == 12 && s.column == 5);
+        // The OkayScript VM's own error lines: a script source with the line and column (the player's error list shows them).
+        s = ParseConsoleSource("OkayScript: line 3, column 5: unexpected token ')'");
+        CHECK(s.kind == ConsoleSource::Kind::Script && s.line == 3 && s.column == 5);
+        s = ParseConsoleSource("OkayScript update(): line 12: no function 'boom'");
+        CHECK(s.kind == ConsoleSource::Kind::Script && s.line == 12 && s.column == 0);
+        s = ParseConsoleSource("OkayScript: the file is empty");
+        CHECK(s.kind == ConsoleSource::Kind::None);
+        s = ParseConsoleSource("not a script: line 4: words");
+        CHECK(s.kind == ConsoleSource::Kind::None);
         s = ParseConsoleSource("(see level.okayscene:7).");
         CHECK(s.path == "level.okayscene" && s.line == 7);
         s = ParseConsoleSource("C:\\proj\\src\\main.cpp:77: error: oops");

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "CommandTable.hpp"
+#include "ProjectCreate.hpp"   // shared/: okayproj::MainScene, the scene a project starts on
 
 namespace okaycli {
 
@@ -44,9 +45,8 @@ std::string HelpText(const std::string& command);
 /// The project folder that holds `start` (a folder or a file in it): the nearest folder upward with project.okayproj,
 /// else the nearest with an Assets folder. "" when there is none.
 std::string FindProjectRoot(const std::string& start);
-/// The scene a project starts on: the first ticked scene of .okay/scene_build.txt, else the first .okayscene in Assets
-/// (by name). "" when the project has no scene.
-std::string MainScene(const std::string& projectRoot);
+/// The scene a project starts on: okayproj::MainScene (shared/ProjectCreate.hpp), shared with the player.
+using okayproj::MainScene;
 
 /// Make an empty project at `root` (folders, project.okayproj stamped with this engine version, one empty scene named
 /// after the folder) without the editor. False with a plain reason; nothing is left behind on failure.

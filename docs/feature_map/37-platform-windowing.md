@@ -2,7 +2,7 @@
 
 How the engine meets the operating system. `engine/include/okay/Platform/*` is NOT a windowing layer: it holds the online-service
 clients (accounts, friends, chat, Steam, PlayFab) and two OS helpers (`NativeHttp`, `GameIpc`). The window, DPI, focus, file dialog
-and web shims live in the host programs (`player/main.cpp`, `editor/main.cpp`, `launcher/main.cpp`, over `okay::platform`) plus `Core/DisplaySettings`,
+and web shims live in the host programs (`player/PlayerRun.cpp`, `editor/main.cpp`, `launcher/main.cpp`, over `okay::platform`) plus `Core/DisplaySettings`,
 `Core/Application`, `Input/Cursor` and `Graphics/TtfFont`. No engine window, DPI or thread API exists. Games copy and paste text through `Core/Clipboard` (`okay::platform` in the player and editor Play mode, a memory clipboard in tests). 37.9 maps the
 online clients, which area 17 also describes. Nothing here is in an open PR.
 
@@ -12,14 +12,14 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 - **System:** Display Settings
 - **What:** The game player creates its window through `okay::platform` (size, resizable, borderless, fullscreen, start maximized, minimum size, icon, hidden until the splash is ready), is per-monitor DPI aware on Windows, and applies the Settings screen's monitor, display mode, resolution, refresh rate, vsync and quality. A shared helper (`shared/PlatformDisplays.cpp`) lists monitors and modes for the player and the editor.
 - **Parts:**
-  - 37.1.1 Window creation - `player/main.cpp` - flags, centered position, minimum size, window icon PNG, hidden-then-reveal to avoid a black flash, optional boot splash
-  - 37.1.2 High DPI - `player/main.cpp`, `editor/main.cpp` - `Backend::SetPerMonitorDpiAware`, `WindowDesc::highDpi`; the editor scales its Game view by `DisplayFramebufferScale`
+  - 37.1.1 Window creation - `player/PlayerRun.cpp` - flags, centered position, minimum size, window icon PNG, hidden-then-reveal to avoid a black flash, optional boot splash
+  - 37.1.2 High DPI - `player/PlayerRun.cpp`, `editor/main.cpp` - `Backend::SetPerMonitorDpiAware`, `WindowDesc::highDpi`; the editor scales its Game view by `DisplayFramebufferScale`
   - 37.1.3 Fullscreen, vsync and quality settings - `Core/DisplaySettings` - Prefs-backed window mode, resolution, refresh, monitor, `VSync`, `Quality`; hosts re-apply when `Generation()` moves; the player also toggles on Alt+Enter and F11 when Build Settings allows
   - 37.1.4 Build Settings window options - `editor/main.cpp` - run in background, mute when unfocused, fullscreen toggle, start maximized, minimum size, company and save-to-user-folder, read by the player from its config
   - 37.1.5 Console host loop - `Core/Application` - the terminal game loop (`Application::Run`) with console renderer, frame pacing and quit-on-Q; used by tests and headless demos
-  - 37.1.6 GPU preference - `player/main.cpp` - on Windows exports NVIDIA Optimus and AMD flags so hybrid laptops use the discrete GPU
+  - 37.1.6 GPU preference - `player/PlayerRun.cpp` - on Windows exports NVIDIA Optimus and AMD flags so hybrid laptops use the discrete GPU
   - 37.1.7 Monitors, modes and the confirm clock - `Core/DisplayModes`, `shared/PlatformDisplays.cpp` (through `okay::platform`; was `shared/SdlDisplays.cpp`) - list, filter and fall back; Apply then "Keep these settings?" for 10 seconds, restored on the next launch if the question was never answered
-- **Code:** `player/main.cpp`, `editor/main.cpp`, `launcher/main.cpp`, `Core/DisplaySettings`, `Core/DisplayModes`, `shared/PlatformDisplays.hpp`, `shared/PlatformDisplays.cpp`, `Core/Application`
+- **Code:** `player/PlayerRun.cpp`, `editor/main.cpp`, `launcher/main.cpp`, `Core/DisplaySettings`, `Core/DisplayModes`, `shared/PlatformDisplays.hpp`, `shared/PlatformDisplays.cpp`, `Core/Application`
 - **API:** `DisplaySettings::SetMode`, `SetMonitorName`, `SetResolution`, `SetRefreshHz`, `BeginTrial`, `ResolveSaved`, `platformdisplay::ListMonitors`, `platformdisplay::Apply`, script `set_display_mode`, `set_monitor`, `begin_display_confirm`
 - **Editor:** Build Settings (window and presentation options); the Settings screen in play uses the same helper on the editor window
 - **Docs:** `docs/engine/display_settings.md`, `docs/release/packaging.md`, `docs/platform/web_mobile.md`
@@ -35,11 +35,11 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 - **System:** Platform Layer
 - **What:** How the game behaves when the window loses focus (keep running or pause, mute audio, release a locked cursor), the OS text-input event for typing, and the clipboard games and scripts use to copy and paste text.
 - **Parts:**
-  - 37.2.1 Focus handling - `player/main.cpp` - `runInBackground`, `muteOnFocusLoss` (sets `AudioMixer::focusMuted`), focus loss releases a locked cursor until the next click
+  - 37.2.1 Focus handling - `player/PlayerRun.cpp` - `runInBackground`, `muteOnFocusLoss` (sets `AudioMixer::focusMuted`), focus loss releases a locked cursor until the next click
   - 37.2.2 Cursor lock and visibility - `Input/Cursor` - gameplay sets the wish, the player applies it with `okay::platform` relative mouse mode (see 8.4)
-  - 37.2.3 Text input - `player/main.cpp`, `Input/Input` - `Backend::StartTextInput` and `Input::FeedText` carry real typed characters (see 8.1)
-  - 37.2.4 Clipboard - `Core/Clipboard`, `shared/PlatformClipboard.hpp`, `player/main.cpp`, `editor/main.cpp` - `GetClipboardText` / `SetClipboardText`; the player and editor Play mode install the `okay::platform` clipboard; tests use the memory clipboard; a focused input field copies, cuts and pastes with Ctrl or Command; `get_clipboard_text` / `set_clipboard_text` and the visual-script nodes Get Clipboard Text and Set Clipboard Text. The editor's own copy buttons still call `ImGui::SetClipboardText` (Dear ImGui's names, served by OkayUI), and the node editors keep an internal clipboard for nodes
-- **Code:** `Core/Clipboard`, `shared/PlatformClipboard.hpp`, `player/main.cpp`, `editor/main.cpp`, `Components/UIInputField`, `Input/Cursor`
+  - 37.2.3 Text input - `player/PlayerRun.cpp`, `Input/Input` - `Backend::StartTextInput` and `Input::FeedText` carry real typed characters (see 8.1)
+  - 37.2.4 Clipboard - `Core/Clipboard`, `shared/PlatformClipboard.hpp`, `player/PlayerRun.cpp`, `editor/main.cpp` - `GetClipboardText` / `SetClipboardText`; the player and editor Play mode install the `okay::platform` clipboard; tests use the memory clipboard; a focused input field copies, cuts and pastes with Ctrl or Command; `get_clipboard_text` / `set_clipboard_text` and the visual-script nodes Get Clipboard Text and Set Clipboard Text. The editor's own copy buttons still call `ImGui::SetClipboardText` (Dear ImGui's names, served by OkayUI), and the node editors keep an internal clipboard for nodes
+- **Code:** `Core/Clipboard`, `shared/PlatformClipboard.hpp`, `player/PlayerRun.cpp`, `editor/main.cpp`, `Components/UIInputField`, `Input/Cursor`
 - **API:** `GetClipboardText`, `SetClipboardText`, `get_clipboard_text`, `set_clipboard_text`, `Cursor::Capture`, `AudioMixer::focusMuted`, `Input::TypedText`, Build Settings "run in background" and "mute when unfocused"
 - **Editor:** Build Settings; Play mode uses the same clipboard as a built game; Console panel Copy buttons
 - **Docs:** `docs/ui/in_game_ui.md` (text fields), `docs/scripting/scripting.md`, `docs/audio/audio.md` (mute when unfocused), `docs/engine/input.md`
@@ -94,10 +94,10 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 - **System:** Platform Layer
 - **What:** The same player compiles for the browser through Emscripten (frame callback loop, our own web backend; no SDL2 since 2026-11-27); Android and iOS are documented only with the old SDL2 templates, which no longer apply; platform differences are `#ifdef` blocks in the player.
 - **Parts:**
-  - 37.5.1 Web build - `scripts/build-web.sh`, `player/main.cpp` - `emscripten_set_main_loop`, no hidden window, no UDP networking in the browser; the game's files are packed beside the player by `scripts/web_package.py` (18.2), not baked in
+  - 37.5.1 Web build - `scripts/build-web.sh`, `player/PlayerRun.cpp` - `emscripten_set_main_loop`, no hidden window, no UDP networking in the browser; the game's files are packed beside the player by `scripts/web_package.py` (18.2), not baked in
   - 37.5.2 Mobile setup - `docs/platform/web_mobile.md` - the old SDL2 steps are gone; the shared mobile layer is 37.10 (Mobile), the Android backend lives in `platform/android/` and the iOS code in `platform/ios/` (other branches)
-  - 37.5.3 Touch feed - `player/main.cpp`, `editor/main.cpp` - the platform's `FingerDown` / `FingerMotion` / `FingerUp` events (web and Xbox UWP backends only) into `Input::FeedTouch` (see 8.4)
-- **Code:** `scripts/build-web.sh`, `player/main.cpp`, `docs/platform/web_mobile.md`
+  - 37.5.3 Touch feed - `player/PlayerRun.cpp`, `editor/main.cpp` - the platform's `FingerDown` / `FingerMotion` / `FingerUp` events (web and Xbox UWP backends only) into `Input::FeedTouch` (see 8.4)
+- **Code:** `scripts/build-web.sh`, `player/PlayerRun.cpp`, `docs/platform/web_mobile.md`
 - **API:** `scripts/build-web.sh <scene>`; `__EMSCRIPTEN__` blocks in the player
 - **Editor:** Build Settings export targets
 - **Docs:** `docs/platform/web_mobile.md`
@@ -152,10 +152,10 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
 - **System:** Platform Layer
 - **What:** Where per-user data goes: saves in the user's app folder (via `okay::platform`), launcher data under the OS config folder, and achievements in a folder shared by games and the launcher.
 - **Parts:**
-  - 37.8.1 Save folder - `player/main.cpp` - `Backend::PrefPath(company, app)` when "save to user folder" is on
+  - 37.8.1 Save folder - `player/PlayerRun.cpp` - `Backend::PrefPath(company, app)` when "save to user folder" is on
   - 37.8.2 Launcher config folder - `Platform/Account/AccountService` - `%APPDATA%/OkaySpace` on Windows, `$XDG_CONFIG_HOME` or `~/.config/OkaySpace` elsewhere; the IPC folder in 37.6 lives under it
   - 37.8.3 Achievements folder - `Platform/Achievements` - `%LOCALAPPDATA%\OkaySpace` on Windows, `~/.okayspace` elsewhere
-- **Code:** `player/main.cpp`, `Platform/Account/AccountService`, `Platform/Achievements`
+- **Code:** `player/PlayerRun.cpp`, `Platform/Account/AccountService`, `Platform/Achievements`
 - **API:** Build Settings "save to user folder", `company`; `okay::account::DefaultConfigDir`
 - **Editor:** Build Settings
 - **Docs:** `docs/engine/save_games.md`, `docs/release/packaging.md`
@@ -210,7 +210,7 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
   - 37.10.13 Visual Script and handler names - `editor/VisualScriptModel.hpp`, `engine/src/VisualScript/NodeGraph.cpp`, `engine/src/Scripting/OkayScriptVM.cpp` - event nodes On App Paused or Resumed, On Low Memory, On Device Button, On Permission Answered, On Screen Turned, On Safe Area Changed (Game Events > Device & App); the Device.* calls in Window & Display > Phone & Device and Vibration & Permissions; PascalCase handlers OnApplicationPause, OnLowMemory, OnDeviceButton, OnPermissionResult, OnOrientationChanged, OnSafeAreaChanged
   - 37.10.14 Build - `editor/BuildGame.cpp` (`MobileConfigLines`) - game.okayconfig gets the run-time Mobile lines (`WriteRuntimeSettings`: no ids, versions or keystore path in a shipped game)
   - 37.10.11 Project Settings page - `editor/MobileSettingsPanel.cpp` - Edit > Project Settings > Mobile draws every setting and lists the checks (errors and notes) as they change; saved with the project
-- **Code:** `engine/include/okay/Platform/Mobile.hpp`, `engine/include/okay/Platform/MobileSettings.hpp`, `engine/include/okay/Platform/MobilePower.hpp`, `engine/include/okay/Platform/Lifecycle.hpp`, `engine/include/okay/Platform/SuspendSave.hpp`, `engine/src/Platform/Mobile.cpp`, `engine/src/Platform/MobileSettings.cpp`, `engine/src/Platform/MobileScriptApi.cpp`, `engine/include/okay/Platform/Hardware.hpp`, `engine/include/okay/Core/Paths.hpp`, `player/main.cpp`, `editor/ProjectState.hpp`
+- **Code:** `engine/include/okay/Platform/Mobile.hpp`, `engine/include/okay/Platform/MobileSettings.hpp`, `engine/include/okay/Platform/MobilePower.hpp`, `engine/include/okay/Platform/Lifecycle.hpp`, `engine/include/okay/Platform/SuspendSave.hpp`, `engine/src/Platform/Mobile.cpp`, `engine/src/Platform/MobileSettings.cpp`, `engine/src/Platform/MobileScriptApi.cpp`, `engine/include/okay/Platform/Hardware.hpp`, `engine/include/okay/Core/Paths.hpp`, `player/PlayerRun.cpp`, `editor/ProjectState.hpp`
 - **API:** `okay::mobile::Vibrate`, `RequestPermission`, `GetPermission`, `LockOrientation`, `SetAllowedOrientations`, `CurrentSafeArea`, `Tier`, `Thermal`, `KeepScreenOn`, `OpenAppSettings`, `ShareText`, `SetServices`, `OnPlatformEvent`, `DecidePower`, `Validate`, `okay::platform::Lifecycle`, `AppRunState`, `hw::SetPlatformProbe`, `Paths::SetAssetReader`; script `Device.Vibrate(ms, strength)`, `Device.RequestPermission("camera")`, `on_permission_result(r)`
 - **Editor:** Edit > Project Settings > Mobile (`editor/MobileSettingsPanel.cpp`: every setting, with the checks shown as you type); View > Simulator (12.9.5): Permissions, Heat, power and tier, and Event log panels
 - **Docs:** `docs/platform/web_mobile.md`, `docs/engine/hardware_detection.md`

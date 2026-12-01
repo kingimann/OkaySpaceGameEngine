@@ -1654,16 +1654,21 @@ int main() {
     // Updates and the Versions page install them when the version list has them with a checksum; an older list without them is no error.
     {
         // OkayConsole.exe (the launcher's Console mode, owner 2026-11-30: "OkayConsole is missing") is the fourth, by the same rules.
-        const char* kTools[] = {"OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe"};
+        // okay.exe (the engine's command line, tools/okay-cli; owner 2026-12-01: the editor's "Connect to Claude" said "okay program: (not
+        // found)" on an updater-made install) is the fifth: the editor's Automation Link and Claude Code start `okay mcp` from Tools/.
+        const char* kTools[] = {"OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe", "okay.exe"};
         constexpr std::size_t kNumTools = sizeof(kTools) / sizeof(kTools[0]);
         CHECK(std::string(IndexName(Asset::Browser)) == kTools[0] && std::string(IndexName(Asset::ScriptEditor)) == kTools[1] &&
-              std::string(IndexName(Asset::VisualScript)) == kTools[2] && std::string(IndexName(Asset::Console)) == kTools[3]);
+              std::string(IndexName(Asset::VisualScript)) == kTools[2] && std::string(IndexName(Asset::Console)) == kTools[3] &&
+              std::string(IndexName(Asset::CommandLine)) == kTools[4]);
+        CHECK(DiskName(Asset::CommandLine) == kTools[4] && IsToolAsset(Asset::CommandLine) && IsSafeFileName(kTools[4]));
+        CHECK(okayupdater::ToolLabel(kTools[4]) == "the okay command line");
         CHECK(DiskName(Asset::Browser) == kTools[0] && DiskName(Asset::Console) == kTools[3] && IsToolAsset(Asset::VisualScript) &&
               IsToolAsset(Asset::Console) && !IsToolAsset(Asset::Player) && !IsToolAsset(Asset::Sdl));
         CHECK(std::size(kToolAssets) == kNumTools);
         for (std::size_t i = 0; i < kNumTools; ++i) CHECK(std::string(IndexName(kToolAssets[i])) == kTools[i]);
-        // `upTo`: how many of kTools the version lists (3 = a version made before OkayConsole shipped).
-        auto entryWithTools = [&](const std::string& ver, bool tools, const char* badShaFor = nullptr, std::size_t upTo = 4) {
+        // `upTo`: how many of kTools the version lists (3 = a version made before OkayConsole shipped, 4 = one made before okay.exe shipped).
+        auto entryWithTools = [&](const std::string& ver, bool tools, const char* badShaFor = nullptr, std::size_t upTo = 5) {
             std::string files = FileJson(ver, "OkayEngine.exe") + ", " + FileJson(ver, "OkaySpacePlayer.exe") + ", " + FileJson(ver, "OkaySpace.exe");
             if (tools)
                 for (std::size_t i = 0; i < upTo && i < kNumTools; ++i) {
@@ -1673,28 +1678,41 @@ int main() {
                 }
             return "{\"version\": \"" + ver + "\", \"channel\": \"latest\", \"date\": \"2026-11-28\", \"inBucket\": true, \"files\": {" + files + "}}";
         };
-        const Index withTools = ParseIndex(IndexJson({entryWithTools("2.910.0", true), entryWithTools("2.909.5", true, nullptr, 3),
-                                                      entryWithTools("2.909.0", false)}, "2.910.0", ""));
+        const Index withTools = ParseIndex(IndexJson({entryWithTools("2.910.0", true), entryWithTools("2.909.8", true, nullptr, 4),
+                                                      entryWithTools("2.909.5", true, nullptr, 3), entryWithTools("2.909.0", false)}, "2.910.0", ""));
         const Index oneBad = ParseIndex(IndexJson({entryWithTools("2.910.0", true, "OkaySpaceScriptEditor.exe")}, "2.910.0", ""));
-        CHECK(withTools.ok && withTools.Find("2.910.0") && withTools.Find("2.909.5") && withTools.Find("2.909.0") && oneBad.ok);
+        CHECK(withTools.ok && withTools.Find("2.910.0") && withTools.Find("2.909.8") && withTools.Find("2.909.5") && withTools.Find("2.909.0") && oneBad.ok);
 
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.909.0", false);
-        // None of the tools is there yet: all four are missing; a version without them cannot give them, one with them can.
+        // None of the tools is there yet: all five are missing; a version without them cannot give them, one with them can.
         CHECK(okayupdater::MissingTools(launcher).size() == kNumTools);
         CHECK(okayupdater::ToolsNotInVersion(withTools.Find("2.909.0"), launcher).size() == kNumTools);
         CHECK(okayupdater::ToolsNotInVersion(nullptr, launcher).size() == kNumTools);
         CHECK(okayupdater::ToolsNotInVersion(withTools.Find("2.910.0"), launcher).empty());
         {
+            const std::vector<std::string> notIn = okayupdater::ToolsNotInVersion(withTools.Find("2.909.8"), launcher);   // made before okay.exe
+            CHECK(notIn.size() == 1 && notIn[0] == "okay.exe");
+            CHECK(Has(okayupdater::NotInVersionSentence("2.909.8", notIn), "v2.909.8 doesn't include the okay command line"));
+            CHECK(Has(okayupdater::MissingToolsSentence("2.909.8", notIn), "Not in this install: the okay command line."));
+            // An update to it plans its four tools and no okay.exe (never an error); the Versions page installs it without okay.exe.
+            const std::vector<okayupdater::ToolDownload> four = okayupdater::PlanTools(withTools.Find("2.909.8"), launcher, false);
+            CHECK(four.size() == 4 && four[3].name == kTools[3]);
+            const InstallPlan ip8 = PlanInstall(withTools, "2.909.8", kBucket, fs::path(), false);
+            int tools8 = 0;
+            for (const PlanFile& f : ip8.files) { if (IsToolAsset(f.asset)) ++tools8; CHECK(f.asset != Asset::CommandLine); }
+            CHECK(ip8.ok && tools8 == 4);
+        }
+        {
             const std::vector<std::string> notIn = okayupdater::ToolsNotInVersion(withTools.Find("2.909.5"), launcher);   // made before OkayConsole
-            CHECK(notIn.size() == 1 && notIn[0] == "OkayConsole.exe");
+            CHECK(notIn.size() == 2 && notIn[0] == "OkayConsole.exe" && notIn[1] == "okay.exe");
             const std::string say = okayupdater::NotInVersionSentence("2.909.5", notIn);
             CHECK(Has(say, "v2.909.5 doesn't include OkayConsole") && Has(say, "newer test build"));
             CHECK(okayupdater::NotInVersionSentence("2.909.5", {}).empty() && okayupdater::MissingToolsSentence("2.909.5", {}).empty());
             const std::string note = okayupdater::MissingToolsSentence("2.909.5", {"OkayConsole.exe"});
             CHECK(Has(note, "Not in this install: OkayConsole.") && Has(note, "Repair downloads it") && Has(note, "newer test build"));
             CHECK(Has(okayupdater::MissingToolsSentence("2.909.5", {"OkaySpaceBrowser.exe", "OkayConsole.exe"}), "the Browser and OkayConsole. Repair downloads them"));
-            // An update to that older version plans its three tools and no OkayConsole (never an error).
+            // An update to that older version plans its three tools and no OkayConsole or okay.exe (never an error).
             const std::vector<okayupdater::ToolDownload> old = okayupdater::PlanTools(withTools.Find("2.909.5"), launcher, false);
             CHECK(old.size() == 3 && old[2].name == kTools[2]);
         }
@@ -1708,7 +1726,7 @@ int main() {
         for (std::size_t i = 0; i < plan.size() && i < kNumTools; ++i)
             CHECK(plan[i].name == kTools[i] && plan[i].dest == launcher / "Tools" / kTools[i] && plan[i].check && plan[i].check->sha256.size() == 64);
         const std::vector<okayupdater::ToolDownload> bad = okayupdater::PlanTools(oneBad.Find("2.910.0"), launcher, false);
-        CHECK(bad.size() == 3 && bad[0].name == kTools[0] && bad[1].name == kTools[2] && bad[2].name == kTools[3]);   // no usable checksum: that tool is left out, never fetched unchecked
+        CHECK(bad.size() == kNumTools - 1 && bad[0].name == kTools[0] && bad[1].name == kTools[2] && bad[2].name == kTools[3] && bad[3].name == kTools[4]);   // no usable checksum: that tool is left out, never fetched unchecked
 
         // Stage every planned tool from a fake server and commit them (the player's rules): they land in Tools/, checked.
         Server srv;
@@ -1759,20 +1777,21 @@ int main() {
         ip = PlanInstall(oneBad, "2.910.0", kBucket, fs::path(), false);
         toolFiles = 0;
         for (const PlanFile& f : ip.files) if (IsToolAsset(f.asset)) ++toolFiles;
-        CHECK(ip.ok && toolFiles == 3);         // a tool without a usable checksum is left out, the version still installs
+        CHECK(ip.ok && toolFiles == (int)kNumTools - 1);   // a tool without a usable checksum is left out, the version still installs
         ip = PlanInstall(withTools, "2.909.5", kBucket, fs::path(), false);
         toolFiles = 0;
-        for (const PlanFile& f : ip.files) { if (IsToolAsset(f.asset)) ++toolFiles; CHECK(f.asset != Asset::Console); }
+        for (const PlanFile& f : ip.files) { if (IsToolAsset(f.asset)) ++toolFiles; CHECK(f.asset != Asset::Console && f.asset != Asset::CommandLine); }
         CHECK(ip.ok && toolFiles == 3);         // a version made before OkayConsole installs without it
 
         // Keeping the current version on update copies the tools that are there (optional).
         const CurrentInstall cur = FindCurrentInstall(launcher);
-        CHECK(cur.tools.size() == 3 && cur.tools[0].first == Asset::Browser && cur.tools[1].first == Asset::VisualScript && cur.tools[1].second == launcher / kTools[2] &&
-              cur.tools[2].first == Asset::Console);
+        CHECK(cur.tools.size() == 4 && cur.tools[0].first == Asset::Browser && cur.tools[1].first == Asset::VisualScript && cur.tools[1].second == launcher / kTools[2] &&
+              cur.tools[2].first == Asset::Console && cur.tools[3].first == Asset::CommandLine);
         IO io = MakeIO(vs);
         CHECK(KeepCurrent(launcher, "2.909.0", cur, 1, false, io).outcome == Outcome::Installed);
         const fs::path kept = okayver::VersionsDir(launcher) / "2.909.0" / "Tools";
-        CHECK(fs::is_regular_file(kept / kTools[0]) && !fs::exists(kept / kTools[1]) && fs::is_regular_file(kept / kTools[2]) && fs::is_regular_file(kept / kTools[3]));
+        CHECK(fs::is_regular_file(kept / kTools[0]) && !fs::exists(kept / kTools[1]) && fs::is_regular_file(kept / kTools[2]) && fs::is_regular_file(kept / kTools[3]) &&
+              fs::is_regular_file(kept / kTools[4]));
         CHECK(FindCurrentInstall(t.path / "none").tools.empty());
     }
 

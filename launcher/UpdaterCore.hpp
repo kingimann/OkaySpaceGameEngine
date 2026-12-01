@@ -118,7 +118,7 @@ inline Outcome StageFromUrls(const std::string& name, const std::vector<std::str
 }
 
 // ---- the tool programs (owner, 2026-11-28: "Browser is not installed") ----------------------------------------------------------
-// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe and OkayConsole.exe (okayversions::kToolAssets) ship in Tools/
+// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkayConsole.exe and okay.exe (okayversions::kToolAssets) ship in Tools/
 // beside the editor.
 // An update installs each one the version list has with a valid SHA-256, by the same Stage / CommitAll rules as the player. A list from
 // before they were published (or a tool without a usable checksum) is no error: that tool is simply not installed. A repair (same version)
@@ -154,6 +154,7 @@ inline std::string ToolLabel(const std::string& name) {
     if (name == okayversions::IndexName(okayversions::Asset::ScriptEditor)) return "the Script Editor";
     if (name == okayversions::IndexName(okayversions::Asset::VisualScript)) return "Visual Script";
     if (name == okayversions::IndexName(okayversions::Asset::Console)) return "OkayConsole";
+    if (name == okayversions::IndexName(okayversions::Asset::CommandLine)) return "the okay command line";
     return name;
 }
 

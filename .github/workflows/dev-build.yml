@@ -248,7 +248,7 @@ jobs:
           done
           for f in build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
                    build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe \
-                   build-win-dist/Tools/OkayConsole.exe; do
+                   build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe; do
             if [ "$(head -c2 "$f" 2>/dev/null)" != "MZ" ]; then
               echo "::error title=Not a Windows program::$f is not a Windows program."
               exit 1
@@ -277,11 +277,12 @@ jobs:
         run: |
           mkdir -p dev-dist/Tools
           cp build-win-dist/OkaySpace.exe dev-dist/
-          # The editor, the player and the Browser, Script Editor, Visual Script and OkayConsole programs (the launcher installs all six into Tools/).
+          # The editor, the player, the Browser, Script Editor, Visual Script and OkayConsole programs and okay.exe, the command line (the launcher
+          # installs all seven into Tools/; the editor's "Connect to Claude" starts `okay mcp` from there).
           # cp stops the step (bash -e) when one is missing: a test build never goes out without them.
           cp build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
              build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe \
-             build-win-dist/Tools/OkayConsole.exe dev-dist/Tools/
+             build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe dev-dist/Tools/
           # The installer goes with every test build; the file list when the branch could make it.
           cp OkaySpace-Setup.exe dev-dist/
           if [ -f install-manifest.json ]; then cp install-manifest.json dev-dist/; fi

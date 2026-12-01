@@ -6,6 +6,7 @@
 #include "../../../tests/test_framework.hpp"
 #include "IosBackend.hpp"
 #include "IosInfoPlist.hpp"
+#include "IosPackage.hpp"
 #include "okay/Platform/Mobile.hpp"
 
 #include <chrono>
@@ -392,11 +393,27 @@ int main() {
         b.PushKey((int)platform::Key::W, true); b.PushKey((int)platform::Key::W, true);
         CHECK(b.IsKeyDown(platform::Key::W));
         b.PushText("ignored");   // text input is off
-        b.StartTextInput(); CHECK(host.keyboard);
+        b.StartTextInput(); CHECK(!host.keyboard);   // text input on, but no keyboard until the game asks (mobile::ShowKeyboard)
         b.PushText("héllo"); b.PushBackspace();
         ev = Drain(b);
         CHECK(Count(ev, ET::KeyDown) == 2 && Count(ev, ET::TextInput) == 1);
         b.StopTextInput(); CHECK(!host.keyboard);
+        // The run loop pump (app/IosMain.mm): PollEvent runs it when the queue is empty, DelayMs runs it for the wait, never
+        // inside itself; what the pump pushes (a touch, a lifecycle callback) is returned by the same PollEvent.
+        {
+            static IosBackend* s_b = nullptr;
+            static double s_last = -1.0;
+            s_b = &b;
+            b.SetPump([](double secs) { s_last = secs; platform::Event inner; CHECK(!s_b->PollEvent(inner)); s_b->PushKey((int)platform::Key::Q, true); });
+            platform::Event pe;
+            CHECK(b.PollEvent(pe) && pe.type == ET::KeyDown && pe.key == platform::Key::Q && s_last == 0.0 && b.PumpCalls() == 1);
+            b.PushKey((int)platform::Key::Q, false);
+            b.DelayMs(250); CHECK(s_last == 0.25 && b.PumpCalls() == 2);
+            Drain(b);
+            b.SetPump(nullptr);
+            const int calls = b.PumpCalls();
+            CHECK(!b.PollEvent(pe) && b.PumpCalls() == calls);
+        }
         b.PushKey(9999, true);   // out of range: ignored
         // Paths, clipboard, locales, audio
         CHECK(b.BasePath() == host.resources + "/");
@@ -450,6 +467,81 @@ int main() {
         ev = Drain(b);
         CHECK(Count(ev, ET::AppTerminating) == 1 && Count(ev, ET::Quit) == 1);
         std::error_code ec; std::filesystem::remove_all(tmp, ec);
+    }
+
+    // ---- The .app and the .ipa (IosPackage.hpp, what okay-ipa writes) ------------------------------------------------------
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp = fs::temp_directory_path() / ("okay_ios_pack_" + std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(tmp / "game" / "sub");
+        auto put = [](const fs::path& p, const std::string& t) { std::ofstream o(p, std::ios::binary); o << t; };
+        put(tmp / "OkaySpacePlayer", "\xcf\xfa\xed\xfe fake Mach-O");
+        put(tmp / "game" / "game.okayscene", "scene");
+        put(tmp / "game" / "game.okayconfig", "config");
+        put(tmp / "game" / "sub" / "a.txt", "a");
+
+        PackRequest r;
+        r.settings.ios.bundleId = kTestBundleId;
+        r.settings.ios.deploymentTarget = kPlayerMinOs;
+        r.app.displayName = "OkaySpace Test";
+        r.app.executable = "OkaySpacePlayer";
+        CHECK(CheckRequest(r).size() == 2);   // no executable, no game folder
+        r.executablePath = (tmp / "OkaySpacePlayer").string();
+        r.gameDir = (tmp / "game").string();
+        CHECK(CheckRequest(r).empty());
+        PackRequest bad = r; bad.settings.ios.bundleId = "nodot"; bad.gameDir = tmp.string();
+        CHECK(CheckRequest(bad).size() == 2);   // the bundle id, and a folder with no game.okayscene
+
+        // The plist of a bundle packed without Xcode: icon files, the platform, both device families, the system launch screen.
+        const std::string plist = MakeInfoPlist(r.settings, BundlePlistApp(r));
+        CHECK(Has(plist, "<key>CFBundleIcons</key>") && Has(plist, "<key>CFBundleIcons~ipad</key>") && Has(plist, "<string>AppIcon60x60</string>"));
+        CHECK(Has(plist, "<key>CFBundleSupportedPlatforms</key>\n\t<array>\n\t\t<string>iPhoneOS</string>"));
+        CHECK(Has(plist, "<key>UIDeviceFamily</key>\n\t<array>\n\t\t<integer>1</integer>\n\t\t<integer>2</integer>"));
+        CHECK(Has(plist, "<key>UILaunchScreen</key>\n\t<dict/>") && !Has(plist, "LaunchBackground"));
+        CHECK(Has(plist, "<key>MinimumOSVersion</key>\n\t<string>17.0</string>") && Has(plist, "<string>com.okayspace.testgame</string>"));
+        CHECK(Has(plist, "<key>CFBundleExecutable</key>\n\t<string>OkaySpacePlayer</string>"));
+        PackRequest sim = r; sim.simulator = true; sim.app.ipad = false;
+        const std::string simPlist = MakeInfoPlist(sim.settings, BundlePlistApp(sim));
+        CHECK(Has(simPlist, "<string>iPhoneSimulator</string>") && !Has(simPlist, "CFBundleIcons~ipad") && !Has(simPlist, "<integer>2</integer>"));
+        // The default plist (an Xcode build with an asset catalog) still names the launch colour and has no icon list.
+        const std::string xcode = MakeInfoPlist(r.settings, r.app);
+        CHECK(Has(xcode, "<string>LaunchBackground</string>") && !Has(xcode, "CFBundleIcons") && !Has(xcode, "CFBundleSupportedPlatforms"));
+
+        // The plan: plist, PkgInfo, the executable (runnable), the icons, the game's files sorted under game/.
+        const std::vector<BundleFile> files = PlanBundle(r);
+        CHECK(files.size() == 3 + AppIcons().size() + 3);
+        CHECK(files[0].path == "Info.plist" && files[1].path == "PkgInfo" && files[1].data == "APPL????");
+        CHECK(files[2].path == "OkaySpacePlayer" && files[2].mode == 0755 && files[2].source == r.executablePath);
+        CHECK(files[3].path == "AppIcon60x60@2x.png" && files[3].data.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+        const std::size_t g = 3 + AppIcons().size();
+        CHECK(files[g].path == "game/game.okayconfig" && files[g + 1].path == "game/game.okayscene" && files[g + 2].path == "game/sub/a.txt");
+        CHECK(files[g + 2].mode == 0644);
+        // A plain icon: an opaque RGB PNG of the asked size (IHDR width / height big-endian at bytes 16..23, colour type 2).
+        const std::string icon = PlainIconPng(120, "#336699");
+        CHECK(icon.size() > 33 && (unsigned char)icon[18] == 0 && (unsigned char)icon[19] == 120 && (unsigned char)icon[23] == 120 && icon[25] == 2);
+
+        // The .ipa: Payload/<Name>.app/..., the executable 0755 (kept by unzip), everything else 0644.
+        const std::string ipa = (tmp / "Test.ipa").string();
+        std::string err;
+        CHECK(WriteIpa(files, r.app, ipa, err));
+        std::vector<buildpipe::ZipEntry> zl;
+        CHECK(buildpipe::ReadZipDirectory(ipa, zl, &err) && zl.size() == files.size());
+        CHECK(zl[0].name == "Payload/OkaySpacePlayer.app/Info.plist" && zl[0].unixMode == 0644);
+        CHECK(zl[2].name == "Payload/OkaySpacePlayer.app/OkaySpacePlayer" && zl[2].unixMode == 0755);
+        CHECK(zl.back().name == "Payload/OkaySpacePlayer.app/game/sub/a.txt");
+        // The engine's other zips keep writing no Unix mode.
+        CHECK(buildpipe::WriteZipEntries((tmp / "plain.zip").string(), {{"a.txt", "a", ""}}, false, nullptr, &err));
+        CHECK(buildpipe::ReadZipDirectory((tmp / "plain.zip").string(), zl, &err) && zl.size() == 1 && zl[0].unixMode == 0);
+
+        // The .app as a folder.
+        const fs::path app = tmp / "out" / AppFolderName(r.app);
+        CHECK(WriteBundleFolder(files, app.string(), err));
+        CHECK(fs::is_regular_file(app / "Info.plist") && fs::is_regular_file(app / "game" / "sub" / "a.txt"));
+#if !defined(_WIN32)   // Windows has no Unix permissions on disk (the .ipa above carries them)
+        CHECK((fs::status(app / "OkaySpacePlayer").permissions() & fs::perms::owner_exec) != fs::perms::none);
+        CHECK((fs::status(app / "PkgInfo").permissions() & fs::perms::owner_exec) == fs::perms::none);
+#endif
+        std::error_code ec; fs::remove_all(tmp, ec);
     }
 
     TEST_MAIN_RESULT();

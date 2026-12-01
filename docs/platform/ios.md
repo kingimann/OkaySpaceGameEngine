@@ -1,25 +1,35 @@
-# iOS platform code
+# iOS platform code and the iOS app
 
 > **What this is:** The internal record of the engine's iOS code: what each part is, what it was written from, and whether
 > it was compiled, tested or run.
 >
-> **Status:** Internal record (rule 5). Written 2026-11-30 on `claude/mobile-ios-1`.
+> **Status:** Internal record (rule 5). Written 2026-11-30 on `claude/mobile-ios-1`; the build and packing added 2026-12-01 on
+> `claude/ios-pipeline`.
 >
-> **Last checked:** 2026-11-30 (against the files listed below).
+> **Last checked:** 2026-12-01 (against the files listed below).
 
-The owner decided on 2026-11-30 that Apple's official SDK and frameworks may be targeted, with two limits: "i dont want ios
-to be compiled, i want to be able to add ios features into the engine", and "no i dont want to export". So:
+On 2026-11-30 the owner allowed Apple's official SDK and frameworks for iOS features but no compiling or export. On
+2026-12-01 that was replaced: the owner wants a real native, installable iOS app (as well as Android), tested by sideloading
+an unsigned .ipa onto their own iPhone with a free Apple ID through Sideloadly on Windows. There is no Mac and no paid Apple
+developer account, so the app is built on GitHub's macOS runners. So:
 
 - iOS code lives in `platform/ios/` (and the Metal RHI backend next to the other RHI backends, `engine/src/Render/RHI/`),
-  behind the CMake option `OKAY_BUILD_IOS` (OFF). Even ON, the Objective-C++ library is only added when
-  `CMAKE_SYSTEM_NAME` is `iOS` (a Mac with Xcode). Nothing generates an Xcode project, signs, packages or exports.
-- No Apple file is in the repository and no unofficial copy of Apple's headers is used. `ios_sources` checks that the
-  Objective-C++ files include only Apple system frameworks, the standard library and our own headers.
+  behind the CMake option `OKAY_BUILD_IOS` (OFF). With CMake's own iOS support (`CMAKE_SYSTEM_NAME=iOS`) the engine, OkayUI's
+  software painter, the Objective-C++ library `okay_ios` and the player build into one iOS executable,
+  `okay-ios-player` (`OkaySpacePlayer`), for the Simulator (`iphonesimulator`, arm64) and for iPhones (`iphoneos`, arm64).
+- `okay-ipa` (`platform/ios/tool/okay_ipa.cpp` over `IosPackage.hpp`) packs that executable and a game into `<Name>.app`
+  and an unsigned `.ipa`. It needs no Apple tool, so it runs on Linux, Windows or a Mac: one player build serves every game.
+- `.github/workflows/ios-build.yml` (by hand, and on pushes to `claude/ios-*`; not in `ci.yml`, not a required check):
+  builds both executables on `macos-latest`, packs the test game on Linux, and runs it in an iPhone Simulator (install,
+  launch, 30 s, screenshot, fail on a crash). Artifacts: the device .ipa, the simulator .ipa, the screenshot, the logs.
+- No Apple file is in the repository, no Xcode project is generated, and no unofficial copy of Apple's headers is used.
+  `ios_sources` checks that the Objective-C++ files include only Apple system frameworks, the standard library and our own
+  headers, and that no `.xcodeproj` or `.framework` is committed.
 - The parts that need no Apple header are plain C++ and ARE compiled and tested on Linux.
 
 Every line below is marked:
-**[Linux]** compiled and tested on Linux, **[written]** written, not compiled (needs a Mac and Xcode),
-**[device]** needs an iPhone or iPad to know it works. Nothing has been run on a device.
+**[Linux]** compiled and tested on Linux, **[written]** written, not yet compiled by Apple's compiler (the first macOS runs
+are under way: see "Build and pack"), **[device]** needs an iPhone or iPad to know it works. Nothing has been run on a device.
 
 ## Parts
 
@@ -39,7 +49,7 @@ Every line below is marked:
 | Device status, power, probe facts, haptics plan | `platform/ios/IosDevice.hpp`: `device::Status`, `hw::PowerInfo`, `hw::Snapshot` (platform probe), haptics for a `mobile::Vibration` | **[Linux]** | UIDevice, ProcessInfo, NWPathMonitor, UIScreen, uname, MTLDevice, UIImpactFeedbackGenerator, Core Haptics |
 | Mobile services | `platform/ios/IosServices.hpp`: `mobile::Services` for iOS (installed with `mobile::SetServices`) | **[Linux]** over a fake host | Platform/Mobile.hpp, the APIs in `app/IosServices.mm` |
 | GameController pads | `platform/ios/IosGamepad.hpp` (mapping), `app/IosGamepads.mm` | mapping **[Linux]**; reading pads **[written]**, **[device]** | GCController, GCExtendedGamepad, GCDeviceBattery, GCDeviceHaptics |
-| Info.plist text | `platform/ios/IosInfoPlist.hpp`: from `mobile::Settings` (+ `PlistApp`), checked by `mobile::Validate` | **[Linux]** (a string generator; no export) | Information Property List key reference, PLIST DTD, asset catalog colour sets |
+| Info.plist text | `platform/ios/IosInfoPlist.hpp`: from `mobile::Settings` (+ `PlistApp`), checked by `mobile::Validate` | **[Linux]** (okay-ipa writes it into the .app) | Information Property List key reference, PLIST DTD, asset catalog colour sets |
 | Bundle reader, PrefPath | `platform/ios/IosBundle.hpp`: `BundleAssetReader` (a `Paths::AssetReader`), the sandbox `Paths::Env` | **[Linux]** (a temporary folder stands in for the bundle) | File System Programming Guide, NSBundle, NSFileManager |
 | Platform backend | `platform/ios/IosBackend.hpp` | **[Linux]** over a fake host (`ios`) | Platform.hpp, the Xbox backend's shape |
 | App and scene delegates | `platform/ios/app/IosAppDelegate.mm` | **[written]**, **[device]** | UIApplicationDelegate, UIWindowSceneDelegate |
@@ -48,6 +58,9 @@ Every line below is marked:
 | Audio output | `platform/ios/app/IosAudio.mm` | **[written]**, **[device]** | AVAudioSession, Audio Unit Hosting Guide (RemoteIO) |
 | Services | `platform/ios/app/IosServices.mm` | **[written]**, **[device]** | see the file's header |
 | Header checks | `platform/ios/tests/check_ios_sources.py` (`ios_sources`) | **[Linux]** | - |
+| The app's main, run loop pump | `platform/ios/app/IosMain.mm` (the player inside the shell), `IosBackend::SetPump` | pump **[Linux]** (`ios`); `IosMain.mm` **[written]** | CFRunLoopRunInMode, CFRunLoopTimerCreateWithHandler, NSBundle |
+| Bundle and .ipa plans, okay-ipa | `platform/ios/IosPackage.hpp`, `platform/ios/tool/okay_ipa.cpp`; `buildpipe::ZipInput::unixMode` | **[Linux]** (`ios`: plist, file list, zip entries with Unix modes, the folder) | Apple's "Bundle Structures", Information Property List keys, the zip APPNOTE |
+| Build, simulator run, signing scripts | `platform/ios/tools/build_ios.sh`, `run_simulator.sh`, `sign_ipa.sh`; `.github/workflows/ios-build.yml` | **[written]** until the first green run | CMake's iOS cross-compiling documentation, `xcrun simctl` help, codesign(1), security(1) |
 
 ## How the pieces fit
 
@@ -80,6 +93,34 @@ iOS is wired into the shared mobile layer (branch `claude/mobile-1`, merged in):
 Touch and pads go through the engine's normal finger and pad paths to the device model (`okay/Input/DeviceModel`);
 `IosGamepad` gives it the vendor / product ids, name, battery, `Bus()` and `Serial()`.
 
+## Build and pack
+
+```
+build_ios.sh player --sdk iphonesimulator    # a Mac: build-ios-iphonesimulator/bin/OkaySpacePlayer
+build_ios.sh player --sdk iphoneos           # a Mac: the iPhone executable
+build_ios.sh pack --exe <exe> --out OkaySpaceTest.ipa [--simulator]   # any host: okay-ipa with tests/web/webtest_game
+```
+
+- The top-level `CMakeLists.txt` turns an iOS configure into an app-only build, as for Android: no tests, launcher, editor,
+  tools or installer, `OKAY_USE_SODIUM=OFF` (no libsodium build for iOS, so no packet encryption: test builds only, rule 18),
+  `OKAY_PLATFORM_IOS=1` on every target, and CMake's default iOS bundle off (okay-ipa makes the .app).
+  `cmake/OkayPlatform.cmake` defines `OKAY_PLATFORM_HAVE_OWN` for iOS; the backend's `CreateOwnBackend` is in `IosHost.mm`.
+- The minimum iOS is 17.0 (`kPlayerMinOs`; the C++ library's floating-point `from_chars` needs 16.3).
+- The player runs inside the shell: `main()` (IosMain.mm) gives the shell a `PlayerGame`; when the first scene has its view
+  and Metal device, a one-shot run loop timer calls `okay_player_main` (player/main.cpp, main renamed) with `--game-dir
+  <bundle>/game`. The player keeps its own loop on the main thread; `IosBackend::PollEvent` and `DelayMs` run the main run
+  loop through the pump, so touches, the lifecycle callbacks, main-queue blocks and the display link run there. The player's
+  software frames go to `PresentPixels` (the Metal back buffer); the display link presents the newest one.
+- The bundle: `<Name>.app/` holds the executable (0755), `Info.plist` (XML, from `MakeInfoPlist` with
+  `CFBundleSupportedPlatforms`, `CFBundleIcons` file names, `UIDeviceFamily` 1 and 2, an empty `UILaunchScreen`), `PkgInfo`,
+  four icon PNGs (a plain colour, `#24427A`, unless `--icon` names one of our own pictures; no outside art) and `game/`.
+  The .ipa is `Payload/<Name>.app/...` written by the engine's zip writer with each file's Unix mode.
+- Unsigned: the executable has only the linker's ad-hoc signature. Sideloadly signs the app with the person's free Apple ID;
+  `run_simulator.sh` signs it ad hoc for the Simulator. `sign_ipa.sh` signs with a real identity on a Mac (the workflow's
+  optional step: secrets `OKAY_IOS_CERT_P12`, `OKAY_IOS_CERT_PASSWORD`, `OKAY_IOS_PROFILE` (base64), `OKAY_IOS_SIGN_IDENTITY`).
+- On iOS the player turns text input on at start, so the backend's `StartTextInput` no longer shows the keyboard (as on
+  Android); a game shows it with `mobile::ShowKeyboard`.
+
 ## Metal
 
 The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second renderer, so every feature written on the RHI
@@ -98,16 +139,17 @@ The Metal backend is an RHI backend (`rhi::Backend::Metal`), not a second render
 
 ## Not done
 
-- Nothing compiled with Xcode or Apple's Metal compiler; nothing run on an iPhone or iPad.
-- The engine library has no iOS build: the platform CMake (`cmake/OkayPlatform.cmake`) does not define
-  `OKAY_PLATFORM_HAVE_OWN` for iOS, and the X11 / Win32 sources would have to stay out. `IosHost.mm` already defines
-  `CreateOwnBackend` for it.
+- Not yet compiled by Apple's compiler: the first macOS runs of `ios-build.yml` are expected to find compile errors, fixed
+  round by round. Nothing has run on an iPhone or iPad. The Metal shaders have not been compiled by Apple's compiler.
 - Lit 3D meshes on the GPU: the RHI has no lit mesh pass yet (migration step 6 in `docs/rendering/rhi.md`). On iOS, 3D is
   the software renderer's frame through `PixelBlit` (`Window::PresentPixels`).
 - No 2D / UI painter on the RHI (`platform::Painter` has Software and OpenGL kinds only), so the UI on iOS also goes
-  through the software painter's pixels.
+  through the software painter's pixels. The player's frames are not paced by the display (it draws as fast as its frame
+  cap allows; the display link presents the newest).
+- No asset catalog: no `Assets.car` (Xcode's actool is not used), so the launch screen is the system background and the
+  icon is the plain PNG files. No App Store or TestFlight upload (needs the owner's Apple developer account).
+- No editor "Export Game" for iOS yet (the Build window): okay-ipa and a prebuilt player are the pieces it will use.
+- No libsodium for iOS (no packet encryption: test builds only, rule 18); no HTTP on iOS yet (URLSession is claim
+  `claude/mobile-services`).
 - No audio capture (microphone input), no text-composition events from the keyboard (only committed text).
-- The engine library compiled for iOS would also need `OKAY_PLATFORM_IOS` on its own sources (Paths.cpp reads it); only
-  the iOS library defines it today.
 - No suspend deadline handling with `beginBackgroundTaskWithExpirationHandler:` (the save runs on the AppSuspended frame).
-- No export, signing, Xcode project or packaging: by the owner's decision.

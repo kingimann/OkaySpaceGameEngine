@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1508) - OkayConsole and the launcher work as one (single copy and hand-off, Exit, one download queue, shared notifications and news, a loading screen that does real work); merged today: What's New lists only what changed since the last release, grouped New, Improved and Fixed (#1508), the launcher's Versions page and Verify files redesign (#1504), OkayInstaller stages 7 and 8 (#1490), the AI Agent in the editor (#1506), main's full run fixed (#1507); OkayGateway is built but deploying it is yours
+Last updated: 2026-12-01 (after #1508) - the iOS app builds on GitHub macOS runners (branch `claude/ios-pipeline`, first runs not green yet); OkayConsole and the launcher work as one (single copy and hand-off, Exit, one download queue, shared notifications and news, a loading screen that does real work); merged today: What's New lists only what changed since the last release, grouped New, Improved and Fixed (#1508), the launcher's Versions page and Verify files redesign (#1504), OkayInstaller stages 7 and 8 (#1490), the AI Agent in the editor (#1506), main's full run fixed (#1507); OkayGateway is built but deploying it is yours
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -47,6 +47,8 @@ when one is done and we take it off.
    branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
    deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
    chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
+8. **Later: an Apple developer account** (paid) for TestFlight and the App Store. Not needed for testing: the iOS test
+   .ipa is unsigned and Sideloadly signs it with your free Apple ID ([ios.md](docs/platform/ios.md)).
 
 ## Works today (try it)
 
@@ -99,6 +101,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
 | Automation, MCP and the AI Agent (Claude works in the editor) | round 3 merged (#1506): View > Automation Link > AI Agent tab (type a task; runs on your Claude plan through your Claude Code, or with an API key; approve each step or Auto; Undo this run), `okay agent`, long commands with progress and cancel, MCP resources and prompts; run in the real editor on Linux against a fake API and a fake Claude Code only | a real Claude Code run, a real API call, a Windows run ([automation.md](docs/engine/automation.md)) |
 | OkayConsole (TV / controller home) with the launcher | on main, with (#1505): one copy of each program and the hand-off both ways, an Exit button and "Exit OkayConsole", one download queue, one notifications list, a lock on the shared files, the launcher's news; tested on Linux only | a run on Windows: Console mode, Exit, Alt+F4, a Get in one program seen in the other |
+| iOS app (a real installable iPhone app, your 2026-12-01 decision) | branch `claude/ios-pipeline`: the player builds as an iOS app on GitHub's macOS runners (workflow `ios-build`, by hand or on `claude/ios-*` pushes, not a required check), our own `okay-ipa` packs the test game into an unsigned .ipa, and the Simulator runs it with a screenshot; first macOS runs under way, not green yet | fix what Apple's compiler finds; then you install `OkaySpaceTest.ipa` from the run's artifacts with Sideloadly ([ios.md](docs/platform/ios.md)) |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).

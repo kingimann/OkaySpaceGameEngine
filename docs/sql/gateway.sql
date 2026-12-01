@@ -710,7 +710,7 @@ begin
   if to_regclass('storage.buckets') is not null then
     return query
       execute 'select ''bucket''::text, id::text, ''no rules in docs/sql for this bucket''::text from storage.buckets
-                where id not in (''releases'', ''game-content'', ''chat'', ''workshop'')';
+                where id not in (''releases'', ''game-content'', ''chat'', ''workshop'', ''projects'', ''avatars'')';   -- projects: project_sync.sql; avatars: avatars.sql
     return query
       execute 'select ''bucket''::text, id::text, ''must be public (read by address)''::text from storage.buckets
                 where id in (''releases'', ''game-content'') and not public';
@@ -719,7 +719,8 @@ begin
       select 'storage policy'::text, p.policyname::text, 'lets anyone list every file in the bucket'::text
         from pg_policies p
        where p.schemaname = 'storage' and p.tablename = 'objects' and p.cmd in ('SELECT', 'ALL')
-         and p.qual in ('(bucket_id = ''chat''::text)', '(bucket_id = ''workshop''::text)');
+         and p.qual in ('(bucket_id = ''chat''::text)', '(bucket_id = ''workshop''::text)', '(bucket_id = ''avatars''::text)',
+                        '(bucket_id = ''projects''::text)');
     -- any client write rule on the release buckets
     return query
       select 'storage policy'::text, p.policyname::text, 'a client may write the releases or game-content bucket'::text

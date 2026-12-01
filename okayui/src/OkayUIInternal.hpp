@@ -638,6 +638,7 @@ extern CurWin g_curWin;
 struct WinEnd { bool open = false, laid = false, scrolls = false, showBar = false, autoSize = false, hidden = false;
                 int slot = -1, id = 0; float x = 0, y = 0, w = 0, h = 0, titleH = 0, pad = 0, ox = 0, oy = 0;
                 float menuBarH = 0;
+                float safeV = 0;   // the safe-area insets the content keeps clear of, top plus bottom (the scroll view is that much shorter)
                 int region = 0; };   // region: a bare window begun inside an open window (a region of it, see BeginRegion in OkayUI_Windows.cpp); menuBarH, Window_MenuBar: the row kept under the title bar, where BeginMenuBar draws wherever the window calls it
 extern WinEnd g_we;
 constexpr int kWinFlagStyle = 1 << 30;   // set by Begin(title, p_open, flags): the window is an ImGui-style one
@@ -706,5 +707,25 @@ void wrapLines(const char* text, float maxW, const unsigned char* col, float max
 void captureFrameEnd();
 void tickMark(float x, float y, float sz, const unsigned char c[4]);
 void framedTick(float x, float y, float sz, const unsigned char c[4]);
+// ---- Phones and tablets (OkayUI_Touch.cpp) ----
+extern int g_focus;
+extern ImeRect g_ime;
+/// BeginFrame: the frame's input with the pointer driven by the fingers (Input::touches). Returns `raw` itself when touch plays no part
+/// (a desktop: the host's input untouched), else `out` filled from it.
+const Input& touchFrameStart(const Input& raw, Input& out);
+/// End of the frame: the on-screen keyboard's show / hide callback, and the end of a pending scroll-above-the-keyboard.
+void touchFrameEnd();
+void touchReset();
+/// A scrolling region (a child, a window that scrolls) at (x, y, w, h) with the id `id`: returns its scroll offset after the finger or
+/// the fling moved it this frame (clamped to 0 .. maxScroll), and notes it as the region under a new press.
+float touchScroll(int id, float x, float y, float w, float h, float scroll, float maxScroll);
+/// The same region after its content was laid out: scrolls it so the caret of the text field with the keyboard is above the keyboard.
+void touchReveal(float x, float y, float w, float h, float* scroll, float maxScroll);
+/// hit() for a button-like widget: while a finger is the pointer, a widget smaller than TouchSettings::minTargetSize takes it this close.
+bool hitTouch(float x, float y, float w, float h);
+/// How far a window's content area (x, y, w, h) reaches into the safe-area insets on each side (0 where it does not).
+void safeContentInsets(float x, float y, float w, float h, float& l, float& t, float& r, float& b);
+/// Screen pixels per point (SetDisplayScale): TrueType text is baked at its size times this.
+float displayScale();
 } // namespace ui_core
 } // namespace OkayUI

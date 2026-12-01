@@ -51,6 +51,17 @@ public:
         case EventType::MouseWheel:
             m_wheel += e.wheelY;   // already "up = +y" whatever the OS scrolling setting is
             break;
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp: {
+            Finger* f = FindFinger(e.fingerId, e.type == EventType::FingerDown);
+            if (!f) break;   // more fingers than OkayUI follows, or a motion / lift of one it never saw go down
+            f->x = e.fx * m_touchW; f->y = e.fy * m_touchH;
+            if (e.type == EventType::FingerMotion) f->moved = true;
+            if (e.type == EventType::FingerUp) f->up = true;
+            break;
+        }
+        case EventType::AppWillSuspend: case EventType::AppSuspended:   // the system takes the screen: every finger is cancelled, nothing clicks
+            for (Finger& f : m_fingers) if (f.used) f.cancelled = true;
+            break;
         case EventType::KeyDown:
         case EventType::KeyUp: {
             const bool down = e.type == EventType::KeyDown;
@@ -99,6 +110,7 @@ public:
         in.mouseX = mouseX; in.mouseY = mouseY;
         in.mouseDown = Button(leftDown, m_leftTaps, m_leftShown); in.rightDown = Button(rightDown, m_rightTaps, m_rightShown); in.blocked = blocked;
         in.wheel = m_wheel;
+        BuildTouches(in);
         if (deliverKeys) {
             std::memcpy(m_out, m_text, sizeof(m_out));
             in.text = m_out[0] ? m_out : nullptr;
@@ -125,6 +137,8 @@ public:
             OkayUI::Input held;
             held.mouseX = in.mouseX; held.mouseY = in.mouseY; held.mouseDown = in.mouseDown; held.rightDown = in.rightDown;
             held.blocked = in.blocked; held.wheel = in.wheel; held.ctrl = in.ctrl; held.shift = in.shift;
+            held.touchCount = in.touchCount;
+            for (int i = 0; i < in.touchCount; ++i) held.touches[i] = in.touches[i];
             std::memcpy(held.keyDown, in.keyDown, sizeof held.keyDown);
             return held;
         }
@@ -162,7 +176,37 @@ public:
     /// True while the input method has a preedit (between a non-empty and an empty TextEditing).
     bool Composing() const { return m_composing; }
 
+    /// The size of the window in OkayUI points: the platform gives finger positions as 0..1 of the window (Event::fx, fy), and
+    /// Build hands them to OkayUI times this size. Set it when the window is made and each time it changes size.
+    void SetTouchArea(float w, float h) { m_touchW = w; m_touchH = h; }
+
 private:
+    // Fingers between two frames (Input::touches). A finger that went down and up before a frame saw it is shown down (Began) on one
+    // frame and lifted (Ended) on the next, like a fast mouse click, so a quick tap is never lost.
+    struct Finger { long long id = 0; float x = 0.0f, y = 0.0f; bool used = false, shown = false, moved = false, up = false, cancelled = false; };
+    Finger m_fingers[OkayUI::kMaxTouches];
+    float  m_touchW = 1.0f, m_touchH = 1.0f;
+    Finger* FindFinger(long long id, bool create) {
+        for (Finger& f : m_fingers) if (f.used && f.id == id && !f.up && !f.cancelled) return &f;
+        if (!create) return nullptr;
+        for (Finger& f : m_fingers) if (!f.used) { f = Finger(); f.used = true; f.id = id; return &f; }
+        return nullptr;
+    }
+    void BuildTouches(OkayUI::Input& in) {
+        in.touchCount = 0;
+        for (Finger& f : m_fingers) {
+            if (!f.used) continue;
+            int phase;
+            if (!f.shown) {
+                if (f.cancelled) { f = Finger(); continue; }   // taken away before OkayUI ever saw it
+                phase = OkayUI::Touch_Began; f.shown = true;
+            } else if (f.cancelled) { phase = OkayUI::Touch_Cancelled; f.used = false; }
+            else if (f.up) { phase = OkayUI::Touch_Ended; f.used = false; }
+            else phase = f.moved ? OkayUI::Touch_Moved : OkayUI::Touch_Stationary;
+            f.moved = false;
+            in.touches[in.touchCount++] = OkayUI::TouchPoint{f.id, f.x, f.y, phase};
+        }
+    }
     /// Keep the preedit (UTF-8, cut at a whole character to fit) and its caret, given in code points, as a byte offset.
     void SetComposition(const char* text, int caretCodePoints) {
         std::size_t n = text ? std::strlen(text) : 0;

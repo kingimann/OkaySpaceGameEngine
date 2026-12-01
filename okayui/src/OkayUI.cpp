@@ -909,9 +909,12 @@ void overlayClipToStack() {
 // Without it (a fallback font for a script, which can be megabytes) the glyphs are its bake, scaled.
 void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, const unsigned char c[4], bool sharp) {
     if (g_cullRow && !g_toOverlay) return;
-    const float px = fH() * s;
+    // The display scale (SetDisplayScale): the glyphs are baked at the size they cover on the screen (points times the scale) and placed
+    // on whole screen pixels; positions are worked out in screen pixels and divided back into points (ds = 1 is the old path exactly).
+    const float ds = displayScale();
+    const float px = fH() * s * ds;
     okay::TtfFont* face = f;
-    if (sharp && px >= 4.0f && px <= 256.0f) {
+    if (sharp && px >= 4.0f && px <= 256.0f * ds) {
         okay::TtfFont* d = f->ForDeviceSize(px, true);   // true: the stem darkening the engine's own UI text has (thin strokes at 9 to 14 px are not washed out)
         if (d && d->Valid()) face = d;
     }
@@ -924,7 +927,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     if (snap)   // the quarter-pixel copies too, before the atlas size is read (baking one can make the atlas bigger)
         for (const char* p = str; *p;) { const unsigned cp = fontatlas::NextCodepoint(&p); if (cp > ' ') for (int ph = 1; ph < okay::TtfFont::kPhases; ++ph) face->GlyphForPhase(cp, ph); }
     const float aw = (float)face->Atlas().Width(), ah = (float)face->Atlas().Height();
-    const float base = snap ? std::floor(y + face->Ascent(px) + 0.5f) : y + face->Ascent(px);
+    const float base = snap ? std::floor(y * ds + face->Ascent(px) + 0.5f) : y * ds + face->Ascent(px);   // screen pixels
     const VtxColor sc = toColor(c);
     BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
@@ -932,7 +935,8 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     int&        ni = g_toOverlay ? g_oni : g_ni;
     bindTexture(tex);
     const int runStart = nv;
-    float pen = x;
+    float pen = x * ds;   // screen pixels
+    const float inv = 1.0f / ds;
     for (const char* p = str; *p;) {
         const unsigned cp = fontatlas::NextCodepoint(&p);
         const okay::TtfFont::Glyph* g = face->GlyphFor(cp);
@@ -952,6 +956,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
                 x0 = pen + g->xoff * k; y0 = base + g->yoff * k;
                 x1 = x0 + (g->x1 - g->x0) * k; y1 = y0 + (g->y1 - g->y0) * k;
             }
+            x0 *= inv; y0 *= inv; x1 *= inv; y1 *= inv;   // back to points
             const float u0 = q->x0 / aw, v0 = q->y0 / ah, u1 = q->x1 / aw, v1 = q->y1 / ah;
             const int b0 = nv;
             BatchVertex v; v.color = sc;
@@ -1508,7 +1513,9 @@ using namespace ui_core;
 
 void ApplyStyleWrites();
 void ApplyFontGlobalScale();
-void BeginFrame(const Input& in) {
+void BeginFrame(const Input& rawIn) {
+    Input touchIn;
+    const Input& in = touchFrameStart(rawIn, touchIn);   // fingers drive the pointer (OkayUI_Touch.cpp); a desktop's input is used as it is
     ApplyStyleWrites();   // what Dear ImGui code wrote into GetStyle() since (see GetStyle)
     ApplyFontGlobalScale();
     g_in       = in;
@@ -1993,6 +2000,7 @@ void finalizeFrame() {
         }
         g_toOverlay = false;
     }
+    touchFrameEnd();   // the on-screen keyboard follows the keyboard focus as it is now
     if (g_tddExt) {   // an outside drag ends when the host stops reporting it, or on the frame it was let go (after the targets had it)
         if (!g_tddExtSeen || g_tddExtReleased) { g_tddExt = false; g_tdd = TypedDrag(); }
         g_tddExtSeen = false; g_tddExtReleased = false;
@@ -4415,6 +4423,7 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
+    touchReset();
     g_spanLostAt = -1;
     g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;

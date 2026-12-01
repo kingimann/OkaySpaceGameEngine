@@ -208,10 +208,8 @@ pub fn avatar_color(name: &str) -> Rgba {
         Rgba::rgb(70, 160, 190),
         Rgba::rgb(200, 150, 50),
     ];
-    let mut h: u32 = 2166136261;
-    for b in name.to_lowercase().bytes() {
-        h = (h ^ b as u32).wrapping_mul(16777619);
-    }
+    // a small sum over the letters (the same name always lands on the same hue; nothing else depends on it)
+    let h = name.to_lowercase().bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     HUES[(h % 8) as usize]
 }
 

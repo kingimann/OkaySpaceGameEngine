@@ -1201,8 +1201,8 @@ Back to the [code index](../code_index.md). 83 headers, 1125 names.
 
 - `DropKeyLines` function, line 22: 'text' without its "key=..." lines (any value, either line ending). Every other line is kept as it was, each ending
 - `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
-- `LoadSecret` function, line 44: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
-- `TenorKeyFile` function, line 67: ---- the launcher's Tenor GIF key ----
+- `LoadSecret` function, line 43: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
+- `TenorKeyFile` function, line 66: ---- the launcher's Tenor GIF key ----
 
 ## `shared/ScriptIdeApp.hpp`
 

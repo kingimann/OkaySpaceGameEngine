@@ -322,6 +322,29 @@ inline std::vector<long> JsonNumberValues(const std::string& json, const std::st
     return out;
 }
 
+/// Unix seconds of a server time "YYYY-MM-DDTHH:MM:SS" (PostgREST's timestamptz text; a fraction and a "+00:00" / "Z" zone
+/// after it are read as UTC, which is what the server sends), 0 when it is not one. Counted by hand (days per month, the
+/// Gregorian leap rule), so it is the same on every platform (no timegm / _mkgmtime).
+inline long long ParseIsoUtc(const std::string& t) {
+    auto num = [&t](std::size_t at, std::size_t n, int& out) {
+        if (at + n > t.size()) return false;
+        out = 0;
+        for (std::size_t i = at; i < at + n; ++i) { if (t[i] < '0' || t[i] > '9') return false; out = out * 10 + (t[i] - '0'); }
+        return true;
+    };
+    int y, mo, d, h, mi, se;
+    if (!num(0, 4, y) || !num(5, 2, mo) || !num(8, 2, d) || !num(11, 2, h) || !num(14, 2, mi) || !num(17, 2, se)) return 0;
+    if (t[4] != '-' || t[7] != '-' || (t[10] != 'T' && t[10] != ' ') || t[13] != ':' || t[16] != ':') return 0;
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) return 0;
+    auto leap = [](int yr) { return (yr % 4 == 0 && yr % 100 != 0) || yr % 400 == 0; };
+    static const int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    long long days = 0;
+    for (int yr = 1970; yr < y; ++yr) days += leap(yr) ? 366 : 365;
+    for (int m = 1; m < mo; ++m) days += kDays[m - 1] + (m == 2 && leap(y) ? 1 : 0);
+    days += d - 1;
+    return ((days * 24 + h) * 60 + mi) * 60 + se;
+}
+
 /// RFC 3986 percent-encoding of everything but unreserved characters (for a query value).
 inline std::string PercentEncode(const std::string& in) {
     static const char* hex = "0123456789ABCDEF";

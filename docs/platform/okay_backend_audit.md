@@ -186,6 +186,17 @@ Every RPC the code calls is defined in `docs/sql/`.
 | `chat` | yes | players (attachments, voice notes), under their own id folder | `docs/sql/chat_media.sql` |
 | `workshop` | yes | players (listing files), under their own id folder | `docs/sql/social.sql` |
 | `game-content` | yes | `scripts/publish-content.sh` (service role) | made by the script; no SQL rules |
+| `projects` | **no** (private) | players (cloud project contents, `<owner>/<project>/<sha256>`); read by the owner and by joined testers of a live test session | `docs/sql/project_sync.sql` (added 2026-12-01, `claude/mobile-backend`) |
+| `avatars` | yes (by address; nobody lists other folders) | players (profile pictures, own folder, 1 MB, PNG / JPEG / WebP, 10 kept) | `docs/sql/avatars.sql` (added 2026-12-01) |
+
+**Added for the mobile app (2026-12-01, branch `claude/mobile-backend`; not deployed, the owner runs the SQL):** tables
+`cloud_projects`, `cloud_project_files` (`project_sync.sql`), `test_sessions`, `test_session_files`, `test_session_testers`,
+`test_feedback` (`test_sessions.sql`), `notifications` (`notifications.sql`), and the columns `workshop_items.platforms` and
+`package_kind` (`workshop_platforms.sql`); RPCs `project_commit`, `test_session_publish`, `test_session_revoke`,
+`test_session_invite`, `test_session_join`, `notifications_mark_read`. Clients: `okay/Platform/ProjectSync.hpp`,
+`TestSessions.hpp`, `Notifications.hpp`, `Friends::UploadAvatar`, `Workshop::ListFor` / `PublishFor`, all through OkayBackend
+(Database, and Storage's new signed-in `Read` of a private object: `/storage/v1/object/authenticated/<bucket>/<path>`).
+Tested by `tests/scripts/test_mobile_backend_sql.sh` (local Postgres) and `test_mobile_backend` (fake server).
 
 **Auth endpoints:** `POST /auth/v1/signup`, `POST /auth/v1/token?grant_type=password`, `POST /auth/v1/token?grant_type=refresh_token`,
 `GET /auth/v1/user`, `PUT /auth/v1/user` (change email, username in metadata, password), `POST /auth/v1/recover`,

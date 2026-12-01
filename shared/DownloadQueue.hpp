@@ -8,6 +8,16 @@
 // beginning when resumed; the HTTP seam keeps no partial file between runs), the speed and the time left, and "install":
 // a finished .zip unpacked into the community folder (ExtractZip). Tests: tests/test_download_queue.cpp (a fake fetch, no
 // network).
+//
+// One queue for both programs (2026-11-30, docs/platform/okayconsole.md "One experience"): Share() links this queue with the
+// other program's queue on the same downloads folder. One program runs the downloads (the owner: it holds
+// downloads/queue_owner.lock, shared/FileLock.hpp) and writes the whole list to downloads/queue.txt a few times a second; the
+// other one (a follower) shows that list and sends what the person asks (Get, pause, resume, cancel, remove, first in line,
+// clear) as lines in downloads/queue_requests.txt, which the owner takes and carries out. Ids come from downloads/queue_ids.txt,
+// so both programs number items the same way. When the owner closes, it writes the list with its running downloads put back in
+// line and lets go of the lock; the other program takes the lock within a second and carries on (a download that was running
+// starts again from the beginning). An item can ask to be installed (unpacked into a folder) when it finishes: the owner does
+// that too, so it happens even when the program that asked has closed.
 #include "OkayThreads.hpp"
 
 #include <cstdint>
@@ -37,6 +47,8 @@ struct View {
     long long total = 0, received = 0;   ///< bytes; total 0 = not known
     Status status = Status::Queued;
     double bytesPerSec = 0.0;            ///< the recent speed (0 while not known)
+    std::string installTo;               ///< "" = keep the file; else unpack it (a .zip) into this folder when it has downloaded
+    int install = 0;                     ///< 0 nothing to do, 1 installing, 2 installed, 3 the install failed
     float Fraction() const;              ///< 0..1 (1 when Done; 0 when the size is not known)
     bool IsZip() const;
 };
@@ -71,7 +83,16 @@ public:
 
     /// Queue a download (writes the .okayasset note). Returns its id (0 for an empty URL).
     int Add(const std::string& url, const std::string& title, const std::string& kind = {}, const std::string& author = {},
-            const std::string& itemId = {});
+            const std::string& itemId = {}, const std::string& installTo = {});
+    /// How an item asked to be installed is unpacked (ExtractZip unless a test gives its own).
+    using Extract = std::function<bool(const std::string& zip, const std::string& folder)>;
+    void SetExtract(Extract e);
+    /// Link this queue with the other program's queue on the same folder (see the top of this file). True when this program now
+    /// runs the downloads; false when the other program does (this one follows its list). Call once, before the first Pump.
+    bool Share();
+    bool Shared() const;
+    /// This program runs the downloads (always true for a queue that is not shared).
+    bool Owner() const;
     /// Once a frame (or so): start what may start, work out the speeds. `nowSec` is any steady clock in seconds.
     void Pump(double nowSec);
     bool Cancel(int id);   ///< stop it (Queued / Downloading / Paused); the part file is removed
@@ -93,7 +114,21 @@ public:
 
 private:
     struct Item;
+    struct Link;
     static int Worker(void* data);
+    int AddWithId(int id, const std::string& url, const std::string& title, const std::string& kind, const std::string& author,
+                  const std::string& itemId, const std::string& installTo);
+    bool Following() const;
+    void Ask(const std::string& line);                    // a follower's request for the owner
+    int NewId();                                          // the next id (shared between the programs when linked)
+    void TakeRequests();                                  // the owner carries out what the follower asked
+    void Publish(double nowSec, bool force, bool handOver);   // the owner writes the list
+    void ReadPublished();                                  // a follower reads it
+    void BecomeOwner();
+    void PumpOwn(double nowSec);                           // start what may start, the speeds (the owner)
+    bool StepLocal(int id, int what);                     // a follower's own copy changes at once (what: 0 pause 1 resume 2 cancel 3 remove 4 front)
+    std::unique_ptr<Link> link_;
+    Extract extract_;
     fs::path dir_;
     Fetch fetch_;
     int maxActive_ = 2;

@@ -80,6 +80,7 @@ struct ProgramHooks {
     std::function<bool()> wantsQuit;                                                  ///< the app asked to end (its Quit item)
     std::function<std::string()> title;                                               ///< the window's title, set when it changes
     std::function<void()> stop;                                                       ///< at the end, before the frame loop and the painter go
+    std::function<void(okay::platform::Window&)> window;                              ///< the program's window, once it is open (OkayConsole brings it forward)
 };
 struct ProgramDesc {
     okay::platform::WindowDesc window;
@@ -107,6 +108,7 @@ inline int RunProgram(const ProgramDesc& desc, const ProgramHooks& hooks) {
     std::string err;
     if (!OpenWindow(*be, desc.window, win, painter, err)) { std::fprintf(stderr, "[%s] %s\n", desc.tag, err.c_str()); be->Shutdown(); return 1; }
     int code = 0;
+    if (hooks.window) hooks.window(*win);
     if (hooks.start && !hooks.start(*be, *painter)) code = 1;
     if (code == 0) {   // the frame loop (and its OkayUI host, which uses the painter) ends before the painter does
         FrameLoop loop(*be, *painter);

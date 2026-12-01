@@ -8,6 +8,7 @@ add_library(okayconsole_system STATIC
     src/Startup.cpp
     src/Escape.cpp
     src/Notifications.cpp
+    ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp   # notifications.cfg is written under the lock the launcher takes too
 )
 if(WIN32)
     target_sources(okayconsole_system PRIVATE src/SystemHostWin32.cpp)

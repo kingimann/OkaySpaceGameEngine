@@ -13,6 +13,7 @@
 #include "OkayTheme.hpp"
 
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -148,6 +149,30 @@ int main() {
         CHECK(m.TileIndex() == 3);
         CHECK(last.cmd == C::Cmd::Primary && last.tile == 3);
         s.Move(-10, -10); s.Frames(2, ui);
+        // The way out (owner, 2026-11-30: "there is not option to exit the console mode"): the top bar's Exit button, reached
+        // with the pad past the last tab and by a mouse click, and "Exit OkayConsole" as the menu's last entry.
+        RUN_SUITE("OkayConsole: the Exit button and Exit OkayConsole");
+        host = MakeHost(okay::GlyphStyle::Xbox, true);
+        press("up", s); press("up", s);
+        for (int k = 0; k < 6 && !m.ExitFocused(); ++k) press("left", s);
+        CHECK(m.ExitFocused());
+        save(s, "okayconsole_exit_button_focused");
+        CHECK(press("a", s).cmd == C::Cmd::Exit);
+        press("down", s);
+        CHECK(!m.ExitFocused());
+        const L::Rect ex = lo.exit;
+        CHECK(ex.w > 0 && ex.x > 1500.0f);
+        s.Move(ex.x + ex.w * 0.5f, ex.y + ex.h * 0.5f); s.Frame(ui); s.Down(); s.Frame(ui); s.Up(); s.Frame(ui);
+        CHECK(m.ExitFocused() && last.cmd == C::Cmd::Exit);   // a click on it exits
+        s.Move(-10, -10); s.Frames(2, ui);
+        press("start", s);
+        for (int k = 0; k < 8 && C::MenuItemAt(m.OverlayIndex()) != C::MenuItem::Exit; ++k) press("down", s);
+        CHECK(C::MenuItemAt(m.OverlayIndex()) == C::MenuItem::Exit);
+        save(s, "okayconsole_menu_exit");
+        CHECK(press("a", s).cmd == C::Cmd::Exit);
+        host = MakeHost(okay::GlyphStyle::Generic, false);   // the keyboard's hints: "Menu: exit and more" on Esc, first
+        press("down", s);
+        save(s, "okayconsole_hints_menu_first");
     }
     {   // ---- Stage 2: the pages (console/src/PagesDraw.cpp) with sample data, the keyboard and a toast ----
         RUN_SUITE("OkayConsole pages run headless");
@@ -261,6 +286,26 @@ int main() {
                     CHECK(WritePng(path, s.Draw(18, 20, 26)));
                     std::printf("  %s\n", path);
                 }
+            }
+            // The loading screen (Loading.hpp) and "Starting <game>" / "Welcome back" over the screen, drawn with no drop.
+            {
+                RUN_SUITE("OkayConsole: the loading screen and the game start screen");
+                auto cover = [&](const char* name, const std::function<void()>& draw) {
+                    for (int i = 0; i < 6; ++i) s.Frame([&] { ui2(); draw(); });
+                    CHECK(UI::GetDrawData().dropped == 0);
+                    const Bitmap b = s.Draw(18, 20, 26);
+                    CHECK(CountNot(b, 0, 0, 1920, 1080, Rgba(18, 20, 26)) > 1000);   // something drawn over the deep colour
+                    if (shots) {
+                        char path[512]; std::snprintf(path, sizeof(path), "%s/%02d_%s.png", shots, ++shot, name);
+                        CHECK(WritePng(path, b));
+                        std::printf("  %s\n", path);
+                    }
+                };
+                cover("okayconsole_loading", [&] { C::DrawLoading(pageLo, "Getting friends, messages and the Store\xE2\x80\xA6", 0.45f, 1.0f, 1.3, st, "Any button skips this"); });
+                cover("okayconsole_loading_summary", [&] { C::DrawLoading(pageLo, "2 updates ready  \xC2\xB7  3 friends online  \xC2\xB7  1 new message", 1.0f, 1.0f, 2.0, st, "OkaySpace v2.910"); });
+                const C::Tile game = Game("g1", "Starfall Drift", "", "");
+                cover("okayconsole_starting_game", [&] { C::DrawGameStart(pageLo, game, "Starting Starfall Drift\xE2\x80\xA6", 1.0f, 0.7, st, host.drawArt); });
+                cover("okayconsole_welcome_back", [&] { C::DrawGameStart(pageLo, game, "Welcome back", 0.6f, 0.2, st, host.drawArt); });
             }
             // A click on a store card opens it.
             m.FocusPage(C::Section::Store); sp.ShowView(C::StorePage::Browse);

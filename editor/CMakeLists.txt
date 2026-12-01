@@ -73,6 +73,8 @@ add_executable(okay-editor main.cpp EditorState.cpp FpHandsWindow.cpp
     LaunchFile.cpp                                                     # open a file with the system's program, in a text editor, or show it in the file manager (no shell; never a program or script)
     WebRun.cpp                                                         # Build Settings > Web: web build sizes and the local Run in browser server (127.0.0.1 only)
     ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp                  # the version list reader + download plan (checksums required), shared with the launcher updater
+    ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp                        # the launcher's note hand-off (VersionsManager's --versions note)
+    ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp                           # the file lock the notes are written under
     ProjectUpgrade.cpp ProjectUpgradeUI.cpp                            # the project version question, backup + upgrade, File > Project Upgrade...
     VsGraphShot.cpp                                                    # --vs-shot: screenshots of example graphs
     ${CMAKE_SOURCE_DIR}/shared/PlatformDisplays.cpp                    # monitor list and display-mode changes (okay::platform, shared with the player)

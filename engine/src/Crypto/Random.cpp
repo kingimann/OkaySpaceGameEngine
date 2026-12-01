@@ -19,7 +19,10 @@
 #elif defined(__linux__)
   #include <errno.h>
   #include <sys/random.h>
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__EMSCRIPTEN__)
+#elif defined(__APPLE__)
+  #include <unistd.h>
+  #include <sys/random.h>   // Apple declares getentropy() here (macOS 10.12+, iOS 10+), not in unistd.h
+#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__EMSCRIPTEN__)
   #include <unistd.h>
 #else
   #include <cstdio>

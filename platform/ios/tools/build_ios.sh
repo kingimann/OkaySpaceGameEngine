@@ -37,7 +37,7 @@ case "$MODE" in
     echo "build_ios: $(xcodebuild -version | tr '\n' ' ') SDK $(xcrun --sdk "$SDK" --show-sdk-version)"
     cmake -S "$ROOT" -B "$BUILD" "${GEN[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
           -DCMAKE_OSX_DEPLOYMENT_TARGET="$MINOS" -DCMAKE_BUILD_TYPE=Release -DOKAY_USE_SODIUM=OFF
-    cmake --build "$BUILD" --target okay-ios-player -j "$JOBS"
+    cmake --build "$BUILD" --target okay-ios-player -j "$JOBS" ${GEN:+-- -k 0}   # -k 0: report every compile error in one run
     exe="$BUILD/bin/OkaySpacePlayer"
     ls -l "$exe"
     file "$exe" || true

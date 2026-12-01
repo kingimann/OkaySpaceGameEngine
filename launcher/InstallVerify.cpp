@@ -15,6 +15,7 @@
 
 #include "OfficialGame.hpp"    // safe relative paths (programs from versions.json), lower-casing
 #include "TestBuild.hpp"       // a test build (four numbers) lives under dev/
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "../engine/src/Render/ZipLite.hpp"   // the engine's own ZIP reader (stored and deflate, capped); internal, so by its path
 #include "okayinstall/Manifest.hpp"   // the core's reader of install-manifest.json (schema 1 as it is)
 #include "okayinstall/Verify.hpp"     // the core's check and its journaled repair
@@ -150,8 +151,8 @@ std::string MainInstallPlace(const fs::path& root, const std::string& name) {
     if (name == "OkaySpace.exe") return name;
     std::error_code ec;
     const std::string tools = std::string(okayver::ToolsDirName()) + "/" + name;
-    if (fs::is_regular_file(root / okayver::ToolsDirName() / name, ec)) return tools;
-    if (fs::is_regular_file(root / name, ec)) return name;
+    if (fs::is_regular_file(okaylongpath::SysPath(root / okayver::ToolsDirName() / name), ec)) return tools;
+    if (fs::is_regular_file(okaylongpath::SysPath(root / name), ec)) return name;
     return tools;
 }
 
@@ -358,29 +359,107 @@ bool ExtractFromZip(const std::string& zipBytes, const std::string& entry, std::
 
 // ---- words --------------------------------------------------------------------------------------------------------------------------
 
+// ---- what the page says about a finished check ---------------------------------------------------------------------------------------
+
+namespace {
+bool Repairable(const Expected& e, const ExpectedFile& f) { return !f.source.empty() || !e.package.empty(); }
+std::string CountParts(std::size_t missing, std::size_t changed, std::size_t unreadable) {
+    std::string s;
+    auto add = [&](std::size_t n, const char* what) { if (n) s += (s.empty() ? "" : ", ") + std::to_string(n) + " " + what; };
+    add(missing, "missing");
+    add(changed, "changed");
+    add(unreadable, "could not be read");
+    return s;
+}
+std::string UncheckedSentence(const Report& r) {
+    return "The other files of this install (examples, starter assets, fonts) could not be checked." + (r.note.empty() ? std::string() : " " + r.note);
+}
+}  // namespace
+
+ResultView DescribeScan(const Expected& e, const Report& r, std::size_t maxLines) {
+    ResultView v;
+    for (const FileCheck& c : r.bad) {
+        if (c.state == State::Missing) ++v.missing;
+        else if (c.state == State::Unreadable) ++v.unreadable;
+        else ++v.changed;
+    }
+    if (r.cancelled) {
+        v.tone = Tone::Stopped;
+        v.headline = "Stopped after " + Plural(r.checked, "file", "files") + "; nothing was changed.";
+        return v;
+    }
+    if (!r.full) v.unchecked = UncheckedSentence(r);
+    if (r.bad.empty()) {
+        if (r.full) {
+            v.tone = Tone::Good;
+            v.headline = r.ok == 1 ? "The 1 file is OK." : "All " + std::to_string(r.ok) + " files are OK.";
+        } else {
+            v.tone = Tone::Partial;
+            v.headline = r.ok == 1 ? "The 1 program is OK." : "The " + std::to_string(r.ok) + " programs are OK.";
+            bool all = r.ok > 0;
+            for (const ExpectedFile& f : e.files) if (f.source.empty()) all = false;
+            v.offerRedownload = all;
+            if (all) v.redownloadLabel = r.ok == 1 ? "Download the program again" : "Download the " + std::to_string(r.ok) + " programs again";
+        }
+        return v;
+    }
+    v.tone = Tone::Bad;
+    v.headline = std::to_string(r.bad.size()) + " of " + std::to_string(r.checked) + (r.checked == 1 ? " file needs" : " files need") + " repair: " +
+                 CountParts(v.missing, v.changed, v.unreadable) + ".";
+    std::size_t fixable = 0;
+    for (const FileCheck& c : r.bad) {
+        if (c.index >= e.files.size()) continue;
+        const ExpectedFile& f = e.files[c.index];
+        const bool can = Repairable(e, f);
+        if (can) ++fixable;
+        if (v.lines.size() >= maxLines) continue;
+        std::string l = f.path + ": " + StateWord(c.state) + (c.detail.empty() ? std::string() : " (" + c.detail + ")") + ". ";
+        if (c.state == State::Unreadable) l += "Another program may be using it. ";
+        l += can ? "Repair downloads it again." : "It can't be repaired on its own: this version has no separate download for it.";
+        v.lines.push_back(std::move(l));
+    }
+    if (r.bad.size() > maxLines) v.lines.push_back("... and " + std::to_string(r.bad.size() - maxLines) + " more (see okay_update.log)");
+    v.canRepair = fixable > 0;
+    if (v.canRepair) v.repairLabel = "Repair " + Plural(fixable, "file", "files");
+    return v;
+}
+
+Report AllAsBad(const Expected& e, const Report& r) {
+    Report out = r;
+    out.bad.clear();
+    out.ok = 0;
+    for (std::size_t i = 0; i < e.files.size(); ++i) out.bad.push_back({i, State::Changed, "downloaded again on request"});
+    return out;
+}
+
 bool NeedsReinstall(const Expected& expected, const Report& report) {
     if (report.cancelled) return false;
-    if (!report.full) return true;
     for (const FileCheck& c : report.bad)
         if (c.index < expected.files.size() && expected.files[c.index].source.empty() && expected.package.empty()) return true;
     return false;
 }
 
 std::string ScanSummary(const Report& r) {
+    std::size_t missing = 0, changed = 0, unreadable = 0;
+    for (const FileCheck& c : r.bad) (c.state == State::Missing ? missing : c.state == State::Unreadable ? unreadable : changed) += 1;
     std::string s;
     if (r.cancelled) s = "Stopped after " + Plural(r.checked, "file", "files") + "; nothing was changed.";
+    else if (r.bad.empty() && !r.full) s = (r.ok == 1 ? std::string("The 1 program is OK.") : "The " + std::to_string(r.ok) + " programs are OK.") +
+                                          " The other files of this install could not be checked." + (r.note.empty() ? std::string() : " " + r.note);
     else if (r.bad.empty()) s = r.ok == 1 ? "The 1 file is OK." : "All " + std::to_string(r.ok) + " files OK.";
-    else s = std::to_string(r.bad.size()) + " of " + std::to_string(r.checked) + (r.checked == 1 ? " file is" : " files are") + " missing or damaged.";
+    else s = std::to_string(r.bad.size()) + " of " + std::to_string(r.checked) + (r.checked == 1 ? " file needs" : " files need") + " repair: " +
+             CountParts(missing, changed, unreadable) + ".";
     if (!r.extra.empty()) s += " " + Plural(r.extra.size(), "extra file is", "extra files are") + " there that the release does not have (left alone).";
-    if (!r.full) s += " Full check not available for this version: only its programs were checked." +
-                      std::string(r.note.empty() ? "" : " " + r.note);
+    if (!r.full && !r.bad.empty() && !r.cancelled) s += " Only the programs were checked." + std::string(r.note.empty() ? "" : " " + r.note);
     return s;
 }
 
-std::string RepairSummary(const Report& r, const RepairResult& rr) {
+std::string RepairSummary(const Report& r, const RepairResult& rr, const Report* recheck) {
     const std::size_t n = rr.repaired.size();
     std::string s;
-    if (rr.failed.empty() && !rr.cancelled && rr.notTried == 0)
+    if (rr.failed.empty() && !rr.cancelled && rr.notTried == 0 && recheck)
+        s = n == 1 ? "1 file was repaired." : std::to_string(n) + " files were repaired.";
+    else if (rr.failed.empty() && !rr.cancelled && rr.notTried == 0)
         s = n == 1 ? "1 file was damaged and has been repaired." : std::to_string(n) + " files were damaged and have been repaired.";
     else {
         s = std::to_string(n) + " of " + std::to_string(r.bad.size()) + " damaged " + (r.bad.size() == 1 ? "file was" : "files were") + " repaired";
@@ -390,6 +469,13 @@ std::string RepairSummary(const Report& r, const RepairResult& rr) {
         }
         if (rr.cancelled) s += "; stopped before " + Plural(rr.notTried, "file", "files");
         s += ".";
+    }
+    if (recheck && !recheck->cancelled) {
+        if (recheck->bad.empty())
+            s += recheck->full ? (recheck->ok == 1 ? " Checked again: the 1 file is OK." : " Checked again: all " + std::to_string(recheck->ok) + " files are OK.")
+                               : " Checked again: the " + Plural(recheck->ok, "program is", "programs are") + " OK.";
+        else
+            s += " Checked again: " + Plural(recheck->bad.size(), "file still needs", "files still need") + " repair.";
     }
     return s;
 }

@@ -32,6 +32,9 @@ bool ReadSmallFile(const fs::path& path, std::string& out, std::size_t maxBytes,
 bool SyncFolder(const fs::path& dir);
 /// Rename `from` to `to` (same file system), replacing `to`, and flush the folders involved. False with a reason.
 bool MoveDurable(const fs::path& from, const fs::path& to, std::string& err);
+/// Rename the folder `from` to `to` (same file system; `to` must not exist) and flush the parent folder. One step: a crash
+/// leaves the old name or the new one. False with a reason.
+bool RenameFolderDurable(const fs::path& from, const fs::path& to, std::string& err);
 /// Remove our own "*.okaytmp" files from `dir` (not recursive). Returns how many.
 int RemoveTempLeftovers(const fs::path& dir);
 

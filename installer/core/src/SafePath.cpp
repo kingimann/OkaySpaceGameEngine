@@ -3,6 +3,7 @@
 // C++17 <filesystem> documentation. Folder comparison reuses okayproj::Normalized / IsSameOrInside
 // (shared/ProjectDelete.hpp), the launcher's own "is this folder inside that one".
 #include "okayinstall/SafePath.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <system_error>
 
@@ -133,7 +134,7 @@ fs::path ResolveInside(const fs::path& root, std::string_view rel, std::string* 
         cur /= part;
         ++index;
         std::error_code ec;
-        const fs::file_status st = fs::symlink_status(cur, ec);
+        const fs::file_status st = fs::symlink_status(SysPath(cur), ec);
         if (ec || st.type() == fs::file_type::not_found) break;   // the rest does not exist yet: nothing to follow
         if (st.type() == fs::file_type::symlink) { No(why, "the path goes through a link"); return {}; }
         if (index < count && st.type() != fs::file_type::directory) { No(why, "a part of the path is a file, not a folder"); return {}; }
@@ -147,7 +148,7 @@ namespace {
 fs::path RealLocation(const fs::path& p) {
     fs::path existing = p, rest;
     std::error_code ec;
-    while (!existing.empty() && !fs::exists(existing, ec)) {
+    while (!existing.empty() && !fs::exists(SysPath(existing), ec)) {
         rest = existing.filename() / rest;
         const fs::path up = existing.parent_path();
         if (up == existing) break;
@@ -187,7 +188,7 @@ TargetVerdict CheckTarget(const fs::path& target, Scope scope, const Platform& p
     v.folder = n;
 
     std::error_code ec;
-    const fs::file_status st = fs::symlink_status(n, ec);
+    const fs::file_status st = fs::symlink_status(SysPath(n), ec);
     if (!ec && st.type() == fs::file_type::symlink) { v.reason = "the folder is a link; give the real folder"; return v; }
     if (!ec && st.type() != fs::file_type::not_found && st.type() != fs::file_type::directory) {
         v.reason = "a file with that name already exists";

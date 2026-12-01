@@ -6,6 +6,7 @@
 // program by the probe; NOT run on Windows (unverified). Our own code.
 #include "okayinstall/win/WinText.hpp"
 #include "okayinstall/win/Signature.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <softpub.h>
 #include <wintrust.h>
@@ -13,7 +14,7 @@
 namespace okayinstall::win {
 
 SignatureReport CheckSignature(const fs::path& file) {
-    const std::wstring path = file.wstring();
+    const std::wstring path = SysPath(file).wstring();   // WinVerifyTrust opens the file itself: the long form (LongPath.hpp)
     WINTRUST_FILE_INFO fi;
     ZeroMemory(&fi, sizeof fi);
     fi.cbStruct = sizeof fi;

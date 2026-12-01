@@ -4,6 +4,9 @@
 #include "../launcher/NetGuard.hpp"          // launcher/: ShellSafeUrl, ParseLastContentLength
 #include "Process.hpp"                       // tools/okay-cli: okay's one place that starts a program (no shell)
 #include "okay/Platform/NativeFetch.hpp"     // the HTTP seam: FetchToFile, HeadDump
+#include "FileLock.hpp"                      // shared/: the lock the two programs' queue files are written under
+#include "NotificationFeed.hpp"              // shared/: okay::feed::Feed::Esc / Unesc (the tab-split line escapes)
+#include "okay/Core/StringUtil.hpp"          // okay::str::SplitExact
 
 #include <algorithm>
 #include <cctype>
@@ -11,6 +14,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <sstream>
 
 namespace okaydl {
 
@@ -138,8 +142,204 @@ struct Lock {
 };
 }  // namespace
 
+// ---- Linking the two programs' queues (DownloadQueue.hpp, "One queue for both programs") ------------------------------
+
+struct Queue::Link {
+    okayfile::FileLock owner;     // held while this program runs the downloads
+    bool isOwner = false;
+    std::vector<View> snapshot;   // a follower's copy of the owner's list (plus what it asked since)
+    std::vector<View> pending;    // a follower's Gets the owner's list does not show yet (kept in its copy until it does)
+    std::string lastRead;         // the list's text as last read (a follower) or written (the owner)
+    double nextLook = -1.0;       // when to look again (a follower: the list, and the lock every second)
+    double nextLock = -1.0;
+    double nextWrite = -1.0;
+};
+
+namespace {
+// The fields are escaped as the notification feed's file is (\\ \t \n): one way to write a tab-split line.
+std::string Esc(const std::string& v) { return okay::feed::Feed::Esc(v); }
+std::string Unesc(const std::string& v) { return okay::feed::Feed::Unesc(v); }
+std::vector<std::string> Fields(const std::string& line) { return okay::str::SplitExact(line, '\t'); }
+std::string StateLine(const View& v, bool handOver) {
+    Status st = v.status;
+    long long got = v.received;
+    if (handOver && st == Status::Downloading) { st = Status::Queued; got = 0; }   // the next owner starts it again
+    std::ostringstream o;
+    o << "i\t" << v.id << '\t' << (int)st << '\t' << got << '\t' << v.total << '\t' << (long long)v.bytesPerSec << '\t' << v.install
+      << '\t' << Esc(v.url) << '\t' << Esc(v.title) << '\t' << Esc(v.dest) << '\t' << Esc(v.kind) << '\t' << Esc(v.author) << '\t'
+      << Esc(v.itemId) << '\t' << Esc(v.installTo) << '\n';
+    return o.str();
+}
+bool ParseState(const std::string& text, std::vector<View>& out) {
+    out.clear();
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::vector<std::string> c = Fields(line);
+        if (c.size() != 14 || c[0] != "i") continue;
+        View v;
+        v.id = std::atoi(c[1].c_str());
+        const int st = std::atoi(c[2].c_str());
+        if (v.id <= 0 || st < 0 || st > 5) continue;
+        v.status = (Status)st;
+        v.received = std::atoll(c[3].c_str()); v.total = std::atoll(c[4].c_str()); v.bytesPerSec = (double)std::atoll(c[5].c_str());
+        v.install = std::atoi(c[6].c_str());
+        v.url = Unesc(c[7]); v.title = Unesc(c[8]); v.dest = Unesc(c[9]); v.kind = Unesc(c[10]); v.author = Unesc(c[11]);
+        v.itemId = Unesc(c[12]); v.installTo = Unesc(c[13]);
+        out.push_back(v);
+    }
+    return true;
+}
+}  // namespace
+
 Queue::Queue(fs::path downloadsDir, Fetch fetch, int maxActive)
-    : dir_(std::move(downloadsDir)), fetch_(std::move(fetch)), maxActive_(std::max(1, maxActive)), mutex_(okay::thr::CreateMutex()) {}
+    : dir_(std::move(downloadsDir)), fetch_(std::move(fetch)), maxActive_(std::max(1, maxActive)), mutex_(okay::thr::CreateMutex()) {
+    extract_ = ExtractZip;
+}
+
+void Queue::SetExtract(Extract e) { Lock l(mutex_); extract_ = e ? std::move(e) : Extract(ExtractZip); }
+bool Queue::Shared() const { return link_ != nullptr; }
+bool Queue::Owner() const { return !link_ || link_->isOwner; }
+bool Queue::Following() const { return link_ && !link_->isOwner; }
+
+int Queue::NewId() {
+    if (!link_) { Lock l(mutex_); return nextId_++; }
+    int id = 0;
+    okayfile::RewriteLocked(dir_ / "queue_ids.txt", [&](std::string& text) {
+        id = std::max(1, std::atoi(text.c_str()));
+        text = std::to_string(id + 1) + "\n";
+        return true;
+    });
+    return id;
+}
+
+void Queue::Ask(const std::string& line) {
+    okayfile::RewriteLocked(dir_ / "queue_requests.txt", [&](std::string& text) {
+        if (!text.empty() && text.back() != '\n') text += '\n';
+        text += line + "\n";
+        return true;
+    });
+}
+
+bool Queue::Share() {
+    if (link_) return link_->isOwner;
+    std::error_code ec;
+    fs::create_directories(dir_, ec);
+    link_.reset(new Link());
+    std::string err; bool busy = false;
+    if (link_->owner.TryAcquire(dir_ / "queue_owner.lock", err, &busy) || !busy) BecomeOwner();   // (a lock that cannot be made: run them here)
+    else ReadPublished();
+    return link_->isOwner;
+}
+
+void Queue::BecomeOwner() {
+    std::string text;
+    okayfile::RewriteLocked(dir_ / "queue.txt", [&](std::string& t) { text = t; return false; });
+    std::vector<View> views;
+    ParseState(text, views);
+    int maxId = 0;
+    {
+        Lock l(mutex_);
+        link_->isOwner = true;
+        link_->snapshot.clear();
+        link_->pending.clear();   // (its Gets are in the requests file: taken below)
+        for (View v : views) {
+            bool known = false;
+            for (const auto& d : items_) if (d->v.id == v.id) known = true;
+            if (known) continue;
+            if (v.status == Status::Downloading) { v.status = Status::Queued; v.received = 0; }   // the last owner was running it
+            if (v.install == 1) v.install = 0;                                                    // ...or installing it: again
+            v.bytesPerSec = 0.0;
+            auto d = std::make_shared<Item>();
+            d->owner = this; d->v = v; d->part = v.dest + ".part";
+            items_.push_back(d);
+            maxId = std::max(maxId, v.id);
+        }
+        for (const auto& d : items_) maxId = std::max(maxId, d->v.id);
+    }
+    okayfile::RewriteLocked(dir_ / "queue_ids.txt", [&](std::string& t) {   // ids go on after every id in the list
+        if (std::atoi(t.c_str()) > maxId) return false;
+        t = std::to_string(maxId + 1) + "\n";
+        return true;
+    });
+    TakeRequests();
+}
+
+void Queue::TakeRequests() {
+    std::string text;
+    okayfile::RewriteLocked(dir_ / "queue_requests.txt", [&](std::string& t) {
+        if (t.empty()) return false;
+        text.swap(t);
+        return true;   // (written back empty)
+    });
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::vector<std::string> c = Fields(line);
+        if (c.empty()) continue;
+        const int id = c.size() > 1 ? std::atoi(c[1].c_str()) : 0;
+        if (c[0] == "add" && c.size() == 8 && id > 0) AddWithId(id, Unesc(c[2]), Unesc(c[3]), Unesc(c[4]), Unesc(c[5]), Unesc(c[6]), Unesc(c[7]));
+        else if (c[0] == "pause") Pause(id);
+        else if (c[0] == "resume") Resume(id);
+        else if (c[0] == "cancel") Cancel(id);
+        else if (c[0] == "remove") Remove(id);
+        else if (c[0] == "front") MoveToFront(id);
+        else if (c[0] == "clear") ClearFinished();
+    }
+}
+
+void Queue::Publish(double nowSec, bool force, bool handOver) {
+    if (!link_ || !link_->isOwner) return;
+    if (!force && nowSec < link_->nextWrite) return;
+    link_->nextWrite = nowSec + 0.25;
+    std::string text = "okaydl 1\n";
+    for (const View& v : Items()) text += StateLine(v, handOver);
+    if (!force && text == link_->lastRead) return;
+    link_->lastRead = text;
+    okayfile::RewriteLocked(dir_ / "queue.txt", [&](std::string& t) { t = text; return true; });
+}
+
+void Queue::ReadPublished() {
+    std::string text;
+    okayfile::RewriteLocked(dir_ / "queue.txt", [&](std::string& t) { text = t; return false; });
+    if (text == link_->lastRead) return;
+    link_->lastRead = text;
+    std::vector<View> views;
+    ParseState(text, views);
+    Lock l(mutex_);
+    auto& pend = link_->pending;
+    pend.erase(std::remove_if(pend.begin(), pend.end(), [&](const View& p) {
+        for (const View& v : views) if (v.id == p.id) return true;   // the owner has it now
+        return false;
+    }), pend.end());
+    for (const View& p : pend) views.push_back(p);   // not taken yet: still shown in line
+    link_->snapshot = views;
+}
+
+bool Queue::StepLocal(int id, int what) {
+    Lock l(mutex_);
+    auto& snap = link_->snapshot;
+    for (auto it = snap.begin(); it != snap.end(); ++it) {
+        if (it->id != id) continue;
+        View& v = *it;
+        switch (what) {
+            case 0: if (!InFlight(v.status)) return false; v.status = Status::Paused; return true;
+            case 1: if (v.status != Status::Paused && v.status != Status::Failed && v.status != Status::Cancelled) return false;
+                    v.status = Status::Queued; v.received = 0; return true;
+            case 2: if (Finished(v.status)) return false; v.status = Status::Cancelled; v.received = 0; return true;
+            case 3: {
+                if (v.status == Status::Downloading) return false;
+                auto& pend = link_->pending;
+                pend.erase(std::remove_if(pend.begin(), pend.end(), [&](const View& p) { return p.id == id; }), pend.end());
+                snap.erase(it);
+                return true;
+            }
+            case 4: { if (v.status != Status::Queued) return false; View keep = v; snap.erase(it); snap.insert(snap.begin(), keep); return true; }
+            default: return false;
+        }
+    }
+    return false;
+}
 
 Queue::~Queue() {
     Shutdown();
@@ -147,16 +347,39 @@ Queue::~Queue() {
 }
 
 int Queue::Add(const std::string& url, const std::string& title, const std::string& kind, const std::string& author,
-               const std::string& itemId) {
+               const std::string& itemId, const std::string& installTo) {
     if (url.empty()) return 0;
+    const int id = NewId();
+    if (Following()) {   // the owner downloads it: ask, and show it in line at once
+        Ask("add\t" + std::to_string(id) + "\t" + Esc(url) + "\t" + Esc(title) + "\t" + Esc(kind) + "\t" + Esc(author) + "\t" + Esc(itemId) + "\t" + Esc(installTo));
+        View v; v.id = id; v.url = url; v.title = title.empty() ? FileNameFromUrl(url, "download") : title; v.kind = kind; v.author = author;
+        v.itemId = itemId; v.installTo = installTo;
+        Lock l(mutex_);
+        link_->snapshot.push_back(v);
+        link_->pending.push_back(v);
+        return id;
+    }
+    return AddWithId(id, url, title, kind, author, itemId, installTo);
+}
+
+int Queue::AddWithId(int id, const std::string& url, const std::string& title, const std::string& kind, const std::string& author,
+                     const std::string& itemId, const std::string& installTo) {
+    if (url.empty() || id <= 0) return 0;
     std::error_code ec;
     fs::create_directories(dir_, ec);
     const std::string base = FileNameFromUrl(url, title.empty() ? "download" : title);
     fs::path dest = dir_ / base;
-    for (int n = 1; fs::exists(dest, ec); ++n) dest = dir_ / (std::to_string(n) + "_" + base);   // never over an existing file
+    auto taken = [&](const fs::path& p) {   // never over an existing file, nor one an item in line will write
+        if (fs::exists(p, ec)) return true;
+        Lock l(mutex_);
+        for (const auto& it : items_) if (fs::path(it->v.dest) == p) return true;
+        return false;
+    };
+    for (int n = 1; taken(dest); ++n) dest = dir_ / (std::to_string(n) + "_" + base);
     auto d = std::make_shared<Item>();
     d->owner = this;
     d->v.url = url; d->v.title = title.empty() ? base : title; d->v.kind = kind; d->v.author = author; d->v.itemId = itemId;
+    d->v.installTo = installTo;
     d->v.dest = dest.string(); d->part = dest.string() + ".part";
     {   // The note the editor's Asset Manager reads (title / author / kind / item id).
         std::ofstream meta(dest.string() + ".okayasset");
@@ -166,7 +389,9 @@ int Queue::Add(const std::string& url, const std::string& title, const std::stri
              << "url=" << clean(url) << "\n" << "time=" << (long long)std::time(nullptr) << "\n";
     }
     Lock l(mutex_);
-    d->v.id = nextId_++;
+    for (const auto& it : items_) if (it->v.id == id) return id;   // (a request seen twice)
+    d->v.id = id;
+    nextId_ = std::max(nextId_, id + 1);
     items_.push_back(d);
     return d->v.id;
 }
@@ -188,13 +413,31 @@ int Queue::Worker(void* data) {
             if (total > 0) d->v.total = total;
         },
         [&] { Lock l(q->mutex_); return d->stopReq; });
+    bool installIt = false, done = false;
+    std::string installTo;
+    Extract extract;
+    {
+        Lock l(q->mutex_);
+        done = r == 0 && !d->stopReq;
+        if (done) {
+            fs::remove(dest, ec);
+            fs::rename(part, dest, ec);
+            if (d->v.total <= 0) d->v.total = d->v.received;
+            installIt = !ec && !d->v.installTo.empty();
+            if (installIt) { d->v.install = 1; installTo = d->v.installTo; extract = q->extract_; }   // still "Downloading" while it unpacks
+            else d->v.status = ec ? Status::Failed : Status::Done;
+        }
+    }
+    if (installIt) {   // asked to be installed: unpacked here, by the program that runs the downloads
+        const bool ok = extract && extract(dest.string(), installTo);
+        Lock l(q->mutex_);
+        d->v.install = ok ? 2 : 3;
+        d->v.status = Status::Done;
+        d->v.bytesPerSec = 0.0;
+        return 0;
+    }
     Lock l(q->mutex_);
-    if (r == 0 && !d->stopReq) {
-        fs::remove(dest, ec);
-        fs::rename(part, dest, ec);
-        if (d->v.total <= 0) d->v.total = d->v.received;
-        d->v.status = ec ? Status::Failed : Status::Done;
-    } else {
+    if (!done) {
         fs::remove(part, ec);
         d->v.status = d->stopReq ? d->stopAs : Status::Failed;
         if (d->v.status != Status::Failed) d->v.received = 0;
@@ -204,6 +447,24 @@ int Queue::Worker(void* data) {
 }
 
 void Queue::Pump(double nowSec) {
+    if (link_ && !link_->isOwner) {   // a follower: the owner's list; the downloads when the owner has gone
+        if (nowSec < link_->nextLook) return;
+        link_->nextLook = nowSec + 0.25;
+        if (nowSec >= link_->nextLock) {
+            link_->nextLock = nowSec + 1.0;
+            std::string err;
+            if (link_->owner.TryAcquire(dir_ / "queue_owner.lock", err)) BecomeOwner();
+        }
+        if (!link_->isOwner) { ReadPublished(); return; }
+    }
+    if (link_) {
+        if (nowSec >= link_->nextLook) { link_->nextLook = nowSec + 0.25; TakeRequests(); }
+    }
+    PumpOwn(nowSec);
+    Publish(nowSec, false, false);
+}
+
+void Queue::PumpOwn(double nowSec) {
     std::vector<std::shared_ptr<Item>> start;
     {
         Lock l(mutex_);
@@ -236,6 +497,7 @@ void Queue::Pump(double nowSec) {
 }
 
 bool Queue::Cancel(int id) {
+    if (Following()) { Ask("cancel\t" + std::to_string(id)); return StepLocal(id, 2); }
     Lock l(mutex_);
     for (auto& d : items_) {
         if (d->v.id != id) continue;
@@ -246,6 +508,7 @@ bool Queue::Cancel(int id) {
     return false;
 }
 bool Queue::Pause(int id) {
+    if (Following()) { Ask("pause\t" + std::to_string(id)); return StepLocal(id, 0); }
     Lock l(mutex_);
     for (auto& d : items_) {
         if (d->v.id != id) continue;
@@ -256,6 +519,7 @@ bool Queue::Pause(int id) {
     return false;
 }
 bool Queue::Resume(int id) {
+    if (Following()) { Ask("resume\t" + std::to_string(id)); return StepLocal(id, 1); }
     Lock l(mutex_);
     for (auto& d : items_) {
         if (d->v.id != id) continue;
@@ -268,6 +532,7 @@ bool Queue::Resume(int id) {
     return false;
 }
 bool Queue::Remove(int id) {
+    if (Following()) { Ask("remove\t" + std::to_string(id)); return StepLocal(id, 3); }
     okay::thr::Thread* th = nullptr;
     {
         Lock l(mutex_);
@@ -283,6 +548,7 @@ bool Queue::Remove(int id) {
     return true;
 }
 bool Queue::MoveToFront(int id) {
+    if (Following()) { Ask("front\t" + std::to_string(id)); return StepLocal(id, 4); }
     Lock l(mutex_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
         if ((*it)->v.id != id) continue;
@@ -295,16 +561,22 @@ bool Queue::MoveToFront(int id) {
     return false;
 }
 int Queue::PlaceInLine(int id) const {
-    Lock l(mutex_);
     int n = 0;
-    for (const auto& d : items_) {
-        if (d->v.status != Status::Queued) continue;
+    for (const View& v : Items()) {
+        if (v.status != Status::Queued) continue;
         ++n;
-        if (d->v.id == id) return n;
+        if (v.id == id) return n;
     }
     return 0;
 }
 void Queue::ClearFinished() {
+    if (Following()) {
+        Ask("clear");
+        Lock l(mutex_);
+        auto& snap = link_->snapshot;
+        snap.erase(std::remove_if(snap.begin(), snap.end(), [](const View& v) { return Finished(v.status); }), snap.end());
+        return;
+    }
     std::vector<okay::thr::Thread*> wait;
     {
         Lock l(mutex_);
@@ -317,36 +589,42 @@ void Queue::ClearFinished() {
 }
 std::vector<View> Queue::Items() const {
     Lock l(mutex_);
+    if (link_ && !link_->isOwner) return link_->snapshot;
     std::vector<View> out;
     out.reserve(items_.size());
     for (const auto& d : items_) out.push_back(d->v);
     return out;
 }
 bool Queue::Find(int id, View& out) const {
-    Lock l(mutex_);
-    for (const auto& d : items_) if (d->v.id == id) { out = d->v; return true; }
+    for (const View& v : Items()) if (v.id == id) { out = v; return true; }
     return false;
 }
 int Queue::Active() const {
-    Lock l(mutex_);
     int n = 0;
-    for (const auto& d : items_) if (InFlight(d->v.status)) ++n;
+    for (const View& v : Items()) if (InFlight(v.status)) ++n;
     return n;
 }
 void Queue::Shutdown() {
+    // Linked: leave the list for the other program, the running downloads put back in line, then let go of the downloads.
+    if (link_ && link_->isOwner) Publish(0.0, true, true);
     std::vector<okay::thr::Thread*> wait;
     {
         Lock l(mutex_);
         for (auto& d : items_) { d->stopReq = true; d->stopAs = Status::Cancelled; if (d->th) { wait.push_back(d->th); d->th = nullptr; } }
     }
     for (okay::thr::Thread* t : wait) okay::thr::WaitThread(t, nullptr);
-    Lock l(mutex_);
-    items_.clear();
+    {
+        Lock l(mutex_);
+        items_.clear();
+        if (link_) { link_->isOwner = false; link_->snapshot.clear(); }
+    }
+    if (link_) link_->owner.Release();   // only now: the other program may take over
 }
 void Queue::AddForDemo(const View& v) {
     auto d = std::make_shared<Item>();
     d->owner = this; d->v = v; d->demo = true;
     Lock l(mutex_);
+    if (link_ && !link_->isOwner) { View dv = v; dv.id = nextId_++; link_->snapshot.push_back(dv); return; }
     d->v.id = nextId_++;
     items_.push_back(d);
 }

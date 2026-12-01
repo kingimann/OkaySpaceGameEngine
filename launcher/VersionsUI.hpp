@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "okay/UI/OkayUIImGuiNames.hpp"   // OkayUI, in Dear ImGui's names
@@ -50,6 +51,12 @@ struct Host {
     bool updateBusy = false;                     ///< the launcher's own update is checking or installing: no repair meanwhile
     std::function<void()> launcherRepaired;      ///< the running launcher's file was replaced: restart it the way an update does
     std::function<void(const std::string& line)> log;   ///< a line for okay_update.log
+    // Read every few seconds with the installed list (not every frame). Unset: not shown.
+    std::function<std::vector<okayversions::ProjectStamp>()> projects;   ///< the launcher's projects and the version each was saved with
+    /// The release notes the launcher has seen (What's New history: version label, lines), newest first.
+    std::function<std::vector<std::pair<std::string, std::vector<std::string>>>()> releaseNotes;
+    /// Free bytes on the launcher's drive; false = not known. Unset: asked of the file system (tests set a fixed answer).
+    std::function<bool(std::uint64_t& freeBytes)> freeSpace;
 };
 
 /// `--versions <version>` (or the editor's "Open launcher"): the page is shown and that version highlighted. "" = just the page.
@@ -78,5 +85,9 @@ const std::vector<std::string>& InstalledVersionsCached(const std::filesystem::p
 void InvalidateInstalled();
 /// Cancels a running download and joins the threads. Call before the launcher closes.
 void Shutdown();
+/// At launcher start, before the first frame (stage 7, follow-up 14): recover version installs a crash or a power cut cut off. Nothing at all
+/// when no version folder has a journal; otherwise the recovery runs on a worker thread, Tick collects it, and until then every list skips
+/// those folders.
+void BeginStartupRecovery(const std::filesystem::path& launcherDir);
 
 }  // namespace okayversionsui

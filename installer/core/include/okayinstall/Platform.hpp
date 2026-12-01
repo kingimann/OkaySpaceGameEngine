@@ -15,6 +15,8 @@
 #include "okayinstall/Common.hpp"
 #include "okayinstall/Manifest.hpp"
 
+namespace okayfile { class FileLock; }
+
 namespace okayinstall {
 
 struct Locations {
@@ -52,21 +54,22 @@ fs::path DefaultRoot(const Platform& p, Scope scope, const Manifest& m, bool sid
 fs::path IndexFolder(const Platform& p, Scope scope);
 
 /// An exclusive lock on a file (flock(2) on POSIX; on Windows a handle opened with no sharing). The operating system
-/// drops it when the process ends, even after a crash, so a stale lock never blocks the next run.
+/// drops it when the process ends, even after a crash, so a stale lock never blocks the next run. The lock itself is the
+/// shared one (shared/FileLock.hpp okayfile::FileLock, which the launcher and OkayConsole use too); this keeps the
+/// installer's wording.
 class FileLock {
 public:
-    FileLock() = default;
+    FileLock();
     FileLock(const FileLock&) = delete;
     FileLock& operator=(const FileLock&) = delete;
-    ~FileLock() { Release(); }
+    ~FileLock();
     /// False with a reason when another process holds it (or it cannot be made). Creates the parent folder.
     bool Acquire(const fs::path& file, std::string& err);
     void Release();
-    bool Held() const { return handle_ != kNone; }
+    bool Held() const;
 
 private:
-    static constexpr long long kNone = -1;
-    long long handle_ = kNone;
+    std::unique_ptr<okayfile::FileLock> lock_;
 };
 
 }  // namespace okayinstall

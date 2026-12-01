@@ -1,9 +1,10 @@
 # OkayInstaller's installation core (docs/engine/okayinstaller_plan.md, stage 1): a library with no engine, launcher or
 # editor link. It uses only header-only files from engine/include (okay/Crypto/Sha256.hpp, okay/Core/Json.hpp,
 # okay/Core/Utf8.hpp, okay/Core/StringUtil.hpp, and on Linux okay/Platform/OwnHttp*.hpp) and shared/ (ProjectVersion.hpp,
-# ProjectCreate.hpp, ProjectDelete.hpp); the installer_core_no_engine test checks the includes.
+# ProjectCreate.hpp, ProjectDelete.hpp, LongPathForm.hpp); the installer_core_no_engine test checks the includes.
 add_library(okayinstall_core STATIC
     src/Common.cpp
+    src/LongPath.cpp
     src/Manifest.cpp
     src/SafePath.cpp
     src/Durable.cpp
@@ -16,6 +17,7 @@ add_library(okayinstall_core STATIC
     src/HttpTransfer.cpp
     src/Operations.cpp
     src/Verify.cpp
+    ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp   # the file lock (okayinstall::FileLock wraps it; the launcher and OkayConsole use it too)
 )
 target_include_directories(okayinstall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(okayinstall_core PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/shared)
@@ -60,6 +62,7 @@ if(OKAY_BUILD_TESTS AND NOT WIN32)
     # and journal, and a soak test of install / update / modify / repair / uninstall with random crashes.
     add_executable(test_installer_hardening tests/test_installer_hardening.cpp)
     target_link_libraries(test_installer_hardening PRIVATE okayinstall_core)
+    target_include_directories(test_installer_hardening PRIVATE ${PROJECT_SOURCE_DIR}/shared)   # LongPathForm.hpp: the shared helper the core wraps
     add_test(NAME installer_hardening COMMAND test_installer_hardening)
     set_tests_properties(installer_hardening PROPERTIES TIMEOUT 600)
     # The core includes nothing from the engine but the header-only files listed at the top of this file.

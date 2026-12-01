@@ -144,6 +144,22 @@ std::string StoredZip(const std::map<std::string, std::string>& files) {
     return out;
 }
 
+// The launcher's list as the core's file entries, and a core repair that is served the release's bytes.
+std::vector<okayinstall::FileEntry> CoreFiles(const Expected& e) {
+    std::vector<okayinstall::FileEntry> files;
+    for (const ExpectedFile& f : e.files) {
+        okayinstall::FileEntry c;
+        c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
+        files.push_back(c);
+    }
+    return files;
+}
+okayinstall::FileRepairOptions CoreRepair() {
+    okayinstall::FileRepairOptions o;
+    o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+    return o;
+}
+
 Expected Parse(const std::string& text) {
     Expected e; std::string err;
     CHECK(ParseManifest(text, e, err));
@@ -256,7 +272,7 @@ int main() {
         CHECK(states["VERSION.txt"] == State::Unreadable);
         CHECK(r.extra.size() == 1 && r.extra[0] == "Tools/notes.txt");
         CHECK(r.leftovers.size() == 1 && !fs::exists(t.path / "Tools/OkayEngine.exe.verify-new"));
-        CHECK(ScanSummary(r).find("5 of 8 files are missing or damaged.") == 0);
+        CHECK(ScanSummary(r).find("5 of 8 files need repair: 1 missing, 3 changed, 1 could not be read.") == 0);
         CHECK(ScanSummary(r).find("1 extra file is there") != std::string::npos);
         CHECK(DetailLines(e, r).size() == 5);
 
@@ -377,7 +393,7 @@ int main() {
         CHECK(!e.full && e.files.size() == 3);
         const Report r = Scan(t.path, e);
         CHECK(r.ok == 3 && r.bad.empty());
-        CHECK(ScanSummary(r).find("All 3 files OK. Full check not available for this version") == 0);
+        CHECK(ScanSummary(r).find("The 3 programs are OK. The other files of this install could not be checked") == 0);
         CHECK(CheckAgainstIndex(Parse(ManifestFor(Release())), entry).empty());
         okayversions::Entry other = entry;
         other.files["OkayEngine.exe"].sha256 = std::string(64, 'c');
@@ -452,7 +468,7 @@ int main() {
         rep.full = true;
         CHECK(!NeedsReinstall(full, rep));                                                     // all fine
         rep.full = false;
-        CHECK(NeedsReinstall(none, rep));                                                      // only the programs were checked
+        CHECK(!NeedsReinstall(none, rep));   // only the programs were checked: Repair downloads them again, no reinstall dead end (owner, 2026-11-30)
         Expected noZip = full;
         noZip.package.clear();
         std::size_t dataIdx = 0, progIdx = 0;
@@ -532,14 +548,8 @@ int main() {
         const Report r = Scan(t.path, e);
         CHECK(r.bad.size() == 2);
         // The core's own repair of the same files, stopped half-way through moving the first one (as a power cut would).
-        std::vector<okayinstall::FileEntry> files;
-        for (const ExpectedFile& f : e.files) {
-            okayinstall::FileEntry c;
-            c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
-            files.push_back(c);
-        }
-        okayinstall::FileRepairOptions o;
-        o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+        const std::vector<okayinstall::FileEntry> files = CoreFiles(e);
+        okayinstall::FileRepairOptions o = CoreRepair();
         o.keepOldAt = [](const fs::path& p) { fs::path b = p; if (p.filename() == "OkaySpace.exe") b += ".old"; else b.clear(); return b; };
         o.fault = [](const std::string& pt) { return pt == "op1:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
         std::vector<std::size_t> which;
@@ -561,6 +571,47 @@ int main() {
         const okayinstall::RecoverResult rec = okayinstall::RecoverFolder(t.path);
         CHECK(rec.found && rec.outcome == okayinstall::Outcome::RolledBack && Read(t.path / "VERSION.txt") == "2.904.0\n");
         CHECK(!fs::exists(t.path / ".okayinstall"));
+    }
+
+    // ---- stage 7, follow-up 13: a repair cut off, then its journal damaged beyond reading -------------------------------------------------
+    // The same steps VerifyFilesJob runs: RecoverFolder says "damaged" with the file (the page shows the button), nothing is touched; then
+    // "Set the damaged journal aside and check all files": the journal is renamed (kept), every file is scanned and the bad ones repaired with
+    // the launcher's rules, and the owed full check is cleared. A crash during the set-aside is safe at each point.
+    for (const char* crashAt : {"", "set-aside:begin", "set-aside:marked", "set-aside:moved"}) {
+        TempDir t;
+        Install(t.path, Release());
+        Write(t.path / "OkaySpace.exe", "MZ damaged launcher");
+        Write(t.path / "Tools/OkaySpacePlayer.exe", "MZ damaged player");
+        Write(t.path / "Projects/mine.okayscene", "the person's scene");
+        const Expected e = Parse(ManifestFor(Release()));
+        const std::vector<okayinstall::FileEntry> files = CoreFiles(e);
+        okayinstall::FileRepairOptions o = CoreRepair();
+        o.fault = [](const std::string& pt) { return pt == "op0:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
+        std::vector<std::size_t> which;
+        for (const FileCheck& c : Scan(t.path, e).bad) which.push_back(c.index);
+        CHECK(okayinstall::RepairFiles(t.path, files, which, o).crashed);
+        Write(okayinstall::JournalPath(t.path), "{\"schema\": 1, \"id\": \"0011");   // the plan, damaged
+        const okayinstall::RecoverResult rec = okayinstall::RecoverFolder(t.path);
+        CHECK(rec.outcome == okayinstall::Outcome::RollbackFailed && rec.damaged && rec.journalFile == okayinstall::JournalPath(t.path));
+        CHECK(okayinstall::HasPending(t.path) && Read(t.path / "Tools/OkaySpacePlayer.exe") == "MZ damaged player");
+        // The person clicks the button; maybe the power goes during it.
+        okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(t.path, [crashAt](const std::string& pt) {
+            return pt == crashAt ? okayinstall::Fault::Crash : okayinstall::Fault::None; });
+        if (!sa.ok && okayinstall::HasPending(t.path)) sa = okayinstall::SetAsideDamagedJournal(t.path);   // the next click
+        CHECK(!okayinstall::HasPending(t.path) && okayinstall::FullCheckOwed(t.path));
+        CHECK(okayinstall::RecoverFolder(t.path).outcome == okayinstall::Outcome::Ok);   // nothing left to recover
+        const Report r = Scan(t.path, e);
+        CHECK(r.bad.size() >= 1 && r.extra.empty());   // (the set-aside journal is not a file the list looks at)
+        FakeServer server;
+        const RepairResult rr = Repair(t.path, e, r, LauncherRepair(server));
+        CHECK(rr.ok() && Scan(t.path, e).bad.empty());
+        CHECK(okayinstall::ClearFullCheckOwed(t.path) && !okayinstall::FullCheckOwed(t.path));
+        CHECK(Read(t.path / "Projects/mine.okayscene") == "the person's scene");
+        int kept = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(t.path / ".okayinstall", ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".damaged") { ++kept; CHECK(Read(it->path() / "plan.json") == "{\"schema\": 1, \"id\": \"0011"); }
+        CHECK(kept == 1);
     }
 
     // ---- an editor version the Versions page installed is checked against its install record ------------------------------------------
@@ -604,6 +655,26 @@ int main() {
         CHECK(ChooseExpected(entry, true, t2.path, nullptr, "").files.size() == 2);
     }
 
+    // ---- stage 8, follow-up 15: Verify files on an install in a folder of more than 300 characters -----------------------------------
+    {
+        TempDir t;
+        const fs::path root = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+        CHECK(root.u8string().size() > 300);
+        Install(root, Release());
+        const Expected e = Parse(ManifestFor(Release()));
+        CHECK(Scan(root, e).bad.empty());
+        fs::remove(root / "Tools/OkaySpacePlayer.exe");
+        Write(root / "README.txt", "short");
+        const Report r = Scan(root, e);
+        CHECK(r.bad.size() == 2);
+        FakeServer server;
+        const RepairResult rr = Repair(root, e, r, LauncherRepair(server));
+        CHECK(rr.ok() && rr.repaired.size() == 2 && server.calls == 2);
+        CHECK(Read(root / "Tools/OkaySpacePlayer.exe") == Release()["Tools/OkaySpacePlayer.exe"]);
+        CHECK(Scan(root, e).bad.empty());
+        for (const auto& kv : Release()) CHECK(!fs::exists(root / fs::u8path(kv.first + kStageSuffix)));
+    }
+
     // ---- install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused --------------------
     {
         const Expected e = Parse(ManifestFor(Release()));
@@ -615,6 +686,65 @@ int main() {
                              "{\"path\": \"\u00e9t\u00e9.txt\", \"size\": 1, \"sha256\": \"" + sha + "\"}]}", x, err));   // one file on Windows
         CHECK(!ParseManifest("{\"schema\": 1, \"kind\": \"something-else\", \"version\": \"2.905.0\", \"files\": ["
                              "{\"path\": \"a\", \"size\": 1, \"sha256\": \"" + sha + "\"}]}", x, err));
+    }
+
+    // ---- what the page says about a check (owner, 2026-11-30: "upgrade verify files ... tons of more work") -----------------------------
+    {
+        TempDir t;
+        Install(t.path, Release());
+        // Every file fine and the check complete: green, nothing to repair.
+        const Expected full = Parse(ManifestFor(Release()));
+        const ResultView good = DescribeScan(full, Scan(t.path, full));
+        CHECK(good.tone == Tone::Good && good.headline == "All 8 files are OK." && good.unchecked.empty() && good.lines.empty());
+        CHECK(!good.canRepair && !good.offerRedownload);
+        // Only the programs (no per-file list): never green, says plainly what was not checked, and offers to download the programs again
+        // instead of sending the person to reinstall.
+        okayversions::Entry entry;
+        entry.version = "2.905.0";
+        for (const auto& kv : kSources) entry.files[kv.second] = {Release()[kv.first].size(), Sha(Release()[kv.first])};
+        const Expected progs = ChooseExpected(entry, false, t.path, nullptr, "");
+        const ResultView part = DescribeScan(progs, Scan(t.path, progs));
+        CHECK(part.tone == Tone::Partial && part.headline == "The 3 programs are OK.");
+        CHECK(part.unchecked.find("could not be checked") != std::string::npos && part.unchecked.find("published without") != std::string::npos);
+        CHECK(part.unchecked.find("einstall") == std::string::npos);   // no "reinstall" dead end
+        CHECK(part.offerRedownload && !part.canRepair && part.redownloadLabel == "Download the 3 programs again");
+        // "Download the programs again" repairs exactly those programs: every file of the check, nothing else.
+        const Report all = AllAsBad(progs, Scan(t.path, progs));
+        CHECK(all.bad.size() == 3);
+        FakeServer server;
+        const RepairResult rr = Repair(t.path, progs, all, LauncherRepair(server));
+        CHECK(rr.ok() && server.calls == 3 && rr.repaired.size() == 3);
+        // Missing, changed and unreadable are counted apart; each line says what Repair will do; one Repair button for all of them.
+        fs::remove(t.path / "Tools/OkaySpacePlayer.exe");
+        Write(t.path / "README.txt", "short");
+        Write(t.path / "examples/boat/boat_lake.okayscene", "{\"scene\": \"BOAT\"}");
+        const Report r = Scan(t.path, full);
+        const ResultView bad = DescribeScan(full, r);
+        CHECK(bad.tone == Tone::Bad && bad.missing == 1 && bad.changed == 2 && bad.unreadable == 0);
+        CHECK(bad.headline == "3 of 8 files need repair: 1 missing, 2 changed.");
+        CHECK(bad.lines.size() == 3 && bad.canRepair && bad.repairLabel == "Repair 3 files");
+        for (const std::string& l : bad.lines) CHECK(l.find("Repair downloads it again") != std::string::npos);
+        // A data file with no download of its own and no release zip: said so on its line, and Repair is not offered for what it cannot fix.
+        Expected noZip = full;
+        noZip.package.clear();
+        const ResultView stuck = DescribeScan(noZip, Scan(t.path, noZip));
+        CHECK(stuck.canRepair);   // (the missing program can still be repaired)
+        bool saysCant = false;
+        for (const std::string& l : stuck.lines) if (l.find("can't be repaired on its own") != std::string::npos) saysCant = true;
+        CHECK(saysCant);
+        // A stopped check: neither green nor a repair offer.
+        Report stopped = r;
+        stopped.cancelled = true;
+        const ResultView st = DescribeScan(full, stopped);
+        CHECK(st.tone == Tone::Stopped && !st.canRepair && !st.offerRedownload);
+        // After a repair the files are checked again, and the summary says how that went.
+        const RepairResult fixed = Repair(t.path, full, r, LauncherRepair(server));
+        const Report again = Scan(t.path, full);
+        CHECK(fixed.ok() && again.bad.empty());
+        CHECK(RepairSummary(r, fixed, &again) == "3 files were repaired. Checked again: all 8 files are OK.");
+        Report still = again;
+        still.bad.push_back({0, State::Changed, ""});
+        CHECK(RepairSummary(r, fixed, &still).find("Checked again: 1 file still needs repair.") != std::string::npos);
     }
 
     TEST_MAIN_RESULT();

@@ -5,6 +5,9 @@
 //       every message to it (the agent works on what the person sees), so one `okay mcp` entry serves every project.
 //       With no editor open it says so plainly and ends; with --project (and no editor on that project), or with
 //       --headless, it loads the project with no window and serves it itself.
+//   okay agent "<task>" [--scene S] [--model M] [--max-steps N] [--max-cost USD] [--ask] [--allow-scripts] [--save]
+//       The AI agent (okay/Automation/Agent.hpp) on a windowless host: Claude plans the task and does it with the same
+//       commands; the step log goes to stderr, the outcome (JSON with --json) to stdout. For CI-style runs.
 //   okay automation list [prefix] [--json] | describe <command> | call <command> [JSON] [--scene S] |
 //                   run <file.jsonl | -> [--scene S] | link [--seconds N]
 //       The same commands for scripts and tests: list them, describe one, run one, run a list of them in order, or keep
@@ -16,13 +19,28 @@
 #include "CliInternal.hpp"
 
 #include "AutomationEditor.hpp"   // editor/: EditorHost and the editor's commands
+#include "okay/Automation/Agent.hpp"
 #include "okay/Automation/Link.hpp"
 #include "okay/Automation/Mcp.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Platform/Account/AccountDetail.hpp"   // detail::NapMs: a short sleep without <thread> (rule 21a)
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <sys/select.h>
+#  include <unistd.h>
+#endif
+
 #include <cctype>
 #include <chrono>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -95,29 +113,120 @@ std::vector<Value> RequestIds(const std::string& line) {
     return ids;
 }
 
-/// okay mcp in front of a running editor: every line from stdin goes to the editor, every answer to stdout.
-int Bridge(okay::automation::LinkClient& link) {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.find_first_not_of(" \t") == std::string::npos) continue;
-        const bool answer = ExpectsAnswer(line);
-        bool closed = false;
-        std::string reply;
-        if (link.Send(line) && (!answer || link.Receive(reply, -1, {}, &closed))) {
-            if (answer) { std::cout << reply << '\n'; std::cout.flush(); }
-            continue;
+/// Standard input read by us, a line at a time, without waiting when nothing has come (std::cin cannot say that: its
+/// stdio buffer may hold lines that select() no longer sees). POSIX: select + read on descriptor 0; Windows: a pipe's
+/// waiting bytes (PeekNamedPipe) + ReadFile, a console's handle state; a file is read at once.
+struct StdinLines {
+    std::string buf;
+    bool eof = false;
+    /// 1 = a line, 0 = none within `waitMs` (-1 = wait as long as it takes), -1 = the input ended.
+    int Next(std::string& line, int waitMs) {
+        const auto start = std::chrono::steady_clock::now();
+        for (;;) {
+            const std::size_t nl = buf.find('\n');
+            if (nl != std::string::npos) { line = buf.substr(0, nl); buf.erase(0, nl + 1); return 1; }
+            if (eof) {
+                if (buf.empty()) return -1;
+                line.swap(buf);
+                buf.clear();
+                return 1;
+            }
+            const int left = waitMs < 0 ? 200 : waitMs - (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            if (waitMs >= 0 && left < 0) return 0;
+            Fill(left < 0 ? 0 : left);
+            if (waitMs >= 0 && buf.find('\n') == std::string::npos && !eof &&
+                std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(waitMs)) return 0;
         }
-        // The editor went away: answer what was asked, say so, and end (the agent starts okay mcp again).
-        for (const Value& id : RequestIds(line)) {
-            Value e = Value::Obj().Set("code", Value::Num(-32603)).Set("message", Value::Str("The editor closed its automation link."));
-            std::cout << okay::json::Write(Value::Obj().Set("jsonrpc", Value::Str("2.0")).Set("id", id).Set("error", std::move(e))) << '\n';
+    }
+
+private:
+    void Fill(int ms) {
+        char chunk[65536];
+#if defined(_WIN32)
+        HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+        const DWORD type = GetFileType(h);
+        DWORD n = 0;
+        if (type == FILE_TYPE_PIPE) {
+            const auto start = std::chrono::steady_clock::now();
+            for (;;) {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) { eof = true; return; }   // closed
+                if (avail > 0) break;
+                if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(ms)) return;
+                okay::account::detail::NapMs(1);
+            }
+        } else if (type == FILE_TYPE_CHAR && WaitForSingleObject(h, (DWORD)ms) != WAIT_OBJECT_0) {
+            return;
+        }
+        if (!ReadFile(h, chunk, (DWORD)sizeof chunk, &n, nullptr) || n == 0) { eof = true; return; }
+        buf.append(chunk, n);
+#else
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(0, &rd);
+        timeval tv{ms / 1000, (ms % 1000) * 1000};
+        if (::select(1, &rd, nullptr, nullptr, &tv) <= 0) return;
+        const ssize_t n = ::read(0, chunk, sizeof chunk);
+        if (n <= 0) { eof = true; return; }
+        buf.append(chunk, (std::size_t)n);
+#endif
+    }
+};
+
+/// okay mcp in front of a running editor: lines go both ways at once. What the agent sends goes to the editor; what the
+/// editor sends (answers, and progress notifications and late answers of long commands) goes to the agent, so a
+/// cancellation reaches the editor while a job runs.
+int Bridge(okay::automation::LinkClient& link) {
+    std::set<std::string> waiting;   // ids of requests not answered yet (to answer them if the editor goes away)
+    bool inputOpen = true;
+    StdinLines input;
+    std::string line;
+    for (;;) {
+        const int got = inputOpen ? input.Next(line, waiting.empty() ? 50 : 0) : 0;
+        if (got != 0) {
+            if (got < 0) inputOpen = false;
+            else {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.find_first_not_of(" \t") != std::string::npos) {
+                    for (const Value& id : RequestIds(line)) waiting.insert(okay::json::Write(id));
+                    {   // a cancelled request is never answered (MCP): stop waiting for it
+                        Value n;
+                        if (okay::json::Parse(line, n) && n.IsObject() && n.Get("method") && n.Get("method")->IsString() &&
+                            n.Get("method")->string == "notifications/cancelled")
+                            if (const Value* prm = n.Get("params")) if (const Value* rid = prm->Get("requestId")) waiting.erase(okay::json::Write(*rid));
+                    }
+                    if (ExpectsAnswer(line) && RequestIds(line).empty()) waiting.insert("null");   // a malformed request is answered with id null
+                    if (!link.Send(line)) {
+                        for (const Value& id : RequestIds(line)) waiting.insert(okay::json::Write(id));
+                        break;
+                    }
+                }
+            }
+        }
+        if (!inputOpen && waiting.empty()) return 0;
+        std::string reply;
+        bool closed = false;
+        while (link.Receive(reply, 0, {}, &closed)) {
+            std::cout << reply << '\n';
+            Value v;
+            if (okay::json::Parse(reply, v)) {
+                auto done = [&](const Value& m) { if (m.IsObject() && !m.Get("method")) if (const Value* id = m.Get("id")) waiting.erase(okay::json::Write(*id)); };
+                if (v.IsArray()) for (const Value& m : v.array) done(m); else done(v);
+            }
         }
         std::cout.flush();
-        std::cerr << "okay mcp: the editor closed its automation link.\n";
-        return 1;
+        if (closed || !link.Connected()) break;
     }
-    return 0;
+    // The editor went away: answer what was asked, say so, and end (the agent starts okay mcp again).
+    for (const std::string& idText : waiting) {
+        Value id;
+        okay::json::Parse(idText, id);
+        Value e = Value::Obj().Set("code", Value::Num(-32603)).Set("message", Value::Str("The editor closed its automation link."));
+        std::cout << okay::json::Write(Value::Obj().Set("jsonrpc", Value::Str("2.0")).Set("id", id).Set("error", std::move(e))) << '\n';
+    }
+    std::cout.flush();
+    std::cerr << "okay mcp: the editor closed its automation link.\n";
+    return 1;
 }
 
 /// The same folder (both made absolute and normal; case is ignored on Windows).
@@ -139,6 +248,7 @@ int CmdMcp(const std::vector<std::string>& args, const std::string& project, con
     cl.Value("scene", "S", "The scene to open (default: the project's start scene).");
     cl.Flag("editor", "Only talk to a running editor (fail when none has its automation link on).");
     cl.Flag("headless", "Never talk to a running editor: load the project with no window.");
+    cl.Value("session-tag", "T", "Tell the editor this connection belongs to the AI agent's run T (its approval gate asks for it).");
     if (!detail::ParseArgs(cl, args, "mcp", io)) return 2;
     if (cl.Has("help")) { io.Say(HelpText("mcp")); return 0; }
     if (cl.Has("editor") && cl.Has("headless")) { io.Warn("Choose --editor or --headless, not both."); return 2; }
@@ -154,6 +264,9 @@ int CmdMcp(const std::vector<std::string>& args, const std::string& project, con
             } else {
                 okay::automation::LinkClient link;
                 if (link.Connect(info.port, info.token, &why)) {
+                    if (cl.Has("session-tag"))   // the AI agent's Claude Code run: the editor asks the person before this run's changes
+                        link.Send(okay::json::Write(Value::Obj().Set("jsonrpc", Value::Str("2.0")).Set("method", Value::Str("notifications/okay/session"))
+                                                        .Set("params", Value::Obj().Set("tag", Value::Str(cl.Get("session-tag"))))));
                     std::cerr << "okay mcp: talking to the running editor" << (info.project.empty() ? std::string() : " (project " + info.project + ")") << ".\n";
                     return Bridge(link);
                 }
@@ -177,7 +290,83 @@ int CmdMcp(const std::vector<std::string>& args, const std::string& project, con
     o.serverVersion = EngineVersion();
     okay::automation::McpServer server(okay::automation::Commands(), *h.host, o);
     std::cerr << "okay mcp: headless, " << h.note << ", " << okay::automation::Commands().Size() << " commands.\n";
-    return okay::automation::ServeStdio(server, std::cin, std::cout);
+    StdinLines input;
+    return okay::automation::ServeLines(server, [&input](std::string& line, int waitMs) { return input.Next(line, waitMs); }, std::cout);
+}
+
+/// okay agent: the AI agent on a windowless host, for scripts and CI.
+int CmdAgent(const std::vector<std::string>& args, const std::string& project, const Io& io) {
+    okay::CommandLine cl;
+    cl.Value("scene", "S", "The scene to open (default: the project's start scene).");
+    cl.Value("model", "M", "The Claude model (default: the newest).");
+    cl.Value("max-steps", "N", "Stop after this many commands (default 40).");
+    cl.Value("max-tokens", "N", "Stop after this many tokens (default 600000).");
+    cl.Value("max-cost", "USD", "Stop at this estimated cost in US dollars (default 3).");
+    cl.Value("endpoint", "URL", "Send the requests to this address instead of the Anthropic API (a test server).");
+    cl.Flag("ask", "Ask y/n on the terminal before each step that changes something.");
+    cl.Flag("allow-scripts", "Let script.run go without asking.");
+    cl.Flag("save", "Save the scene at the end.");
+    cl.Flag("json", "Print the outcome as JSON.");
+    if (!detail::ParseArgs(cl, args, "agent", io)) return 2;
+    if (cl.Has("help")) { io.Say(HelpText("agent")); return 0; }
+    std::string task;
+    for (const std::string& w : cl.Positionals()) task += (task.empty() ? "" : " ") + w;
+    if (task.empty()) { io.Warn("Say what to do: okay --project <folder> agent \"add a red cube on the ground\""); return 2; }
+    std::string source;
+    const std::string key = okay::automation::AgentApiKey(&source);
+    if (key.empty()) {
+        io.Warn("okay agent needs an Anthropic API key: set ANTHROPIC_API_KEY, or save one in the editor (View > Automation Link > AI Agent). "
+                "Claude Desktop and Claude Code can also work in the editor without a key here, through okay mcp.");
+        return 1;
+    }
+    LogOffConsole quiet;
+    Headless h;
+    if (!OpenHeadless(h, project, cl.Get("scene"), io)) return 1;
+    okay::automation::AgentSettings st;
+    if (cl.Has("model")) st.model = cl.Get("model");
+    if (cl.Has("endpoint")) st.endpoint = cl.Get("endpoint");
+    st.maxSteps = cl.GetInt("max-steps", st.maxSteps);
+    if (cl.Has("max-tokens")) st.maxTokens = std::stoll(cl.Get("max-tokens"));
+    st.maxCostUsd = cl.GetFloat("max-cost", (float)st.maxCostUsd);
+    st.askFirst = cl.Has("ask");
+    st.allowScripts = cl.Has("allow-scripts");
+    okay::automation::Agent agent(okay::automation::Commands(), *h.host, st, okay::automation::MakeHttpAgentTransport(), key);
+    std::cerr << "okay agent: " << h.note << ", model " << st.model << ", key from " << source << ".\n";
+    if (!agent.Start(task)) { io.Warn("okay agent: " + agent.error()); return 1; }
+    std::size_t shown = 0;
+    while (agent.Running()) {
+        agent.Tick();
+        for (; shown < agent.log().size(); ++shown) std::cerr << agent.log()[shown] << "\n";
+        if (const okay::automation::AgentStep* w = agent.WaitingStep()) {
+            std::cerr << "Allow step " << w->index << " (" << w->command << ")? [y/n/a(lways)] " << std::flush;
+            std::string answer;
+            if (!std::getline(std::cin, answer)) { agent.Stop(); break; }
+            const char c = answer.empty() ? 'n' : (char)std::tolower((unsigned char)answer[0]);
+            agent.Approve(c == 'y' || c == 'a', c == 'a');
+            continue;
+        }
+        okay::account::detail::NapMs(5);
+    }
+    for (; shown < agent.log().size(); ++shown) std::cerr << agent.log()[shown] << "\n";
+    bool saved = false;
+    if (cl.Has("save") && agent.state() == okay::automation::Agent::State::Done) {
+        const okay::automation::Result r = okay::automation::Commands().Run(*h.host, "scene.save", Value::Obj());
+        saved = r.ok;
+        if (!r.ok) io.Warn("okay agent: the scene was not saved: " + r.error.message);
+    }
+    const bool ok = agent.state() == okay::automation::Agent::State::Done;
+    if (cl.Has("json")) {
+        Value steps = Value::Arr();
+        for (const auto& s : agent.steps()) steps.Push(Value::Obj().Set("command", Value::Str(s.command)).Set("params", s.params).Set("result", s.result.ToJson()));
+        io.Say(okay::json::Write(Value::Obj().Set("state", Value::Str(okay::automation::Agent::StateName(agent.state())))
+                                     .Set("plan", Value::Str(agent.plan())).Set("summary", Value::Str(agent.finalText()))
+                                     .Set("error", Value::Str(agent.error())).Set("steps", std::move(steps))
+                                     .Set("tokens", Value::Num((double)agent.tokensUsed())).Set("costUsd", Value::Num(agent.costUsd()))
+                                     .Set("saved", Value::Boolean(saved))));
+    } else {
+        io.Say(ok ? agent.finalText() : "The agent " + std::string(okay::automation::Agent::StateName(agent.state())) + ": " + agent.error());
+    }
+    return ok ? 0 : 1;
 }
 
 int CmdAutomation(const std::vector<std::string>& args, const std::string& project, const Io& io) {
@@ -285,6 +474,7 @@ int AutomationMain(const std::vector<std::string>& args, const std::string& proj
     }
     const std::vector<std::string> rest(args.begin() + 1, args.end());
     if (args[0] == "mcp") return CmdMcp(rest, project, io);
+    if (args[0] == "agent") return CmdAgent(rest, project, io);
     return CmdAutomation(rest, project, io);
 }
 

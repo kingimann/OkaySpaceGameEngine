@@ -2,6 +2,8 @@
 // write-ahead idea (log the intent durably, act, log the result) and the POSIX rename(2) / fsync(2) pages; no
 // installer's code was looked at. See the header for the on-disk rules.
 #include "okayinstall/Transaction.hpp"
+#include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
 
 #include <algorithm>
 #include <system_error>
@@ -9,6 +11,7 @@
 #include "okay/Core/Json.hpp"
 #include "okayinstall/Durable.hpp"
 #include "okayinstall/InstallLog.hpp"
+#include "okayinstall/Platform.hpp"
 #include "okayinstall/SafePath.hpp"
 
 namespace okayinstall {
@@ -57,6 +60,9 @@ fs::path JournalPath(const fs::path& root) { return TxnFolder(root) / "plan.json
 namespace {
 
 enum class Phase { Applying, RollingBack, Committed };
+
+constexpr std::size_t kMaxPlanBytes = 256u << 20;   // a plan of 100 000 steps is far below this
+constexpr std::size_t kMaxStateBytes = 1u << 16;
 
 const char* PhaseName(Phase p) { return p == Phase::Committed ? "committed" : p == Phase::RollingBack ? "rolling-back" : "applying"; }
 
@@ -214,13 +220,13 @@ struct Runner {
 
     static bool Exists(const fs::path& p) {
         std::error_code ec;
-        const fs::file_status st = fs::symlink_status(p, ec);
+        const fs::file_status st = fs::symlink_status(SysPath(p), ec);
         return !ec && st.type() != fs::file_type::not_found;
     }
 
     static bool IsEmptyDir(const fs::path& p) {
         std::error_code ec;
-        return fs::is_directory(fs::symlink_status(p, ec)) && fs::is_empty(p, ec) && !ec;
+        return fs::is_directory(fs::symlink_status(SysPath(p), ec)) && okaylongpath::IsEmptyDir(p, ec) && !ec;
     }
 
     // An empty marker file, on the disk before the step changes anything.
@@ -228,14 +234,14 @@ struct Runner {
 
     static bool RemovePath(const fs::path& p, std::string& err) {
         std::error_code ec;
-        fs::remove(p, ec);
+        fs::remove(SysPath(p), ec);
         if (ec) return Fail(err, "cannot remove " + PathText(p));
         return true;
     }
 
     bool CheckStaged(const Op& op, const fs::path& staged, std::string& err) {
         std::error_code ec;
-        const auto size = fs::file_size(staged, ec);
+        const auto size = fs::file_size(SysPath(staged), ec);
         if (ec) return Fail(err, "the downloaded copy of \"" + op.path + "\" is missing");
         if (size != op.size) return Fail(err, "the downloaded copy of \"" + op.path + "\" has the wrong size");
         std::string got;
@@ -259,21 +265,21 @@ struct Runner {
         switch (op.kind) {
         case OpKind::MakeDir: {
             if (Exists(target)) {
-                if (!fs::is_directory(fs::symlink_status(target, ec))) return Fail(err, "\"" + op.path + "\" exists and is not a folder");
+                if (!fs::is_directory(fs::symlink_status(SysPath(target), ec))) return Fail(err, "\"" + op.path + "\" exists and is not a folder");
                 return true;
             }
             if (!Mark(MarkerOf(root, i, "made"), err)) return false;
             if (Point(mid) != Fault::None) return Fail(err, "test fault at " + mid);
-            if (!fs::create_directory(target, ec) || ec) return Fail(err, "cannot create the folder \"" + op.path + "\"");
+            if (!fs::create_directory(SysPath(target), ec) || ec) return Fail(err, "cannot create the folder \"" + op.path + "\"");
             SyncFolder(target.parent_path());
             return true;
         }
         case OpKind::PutFile: {
             const fs::path staged = StagingFolder(root) / RelPath(op.staged);
             if (!CheckStaged(op, staged, err)) return false;
-            if (!fs::is_directory(target.parent_path(), ec)) return Fail(err, "the folder for \"" + op.path + "\" is missing");
+            if (!fs::is_directory(SysPath(target.parent_path()), ec)) return Fail(err, "the folder for \"" + op.path + "\" is missing");
             if (Exists(target)) {
-                if (fs::is_directory(fs::symlink_status(target, ec))) return Fail(err, "\"" + op.path + "\" is a folder");
+                if (fs::is_directory(fs::symlink_status(SysPath(target), ec))) return Fail(err, "\"" + op.path + "\" is a folder");
                 if (!MoveDurable(target, BackupOf(root, i), err)) return false;
             } else if (!Mark(MarkerOf(root, i, "none"), err)) {
                 return false;
@@ -283,14 +289,14 @@ struct Runner {
         }
         case OpKind::RemoveFile: {
             if (!Exists(target)) return true;
-            if (fs::is_directory(fs::symlink_status(target, ec))) return Fail(err, "\"" + op.path + "\" is a folder");
+            if (fs::is_directory(fs::symlink_status(SysPath(target), ec))) return Fail(err, "\"" + op.path + "\" is a folder");
             return MoveDurable(target, BackupOf(root, i), err);
         }
         case OpKind::RemoveDir: {
             if (!IsEmptyDir(target)) return true;   // not there, or something is still in it: left alone
             if (!Mark(MarkerOf(root, i, "removed"), err)) return false;
             if (Point(mid) != Fault::None) return Fail(err, "test fault at " + mid);
-            fs::remove(target, ec);
+            fs::remove(SysPath(target), ec);
             if (ec) return Fail(err, "cannot remove the folder \"" + op.path + "\"");
             SyncFolder(target.parent_path());
             return true;
@@ -315,7 +321,7 @@ struct Runner {
         case OpKind::MakeDir: {
             const fs::path marker = MarkerOf(root, i, "made");
             if (!Exists(marker)) return true;
-            if (IsEmptyDir(target)) { fs::remove(target, ec); SyncFolder(target.parent_path()); }
+            if (IsEmptyDir(target)) { fs::remove(SysPath(target), ec); SyncFolder(target.parent_path()); }
             return RemovePath(marker, err);
         }
         case OpKind::PutFile:
@@ -336,7 +342,7 @@ struct Runner {
         case OpKind::RemoveDir: {
             const fs::path marker = MarkerOf(root, i, "removed");
             if (!Exists(marker)) return true;
-            if (!Exists(target)) { fs::create_directory(target, ec); SyncFolder(target.parent_path()); }
+            if (!Exists(target)) { fs::create_directory(SysPath(target), ec); SyncFolder(target.parent_path()); }
             return RemovePath(marker, err);
         }
         case OpKind::Custom: break;
@@ -368,22 +374,22 @@ struct Runner {
 
     void Cleanup(bool removeStaging) {
         std::error_code ec;
-        fs::remove_all(BackupFolder(root), ec);
-        if (removeStaging) fs::remove_all(StagingFolder(root), ec);
-        fs::remove(JournalPath(root), ec);   // the plan first: a state file alone only means "clean up"
+        okaylongpath::RemoveAll(BackupFolder(root), ec);
+        if (removeStaging) okaylongpath::RemoveAll(StagingFolder(root), ec);
+        fs::remove(SysPath(JournalPath(root)), ec);   // the plan first: a state file alone only means "clean up"
         SyncFolder(TxnFolder(root));
-        fs::remove(StatePath(root), ec);
+        fs::remove(SysPath(StatePath(root)), ec);
         RemoveTempLeftovers(TxnFolder(root));
-        fs::remove(TxnFolder(root), ec);
+        fs::remove(SysPath(TxnFolder(root)), ec);
         SyncFolder(MetaFolder(root));
     }
 
     void RemoveNewRoot() {
         std::error_code ec;
-        fs::remove_all(StagingFolder(root), ec);
+        okaylongpath::RemoveAll(StagingFolder(root), ec);
         RemoveTempLeftovers(MetaFolder(root));
-        if (fs::is_empty(MetaFolder(root), ec)) fs::remove(MetaFolder(root), ec);
-        if (fs::is_empty(root, ec)) fs::remove(root, ec);
+        if (okaylongpath::IsEmptyDir(MetaFolder(root), ec)) fs::remove(SysPath(MetaFolder(root)), ec);
+        if (okaylongpath::IsEmptyDir(root, ec)) fs::remove(SysPath(root), ec);
     }
 
     // Undo steps t.cursor..0 (the cursor step may be partly done). Outcome RolledBack, RollbackFailed or Crashed.
@@ -459,7 +465,7 @@ struct Runner {
 
 bool HasPending(const fs::path& root) {
     std::error_code ec;
-    return fs::exists(JournalPath(root), ec) || fs::exists(StatePath(root), ec);
+    return fs::exists(SysPath(JournalPath(root)), ec) || fs::exists(SysPath(StatePath(root)), ec);
 }
 
 TxnResult Apply(const Plan& plan, TxnHooks& hooks) {
@@ -487,9 +493,9 @@ TxnResult Apply(const Plan& plan, TxnHooks& hooks) {
     // Leftovers of an earlier change whose clean-up could not finish (on Windows a backup that was still open cannot be
     // deleted). A stale backup/<N> would be taken for this change's own backup of step N, and a roll-back would "put it
     // back" over a new file (stage 6, bug 1). The journal is gone, so they belong to nothing: removed, or this change waits.
-    if (fs::exists(TxnFolder(plan.root), ec)) {
+    if (fs::exists(SysPath(TxnFolder(plan.root)), ec)) {
         run.Cleanup(false);
-        if (fs::exists(BackupFolder(plan.root), ec) && !fs::is_empty(BackupFolder(plan.root), ec)) {
+        if (fs::exists(SysPath(BackupFolder(plan.root)), ec) && !okaylongpath::IsEmptyDir(BackupFolder(plan.root), ec)) {
             r.outcome = Outcome::Busy;
             r.error = "files left by an earlier change in " + PathText(BackupFolder(plan.root)) +
                       " cannot be removed yet (is one of them open?); nothing was changed";
@@ -497,7 +503,7 @@ TxnResult Apply(const Plan& plan, TxnHooks& hooks) {
         }
     }
     if (hooks.planned) hooks.planned(plan);
-    fs::create_directories(BackupFolder(plan.root), ec);
+    MakeDirs(BackupFolder(plan.root), ec);
     if (ec) { r.outcome = Outcome::RolledBack; r.error = "cannot create " + PathText(TxnFolder(plan.root)); return r; }
     run.Log(LogLevel::Info, std::string(TxnKindName(plan.kind)) + " started in " + PathText(plan.root) + ": " +
                                 std::to_string(plan.ops.size()) + " steps");
@@ -520,18 +526,20 @@ TxnResult Apply(const Plan& plan, TxnHooks& hooks) {
 RecoverResult Recover(const fs::path& root, RecoverMode mode, TxnHooks& hooks) {
     RecoverResult rr;
     std::error_code ec;
-    const bool havePlan = fs::exists(JournalPath(root), ec);
-    const bool haveState = fs::exists(StatePath(root), ec);
+    const bool havePlan = fs::exists(SysPath(JournalPath(root)), ec);
+    const bool haveState = fs::exists(SysPath(StatePath(root)), ec);
     Txn t;
     Runner run{root, t, hooks};
     if (!havePlan) {
-        if (haveState || fs::exists(TxnFolder(root), ec)) {   // the plan was removed last thing before the clean-up ended
+        if (haveState || fs::exists(SysPath(TxnFolder(root)), ec)) {   // the plan was removed last thing before the clean-up ended
             rr.found = true;
             std::string err, text;
-            if (haveState && ReadSmallFile(StatePath(root), text, 1u << 16, err) && ParseState(text, t, err) &&
+            if (haveState && ReadSmallFile(StatePath(root), text, kMaxStateBytes, err) && ParseState(text, t, err) &&
                 t.phase != Phase::Committed && t.cursor != 0) {
                 rr.outcome = Outcome::RollbackFailed;
                 rr.error = "the change's plan is missing; nothing was touched";
+                rr.damaged = true;
+                rr.journalFile = StatePath(root);
                 return rr;
             }
             run.Cleanup(false);
@@ -541,17 +549,18 @@ RecoverResult Recover(const fs::path& root, RecoverMode mode, TxnHooks& hooks) {
     }
     rr.found = true;
     std::string text;
-    if (!ReadSmallFile(JournalPath(root), text, 256u << 20, rr.error) || !ParsePlan(text, t, rr.error)) {
+    auto refuse = [&]() -> RecoverResult& {   // the journal cannot be used: nothing is touched; say whether it is damaged
         rr.outcome = Outcome::RollbackFailed;
+        const JournalCheck jc = InspectJournal(root);
+        rr.damaged = jc.damaged;
+        rr.journalFile = jc.file;
         return rr;
-    }
+    };
+    if (!ReadSmallFile(JournalPath(root), text, kMaxPlanBytes, rr.error) || !ParsePlan(text, t, rr.error)) return refuse();
     rr.kind = t.kind;
     rr.rootIsNew = t.rootIsNew;
     if (haveState) {
-        if (!ReadSmallFile(StatePath(root), text, 1u << 16, rr.error) || !ParseState(text, t, rr.error)) {
-            rr.outcome = Outcome::RollbackFailed;
-            return rr;
-        }
+        if (!ReadSmallFile(StatePath(root), text, kMaxStateBytes, rr.error) || !ParseState(text, t, rr.error)) return refuse();
     } else {
         t.phase = Phase::Applying;   // a crash after the plan was written and before the first step: nothing was touched
         t.cursor = 0;
@@ -579,6 +588,125 @@ RecoverResult Recover(const fs::path& root, RecoverMode mode, TxnHooks& hooks) {
     rr.outcome = run.RollBack(rr.error);
     if (rr.outcome == Outcome::RolledBack) rr.error.clear();
     return rr;
+}
+
+// ---- a journal damaged beyond reading (Transaction.hpp; stage 7, follow-up 13) ------------------------------------------
+
+namespace {
+
+enum class ReadKind { Ok, Damaged, Unreadable };
+
+// Read one journal file. Damaged: larger than any journal we write. Unreadable: it cannot be read now (a lock, a
+// permission): not called damaged, because that may pass, and setting a journal aside must never be offered for it.
+ReadKind ReadJournalFile(const fs::path& p, std::size_t maxBytes, std::string& text, std::string& err) {
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(SysPath(p), ec);
+    if (!ec && st.type() != fs::file_type::regular && st.type() != fs::file_type::not_found) {
+        err = PathText(p) + " is not a file";
+        return ReadKind::Damaged;
+    }
+    const auto size = fs::file_size(SysPath(p), ec);
+    if (ec) { err = "cannot read " + PathText(p); return ReadKind::Unreadable; }
+    if (size > maxBytes) { err = PathText(p) + " is too large to be a journal"; return ReadKind::Damaged; }
+    return ReadSmallFile(p, text, maxBytes, err) ? ReadKind::Ok : ReadKind::Unreadable;
+}
+
+std::string FileStamp() {   // "20261130T123456Z": the UTC time without the characters Windows refuses in a name
+    std::string out;
+    for (char c : UtcNow())
+        if (c != '-' && c != ':') out += c;
+    return out;
+}
+
+}  // namespace
+
+JournalCheck InspectJournal(const fs::path& root) {
+    JournalCheck jc;
+    std::error_code ec;
+    const bool havePlan = fs::exists(SysPath(JournalPath(root)), ec);
+    const bool haveState = fs::exists(SysPath(StatePath(root)), ec);
+    if (!havePlan && !haveState) return jc;
+    jc.pending = true;
+    auto damaged = [&](const fs::path& file, std::string why) {
+        jc.damaged = true;
+        jc.file = file;
+        jc.why = std::move(why);
+        return jc;
+    };
+    Txn t;
+    std::string text, err;
+    if (havePlan) {
+        const ReadKind k = ReadJournalFile(JournalPath(root), kMaxPlanBytes, text, err);
+        if (k == ReadKind::Damaged) return damaged(JournalPath(root), err);
+        if (k == ReadKind::Unreadable) { jc.why = err; return jc; }
+        if (!ParsePlan(text, t, err)) return damaged(JournalPath(root), err);
+    }
+    if (haveState) {
+        const ReadKind k = ReadJournalFile(StatePath(root), kMaxStateBytes, text, err);
+        if (k == ReadKind::Unreadable) { jc.why = err; return jc; }
+        const bool parsed = k == ReadKind::Ok && ParseState(text, t, err);
+        if (havePlan && !parsed) return damaged(StatePath(root), err);
+        // A state without its plan: the plan is removed first when a finished change cleans up, so this is only damage
+        // when the state says the change was in the middle (the same rule as Recover).
+        if (!havePlan && parsed && t.phase != Phase::Committed && t.cursor != 0)
+            return damaged(StatePath(root), "the change's plan (plan.json) is missing");
+    }
+    return jc;
+}
+
+fs::path FullCheckMarker(const fs::path& root) { return MetaFolder(root) / "full-check-owed"; }
+
+bool FullCheckOwed(const fs::path& root) {
+    std::error_code ec;
+    return fs::exists(SysPath(FullCheckMarker(root)), ec);
+}
+
+bool ClearFullCheckOwed(const fs::path& root) {
+    std::error_code ec;
+    fs::remove(SysPath(FullCheckMarker(root)), ec);
+    SyncFolder(MetaFolder(root));
+    return !FullCheckOwed(root);
+}
+
+SetAsideResult SetAsideDamagedJournal(const fs::path& root, const FaultHook& fault, InstallLog* log) {
+    SetAsideResult r;
+    FileLock lock;
+    if (!lock.Acquire(MetaFolder(root) / "lock", r.error)) {
+        r.busy = true;
+        r.error = "another installer is working on " + PathText(root) + " (" + r.error + ")";
+        return r;
+    }
+    const JournalCheck jc = InspectJournal(root);
+    if (!jc.pending) { r.error = "there is no journal to set aside in " + PathText(root); return r; }
+    if (!jc.damaged) {
+        r.error = "the journal in " + PathText(root) + " can be read, so it is put back (or finished) as usual, never set aside" +
+                  (jc.why.empty() ? std::string() : " (" + jc.why + ")");
+        return r;
+    }
+    auto point = [&](const char* name) {
+        const Fault f = fault ? fault(name) : Fault::None;
+        if (f == Fault::Crash) r.crashed = true;
+        if (f == Fault::Fail) r.error = std::string("test fault at ") + name;
+        return f != Fault::None;
+    };
+    if (point("set-aside:begin")) return r;
+    // The marker first: from here on the folder says it needs its full check, whatever happens to the rename.
+    std::string marker = "{\"since\":\"" + UtcNow() + "\",\"reason\":\"a damaged journal was set aside\"}\n";
+    if (!WriteDurable(FullCheckMarker(root), marker, r.error)) return r;
+    if (point("set-aside:marked")) return r;
+    const std::string stamp = FileStamp();
+    fs::path dest = MetaFolder(root) / ("txn-" + stamp + kDamagedSuffix);
+    std::error_code ec;
+    for (int n = 2; fs::exists(SysPath(dest), ec) && n < 1000; ++n)
+        dest = MetaFolder(root) / ("txn-" + stamp + "-" + std::to_string(n) + kDamagedSuffix);
+    if (!RenameFolderDurable(TxnFolder(root), dest, r.error)) return r;
+    if (point("set-aside:moved")) return r;
+    r.ok = true;
+    r.movedTo = dest;
+    if (log)
+        log->Write(LogLevel::Warn, "a damaged journal (" + PathText(jc.file) + ": " + jc.why + ") was set aside as " + PathText(dest) +
+                                       "; nothing was undone from it, and every file is to be checked");
+    return r;
 }
 
 }  // namespace okayinstall

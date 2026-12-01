@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 78 headers, 1070 names.
+Back to the [code index](../code_index.md). 83 headers, 1124 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -14,36 +14,36 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 ## `shared/AppRestart.hpp`
 
-- `Utf8` function, line 68
-- `FromUtf8` function, line 82
-- `Utf8ToWide` function, line 96
-- `CurrentExecutable` function, line 106
-- `CurrentPid` function, line 135
-- `StoredArguments` function, line 143
-- `RememberArguments` function, line 150: argv[1..] of this process, so a relaunch can keep '--launcher <pid>' and
-- `CurrentArguments` function, line 159
-- `QuoteWindowsArg` function, line 164: CommandLineToArgvW quoting (backslash and quote). Used so a path with
-- `LegacyCmdQuote` struct, line 195: What 'cmd /c' does with quotes, from 'cmd /?'. Exactly two quotes are kept
-- `LegacyCmdSlashC` function, line 200
-- `LegacyEditorRestartCommand` function, line 221: The editor used to write okay_update.bat and run this, ignoring the exit code.
-- `LegacyInnerCmdRemainder` function, line 224
-- `Request` struct, line 228
-- `SwapResult` struct, line 249
-- `Stamp` function, line 254
-- `AppendLog` function, line 273
-- `Escape` function, line 293
-- `Unescape` function, line 305
-- `WriteRequest` function, line 319
-- `LoadRequest` function, line 350
-- `PidAlive` function, line 447
-- `WaitForExit` function, line 472
-- `LaunchOnce` function, line 490
-- `EnvironmentBlock` function, line 542
-- `RunAndWait` function, line 603
-- `RunHelper` function, line 605
-- `SpawnHelperProcess` function, line 692
-- `StartHelper` function, line 768: Starts the helper and returns. The caller must exit so the wait can finish.
-- `DispatchHelper` function, line 787: Run as the first thing in main. Returns -1 when this is a normal launch.
+- `Utf8` function, line 69
+- `FromUtf8` function, line 83
+- `Utf8ToWide` function, line 97
+- `CurrentExecutable` function, line 107
+- `CurrentPid` function, line 136
+- `StoredArguments` function, line 144
+- `RememberArguments` function, line 151: argv[1..] of this process, so a relaunch can keep '--launcher <pid>' and
+- `CurrentArguments` function, line 160
+- `QuoteWindowsArg` function, line 165: CommandLineToArgvW quoting (backslash and quote). Used so a path with
+- `LegacyCmdQuote` struct, line 196: What 'cmd /c' does with quotes, from 'cmd /?'. Exactly two quotes are kept
+- `LegacyCmdSlashC` function, line 201
+- `LegacyEditorRestartCommand` function, line 222: The editor used to write okay_update.bat and run this, ignoring the exit code.
+- `LegacyInnerCmdRemainder` function, line 225
+- `Request` struct, line 229
+- `SwapResult` struct, line 250
+- `Stamp` function, line 255
+- `AppendLog` function, line 274
+- `Escape` function, line 294
+- `Unescape` function, line 306
+- `WriteRequest` function, line 320
+- `LoadRequest` function, line 351
+- `PidAlive` function, line 450
+- `WaitForExit` function, line 475
+- `LaunchOnce` function, line 493
+- `EnvironmentBlock` function, line 545
+- `RunAndWait` function, line 606
+- `RunHelper` function, line 608
+- `SpawnHelperProcess` function, line 695
+- `StartHelper` function, line 771: Starts the helper and returns. The caller must exit so the wait can finish.
+- `DispatchHelper` function, line 790: Run as the first thing in main. Returns -1 when this is a normal launch.
 
 ## `shared/AppearanceUI.hpp`
 
@@ -73,9 +73,10 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 - `SafeUserFileName` function, line 24: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
 - `SeenFile` function, line 26: chat_seen_<account>.cfg in 'dir'.
 - `ReadSeen` function, line 28: The marks in a file (empty when there is none).
-- `WriteSeen` function, line 30: Write the marks (a temporary file, then renamed over the old one). False when it could not be written.
-- `SeenChecksum` function, line 32: A cheap checksum (changed marks give another number).
-- `MergeSeen` function, line 34: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
+- `SeenFromText` function, line 29
+- `WriteSeen` function, line 32: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
+- `SeenChecksum` function, line 34: A cheap checksum (changed marks give another number).
+- `MergeSeen` function, line 36: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
 
 ## `shared/ClaudeConnect.hpp`
 
@@ -369,19 +370,19 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 ## `shared/DownloadQueue.hpp`
 
-- `Status` enum, line 24: An item's state. The numbers are the launcher's old ones (0..4) plus Paused.
-- `Finished` function, line 25
-- `InFlight` function, line 26
-- `StatusText` function, line 27
-- `View` struct, line 34: What an item looks like to the UI (a copy, taken under the queue's lock).
-- `SecondsLeft` function, line 45: Seconds left at 'bytesPerSec' (-1 when it cannot be told: size or speed not known).
-- `TimeLeftText` function, line 47: The time left in words: "About 3 min left", "Less than a minute left", "" when not known.
-- `HumanBytes` function, line 49: "12.4 MB" ("--" for 0 or less).
-- `FileNameFromUrl` function, line 51: A file name from a URL (its last path segment, query and fragment stripped, made safe for the file system).
-- `HeadSize` function, line 53: The size the server announces for 'url' (a HEAD request through the HTTP seam; 0 when not known).
-- `ExtractZip` function, line 56: Unpack a .zip into 'destDir' with the system's own tar (Windows 10 and later have it), else PowerShell's Expand-Archive
-- `DefaultFetch` function, line 62
-- `Queue` class, line 64
+- `Status` enum, line 34: An item's state. The numbers are the launcher's old ones (0..4) plus Paused.
+- `Finished` function, line 35
+- `InFlight` function, line 36
+- `StatusText` function, line 37
+- `View` struct, line 44: What an item looks like to the UI (a copy, taken under the queue's lock).
+- `SecondsLeft` function, line 57: Seconds left at 'bytesPerSec' (-1 when it cannot be told: size or speed not known).
+- `TimeLeftText` function, line 59: The time left in words: "About 3 min left", "Less than a minute left", "" when not known.
+- `HumanBytes` function, line 61: "12.4 MB" ("--" for 0 or less).
+- `FileNameFromUrl` function, line 63: A file name from a URL (its last path segment, query and fragment stripped, made safe for the file system).
+- `HeadSize` function, line 65: The size the server announces for 'url' (a HEAD request through the HTTP seam; 0 when not known).
+- `ExtractZip` function, line 68: Unpack a .zip into 'destDir' with the system's own tar (Windows 10 and later have it), else PowerShell's Expand-Archive
+- `DefaultFetch` function, line 74
+- `Queue` class, line 76
 
 ## `shared/EditorPanelModels.hpp`
 
@@ -590,6 +591,13 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 - `CancelBuiltin` function, line 190
 - `AnswerBuiltinForTests` function, line 193: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
 
+## `shared/FileLock.hpp`
+
+- `FileLock` class, line 20
+- `LockPathFor` function, line 40: The lock file that guards 'file' ("<file>.lock" beside it).
+- `ReplaceFile` function, line 51: Write 'text' to 'file' through a temporary file in the same folder and a rename (readers see the old or the new file,
+- `ReadAll` function, line 53: The whole file ("" when it is missing).
+
 ## `shared/GameContent.hpp`
 
 - `GameContentConfig` struct, line 39
@@ -620,16 +628,23 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 - `History` struct, line 56
 - `ApplyHistoryPref` function, line 63: One launcher.cfg line 'k=v' into 'h': true when the key was one of the history's.
 - `ReadHistory` function, line 65: Only the history's keys from a launcher.cfg file (OkayConsole reads the launcher's file; the launcher writes it).
-- `IsFavorite` function, line 66
-- `RecentRank` function, line 67
-- `RecordPlay` function, line 71: A play of 'path' at 'now' (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
-- `MergeHistory` function, line 75: Fold the play history another program wrote ('disk', read from launcher.cfg) into 'mine': per game the higher count and the
-- `RecordPlayInFile` function, line 79: Record a play straight in launcher.cfg (OkayConsole, which does not own the file): read it, RecordPlay, write the
-- `PlaytimeKeyFor` function, line 82: The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
-- `WritePlaytime` function, line 88: Write every entry (key/title/seconds/last per line; a temporary file, then renamed).
-- `ReadPlaytime` function, line 91: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
-- `ReadPlaytimeSeconds` function, line 92
-- `PlaytimeLabel` function, line 93
+- `HistoryFromText` function, line 66
+- `IsFavorite` function, line 67
+- `RecentRank` function, line 68
+- `RecordPlay` function, line 72: A play of 'path' at 'now' (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
+- `MergeHistory` function, line 76: Fold the play history another program wrote ('disk', read from launcher.cfg) into 'mine': per game the higher count and the
+- `RecordPlayInFile` function, line 81: Record a play straight in launcher.cfg (OkayConsole, which does not own the file): under the file's lock
+- `PlaytimeKeyFor` function, line 84: The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
+- `WritePlaytime` function, line 90: Write every entry (key/title/seconds/last per line; under the file's lock, a temporary file, then renamed).
+- `ReadPlaytime` function, line 93: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
+- `PlaytimeFromText` function, line 94
+- `PlaytimeText` function, line 95
+- `ReadPlaytimeSeconds` function, line 96
+- `PlaytimeLabel` function, line 97
+- `BuiltGameRoot` function, line 103: The folder of the built game a scene belongs to (game.okayconfig beside it, or the scene is in the game's Data/ folder);
+- `AntiCheatModeOf` function, line 105: The anti-cheat setting the launcher saved in launcher.cfg (anticheat=off/report/enforce; Settings > Behavior): 0, 1 or 2.
+- `LaunchCheck` struct, line 106
+- `CheckGameLaunch` function, line 114: Whether a scene may be played, as the launcher's Launch decides it (okaylib::IsExportedGame's rule and anti-cheat; the
 
 ## `shared/HierarchyPanelModel.hpp`
 
@@ -719,11 +734,36 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 - `IsExportedGame` function, line 138: THE check for "may the launcher play this?": only an exported game (ExportedGameRoot). A project folder, an
 - `NotExportedMessage` function, line 141: What the launcher says when it refuses to play something that is not an exported game.
 
+## `shared/LongPathForm.hpp`
+
+- `IsExtended` function, line 91: True when 'p' (wide characters) is already in the extended form ("\\?\...").
+- `ToExtendedLength` function, line 101: The extended-length form of a Windows path (written with wide characters, either slash). Rules:
+- `FromExtendedLength` function, line 138: The ordinary form of an extended-length path ("\\?\C:\a" -> "C:\a", "\\?\UNC\s\x" -> "\\s\x"); others unchanged.
+- `ExtendedIfLong` function, line 147: SysPath's decision on a Windows path that is already absolute and normalised: its extended form when it is at least
+- `PastMaxPath` function, line 155: True when a path kept for, or handed to, another program (PlainPath) is too long for Windows' ordinary limit, so that
+- `SysPath` function, line 159: The path to give the operating system's file calls: on Windows, the extended form of an absolute path of kExtendedFrom
+- `PlainPath` function, line 175: The ordinary form of 'p': what to keep in the registry or a shortcut, hand to the shell or another program, compare with
+- `WindowsLength` function, line 186: The length of PlainPath(p) in UTF-16 units, as Windows counts it, on every OS (pure: on other systems the UTF-8 text is
+- `MakeDirs` function, line 207: std::filesystem::create_directories through SysPath: each missing folder from the deepest existing one down is made
+- `DirEntry` struct, line 248: One entry of a folder: its path (the folder's path as given, plus the name), and what it is. A link or junction is never
+- `ListDir` function, line 255: The entries of 'dir' (not "." or ".."), in the order the system gives them. False with 'ec' set when it cannot be listed.
+- `IsEmptyDir` function, line 328: True when 'dir' is a folder with nothing in it (std::filesystem::is_empty for folders, safe for long paths).
+- `RemoveAll` function, line 336: std::filesystem::remove_all, safe for long paths: a link is removed, never followed. Returns how many entries were
+
+## `shared/NewsFeed.hpp`
+
+- `Release` struct, line 16
+- `ParseHistory` function, line 18
+- `HistoryText` function, line 30
+- `ReadHistory` function, line 38
+- `Card` struct, line 45: One news card: a note of a release and the line under it ("What's new in v2.910.0").
+- `Cards` function, line 47: Up to 'max' cards: the newest release's notes first, then the one before it. A note's leading "- " / "* " is dropped.
+
 ## `shared/NotificationFeed.hpp`
 
-- `Kind` enum, line 30: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
-- `Item` struct, line 32
-- `Feed` class, line 43
+- `Kind` enum, line 31: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
+- `Item` struct, line 33
+- `Feed` class, line 44
 
 ## `shared/OfficialGame.hpp`
 
@@ -849,9 +889,9 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 - `FrameLoop` class, line 43
 - `ProgramHooks` struct, line 77: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 84
-- `AppHooks` function, line 92: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 99: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `ProgramDesc` struct, line 85
+- `AppHooks` function, line 93: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 100: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
@@ -990,6 +1030,29 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 - `ListMonitors` function, line 12: Every connected monitor of 'b' (the default backend when null) and the video modes it lists. Empty when the
 - `Apply` function, line 16: Put 'want' on a window: windowed size, borderless desktop fullscreen, or exclusive fullscreen at a listed mode on the
 
+## `shared/ProgramLink.hpp`
+
+- `Program` enum, line 35
+- `Name` function, line 36
+- `Instance` class, line 41: Holds the program's single-instance lock while it lives (the launcher and OkayConsole keep one for the whole run).
+- `IsRunning` function, line 57: Is a copy of 'p' running now (in any process, this one included when it holds the lock)?
+- `Note` struct, line 61
+- `NoteFile` function, line 68: The note file of 'p' in the temporary folder (or the test folder).
+- `AppendNote` function, line 70: Add a note to 'file' (under its lock). False when it could not be written.
+- `TakeNotes` function, line 72: Take every note in 'file' (under its lock; the file is removed). Notes more than two minutes from 'now' are dropped.
+- `Ask` function, line 74: Ask a running 'to' for something: the note, and on Windows the foreground permission and the broadcast "show" message.
+- `ShowMessage` function, line 76: The registered window message a program comes forward on (RegisterWindowMessageW; 0 off Windows).
+- `SetFolderForTests` function, line 79: Tests: keep the lock and note files in 'dir' instead of the temporary folder ("" = back to the temporary folder).
+- `SharedDataFolder` function, line 86: The folder the launcher and OkayConsole share data in (launcher.cfg, downloads/, notifications.cfg, chat_seen_*.cfg): the
+- `LauncherProgram` function, line 88: The launcher program in 'dataFolder' ("" when it is not there).
+- `ConsoleOpen` enum, line 93: What the launcher's Console mode (the button, --console, the pad's Guide button) does.
+- `DecideConsoleOpen` function, line 94
+- `StartStep` enum, line 100: What a start does when another copy of the same program already runs: ask it to come forward and end.
+- `DecideStart` function, line 101
+- `Leave` enum, line 104: How OkayConsole is being left.
+- `LeaveStep` struct, line 110
+- `DecideLeave` function, line 118: 'launcherRunning': a launcher runs now; 'launcherFound': the launcher program is there to start.
+
 ## `shared/ProjectCreate.hpp`
 
 - `StandardFolders` function, line 33: The folders a new project starts with inside Assets (the Project panel's "Create >
@@ -1079,58 +1142,59 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 ## `shared/ProjectVersion.hpp`
 
-- `StampKey` function, line 49: The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
-- `FormatKey` function, line 51: The key of the project format number.
-- `IsVersionKey` function, line 53: The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
-- `KeepVersionFlag` function, line 60: The command-line flag that says "the person already chose this version for this project: do not ask".
-- `VersionsDirName` function, line 62: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
-- `ToolsDirName` function, line 64: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
-- `EditorExeName` function, line 66: The editor's file name on this platform.
-- `Version` struct, line 78: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
-- `TrimSpace` function, line 87
-- `ParseVersion` function, line 98: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
-- `FormatVersion` function, line 137: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
-- `NormalizeVersion` function, line 148: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
-- `IsDevVersion` function, line 150: True for the unversioned development build ("dev").
-- `WithV` function, line 153: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
-- `DisplayVersion` function, line 159: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
-- `CompareVersions` function, line 168: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
-- `LineOf` function, line 186: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
-- `SameLine` function, line 192: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
-- `LineLabel` function, line 197: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
-- `ResolveKeepTarget` function, line 204: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
-- `Decision` enum, line 215
-- `DecisionName` function, line 224
-- `Decide` function, line 239: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
-- `ParseFormat` function, line 253: The project format a 'project_format' value says: a whole number from 1 to 1000000; 0 for anything else.
-- `FormatDecision` enum, line 261
-- `FormatDecisionName` function, line 266
-- `DecideFormat` function, line 271: What an editor of format 'runningFormat' does with a project of format 'projectFormat' (0 = unreadable: Newer).
-- `FormatChange` struct, line 277: One row of the format table: which change raised the project format to 'format', from which release on.
-- `FormatChanges` function, line 285: The format table: every change that raised the project format, oldest first. A row is added in the change that raises
-- `FormatOfVersion` function, line 291: The project format the editor of 'version' writes, as far as this build knows (1 for every version before the first row
-- `FormatChangeLines` function, line 299: What upgrading a project from format 'from' to 'to' changes, one plain line per format step ("format 1 to 2: ...").
-- `ReadsFormat` function, line 310: Can the editor of 'version' open a project of 'format' without an upgrade? Only formats this build knows can be
-- `NewestReadingFormat` function, line 315: The newest of 'installedVersions' (other than 'exclude', the running editor) that opens a project of 'format' without an
-- `FindKeyInText` function, line 350: The raw value of the 'key' line in 'text' (the last one if there are several). False when there is none.
-- `FindStampInText` function, line 361: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
-- `SetKeyInText` function, line 367: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
-- `SetStampInText` function, line 395: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
-- `KeepUnknownLines` function, line 401: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
-- `Stamp` struct, line 446: What <project>/project.okayproj says about the version.
-- `ProjectFile` function, line 460
-- `ReadProjectStamp` function, line 462
-- `ReadProjectFormat` function, line 479: The project's format, as ReadProjectStamp works it out.
-- `ReadProjectVersion` function, line 483: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
-- `RefreshStamp` function, line 489: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
-- `WriteProjectVersion` function, line 515: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
-- `WriteProjectFormat` function, line 521: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
-- `LauncherDirOf` function, line 535: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
-- `VersionsDir` function, line 543: <launcher dir>/Versions
-- `InstalledEditorPath` function, line 545: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
-- `IsInstalled` function, line 551: True when that editor is there as a file.
-- `InstalledVersions` function, line 558: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-- `KeepVersionArgs` function, line 574: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+- `StampKey` function, line 50: The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
+- `FormatKey` function, line 52: The key of the project format number.
+- `IsVersionKey` function, line 54: The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
+- `KeepVersionFlag` function, line 61: The command-line flag that says "the person already chose this version for this project: do not ask".
+- `VersionsDirName` function, line 63: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
+- `ToolsDirName` function, line 65: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
+- `EditorExeName` function, line 67: The editor's file name on this platform.
+- `Version` struct, line 79: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
+- `TrimSpace` function, line 88
+- `ParseVersion` function, line 99: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
+- `FormatVersion` function, line 138: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
+- `NormalizeVersion` function, line 149: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
+- `IsDevVersion` function, line 151: True for the unversioned development build ("dev").
+- `WithV` function, line 154: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
+- `DisplayVersion` function, line 160: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
+- `CompareVersions` function, line 169: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
+- `LineOf` function, line 187: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
+- `SameLine` function, line 193: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
+- `LineLabel` function, line 198: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
+- `ResolveKeepTarget` function, line 205: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
+- `Decision` enum, line 216
+- `DecisionName` function, line 225
+- `Decide` function, line 240: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
+- `ParseFormat` function, line 254: The project format a 'project_format' value says: a whole number from 1 to 1000000; 0 for anything else.
+- `FormatDecision` enum, line 262
+- `FormatDecisionName` function, line 267
+- `DecideFormat` function, line 272: What an editor of format 'runningFormat' does with a project of format 'projectFormat' (0 = unreadable: Newer).
+- `FormatChange` struct, line 278: One row of the format table: which change raised the project format to 'format', from which release on.
+- `FormatChanges` function, line 286: The format table: every change that raised the project format, oldest first. A row is added in the change that raises
+- `FormatOfVersion` function, line 292: The project format the editor of 'version' writes, as far as this build knows (1 for every version before the first row
+- `FormatChangeLines` function, line 300: What upgrading a project from format 'from' to 'to' changes, one plain line per format step ("format 1 to 2: ...").
+- `ReadsFormat` function, line 311: Can the editor of 'version' open a project of 'format' without an upgrade? Only formats this build knows can be
+- `NewestReadingFormat` function, line 316: The newest of 'installedVersions' (other than 'exclude', the running editor) that opens a project of 'format' without an
+- `FindKeyInText` function, line 351: The raw value of the 'key' line in 'text' (the last one if there are several). False when there is none.
+- `FindStampInText` function, line 362: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
+- `SetKeyInText` function, line 368: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
+- `SetStampInText` function, line 396: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
+- `KeepUnknownLines` function, line 402: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
+- `Stamp` struct, line 447: What <project>/project.okayproj says about the version.
+- `ProjectFile` function, line 461
+- `ReadProjectStamp` function, line 463
+- `ReadProjectFormat` function, line 480: The project's format, as ReadProjectStamp works it out.
+- `ReadProjectVersion` function, line 484: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
+- `RefreshStamp` function, line 490: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
+- `WriteProjectVersion` function, line 516: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
+- `WriteProjectFormat` function, line 522: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
+- `LauncherDirOf` function, line 536: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
+- `VersionsDir` function, line 544: <launcher dir>/Versions
+- `InstalledEditorPath` function, line 546: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
+- `IsInstalled` function, line 552: True when that editor is there as a file.
+- `HasOpenChange` function, line 562: True when a change to the version folder 'dir' is still open: OkayInstaller's journal is there (an install that a crash or
+- `InstalledVersions` function, line 570: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
+- `KeepVersionArgs` function, line 587: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
 
 ## `shared/SavedSecret.hpp`
 
@@ -1164,40 +1228,45 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 ## `shared/SelfUpdate.hpp`
 
-- `Phase` enum, line 37
-- `State` struct, line 39
-- `PhaseName` function, line 48
-- `StatePath` function, line 50
-- `BackupPath` function, line 51
-- `FailedPath` function, line 52
-- `CleanText` function, line 55: One line of reason text: no control characters, bounded.
-- `PlainVersion` function, line 64
-- `Serialize` function, line 66
-- `Parse` function, line 79: Reads the state text. Anything that is not exactly what Serialize writes (garbage, huge, unknown phase, bad versions or counts) is
-- `Read` function, line 107
-- `Write` function, line 119: Writes the state through a temp file and a rename, so a crash leaves the old state or the new one, never half of one.
-- `Clear` function, line 134
-- `SelfCheck` function, line 145: 'program --okay-selfcheck <version>': -1 when the flag is not there (a normal start); 0 when this program is exactly <version>;
-- `SelfCheckProblem` function, line 157: Why a self-check result is not good, in plain words ("" when it is).
-- `StartupKind` enum, line 167
-- `Startup` struct, line 174
-- `EvaluateStartup` function, line 189
-- `AutoRetryAllowed` function, line 232: May the AUTOMATIC check (at launch, not a click) try to install 'target'? Not when it already failed kMaxAutoAttempts times: that is
-- `AfterAttempt` function, line 242: The state to store when an attempt at 'to' ends (swapped = the new file is in place, restart pending; else failed with 'reason').
-- `RollbackResult` struct, line 255
-- `RollBack` function, line 262: Put the previous program file ('backup') back in place of 'program'. The file that failed is kept as program.failed, so nothing is lost.
+- `Phase` enum, line 38
+- `State` struct, line 40
+- `PhaseName` function, line 49
+- `StatePath` function, line 51
+- `BackupPath` function, line 52
+- `FailedPath` function, line 53
+- `CleanText` function, line 56: One line of reason text: no control characters, bounded.
+- `PlainVersion` function, line 65
+- `Serialize` function, line 67
+- `Parse` function, line 80: Reads the state text. Anything that is not exactly what Serialize writes (garbage, huge, unknown phase, bad versions or counts) is
+- `Read` function, line 108
+- `Write` function, line 120: Writes the state through a temp file and a rename, so a crash leaves the old state or the new one, never half of one.
+- `Clear` function, line 135
+- `SelfCheck` function, line 146: 'program --okay-selfcheck <version>': -1 when the flag is not there (a normal start); 0 when this program is exactly <version>;
+- `SelfCheckProblem` function, line 158: Why a self-check result is not good, in plain words ("" when it is).
+- `StartupKind` enum, line 168
+- `Startup` struct, line 175
+- `EvaluateStartup` function, line 190
+- `AutoRetryAllowed` function, line 233: May the AUTOMATIC check (at launch, not a click) try to install 'target'? Not when it already failed kMaxAutoAttempts times: that is
+- `AfterAttempt` function, line 243: The state to store when an attempt at 'to' ends (swapped = the new file is in place, restart pending; else failed with 'reason').
+- `RollbackResult` struct, line 256
+- `RollBack` function, line 263: Put the previous program file ('backup') back in place of 'program'. The file that failed is kept as program.failed, so nothing is lost.
 
 ## `shared/Splash.hpp`
 
-- `SplashStyle` struct, line 35: How the splash looks — lets a host customize the loading screen: the accent
-- `SplashProgress` struct, line 47: What the splash says and how far start-up is. Every field is optional.
-- `SplashLayout` struct, line 61: Where the parts of the splash go on a w x h output (the drawing and the tests use the same numbers).
-- `SplashClamp01` function, line 72
-- `ComputeSplashLayout` function, line 74
-- `DrawSplashStyled` function, line 110: Draw one animated splash frame (into 'style') and present it:
+- `SplashStyle` struct, line 36: How the splash looks — lets a host customize the loading screen: the accent
+- `SplashProgress` struct, line 48: What the splash says and how far start-up is. Every field is optional.
+- `SplashLayout` struct, line 62: Where the parts of the splash go on a w x h output (the drawing and the tests use the same numbers).
+- `SplashClamp01` function, line 73
+- `ComputeSplashLayout` function, line 75
+- `DrawSplashStyled` function, line 111: Draw one animated splash frame (into 'style') and present it:
 - `DrawSplash` function, line 305: Backward-compatible helper: draw the splash with just an accent colour.
-- `SplashSteps` class, line 314: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
-- `SplashFinish` class, line 357: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
+
+## `shared/SplashSteps.hpp`
+
+- `SplashCubeMark` struct, line 16: The OkaySpace mark of the splash: an isometric cube centred on (cx, cy), 'size' across (100 in the splash). Its seven
+- `SplashCube` function, line 20
+- `SplashSteps` class, line 33: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
+- `SplashFinish` class, line 76: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
 
 ## `shared/StartupUpdate.hpp`
 
@@ -1258,12 +1327,12 @@ Back to the [code index](../code_index.md). 78 headers, 1070 names.
 
 ## `shared/UpdateGuard.hpp`
 
-- `SigState` enum, line 27
-- `SigStatus` struct, line 28
-- `SignatureStatus` function, line 34
-- `ReadFloor` function, line 56: The remembered version ("" = none, or unreadable / not a version: never a reason to refuse).
-- `WriteFloor` function, line 65
-- `ReplayProblem` function, line 76: "" when a signed list whose newest version is 'latest' is acceptable against 'floor', else the words for the person.
+- `SigState` enum, line 28
+- `SigStatus` struct, line 29
+- `SignatureStatus` function, line 35
+- `ReadFloor` function, line 57: The remembered version ("" = none, or unreadable / not a version: never a reason to refuse).
+- `WriteFloor` function, line 66
+- `ReplayProblem` function, line 77: "" when a signed list whose newest version is 'latest' is acceptable against 'floor', else the words for the person.
 
 ## `shared/UpdateSignature.hpp`
 

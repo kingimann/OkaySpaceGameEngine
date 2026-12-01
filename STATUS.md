@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1502) - the scripting rewrite onto our own OkayEngine API (all languages, okay.js, example scenes) is one branch, `claude/okay-api` (Being worked on now)
+Last updated: 2026-12-01 (after #1508) - OkayConsole and the launcher work as one (single copy and hand-off, Exit, one download queue, shared notifications and news, a loading screen that does real work); merged today: What's New lists only what changed since the last release, grouped New, Improved and Fixed (#1508), the launcher's Versions page and Verify files redesign (#1504), OkayInstaller stages 7 and 8 (#1490), the AI Agent in the editor (#1506), main's full run fixed (#1507); OkayGateway is built but deploying it is yours; the scripting rewrite onto our own OkayEngine API is one branch, `claude/okay-api` (Being worked on now)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -31,8 +31,6 @@ when one is done and we take it off.
      `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
    - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
      ([voice-server.md](docs/audio/voice-server.md));
-   - the installer is over 100 MB: raise the project's upload limit to 500 MB in Supabase > Settings > Storage. Until
-     then the publish leaves `OkaySpace-Setup.exe` out with a warning and the launcher offers Repair (#1501);
    - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run
      `select public.ac_purge_old();` by hand).
 5. **Try the next test build on Windows.** Since SDL2 and Dear ImGui were removed (2026-11-27), the editor and the
@@ -45,6 +43,10 @@ when one is done and we take it off.
    - OkayGuard (anti-cheat) D2 to D9 and D11 (ban scope per game, retention 90 days, children's mode on, ...): defaults in
      [okay_anticheat.md section 9](docs/online/okay_anticheat.md#9-owner-decisions).
    - Later, yours: Windows code signing, a privacy text check by a lawyer, a patent check before anti-cheat goes wide.
+7. **Deploy OkayGateway** (our own API gateway: checked admin actions, developer API keys, rate limits, a security log;
+   branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
+   deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
+   chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
 
 ## Works today (try it)
 
@@ -69,8 +71,8 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayGuard (anti-cheat): bans, rule packs, cheat simulator | `Tools\OkaySpacePlayer.exe --server --cheat-sim` | [ac-cheat-sim](docs/try_it/ac-cheat-sim-anti-cheat-watch-the-server-catch-a-chea.md), [ac-bans](docs/try_it/ac-bans-anti-cheat-account-address-and-device-bans.md), [ac-detect](docs/try_it/ac-detect-okayac-rules-detectors-enforcement.md) |
 | Device simulator (phones and tablets): rotate, Home, Lock, sensors, location, network, interruptions, recording | Editor: View > Simulator, or the Game view's Device menu (branch `claude2/device-simulator`, not merged; never run in a window yet) | [in_game_ui.md](docs/ui/in_game_ui.md) (Phones and tablets) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
-| Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
-| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs. Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
+| Test builds of a branch; What's New lists only what changed since the release, under New, Improved and Fixed | Launcher: Settings > Behavior > Get test builds; What's New | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
+| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (then "Download the programs again", never "reinstall"). Since 2026-11-30: progress bar with file counts, missing / changed counted apart with what Repair does for each, one Repair that checks again after; the Versions page shows disk use and free space, last used, projects per version, Open folder, What's new, and warns before an install that will not fit (#1504; Windows unverified). Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now
 
@@ -87,14 +89,17 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayGuard (anti-cheat; was OkayAntiCheat) | detection rounds D1-D7 merged (#1446) | the Anti-cheat section in Build Settings, the C SDK, your key steps ([okay_anticheat.md](docs/online/okay_anticheat.md)) |
 | OkayEditor redesign (simpler editor) | plan done (#1416), plain part names done (#1425) | the six build steps: menus, icons, layout, ... ([editor_redesign.md](docs/design/editor_redesign.md) section 8) |
 | OkayEditor on OkayUI (our own UI) | the only UI; tested on Linux only | panels in their own windows; a Windows run (item 5) |
-| OkayInstaller (our own installer; will replace the NSIS Setup) | stages 1 to 3 merged (#1475, #1477, #1478): the installation core, the Windows backend and `OkayInstaller.exe` (window, `--quiet` command line, offline and online installs); stage 4 (File > Game Installer... in the editor: branded Setups for exported games) merged (#1480). Stage 5 merged (#1482): a Development tools page and `--sdks` that show, for the platforms you pick, whether the Windows SDK, Visual Studio's C++ tools, MinGW-w64, Emscripten and (detected only) the GDK are there and new enough; "Get it" only opens the vendor's page; Android reads the mobile tools' `sdks.json` (format pending Agree). Stage 6 on `claude2/okayinstaller-6` (not merged): the launcher's Verify files and its Versions page install through the core (one repair, journaled, crash recovery); fuzzing, a soak test with random crashes, long paths and unusual names, everything under ASan and UBSan; four bugs fixed. Tested on Linux, `--sdks` run under Wine, never on Windows ([okayinstaller_app.md](docs/engine/okayinstaller_app.md)) | a Windows PC run of stages 2, 3, 5 and 6 (paths over 260 characters do not work on Windows yet); the owner's approval to replace NSIS and for anything GDK; `claude/mobile-1` agreeing the `sdks.json` format; the release publishing files for online installs |
+| OkayInstaller (our own installer; will replace the NSIS Setup) | stages 1 to 3 merged (#1475, #1477, #1478): the installation core, the Windows backend and `OkayInstaller.exe` (window, `--quiet` command line, offline and online installs); stage 4 (File > Game Installer... in the editor: branded Setups for exported games) merged (#1480). Stage 5 merged (#1482): a Development tools page and `--sdks` that show, for the platforms you pick, whether the Windows SDK, Visual Studio's C++ tools, MinGW-w64, Emscripten and (detected only) the GDK are there and new enough; "Get it" only opens the vendor's page; Android reads the mobile tools' `sdks.json` (format pending Agree). Stage 6 merged (#1485): the launcher's Verify files and its Versions page install through the core (one repair, journaled, crash recovery); fuzzing, a soak test with random crashes, everything under ASan and UBSan; four bugs fixed. Stage 7 merged (#1490): paths over 260 characters (the core's own `\\?\` form, `longPathAware`), "Set the damaged journal aside and check all files" for a journal that cannot be read, and cut-off version installs recovered at launcher start. Stage 8 merged (#1490): Apps & features, the installer program, Verify files, the Versions page and the self-updater also work past 260 characters without any Windows setting (no shortcut is made to a program that deep; the log says so), and a stage 7 bug is fixed (folder walks past 260 characters listed the wrong folder under Wine). Tested on Linux, `--sdks` run under Wine, never on Windows ([okayinstaller_app.md](docs/engine/okayinstaller_app.md)) | a Windows PC run of stages 2, 3, 5, 6, 7 and 8 (including a path over 260 characters); starting programs from such a folder; the owner's approval to replace NSIS and for anything GDK; `claude/mobile-1` agreeing the `sdks.json` format; the release publishing files for online installs |
 | Splitting `editor/main.cpp` into files | about 58.8k lines left | next move ([modularization_plan.md](docs/engine/modularization_plan.md)) |
 | OkayUpdate Live Updates (games update their content while running) | rounds 1-2 done | the editor's Live Updates window ([live_updates.md](docs/design/live_updates.md)) |
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
 | Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
+| OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
+| Automation, MCP and the AI Agent (Claude works in the editor) | round 3 merged (#1506): View > Automation Link > AI Agent tab (type a task; runs on your Claude plan through your Claude Code, or with an API key; approve each step or Auto; Undo this run), `okay agent`, long commands with progress and cancel, MCP resources and prompts; run in the real editor on Linux against a fake API and a fake Claude Code only | a real Claude Code run, a real API call, a Windows run ([automation.md](docs/engine/automation.md)) |
+| OkayConsole (TV / controller home) with the launcher | on main, with (#1505): one copy of each program and the hand-off both ways, an Exit button and "Exit OkayConsole", one download queue, one notifications list, a lock on the shared files, the launcher's news; tested on Linux only | a run on Windows: Console mode, Exit, Alt+F4, a Get in one program seen in the other |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).
@@ -128,7 +133,7 @@ SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadma
 
 ## Known problems
 
-- **Main CI red:** the account-deletion check after the bans PR, `command_line_panel`, and the sanitizer job. Being fixed.
+- **Main CI red since #1503:** the account server check (a key-shaped test value), and two optional Windows jobs (OkayLink vs link.exe, the Visual Studio build). Fixed in the "main's full run" PR; green again once it merges.
 - No release since 2.904.0: 2.904.1 is on main but waits for a green main.
 - The editor and launcher have not been run on a Windows PC since the UI change (item 5).
 - Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.

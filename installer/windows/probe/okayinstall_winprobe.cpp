@@ -2,7 +2,7 @@
 // Wine, or okay-winrun), and prints one PASS / FAIL / SKIP line per check. Built with MinGW by build_probe.sh.
 //
 //   okayinstall_winprobe.exe [section ...]          sections: cmdline registry entry shortcut steps elevation trust
-//                                                   locks adopt (default: all of them), and
+//                                                   locks adopt longpath (default: all of them), and
 //   okayinstall_winprobe.exe winhttp <url> <sha256> <size>    a download paused half-way and resumed (local server)
 //   okayinstall_winprobe.exe writelink <file.lnk> <target> / readlink <file.lnk>   one shortcut written or read, to
 //                                                   compare two implementations of the Shell Link object
@@ -22,6 +22,8 @@
 
 #include "okayinstall/Common.hpp"
 #include "okayinstall/Detect.hpp"
+#include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"
 #include "okayinstall/Download.hpp"
 #include "okayinstall/Operations.hpp"
 #include "okayinstall/Platform.hpp"
@@ -270,6 +272,77 @@ static void ProbeSteps(Registry& reg, Shell& shell) {
           "steps: uninstall removes the entry, the shortcuts and the folder", r.error);
 }
 
+// ---- long paths (stage 8): an install, its shortcuts and its entry under a folder of more than 300 characters ----
+
+static void ProbeLongPaths(Registry& reg, Shell& shell) {
+    const fs::path root = g_tmp / ("Long " + std::string(150, 'L')) / ("Folder " + std::string(150, 'M'));
+    const std::wstring sys = SysPath(root).native();
+    Check(sys.rfind(L"\\\\?\\", 0) == 0 && PlainPath(SysPath(root)) == root, "longpath: SysPath gives the \\\\?\\ form, PlainPath takes it off",
+          PathText(root).substr(0, 40) + "...");
+    auto platform = MakeHostPlatform();
+    WindowsSetup setup;
+    setup.registry = &reg;
+    setup.shell = &shell;
+    setup.folders = {g_tmp / "lmenu", g_tmp / "lmenu-all", g_tmp / "ldesk", g_tmp / "ldesk-public"};
+    for (const fs::path& p : {setup.folders.userPrograms, setup.folders.userDesktop}) fs::create_directories(p);
+    setup.installerExe = SelfPath();
+    setup.publisher = "OkaySpace";
+    setup.iconRel = "Probe.exe";
+    setup.shortcuts = {{"Okay Long Probe", "Probe.exe", "", "probe", true, false}};
+    const Manifest v1 = ProbeManifest("1.0.0", g_tmp / "lpayload", {{"Probe.exe", "one"}, {"Data/deep/a.txt", "a"}});
+    Context ctx;
+    ctx.platform = platform.get();
+    ctx.userIndexFolder = g_tmp / "index-user";
+    ctx.systemIndexFolder = g_tmp / "index-system";
+    ctx.payload = FolderPayload(g_tmp / "lpayload");
+    AttachWindowsSteps(ctx, setup);
+    InstallRequest req;
+    req.manifest = v1;
+    req.root = root;
+    OpReport r = Install(req, ctx);
+    std::error_code ec;
+    Check(r.ok() && fs::is_regular_file(SysPath(root / "Data" / "deep" / "a.txt"), ec), "longpath: install under a 300+ character folder", r.error);
+    const std::string key = AppsEntryKeyPath(AppsEntryKeyName("probe", root));
+    KeySnapshot s;
+    std::string err;
+    reg.Read(Hive::CurrentUser, key, s, err);
+    const RegValue* loc = FindValue(s.values, "InstallLocation");
+    Check(loc && loc->text.size() > 300 && loc->text.find("\\\\?\\") == std::string::npos, "longpath: InstallLocation is the ordinary form",
+          loc ? loc->text.substr(0, 40) : err);
+    // A shortcut to a target past MAX_PATH is not made (a shortcut cannot hold it; plan section 10e): the log says so.
+    Check(!fs::exists(setup.folders.userPrograms / "Okay Long Probe.lnk"), "longpath: no shortcut is made to a target past MAX_PATH");
+    // What the shell itself does with such a target, for the record (Wine kept one stray character).
+    {
+        LinkSpec too;
+        too.target = root / "Probe.exe";
+        too.workDir = root;
+        LinkSpec back;
+        const fs::path l = setup.folders.userPrograms / "Too Long.lnk";
+        const bool w = shell.WriteLink(l, too, err);
+        const bool rd = w && shell.ReadLink(l, back, err);
+        std::printf("INFO longpath: a shell link to a %zu-character target: written %d, read %d, target kept %d (%zu characters back)\n",
+                    too.target.native().size(), int(w), int(rd), int(rd && back.target == too.target), back.target.native().size());
+        fs::remove(l, ec);
+    }
+    LinkSpec back;
+    // A shortcut FILE in a long folder: saved and loaded through SysPath.
+    LinkSpec spec;
+    spec.target = SelfPath();
+    spec.workDir = SelfPath().parent_path();
+    const fs::path link = root / "Data" / "deep" / "Inside.lnk";
+    Check(shell.WriteLink(link, spec, err) && fs::exists(SysPath(link), ec), "longpath: IPersistFile::Save of a .lnk in the long folder", err);
+    Check(shell.ReadLink(link, back, err) && back.target == spec.target, "longpath: IPersistFile::Load of it", err);
+    fs::remove(SysPath(link), ec);
+    const SignatureReport t = CheckSignature(root / "Probe.exe");
+    Check(t.state != SignatureState::Signed, "longpath: WinVerifyTrust opens a file under the long folder (not signed)",
+          std::string(SignatureStateName(t.state)) + ", " + t.reason);
+    r = Repair(root, ctx);
+    Check(r.ok(), "longpath: repair", r.error);
+    r = Uninstall(root, ctx);
+    reg.Read(Hive::CurrentUser, key, s, err);
+    Check(r.ok() && !s.exists && !fs::exists(SysPath(root), ec), "longpath: uninstall removes the folder and the entry", r.error);
+}
+
 // ---- elevation: the decision with this process's real token ----
 
 static void ProbeElevation() {
@@ -452,6 +525,7 @@ static int ProbeWinHttp(const std::string& url, const std::string& sha, std::uin
 }
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);   // each line as it happens, also when a check hangs
     std::vector<std::string> args(argv + 1, argv + argc);
     if (args.size() == 3 && args[0] == "hold") return HoldFile(args[1], args[2]);
     // For comparing two implementations of the Shell Link object: write a shortcut here, read it under the other.
@@ -504,6 +578,7 @@ int main(int argc, char** argv) {
         if (want("trust")) ProbeTrust();
         if (want("locks")) ProbeLocks();
         if (want("adopt")) ProbeAdopt(*reg);
+        if (want("longpath")) ProbeLongPaths(*reg, *shell);
     }
     std::error_code ec;
     fs::remove_all(g_tmp, ec);

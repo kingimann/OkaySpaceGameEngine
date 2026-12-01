@@ -82,6 +82,16 @@ inline std::vector<std::string> SplitTrimmed(const std::string& s, char sep) {
     return out;
 }
 
+// `s` cut at every `sep`, every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
+// fields where an empty field means something (the notification feed's and the download queue's files).
+inline std::vector<std::string> SplitExact(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    std::size_t a = 0;
+    for (std::size_t i = 0; i <= s.size(); ++i)
+        if (i == s.size() || s[i] == sep) { out.push_back(s.substr(a, i - a)); a = i + 1; }
+    return out;
+}
+
 // The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 inline int HexDigitValue(char c) {
     if (c >= '0' && c <= '9') return c - '0';

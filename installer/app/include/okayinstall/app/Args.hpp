@@ -2,7 +2,7 @@
 // OkayInstaller's command line (docs/engine/okayinstaller_plan.md, stage 3; docs/engine/okayinstaller_app.md has the table).
 //
 //   OkayInstaller [--install | --modify | --repair | --verify | --update | --uninstall | --recover finish|undo | --list
-//                  | --sdks [--json] [--details] [--targets windows,web,xbox,android|all]]
+//                  | --sdks [--json] [--details] [--targets windows,web,xbox,android|all]] [--set-aside-damaged-journal]
 //                 [--dir <folder>] [--scope user|machine] [--components a,b] [--channel stable|beta|experimental]
 //                 [--quiet] [--log <file>] [--accept-licence] [--payload <file or folder>] [--source-url <url>]
 //                 [--manifest-sha256 <hex>] [--side-by-side] [--no-start-menu] [--desktop-shortcut] [--help] [--version]
@@ -38,7 +38,9 @@ enum ExitCode : int {
     kExitBusy = 9,            ///< another installer is working on this install
     kExitCancelled = 10,      ///< cancelled; everything was put back
     kExitElevation = 11,      ///< administrator rights were needed and not given (the person said No, or none here)
-    kExitDamaged = 12         ///< --verify: files are missing or changed (nothing was changed)
+    kExitDamaged = 12,        ///< --verify: files are missing or changed (nothing was changed)
+    kExitJournalDamaged = 13  ///< the journal of an earlier change is damaged beyond reading; nothing was changed
+                              ///< (--repair --set-aside-damaged-journal sets it aside and checks every file)
 };
 /// One plain sentence per exit code.
 const char* ExitCodeText(int code);
@@ -65,6 +67,10 @@ struct Options {
     bool desktop = false;                  ///< --desktop-shortcut turns it on
     bool help = false, version = false;
     bool elevatedCopy = false;             ///< the elevated relaunch's marker (installer/windows Elevation.hpp)
+    /// --set-aside-damaged-journal (only with --repair; stage 7, follow-up 13): when the journal of an earlier change is
+    /// damaged beyond reading, rename it to .okayinstall/txn-<date>.damaged (never deleted), then check every file and
+    /// repair what is wrong. Never undoes anything from the damaged journal.
+    bool setAsideJournal = false;
     // --sdks (stage 5, the development tools check): only with --sdks
     bool json = false;                     ///< --json: the report as JSON (okayinstaller_app.md section 11)
     bool details = false;                  ///< --details: every copy found, with its folder and the oldest version accepted

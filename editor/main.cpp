@@ -19,6 +19,7 @@
 #include "CrashHandler.hpp"   // crash handlers + the crash context that fills okay_crash.txt (docs/online/crash_reports.md)
 #include "ActionExport.hpp"
 #include "MenuBarModel.hpp"          // the main menu bar and the Hierarchy menus as data (docs/editor/editor_menus.md)
+#include "ToolbarModel.hpp"          // the toolbar and the Scene view tools' state (also automation ops)
 #include "SaveShortcutModel.hpp"  // what Ctrl+S / Ctrl+Shift+S / Ctrl+Alt+S do
 #include "HierarchyContextModel.hpp"
 #include "SceneAddMenu.hpp"
@@ -80,6 +81,7 @@
 #include "okay/Components/UIOwnerData.hpp"   // Inspector: which character a UI Text Bind / UI Bar Bind belongs to
 #include "okay/Render/LightingPresets.hpp"
 #include "okay/Render/LightProbeBake.hpp"
+#include "okay/Render/SceneLightBake.hpp"   // Bake Lighting / Clear Bake: one copy, shared with light.bake
 #include "okay/Render/GpuTexture.hpp"   // ShipCompressedCopy: a build ships the BC copy of `compress` pictures
 #include "okay/Render/Lightmap.hpp"    // offline lightmap/shadow/AO baking
 #include "okay/Modeling/EditTransform.hpp"   // G / R / S modal transforms in mesh edit mode
@@ -3115,8 +3117,9 @@ static void TagRenameMenu(EditorState& ed, const std::string& tag) {
     if (!err.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", err.c_str());
     ImGui::Separator();
 }
-bool  g_snap = false;
-float g_snapSize = 1.0f;
+// The tool state lives in the toolbar model (ToolbarModel.hpp) so the automation ops change what is drawn here.
+bool&  g_snap = oked::toolbar::Current().snap;
+float& g_snapSize = oked::toolbar::Current().snapSize;
 int   g_uiGrid = 8;         // UI snap grid in pixels (Snap on)
 float g_uiSnapDist = 8.0f;  // alignment-snap distance for UI (canvas px)
 // UI authoring zoom: scale + pan the UI canvas in the Scene view so small widgets
@@ -3137,8 +3140,8 @@ inline void ApplyUIEditZoom(ImVec2& pos, ImVec2& size) {
 float g_uiGuideX = -1.0f;   // canvas-x of a vertical guide, or <0 = none
 float g_uiGuideY = -1.0f;   // canvas-y of a horizontal guide, or <0 = none
 // Active transform tool for the Scene view.
-enum class Tool { Move, Rotate, Scale };
-Tool  g_tool = Tool::Move;
+using Tool = oked::toolbar::Tool;
+Tool& g_tool = oked::toolbar::Current().tool;
 int   g_gizmoAxis = -1;     // axis being dragged: 0=X 1=Y 2=Z, 3=view, -1 = none
 bool  g_gizmoGrab = false;  // true while a gizmo handle is held
 // IK posing: with Move, dragging a bone keeps it attached and turns its parent and
@@ -3169,7 +3172,7 @@ bool  g_uiDragRawValid = false; // a UI move drag is accumulating into the below
 bool  g_uiResizeRawValid = false;   // a UI resize drag: the edges' true (unsnapped) screen positions
 float g_uiResizeRaw[4] = {0, 0, 0, 0};   // left, top, right, bottom
 Vec2  g_uiDragRaw{0, 0};
-bool  g_gizmoLocal = false; // gizmo axes in the object's local space
+bool& g_gizmoLocal = oked::toolbar::Current().gizmoLocal; // gizmo axes in the object's local space (ToolbarModel.hpp)
 bool  g_terrainSculpt = false; // terrain brush active in the 3D scene view
 bool& TerrainSculptRef() { return g_terrainSculpt; }   // LevelTools.cpp: its brushes and the sculpt brush take turns
 float g_terrainRadius = 6.0f;
@@ -11080,31 +11083,12 @@ void DrawSceneSettings(EditorState& ed) {
         // Bake the scene's lighting + cast shadows + AO into every mesh's per-face
         // colors, then render them unlit for near-zero runtime cost.
         if (ImGui::Button("Bake Lighting")) {
+            // One copy of the bake (okay/Render/SceneLightBake.hpp), shared with the light.bake automation command.
             ed.PushUndo();
-            okay::ApplySceneLight(ed.scene());
-            struct BTri { Vec3 a, b, c; };
-            std::vector<BTri> soup;
-            for (const auto& up : ed.scene().Objects()) {
-                auto* mr = up->GetComponent<MeshRenderer>();
-                if (!mr || !up->active || !mr->enabled || mr->wireframe) continue;
-                Mat4 M = up->transform->LocalToWorldMatrix();
-                const auto& tr = mr->DisplayMesh().triangles; const auto& vs = mr->DisplayMesh().vertices;
-                for (std::size_t i = 0; i + 2 < tr.size(); i += 3) {
-                    if (tr[i] < 0 || tr[i+1] < 0 || tr[i+2] < 0) continue;
-                    if ((std::size_t)tr[i] >= vs.size() || (std::size_t)tr[i+1] >= vs.size() || (std::size_t)tr[i+2] >= vs.size()) continue;
-                    soup.push_back({M.MultiplyPoint(vs[tr[i]]), M.MultiplyPoint(vs[tr[i+1]]), M.MultiplyPoint(vs[tr[i+2]])});
-                }
-            }
-            auto occluded = [&soup](const Vec3& o, const Vec3& d, float maxD) {
-                float t; for (const auto& tr : soup) if (okay::RayTriangle(o, d, tr.a, tr.b, tr.c, maxD, t)) return true; return false;
-            };
-            int baked = 0;
-            for (const auto& up : ed.scene().Objects()) {
-                auto* mr = up->GetComponent<MeshRenderer>();
-                if (!mr || !mr->enabled || mr->wireframe || mr->mesh.triangles.empty()) continue;
-                okay::BakeFaceLighting(mr->mesh, up->transform->LocalToWorldMatrix(), mr->color, occluded);
-                mr->unlit = true; ++baked;
-            }
+            okay::SceneLightBake bake;
+            bake.Begin(ed.scene());
+            while (!bake.Step(64)) {}
+            const int baked = bake.Apply(ed.scene());
             ed.dirty = true;
             ConsoleLog("Baked lighting + shadows into " + std::to_string(baked) + " meshes");
         }
@@ -11112,12 +11096,7 @@ void DrawSceneSettings(EditorState& ed) {
         ImGui::SameLine();
         if (ImGui::Button("Clear Bake")) {
             ed.PushUndo();
-            int cleared = 0;
-            for (const auto& up : ed.scene().Objects()) {
-                auto* mr = up->GetComponent<MeshRenderer>();
-                if (!mr || !mr->mesh.HasFaceColors()) continue;
-                mr->mesh.triColors.clear(); mr->unlit = false; ++cleared;
-            }
+            const int cleared = okay::ClearSceneLightBake(ed.scene());
             ed.dirty = true;
             ConsoleLog("Cleared baked lighting on " + std::to_string(cleared) + " meshes");
         }

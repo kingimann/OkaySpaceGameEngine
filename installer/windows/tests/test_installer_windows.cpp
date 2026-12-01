@@ -9,6 +9,8 @@
 //   install / update / uninstall with the Windows steps, a FAILURE and a CRASH at every step (registry and shortcuts
 //   put back), a refused registry, a key that cannot be put back
 //   taking over an NSIS Setup install: the plan, the refusals, a takeover that succeeds and one that fails
+//   long paths (stage 8): what a shortcut and the Apps & features entry store, which values are past MAX_PATH, and a
+//   whole install / update / uninstall with shortcuts and the entry under a folder of more than 300 characters
 // Written for this repository.
 #include <cstdio>
 #include <fstream>
@@ -547,6 +549,102 @@ static void TestInstallUpdateUninstall() {
     CHECK(w.reg.KeyCount() == 0);
 }
 
+// ---- long paths (stage 8, follow-up 15) ----------------------------------------------------------------------------
+
+static void TestLongPaths() {
+    // What a shortcut stores: the ordinary form of each path (on Linux the same path); the other fields as they are.
+    LinkSpec s;
+    s.target = fs::u8path("C:/Games/OkaySpace/OkaySpace.exe");
+    s.args = "--x";
+    s.workDir = fs::u8path("C:/Games/OkaySpace");
+    s.icon = s.target;
+    s.iconIndex = 2;
+    s.description = "Start";
+    const LinkSpec st = StoredLinkSpec(s);
+    CHECK(st.target == s.target && st.workDir == s.workDir && st.icon == s.icon && st.args == "--x" && st.iconIndex == 2 &&
+          st.description == "Start");
+    CHECK(LinkFieldsPastMaxPath(s).empty() && LongLinkNote(s).empty());
+    // A folder of 300 characters: target, working folder and icon are all past MAX_PATH; a folder of 250 only the target.
+    const std::string longDir = "C:/Games/" + std::string(291, 'L');
+    LinkSpec l = s;
+    l.target = fs::u8path(longDir + "/OkaySpace.exe");
+    l.workDir = fs::u8path(longDir);
+    l.icon = l.target;
+    CHECK(LinkFieldsPastMaxPath(l) == std::vector<std::string>({"target", "working folder", "icon"}));
+    CHECK(LongLinkNote(l).find("target, working folder and icon are 260 characters or longer") != std::string::npos);
+    LinkSpec m = l;
+    m.workDir = fs::u8path("C:/Games/" + std::string(241, 'W'));   // 250 characters
+    m.target = m.workDir / "OkaySpace.exe";                        // 264
+    m.icon.clear();
+    CHECK(LinkFieldsPastMaxPath(m) == std::vector<std::string>({"target"}));
+    CHECK(LongLinkNote(m).find("its target is 260 characters") == 0);
+    // The Apps & features entry: which values are past MAX_PATH.
+    AppsEntryInfo info;
+    info.product = "okayspace";
+    info.displayName = "OkaySpace";
+    info.version = "1.0.0";
+    info.root = fs::u8path("C:/Games/OkaySpace");
+    info.installerExe = fs::u8path("C:/Users/p/AppData/Local/OkayInstaller/OkayInstaller.exe");
+    info.iconRel = "OkaySpace.exe";
+    CHECK(EntryValuesPastMaxPath(info).empty());
+    info.root = fs::u8path(longDir);
+    CHECK(EntryValuesPastMaxPath(info) == std::vector<std::string>({"InstallLocation", "DisplayIcon"}));
+    info.root = fs::u8path("C:/Games/" + std::string(245, 'R'));   // 254: the folder fits, its icon (268) does not
+    CHECK(EntryValuesPastMaxPath(info) == std::vector<std::string>({"DisplayIcon"}));
+    info.installerExe = fs::u8path(longDir + "/OkayInstaller.exe");
+    CHECK(EntryValuesPastMaxPath(info) == std::vector<std::string>({"DisplayIcon", "UninstallString"}));
+    RegValues vals;
+    std::string err;
+    info.root = fs::u8path("/Games/" + std::string(300, 'R'));          // a full path on this OS (the tests run on Linux)
+    info.installerExe = fs::u8path("/Games/" + std::string(300, 'R') + "/OkayInstaller.exe");
+    CHECK_MSG(BuildAppsEntry(info, vals, err), err);   // still written: the limit is Windows', and the note says so
+    const RegValue* loc = FindValue(vals, "InstallLocation");
+    CHECK(loc && loc->text.size() > 300);
+
+    // A whole install, update and uninstall under a folder of more than 300 characters, with shortcuts and the entry.
+    World w("long");
+    const fs::path root = w.base / "home" / "programs" / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+    CHECK(PathText(root).size() > 300);
+    // The plan: the entry is written and says what may not open without the PC's setting; the four shortcuts are not made
+    // (a shortcut cannot hold a target that long) and each gets a note for the log instead.
+    StepRequest sr;
+    sr.root = root;
+    sr.next = &w.v1;
+    sr.selection = {"launcher", "script"};
+    std::vector<Op> ops;
+    std::vector<std::string> notes;
+    CHECK_MSG(PlanWindowsSteps(w.setup, sr, ops, err, &notes), err);
+    CHECK(ops.size() == 1 && ops[0].path.find("260 characters or longer") != std::string::npos);
+    CHECK(notes.size() == 4);
+    for (const std::string& n : notes) CHECK_MSG(n.find("was not made") != std::string::npos && n.find("Start ") != std::string::npos, n);
+    // A folder of 200 characters: the shortcuts are made as before.
+    const fs::path mid = w.base / "home" / "programs" / std::string(200 - std::min<std::size_t>(199, PathText(w.base / "home" / "programs").size() + 1), 'm');
+    sr.root = mid;
+    notes.clear();
+    CHECK_MSG(PlanWindowsSteps(w.setup, sr, ops, err, &notes), err);
+    CHECK(ops.size() == 5 && notes.empty());
+    Context ctx = w.Ctx();
+    InstallRequest req;
+    req.manifest = w.v1;
+    req.root = root;
+    OpReport r = Install(req, ctx);
+    CHECK_MSG(r.ok(), r.error);
+    KeySnapshot e;
+    CHECK(w.reg.Read(Hive::CurrentUser, AppsEntryKeyPath(AppsEntryKeyName("okayspace", root)), e, err) && e.exists);
+    loc = FindValue(e.values, "InstallLocation");
+    CHECK(loc && loc->text.size() > 300 && loc->text.find("\\\\?\\") == std::string::npos);
+    CHECK(!fs::exists(w.base / "menu-user" / "OkaySpace.lnk") && !fs::exists(w.base / "desk-user" / "OkaySpace.lnk"));
+    ctx.payload = FolderPayload(w.base / "payload" / "v2");
+    r = Update(root, w.v2, ctx);
+    CHECK_MSG(r.ok(), r.error);
+    CHECK(!fs::exists(w.base / "menu-user" / "Old Tool.lnk"));
+    r = Repair(root, ctx);
+    CHECK_MSG(r.ok(), r.error);
+    r = Uninstall(root, ctx);
+    CHECK_MSG(r.ok(), r.error);
+    CHECK(!fs::exists(root) && w.reg.KeyCount() == 0 && !fs::exists(w.base / "menu-user" / "OkaySpace.lnk"));
+}
+
 static void TestAllUsersAndSideBySide() {
     World w("system");
     Context ctx = w.Ctx();
@@ -809,6 +907,7 @@ int main() {
     TestRefusals();
     TestEveryPoint();
     TestTakeover();
+    TestLongPaths();
     std::printf("installer_windows: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

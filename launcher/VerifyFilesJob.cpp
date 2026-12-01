@@ -7,8 +7,10 @@
 #include "OkayThreads.hpp"   // our own threads and mutexes (the launcher uses no std::thread)
 #include "SelfUpdate.hpp"    // okay::selfupdate::BackupPath: where the running launcher's previous file goes (the restart cleans it up)
 #include "TestBuild.hpp"
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "VersionsNet.hpp"   // the real download (WinHTTP / our own client)
 #include "okayinstall/Verify.hpp"   // RecoverFolder: a repair that was cut off is put back before anything is checked
+#include "okayinstall/Transaction.hpp"   // InspectJournal / SetAsideDamagedJournal / ClearFullCheckOwed (stage 7)
 
 namespace okayverifyjob {
 namespace fs = std::filesystem;
@@ -28,9 +30,9 @@ void SetStep(Job& j, const std::string& s) {
 
 bool ReadAll(const fs::path& p, std::string& out, std::uint64_t cap) {
     std::error_code ec;
-    const auto sz = fs::file_size(p, ec);
+    const auto sz = fs::file_size(okaylongpath::SysPath(p), ec);
     if (ec || sz > cap) return false;
-    std::ifstream in(p, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(p), std::ios::binary);
     if (!in) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
@@ -67,8 +69,8 @@ int VerifyWorker(void* p) {
     }
     const okayversions::Entry* entry = index.Find(r.version);
     if (!entry) {
-        j.error = "v" + r.version + " is not in the version list, so its files cannot be checked. Reinstall it, or download the installer of the "
-                  "newest version.";
+        j.error = okay::testbuild::DisplayVersion(r.version) + " is no longer in the version list (the download server keeps only the newest "
+                  "versions), so there are no published checksums to check its files against. A version from the list below can be installed instead.";
         j.done = true;
         return 0;
     }
@@ -87,23 +89,42 @@ int VerifyWorker(void* p) {
             const std::string url = FileUrl(r.sources.bucketBase, index.bucketPath, r.version, kManifestName);
             const fs::path tmp = TempFile("okayspace_verify_manifest.json");
             std::error_code ec;
-            fs::remove(tmp, ec);
+            fs::remove(okaylongpath::SysPath(tmp), ec);
             const okayversions::DownloadResult d = url.empty() ? okayversions::DownloadResult{okayversions::DownloadStatus::Failed, "no address"}
                                                                : okayversions::net::DownloadFile(url, tmp, okayversions::kMaxIndexBytes, {}, cancelled);
-            if (d.status == okayversions::DownloadStatus::Cancelled || cancelled()) { fs::remove(tmp, ec); j.report.cancelled = true; j.done = true; return 0; }
+            if (d.status == okayversions::DownloadStatus::Cancelled || cancelled()) { fs::remove(okaylongpath::SysPath(tmp), ec); j.report.cancelled = true; j.done = true; return 0; }
             if (d.status != okayversions::DownloadStatus::Ok) problem = "it could not be downloaded" + (d.error.empty() ? std::string() : " (" + d.error + ")");
             else if (const std::string why = okayversions::VerifyFile(tmp, it->second.size, it->second.sha256); !why.empty())
                 problem = "the downloaded list is not the published one (" + why + ")";
             else if (!ReadAll(tmp, manifestText, okayversions::kMaxIndexBytes)) problem = "it could not be read";
             else haveManifest = true;
-            fs::remove(tmp, ec);
+            fs::remove(okaylongpath::SysPath(tmp), ec);
         }
     }
     // A repair that was cut off (a crash, a power cut) left its journal in <root>/.okayinstall: put back first, so the check sees whole files.
+    // A journal damaged beyond reading is never guessed at: only when the person asked for it, it is set aside (renamed, kept) and every file
+    // is checked below (stage 7, follow-up 13).
+    if (r.setAsideJournal && okayinstall::InspectJournal(r.root).damaged) {
+        SetStep(j, "Setting the damaged journal aside");
+        const okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(r.root);
+        if (!sa.ok) {
+            j.error = "The damaged journal could not be set aside: " + sa.error + ".";
+            j.done = true;
+            return 0;
+        }
+        j.setAsideTo = okayinstall::PathText(sa.movedTo);
+    }
     SetStep(j, "Finishing an earlier repair");
     const okayinstall::RecoverResult recovered = okayinstall::RecoverFolder(r.root);
     if (recovered.outcome == okayinstall::Outcome::RollbackFailed) {
-        j.error = "An earlier repair of these files was cut off and could not be undone (" + recovered.error + "). Reinstall this version.";
+        if (recovered.damaged) {
+            j.damagedJournal = okayinstall::PathText(recovered.journalFile);
+            j.error = "An earlier repair or install of these files was cut off, and its journal (" + j.damagedJournal + ") is damaged and cannot be "
+                      "read, so nothing can be undone from it. Set it aside and check all files: the journal is kept (renamed), then every file "
+                      "is checked and the wrong ones are downloaded again.";
+        } else {
+            j.error = "An earlier repair of these files was cut off and could not be undone (" + recovered.error + "). Reinstall this version.";
+        }
         j.done = true;
         return 0;
     }
@@ -123,6 +144,8 @@ int VerifyWorker(void* p) {
         SetStep(j, "Checking " + pr.path);
     };
     j.report = Scan(r.root, j.expected, io);
+    // Every file was right after a damaged journal was set aside: the full check it owed is done (only a complete list counts).
+    if (!j.report.cancelled && j.report.bad.empty() && (j.expected.full || r.sideBySide)) okayinstall::ClearFullCheckOwed(r.root);
     j.done = true;
     return 0;
 }
@@ -137,16 +160,21 @@ int RepairWorker(void* p) {
     bool zipTried = false;
     RepairIO io;
     io.cancelled = cancelled;
-    io.progress = [&j](const RepairProgress& pr) {
+    // The bar covers every file of the repair (bytes of the files before this one, plus this one so far), not one file at a time.
+    std::uint64_t allBytes = 0;
+    for (const FileCheck& b : j.report.bad) if (b.index < j.expected.files.size()) allBytes += j.expected.files[b.index].size;
+    std::uint64_t before = 0, current = 0;
+    j.totalBytes = allBytes;
+    io.progress = [&j, &before, &current](const RepairProgress& pr) {
+        if ((int)pr.index + 1 != j.index.load()) { before += current; current = pr.fileTotal; }
         j.index = (int)pr.index + 1;
         j.count = (int)pr.count;
-        j.doneBytes = 0;
-        j.totalBytes = pr.fileTotal;
-        SetStep(j, "Repairing " + pr.path);
+        j.doneBytes = before;
+        SetStep(j, "Downloading " + pr.path);
     };
     io.fetch = [&](const ExpectedFile& f, const fs::path& dest, std::string& err) -> bool {
         if (!j.inBucket) { err = "this version can no longer be downloaded from the release server"; return false; }
-        auto onBytes = [&j](std::uint64_t n) { j.doneBytes = n; };
+        auto onBytes = [&j, &before](std::uint64_t n) { j.doneBytes = before + n; };
         if (!f.source.empty()) {
             const std::string url = FileUrl(r.sources.bucketBase, j.bucketPath, r.version, f.source);
             if (url.empty()) { err = "there is no release server address in this build"; return false; }
@@ -161,17 +189,17 @@ int RepairWorker(void* p) {
             SetStep(j, "Downloading the release zip (" + j.expected.package + ")");
             const std::string url = FileUrl(r.sources.bucketBase, j.bucketPath, r.version, j.expected.package);
             std::error_code ec;
-            fs::remove(zipFile, ec);
+            fs::remove(okaylongpath::SysPath(zipFile), ec);
             const okayversions::DownloadResult d = url.empty() ? okayversions::DownloadResult{okayversions::DownloadStatus::Failed, "no address"}
                                                                : okayversions::net::DownloadFile(url, zipFile, 1024ull * okayversions::kMiB, onBytes, cancelled);
             if (d.status != okayversions::DownloadStatus::Ok) zipError = "the release zip could not be downloaded" + (d.error.empty() ? std::string() : " (" + d.error + ")");
             else if (!ReadAll(zipFile, zipBytes, 1024ull * okayversions::kMiB)) zipError = "the release zip could not be read";
-            fs::remove(zipFile, ec);
+            fs::remove(okaylongpath::SysPath(zipFile), ec);
         }
         if (!zipError.empty()) { err = zipError; return false; }
         std::string bytes;
         if (!ExtractFromZip(zipBytes, j.expected.packageRoot + f.path, bytes, err)) return false;
-        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+        std::ofstream out(okaylongpath::SysPath(dest), std::ios::binary | std::ios::trunc);
         out.write(bytes.data(), (std::streamsize)bytes.size());
         out.flush();
         if (!out) { err = "it could not be written (is the disk full?)"; return false; }
@@ -183,8 +211,24 @@ int RepairWorker(void* p) {
     io.backupFor = [self](const fs::path& f) { return SamePath(f, self) ? okay::selfupdate::BackupPath(f) : fs::path(); };
     io.keepBackup = [self](const fs::path& f) { return SamePath(f, self); };
     j.repair = Repair(r.root, j.expected, j.report, io);
+    if (j.repair.ok() && (j.expected.full || r.sideBySide)) okayinstall::ClearFullCheckOwed(r.root);   // checked in full and repaired
     for (const std::string& rel : j.repair.repaired)
         if (SamePath(r.root / fs::u8path(rel), self)) j.launcherReplaced = true;
+    // Check the same files again, so the result says whether the install is whole now (not just that downloads finished).
+    if (!j.repair.cancelled && !cancelled()) {
+        SetStep(j, "Checking the files again");
+        ScanIO sio;
+        sio.cancelled = cancelled;
+        sio.progress = [&j](const ScanProgress& pr) {
+            j.index = (int)pr.index + 1;
+            j.count = (int)pr.count;
+            j.doneBytes = pr.doneBytes;
+            j.totalBytes = pr.totalBytes;
+            SetStep(j, "Checking " + pr.path + " again");
+        };
+        j.recheck = Scan(r.root, j.expected, sio);
+        j.rechecked = !j.recheck.cancelled;
+    }
     j.done = true;
     return 0;
 }
@@ -200,14 +244,15 @@ std::unique_ptr<Job> StartVerify(const Request& req) {
     return j;
 }
 
-std::unique_ptr<Job> StartRepair(std::unique_ptr<Job> checked, bool editorBusy) {
+std::unique_ptr<Job> StartRepair(std::unique_ptr<Job> checked, bool editorBusy, bool everything) {
     if (!checked) return nullptr;
     auto j = std::make_unique<Job>();
     j->req = checked->req;
     j->req.editorBusy = editorBusy;
     j->repairing = true;
+    j->everything = everything;
     j->expected = std::move(checked->expected);
-    j->report = std::move(checked->report);
+    j->report = everything ? AllAsBad(j->expected, checked->report) : std::move(checked->report);
     j->bucketPath = checked->bucketPath;
     j->inBucket = checked->inBucket;
     j->installerUrl = checked->installerUrl;

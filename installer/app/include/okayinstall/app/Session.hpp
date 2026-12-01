@@ -74,6 +74,8 @@ struct JobRequest {
     bool startMenu = true, desktop = false;
     bool sideBySide = false;
     fs::path logFile;                      ///< "" = <logFolder>/<kind>-<time>.log
+    /// Repair only: set a damaged journal aside first (Options::setAsideJournal; stage 7, follow-up 13).
+    bool setAsideJournal = false;
 };
 
 enum class Phase { Idle, Preparing, Getting, Applying, Finishing, Done };
@@ -98,6 +100,9 @@ struct JobResult {
     std::vector<RecoverResult> recovered;  ///< Recover
     fs::path root, logFile;
     bool nothingToDo = false;
+    bool journalDamaged = false;           ///< the job stopped at a damaged journal (exit 13); nothing was changed
+    fs::path journalFile;                  ///< that journal's file
+    fs::path setAsideTo;                   ///< Repair with setAsideJournal: where the damaged journal now is
     bool ok() const { return exitCode == kExitOk; }
 };
 

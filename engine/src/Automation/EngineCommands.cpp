@@ -1008,8 +1008,11 @@ void AddLog(Registry& r) {
 namespace detail {
 void AddScriptRunCommands(Registry& r);   // ScriptRun.cpp
 
+void RegisterSystemCommands(Registry& r);   // SystemCommands.cpp: job, light, nav, material, terrain, animgraph, timeline
+
 void RegisterEngineCommands(Registry& r) {
     AddAutomation(r);
+    RegisterSystemCommands(r);
     AddScriptRunCommands(r);
     AddApi(r);
     AddScene(r);

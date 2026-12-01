@@ -304,6 +304,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
 | a shared ball kicks players | [16.6](16-networking.md#166-anti-cheat-server-side) Anti-cheat (server side) |
 | a shortcut left behind after uninstall | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
+| a shortcut that does not open from a very deep folder | [18.22](18-build-export-release.md#1822-okayinstaller-long-paths-outside-the-core-stage-8) OkayInstaller: long paths outside the core (stage 8) |
 | a site does not load or looks broken in our browser and nobody knows which fix helps most sites | [17.20](17-launcher-platform.md#1720-site-check-real-sites-through-our-own-browser-failures-ranked) Site check: real sites through our own browser, failures ranked |
 | a skinned character is slow | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | a slid loop stretches the texture | [3.2](03-modeling-import.md#32-edge-and-loop-tools) Edge and loop tools |
@@ -357,6 +358,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a value edited in Play cannot be kept | [1.19](01-core-scene.md#119-property-reflection) Property reflection |
 | a variable differs between players | [16.11](16-networking.md#1611-rpc-syncvars-spawning-and-chat) RPC, SyncVars, spawning and chat |
 | a variable is empty after loading another scene | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
+| a version in "Open with" that does not start | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | a version with four numbers | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | a very deep hierarchy crashed or hung | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a very quick tap is lost | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
@@ -414,8 +416,10 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an image is missing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | an image shows a red box or "can't load | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | an input method's candidate list is in the wrong place | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
+| an install folder deep inside other folders | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | an install that stopped half-way | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | an install that was interrupted is offered Finish or Undo | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
+| an installer that says an earlier change could not be put back, every time | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
 | an iOS feature request | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
@@ -700,6 +704,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want to run my own account server | [42.4](42-examples-samples.md#424-account-server-example) Account server example |
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
 | I want to test my game at 150 ms | [16.13](16-networking.md#1613-network-simulator-and-traffic-panel) Network simulator and traffic panel |
+| I want to type a task in the editor and have Claude do it | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | import fails | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | import loses a step | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | imported character is in a T-pose | [5.3](05-animation-ik.md#53-model-clip-player-and-locomotion) Model clip player and locomotion |
@@ -957,6 +962,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | scrolling with a finger does not work | [12.4](12-ingame-ui.md#124-lists-tabs-modals-context-menu-tooltips-scroll-views) Lists, tabs, modals, context menu, tooltips, scroll views |
 | seams not where expected | [3.4](03-modeling-import.md#34-uv-tools) UV tools |
 | sections missing until `forum_sections.sql` is run | [17.5](17-launcher-platform.md#175-forums) Forums |
+| security_incident` rows in the admin log | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
 | see 18.8 | [41.7](41-build-tools-infra.md#417-steam-upload-kit) Steam upload kit |
 | selection jumps | [15.1](15-editor.md#151-hierarchy) Hierarchy |
 | server is full | [16.5](16-networking.md#165-dedicated-server-export-relay) Dedicated server, export, relay |
@@ -1203,6 +1209,8 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the panel does not show in the Scene view | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
 | the panel is slow on a big project | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | the part rig is duplicated after reload | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
+| the path is too long" on Windows | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
+| the path is too long" when the launcher updates or installs a version | [18.22](18-build-export-release.md#1822-okayinstaller-long-paths-outside-the-core-stage-8) OkayInstaller: long paths outside the core (stage 8) |
 | the pause card is cut off on a tall screen | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
 | the pause menu does not freeze the game or free the mouse | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
 | the PC sleeps during a download | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
@@ -1356,6 +1364,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | V does not switch view or the camera pops | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | vague one-letter names | [19.4](19-docs-tests-health.md#194-splitting-the-largest-files-subsystem-boundaries-and-naming-engine-wide-modularization) Splitting the largest files, subsystem boundaries and naming (engine-wide modularization) |
 | values reset after editing | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| Verify files failing in a deep folder | [18.22](18-build-export-release.md#1822-okayinstaller-long-paths-outside-the-core-stage-8) OkayInstaller: long paths outside the core (stage 8) |
 | Verify files on an editor version | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | vibration cannot be turned off by the player | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | View as OkayScript names a node it cannot export | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
@@ -1393,3 +1402,5 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | wrong move speed after attaching a model | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | wrong theme or text size | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
 | Xbox (exp.)" in Build Settings | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
+| {"error":"rate_limited"}` with `Retry-After | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
+| {"error":"revoked_api_key"} | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |

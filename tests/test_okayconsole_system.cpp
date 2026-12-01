@@ -353,6 +353,44 @@ static void TestNotifications() {
     fs::remove_all(dir, ec);
 }
 
+// One notifications.cfg for the launcher and OkayConsole (docs/platform/okayconsole.md "One experience"): what one program reads
+// or clears shows in the other at its next look (Refresh), and neither write loses the other's; OkayConsole's own file from
+// before is folded in once.
+static void TestSharedNotifications() {
+    RUN_SUITE("notifications: one file for the launcher and OkayConsole");
+    const fs::path dir = fs::temp_directory_path() / "okayconsole_system_test_shared_notify";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    {   // OkayConsole's old file, from before the two shared one
+        okay::feed::Feed old;
+        old.Upsert("download:1", "Installed", "Old game", okay::feed::Download, -1, 1, 1699990000);
+        std::ofstream(dir / kOldNotificationsFile) << old.ToText();
+    }
+    Notifications launcher(dir.u8string()), console(dir.u8string());   // (the launcher's own code merges the same way: SaveNotifs)
+    CHECK(std::string(kNotificationsFile) == "notifications.cfg");
+    CHECK(launcher.Load(1000, 1700000000));                                   // the first to start folds the old file in, once
+    CHECK(!fs::exists(dir / kOldNotificationsFile));
+    CHECK(launcher.Post(okay::feed::Update, "2.1", "Update ready", "OkaySpace 2.1", -1, 1000, 1700000000));
+    CHECK(console.Load(1000, 1700000001));
+    CHECK(console.Feed().items.size() == 2 && console.Unread() == 2);         // the launcher's, and the old one
+    CHECK(console.Post(okay::feed::FriendOnline, "u-sam", "Sam is online", "", -1, 2000, 1700000010));
+    CHECK(console.MarkRead("update:2.1"));
+    CHECK(launcher.Refresh(3000, 1700000020));                                // the launcher looks again
+    CHECK(launcher.Feed().items.size() == 3 && launcher.Unread() == 2);       // Sam's is there, the update is read
+    launcher.Clear("friend-online:u-sam");
+    CHECK(console.Refresh(4000, 1700000030) && console.Feed().items.size() == 2);   // cleared in both
+    CHECK(!console.Refresh(4000, 1700000030));                                 // nothing new: nothing changes
+    // The launcher posts between OkayConsole's read and write: the write keeps it.
+    CHECK(launcher.Post(okay::feed::Friend, "kai", "Kai wants to be your friend", "", -1, 5000, 1700000040));
+    console.MarkAllRead();   // (Kai's is not on OkayConsole's screen yet: it stays unread, and it stays)
+    CHECK(launcher.Refresh(6000, 1700000050) && launcher.Unread() == 1 && launcher.Feed().items.size() == 3);
+    CHECK(launcher.Feed().items[0].key == "friend:kai" && !launcher.Feed().items[0].read);
+    okay::feed::Feed disk;
+    CHECK(disk.Load((dir / kNotificationsFile).u8string(), 6000, 1700000050) && disk.items.size() == 3);
+    fs::remove_all(dir, ec);
+}
+
 // The feed moved out of launcher/main.cpp: a notifications.cfg the launcher wrote keeps reading the same.
 static void TestFeedFileFormat() {
     RUN_SUITE("notification feed file (the launcher's format)");
@@ -393,5 +431,6 @@ int main() {
     TestBootGuard();
     TestEscape();
     TestNotifications();
+    TestSharedNotifications();
     TEST_MAIN_RESULT();
 }

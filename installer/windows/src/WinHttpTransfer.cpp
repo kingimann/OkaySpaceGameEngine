@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "okayinstall/Durable.hpp"
+#include "okayinstall/LongPath.hpp"
 
 namespace okayinstall::win {
 
@@ -41,7 +42,7 @@ struct File {
 
 std::uint64_t SizeOf(const fs::path& p) {
     std::error_code ec;
-    const auto s = fs::file_size(p, ec);
+    const auto s = fs::file_size(SysPath(p), ec);
     return ec ? 0 : std::uint64_t(s);
 }
 
@@ -84,18 +85,18 @@ TransferResult Finish(const TransferRequest& q, std::uint64_t resumedFrom) {
     const std::uint64_t size = SizeOf(q.part);
     std::string got;
     if ((q.size && size != q.size) || (!q.sha256.empty() && (!HashFile(q.part, got) || got != q.sha256))) {
-        fs::remove(q.part, ec);
-        fs::remove(EtagPath(q.part), ec);
+        fs::remove(SysPath(q.part), ec);
+        fs::remove(SysPath(EtagPath(q.part)), ec);
         r.status = TransferStatus::Mismatch;
         r.message = "the downloaded file does not match its size or SHA-256";
         return r;
     }
-    if (!MoveFileExW(q.part.c_str(), q.dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!MoveFileExW(SysPath(q.part).c_str(), SysPath(q.dest).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         r.status = TransferStatus::Fatal;
         r.message = "could not put the downloaded file in place: " + ErrorText(GetLastError());
         return r;
     }
-    fs::remove(EtagPath(q.part), ec);
+    fs::remove(SysPath(EtagPath(q.part)), ec);
     r.status = TransferStatus::Ok;
     return r;
 }
@@ -127,7 +128,7 @@ TransferResult Transfer(const TransferRequest& q) {
     if (!connect.h) return Net(GetLastError(), "WinHttpConnect");
 
     std::error_code ec;
-    std::uint64_t have = fs::exists(q.part, ec) ? SizeOf(q.part) : 0;
+    std::uint64_t have = fs::exists(SysPath(q.part), ec) ? SizeOf(q.part) : 0;
     const std::uint64_t startedAt = have;
     std::string etag;
     if (have) {
@@ -162,8 +163,8 @@ TransferResult Transfer(const TransferRequest& q) {
         case RangeAction::Fail: return {TransferStatus::Fatal, "the server answered " + std::to_string(status), startedAt};
         case RangeAction::AlreadyWhole: return Finish(q, startedAt);
         case RangeAction::StartOver:
-            fs::remove(q.part, ec);
-            fs::remove(EtagPath(q.part), ec);
+            fs::remove(SysPath(q.part), ec);
+            fs::remove(SysPath(EtagPath(q.part)), ec);
             have = 0;
             etag.clear();
             continue;
@@ -176,10 +177,10 @@ TransferResult Transfer(const TransferRequest& q) {
             const std::string newTag = QueryText(req.h, WINHTTP_QUERY_ETAG);
             std::string err;
             if (!IfRangeValue(newTag).empty()) WriteDurable(EtagPath(q.part), newTag, err);
-            else fs::remove(EtagPath(q.part), ec);
+            else fs::remove(SysPath(EtagPath(q.part)), ec);
         }
         File out;
-        out.f = _wfopen(q.part.c_str(), append ? L"ab" : L"wb");
+        out.f = _wfopen(SysPath(q.part).c_str(), append ? L"ab" : L"wb");
         if (!out.f) return {TransferStatus::Fatal, "cannot write " + PathText(q.part), startedAt};
         std::vector<char> buf(1 << 16);
         for (;;) {
@@ -196,8 +197,8 @@ TransferResult Transfer(const TransferRequest& q) {
             if (q.size && have > q.size) {
                 fclose(out.f);
                 out.f = nullptr;
-                fs::remove(q.part, ec);
-                fs::remove(EtagPath(q.part), ec);
+                fs::remove(SysPath(q.part), ec);
+                fs::remove(SysPath(EtagPath(q.part)), ec);
                 return {TransferStatus::Mismatch, "the server sent more bytes than the file has", startedAt};
             }
             if (q.progress) q.progress(have);

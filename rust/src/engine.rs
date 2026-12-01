@@ -44,9 +44,9 @@ impl Engine {
     }
 
     /// Replace the scene with an empty one.
-    pub fn new_scene(&mut self, name: &str) -> Result<()> {
+    pub fn empty_scene(&mut self, name: &str) -> Result<()> {
         let n = cstr(name);
-        check(unsafe { ffi::okay_engine_new_scene(self.ptr, n.as_ptr()) })
+        check(unsafe { ffi::okay_engine_empty_scene(self.ptr, n.as_ptr()) })
     }
 
     pub fn object_count(&self) -> usize {

@@ -59,7 +59,7 @@ void okay_engine_destroy(okay_engine* e);
  * (EnsureSceneCamera, as the player does). On failure the scene is left empty. */
 int okay_engine_load_scene(okay_engine* e, const char* path);
 /* Replace the scene with an empty one called `name`. */
-int okay_engine_new_scene(okay_engine* e, const char* name);
+int okay_engine_empty_scene(okay_engine* e, const char* name);
 
 /* Objects. Find takes a name or a path ("Parent/Child"), as Scene::Find does. */
 int okay_object_count(okay_engine* e);

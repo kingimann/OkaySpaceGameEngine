@@ -31,7 +31,7 @@ fn loads_a_scene_from_the_repository() {
 fn objects_and_transforms() {
     let _turn = turn();
     let mut e = Engine::headless(160, 90).unwrap();
-    e.new_scene("Rust").unwrap();
+    e.empty_scene("Rust").unwrap();
     let cube = e.create_object("Cube").unwrap();
     assert_eq!(e.find("Cube"), Some(cube));
     assert_eq!(e.find("Nobody"), None);
@@ -55,7 +55,7 @@ fn objects_and_transforms() {
 fn keyboard_moves_an_object_each_frame() {
     let _turn = turn();
     let mut e = Engine::headless(160, 90).unwrap();
-    e.new_scene("Rust").unwrap();
+    e.empty_scene("Rust").unwrap();
     let player = e.create_object("Player").unwrap();
     e.set_keys(&["d"]).unwrap();
     let frames = e
@@ -104,7 +104,7 @@ fn picture_of_the_scene() {
 fn automation_commands_by_name() {
     let _turn = turn();
     let mut e = Engine::headless(64, 64).unwrap();
-    e.new_scene("Auto").unwrap();
+    e.empty_scene("Auto").unwrap();
     e.create_object("Lamp").unwrap();
     let h = e.automation("scene.hierarchy", "{}").unwrap();
     assert!(h.starts_with("{\"ok\":true") && h.contains("Lamp"), "{}", h);

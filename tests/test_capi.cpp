@@ -65,7 +65,7 @@ void TestEngine(const fs::path& tmp) {
     CHECK(okay_engine_load_scene(e, (tmp / "missing.okayscene").string().c_str()) == OKAY_ERR);
     CHECK(std::strstr(okay_last_error(), "missing.okayscene") != nullptr);
 
-    CHECK(okay_engine_new_scene(e, "Test") == OKAY_OK);
+    CHECK(okay_engine_empty_scene(e, "Test") == OKAY_OK);
     const okay_object cube = okay_object_create(e, "Cube");
     CHECK(cube != 0);
     CHECK(okay_object_find(e, "Cube") == cube);

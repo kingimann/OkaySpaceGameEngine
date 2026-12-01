@@ -183,7 +183,7 @@ int okay_engine_load_scene(okay_engine* e, const char* path) {
     });
 }
 
-int okay_engine_new_scene(okay_engine* e, const char* name) {
+int okay_engine_empty_scene(okay_engine* e, const char* name) {
     return Guard([&] {
         if (!e) return Fail(OKAY_ERR_ARGUMENT, "null engine");
         e->host.sceneRef = nullptr;

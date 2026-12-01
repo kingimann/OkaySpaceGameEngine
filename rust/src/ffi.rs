@@ -88,7 +88,7 @@ extern "C" {
     pub fn okay_engine_create(desc: *const okay_engine_desc) -> *mut okay_engine;
     pub fn okay_engine_destroy(e: *mut okay_engine);
     pub fn okay_engine_load_scene(e: *mut okay_engine, path: *const c_char) -> c_int;
-    pub fn okay_engine_new_scene(e: *mut okay_engine, name: *const c_char) -> c_int;
+    pub fn okay_engine_empty_scene(e: *mut okay_engine, name: *const c_char) -> c_int;
     pub fn okay_object_count(e: *mut okay_engine) -> c_int;
     pub fn okay_object_find(e: *mut okay_engine, name_or_path: *const c_char) -> okay_object;
     pub fn okay_object_create(e: *mut okay_engine, name: *const c_char) -> okay_object;

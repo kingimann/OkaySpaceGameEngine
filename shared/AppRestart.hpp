@@ -14,6 +14,7 @@
 // settings, or any path other than the staged file, the install target, and
 // that target's backup.
 
+#include "LongPathForm.hpp"   // SysPath: SwapFile in an install folder over 260 characters on Windows (stage 8)
 #include "SelfUpdate.hpp"
 
 #include <chrono>
@@ -382,8 +383,10 @@ inline bool LoadRequest(const fs::path& path, Request& req, std::string& error) 
     return true;
 }
 
-inline SwapResult SwapFile(const fs::path& dest, const fs::path& staged, const fs::path& backup,
+inline SwapResult SwapFile(const fs::path& destPath, const fs::path& stagedPath, const fs::path& backupPath,
                            std::uint64_t minBytes, bool keepBackup) {
+    // Every call below gets the long form on Windows (LongPathForm.hpp); a message shows the ordinary one.
+    const fs::path dest = okaylongpath::SysPath(destPath), staged = okaylongpath::SysPath(stagedPath), backup = okaylongpath::SysPath(backupPath);
     std::error_code ec;
     if (staged.empty() || !fs::is_regular_file(staged, ec) || ec)
         return {false, "staged update is missing"};
@@ -397,7 +400,7 @@ inline SwapResult SwapFile(const fs::path& dest, const fs::path& staged, const f
         fs::remove(backup, ec);
         ec.clear();
         if (fs::exists(backup, ec))
-            return {false, "couldn't move the previous backup aside (" + Utf8(backup) + ")"};
+            return {false, "couldn't move the previous backup aside (" + Utf8(okaylongpath::PlainPath(backup)) + ")"};
         ec.clear();
         fs::rename(dest, backup, ec);
         if (ec) return {false, "couldn't move the existing program aside: " + ec.message()};

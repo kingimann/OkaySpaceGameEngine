@@ -144,6 +144,22 @@ std::string StoredZip(const std::map<std::string, std::string>& files) {
     return out;
 }
 
+// The launcher's list as the core's file entries, and a core repair that is served the release's bytes.
+std::vector<okayinstall::FileEntry> CoreFiles(const Expected& e) {
+    std::vector<okayinstall::FileEntry> files;
+    for (const ExpectedFile& f : e.files) {
+        okayinstall::FileEntry c;
+        c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
+        files.push_back(c);
+    }
+    return files;
+}
+okayinstall::FileRepairOptions CoreRepair() {
+    okayinstall::FileRepairOptions o;
+    o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+    return o;
+}
+
 Expected Parse(const std::string& text) {
     Expected e; std::string err;
     CHECK(ParseManifest(text, e, err));
@@ -532,14 +548,8 @@ int main() {
         const Report r = Scan(t.path, e);
         CHECK(r.bad.size() == 2);
         // The core's own repair of the same files, stopped half-way through moving the first one (as a power cut would).
-        std::vector<okayinstall::FileEntry> files;
-        for (const ExpectedFile& f : e.files) {
-            okayinstall::FileEntry c;
-            c.path = f.path; c.size = f.size; c.sha256 = f.sha256; c.component = f.part;
-            files.push_back(c);
-        }
-        okayinstall::FileRepairOptions o;
-        o.payload.fetch = [](const okayinstall::FileEntry& f, const fs::path& dest, std::string&) { Write(dest, Release()[f.path]); return true; };
+        const std::vector<okayinstall::FileEntry> files = CoreFiles(e);
+        okayinstall::FileRepairOptions o = CoreRepair();
         o.keepOldAt = [](const fs::path& p) { fs::path b = p; if (p.filename() == "OkaySpace.exe") b += ".old"; else b.clear(); return b; };
         o.fault = [](const std::string& pt) { return pt == "op1:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
         std::vector<std::size_t> which;
@@ -561,6 +571,47 @@ int main() {
         const okayinstall::RecoverResult rec = okayinstall::RecoverFolder(t.path);
         CHECK(rec.found && rec.outcome == okayinstall::Outcome::RolledBack && Read(t.path / "VERSION.txt") == "2.904.0\n");
         CHECK(!fs::exists(t.path / ".okayinstall"));
+    }
+
+    // ---- stage 7, follow-up 13: a repair cut off, then its journal damaged beyond reading -------------------------------------------------
+    // The same steps VerifyFilesJob runs: RecoverFolder says "damaged" with the file (the page shows the button), nothing is touched; then
+    // "Set the damaged journal aside and check all files": the journal is renamed (kept), every file is scanned and the bad ones repaired with
+    // the launcher's rules, and the owed full check is cleared. A crash during the set-aside is safe at each point.
+    for (const char* crashAt : {"", "set-aside:begin", "set-aside:marked", "set-aside:moved"}) {
+        TempDir t;
+        Install(t.path, Release());
+        Write(t.path / "OkaySpace.exe", "MZ damaged launcher");
+        Write(t.path / "Tools/OkaySpacePlayer.exe", "MZ damaged player");
+        Write(t.path / "Projects/mine.okayscene", "the person's scene");
+        const Expected e = Parse(ManifestFor(Release()));
+        const std::vector<okayinstall::FileEntry> files = CoreFiles(e);
+        okayinstall::FileRepairOptions o = CoreRepair();
+        o.fault = [](const std::string& pt) { return pt == "op0:mid" ? okayinstall::Fault::Crash : okayinstall::Fault::None; };
+        std::vector<std::size_t> which;
+        for (const FileCheck& c : Scan(t.path, e).bad) which.push_back(c.index);
+        CHECK(okayinstall::RepairFiles(t.path, files, which, o).crashed);
+        Write(okayinstall::JournalPath(t.path), "{\"schema\": 1, \"id\": \"0011");   // the plan, damaged
+        const okayinstall::RecoverResult rec = okayinstall::RecoverFolder(t.path);
+        CHECK(rec.outcome == okayinstall::Outcome::RollbackFailed && rec.damaged && rec.journalFile == okayinstall::JournalPath(t.path));
+        CHECK(okayinstall::HasPending(t.path) && Read(t.path / "Tools/OkaySpacePlayer.exe") == "MZ damaged player");
+        // The person clicks the button; maybe the power goes during it.
+        okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(t.path, [crashAt](const std::string& pt) {
+            return pt == crashAt ? okayinstall::Fault::Crash : okayinstall::Fault::None; });
+        if (!sa.ok && okayinstall::HasPending(t.path)) sa = okayinstall::SetAsideDamagedJournal(t.path);   // the next click
+        CHECK(!okayinstall::HasPending(t.path) && okayinstall::FullCheckOwed(t.path));
+        CHECK(okayinstall::RecoverFolder(t.path).outcome == okayinstall::Outcome::Ok);   // nothing left to recover
+        const Report r = Scan(t.path, e);
+        CHECK(r.bad.size() >= 1 && r.extra.empty());   // (the set-aside journal is not a file the list looks at)
+        FakeServer server;
+        const RepairResult rr = Repair(t.path, e, r, LauncherRepair(server));
+        CHECK(rr.ok() && Scan(t.path, e).bad.empty());
+        CHECK(okayinstall::ClearFullCheckOwed(t.path) && !okayinstall::FullCheckOwed(t.path));
+        CHECK(Read(t.path / "Projects/mine.okayscene") == "the person's scene");
+        int kept = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(t.path / ".okayinstall", ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".damaged") { ++kept; CHECK(Read(it->path() / "plan.json") == "{\"schema\": 1, \"id\": \"0011"); }
+        CHECK(kept == 1);
     }
 
     // ---- an editor version the Versions page installed is checked against its install record ------------------------------------------
@@ -602,6 +653,26 @@ int main() {
         // No record (an older version, or one put there by hand): the programs from versions.json, as before.
         TempDir t2;
         CHECK(ChooseExpected(entry, true, t2.path, nullptr, "").files.size() == 2);
+    }
+
+    // ---- stage 8, follow-up 15: Verify files on an install in a folder of more than 300 characters -----------------------------------
+    {
+        TempDir t;
+        const fs::path root = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+        CHECK(root.u8string().size() > 300);
+        Install(root, Release());
+        const Expected e = Parse(ManifestFor(Release()));
+        CHECK(Scan(root, e).bad.empty());
+        fs::remove(root / "Tools/OkaySpacePlayer.exe");
+        Write(root / "README.txt", "short");
+        const Report r = Scan(root, e);
+        CHECK(r.bad.size() == 2);
+        FakeServer server;
+        const RepairResult rr = Repair(root, e, r, LauncherRepair(server));
+        CHECK(rr.ok() && rr.repaired.size() == 2 && server.calls == 2);
+        CHECK(Read(root / "Tools/OkaySpacePlayer.exe") == Release()["Tools/OkaySpacePlayer.exe"]);
+        CHECK(Scan(root, e).bad.empty());
+        for (const auto& kv : Release()) CHECK(!fs::exists(root / fs::u8path(kv.first + kStageSuffix)));
     }
 
     // ---- install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused --------------------

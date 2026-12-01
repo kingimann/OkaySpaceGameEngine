@@ -2,37 +2,63 @@
 
 # Code index: engine-Automation
 
-Back to the [code index](../code_index.md). 3 headers, 35 names.
+Back to the [code index](../code_index.md). 4 headers, 60 names.
+
+## `engine/include/okay/Automation/Agent.hpp`
+
+- `AgentBackend` enum, line 42: Which way the agent reaches Claude.
+- `DefaultAgentEndpoint` function, line 49: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
+- `AgentSettings` struct, line 51
+- `AgentHttpRequest` struct, line 69: One HTTP request and its answer, for AgentTransport.
+- `AgentHttpResponse` struct, line 74
+- `AgentTransport` class, line 82: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
+- `MakeHttpAgentTransport` function, line 91: The real transport: okay::http::Send on a worker of okay::EngineJobs().
+- `AgentApiKey` function, line 94: The API key and where it came from ("ANTHROPIC_API_KEY", "saved for this user"); "" when there is none.
+- `AgentKeyFile` function, line 96: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
+- `SaveAgentKey` function, line 97
+- `AgentPrices` function, line 100: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
+- `ApprovalGate` class, line 105: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
+- `AgentProcess` class, line 134: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
+- `AgentStep` struct, line 144
+- `Agent` class, line 159
 
 ## `engine/include/okay/Automation/Automation.hpp`
 
-- `ParamType` enum, line 39: What a parameter holds. Vec3 is {"x":..,"y":..,"z":..} or [x, y, z]; Object is a JSON object; Any is anything.
-- `ParamTypeName` function, line 40
-- `Param` struct, line 42
-- `Error` struct, line 76
-- `Attachment` struct, line 83: A picture a command made, for MCP image content (base64 of the file bytes).
-- `Result` struct, line 88
-- `Host` class, line 101: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
-- `Call` class, line 130: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
-- `Command` struct, line 152
-- `Registry` class, line 164
-- `AddProvider` function, line 195: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
-- `Commands` function, line 197: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
-- `Arg` function, line 201: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
-- `ArgChoice` function, line 202
-- `ArgDefault` function, line 203
-- `Fail` function, line 207: The failure an Error describes (from FindObject and the like).
-- `FindObject` function, line 211: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
-- `ObjectSummary` function, line 213: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
-- `Vec3Json` function, line 214
-- `ScriptValueToJson` function, line 218: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
-- `JsonToScriptValue` function, line 219
-- `PropertyToJson` function, line 222: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
-- `JsonToPropertyText` function, line 223
-- `LogLine` struct, line 227: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
-- `InstallLogRing` function, line 228
-- `LogRingInstalled` function, line 229
-- `LogSince` function, line 230
+- `ParamType` enum, line 40: What a parameter holds. Vec3 is {"x":..,"y":..,"z":..} or [x, y, z]; Object is a JSON object; Any is anything.
+- `ParamTypeName` function, line 41
+- `Param` struct, line 43
+- `Error` struct, line 78
+- `Attachment` struct, line 85: A picture a command made, for MCP image content (base64 of the file bytes).
+- `Result` struct, line 90
+- `JobInfo` struct, line 106: A long command's state, as job.status reports it and MCP's progress notifications carry it.
+- `JobStateName` function, line 124
+- `Job` class, line 130: The work of a long command, done a slice at a time on the thread that runs commands (the editor's main thread,
+- `JobTable` class, line 141: The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
+- `RunOptions` struct, line 169: How Registry::Run may run a command.
+- `Host` class, line 176: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
+- `Call` class, line 218: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
+- `Command` struct, line 250
+- `Registry` class, line 262
+- `AddProvider` function, line 294: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
+- `Commands` function, line 296: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
+- `Arg` function, line 300: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
+- `ArgChoice` function, line 301
+- `ArgDefault` function, line 302
+- `Fail` function, line 306: The failure an Error describes (from FindObject and the like).
+- `WriteAssetText` function, line 309: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
+- `ReadAssetText` function, line 311: A whole text file (UTF-8 path). False when it cannot be read.
+- `ProjectPath` function, line 315: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
+- `FindObject` function, line 319: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
+- `ObjectSummary` function, line 321: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
+- `Vec3Json` function, line 322
+- `ScriptValueToJson` function, line 326: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
+- `JsonToScriptValue` function, line 327
+- `PropertyToJson` function, line 330: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
+- `JsonToPropertyText` function, line 331
+- `LogLine` struct, line 335: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
+- `InstallLogRing` function, line 336
+- `LogRingInstalled` function, line 337
+- `LogSince` function, line 338
 
 ## `engine/include/okay/Automation/Link.hpp`
 
@@ -40,10 +66,12 @@ Back to the [code index](../code_index.md). 3 headers, 35 names.
 - `LinkInfo` struct, line 29
 - `ReadLinkInfo` function, line 36: Read the link file. False, with 'error' in plain words, when it is missing or damaged.
 - `LinkServer` class, line 38
-- `LinkClient` class, line 69: The other end, for okay mcp's bridge and the tests: one blocking connection to a LinkServer.
+- `LinkClient` class, line 72: The other end, for okay mcp's bridge and the tests: one blocking connection to a LinkServer.
 
 ## `engine/include/okay/Automation/Mcp.hpp`
 
-- `McpOptions` struct, line 18
-- `McpServer` class, line 24
-- `ServeStdio` function, line 61: Serve 'server' over a stdio-style pair of streams: read one message per line from 'in' until it ends, write each
+- `McpOptions` struct, line 29
+- `McpServer` class, line 35
+- `ToolResultJson` function, line 98: The tool result MCP sends for a command's Result: its JSON as text and as structuredContent, images as image content,
+- `ServeLines` function, line 105: Serve 'server' one line at a time. 'readLine(line, waitMs)' gives the next message line: 1 = a line, 0 = none within
+- `ServeStdio` function, line 107: The same over a stream (tests, files): every line is there at once, so each job runs to its end before the next line.

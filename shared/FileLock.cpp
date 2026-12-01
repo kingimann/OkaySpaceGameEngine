@@ -2,6 +2,7 @@
 // Written from Microsoft's CreateFileW (dwShareMode 0, OPEN_ALWAYS, ERROR_SHARING_VIOLATION) and MoveFileExW
 // (MOVEFILE_REPLACE_EXISTING) pages and the POSIX flock(2), open(2) and rename(2) pages. Our own code.
 #include "FileLock.hpp"
+#include "LongPathForm.hpp"  // okaylongpath::SysPath / MakeDirs: install folders past 260 characters (#1490)
 #include "OkayThreads.hpp"   // okay::thr::SleepMs (no <thread>: rule 21a)
 
 #include <fstream>
@@ -26,9 +27,9 @@ bool FileLock::TryAcquire(const fs::path& file, std::string& err, bool* busy) {
     Release();
     if (busy) *busy = false;
     std::error_code ec;
-    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+    if (file.has_parent_path()) okaylongpath::MakeDirs(file.parent_path(), ec);
 #if defined(_WIN32)
-    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(okaylongpath::SysPath(file).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION) {
@@ -78,7 +79,7 @@ void FileLock::Release() {
 fs::path LockPathFor(const fs::path& file) { fs::path p = file; p += ".lock"; return p; }
 
 std::string ReadAll(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(file), std::ios::binary);
     if (!in) return {};
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -87,24 +88,24 @@ bool ReplaceFile(const fs::path& file, const std::string& text, std::string* err
     std::error_code ec;
     fs::path tmp = file; tmp += ".tmp";
     {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        std::ofstream f(okaylongpath::SysPath(tmp), std::ios::binary | std::ios::trunc);
         if (!f) { if (err) *err = "cannot write " + tmp.u8string(); return false; }
         f << text;
         f.flush();
-        if (!f) { f.close(); fs::remove(tmp, ec); if (err) *err = "cannot write " + tmp.u8string(); return false; }
+        if (!f) { f.close(); fs::remove(okaylongpath::SysPath(tmp), ec); if (err) *err = "cannot write " + tmp.u8string(); return false; }
     }
 #if defined(_WIN32)
     // A reader that has the file open without FILE_SHARE_DELETE makes the replace fail for a moment: try a few times.
     for (int i = 0; i < 40; ++i) {
-        if (MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+        if (MoveFileExW(okaylongpath::SysPath(tmp).c_str(), okaylongpath::SysPath(file).c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
         okay::thr::SleepMs(10);
     }
-    fs::remove(tmp, ec);
+    fs::remove(okaylongpath::SysPath(tmp), ec);
     if (err) *err = "cannot replace " + file.u8string();
     return false;
 #else
-    fs::rename(tmp, file, ec);
-    if (ec) { fs::remove(tmp, ec); if (err) *err = "cannot replace " + file.u8string(); return false; }
+    fs::rename(okaylongpath::SysPath(tmp), okaylongpath::SysPath(file), ec);
+    if (ec) { fs::remove(okaylongpath::SysPath(tmp), ec); if (err) *err = "cannot replace " + file.u8string(); return false; }
     return true;
 #endif
 }

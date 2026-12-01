@@ -3,6 +3,7 @@
 // OpenMutexW, RegisterWindowMessageW, PostMessageW and AllowSetForegroundWindow pages and the POSIX flock(2) page.
 #include "ProgramLink.hpp"
 #include "FileLock.hpp"
+#include "LongPathForm.hpp"
 
 #include <sstream>
 #include <system_error>
@@ -105,14 +106,14 @@ bool AppendNote(const fs::path& file, const Note& n) {
 std::vector<Note> TakeNotes(const fs::path& file, long long now) {
     std::vector<Note> out;
     std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return out;
+    if (!fs::is_regular_file(okaylongpath::SysPath(file), ec)) return out;
     std::string text;
     {
         okayfile::FileLock lock;
         std::string err;
         lock.Acquire(okayfile::LockPathFor(file), 500, err);   // (taken without it when it does not come: a note may then be read twice)
         text = okayfile::ReadAll(file);
-        fs::remove(file, ec);
+        fs::remove(okaylongpath::SysPath(file), ec);
     }
     std::istringstream in(text);
     std::string line;

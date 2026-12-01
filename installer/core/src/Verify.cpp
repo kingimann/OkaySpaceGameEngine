@@ -1,6 +1,8 @@
 // OkayInstaller core: checking and repairing files against a list, with or without an install record (Verify.hpp).
 // Our own design; the repair steps run through the core's journal (Transaction.cpp).
 #include "okayinstall/Verify.hpp"
+#include "okayinstall/LongPath.hpp"
+#include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
 
 #include <algorithm>
 #include <set>
@@ -23,15 +25,15 @@ fs::path LockFile(const fs::path& root) { return MetaFolder(root) / "lock"; }
 
 bool Exists(const fs::path& p) {
     std::error_code ec;
-    const fs::file_status st = fs::symlink_status(p, ec);
+    const fs::file_status st = fs::symlink_status(SysPath(p), ec);
     return !ec && st.type() != fs::file_type::not_found;
 }
 
 // "it is 12 bytes, not the 14 it should be" / "its checksum does not match" / "" when the file is the expected one.
 std::string Mismatch(const fs::path& p, const FileEntry& f) {
     std::error_code ec;
-    if (fs::symlink_status(p, ec).type() != fs::file_type::regular) return "the file is missing";
-    const std::uintmax_t got = fs::file_size(p, ec);
+    if (fs::symlink_status(SysPath(p), ec).type() != fs::file_type::regular) return "the file is missing";
+    const std::uintmax_t got = fs::file_size(SysPath(p), ec);
     if (ec) return "its size cannot be read";
     if (got != f.size) return "it is " + std::to_string(got) + " bytes, not the " + std::to_string(f.size) + " it should be";
     std::string sha;
@@ -102,10 +104,10 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
         const fs::path full = ResolveInside(root, f.path, &why);
         if (full.empty()) { bad(FileState::Unreadable, "its path leads outside the install folder"); continue; }
         std::error_code ec;
-        const fs::file_status st = fs::symlink_status(full, ec);
+        const fs::file_status st = fs::symlink_status(SysPath(full), ec);
         if (st.type() == fs::file_type::not_found) { bad(FileState::Missing, ""); pr.doneBytes += f.size; continue; }
         if (st.type() != fs::file_type::regular) { bad(FileState::Changed, "a folder or something else is there instead of the file"); continue; }
-        const std::uintmax_t size = fs::file_size(full, ec);
+        const std::uintmax_t size = fs::file_size(SysPath(full), ec);
         if (ec) { bad(FileState::Unreadable, ec.message()); continue; }
         if (size != f.size) {
             bad(FileState::Changed, SizeText(size) + ", expected " + SizeText(f.size));
@@ -132,10 +134,12 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
         const fs::path dir = d.empty() ? root : ResolveInside(root, d);
         if (dir.empty()) continue;
         std::vector<std::string> names;
-        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::vector<okaylongpath::DirEntry> entries;
+        okaylongpath::ListDir(dir, entries, ec);
+        for (const okaylongpath::DirEntry& e : entries) {
             std::error_code e2;
-            if (!it->is_regular_file(e2)) continue;
-            names.push_back(it->path().filename().u8string());
+            if (e.directory || e.link || !fs::is_regular_file(SysPath(e.path), e2)) continue;
+            names.push_back(e.path.filename().u8string());
             if (names.size() > 20000) break;
         }
         std::sort(names.begin(), names.end());
@@ -144,7 +148,7 @@ CheckReport CheckFiles(const fs::path& root, const std::vector<FileEntry>& files
             if (listed.count(FoldNameCase(rel)) || (opt.skipExtra && opt.skipExtra(rel))) continue;
             if (EndsWith(n, opt.leftoverSuffix) && listed.count(FoldNameCase(rel.substr(0, rel.size() - opt.leftoverSuffix.size())))) {
                 std::error_code e3;
-                fs::remove(dir / RelPath(n), e3);
+                fs::remove(SysPath(dir / RelPath(n)), e3);
                 if (!e3) { r.leftovers.push_back(rel); continue; }
             }
             if (opt.listExtra) r.extra.push_back(rel);
@@ -179,20 +183,22 @@ void AddRepairHandlers(const fs::path& root, TxnHooks& hooks) {
 bool TidyMetaFolder(const fs::path& root) {
     const fs::path meta = MetaFolder(root);
     std::error_code ec;
-    if (!fs::exists(meta, ec)) return true;
-    if (HasPending(root) || fs::exists(meta / "record.json", ec)) return false;
-    fs::remove(LockFile(root), ec);
+    if (!fs::exists(SysPath(meta), ec)) return true;
+    if (HasPending(root) || fs::exists(SysPath(meta / "record.json"), ec)) return false;
+    fs::remove(SysPath(LockFile(root)), ec);
     RemoveTempLeftovers(meta);
     // Our own staged repair copies that a roll-back left (nothing else: an install that is paused keeps its downloads there).
     std::vector<fs::path> ours;
-    for (fs::directory_iterator it(StagingFolder(root), ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename().u8string().rfind("repair-", 0) == 0) ours.push_back(it->path());
-    for (const fs::path& p : ours) fs::remove(p, ec);
+    std::vector<okaylongpath::DirEntry> staged;
+    okaylongpath::ListDir(StagingFolder(root), staged, ec);
+    for (const okaylongpath::DirEntry& e : staged)
+        if (e.path.filename().u8string().rfind("repair-", 0) == 0) ours.push_back(e.path);
+    for (const fs::path& p : ours) fs::remove(SysPath(p), ec);
     ec.clear();
-    if (fs::is_empty(StagingFolder(root), ec)) fs::remove(StagingFolder(root), ec);
-    if (fs::is_directory(TxnFolder(root), ec) && fs::is_empty(TxnFolder(root), ec)) fs::remove(TxnFolder(root), ec);
-    if (fs::is_empty(meta, ec)) fs::remove(meta, ec);
-    return !fs::exists(meta, ec);
+    if (okaylongpath::IsEmptyDir(StagingFolder(root), ec)) fs::remove(SysPath(StagingFolder(root)), ec);
+    if (fs::is_directory(SysPath(TxnFolder(root)), ec) && okaylongpath::IsEmptyDir(TxnFolder(root), ec)) fs::remove(SysPath(TxnFolder(root)), ec);
+    if (okaylongpath::IsEmptyDir(meta, ec)) fs::remove(SysPath(meta), ec);
+    return !fs::exists(SysPath(meta), ec);
 }
 
 RecoverResult RecoverFolder(const fs::path& root, RecoverMode mode, InstallLog* log) {
@@ -225,7 +231,7 @@ FileRepairResult RepairFiles(const fs::path& root, const std::vector<FileEntry>&
     };
     if (which.empty()) return rr;
     std::error_code ec;
-    if (!fs::is_directory(root, ec)) { failAll(0, "the install folder is not there"); return rr; }
+    if (!fs::is_directory(SysPath(root), ec)) { failAll(0, "the install folder is not there"); return rr; }
 
     FileLock lock;
     std::string err;
@@ -259,23 +265,23 @@ FileRepairResult RepairFiles(const fs::path& root, const std::vector<FileEntry>&
         // Fetch to the staging name, then check it before anything else is touched.
         fs::path fetched;
         if (opt.stageSuffix.empty()) {
-            fs::create_directories(StagingFolder(root), ec);
+            MakeDirs(StagingFolder(root), ec);
             fetched = StagingFolder(root) / ("repair-" + f.sha256);
         } else {
             fetched = dest;
             fetched += fs::u8path(opt.stageSuffix);
-            fs::create_directories(dest.parent_path(), ec);   // (a missing folder: made here, kept if the repair fails)
+            MakeDirs(dest.parent_path(), ec);   // (a missing folder: made here, kept if the repair fails)
         }
-        fs::remove(fetched, ec);
+        fs::remove(SysPath(fetched), ec);
         std::string ferr;
-        if (!opt.payload.fetch(f, fetched, ferr)) {
-            fs::remove(fetched, ec);
+        if (!opt.payload.fetch(f, SysPath(fetched), ferr)) {   // (the caller writes it: the long form on Windows, LongPath.hpp)
+            fs::remove(SysPath(fetched), ec);
             if (cancelled()) { rr.cancelled = true; rr.notTried = which.size() - k; break; }
             failed("could not download it" + (ferr.empty() ? std::string() : " (" + ferr + ")"));
             continue;
         }
         if (const std::string bad = Mismatch(fetched, f); !bad.empty()) {
-            fs::remove(fetched, ec);
+            fs::remove(SysPath(fetched), ec);
             failed("the download is not the published file (" + bad + "); the installed file was left as it was");
             continue;
         }
@@ -283,9 +289,9 @@ FileRepairResult RepairFiles(const fs::path& root, const std::vector<FileEntry>&
         const std::string stagedName = "repair-" + f.sha256;
         const fs::path staged = StagingFolder(root) / stagedName;
         if (fetched != staged) {
-            fs::create_directories(StagingFolder(root), ec);
+            MakeDirs(StagingFolder(root), ec);
             if (!MoveDurable(fetched, staged, err)) {
-                fs::remove(fetched, ec);
+                fs::remove(SysPath(fetched), ec);
                 failed("could not stage it (" + err + ")");
                 continue;
             }
@@ -295,25 +301,25 @@ FileRepairResult RepairFiles(const fs::path& root, const std::vector<FileEntry>&
         plan.kind = TxnKind::Repair;
         plan.root = root;
         for (const std::string& d : Parents(f.path)) {
-            if (fs::exists(root / RelPath(d), ec)) continue;
+            if (fs::exists(SysPath(root / RelPath(d)), ec)) continue;
             Op op;
             op.kind = OpKind::MakeDir;
             op.path = d;
             plan.ops.push_back(op);
         }
         // A read-only file (an unzip tool or a backup program set it) is made writable, so it can be moved and replaced.
-        if (Exists(dest)) fs::permissions(dest, fs::perms::owner_write, fs::perm_options::add, ec);
+        if (Exists(dest)) fs::permissions(SysPath(dest), fs::perms::owner_write, fs::perm_options::add, ec);
         const fs::path keep = opt.keepOldAt ? opt.keepOldAt(dest) : fs::path();
         if (!keep.empty() && Exists(dest)) {
             const std::string keepRel = keep.lexically_relative(root).generic_u8string();
             if (keepRel.empty() || !IsSafeRelative(keepRel) || ResolveInside(root, keepRel).empty()) {
-                fs::remove(staged, ec);
+                fs::remove(SysPath(staged), ec);
                 failed("the place for its old copy is outside the install folder");
                 continue;
             }
-            fs::remove(keep, ec);   // an old copy left by an earlier update: the kept name must be free
+            fs::remove(SysPath(keep), ec);   // an old copy left by an earlier update: the kept name must be free
             if (Exists(keep)) {
-                fs::remove(staged, ec);
+                fs::remove(SysPath(staged), ec);
                 failed("could not replace it (" + PathText(keep) + " is in the way); is it open in another program?");
                 continue;
             }
@@ -335,7 +341,7 @@ FileRepairResult RepairFiles(const fs::path& root, const std::vector<FileEntry>&
         const TxnResult tr = Apply(plan, hooks);
         if (tr.outcome == Outcome::Crashed) { rr.crashed = true; return rr; }
         if (tr.outcome != Outcome::Ok) {
-            fs::remove(staged, ec);
+            fs::remove(SysPath(staged), ec);
             failed("could not replace it (" + tr.error + "); is it open in another program?");
             if (tr.outcome == Outcome::RollbackFailed || tr.outcome == Outcome::Busy) { failAll(k + 1, tr.error); return rr; }
             continue;

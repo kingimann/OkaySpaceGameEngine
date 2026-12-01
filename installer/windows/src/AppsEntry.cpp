@@ -3,6 +3,7 @@
 
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
+#include "okayinstall/LongPath.hpp"
 #include "okayinstall/SafePath.hpp"
 #include "okayinstall/win/CommandLine.hpp"
 
@@ -40,8 +41,9 @@ std::uint32_t KilobytesOf(std::uint64_t bytes) {
     return kb > 0xFFFFFFFFull ? 0xFFFFFFFFu : std::uint32_t(kb);
 }
 
+// A path as it is written in the registry: the ordinary form, never "\\?\" (Explorer and Apps & features read it as it is).
 static std::string NativeText(const fs::path& p) {
-    std::string s = p.u8string();
+    std::string s = PlainPath(p).u8string();
 #if !defined(_WIN32)
     // The tests run on Linux with Windows-looking paths; on Windows u8string already uses backslashes.
     for (char& c : s) if (c == '/') c = '\\';
@@ -87,6 +89,14 @@ bool BuildAppsEntry(const AppsEntryInfo& info, RegValues& out, std::string& err)
     if (!info.helpLink.empty()) out.push_back(Sz("HelpLink", info.helpLink));
     if (!info.aboutUrl.empty()) out.push_back(Sz("URLInfoAbout", info.aboutUrl));
     return true;
+}
+
+std::vector<std::string> EntryValuesPastMaxPath(const AppsEntryInfo& info) {
+    std::vector<std::string> out;
+    if (PastMaxPath(info.root)) out.push_back("InstallLocation");
+    if (!info.iconRel.empty() && PastMaxPath(info.root / RelPath(info.iconRel))) out.push_back("DisplayIcon");
+    if (PastMaxPath(info.installerExe)) out.push_back("UninstallString");
+    return out;
 }
 
 }  // namespace okayinstall::win

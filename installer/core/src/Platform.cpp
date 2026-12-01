@@ -7,6 +7,7 @@
 //  * POSIX: the XDG Base Directory specification ($XDG_DATA_HOME, default ~/.local/share), the Filesystem Hierarchy
 //    Standard (/opt for add-on programs, /var/lib for their state), access(2), geteuid(2) and flock(2).
 #include "okayinstall/Platform.hpp"
+#include "okayinstall/LongPath.hpp"
 
 #include <cstdlib>
 #include <system_error>
@@ -71,7 +72,7 @@ public:
         const fs::path at = okayproj::NearestExisting(dir);
         if (at.empty()) return false;
         const fs::path probe = at / (L".okayinstall-probe-" + fs::u8path(RandomTag()).wstring());
-        HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        HANDLE h = CreateFileW(SysPath(probe).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
         if (h == INVALID_HANDLE_VALUE) return false;
         CloseHandle(h);

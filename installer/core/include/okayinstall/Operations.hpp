@@ -87,6 +87,10 @@ struct OpReport {
     std::vector<std::string> badFiles;     ///< Repair: the files that were missing or changed
     std::vector<std::string> kept;         ///< Uninstall: files left in the folder because the install did not make them
     bool nothingToDo = false;
+    /// An earlier change's journal is damaged beyond reading (RecoverResult::damaged): nothing was done. The way out is
+    /// SetAsideDamagedJournal, then Repair (the installer program's --repair --set-aside-damaged-journal).
+    bool journalDamaged = false;
+    fs::path journalFile;
     bool ok() const { return outcome == Outcome::Ok; }
 };
 

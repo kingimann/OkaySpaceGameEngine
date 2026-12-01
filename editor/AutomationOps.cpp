@@ -4,6 +4,7 @@
 #include "AutomationEditor.hpp"   // EditorCommand, EditorOf
 #include "MenuActions.hpp"
 #include "SceneAddMenu.hpp"
+#include "ToolbarModel.hpp"
 #include "UIMenuModel.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Scene/Transform.hpp"
@@ -145,6 +146,8 @@ std::vector<OpMenu>& Menus() {
                      }});
         m.push_back({"gameobject.ui", "GameObject > UI", false,
                      [](EditorState&, GameObject*, bool) { return uimenu::UIMenuFull(menuactions::UIScreenGroups()); }});
+        m.push_back({"toolbar", "the toolbar and the Scene view's tools", false,
+                     [](EditorState& ed, GameObject*, bool all) { return toolbar::Entries(ed, all); }});
         return m;
     }();
     return v;
@@ -189,6 +192,8 @@ const std::pair<const char*, const char*> kAliases[] = {
     // The Scene view's menu repeats the Hierarchy's object items.
     {"scene.empty", "op.h.createempty"}, {"scene.focus", "op.h.focus"}, {"scene.rename", "op.h.rename"},
     {"scene.duplicate", "op.h.duplicate"}, {"scene.copy", "op.h.copy"}, {"scene.paste", "op.h.paste"}, {"scene.delete", "op.h.delete"},
+    // The toolbar's Play controls repeat the play commands and File > Build Settings.
+    {"toolbar.play", "play.start"}, {"toolbar.stop", "play.stop"}, {"toolbar.build", "op.file.build"},
 };
 const char* AliasOf(const std::string& id) {
     for (const auto& a : kAliases) if (id == a.first) return a.second;
@@ -299,6 +304,19 @@ Result RunOp(const OpInfo& o, Call& c, EditorState& ed) {
     if (!e->enabled) return Result::Fail(code::Refused, e->reason.empty() ? "'" + o.path + "' is greyed out now." : e->reason);
 
     Value out = Value::Obj().Set("id", Value::Str(o.id)).Set("label", Value::Str(e->label));
+    if (menu->name == "toolbar") {   // the toolbar model's own state (ToolbarModel.hpp), the same in the editor and headless
+        if (o.id == "toolbar.pause") {
+            const bool on = c.Has("on") ? c.Bool("on") : !ed.paused();
+            toolbar::Run(ed, o.id, &on);
+            return Result::Ok(out.Set("checked", Value::Boolean(ed.paused())));
+        }
+        if (bool* f = toolbar::Flag(o.id)) {
+            *f = c.Has("on") ? c.Bool("on") : !*f;
+            return Result::Ok(out.Set("checked", Value::Boolean(*f)));
+        }
+        if (toolbar::Run(ed, o.id))
+            return Result::Ok(out.Set("tool", Value::Str(toolbar::ToolName(toolbar::Current().tool))).Set("paused", Value::Boolean(ed.paused())));
+    }
     if (o.kind == mb::Kind::Toggle) {
         bool* f = Hooks().flag ? Hooks().flag(menu->name, o.id) : nullptr;
         if (!f) return Result::Fail(code::Unavailable, "'" + o.path + "' shows a window or a mode of the editor's window; this host has none (use okay mcp with the running editor).");
@@ -339,8 +357,9 @@ Value OpJson(const OpInfo& o, EditorState* ed, GameObject* row) {
             v.Set("label", Value::Str(e->label));
         }
         if (o.kind == mb::Kind::Toggle) {
-            bool* f = Hooks().flag ? Hooks().flag(m, o.id) : nullptr;
-            v.Set("checked", f ? Value::Boolean(*f) : Value());
+            bool* f = m == "toolbar" ? toolbar::Flag(o.id) : Hooks().flag ? Hooks().flag(m, o.id) : nullptr;
+            if (o.id == "toolbar.pause") v.Set("checked", Value::Boolean(ed->paused()));
+            else v.Set("checked", f ? Value::Boolean(*f) : Value());
         }
         break;
     }

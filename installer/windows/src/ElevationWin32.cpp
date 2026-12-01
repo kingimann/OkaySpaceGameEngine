@@ -3,6 +3,9 @@
 // SEE_MASK_NOASYNC because we wait right after; SEE_MASK_FLAG_NO_UI so a failure comes back as an error code, not a
 // dialog), WaitForSingleObject, GetExitCodeProcess, and the system error codes. The consent prompt is Windows' own;
 // nothing here changes or works around UAC. Compiled with MinGW; NOT run on Windows (unverified). Our own code.
+// Long paths (stage 8): `program` is given in the ordinary form. ShellExecuteExW is a shell function, not one of the file
+// functions Microsoft's "Naming Files, Paths, and Namespaces" lets take "\\?\"; past 260 characters it relies on the
+// PC's LongPathsEnabled setting (plan section 10e).
 #include "okayinstall/win/WinText.hpp"
 #include "okayinstall/win/CommandLine.hpp"
 #include "okayinstall/win/Elevation.hpp"

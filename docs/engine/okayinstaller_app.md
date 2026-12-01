@@ -37,11 +37,11 @@ Windows' "installer detection" from asking for administrator rights because the 
 
 | Page | When | What it does |
 |---|---|---|
-| Recovery | at start, when a change was interrupted (a crash, a power cut, the window closed) | Finish it, or Undo it (everything as it was before). Undo is always possible; Finish needs the files the change had fetched |
+| Recovery | at start, when a change was interrupted (a crash, a power cut, the window closed) | Finish it, or Undo it (everything as it was before). Undo is always possible; Finish needs the files the change had fetched. When the change's journal is damaged and cannot be read, both are replaced by "Set the damaged journal aside and check all files" (stage 7): the journal is renamed to `.okayinstall/txn-<date>.damaged` (kept), then every file is checked against the record and the wrong ones put back |
 | Welcome (simple) | nothing of this product installed | the product and version, the folder (for you only, no administrator rights), the space needed, Install, "Read the licence", "Options" |
 | Options (advanced) | the Options link | folder (typed, Browse..., Default), for you or for everyone, side by side, optional components with sizes, Start menu and desktop shortcuts, channel, licence, and the command line that does the same with no window |
 | Licence | from Welcome or Options | LICENCE.txt from the payload, or a short built-in text; "I accept" |
-| Maintenance | the product is installed | each install (version, for you / everyone, state, folder); Modify, Repair, Verify files, Update to this installer's version (only offered, never done by itself), Uninstall, Install this version side by side |
+| Maintenance | the product is installed | each install (version, for you / everyone, state, folder); Modify, Repair, Verify files, Update to this installer's version (only offered, never done by itself), Uninstall, Install this version side by side; for an install whose journal is damaged, "Set the damaged journal aside and check all files" |
 | Modify | Maintenance > Modify, or `--modify --dir X` (Apps & features "Change") | the components of that install; needs the installer of the same version |
 | Uninstall | Maintenance > Uninstall, or `--uninstall --dir X` | says what is kept: projects, settings, saves, anything the person made |
 | Progress | a job runs (on a worker thread) | bar, what it is doing, the file, bytes; Pause / Resume; Cancel (puts everything back) |
@@ -57,6 +57,7 @@ nothing is shown and the exit code says what happened. Every option is taken onc
 | `--install` | install (default folder unless `--dir`); needs `--accept-licence` with `--quiet` |
 | `--modify` | add or remove optional components (`--components`) |
 | `--repair` | put back every installed file that is missing or changed (needs that version's files) |
+| `--repair --set-aside-damaged-journal` | when the journal of an interrupted change is damaged and cannot be read (exit 13): rename it to `.okayinstall/txn-<date>.damaged` (kept, never deleted), then check every file and repair what is wrong. Nothing is ever undone from a damaged journal |
 | `--verify` | only check (the launcher's "Verify files" on the core); exit 12 when files are missing or changed |
 | `--update` | move the install in `--dir` to this installer's version |
 | `--uninstall` | remove the install's files; the person's files are kept and listed |
@@ -66,7 +67,17 @@ nothing is shown and the exit code says what happened. Every option is taken onc
 Options: `--dir <folder>` (also `--root`, which the Apps & features entry uses), `--scope user|machine` (also `system`),
 `--components a,b` (`none` = only the required ones), `--channel stable|beta|experimental` (also `lts`, `latest`, `dev`),
 `--quiet`, `--log <file>`, `--accept-licence` (also `--accept-license`), `--payload <file|folder>`, `--source-url <url>`,
-`--manifest-sha256 <hex>`, `--side-by-side`, `--no-start-menu`, `--desktop-shortcut`, `--help`, `--version`.
+`--manifest-sha256 <hex>`, `--side-by-side`, `--no-start-menu`, `--desktop-shortcut`, `--set-aside-damaged-journal` (only with
+`--repair`), `--help`, `--version`.
+
+Long paths (stage 7): an install folder, or a file in it, may be longer than 260 characters. The installer hands such
+paths to Windows in the `\\?\` form itself, so this needs no Windows setting (not yet tried on Windows). Since stage 8 this
+covers the whole program too: shortcut files, the Apps & features entry, downloads, the signature check, the OKPK container,
+payload folders and the game installer builder. Two things stay in the ordinary form because other programs read them: the
+paths inside a shortcut (target, working folder, icon) and the Apps & features values. A shortcut to a program whose path is
+260 characters or longer is not made (a Windows shortcut cannot hold it), and the log says which program to start from its
+folder instead. The Apps & features entry is still written, and its step says which values Windows opens only when long
+paths are turned on for this PC (plan section 10e).
 
 ### Exit codes
 
@@ -85,6 +96,7 @@ Options: `--dir <folder>` (also `--root`, which the Apps & features entry uses),
 | 10 | cancelled; everything was put back |
 | 11 | administrator rights were needed and not given |
 | 12 | `--verify`: files are missing or changed (nothing was changed) |
+| 13 | the journal of an earlier change is damaged and cannot be read; nothing was changed (run `--repair --set-aside-damaged-journal --dir <folder>`) |
 
 ## 4. Where the files come from
 

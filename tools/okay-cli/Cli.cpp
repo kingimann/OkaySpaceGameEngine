@@ -862,7 +862,7 @@ int Main(const std::vector<std::string>& argsIn, const Io& io) {
         for (const std::string& x : a) if (x == "--help" || x == "-h") { io.Say(HelpText("export")); return 0; }
         return CmdBuild(a, project, io);
     }
-    if (cmd == "mcp" || cmd == "automation") {
+    if (cmd == "mcp" || cmd == "automation" || cmd == "agent") {
         if (!AutomationEntry()) {
             io.Warn("okay " + cmd + " runs from a terminal (the okay program). Inside the editor, turn on View > Automation Link instead.");
             return 1;

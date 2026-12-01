@@ -51,6 +51,13 @@ const std::vector<CommandHelp>& Commands() {
          "(or --headless) loads that project with no window instead. View > Automation Link > Connect to Claude adds the entry."},
         {"automation", "okay automation <list|describe|call|run|link> ...", "Run the engine's automation commands from scripts.",
          "The same commands okay mcp offers: list them, describe one, call one with JSON parameters, or run a file of them."},
+        {"agent", "okay agent \"<task>\" [--scene S] [--model M] [--max-steps N] [--max-tokens N] [--max-cost USD] [--ask] [--allow-scripts] [--save] [--json]",
+         "Let the AI agent (Claude) do a task in a project, step by step, with no window.",
+         "Claude plans the task and does it with the automation commands, one undo step each (the editor's AI Agent panel runs\n"
+         "the same agent). The key comes from ANTHROPIC_API_KEY or the key saved for this user in the editor's AI Agent panel.\n"
+         "Without --ask every step runs without asking, within the limits (default 40 commands, 600000 tokens, $3); with --ask\n"
+         "each step that changes something waits for y/n on the terminal. script.run always asks unless --allow-scripts.\n"
+         "--save saves the scene at the end. --endpoint URL sends the requests elsewhere (a test server)."},
         {"completion", "okay completion <bash|powershell>", "Print a script that completes okay's commands when you press Tab.",
          "bash:        okay completion bash > ~/.okay-completion.sh, then add  source ~/.okay-completion.sh  to ~/.bashrc\n"
          "PowerShell:  okay completion powershell | Out-String | Invoke-Expression  (add that line to your $PROFILE)"},
@@ -195,7 +202,7 @@ const std::vector<HelpGroup>& Groups() {
         {"Scenes, scripts and assets", {"scene", "script", "vs", "asset"}},
         {"Version control", {"vc"}},
         {"The engine itself", {"engine"}},
-        {"Automation (scripts and AI agents)", {"mcp", "automation"}},
+        {"Automation (scripts and AI agents)", {"mcp", "automation", "agent"}},
         {"This program", {"completion", "help"}},
     };
     return g;

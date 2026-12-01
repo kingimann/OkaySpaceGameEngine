@@ -449,6 +449,100 @@ static void TestChecksumAfterResume() {
     fs::remove_all(dir, ec);
 }
 
+// ---- The phones' platform client (NativeHttp.hpp SetPlatformClient): every seam call reaches the installed client with the
+// whole request, and FetchToFile resumes through it with Range / If-Range. A fake client stands in for Android's
+// HttpsURLConnection and iOS's NSURLSession (they cannot run here); it serves one 5000-byte file and cuts the first try.
+namespace platform_fake {
+struct Call { std::string method, url, body, bodyFile, outFile; std::vector<std::string> headers; RequestOptions ro; };
+std::vector<Call> calls;
+std::string file(5000, 'x');
+bool cutFirst = true;
+bool HasHeader(const Call& c, const std::string& line) { for (const auto& h : c.headers) if (h == line) return true; return false; }
+ExResult Request(const std::string& method, const std::string& url, const std::vector<std::string>& headers, const std::string& body,
+                 const std::string& bodyFile, const std::string& outFile, const RequestOptions& ro) {
+    calls.push_back(Call{method, url, body, bodyFile, outFile, headers, ro});
+    const Call& c = calls.back();
+    ExResult r;
+    if (url.find("/file") != std::string::npos) {
+        std::string range;
+        for (const auto& h : headers) if (h.rfind("Range: bytes=", 0) == 0) range = h.substr(13);
+        if (!range.empty() && ro.resumeFrom == 0) { r.error = "range header without resumeFrom"; return r; }
+        if (ro.resumeFrom > 0) {   // the seam asks for the rest with the first answer's validator
+            if (ro.ifRange != "\"v1\"") { r.error = "no If-Range"; return r; }
+            std::ofstream f(outFile, std::ios::binary | std::ios::app);
+            f << file.substr((size_t)ro.resumeFrom);
+            r.reached = true; r.status = 206; r.answerStatus = 206; r.resumed = true; r.etag = "\"v1\"";
+            return r;
+        }
+        std::ofstream f(outFile, std::ios::binary | std::ios::trunc);
+        if (cutFirst) {   // the connection drops after 2000 bytes
+            cutFirst = false;
+            f << file.substr(0, 2000);
+            r.answerStatus = 200; r.etag = "\"v1\""; r.maybeSent = true; r.error = "io: connection reset";
+            return r;
+        }
+        f << file;
+        r.reached = true; r.status = 200; r.answerStatus = 200; r.etag = "\"v1\"";
+        return r;
+    }
+    if (method == "HEAD") { r.reached = true; r.status = 200; r.rawHead = "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n"; return r; }
+    r.reached = true;
+    r.status = 201;
+    r.body = "made:" + c.method + ":" + c.body;
+    return r;
+}
+const PlatformClient kClient{"test-fake", &Request};
+} // namespace platform_fake
+
+static void TestPlatformClient() {
+    std::printf("-- the phones' platform client seam\n");
+    namespace pf = platform_fake;
+    CHECK(ActivePlatformClient() == nullptr);
+    SetPlatformClient(&pf::kClient);
+    CHECK(ActivePlatformClient() == &pf::kClient && NativeAvailable());
+    {   // Send: method, header lines (cleaned), body and the time limit reach the client; a credential header turns redirects off
+        const Result r = Send("PATCH", "https://example.invalid/rest/v1/profiles", {"apikey: made-up", "X-A: 1\r\nX-B: 2"}, "{\"a\":1}", "", 7000);
+        CHECK(r.reached && r.status == 201 && r.body == "made:PATCH:{\"a\":1}");
+        CHECK(pf::calls.size() == 1);
+        const pf::Call& c = pf::calls.back();
+        CHECK(c.method == "PATCH" && c.url == "https://example.invalid/rest/v1/profiles" && c.body == "{\"a\":1}");
+        CHECK(pf::HasHeader(c, "apikey: made-up") && pf::HasHeader(c, "X-A: 1X-B: 2"));
+        CHECK(c.ro.totalMs == 7000 && c.ro.ioMs == 7000 && c.ro.connectMs == 5000 && !c.ro.followRedirects && !c.ro.fileOnSuccessOnly);
+    }
+    {   // a request without a credential follows redirects
+        Send("GET", "https://example.invalid/news", {"Accept: text/plain"});
+        CHECK(pf::calls.back().ro.followRedirects && pf::calls.back().ro.totalMs == 0);
+    }
+    {   // HeadDump: the client's head text comes back
+        std::string dump;
+        CHECK(HeadDump("https://example.invalid/size", "ua-test", dump) && dump.find("Content-Length: 5000") != std::string::npos);
+        CHECK(pf::calls.back().method == "HEAD" && pf::HasHeader(pf::calls.back(), "User-Agent: ua-test"));
+    }
+    {   // FetchToFile: the first try is cut after 2000 bytes; the second asks for the rest with If-Range and completes the file
+        const fs::path dir = fs::temp_directory_path() / ("okay_pf_" + fetch_detail::RandomHex8());
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        pf::calls.clear();
+        OwnDownloadSpec sp; sp.retries = 2; sp.retryDelayMs = 10; sp.userAgent = "ua-dl";
+        const OwnDownloadResult r = FetchToFile("https://example.invalid/file", dir / "game.pak", sp);
+        CHECK(r.outcome == OwnOutcome::Ok && r.attempts == 2 && r.resumes == 1);
+        CHECK(Slurp((dir / "game.pak").string()) == pf::file);
+        CHECK(pf::calls.size() == 2 && pf::calls[1].ro.resumeFrom == 2000 && pf::calls[1].ro.ifRange == "\"v1\"");
+        CHECK(pf::HasHeader(pf::calls[0], "User-Agent: ua-dl"));
+        bool leftovers = false;
+        for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().filename() != "game.pak") leftovers = true;
+        CHECK(!leftovers);   // the temporary file was renamed, nothing else left behind
+        fs::remove_all(dir, ec);
+    }
+    SetPlatformClient(nullptr);
+    CHECK(ActivePlatformClient() == nullptr);
+    {   // taken out: the build's own client answers again (nothing listens on port 9 here)
+        const size_t before = pf::calls.size();
+        const Result r = Send("GET", "http://127.0.0.1:9/", {}, "", "", 2000);
+        CHECK(!r.reached && pf::calls.size() == before);
+    }
+}
+
 int main() {
     std::signal(SIGPIPE, SIG_IGN);
     ::unsetenv("OKAY_OWN_HTTP"); ::unsetenv("OKAY_HTTP_CURL");
@@ -460,6 +554,7 @@ int main() {
     TestSeam();
     TestReviewFixes();
     TestChecksumAfterResume();
+    TestPlatformClient();
     std::printf("native_fetch: %d checks, %d failed, %d skipped\n", g_checks, g_fail, g_skips);
     return g_fail ? 1 : 0;
 }

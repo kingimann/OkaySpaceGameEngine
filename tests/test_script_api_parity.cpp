@@ -49,6 +49,11 @@ static Sample SampleFor(const ScriptApiParam& p) {
     if (p.name == "on") return Sample{"true", "true"};
     if (p.name == "text") return str("Hello");
     if (p.name == "subject") return str("Hi");
+    if (p.name == "id") return str("parity");                               // device_notify, device_cancel_notification
+    if (p.name == "title") return str("Parity");
+    if (p.name == "payload") return str("p");
+    if (p.name == "seconds") return Sample{"60", "60"};
+    if (p.name == "url") return str("https://example.invalid/");
     if (p.type == ScriptApiType::Vector3) return Sample{"vec3(1, 2, 3)", "new Vector3(1, 2, 3)"};
     return Sample{"", "", false};
 }

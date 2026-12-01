@@ -164,6 +164,7 @@ std::string WriteSettings(const Settings& s) {
     if (a.keyAlias != da.keyAlias) line("android_key_alias", a.keyAlias);
     if (a.keystorePasswordEnv != da.keystorePasswordEnv) line("android_keystore_pass_env", a.keystorePasswordEnv);
     if (a.keyPasswordEnv != da.keyPasswordEnv) line("android_key_pass_env", a.keyPasswordEnv);
+    if (a.internet != da.internet) line("android_internet", a.internet ? "1" : "0");
     const IosSettings& i = s.ios; const IosSettings& di = d.ios;
     if (i.bundleId != di.bundleId) line("ios_bundle", i.bundleId);
     if (i.teamId != di.teamId) line("ios_team", i.teamId);
@@ -255,6 +256,7 @@ bool ApplySettingLine(Settings& s, const std::string& key, const std::string& va
     else if (k == "android_keystore") s.android.keystorePath = v;
     else if (k == "android_key_alias") s.android.keyAlias = v;
     else if (k == "android_keystore_pass_env") { if (IsValidEnvVarName(v)) s.android.keystorePasswordEnv = v; else warn("not an environment variable name"); }
+    else if (k == "android_internet") s.android.internet = Flag(v);
     else if (k == "android_key_pass_env") { if (IsValidEnvVarName(v)) s.android.keyPasswordEnv = v; else warn("not an environment variable name"); }
     else if (k == "ios_bundle") s.ios.bundleId = v;
     else if (k == "ios_team") s.ios.teamId = v;

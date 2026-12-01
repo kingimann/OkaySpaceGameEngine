@@ -43,7 +43,7 @@ if(OKAY_BUILD_IOS)
         target_link_libraries(okay_ios PUBLIC
             "-framework UIKit" "-framework Foundation" "-framework QuartzCore" "-framework Metal" "-framework GameController"
             "-framework AudioToolbox" "-framework AVFoundation" "-framework CoreHaptics" "-framework UserNotifications"
-            "-framework CoreLocation" "-framework Photos" "-framework CoreMotion" "-framework Network" "-framework CoreBluetooth")
+            "-framework CoreLocation" "-framework Photos" "-framework CoreMotion" "-framework Network" "-framework CoreBluetooth" "-framework Security")
     else()
         message(STATUS "OKAY_BUILD_IOS is ON, but this is not an iOS toolchain (CMAKE_SYSTEM_NAME ${CMAKE_SYSTEM_NAME}): the iOS app "
                        "library is written, not compiled here. Only its pure headers' tests are built.")

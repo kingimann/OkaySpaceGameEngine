@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1512) - the mobile app's server side (cloud sync, test sessions, notifications, avatars, a text filter; your SQL step is item 8, #1511); phone services merged (Android and iOS HTTPS, saved sign-in in the Keystore and Keychain, notifications, links, #1512); Rust programs run on the engine with a phone-first Rust front end (#1510); OkayCC round 43 and OkayMS round 47 merged (#1509)
+Last updated: 2026-12-01 (after #1512) - the mobile app's server side (cloud sync, test sessions, notifications, avatars, a text filter; its SQL was run on the live project 2026-12-01, #1511); phone services merged (Android and iOS HTTPS, saved sign-in in the Keystore and Keychain, notifications, links, #1512); Rust programs run on the engine with a phone-first Rust front end (#1510); OkayCC round 43 and OkayMS round 47 merged (#1509)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -48,12 +48,12 @@ when one is done and we take it off.
    deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
    chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
 
-8. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
-   order: `docs/sql/project_sync.sql`, `docs/sql/test_sessions.sql`, `docs/sql/notifications.sql` (run it again after the
-   other two if you ran it first), `docs/sql/avatars.sql`, `docs/sql/workshop_platforms.sql`, then `docs/sql/gateway.sql`
-   again if OkayGateway is deployed (its audit knows the two new buckets). Then deploy `supabase/functions/delete-account`
-   again (it now also removes cloud projects, test sessions, notifications and the two new buckets' files). Push
-   notifications to a sleeping phone need Apple and Google push keys; not asked for yet.
+8. **Mobile app's SQL: done on 2026-12-01** (run on the live project through the management API: `project_sync`,
+   `test_sessions`, `notifications` twice, `avatars`, `workshop_platforms`; tables, buckets and the `platforms` column
+   checked; row-level security not tested live). Left for you: deploy `supabase/functions/delete-account` again (it now
+   also removes cloud projects, test sessions, notifications and the two new buckets' files). Run `docs/sql/gateway.sql`
+   again only once OkayGateway is deployed. Push notifications to a sleeping phone need Apple and Google push keys; not
+   asked for yet.
 
 ## Works today (try it)
 

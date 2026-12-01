@@ -115,8 +115,8 @@ int main() {
         CHECK(updateLine > 0);
         dbg.SetBreakpoint(sc->DebugFile(), updateLine, true);
         scene.Update(0.1f);
-        CHECK_EQ(stops, 1);
-        CHECK_EQ(line, updateLine);
+        CHECK(stops == 1);
+        CHECK(line == updateLine);
         CHECK(fn == "on_update");
         CHECK(localsText.find("dt=0.1") != std::string::npos);
         CHECK(watch == "300");   // steps is still 30: the stop is before the statement

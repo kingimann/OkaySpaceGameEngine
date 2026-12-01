@@ -117,7 +117,7 @@ int main() {
         OkayScriptVM vm;
         oked::RegisterScriptEditorApi(vm, reg, "p.okay", "P");
         std::string err;
-        CHECK(vm.Load("start() {\n"
+        CHECK(vm.Load("on_start() {\n"
                       "  script_completion(\"words\")\n"
                       "  script_formatter(\"fmt\", \"lua\")\n"
                       "  script_hover(\"hov\")\n"

@@ -799,7 +799,7 @@ CaretCall CallAtCaret(const std::string& text, std::size_t caret) {
 // ---- templates ------------------------------------------------------------------------------------------------------------
 std::vector<ScriptTemplate> TemplatesFor(const std::string& language) {
     std::vector<ScriptTemplate> out;
-    out.push_back({"behaviour", "Behaviour (Start and Update)", okay::StarterScriptSource(language)});
+    out.push_back({"behaviour", "Behaviour (on_start and on_update)", okay::StarterScriptSource(language)});
     if (language == "lua") {   // our own Lua (LuaScriptVM) on the OkayEngine API: every template loads and runs there
         out.push_back({"empty", "Empty", "local Script = {}\n\nreturn Script\n"});
         out.push_back({"trigger", "Trigger zone",

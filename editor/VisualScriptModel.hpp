@@ -1973,7 +1973,7 @@ inline std::string VsDataExpr(const VsEditGraph& g, int nodeId, int outPin) {
     if (t == "MouseX")     return "mouse_x()";
     if (t == "MouseY")     return "mouse_y()";
     if (t == "Time")       return "time()";
-    if (t == "DeltaTime")  return "Time.deltaTime";
+    if (t == "DeltaTime")  return "Okay.Time.delta()";
     if (t == "VelX")       return "velocity_x()";
     if (t == "VelY")       return "velocity_y()";
     if (t == "VelZ")       return "velocity_z()";
@@ -2569,7 +2569,7 @@ inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
             follow(ind);
         } else {
             const std::string acc = "_vs_timer_" + std::to_string(nodeId);
-            out += ind + acc + " += Time.deltaTime\n";
+            out += ind + acc + " += Okay.Time.delta()\n";
             out += ind + "if (" + acc + " >= " + seconds + ") {\n";
             out += ind + "    " + acc + " -= " + seconds + "\n";
             out += ind + "    if (" + acc + " > (" + seconds + " * 4)) " + acc + " = (" + seconds + " * 4)\n";
@@ -2613,8 +2613,8 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         ~ReportScope() { VsExportReportSink() = prev; }
     } reportScope(&report);
     VsExportFnScope latent;   // Wait / Delay callbacks collected while the chains are emitted
-    // The graph's events become Start / Update / OnCollisionEnter / OnTriggerEnter /
-    // OnMouseDown functions; its state becomes fields. A script's fields and
+    // The graph's events become the OkayEngine API hooks (on_start / on_update / on_hit_begin / on_overlap_begin /
+    // on_pointer_press ...); its state becomes fields. A script's fields and
     // functions are the component, so there's no class wrapper. (Built indented
     // one level, then dedented at the end.)
     std::string out = "    // Generated from the visual graph: edit it freely, or keep wiring nodes;\n"
@@ -2692,7 +2692,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     };
     // Start: every On Start.
     if (auto v = ofType("OnStart"); !v.empty()) {
-        open("void Start()");
+        open("void on_start()");
         for (auto* n : v) chain(n->id, "        ");
         out += "    }\n";
     }
@@ -2700,7 +2700,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     {
         auto upd = ofType("OnUpdate"), keys = ofType("OnKey"), keysUp = ofType("OnKeyUp"), timers = ofType("OnTimer");
         if (!upd.empty() || !keys.empty() || !keysUp.empty() || !timers.empty()) {
-            open("void Update()");
+            open("void on_update(float dt)");
             for (auto* n : upd) chain(n->id, "        ");
             for (auto* n : keys) {
                 out += "        if (key_pressed(" + VsStrLit(n->arg.empty() ? std::string("space") : n->arg) + ")) {\n";
@@ -2714,7 +2714,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
             }
             for (auto* n : timers) {
                 const std::string v = "_timer_" + std::to_string(n->id), per = VsNum(n->arg, "1");
-                out += "        " + v + " += Time.deltaTime\n";
+                out += "        " + v + " += dt\n";
                 out += "        if (" + v + " >= " + per + ") {\n";
                 out += "            " + v + " -= " + per + "\n";
                 chain(n->id, "            ");
@@ -2725,33 +2725,33 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // Collision / trigger / mouse events become the matching handlers.
     static const std::pair<const char*, const char*> kEvents[] = {
-        {"OnCollision",     "void OnCollisionEnter(string other)"},   // other = the other object's name
-        {"OnCollisionExit", "void OnCollisionExit(string other)"},
-        {"OnTrigger",       "void OnTriggerEnter(string other)"},
-        {"OnTriggerExit",   "void OnTriggerExit(string other)"},
-        {"OnClick",         "void OnMouseDown()"},
-        {"OnMouseEnter",    "void OnMouseEnter()"},
-        {"OnMouseExit",     "void OnMouseExit()"},
-        {"OnMouseDown",     "void OnMouseDown()"},
-        {"OnMouseUp",       "void OnMouseUp()"},
-        {"OnMouseOver",     "void OnMouseOver()"},
-        {"OnCollisionStay", "void OnCollisionStay(string other)"},
-        {"OnTriggerStay",   "void OnTriggerStay(string other)"},
-        {"OnLateUpdate",    "void LateUpdate()"},
-        {"OnFixedUpdate",   "void FixedUpdate()"},
-        {"OnEnable",        "void OnEnable()"},
-        {"OnDisable",       "void OnDisable()"},
-        {"OnDestroy",       "void OnDestroy()"},
-        {"OnObjectPlaced",  "void OnObjectPlaced(string name)"},    // name = the placed object's name
-        {"OnObjectRemoved", "void OnObjectRemoved(string name)"},
-        {"OnLogicSignal",   "void OnLogicSignal(string name)"},
+        {"OnCollision",     "void on_hit_begin(string other)"},   // other = the other object's name
+        {"OnCollisionExit", "void on_hit_end(string other)"},
+        {"OnTrigger",       "void on_overlap_begin(string other)"},
+        {"OnTriggerExit",   "void on_overlap_end(string other)"},
+        {"OnClick",         "void on_pointer_press()"},
+        {"OnMouseEnter",    "void on_pointer_enter()"},
+        {"OnMouseExit",     "void on_pointer_leave()"},
+        {"OnMouseDown",     "void on_pointer_press()"},
+        {"OnMouseUp",       "void on_pointer_release()"},
+        {"OnMouseOver",     "void on_pointer_over()"},
+        {"OnCollisionStay", "void on_hit_continue(string other)"},
+        {"OnTriggerStay",   "void on_overlap_continue(string other)"},
+        {"OnLateUpdate",    "void on_after_update()"},
+        {"OnFixedUpdate",   "void on_step()"},
+        {"OnEnable",        "void on_switch_on()"},
+        {"OnDisable",       "void on_switch_off()"},
+        {"OnDestroy",       "void on_remove()"},
+        {"OnObjectPlaced",  "void on_object_placed(string name)"},    // name = the placed object's name
+        {"OnObjectRemoved", "void on_object_removed(string name)"},
+        {"OnLogicSignal",   "void on_logic_signal(string name)"},
         // Inventory: the Event Name / Event Value nodes read these parameters.
-        {"OnItemAdded", "void OnItemAdded(string event_name, float value)"},
-        {"OnItemRemoved", "void OnItemRemoved(string event_name, float value)"},
-        {"OnInventoryFull", "void OnInventoryFull(string event_name, float value)"},
-        {"OnItemUsed", "void OnItemUsed(string event_name)"},
-        {"OnEquip", "void OnEquip(string event_name, string value)"},
-        {"OnCraft", "void OnCraft(string event_name)"},
+        {"OnItemAdded", "void on_item_added(string event_name, float value)"},
+        {"OnItemRemoved", "void on_item_removed(string event_name, float value)"},
+        {"OnInventoryFull", "void on_inventory_full(string event_name, float value)"},
+        {"OnItemUsed", "void on_item_used(string event_name)"},
+        {"OnEquip", "void on_equip(string event_name, string value)"},
+        {"OnCraft", "void on_craft(string event_name)"},
         // Dialogue and quests: Event Name is the event / quest id, Event Value the objective or count.
         {"OnDialogueEvent", "void OnDialogueEvent(string event_name)"},
         {"OnDialogueEnd", "void OnDialogueEnd(string event_name)"},

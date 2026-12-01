@@ -513,6 +513,16 @@ inline const VsRule kNodeRules[] = {
 // ------------------------------------------------------------------------------------------------------------
 // Text-script functions (the Fn.* nodes), matched on the name without "Fn.".
 inline const VsRule kBuiltinRules[] = {
+    // ---- The OkayEngine script API (scripts/okay_api.json): one topic per area
+    {"Okay.Log", "Debug", ""}, {"Okay.Warn", "Debug", ""}, {"Okay.Error", "Debug", ""}, {"Okay.log", "Debug", ""}, {"Okay.warn", "Debug", ""}, {"Okay.error", "Debug", ""},
+    {"Okay.Time.*", "Time & Game Speed", ""}, {"Okay.Objects.*", "Create & Destroy", ""}, {"Okay.Transform.*", "Position", ""},
+    {"Okay.Physics.*", "Forces & Velocity", ""}, {"Okay.Input.*", "Keyboard", ""}, {"Okay.Audio.*", "Sound Effects", ""},
+    {"Okay.Animation.*", "Animation", ""}, {"Okay.UI.*", "Screen Text", ""}, {"Okay.Camera.*", "Camera", ""},
+    {"Okay.Net.*", "Multiplayer", ""}, {"Okay.Timer.*", "Waiting & Timers", ""}, {"Okay.Events.*", "Messages & Signals", ""},
+    {"Okay.Store.*", "Variables", ""}, {"Okay.Scripts.*", "Functions & Calls", ""}, {"Okay.Scenes.*", "Scenes & Levels", ""},
+    {"Okay.Save.*", "Saving & Loading", ""}, {"Okay.Inventory.*", "Inventory & Items", ""}, {"Okay.Math.*", "Numbers", ""},
+    {"int", "Numbers", ""}, {"float", "Numbers", ""}, {"start_routine", "Waiting & Timers", ""}, {"stop_routine", "Waiting & Timers", ""},
+    {"stop_all_routines", "Waiting & Timers", ""},
     // ---- Debug
     {"print", "Debug", ""}, {"debug", "Debug", ""}, {"debug_log", "Debug", ""}, {"log", "Debug", ""},
     {"log_*", "Debug", ""}, {"trace", "Debug", ""}, {"assert", "Debug", ""}, {"watch", "Debug", ""},
@@ -1025,6 +1035,14 @@ inline const VsRule kBuiltinRules[] = {
 // ------------------------------------------------------------------------------------------------------------
 // Engine-API nodes, matched on "Type.member".
 inline const VsRule kApiRules[] = {
+    // ---- The OkayEngine script API (scripts/okay_api.json): one topic per area
+    {"Okay.Log", "Debug", ""}, {"Okay.Warn", "Debug", ""}, {"Okay.Error", "Debug", ""}, {"Okay.log", "Debug", ""}, {"Okay.warn", "Debug", ""}, {"Okay.error", "Debug", ""},
+    {"Okay.Time.*", "Time & Game Speed", ""}, {"Okay.Objects.*", "Create & Destroy", ""}, {"Okay.Transform.*", "Position", ""},
+    {"Okay.Physics.*", "Forces & Velocity", ""}, {"Okay.Input.*", "Keyboard", ""}, {"Okay.Audio.*", "Sound Effects", ""},
+    {"Okay.Animation.*", "Animation", ""}, {"Okay.UI.*", "Screen Text", ""}, {"Okay.Camera.*", "Camera", ""},
+    {"Okay.Net.*", "Multiplayer", ""}, {"Okay.Timer.*", "Waiting & Timers", ""}, {"Okay.Events.*", "Messages & Signals", ""},
+    {"Okay.Store.*", "Variables", ""}, {"Okay.Scripts.*", "Functions & Calls", ""}, {"Okay.Scenes.*", "Scenes & Levels", ""},
+    {"Okay.Save.*", "Saving & Loading", ""}, {"Okay.Inventory.*", "Inventory & Items", ""}, {"Okay.Math.*", "Numbers", ""},
     // The phone's calls (Device.*: the shared script table, okay/Platform/Mobile.hpp), above the wide Device.* row further down.
     {"Device.Vibrat*", "Window & Display", "Vibration & Permissions"}, {"Device.CancelVibration", "Window & Display", "Vibration & Permissions"},
     {"Device.PermissionStatus*", "Window & Display", "Vibration & Permissions"},

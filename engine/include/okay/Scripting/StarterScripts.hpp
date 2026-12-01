@@ -47,7 +47,6 @@ inline const char* StarterScriptSource(const std::string& lang) {
     // calls its hooks (OnStart, OnUpdate) by name.
     if (lang == "csharp" || lang == "cs")
         return "using Okay;\n"
-               "\n"
                "public class NewScript : Script\n"
                "{\n"
                "    // setting tip=\"How fast it moves\" unit=\"m/s\"\n"

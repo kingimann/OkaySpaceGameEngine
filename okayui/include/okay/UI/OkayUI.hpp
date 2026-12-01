@@ -1061,7 +1061,7 @@ bool IsItemHovered();
 /// to OkayUI and not to the game (ImGui's io.WantTextInput).
 bool WantsTextInput();
 
-// ---- Phones and tablets: touch, safe area, on-screen keyboard, display density ---------------------------------------------------
+// ---- Phones and tablets: touch, safe area, on-screen keyboard, display density ----
 // Everything here is off on a desktop (no fingers, no insets, no keyboard area, scale 1), so a desktop program sees no change.
 //
 // Touch (Input::touches). The first finger down drives OkayUI's pointer, so every widget works with a finger as with the mouse:

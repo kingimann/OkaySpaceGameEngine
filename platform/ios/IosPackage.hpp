@@ -61,6 +61,7 @@ struct PackRequest {
     bool simulator = false;        // CFBundleSupportedPlatforms iPhoneSimulator (else iPhoneOS)
     std::string executablePath;    // the iOS player executable (platform/ios: okay-ios-player)
     std::string gameDir;           // the game's folder (game.okayscene, game.okayconfig, assets): copied to <Name>.app/game/
+    bool noGame = false;           // an app that ships no game (the OkaySpace app, okay-ios-app): gameDir must be empty
     std::string iconPng;           // a square PNG for every icon size; "" = a plain colour (iconColor)
     std::string iconColor = "#24427A";   // the plain icon's colour (hex); no outside artwork is used
 };
@@ -90,7 +91,7 @@ inline PlistApp BundlePlistApp(const PackRequest& r) {
 }
 
 /// Problems that stop a pack (empty = fine): the plist part, the bundle id and versions (mobile::Validate's iOS errors), the
-/// executable and the game folder.
+/// executable and the game folder (none for a no-game app).
 inline std::vector<std::string> CheckRequest(const PackRequest& r) {
     std::vector<std::string> err = CheckApp(r.app);
     for (const mobile::Issue& i : mobile::Validate(r.settings, mobile::Target::Ios))
@@ -98,7 +99,9 @@ inline std::vector<std::string> CheckRequest(const PackRequest& r) {
     std::error_code ec;
     if (r.executablePath.empty() || !std::filesystem::is_regular_file(std::filesystem::u8path(r.executablePath), ec))
         err.push_back("the iOS player executable was not found: " + r.executablePath);
-    if (r.gameDir.empty() || !std::filesystem::is_directory(std::filesystem::u8path(r.gameDir), ec))
+    if (r.noGame) {
+        if (!r.gameDir.empty()) err.push_back("an app with no game takes no game folder: " + r.gameDir);
+    } else if (r.gameDir.empty() || !std::filesystem::is_directory(std::filesystem::u8path(r.gameDir), ec))
         err.push_back("the game folder was not found: " + r.gameDir);
     else if (!std::filesystem::is_regular_file(std::filesystem::u8path(r.gameDir) / "game.okayscene", ec))
         err.push_back("the game folder has no game.okayscene: " + r.gameDir);
@@ -118,6 +121,7 @@ inline std::vector<BundleFile> PlanBundle(const PackRequest& r, std::string* war
         if (r.iconPng.empty()) out.push_back({ic.file, PlainIconPng(ic.px, r.iconColor), "", 0644});
         else out.push_back({ic.file, "", r.iconPng, 0644});   // one picture for every size: iOS scales it
     }
+    if (r.noGame) return out;
     std::vector<std::string> game;
     std::error_code ec;
     const std::filesystem::path root = std::filesystem::u8path(r.gameDir);

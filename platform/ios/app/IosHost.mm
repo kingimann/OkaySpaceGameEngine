@@ -95,6 +95,7 @@ bool AppStart(void* layer, void* viewController) {
     apple::InstallNetAndSecrets();
     apple::InstallNotificationDelegate();
     IosBackend& b = a.Backend();
+    if (a.game) b.SetWindowInPoints(a.game->WindowInPoints());   // before the first layout reaches the backend
     b.Init(platform::InitFlags());
     // The engine's shared mobile layer: folders, shipped files, the hardware probe, the services seam, the device status.
     a.env = SandboxEnv(apple::Home());

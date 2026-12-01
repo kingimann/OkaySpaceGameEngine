@@ -1,13 +1,16 @@
-# The iOS app (docs/platform/ios.md; owner, 2026-12-01: a real native, installable iOS app, built and packed on GitHub's macOS
-# runners, unsigned .ipa files for sideloading while testing).
+# The iOS apps (docs/platform/ios.md; owner, 2026-12-01: a real native, installable iOS app, built and packed on GitHub's macOS
+# runners, unsigned .ipa files for sideloading while testing). Two apps from one build of the engine:
+#   the test game  the player with the web job's test game (tests/web/webtest_game), bundle id com.okayspace.testgame
+#   the OkaySpace app  the Rust app (rust/: Home, Games, Projects, Editor, Profile), bundle id com.okayspace.app
 #
-#   player     macOS, Xcode preinstalled: the player as an iOS executable for the Simulator and for iPhones (arm64)
-#   pack       Linux: okay-ipa packs the test game (tests/web/webtest_game, bundle id com.okayspace.testgame) into two unsigned
-#              .ipa files, one per executable (no Apple tool is needed to pack)
-#   simulator  macOS: boots an iPhone Simulator, installs and launches the app, waits, takes a screenshot, fails on a crash
+#   player     macOS, Xcode preinstalled: the player, then the app (Rust's iOS targets added with rustup), as iOS executables for
+#              the Simulator and for iPhones (arm64)
+#   pack       Linux: okay-ipa packs each executable into an unsigned .ipa (no Apple tool is needed to pack)
+#   simulator  macOS: boots an iPhone Simulator, installs and launches each app, waits, takes a screenshot, fails on a crash; the
+#              app's screenshot must not be blank (check_screenshot.py)
 #
-# Artifacts: the device .ipa (OkaySpaceTest.ipa: install it with Sideloadly and a free Apple ID), the simulator .ipa, the
-# Simulator screenshot (an artifact only, never committed: rule 4b) and every build log.
+# Artifacts: the device .ipa files (OkaySpaceTest-ipa and OkaySpace-app-ipa: install with Sideloadly and a free Apple ID), the
+# simulator .ipa files, the Simulator screenshots (artifacts only, never committed: rule 4b) and every build log.
 # NOT part of ci.yml and NOT a required PR check: it runs by hand and on pushes to claude/ios-* branches only. No secrets are
 # needed; signing with a real Apple identity is an optional step that runs only when the OKAY_IOS_* secrets exist.
 name: ios-build
@@ -26,7 +29,7 @@ concurrency:
 
 jobs:
   player:
-    name: iOS player (${{ matrix.sdk }})
+    name: iOS player and app (${{ matrix.sdk }})
     runs-on: macos-latest
     timeout-minutes: 120
     strategy:
@@ -46,16 +49,35 @@ jobs:
           name: player-${{ matrix.sdk }}
           path: build-ios/bin/OkaySpacePlayer
           if-no-files-found: error
-      - name: Upload the build log
+      - name: Add Rust's iOS targets
+        shell: bash
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          cargo --version
+      - name: Build the OkaySpace app for ${{ matrix.sdk }}
+        shell: bash
+        run: |
+          set -o pipefail
+          bash platform/ios/tools/build_ios.sh app --sdk ${{ matrix.sdk }} --build build-ios --jobs 4 2>&1 | tee app-${{ matrix.sdk }}.log
+      - name: Upload the app executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.sdk }}
+          path: build-ios/bin/OkaySpace
+          if-no-files-found: error
+      - name: Upload the build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log-${{ matrix.sdk }}
-          path: build-${{ matrix.sdk }}.log
+          path: |
+            build-${{ matrix.sdk }}.log
+            app-${{ matrix.sdk }}.log
 
   pack:
     name: Pack the .ipa files
     needs: player
+    if: ${{ !cancelled() }}   # the test game's .ipa files are packed even when the app's build failed (that step then fails)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -92,16 +114,46 @@ jobs:
           name: OkaySpaceTest-simulator-ipa
           path: out/OkaySpaceTest-simulator.ipa
           if-no-files-found: error
-      - name: Upload the pack log
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-iphonesimulator
+          path: app-sim
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-iphoneos
+          path: app-device
+      - name: Pack the OkaySpace app
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            bash platform/ios/tools/build_ios.sh pack --app --exe app-sim/OkaySpace --simulator --out out/OkaySpace-simulator.ipa --jobs 4
+            bash platform/ios/tools/build_ios.sh pack --app --exe app-device/OkaySpace --out out/OkaySpace.ipa --jobs 4
+            unzip -Z out/OkaySpace.ipa | head -n 20
+          } 2>&1 | tee out/pack-app.log
+      - name: Upload the app's device .ipa (unsigned, for Sideloadly)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OkaySpace-app-ipa
+          path: out/OkaySpace.ipa
+          if-no-files-found: error
+      - name: Upload the app's simulator .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: OkaySpace-app-simulator-ipa
+          path: out/OkaySpace-simulator.ipa
+          if-no-files-found: error
+      - name: Upload the pack logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pack-log
-          path: out/pack.log
+          path: out/pack*.log
 
   simulator:
     name: Run in the iOS Simulator
     needs: pack
+    if: ${{ !cancelled() }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -124,6 +176,24 @@ jobs:
         with:
           name: simulator-run
           path: sim-out/
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: OkaySpace-app-simulator-ipa
+          path: ipa-app
+      - name: The OkaySpace app - install, launch, screenshot (not blank), crash check
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p sim-app
+          bash platform/ios/tools/run_simulator.sh ipa-app/OkaySpace-simulator.ipa sim-app com.okayspace.app 30 16 2>&1 | tee sim-app/run.log
+      - name: Upload the app's screenshot and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-run-app
+          path: sim-app/
       # Optional, for later (an Apple developer account): sign the device .ipa with a real identity. Runs only when the secrets
       # exist; the certificate goes into a temporary keychain that is deleted at the end.
       - name: Import the signing certificate

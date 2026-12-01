@@ -24,7 +24,7 @@ int Usage() {
         "Options: --bundle-id ID (default %s) --name \"Shown Name\" --executable NAME (default OkaySpacePlayer)\n"
         "  --version 1.0.0 --build 1 --min-os %s --simulator (an app for the iOS Simulator)\n"
         "  --orientation landscape|portrait|any --icon PNG (one square picture; default a plain colour) --icon-color #RRGGBB\n"
-        "  --iphone-only (no iPad)\n",
+        "  --iphone-only (no iPad) --no-game (an app that ships no game, the OkaySpace app: no --game)\n",
         kTestBundleId, kPlayerMinOs);
     return 2;
 }
@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
         else if (k == "--icon") r.iconPng = val();
         else if (k == "--icon-color") r.iconColor = val();
         else if (k == "--iphone-only") r.app.ipad = false;
+        else if (k == "--no-game") r.noGame = true;
         else if (k == "--orientation") {
             const std::string o = val();
             if (o == "landscape") r.settings.orientations = mobile::kOrientLandscape;

@@ -3992,6 +3992,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - OkayShader bridge (38.12.4)
 - okayslot (1.7)
 - OkaySocial (17.3, 17.4, 17.5, 17.8, 17.9)
+- OkaySpace app (Rust) (17.1.15)
 - okayspace-relay (16.14, 39.8, 41.5)
 - OkaySpace-Setup.exe (18.1)
 - OkaySpace.exe (17.1, 17.12, 17.13, 17.14, 17.15)
@@ -5232,7 +5233,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Rust app (41.17)
 - Rust bindings (41.17)
 - Rust building (11.5)
-- Rust front end (17.1, 17.1.15, 17.12, 17.13, 17.14, 17.15)
+- Rust front end (17.1, 17.12, 17.13, 17.14, 17.15)
 - Rust launcher (17.1, 17.12, 17.13, 17.14, 17.15, 41.17)
 - Rust library (41.17)
 

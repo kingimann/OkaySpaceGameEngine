@@ -333,7 +333,12 @@ endif()
 # Added before the editor and tests so both can link okay::ui.
 # Skip OkayUI on Emscripten/WebGL: the web player links only okay::engine, and the
 # toolkit includes a Direct3D 11 backend that can't compile to WASM.
-if((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS OR ANDROID) AND NOT EMSCRIPTEN)
+# The OkaySpace app's browser test version (OKAY_BUILD_WEB_APP, Emscripten only; web/app/, scripts/build-web-app.sh) is the one
+# web build that takes OkayUI: its Direct3D 11 files compile to nothing off Windows, and it draws with the OpenGL painter on
+# WebGL 2.
+option(OKAY_BUILD_WEB_APP "Emscripten: build OkayUI and the Engine C interface (okay_c) for the app's browser test version" OFF)
+if(((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS OR ANDROID) AND NOT EMSCRIPTEN)
+   OR (EMSCRIPTEN AND OKAY_BUILD_WEB_APP))
     add_subdirectory(okayui)
 endif()
 

@@ -6,7 +6,7 @@
 use std::os::raw::{c_char, c_float, c_int, c_void};
 
 /// The header version these declarations match.
-pub const OKAY_CAPI_VERSION: c_int = 1;
+pub const OKAY_CAPI_VERSION: c_int = 2;
 
 pub const OKAY_OK: c_int = 0;
 pub const OKAY_ERR: c_int = 1;
@@ -52,6 +52,7 @@ pub struct okay_project_info {
     pub name: *const c_char,
     pub scene: *const c_char,
     pub version: *const c_char,
+    pub dir: *const c_char,
 }
 
 #[repr(C)]
@@ -74,6 +75,64 @@ pub struct okay_download_info {
     pub status: *const c_char,
     pub fraction: c_float,
 }
+
+#[repr(C)]
+pub struct okay_account {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct okay_http_reply {
+    _private: [u8; 0],
+}
+
+pub const OKAY_UI_INPUT_PASSWORD: c_int = 1;
+
+#[repr(C)]
+pub struct okay_profile_info {
+    pub display_name: *const c_char,
+    pub bio: *const c_char,
+    pub avatar_url: *const c_char,
+    pub friend_code: *const c_char,
+}
+
+#[repr(C)]
+pub struct okay_friend_info {
+    pub name: *const c_char,
+    pub username: *const c_char,
+    pub line: *const c_char,
+    pub row: i64,
+    pub pending: c_int,
+    pub incoming: c_int,
+    pub online: c_int,
+}
+
+#[repr(C)]
+pub struct okay_invite_info {
+    pub id: i64,
+    pub text: *const c_char,
+    pub sub: *const c_char,
+    pub can_accept: c_int,
+}
+
+#[repr(C)]
+pub struct okay_notification_info {
+    pub key: *const c_char,
+    pub title: *const c_char,
+    pub body: *const c_char,
+    pub read: c_int,
+    pub time: i64,
+}
+
+pub type okay_http_fn = Option<
+    unsafe extern "C" fn(
+        user: *mut c_void,
+        method: *const c_char,
+        url: *const c_char,
+        headers: *const c_char,
+        body: *const c_char,
+        reply: *mut okay_http_reply,
+    ),
+>;
 
 pub type okay_frame_fn = Option<unsafe extern "C" fn(e: *mut okay_engine, dt: c_float, user: *mut c_void) -> c_int>;
 pub type okay_ui_draw_fn = Option<unsafe extern "C" fn(ui: *mut okay_ui, width: c_float, height: c_float, user: *mut c_void)>;
@@ -136,6 +195,9 @@ extern "C" {
         button: *const c_char,
     ) -> c_int;
     pub fn okay_ui_tab_bar(labels: *const *const c_char, count: c_int, selected: c_int) -> c_int;
+    pub fn okay_ui_input(label: *const c_char, hint: *const c_char, buf: *mut c_char, cap: c_int, flags: c_int) -> c_int;
+    pub fn okay_ui_row(label: *const c_char, selected: c_int, indent: c_float, h: c_float) -> c_int;
+    pub fn okay_ui_checkbox(label: *const c_char, value: *mut c_int) -> c_int;
 
     pub fn okay_launcher_open(data_dir: *const c_char) -> *mut okay_launcher;
     pub fn okay_launcher_close(l: *mut okay_launcher);
@@ -164,4 +226,40 @@ extern "C" {
     pub fn okay_launcher_download_pump(l: *mut okay_launcher);
     pub fn okay_launcher_hold_instance(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_ask_show(l: *mut okay_launcher) -> c_int;
+
+    pub fn okay_account_open(data_dir: *const c_char, config_dir: *const c_char) -> *mut okay_account;
+    pub fn okay_account_close(a: *mut okay_account);
+    pub fn okay_account_message(a: *mut okay_account) -> *const c_char;
+    pub fn okay_account_online(a: *mut okay_account) -> c_int;
+    pub fn okay_account_signed_in(a: *mut okay_account) -> c_int;
+    pub fn okay_account_username(a: *mut okay_account) -> *const c_char;
+    pub fn okay_account_sign_in(a: *mut okay_account, email: *const c_char, password: *const c_char) -> c_int;
+    pub fn okay_account_sign_out(a: *mut okay_account) -> c_int;
+    pub fn okay_account_keep_alive(a: *mut okay_account) -> c_int;
+    pub fn okay_account_profile(a: *mut okay_account, out: *mut okay_profile_info) -> c_int;
+    pub fn okay_account_set_profile(
+        a: *mut okay_account,
+        display_name: *const c_char,
+        bio: *const c_char,
+        avatar_url: *const c_char,
+    ) -> c_int;
+    pub fn okay_account_friends_refresh(a: *mut okay_account) -> c_int;
+    pub fn okay_account_friend_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_friend(a: *mut okay_account, index: c_int, out: *mut okay_friend_info) -> c_int;
+    pub fn okay_account_friend_accept(a: *mut okay_account, row: i64) -> c_int;
+    pub fn okay_account_friend_decline(a: *mut okay_account, row: i64) -> c_int;
+    pub fn okay_account_friend_request(a: *mut okay_account, who: *const c_char) -> c_int;
+    pub fn okay_account_invites_refresh(a: *mut okay_account) -> c_int;
+    pub fn okay_account_invite_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_invite(a: *mut okay_account, index: c_int, out: *mut okay_invite_info) -> c_int;
+    pub fn okay_account_invite_respond(a: *mut okay_account, id: i64, accept: c_int) -> c_int;
+    pub fn okay_account_notifications_refresh(a: *mut okay_account) -> c_int;
+    pub fn okay_account_notification_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_notification(a: *mut okay_account, index: c_int, out: *mut okay_notification_info) -> c_int;
+    pub fn okay_account_notification_read(a: *mut okay_account, key: *const c_char) -> c_int;
+    pub fn okay_account_notification_clear(a: *mut okay_account, key: *const c_char) -> c_int;
+    pub fn okay_account_delete_ready(a: *mut okay_account, typed: *const c_char, password: *const c_char, understood: c_int) -> c_int;
+    pub fn okay_account_delete(a: *mut okay_account, typed: *const c_char, password: *const c_char, understood: c_int) -> c_int;
+    pub fn okay_account_set_http(a: *mut okay_account, f: okay_http_fn, user: *mut c_void) -> c_int;
+    pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
 }

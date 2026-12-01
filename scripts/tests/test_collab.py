@@ -519,6 +519,15 @@ class PrBody(unittest.TestCase):
         self.assertFalse(PB.check("## How to try it\nn/a\n", ["a.cpp"])[0])
         self.assertTrue(PB.check("## How to try it\nRead the guide.\n", ["docs/a.md"])[0])
 
+    def test_whats_new_is_optional(self):
+        # The optional '## What's New' section feeds the launcher's What's New (scripts/fast_release.py player_notes).
+        self.assertEqual(PB.check_player_notes("## Summary\nx\n"), (True, "no What's New section (optional): the PR title is used"))
+        self.assertTrue(PB.check_player_notes("## What's New\n- New: A dark theme\n- Fixed: Crash on start\n")[0])
+        self.assertTrue(PB.check_player_notes("## What's New\n- None: nothing players see\n")[0])
+        ok, msg = PB.check_player_notes("## What's New\n- A dark theme\n")
+        self.assertFalse(ok)
+        self.assertIn("New:, Improved:, Fixed:", msg)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

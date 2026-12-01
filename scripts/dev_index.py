@@ -7,7 +7,8 @@ nothing here can write, read or change the list of real releases, and a real rel
   dev_index.py merge --version 2.876.0.17 --branch claude/walk-vs-run --sha <commit> --note "try the run speed" --date 2026-11-16 \
       --file OkayEngine.exe=PATH --file OkaySpacePlayer.exe=PATH --file OkaySpace.exe=PATH --out NEW.json \
       [--existing OLD.json] [--bucket-versions "2.876.0.17 2.876.0.16"] [--keep 3] [--max-entries 50]
-  dev_index.py notes --version 2.876.0.17 --base 2.876.0 --branch ... --sha ... --note ... --out NOTES-DEV.txt
+  dev_index.py notes --version 2.876.0.17 --base 2.876.0 --branch ... --sha ... --note ... [--changes changes.json] --out NOTES-DEV.txt
+      (changes.json from fast_release.py gather: what changed since the release, listed New / Improved / Fixed)
   dev_index.py summary --version 2.876.0.17 --base 2.876.0 --branch ... --sha ... --note ...        (Markdown for the job summary, on stdout)
   dev_index.py prune-list --existing OLD.json --listing "v2.876.0.15 v2.876.0.16 versions.json DEV.txt" --version 2.876.0.17 --keep 3 [--branch main]
   dev_index.py check --index BACK.json --version 2.876.0.17 --file OkayEngine.exe=PATH ...
@@ -158,41 +159,38 @@ def title(branch, sha):
     return out
 
 
-MAX_CHANGE_LINES = 50        # the launcher keeps 60 lines per build (launcher/PageLayout.hpp kNotesMaxLines); title, note and footer use the rest
-MAX_CHANGE_CHARS = 400       # one line at most (kNotesMaxLineBytes)
+NOTES_MAX_LINES = 60         # the launcher keeps 60 lines per build (launcher/PageLayout.hpp kNotesMaxLines)
+FOOTER = "Test build: may be unfinished. Turn off 'Get test builds' in Settings to stop these."
 
 
-def change_lines(changelog_text, base):
-    """The detailed "what's in this build" list: the bullets of dist/CHANGELOG.txt's block for the base version (the version the
-    test builds are on), read by fast_release.changelog_entry (one reader for both). Control characters are dropped, each line is
-    cut to MAX_CHANGE_CHARS and the list to MAX_CHANGE_LINES. Owner, 2026-11-26: "makes the whats new more detailed with all the
-    updates you added listed"."""
+def _fast_release():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from fast_release import changelog_entry
-    out = []
-    for e in changelog_entry(changelog_text or "", base):
-        for b in e["bullets"]:
-            t = re.sub(r"[\x00-\x1f\x7f]", " ", b).strip()
-            if not t:
-                continue
-            if len(t) > MAX_CHANGE_CHARS:
-                t = t[:MAX_CHANGE_CHARS - 3].rstrip() + "..."
-            out.append(t)
-    return out[:MAX_CHANGE_LINES]
+    import fast_release
+    return fast_release
 
 
-def notes_text(version, base, branch, sha, note, changes=None):
-    """The newest test build's notes: the launcher's "what's new" card shows the first lines, then "Show all"."""
+def notes_text(version, base, branch, sha, note, whats=None):
+    """The newest test build's notes: the launcher's "what's new" card. `whats` is fast_release.player_notes() of the PRs merged since
+    the release (and the branch's own change): 'New:' / 'Improved:' / 'Fixed:' headings with their lines, the behind-the-scenes count,
+    one short footer; never more than NOTES_MAX_LINES lines (owner, 2026-12-01: "only put whats actually being updated")."""
     lines = [title(branch, sha)]
-    n = clean_line(note)
+    n = clean_line(note).rstrip(":").rstrip()   # (a line ending in ':' is a heading to the launcher)
     if n:
         lines.append(n)
     s = clean_sha(sha)
     lines.append("Built on release %s%s." % (base, " from commit " + s if s else ""))
-    if changes:
-        lines.append("What's in this build:")
-        lines += ["- " + c for c in changes]
-    lines.append("A test build for trying out unfinished work. It may be broken. Turn 'Get test builds' off in the launcher's Settings to stop getting these.")
+    if whats:
+        groups = whats.get("groups") or {}
+        internal = int(whats.get("internal") or 0)
+        tail = []
+        if any(groups.get(g) for g in groups):
+            if internal:
+                tail.append("Plus %d behind-the-scenes change%s." % (internal, "" if internal == 1 else "s"))
+            lines += _fast_release().grouped_lines(groups, NOTES_MAX_LINES - len(lines) - len(tail) - 1)
+        elif internal:
+            tail.append("Only behind-the-scenes changes since release %s." % base)
+        lines += tail
+    lines.append(FOOTER)
     return "\n".join(lines) + "\n"
 
 
@@ -475,14 +473,14 @@ def _cmd_notes(a):
         return _die(2, "the base release %r is not the first three numbers of %s" % (a.base, a.version))
     if clean_branch(a.branch) is None or clean_sha(a.sha) is None:
         return _die(2, "the branch or the commit id is not allowed")
-    changes = None
-    if a.changelog:
-        try:
-            with open(a.changelog, encoding="utf-8") as f:
-                changes = change_lines(f.read(), a.base)
-        except OSError as e:
-            return _die(2, "cannot read the changelog: %s" % e)
-    _write_atomic(a.out, notes_text(a.version, a.base, a.branch, a.sha, a.note, changes))
+    whats = None
+    if a.changes:   # (gathered by fast_release.py gather; a missing or damaged file means no list, never a failed publish)
+        data, err = _read_json(a.changes)
+        if err or not isinstance(data, dict):
+            sys.stderr.write("dev_index: no list of changes (%s)\n" % (err or "not a JSON object"))
+        else:
+            whats = _fast_release().player_notes(data.get("changes") or [])
+    _write_atomic(a.out, notes_text(a.version, a.base, a.branch, a.sha, a.note, whats))
     return 0
 
 
@@ -654,14 +652,35 @@ def _self_test():
     ok(nt.splitlines()[0] == "Test build of walk-vs-run (0123456)" and "try the new run speed" in nt and "release 2.876.0" in nt and nt.endswith("\n"), "notes text")
     ok("\x01" not in notes_text("2.876.0.17", "2.876.0", "main", c, "a\x01b") and notes_text("2.876.0.17", "2.876.0", "main", c, "").count("\n") == 3, "notes with no note")
 
-    cl = "Changelog\n\nv2.876.0\n  Title line\n  - First change\n    continued here\n  - Second\x01 change\n\nv2.875.9\n  - Older\n"
-    ch = change_lines(cl, "2.876.0")
-    ok(ch == ["First change continued here", "Second  change"], "changes: the base version's bullets, joined, no control characters")
-    ok(change_lines(cl, "2.877.0") == [] and change_lines("", "2.876.0") == [], "changes: no block, no lines")
-    ok(len(change_lines("v1.0.0\n" + "".join("  - item %d\n" % i for i in range(80)), "1.0.0")) == MAX_CHANGE_LINES, "changes: capped")
-    ok(len(change_lines("v1.0.0\n  - " + "x" * 900 + "\n", "1.0.0")[0]) == MAX_CHANGE_CHARS, "changes: long line cut")
-    nt2 = notes_text("2.876.0.17", "2.876.0", "main", c, "", ch).splitlines()
-    ok(nt2[2] == "What's in this build:" and nt2[3] == "- First change continued here" and nt2[-1].startswith("A test build"), "notes list the changes before the footer")
+    # What changed: only the PRs since the release, grouped New / Improved / Fixed (owner, 2026-12-01), never the release's old list
+    wn = {"groups": {"New": ["A dark theme"], "Improved": ["Saving is faster"], "Fixed": ["The editor no longer freezes on save."]}, "internal": 4}
+    nt2 = notes_text("2.876.0.17", "2.876.0", "main", c, "main: Dark theme (#7)", wn).splitlines()
+    ok(nt2[3:10] == ["New:", "- A dark theme", "Improved:", "- Saving is faster", "Fixed:", "- The editor no longer freezes on save.",
+                     "Plus 4 behind-the-scenes changes."], "notes: the groups, then the behind-the-scenes count: %r" % nt2)
+    ok(nt2[-1] == FOOTER and FOOTER == "Test build: may be unfinished. Turn off 'Get test builds' in Settings to stop these.", "notes: one short footer")
+    ok("What's in this build:" not in nt2, "notes: the base release's whole list is gone")
+    only_int = notes_text("2.876.0.17", "2.876.0", "main", c, "", {"groups": {"New": [], "Improved": [], "Fixed": []}, "internal": 1}).splitlines()
+    ok(only_int[1:3] == ["Built on release 2.876.0 from commit %s." % c, "Only behind-the-scenes changes since release 2.876.0."], "notes: nothing for players: %r" % only_int)
+    many = {"groups": {"New": ["n%d" % i for i in range(80)], "Improved": [], "Fixed": ["f%d" % i for i in range(10)]}, "internal": 0}
+    nt3 = notes_text("2.876.0.17", "2.876.0", "main", c, "x", many).splitlines()
+    ok(len(nt3) <= NOTES_MAX_LINES and "- f9" in nt3 and any(l.startswith("And ") and l.endswith(" more changes.") for l in nt3),
+       "notes: never over the launcher's %d lines, every group shown, 'And N more' when cut (%d lines)" % (NOTES_MAX_LINES, len(nt3)))
+    ok(notes_text("2.876.0.17", "2.876.0", "main", c, "note:").splitlines()[1] == "note", "a note never looks like a heading (no ':' at its end)")
+    with tempfile.TemporaryDirectory() as d:
+        cj = os.path.join(d, "changes.json")
+        with open(cj, "w") as f:
+            json.dump({"changes": [{"pr": 7, "title": "Add a dark theme (#7)", "files": ["launcher/a.cpp"]},
+                                   {"pr": 8, "title": "CI: faster (#8)", "files": [".github/x.yml"]}]}, f)
+        outp = os.path.join(d, "NOTES-DEV.txt")
+        rc = main(["notes", "--version", "2.876.0.17", "--base", "2.876.0", "--branch", "main", "--sha", c, "--changes", cj, "--out", outp])
+        with open(outp) as f:
+            got = f.read().splitlines()
+        ok(rc == 0 and got[1:5] == ["Built on release 2.876.0 from commit %s." % c, "New:", "- Add a dark theme", "Plus 1 behind-the-scenes change."],
+           "notes --changes: %r" % got)
+        with open(cj, "w") as f:
+            f.write("{broken")
+        ok(main(["notes", "--version", "2.876.0.17", "--base", "2.876.0", "--branch", "main", "--sha", c, "--changes", cj, "--out", outp]) == 0
+           and len(open(outp).read().splitlines()) == 3, "notes --changes: a damaged file gives notes without a list, never a failed publish")
 
     # ---- summary
     sm = summary_text("2.876.0.17", "2.876.0", "claude/walk-vs-run", c, "see [this](http://x.invalid) <b>bold</b> *now*")
@@ -754,7 +773,7 @@ def main(argv):
     n.add_argument("--branch", required=True)
     n.add_argument("--sha", required=True)
     n.add_argument("--note", default="")
-    n.add_argument("--changelog", default="", help="dist/CHANGELOG.txt: list its block for --base as \"What's in this build\"")
+    n.add_argument("--changes", default="", help="changes.json from fast_release.py gather: the PRs since --base, listed New / Improved / Fixed")
     n.add_argument("--out", required=True)
     sm = sub.add_parser("summary")
     sm.add_argument("--version", required=True)

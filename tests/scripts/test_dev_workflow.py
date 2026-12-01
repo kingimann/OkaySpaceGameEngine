@@ -91,8 +91,9 @@ check(set(inputs) == {"ref", "note"}, "the inputs are exactly ref and note")
 for name in ("ref", "note"):
     check(inputs.get(name, {}).get("type") == "string" and inputs.get(name, {}).get("required") is False, "input %s is an optional string" % name)
 check(dev.get("permissions") == {"contents": "read"}, "workflow permissions are contents: read and nothing else")
+check(build.get("permissions") == {"contents": "read"}, "the build job has contents: read and nothing else")
+check(publish.get("permissions") == {"contents": "read", "pull-requests": "read"}, "the publish job only reads (contents, and the PRs for What's New)")
 for jn, j in jobs.items():
-    check(j.get("permissions") == {"contents": "read"}, "job %s has read-only permissions" % jn)
     check(isinstance(j.get("timeout-minutes"), int) and 0 < j["timeout-minutes"] <= 60, "job %s has a timeout" % jn)
 check(set(jobs) == {"windows-exe", "publish"}, "two jobs: the build and the publish")
 check(publish.get("needs") in ("windows-exe", ["windows-exe"]), "publish needs the build")
@@ -138,6 +139,13 @@ check(len(pcheckout) == 1 and "with" not in pcheckout[0], "the publish job check
 bcheckout = [s for s in build["steps"] if s.get("uses", "").startswith("actions/checkout@")]
 check(len(bcheckout) == 1 and "inputs.ref" in bcheckout[0].get("with", {}).get("ref", ""), "the build job checks out the ref that was typed")
 check(penv == penv and publish.get("env", {}).get("DIST_DIR") == "dev-dist", "the publisher reads the downloaded build, not a checkout's")
+# What's New: the changes since the release are gathered before the publish, from main's own scripts, with no secret (owner, 2026-12-01)
+wn_step = psteps.get("List what changed since the release", {})
+pnames = [s.get("name", s.get("uses")) for s in publish["steps"]]
+check(wn_step and pnames.index("List what changed since the release") < pnames.index("Publish to the dev folder"), "the changes are listed before the publish")
+check("scripts/fast_release.py gather" in wn_step.get("run", "") and publish.get("env", {}).get("WHATS_NEW") == "whats-new.json",
+      "the list comes from fast_release.py gather into WHATS_NEW, which publish-supabase-dev.sh reads")
+check(wn_step.get("env", {}).get("GITHUB_TOKEN") == "${{ github.token }}" and "secrets." not in json.dumps(wn_step), "the list step uses only the run's own read-only token")
 
 # ---- nothing typed reaches a shell ---------------------------------------------------------------------------------------------------
 for name, st in {**bsteps, **psteps}.items():

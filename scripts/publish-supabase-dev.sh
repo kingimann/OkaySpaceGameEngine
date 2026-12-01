@@ -24,7 +24,8 @@
 #   dev/versions.json        the list of test builds with the size and SHA-256 of the seven programs (scripts/dev_index.py). The launcher
 #                            REFUSES a file with no checksum there, so the publish stops if one cannot be written or does not read back
 #   dev/versions.json.sig    ed25519 signature of that list (scripts/sign_index.py), made when OKAY_UPDATE_SIGNING_SEED is set
-#   dev/NOTES-DEV.txt        "Test build of <branch> (<sha>)", the note, and the base release: the launcher's "what's new" lines
+#   dev/NOTES-DEV.txt        "Test build of <branch> (<sha>)", the note, the base release and what changed since it (WHATS_NEW, grouped
+#                            New / Improved / Fixed): the launcher's "what's new" lines
 #   dev/DEV.txt              the newest test version, uploaded LAST (for people and scripts; the launcher trusts only the signed list)
 # It NEVER writes VERSION.txt, NOTES.txt, LTS.txt, NOTES-LTS.txt, versions.json, versions.json.sig or anything in v<ver>/ at the bucket root,
 # and it never creates or deletes the bucket; the one change it makes to the bucket is raising its file size limit (to the larger of MAX_MB
@@ -156,7 +157,10 @@ IDX=(python3 -I scripts/dev_index.py)
 
 # ---- The words and the checksums (no network, no key) -----------------------------------------------------------------------------
 # dev_index.py checks the branch, the commit and the note (and writes the notes); a bad one stops here, before anything is read or written.
-"${IDX[@]}" notes --version "$VER" --base "$BASE" --branch="$DEV_BRANCH" --sha="$DEV_SHA" --note="$DEV_NOTE" --changelog dist/CHANGELOG.txt --out "$T/NOTES-DEV.txt" ||
+# WHATS_NEW (optional): changes.json from `fast_release.py gather` (dev-build.yml), the PRs since the base release; listed New / Improved / Fixed.
+CHANGES=()
+[ -n "${WHATS_NEW:-}" ] && CHANGES=(--changes "$WHATS_NEW")
+"${IDX[@]}" notes --version "$VER" --base "$BASE" --branch="$DEV_BRANCH" --sha="$DEV_SHA" --note="$DEV_NOTE" ${CHANGES[@]+"${CHANGES[@]}"} --out "$T/NOTES-DEV.txt" ||
     die "the branch, the commit or the note was refused (see above)"
 TITLE="$(head -n1 "$T/NOTES-DEV.txt")"
 DATE="$(date -u +%F)"

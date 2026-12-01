@@ -7,11 +7,13 @@
 #include "IosBackend.hpp"
 #include "IosInfoPlist.hpp"
 #include "IosPackage.hpp"
+#include "okay/Core/ImageDecode.hpp"
 #include "okay/Platform/Mobile.hpp"
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -574,6 +576,49 @@ int main() {
         CHECK(PlanBundle(noGame).size() == 3 + AppIcons().size() && PlanBundle(noGame)[2].path == "OkaySpace");
         PackRequest both = noGame; both.gameDir = r.gameDir;
         CHECK(CheckRequest(both).size() == 1);
+        // The OkaySpace app's icons are the app logo (shared/AppIcon.hpp AppIconRgba), drawn at every size Apple asks for, opaque
+        // RGB PNGs (colour type 2: no alpha channel), named in the plist; its launch screen follows the dark interface style.
+        {
+            const std::vector<BundleFile> appFiles = PlanBundle(noGame);
+            const int sizes[] = {120, 152, 167, 180, 1024};
+            for (int px : sizes) {
+                const BundleFile* f = nullptr;
+                for (const BundleFile& b : appFiles) for (const AppIcon& ic : AppIcons()) if (ic.px == px && b.path == ic.file) f = &b;
+                CHECK(f != nullptr);
+                if (!f) continue;
+                CHECK(f->source.empty() && f->data.size() > 33 && f->data.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+                const unsigned char* h = (const unsigned char*)f->data.data();
+                const int w = (h[16] << 24) | (h[17] << 16) | (h[18] << 8) | h[19], ht = (h[20] << 24) | (h[21] << 16) | (h[22] << 8) | h[23];
+                CHECK(w == px && ht == px && h[25] == 2);   // the asked size, RGB with no alpha
+                DecodedImage img;
+                CHECK(DecodeImage(h, f->data.size(), img) && img.width == px && img.height == px);
+                if (img.width != px) continue;
+                // Not the plain colour: the corner is the navy tile, the planet's middle is sky blue.
+                const std::uint8_t* corner = &img.rgba[0];
+                const std::uint8_t* mid = &img.rgba[(((std::size_t)px * 33 / 64) * (std::size_t)px + (std::size_t)px * 27 / 64) * 4u];
+                CHECK(corner[2] > corner[0] && corner[2] < 90 && corner[3] == 255);
+                CHECK(mid[2] > 200 && mid[1] > 160 && mid[0] < mid[2]);
+                CHECK(img.rgba == AppIconRgba(px, true));   // the PNG holds exactly the drawing
+                if (px == 1024)
+                    if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) {   // a picture for a person (never committed)
+                        std::ofstream o(fs::path(shots) / "ios_app_icon_1024.png", std::ios::binary);
+                        o.write(f->data.data(), (std::streamsize)f->data.size());
+                    }
+            }
+            const std::string appPlist = MakeInfoPlist(noGame.settings, BundlePlistApp(noGame));
+            CHECK(Has(appPlist, "<key>CFBundleIconFiles</key>") && Has(appPlist, "<string>AppIcon60x60</string>"));
+            CHECK(Has(appPlist, "<string>AppIcon76x76</string>") && Has(appPlist, "<string>AppIcon83.5x83.5</string>"));
+            CHECK(Has(appPlist, "<key>UIUserInterfaceStyle</key>\n\t<string>Dark</string>"));
+            CHECK(!Has(plist, "UIUserInterfaceStyle"));   // a game keeps the system's light or dark choice
+            // A game keeps its own icon: the developer's picture for every size, or the plain colour when it gave none.
+            PackRequest own = r; own.iconPng = (tmp / "game" / "game.okayconfig").string();
+            int ownIcons = 0;
+            for (const BundleFile& b : PlanBundle(own)) if (b.path.compare(0, 7, "AppIcon") == 0) { ++ownIcons; CHECK(b.source == own.iconPng && b.data.empty()); }
+            CHECK(ownIcons == (int)AppIcons().size() && AppIcons().size() == 5);
+            for (const BundleFile& b : files)
+                for (const AppIcon& ic : AppIcons())
+                    if (b.path == ic.file) CHECK(b.data == PlainIconPng(ic.px, r.iconColor));
+        }
         // A plain icon: an opaque RGB PNG of the asked size (IHDR width / height big-endian at bytes 16..23, colour type 2).
         const std::string icon = PlainIconPng(120, "#336699");
         CHECK(icon.size() > 33 && (unsigned char)icon[18] == 0 && (unsigned char)icon[19] == 120 && (unsigned char)icon[23] == 120 && icon[25] == 2);

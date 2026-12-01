@@ -478,6 +478,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | call button does nothing | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
+| can another language run on the engine | [41.17](41-build-tools-infra.md#4117-engine-c-interface-and-the-rust-library) Engine C interface and the Rust library |
 | can the engine run on iPhone? | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
 | can we run without Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | can't join with an invite code | [17.8](17-launcher-platform.md#178-servers-page-discord-style-community-servers) Servers page (Discord-style community servers) |
@@ -705,6 +706,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
 | I want to test my game at 150 ms | [16.13](16-networking.md#1613-network-simulator-and-traffic-panel) Network simulator and traffic panel |
 | I want to type a task in the editor and have Claude do it | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
+| I want to write my game in Rust | [41.17](41-build-tools-infra.md#4117-engine-c-interface-and-the-rust-library) Engine C interface and the Rust library |
 | import fails | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | import loses a step | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | imported character is in a T-pose | [5.3](05-animation-ik.md#53-model-clip-player-and-locomotion) Model clip player and locomotion |

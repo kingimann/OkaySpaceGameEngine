@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1503) - the launcher Versions page and Verify files redesigned (claude/launcher-versions-2); OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit (the owner raised Supabase's upload limit to 500 MB on 2026-11-30); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; Versions page and Verify files reworked on `claude/launcher-versions-2` (not merged)
+Last updated: 2026-12-01 (after #1490) - #1490 merged: OkayInstaller stages 7 and 8 (long paths, a damaged journal, recovery of cut-off installs at launcher start); the launcher Versions page and Verify files redesigned on `claude/launcher-versions-2` (PR #1504, not merged); OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit (the owner raised Supabase's upload limit to 500 MB on 2026-11-30)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.

@@ -118,6 +118,7 @@ struct State {
     std::vector<ProjectStamp> projects;
     bool haveProjects = false;
     std::vector<std::pair<std::string, std::vector<std::string>>> releaseNotes;
+    std::uint64_t usage = 0;                            // bytes under Versions/ (DiskUsage)
     std::uint64_t freeBytes = 0;
     bool freeKnown = false;
     std::set<std::string> notesOpen;                    // available versions whose What's New is unfolded
@@ -213,6 +214,7 @@ void RefreshInstalled(const Host& h) {
     st.installed = ListInstalled(h.launcherDir);
     st.installedVersions.clear();
     for (const Installed& i : st.installed) st.installedVersions.push_back(i.version);
+    st.usage = DiskUsage(h.launcherDir);   // (the one disk-use helper: the Versions folder, scratch folders included)
     st.haveProjects = (bool)h.projects;
     if (h.projects) st.projects = h.projects();
     if (h.releaseNotes) st.releaseNotes = h.releaseNotes();
@@ -900,10 +902,8 @@ void DrawInstalled(const Host& h) {
     Settings& set = GlobalSettings();
     CardBegin(h, "##verinst", "INSTALLED NEXT TO THIS VERSION");
     // Disk use: what the versions next to this one take, and what is free on the drive.
-    std::uint64_t all = 0;
-    for (const Installed& i : st.installed) all += i.bytes;
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", DiskSummaryText(all, st.installed.size(), st.freeBytes, st.freeKnown).c_str());
+    ImGui::TextDisabled("%s", DiskSummaryText(st.usage, st.installed.size(), st.freeBytes, st.freeKnown).c_str());
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, okl::UiPx(4.0f)));
     if (st.installed.empty()) {

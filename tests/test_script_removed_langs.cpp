@@ -71,7 +71,8 @@ int main() {
         CHECK(lb->Source() == "class Script { void Update(float dt) {} }");
         std::string e;
         CHECK(!lb->LoadSource(lb->Source(), &e));
-        CHECK(e.find("line 1") != std::string::npos && e.find("derives from Script") != std::string::npos);
+        // the other engine's hook name is what is wrong on that line (OkayEngine API: OnUpdate)
+        CHECK(e.find("line 1") != std::string::npos && e.find("'Update' is not part of the OkayEngine API") != std::string::npos);
     }
     auto* lc = loaded.Find("CsGood") ? loaded.Find("CsGood")->GetComponent<ScriptComponent>() : nullptr;
     CHECK(lc != nullptr && lc->Language() == "cs" && lc->VM() != nullptr);
@@ -88,7 +89,7 @@ int main() {
     CHECK(rep.CountCode("script.compile") == 1);
     bool clear = false;
     for (const auto& i : rep.issues)
-        if (i.code == "script.compile" && i.message.find("derives from Script") != std::string::npos) clear = true;
+        if (i.code == "script.compile" && i.message.find("is not part of the OkayEngine API") != std::string::npos) clear = true;
     CHECK(clear);
 
     TEST_MAIN_RESULT();

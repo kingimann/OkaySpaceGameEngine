@@ -103,7 +103,7 @@ V ObjectsFromPrefab(GameObject* self, Args& a) {
     const std::string path = a[0].AsString();
     if (!ScriptAssetPathOk(path, "Okay.Objects.from_prefab")) throw ScriptApiError("'" + path + "' is not a file inside the game");
     std::string err;
-    GameObject* g = SceneSerializer::InstantiateFromFile(s, path, &err);
+    GameObject* g = SceneSerializer::InstantiateFromFile(s, SceneSerializer::GameFile(path), &err);
     if (!g) throw ScriptApiError("couldn't make an object from '" + path + "'" + (err.empty() ? "" : ": " + err));
     if (g->transform) g->transform->SetPosition(a[1].AsVec3());
     return Obj(g);

@@ -3,6 +3,7 @@
 // VisualScriptComponent for graphs, the scene's Scheduler, Net), so every language reaches the same ones.
 // Written for this engine from its own classes; no other engine's code.
 #include "OkayApiInternal.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Crafting.hpp"
 #include "okay/Components/Inventory.hpp"
@@ -330,7 +331,7 @@ namespace {
 std::string ScenePath(const V& v, const char* api) {
     const std::string p = v.AsString();
     if (!ScriptAssetPathOk(p, api)) throw ScriptApiError("'" + p + "' is not a scene file inside the game");
-    return p;
+    return SceneSerializer::GameFile(p);
 }
 int BeginLoad(GameObject* self, const std::string& path, bool additive, const Vec3& offset, const std::string& handler,
               GameObject* target) {

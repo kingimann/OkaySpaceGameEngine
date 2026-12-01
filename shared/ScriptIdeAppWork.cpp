@@ -11,6 +11,7 @@ namespace scriptide {
 
 namespace {
 constexpr std::size_t kReadPiece = 1024;   // one item of the read: 1 KB
+constexpr std::size_t kReadPerFrame = 256;  // at most 256 KB a frame, so a large file always shows its bar for a few frames
 }
 
 bool ScriptIdeApp::Impl::startIndex() {
@@ -108,7 +109,7 @@ void ScriptIdeApp::Impl::pumpWork(double budgetMs) {
 
     if (opening) {
         OpenWork& w = *opening;
-        if (w.read && w.read->Running()) w.read->Pump(budgetMs);
+        if (w.read && w.read->Running()) w.read->Pump(budgetMs, kReadPerFrame);
         else if (w.read && !w.warm) {   // read: the tab opens now, its colouring is worked out next
             w.read.reset();
             if (w.text.find('\0') != std::string::npos) {

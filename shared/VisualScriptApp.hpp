@@ -109,6 +109,9 @@ public:
     bool OpenFolder(const std::string& folder);
     /// Open a .okayvs file in a tab (or show its tab). False when it cannot be read (the tab then says so).
     bool OpenFile(const std::string& path);
+    /// Open a file the way the window's Open menu and a dropped file do: a large graph (largeGraphBytes) is built over
+    /// the next frames with its loading bar, and its tab appears when it is done. OpenFile opens it at once.
+    bool BeginOpenFile(const std::string& path);
     /// What the command line names: a folder opens as the folder, a file in a tab. False when it is neither.
     bool OpenPath(const std::string& path);
     /// A new tab: `starter` puts the Start and Update events on it, else it is empty.

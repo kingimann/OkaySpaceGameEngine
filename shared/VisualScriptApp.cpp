@@ -1035,6 +1035,12 @@ bool VisualScriptApp::OpenFolder(const std::string& folder) {
     return true;
 }
 bool VisualScriptApp::OpenFile(const std::string& path) { return m->openFile(path); }
+bool VisualScriptApp::BeginOpenFile(const std::string& path) {
+    m->inFrame = true;   // as a frame's Open does: a large graph is built by the next frames
+    const bool ok = m->openFile(path);
+    m->inFrame = false;
+    return ok;
+}
 bool VisualScriptApp::OpenPath(const std::string& path) {
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) return OpenFolder(path);

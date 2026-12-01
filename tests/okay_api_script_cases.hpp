@@ -119,7 +119,7 @@ return S
              CHECK(Has(g_logs, "hello from"));
              CHECK(Has(g_warns, "careful"));
              CHECK_NEAR(w.Num("hookDt"), kDt, 1e-5);              // the hook's dt is the frame's
-             CHECK_NEAR(w.Num("dt"), Time::DeltaTime(), 1e-6);   // Okay.Time.delta reads the engine clock
+             CHECK_NEAR(w.Num("dt"), kDt, 1e-5);   // Okay.Time.delta inside a hook is that hook's step (SetScriptDelta)
              CHECK(w.Num("frames") == 3.0f);
          }},
         // ---- objects

@@ -44,7 +44,7 @@ int main() {
         big += "var value" + std::to_string(i) + " = " + std::to_string(i) + " * 2 + 1   // line " + std::to_string(i + 1) + "\n";
     WriteFile(proj / "Assets/Scripts/Huge.okay", big);
     WriteFile(proj / "Assets/Scripts/Huge2.okay", big);
-    std::size_t lines = 0;
+    std::size_t lines = 1;   // the editor's lines: one more than the newlines (the empty line after the last one)
     for (char c : big) lines += c == '\n';
     // ---- many script files, a few with a mistake ----
     const int kFiles = 400;

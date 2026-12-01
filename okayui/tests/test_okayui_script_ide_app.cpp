@@ -32,9 +32,9 @@ static const char* kPlayer =
     "var speed = 6\n"
     "var health = 100\n"
     "\n"
-    "void Update() {\n"
-    "    var x = Input.GetAxis(\"Horizontal\")\n"
-    "    transform.Translate(x * speed * Time.deltaTime, 0, 0)\n"
+    "void on_update(float dt) {\n"
+    "    var x = Okay.Input.action_value(\"Move\")\n"
+    "    Okay.Transform.move_by(vec3(x * speed * dt, 0, 0))\n"
     "    if (health <= 0) {\n"
     "        print(\"game over\")\n"
     "    }\n"
@@ -44,7 +44,7 @@ static const char* kEnemy =
     "local Script = {}\n"
     "Script.health = 30\n"
     "\n"
-    "function Script:Update(dt)\n"
+    "function Script:on_update(dt)\n"
     "    self.health = self.health - dt\n"
     "    if self.health < 0 then\n"
     "        print(\"enemy down\")\n"
@@ -600,7 +600,7 @@ int main() {
         UI::Style().caretBlink = false;
         const fs::path nproj = dir / "Batch B";
         static const char* kUtil = "local Util = {}\nfunction Util.Clamp(x, a, b)\n    if x < a then return a end\n    return x\nend\nreturn Util\n";
-        static const char* kPlay = "local Util = require(\"Util\")\nlocal speed = 3\nfunction Update(dt)\n    speed = Util.Clamp(speed + dt, 0, 10)\n    print(speed)\nend\nreturn {}\n";
+        static const char* kPlay = "local Util = require(\"Util\")\nlocal speed = 3\nfunction on_update(dt)\n    speed = Util.Clamp(speed + dt, 0, 10)\n    print(speed)\nend\nreturn {}\n";
         WriteFile(nproj / "Assets/Scripts/Util.lua", kUtil);
         WriteFile(nproj / "Assets/Scripts/Player.lua", kPlay);
         WriteFile(nproj / "Assets/Scripts/Hud.lua", "local Util = require(\"Util\")\nreturn Util\n");
@@ -970,9 +970,9 @@ int main() {
 
         // Insert > API Command: Lua's bound names with their docs; a pick puts the call at the caret
         e->SetCaret(UI::CodePos{1, 0});
-        app.OpenPicker(8, "Debug.Log");
+        app.OpenPicker(8, "Okay.log");
         CHECK(!app.PickerRows().empty());
-        CHECK(app.PickRow(0) && e->Line(1).find("Debug.Log(") == 0);
+        CHECK(app.PickRow(0) && e->Line(1).find("Okay.log(") == 0);
         e->Undo();
         // Insert > Behaviour Template for an OkayScript document; the C# snippets and the quick reference
         si::DocumentSpec os;
@@ -1054,7 +1054,7 @@ int main() {
 
     // ---- Run without the editor: the script in a sandbox scene (Start and three frames); the compile error when it does not load ----
     {
-        const si::TestRunResult good = si::TestRunScript("lua", "local S = { speed = 2 }\nfunction S:Update(dt) self.speed = self.speed + dt end\nreturn S\n");
+        const si::TestRunResult good = si::TestRunScript("lua", "local S = { speed = 2 }\nfunction S:on_update(dt) self.speed = self.speed + dt end\nreturn S\n");
         CHECK(good.ok && good.message.find("Test run OK") == 0);
         const si::TestRunResult bad = si::TestRunScript("lua", kEnemy);   // the missing `end`
         CHECK(!bad.ok && bad.message.find("Compile error") == 0);

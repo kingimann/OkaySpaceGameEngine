@@ -1,6 +1,7 @@
 // OkayEngine script API bodies: Audio, Animation, UI, Camera (docs/scripting/okay_api.md).
 // Each calls the engine's own classes; written for this engine, no other engine's code.
 #include "OkayApiInternal.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Audio/AudioLoad.hpp"
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
@@ -37,7 +38,7 @@ AudioSource& SourceOf(GameObject* g, bool add) {
 void LoadClip(AudioSource& src, const std::string& path) {
     if (!ScriptAssetPathOk(path, "Okay.Audio")) throw ScriptApiError("'" + path + "' is not a file inside the game");
     std::string err;
-    const AudioAttach r = AttachAudioFile(src, path, &err);
+    const AudioAttach r = AttachAudioFile(src, SceneSerializer::GameFile(path), &err);
     if (!src.HasAudio()) throw ScriptApiError("couldn't load the sound '" + path + "'" + (err.empty() ? "" : ": " + err));
     (void)r;
     src.clipPath = path;

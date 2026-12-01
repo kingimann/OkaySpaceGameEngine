@@ -80,7 +80,7 @@ int main() {
     const int tabsBefore = app.TabCount();
 
     {   // ---- a large graph opens over frames ----
-        CHECK(app.OpenFile(big));
+        CHECK(app.BeginOpenFile(big));
         CHECK(app.TabCount() == tabsBefore);   // not yet: it is being built
         std::vector<std::size_t> nodes, wires;
         double worst = 0.0;
@@ -129,7 +129,7 @@ int main() {
     }
     {   // ---- cancelling a load opens nothing ----
         const int tabs = app.TabCount();
-        CHECK(app.OpenFile(big2));
+        CHECK(app.BeginOpenFile(big2));
         CHECK(app.PumpWork(0.0));
         const auto* l = Find(app.Work(), "Loading Big2.okayvs");
         CHECK(l && l->done == 1);

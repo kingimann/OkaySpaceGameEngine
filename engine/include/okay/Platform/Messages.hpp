@@ -11,6 +11,7 @@
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
 #include "okay/Platform/ChatDelivery.hpp"
+#include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
 #include <string>
 #include <vector>
 #include <map>
@@ -50,6 +51,7 @@ public:
     // the column is missing and the message is sent without it (remembered for the session).
     bool Send(const std::string& friendUid, const std::string& body, long replyTo = 0, const std::string& clientId = {}) {
         if (!acct_.IsLoggedIn() || friendUid.empty() || body.empty()) return false;
+        if (!textfilter::Default().Allowed(body)) { lastSendError_ = textfilter::RefusalText(); lastSend_ = {}; return false; }
         std::string j = "{\"recipient\":" + JStr(friendUid) + ",\"body\":" + JStr(body);
         if (replyTo > 0) j += ",\"reply_to\":" + std::to_string(replyTo);
         auto r = PostWithClientId("messages", j, clientId);
@@ -263,7 +265,7 @@ public:
 
     // Edit one of my own sent messages (RLS blocks editing others').
     bool Edit(long messageId, const std::string& body) {
-        if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty()) return false;
+        if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty() || !textfilter::Default().Allowed(body)) return false;
         return acct_.Db().From("messages").Eq("id", std::to_string(messageId)).Update("{\"body\":" + JStr(body) + ",\"edited\":true}").ok;
     }
 
@@ -552,6 +554,7 @@ public:
     // so the UI can show the author without a profiles join per row.
     bool SendGroup(long convoId, const std::string& body, long replyTo = 0, const std::string& clientId = {}) {
         if (!acct_.IsLoggedIn() || convoId <= 0 || body.empty()) return false;
+        if (!textfilter::Default().Allowed(body)) { lastSendError_ = textfilter::RefusalText(); lastSend_ = {}; return false; }
         std::string j = "{\"convo_id\":" + std::to_string(convoId) + ",\"body\":" + JStr(body) +
                         ",\"sender_name\":" + JStr(acct_.CurrentSession().username);
         if (replyTo > 0) j += ",\"reply_to\":" + std::to_string(replyTo);
@@ -561,7 +564,7 @@ public:
         return r.ok;
     }
     bool EditGroup(long messageId, const std::string& body) {
-        if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty()) return false;
+        if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty() || !textfilter::Default().Allowed(body)) return false;
         return acct_.Db().From("group_messages").Eq("id", std::to_string(messageId)).Update("{\"body\":" + JStr(body) + ",\"edited\":true}").ok;
     }
     bool DeleteGroup(long messageId) {

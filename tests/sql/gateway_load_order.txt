@@ -30,4 +30,9 @@ docs/sql/parties.sql
 docs/sql/public_names.sql
 docs/sql/reactions_privacy.sql
 docs/sql/reports.sql
+docs/sql/project_sync.sql
+docs/sql/test_sessions.sql
+docs/sql/notifications.sql
+docs/sql/avatars.sql
+docs/sql/workshop_platforms.sql
 docs/sql/gateway.sql

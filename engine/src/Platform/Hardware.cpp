@@ -30,7 +30,9 @@
 #else
 #  include <sys/stat.h>
 #  include <sys/statvfs.h>
-#  include <sys/sysmacros.h>
+#  if defined(__linux__)
+#    include <sys/sysmacros.h>   // major()/minor(): Linux only
+#  endif
 #  include <sys/utsname.h>
 #  include <dirent.h>
 #  include <unistd.h>

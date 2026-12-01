@@ -21,7 +21,7 @@
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
 #include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
-#include "okay/Backend/SupabaseRoutes.hpp"   // IsOwnPublicObjectUrl (avatars on our own server)
+#include "okay/Backend/SupabaseRoutes.hpp"   // IsServerPublicObjectUrl (avatars on our own server)
 #include <algorithm>
 #include <filesystem>
 #include <string>
@@ -125,7 +125,7 @@ public:
     /// Is `url` a picture in our own "avatars" bucket on `serverUrl`? (Any other address still works as an avatar; ours
     /// can be moderated and removed with the account.)
     static bool IsOwnAvatarUrl(const std::string& serverUrl, const std::string& url) {
-        return okay::backend::supabase::routes::IsOwnPublicObjectUrl(serverUrl, "avatars", url);
+        return okay::backend::supabase::routes::IsServerPublicObjectUrl(serverUrl, "avatars", url);
     }
     /// The content type of an avatar file by its ending ("image/png", "image/jpeg", "image/webp"), "" for anything else.
     static std::string AvatarContentType(const std::string& path) {

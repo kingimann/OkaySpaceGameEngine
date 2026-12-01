@@ -27,9 +27,11 @@
 #include "okay/Backend/Database.hpp"
 #include "okay/Backend/Storage.hpp"
 #include "okay/Core/Json.hpp"
+#include "okay/Core/StringUtil.hpp"                 // okay::str::Trim, SplitExact
 #include "okay/Platform/Account/AccountDetail.hpp"   // detail::Sha256Hex, WriteFileAtomic, RandomHex
 #include "okay/Scene/SceneMerge.hpp"                  // SceneMergeHook (only when called: then link the engine)
 #include "OfficialGame.hpp"                           // okayofficial::FileSha256, SafeRelPath, ResolveInside (shared/)
+#include "MemberModeration.hpp"                       // okay::modmember::LooksLikeUuid (shared/)
 
 #include <cstdint>
 #include <ctime>
@@ -219,13 +221,13 @@ public:
     std::string LinkedProject() const {
         std::ifstream f(StateDir() / "link.txt", std::ios::binary);
         std::string line;
-        while (std::getline(f, line)) if (line.rfind("project ", 0) == 0) return Trim(line.substr(8));
+        while (std::getline(f, line)) if (line.rfind("project ", 0) == 0) return okay::str::Trim(line.substr(8));
         return {};
     }
     /// Link this folder to a project on the server. A different project than before starts from an empty agreed list
     /// (so nothing is deleted on either side: files that differ become conflict copies).
     bool Link(const std::string& projectId) {
-        if (!IsUuid(projectId)) return false;
+        if (!okay::modmember::LooksLikeUuid(projectId)) return false;
         if (LinkedProject() != projectId) {
             std::error_code ec;
             fs::remove(StateDir() / "base.txt", ec);
@@ -323,30 +325,6 @@ private:
     std::string uid_;
     Options opt_;
 
-    static std::string Trim(std::string s) {
-        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
-        return s;
-    }
-    static bool IsUuid(const std::string& s) {
-        if (s.size() != 36) return false;
-        for (std::size_t i = 0; i < s.size(); ++i) {
-            const char c = s[i];
-            if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return false; }
-            else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
-        }
-        return true;
-    }
-    static std::vector<std::string> Tabs(const std::string& line) {
-        std::vector<std::string> out;
-        std::size_t a = 0;
-        for (;;) {
-            const std::size_t t = line.find('\t', a);
-            out.push_back(line.substr(a, t == std::string::npos ? std::string::npos : t - a));
-            if (t == std::string::npos) return out;
-            a = t + 1;
-        }
-    }
-
     // ---- the files in .okaysync/ ----------------------------------------------------------------------------------------
     // base.txt     "revision N", then "f <sha> <size> <path>" (tab separated): the list both sides last agreed on
     // hashes.txt   "h <mtime> <size> <sha> <path>": hashes by size and time, so unchanged files are not read again
@@ -358,9 +336,9 @@ private:
         std::ifstream f(StateDir() / "base.txt", std::ios::binary);
         std::string line;
         while (std::getline(f, line)) {
-            line = Trim(line);
+            line = okay::str::Trim(line);
             if (line.rfind("revision ", 0) == 0) { revision = std::atoll(line.c_str() + 9); continue; }
-            const auto c = Tabs(line);
+            const auto c = okay::str::SplitExact(line, '\t');
             if (c.size() == 4 && c[0] == "f") out[c[3]] = c[1];
         }
         return out;
@@ -376,7 +354,7 @@ private:
         std::ifstream f(StateDir() / "hashes.txt", std::ios::binary);
         std::string line;
         while (std::getline(f, line)) {
-            const auto c = Tabs(Trim(line));
+            const auto c = okay::str::SplitExact(okay::str::Trim(line), '\t');
             if (c.size() != 5 || c[0] != "h") continue;
             FileState s;
             s.mtime = std::atoll(c[1].c_str());
@@ -395,7 +373,7 @@ private:
         std::set<std::string> out;
         std::ifstream f(StateDir() / "pending.txt", std::ios::binary);
         std::string line;
-        while (std::getline(f, line)) { const auto c = Tabs(Trim(line)); if (c.size() == 2 && c[0] == "u") out.insert(c[1]); }
+        while (std::getline(f, line)) { const auto c = okay::str::SplitExact(okay::str::Trim(line), '\t'); if (c.size() == 2 && c[0] == "u") out.insert(c[1]); }
         return out;
     }
     /// Rewrite pending.txt: the waiting changes and the contents already uploaded.

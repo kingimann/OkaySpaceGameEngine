@@ -37,7 +37,7 @@ inline std::string StorageAuthenticated(const std::string& bucket, const std::st
 /// Is `url` a public object in `bucket` on our own server `serverUrl` ("<serverUrl>/storage/v1/object/public/<bucket>/<path>",
 /// path not empty)? No "..", no backslash, no spaces, quotes, angle brackets or control characters, and never when the
 /// server is unknown or not http(s). Pure. Workshop links (Workshop::IsOwnStorageUrl) and avatars (Friends::IsOwnAvatarUrl).
-inline bool IsOwnPublicObjectUrl(std::string serverUrl, const std::string& bucket, const std::string& url) {
+inline bool IsServerPublicObjectUrl(std::string serverUrl, const std::string& bucket, const std::string& url) {
     while (!serverUrl.empty() && serverUrl.back() == '/') serverUrl.pop_back();
     if (serverUrl.empty() || bucket.empty() || (serverUrl.rfind("https://", 0) != 0 && serverUrl.rfind("http://", 0) != 0)) return false;
     const std::string prefix = serverUrl + StoragePublic(bucket, "");

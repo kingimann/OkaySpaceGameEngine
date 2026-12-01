@@ -13,7 +13,7 @@
 > **Last checked:** 2026-11-29 (the rounds done, against the round 2 to 6 tests in `tests/CMakeLists.txt`; the planned files of rounds 7 on do not exist yet).
 >
 > **Mobile app server side (2026-12-01, branch `claude/mobile-backend`, not a numbered round):** Storage got `Read`, a signed-in
-> read of an object in a private bucket (`/storage/v1/object/authenticated/<bucket>/<path>`), and `routes::IsOwnPublicObjectUrl`
+> read of an object in a private bucket (`/storage/v1/object/authenticated/<bucket>/<path>`), and `routes::IsServerPublicObjectUrl`
 > (the workshop's link check, now shared with avatars). New clients on Database and Storage: project cloud sync, private test
 > sessions, server notifications, avatar upload and the workshop's platform field; their SQL is in `docs/sql/project_sync.sql`,
 > `test_sessions.sql`, `notifications.sql`, `avatars.sql` and `workshop_platforms.sql` (not deployed). See

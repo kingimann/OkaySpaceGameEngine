@@ -180,7 +180,7 @@ public:
         if (const okay::json::Value* k = v.Get("package_kind"); k && k->IsString() && !k->string.empty()) w.packageKind = k->string;
     }
     static bool IsOwnStorageUrl(const std::string& serverUrl, const std::string& url) {
-        return okay::backend::supabase::routes::IsOwnPublicObjectUrl(serverUrl, "workshop", url);
+        return okay::backend::supabase::routes::IsServerPublicObjectUrl(serverUrl, "workshop", url);
     }
 
     // Publish a new item. The author uuid defaults to auth.uid() server-side,

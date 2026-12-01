@@ -167,6 +167,10 @@ std::string run_wine(const std::string& exe, int* code, const std::string& args 
 }
 
 void check_program(Tally& tally, const std::string& root, const Program& program) {
+    // Round 47: OKAYMS_LINK_ONLY=text runs only the programs whose name holds that text (to look at one by hand; the
+    // suite leaves it unset and runs them all).
+    if (const char* only = std::getenv("OKAYMS_LINK_ONLY"))
+        if (*only != 0 && std::string(program.name).find(only) == std::string::npos) return;
     std::printf("link %s\n", program.name);
     const std::string cl = root + "/tools/okayms/build/okay-cl";
     const std::string dir = kDir;
@@ -394,6 +398,13 @@ int main(int argc, char** argv) {
             Program p{name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"};
             p.summary = std::string(t).find("bmp_writer") == std::string::npos;
             check_program(tally, root, p);
+        }
+        // Round 47: test_project_context_model, which Round 46's scan found differing: `Tidy(v)` with a using-directive
+        // in a block took the file's `Tidy(const std::vector<Item>&)` instead of the header's `Tidy(std::vector<Item>&)`
+        // ([over.ics.rank] 3.2.6; test_round47's less_cv_ref).
+        for (const char* t : {"project_context_model"}) {
+            const std::string name = std::string("link_") + t;
+            check_program(tally, root, {name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"});
         }
     }
     // The folder goes when every check passed; a failed run keeps its files for a look.

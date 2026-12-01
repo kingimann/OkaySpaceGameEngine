@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1503) - OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; automation round 3 (the AI Agent in the editor, `claude/automation-3`) under Being worked on now
+Last updated: 2026-12-01 (after #1506) - main's full run fixed (a key-shaped test value, okay-link's missing sources, Windows audio IDs for Visual Studio); OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; automation round 3 (the AI Agent in the editor, `claude/automation-3`) under Being worked on now
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -133,7 +133,7 @@ SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadma
 
 ## Known problems
 
-- **Main CI red:** the account-deletion check after the bans PR, `command_line_panel`, and the sanitizer job. Being fixed.
+- **Main CI red since #1503:** the account server check (a key-shaped test value), and two optional Windows jobs (OkayLink vs link.exe, the Visual Studio build). Fixed in the "main's full run" PR; green again once it merges.
 - No release since 2.904.0: 2.904.1 is on main but waits for a green main.
 - The editor and launcher have not been run on a Windows PC since the UI change (item 5).
 - Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.

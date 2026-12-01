@@ -105,7 +105,7 @@ def self_test():
     cases = [
         (b"\x00\x01key=" + service + b"\x00", 1, "a service-role JWT inside binary bytes"),
         (b"apikey: " + anon, 0, "the anon JWT may ship"),
-        (b"sb_publishable_VYrh0rGNcTNTJRe1CovsoA_sP9ia4yn", 0, "the publishable key may ship"),
+        (b"sb_publishable_" + b"D" * 32, 0, "the publishable key may ship"),
         (b"x sb_secret_" + b"A" * 30 + b" y", 1, "an sb_secret_ key"),
         (b"token sbp_" + b"0" * 40, 1, "a management token"),
         (b"okk_abcdefghijkl_" + b"Q" * 43, 1, "a gateway API key"),

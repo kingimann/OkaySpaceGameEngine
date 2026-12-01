@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1512) - phone services merged (Android and iOS HTTPS, saved sign-in in the Keystore and Keychain, notifications, links, #1512); Rust programs run on the engine, with a phone-first Rust front end for the launcher (#1510); the iOS app builds on GitHub macOS runners (branch `claude/ios-pipeline`, first runs not green yet); OkayCC round 43 and OkayMS round 47 merged (#1509)
+Last updated: 2026-12-01 (after #1511) - the iPhone app builds, packs and runs in Apple's iPhone simulator on GitHub's macOS runners (an unsigned .ipa for Sideloadly every run); the mobile app's server side merged (cloud sync, test sessions, notifications, avatars, a text filter; your SQL step is item 8, #1511); phone services merged (#1512); Rust programs run on the engine (#1510)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -50,6 +50,13 @@ when one is done and we take it off.
 8. **Later: an Apple developer account** (paid) for TestFlight and the App Store. Not needed for testing: the iOS test
    .ipa is unsigned and Sideloadly signs it with your free Apple ID ([ios.md](docs/platform/ios.md)).
 
+8. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
+   order: `docs/sql/project_sync.sql`, `docs/sql/test_sessions.sql`, `docs/sql/notifications.sql` (run it again after the
+   other two if you ran it first), `docs/sql/avatars.sql`, `docs/sql/workshop_platforms.sql`, then `docs/sql/gateway.sql`
+   again if OkayGateway is deployed (its audit knows the two new buckets). Then deploy `supabase/functions/delete-account`
+   again (it now also removes cloud projects, test sessions, notifications and the two new buckets' files). Push
+   notifications to a sleeping phone need Apple and Google push keys; not asked for yet.
+
 ## Works today (try it)
 
 Status words: "tested" means automated tests pass on Linux. **Windows unverified** means nobody has run it on a
@@ -96,6 +103,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
 | Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
 | OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
+| Mobile app server side: project cloud sync, private test sessions, server notifications, avatars, text filter | built and tested on Linux (fake server, local Postgres; #1511); no screen uses it yet; nothing deployed | your SQL step (item 8); the mobile app's screens; push needs APNs / FCM keys ([UNFINISHED.md](docs/status/UNFINISHED.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
@@ -103,7 +111,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayConsole (TV / controller home) with the launcher | on main, with (#1505): one copy of each program and the hand-off both ways, an Exit button and "Exit OkayConsole", one download queue, one notifications list, a lock on the shared files, the launcher's news; tested on Linux only | a run on Windows: Console mode, Exit, Alt+F4, a Get in one program seen in the other |
 | Rust on the engine (the Engine C interface, a Rust library, a Rust launcher app) | round 1 on branch `claude/rust-app-1` (not merged): a C interface over the engine, its Automation commands, OkayUI and the launcher's data; the Rust library `okay` (standard library only); the Rust launcher app (Home, Library with Play, Projects with Open, Versions with Verify files) on the C++ launcher's own code, not a second launcher; tested on Linux, the window seen under Xvfb | round 2: a Rust editor through the Automation commands; the phone apps (Android and iOS, native) build on it next; not run on Windows ([feature map 41.17](docs/feature_map/41-build-tools-infra.md)) |
 | Phone services (Android and iOS: HTTPS, saved sign-in, notifications, links, a GET cache) | merged (#1512): Android HTTPS through the phone's own HttpURLConnection, the saved sign-in sealed with an AndroidKeyStore key, notifications now / cancel, links; iOS on NSURLSession, the Keychain and UNUserNotificationCenter (also scheduled); a GET cache with ETag / 304 and a size cap. Tested on Linux with fakes; Android compiled and linked with the NDK and packed into a debug APK; iOS not compiled here | a run on a real phone (no emulator here); Android scheduled notifications need Java code (the app has none); the iOS compile on `claude/ios-pipeline` ([android.md](docs/platform/android.md), [ios.md](docs/platform/ios.md)) |
-| iOS app (a real installable iPhone app, your 2026-12-01 decision) | branch `claude/ios-pipeline`: the player builds as an iOS app on GitHub's macOS runners (workflow `ios-build`, by hand or on `claude/ios-*` pushes, not a required check), our own `okay-ipa` packs the test game into an unsigned .ipa, and the Simulator runs it with a screenshot; first macOS runs under way, not green yet | fix what Apple's compiler finds; then you install `OkaySpaceTest.ipa` from the run's artifacts with Sideloadly ([ios.md](docs/platform/ios.md)) |
+| iOS app (a real installable iPhone app, your 2026-12-01 decision) | branch `claude/ios-pipeline`: the player builds as an iOS app on GitHub's macOS runners (workflow `ios-build`, by hand or on `claude/ios-*` pushes, not a required check), our own `okay-ipa` packs the test game into an unsigned .ipa, and the Simulator runs it with a screenshot; green since 2026-12-01: both builds link, the Simulator run starts the test game and it is still running after 30 s (never run on a real iPhone) | the Rust app in place of the test game; you install `OkaySpaceTest.ipa` from the run's artifacts with Sideloadly ([ios.md](docs/platform/ios.md)) |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).

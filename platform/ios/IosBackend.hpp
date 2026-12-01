@@ -14,7 +14,8 @@
 //
 // Reports Kind() == Own (our own code). Windows have no OpenGL (iOS draws with Metal: rhi::CreateMetalDevice on the
 // layer NativeHandle() returns). No <thread>, no <mutex>: every Push* call comes from the main thread, the audio render
-// callback only touches the PullAudioDevice.
+// callback only touches the PullAudioDevice. The player owns its loop on the main thread and runs UIKit's run loop from
+// PollEvent / DelayMs through SetPump (app/IosMain.mm), so the Push* calls happen inside its PollEvent, never beside it.
 //
 // Written from Platform.hpp, docs/platform/platform_layer.md and Apple's UIKit documentation (UIResponder touch handling,
 // UIView safe area, UIPasteboard, UIApplication openURL: with UIApplicationOpenSettingsURLString,
@@ -170,12 +171,28 @@ public:
     void Shutdown() override { inited_ = false; }
     std::string LastError() const override { return err_; }
     std::unique_ptr<platform::Window> MakeWindow(const platform::WindowDesc&) override { return std::unique_ptr<platform::Window>(new IosWindow(this)); }
-    bool PollEvent(platform::Event& out) override { if (q_.empty()) return false; out = q_.front(); q_.pop_front(); return true; }
+    bool PollEvent(platform::Event& out) override {
+        if (q_.empty()) RunPump(0.0);   // a game that owns its loop (the player): UIKit's callbacks run here and push their events
+        if (q_.empty()) return false;
+        out = q_.front(); q_.pop_front(); return true;
+    }
+    void PumpEvents() override { RunPump(0.0); }
+    /// The player's frame cap waits here: the run loop runs for that long (touches, the display link), so the wait is not a spin.
+    void DelayMs(std::uint32_t ms) override { RunPump(ms / 1000.0); }
+
+    /// The run loop pump (app/IosMain.mm sets it): the player runs its own `while (running) frame();` on the main thread, inside
+    /// a run loop timer, and gives UIKit its turn from PollEvent / PumpEvents / DelayMs, as the Xbox backend pumps CoreDispatcher.
+    /// `seconds` 0 = run what is ready and return. Without a pump (the display-link games, the tests) nothing runs.
+    using PumpFn = void (*)(double seconds);
+    void SetPump(PumpFn f) { pump_ = f; }
+    int PumpCalls() const { return pumpCalls_; }
     bool HasPendingEvents() override { return !q_.empty(); }
     bool PushEvent(const platform::Event& e) override { q_.push_back(e); return true; }
     int TouchDeviceCount() override { return 1; }
-    void StartTextInput() override { textInput_ = true; host_->ShowKeyboard(true); }
-    void StopTextInput() override { textInput_ = false; host_->ShowKeyboard(false); }
+    // Typed characters arrive as TextInput while this is on; the on-screen keyboard is the services' SetKeyboardVisible
+    // (mobile::ShowKeyboard), as on Android: the player turns text input on at start, and a keyboard must not cover the game then.
+    void StartTextInput() override { textInput_ = true; }
+    void StopTextInput() override { textInput_ = false; }
     bool IsKeyDown(platform::Key k) override { const int i = (int)k; return i > 0 && i < platform::kKeyCount && keys_[(std::size_t)i]; }
     std::uint32_t MouseState(int* x, int* y) override { if (x) *x = mx_; if (y) *y = my_; return mouse_; }
     bool SetRelativeMouse(bool) override { return false; }
@@ -245,6 +262,12 @@ private:
 
     platform::Event Base(platform::EventType t) { platform::Event e; e.type = t; e.timestampMs = (std::uint32_t)TicksMs(); e.windowId = 1; return e; }
     void Push(platform::EventType t) { q_.push_back(Base(t)); }
+    void RunPump(double seconds) {
+        if (!pump_ || pumping_) return;   // never inside itself (a UIKit callback that polls)
+        pumping_ = true; ++pumpCalls_;
+        pump_(seconds);
+        pumping_ = false;
+    }
     /// Finger events go to the queue; the first finger down (while no other is) also drives the mouse and its left
     /// button, so UI written for a mouse works with one finger (the Xbox backend's rule).
     void Route(const std::vector<platform::Event>& ev) {
@@ -285,6 +308,9 @@ private:
     std::vector<bool> keys_ = std::vector<bool>((std::size_t)platform::kKeyCount, false);
     int mx_ = 0, my_ = 0, mouseFinger_ = -1;
     std::uint32_t mouse_ = 0;
+    PumpFn pump_ = nullptr;
+    bool pumping_ = false;
+    int pumpCalls_ = 0;
 };
 
 inline void* IosWindow::NativeHandle() const { return b_->host_->MetalLayer(); }

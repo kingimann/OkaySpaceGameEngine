@@ -4,7 +4,8 @@
 //
 // Written from Supabase's publicly documented HTTP routes for Storage (an object at /storage/v1/object/<bucket>/<path>, its
 // public read at /storage/v1/object/public/<bucket>/<path>, a listing at POST /storage/v1/object/list/<bucket>, a removal of
-// several objects at DELETE /storage/v1/object/<bucket>) and Edge Functions (POST /functions/v1/<name>). These routes are an
+// several objects at DELETE /storage/v1/object/<bucket>) and Edge Functions (POST /functions/v1/<name>; our own okay-gateway
+// function's /v1/ routes are under it). These routes are an
 // interface we call; no Supabase client library or source code is used.
 //
 // Paths and names are written as given: the caller encodes them (the programs always did; see okay/Backend/Storage.hpp).
@@ -31,5 +32,13 @@ inline std::string StoragePublic(const std::string& bucket, const std::string& p
 inline std::string StorageList(const std::string& bucket) { return StorageObjectRoot() + std::string("list/") + bucket; }
 /// An Edge Function: "/functions/v1/<name>".
 inline std::string Function(const std::string& name) { return "/functions/v1/" + name; }
+/// OkayGateway, our own API gateway function (docs/online/okay_gateway.md): "/functions/v1/okay-gateway/v1/<route>",
+/// for example Gateway("admin/users/ban").
+inline std::string Gateway(const std::string& route) { return Function("okay-gateway") + "/v1/" + route; }
+/// A 404 from Supabase itself (the gateway is not deployed on this server yet), not from the gateway: every answer the
+/// gateway gives to a refused request names it ("api":"okay-gateway").
+inline bool GatewayMissing(long status, const std::string& body) {
+    return status == 404 && body.find("okay-gateway") == std::string::npos;
+}
 
 } // namespace okay::backend::supabase::routes

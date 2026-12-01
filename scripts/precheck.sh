@@ -23,6 +23,7 @@
 #   1. conflict markers in the files the branch changes
 #   2. the branch does not merge cleanly with the base (merge main in first)
 #   3. branch_lint all: Windows thread includes (rule 21a), secrets, built programs or big binaries, duplicate code
+#   3a. a privileged secret in a folder that ships (scripts/check_shipped_secrets.py --source)
 #   4a. STATUS.md has no "Last updated" line, is over 200 lines or links to a missing file (scripts/check_status_page.py)
 #   4. the feature map pages are not valid (python3 scripts/gen_feature_map.py --validate: a sub-area without its
 #      What/Code/Status/Words lines, a bad System line, a part outside its sub-area; checks the working tree, so run it
@@ -108,6 +109,13 @@ behind=$(git rev-list --count "$head..$base")
 if python3 scripts/branch_lint.py all --base "$base" --head "$head" >/tmp/precheck_lint.$$ 2>&1; then ok "branch_lint all"
 else fail "branch_lint all:"; grep -E '::error|ERROR|FAIL' /tmp/precheck_lint.$$ | head -15 | sed 's/^/        /'; fi
 rm -f /tmp/precheck_lint.$$
+
+# 3a. no privileged secret (service-role key, management token, gateway key, private key) in the folders that ship
+#     (scripts/check_shipped_secrets.py; the Windows build runs it on the built folder too)
+if python3 -I scripts/check_shipped_secrets.py --self-test >/tmp/precheck_sec.$$ 2>&1 &&
+   python3 -I scripts/check_shipped_secrets.py --source >>/tmp/precheck_sec.$$ 2>&1; then ok "no privileged secrets in shipped sources"
+else fail "check_shipped_secrets.py:"; grep -E '::error|FAIL' /tmp/precheck_sec.$$ | head -10 | sed 's/^/        /'; fi
+rm -f /tmp/precheck_sec.$$
 
 # 3b. fixed IP-audit findings stay fixed (docs/status/provenance_audit.md, "Fixes")
 if python3 scripts/provenance_scan.py check >/tmp/precheck_prov.$$ 2>&1; then ok "provenance guards"

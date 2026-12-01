@@ -26,7 +26,7 @@
 // leaves the function.
 
 import { importSigningKey, KEY_BINDING, MAX_LIFETIME_SECONDS, signTicket } from "./ticket.ts";
-import { type BanAnswer, bannedBody, clientAddresses, parseHwParts } from "./bans.ts";
+import { type BanAnswer, bannedBody, checkBans, clientAddresses, parseHwParts } from "./bans.ts";
 
 const AUD = /^[A-Za-z0-9._:-]{1,64}$/; // a concrete server id ("*" tickets aren't issued here)
 const HW = /^[0-9a-f]{64}$/;            // engine/include/okay/AntiCheat/AntiCheatHardware.hpp's machine hash
@@ -60,32 +60,15 @@ async function userIdFor(accessToken: string): Promise<string | null> {
   return typeof user?.id === "string" ? user.id : null;
 }
 
-// Does this account, the machine it says it's on, or the address it calls from have an active anti-cheat ban?
-// The machine hash and device parts come from the player, so they're only hints: they can find a machine ban,
-// never hide an account or address ban. ac_ban_check (docs/sql/anticheat_bans.sql) answers with the kind, the
-// reason and the end; a project that hasn't run that file falls back to ac_is_banned (anticheat.sql: account and
-// machine hash only); a project with neither has nobody banned. Any other failure refuses the ticket.
+// The anti-cheat ban check (bans.ts checkBans, shared with okay-gateway) through the service role.
 async function banFor(sub: string, hw: string | null, parts: string[] | null, ips: string[]): Promise<BanAnswer> {
   const url = Deno.env.get("SUPABASE_URL"), key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!url || !key) throw new Error("Supabase environment is missing");
-  const call = (fn: string, body: unknown) => fetch(`${url}/rest/v1/rpc/${fn}`, {
+  return await checkBans((fn, body) => fetch(`${url}/rest/v1/rpc/${fn}`, {
     method: "POST",
     headers: { apikey: key, authorization: `Bearer ${key}`, "content-type": "application/json" },
     body: JSON.stringify(body),
-  });
-  const missing = async (r: Response) => r.status === 404 && (await r.json().catch(() => null))?.code === "PGRST202";
-  const r = await call("ac_ban_check", { p_user: sub, p_hw_hash: hw, p_hw_parts: parts, p_ips: ips });
-  if (r.ok) {
-    const a = await r.json();
-    return a && typeof a === "object" && a.banned === true ? a as BanAnswer : { banned: false };
-  }
-  if (!(await missing(r))) throw new Error(`ban lookup failed (${r.status})`);
-  const old = await call("ac_is_banned", { p_user: sub, p_hw_hash: hw });
-  if (!old.ok) {
-    if (await missing(old)) return { banned: false };
-    throw new Error(`ban lookup failed (${old.status})`);
-  }
-  return (await old.json()) === true ? { banned: true, kind: "account" } : { banned: false };
+  }), sub, hw, parts, ips);
 }
 
 // Record that this account used this machine (docs/sql/anticheat.sql ac_note_device): it feeds the admins' "linked accounts" view and

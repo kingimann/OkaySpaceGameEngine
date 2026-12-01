@@ -55,6 +55,9 @@ public:
     const std::string& InfoPath() const;
     /// Accept, read and answer what is ready; never waits. Returns how many lines were answered.
     int Poll(const Answer& answer);
+    /// Send one line to a client that is past the token (progress notifications and answers that come later, from
+    /// McpServer::Pump). False when there is no such client or its connection broke (it is closed at the next Poll).
+    bool Send(int connection, const std::string& line);
     /// Clients connected and past the token.
     int Clients() const;
     /// Told when a client's connection closes (its per-connection state can go).

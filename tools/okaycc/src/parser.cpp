@@ -949,8 +949,11 @@ private:
             noteEnumAlias(name);
             auto t = parseTypeName();
             expectP(";", ";");
-            if (bodyDepth_ == 0 && !classStack_.empty() && classStack_.back() && !classStack_.back()->tag.empty() && t)
-                memberTypes_[classStack_.back()->tag + "::" + name] = cloneType(*t);  // a member alias
+            // a member alias: in the class's own body, also when the class is a template instance made
+            // while a function body is being read (SetProperty<int>::Setter in main; Round 43)
+            if (!classStack_.empty() && classStack_.back() && !classStack_.back()->tag.empty() && t &&
+                !classBodyDepth_.empty() && bodyDepth_ == classBodyDepth_.back())
+                memberTypes_[classStack_.back()->tag + "::" + name] = cloneType(*t);
             addTypedef(name, std::move(t));
             return;
         }
@@ -1872,12 +1875,17 @@ private:
     }
 
     // A call to a constructor. The checker picks the overload from the arguments.
+    // rtl: the arguments were written in parentheses, T(a, b), and go last to first, as those of a
+    // written call (Expr::argsRtl; unspecified, [expr.call] p8, g++'s order on x86-64; Round 43). A braced
+    // list's go first to last ([dcl.init.list] p4).
     std::unique_ptr<Expr> ctorCall(const std::string& tag, std::unique_ptr<Expr> self,
-                                   std::vector<std::unique_ptr<Expr>> args, const Pos& p) {
+                                   std::vector<std::unique_ptr<Expr>> args, const Pos& p, bool rtl = false) {
         std::vector<std::unique_ptr<Expr>> all;
         all.push_back(std::move(self));
         for (auto& a : args) all.push_back(std::move(a));
-        return eCall(eName("\x01" "ctor:" + tag, p), std::move(all), p);
+        auto c = eCall(eName("\x01" "ctor:" + tag, p), std::move(all), p);
+        c->argsRtl = rtl;
+        return c;
     }
     // T{args} (ISO/IEC 14882 [expr.type.conv], [dcl.init.list]): a temporary. A class with a
     // constructor of its own takes the arguments as T(args). An aggregate runs its implicit
@@ -1940,6 +1948,9 @@ private:
         deletedMembers().insert(m);
     }
     std::vector<Type*> classStack_;  // classes whose body is being parsed, innermost last
+    // bodyDepth_ when each of classStack_'s bodies started: a class (a template instance) read while a
+    // function body is being read has its members at that depth, not at 0 (Round 43).
+    std::vector<int> classBodyDepth_;
     // An aggregate ([dcl.init.aggr] p1: no constructor of its own, no base, no virtual function)
     // whose construction runs code, that a braced list builds member by member in place. A class
     // still being defined, and one with an array member that has a default member initializer or
@@ -3836,9 +3847,14 @@ private:
         } markInline{extras_, inlineMark};
         struct ClassScope {
             std::vector<Type*>& v;
-            ~ClassScope() { v.pop_back(); }
-        } classScope{classStack_};
+            std::vector<int>& d;
+            ~ClassScope() {
+                v.pop_back();
+                d.pop_back();
+            }
+        } classScope{classStack_, classBodyDepth_};
         classStack_.push_back(nullptr);
+        classBodyDepth_.push_back(bodyDepth_);
         // A local class in a member function body sees the names of that function's class (its
         // static constants: Holder() : js(kAuto) in JobSystem::Global, [class.local] p1,
         // [basic.lookup.unqual] p8).
@@ -8504,7 +8520,8 @@ private:
         }
         const bool open = inProgress(tag);
         if ((cls->needCtor || open) && (haveCtorArgs || !hasInit)) {
-            out.push_back(sExpr(ctorCall(tag, eAddr(eName(name, p), p), std::move(ctorArgs), p), p));
+            // (haveCtorArgs: T x(a, b) or T x = T(a, b), written in parentheses: last to first, Round 43)
+            out.push_back(sExpr(ctorCall(tag, eAddr(eName(name, p), p), std::move(ctorArgs), p, haveCtorArgs), p));
         }
         if ((cls->needDtor || (open && !eh_)) && !dscopes_.empty()) {
             if (eh_) ehPushObject(out, eAddr(eName(name, p), p), tag, 0, p);
@@ -10607,9 +10624,11 @@ private:
                 cast->kids.push_back(eCall(eName("malloc", vp), std::move(a), vp));
                 return cast;
             }
+            bool parenList = false;  // new T(a, b): the arguments go last to first, as a written call's (Round 43)
             if (isP("(")) {
                 advance();
                 paren = true;
+                parenList = true;
                 if (!eatP(")")) {
                     args.push_back(argOrList());
                     while (eatP(",")) args.push_back(argOrList());
@@ -10682,7 +10701,7 @@ private:
                 auto comma = ex(Expr::Kind::Comma, at);
                 comma->kids.push_back(eAssign(eName(tmp, pos), std::move(e), pos));
                 if (cls && cls->needCtor && !podAgg) {
-                    comma->kids.push_back(ctorCall(tyName->tag, eName(tmp, pos), std::move(args), pos));
+                    comma->kids.push_back(ctorCall(tyName->tag, eName(tmp, pos), std::move(args), pos, parenList));
                 } else {
                     auto deref = ex(Expr::Kind::Unary, at);
                     deref->text = "*";
@@ -11099,7 +11118,7 @@ private:
                     comma->ival = 7;
                     comma->text = tmp;
                     comma->ty = cloneType(*tyName);
-                    comma->kids.push_back(ctorCall(tyName->tag, eAddr(eName(tmp, pos), pos), std::move(args), pos));
+                    comma->kids.push_back(ctorCall(tyName->tag, eAddr(eName(tmp, pos), pos), std::move(args), pos, true));
                     comma->kids.push_back(eName(tmp, pos));
                     return comma;
                 }
@@ -11233,6 +11252,32 @@ private:
                 advance();
                 return e;
             }
+            // An enumerator of a base class, named bare in a derived class ([class.member.lookup] p1,
+            // [basic.lookup.unqual] p7: the bases are searched before the namespace): `static constexpr
+            // Result Driver = Tap;` in `struct EnterHold : okay::TapHold` (VehicleControlScheme.hpp; Round 43).
+            if ((it == enums_.end() || !enumeratorVisible(cur().text)) && !nextIs("::") && !nextIs("(") &&
+                !isLocalName(cur().text)) {
+                std::vector<const Type*> scopes;  // the classes being read, innermost first (their bases are set)
+                for (auto c = classStack_.rbegin(); c != classStack_.rend(); ++c)
+                    if (*c && !(*c)->tag.empty()) scopes.push_back(*c);
+                if (bodyDepth_ > 0 && !bodyClass_.empty()) {
+                    auto st = structs_.find(bodyClass_);
+                    if (st != structs_.end() && st->second) scopes.push_back(st->second.get());
+                }
+                for (const Type* sc : scopes) {
+                    long ev = 0;
+                    bool found = false;
+                    if (!sc->base.empty()) found = enumInBases(sc->base, "::" + cur().text, ev);
+                    for (const Param& f : sc->params)
+                        if (!found && f.name.compare(0, 5, "__mb:") == 0)
+                            found = enumInBases(f.name.substr(5), "::" + cur().text, ev);
+                    if (!found) continue;
+                    auto e = ex(Expr::Kind::Int, cur());
+                    e->ival = static_cast<std::uint64_t>(ev);
+                    advance();
+                    return e;
+                }
+            }
 
             if (nextIs("::")) {
                 // A qualified enumerator: E::e, N::E::e, N::e.
@@ -11348,6 +11393,29 @@ private:
                 // Name<args>(...) with a class template: the instance, then a temporary of it.
                 std::size_t saved = i_;
                 instTd = instantiateClass(cur().text);
+                // Box<int>::Member(args) and Box<int>::Member{..} with Member a member type of the instance
+                // (a member alias or a nested class, [class.qual] p1, [expr.type.conv]): a temporary of that
+                // type, made as for Name(args) (Round 43; test_undo.cpp's SetProperty<int>::Setter(),
+                // test_random_wave4.cpp's ShuffleBag<int>::State{..}). Followed by '::' it stays a scope.
+                while (instTd->kind == Type::Kind::Struct && isP("::") && i_ + 2 < toks_.size() &&
+                       toks_[i_ + 1].kind == Tok::Ident && (isP(toks_[i_ + 2], "(") || isP(toks_[i_ + 2], "{"))) {
+                    const std::string q = instTd->tag + "::" + toks_[i_ + 1].text;
+                    auto mt = memberTypes_.find(q);
+                    auto st = structs_.find(q);
+                    std::unique_ptr<Type> member;
+                    if (mt != memberTypes_.end() && mt->second) member = typeRef(*mt->second);
+                    else if (st != structs_.end() && st->second) member = typeRef(*st->second);
+                    if (!member || member->kind != Type::Kind::Struct || member->tag.empty()) break;
+                    advance();
+                    advance();
+                    if (isP("{")) {
+                        Pos pos = here();
+                        auto list = parseInitializer();
+                        return braceTemp(*member, std::move(list->kids), pos);
+                    }
+                    instTd = std::move(member);  // T(args) below, with the '(' current
+                    break;
+                }
                 if (instTd->kind == Type::Kind::Struct && isP("::") && i_ + 1 < toks_.size() &&
                     toks_[i_ + 1].kind == Tok::Ident) {
                     // Box<int>::E::e, Box<int>::e: an enumerator of the instance or of a base of it.
@@ -11432,7 +11500,7 @@ private:
                     comma->ival = 7;  // a temporary: the checker destroys it unless it initializes an object
                     comma->text = tmp;
                     comma->ty = cloneType(*td);
-                    comma->kids.push_back(ctorCall(tag, eAddr(eName(tmp, pos), pos), std::move(args), pos));
+                    comma->kids.push_back(ctorCall(tag, eAddr(eName(tmp, pos), pos), std::move(args), pos, true));
                     comma->kids.push_back(eName(tmp, pos));
                     return comma;
                 }
@@ -12022,17 +12090,97 @@ static std::vector<Token> dropNothrow(const std::vector<Token>& in) {
 // friend") is a namespace-scope function ([class.friend] p6-p7): it is moved, as an inline
 // function, to just after the class's closing "};". (Name lookup differs from the standard's: the
 // moved function is found by ordinary lookup too, not only through its arguments' classes.)
+// A class template at namespace scope (Round 43): its template head, read from the tokens. `head` is the
+// parameter list without default arguments, `args` the class's own arguments (`Tag`, `N`, `Ts...`), so a
+// friend defined in it can be moved out as a function template over the same parameters.
+struct FriendTemplateHead {
+    std::string name;          // the class's name
+    std::vector<Token> head;   // template < ... > with the defaults left out
+    std::vector<Token> args;   // < Tag , N , Ts ... >
+};
+static bool readTemplateHead(const std::vector<Token>& in, std::size_t tmpl, std::size_t brace, FriendTemplateHead* out) {
+    std::size_t k = tmpl + 1;
+    if (k >= brace || !punct(in[k], "<")) return false;
+    Token mk = in[tmpl];
+    auto pun = [&mk](const char* text) {
+        Token p = mk;
+        p.kind = Tok::Punct;
+        p.text = text;
+        return p;
+    };
+    out->head.clear();
+    out->args.clear();
+    out->head.push_back(in[tmpl]);
+    out->head.push_back(pun("<"));
+    out->args.push_back(pun("<"));
+    int depth = 0;
+    std::vector<Token> param;
+    std::size_t close = 0;
+    auto finish = [&]() -> bool {
+        // one parameter: its tokens up to a '=' at depth 0; the name is its last name, `...` makes a pack
+        std::vector<Token> kept;
+        int d = 0;
+        for (const Token& p : param) {
+            if (d == 0 && punct(p, "=")) break;
+            if (punct(p, "<") || punct(p, "(")) ++d;
+            else if (punct(p, ">") || punct(p, ")")) --d;
+            kept.push_back(p);
+        }
+        if (kept.empty()) return false;
+        if (!kept.back().isName() || word(kept.back(), "class") || word(kept.back(), "typename")) return false;
+        bool pack = false;
+        for (const Token& p : kept) pack = pack || punct(p, "...");
+        if (out->head.size() > 2) out->head.push_back(pun(","));
+        for (const Token& p : kept) out->head.push_back(p);
+        if (out->args.size() > 1) out->args.push_back(pun(","));
+        out->args.push_back(kept.back());
+        if (pack) out->args.push_back(pun("..."));
+        param.clear();
+        return true;
+    };
+    for (++k; k < brace; ++k) {
+        const Token& t = in[k];
+        if (depth == 0 && (punct(t, ">") || punct(t, ">>"))) {
+            close = k;
+            break;
+        }
+        if (depth == 0 && punct(t, ",")) {
+            if (!finish()) return false;
+            continue;
+        }
+        if (punct(t, "<") || punct(t, "(")) ++depth;
+        else if (punct(t, ">") || punct(t, ")")) --depth;
+        else if (punct(t, ">>")) depth -= 2;
+        param.push_back(t);
+    }
+    if (close == 0 || !finish()) return false;
+    out->head.push_back(pun(">"));
+    out->args.push_back(pun(">"));
+    // template <...> class|struct Name { : nothing else (a partial specialization, a base list or a
+    // nested template head is left to the old path)
+    std::size_t c = close + 1;
+    if (c + 2 != brace && !(c + 2 < brace && (word(in[c + 2], "final") || punct(in[c + 2], ":")))) return false;
+    if (!(word(in[c], "class") || word(in[c], "struct")) || !in[c + 1].isName()) return false;
+    out->name = in[c + 1].text;
+    return true;
+}
+
 static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
-    // kinds of open braces: 'n' namespace or extern "C", 'c' class at namespace scope, 'C' a class
-    // in a template or another class, 'o' other
+    // kinds of open braces: 'n' namespace or extern "C", 'c' class at namespace scope, 'T' a class
+    // template at namespace scope (Round 43), 'C' a class in a template or another class, 'o' other
     std::vector<char> kinds;
     std::vector<std::vector<Token>> pending;  // per open class: the friend definitions to emit
+    std::vector<FriendTemplateHead> heads;    // per open brace: the template head of a 'T' class
     std::vector<Token> out;
     out.reserve(in.size());
     bool afterTemplate = false;  // "template <...>" seen before a class head
+    std::size_t templateAt = 0;  // where that "template" is
     for (std::size_t i = 0; i < in.size(); ++i) {
         const Token& t = in[i];
-        if (word(t, "template")) afterTemplate = true;
+        if (word(t, "template") && !afterTemplate) {
+            afterTemplate = true;
+            templateAt = i;
+        }
         if (punct(t, ";")) afterTemplate = false;
         if (punct(t, "{")) {
             char k = 'o';
@@ -12050,8 +12198,11 @@ static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
                 }
                 if (punct(in[b], ")") || punct(in[b], "=")) break;  // a function body or an initializer
             }
+            FriendTemplateHead head;
+            if (k == 'C' && nsScope && afterTemplate && readTemplateHead(in, templateAt, i, &head)) k = 'T';
             kinds.push_back(k);
             pending.emplace_back();
+            heads.push_back(std::move(head));
             afterTemplate = false;
             out.push_back(t);
             continue;
@@ -12061,14 +12212,22 @@ static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
             std::vector<Token> moved = std::move(pending.back());
             kinds.pop_back();
             pending.pop_back();
+            heads.pop_back();
             out.push_back(t);
-            if (k == 'c' && !moved.empty()) {
+            if ((k == 'c' || k == 'T') && !moved.empty()) {
                 if (i + 1 < in.size() && punct(in[i + 1], ";")) out.push_back(in[++i]);
                 for (const Token& m : moved) out.push_back(m);
             }
             continue;
         }
-        if (word(t, "friend") && !kinds.empty() && (kinds.back() == 'c' || kinds.back() == 'C')) {
+        if (word(t, "friend") && !kinds.empty() && (kinds.back() == 'c' || kinds.back() == 'C' || kinds.back() == 'T')) {
+            // `constexpr friend` and `inline friend` ([dcl.spec] p1: specifiers in any order; Round 43): the
+            // specifiers written before the word go with the declaration
+            std::vector<Token> specs;
+            while (!out.empty() && (word(out.back(), "constexpr") || word(out.back(), "inline"))) {
+                specs.insert(specs.begin(), out.back());
+                out.pop_back();
+            }
             // the declaration: up to ';' at depth 0, or a body's closing '}'
             std::size_t j = i + 1;
             int paren = 0;
@@ -12088,6 +12247,7 @@ static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
                 }
             }
             if (j >= in.size()) {
+                for (const Token& x : specs) out.push_back(x);
                 out.push_back(t);
                 continue;
             }
@@ -12095,7 +12255,37 @@ static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
                 i = j;  // dropped with its ';'
                 continue;
             }
+            std::vector<Token> moreSpecs;  // after the moved friend's `inline`
+            for (const Token& x : specs)
+                if (!word(x, "inline")) moreSpecs.push_back(x);
+            if (kinds.back() == 'T') {
+                // A friend defined in a class template at namespace scope ([class.friend] p6-p7, [temp.inst]
+                // p3: one function per instance of the class). It is moved out as a function template over the
+                // class's parameters, the class's own name in it written with its arguments (the injected
+                // class name, [temp.local] p1), so each call deduces the instance from its arguments. Own
+                // simplification: a friend whose parameters do not name the class cannot be called.
+                const FriendTemplateHead& h = heads.back();
+                std::vector<Token>& dst = pending.back();
+                for (const Token& x : h.head) dst.push_back(x);
+                Token inl = t;
+                inl.text = "inline";
+                inl.kind = isKeywordSpelling("inline") ? Tok::Keyword : Tok::Ident;
+                dst.push_back(inl);
+                for (const Token& x : moreSpecs) dst.push_back(x);
+                for (std::size_t k = i + 1; k <= j; ++k) {
+                    const Token& x = in[k];
+                    const bool own = x.isName() && x.text == h.name && !(k + 1 <= j && punct(in[k + 1], "<")) &&
+                                     !(k > 0 && (punct(in[k - 1], "::") || punct(in[k - 1], ".") || punct(in[k - 1], "->") ||
+                                                 punct(in[k - 1], "~")));
+                    dst.push_back(x);
+                    if (own)
+                        for (const Token& a : h.args) dst.push_back(a);
+                }
+                i = j;
+                continue;
+            }
             if (kinds.back() != 'c') {
+                for (const Token& x : specs) out.push_back(x);
                 out.push_back(t);  // (in a template or a nested class: left as it is)
                 continue;
             }
@@ -12103,6 +12293,7 @@ static std::vector<Token> hoistFriends(const std::vector<Token>& in) {
             inl.text = "inline";
             inl.kind = isKeywordSpelling("inline") ? Tok::Keyword : Tok::Ident;
             pending.back().push_back(inl);
+            for (const Token& x : moreSpecs) pending.back().push_back(x);
             for (std::size_t k = i + 1; k <= j; ++k) pending.back().push_back(in[k]);
             i = j;
             continue;

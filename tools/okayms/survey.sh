@@ -1,9 +1,10 @@
 #!/bin/sh
 # Survey: how many engine/src/**/*.cpp files okay-cl compiles to an object, and where the others stop first.
 # Usage, from anywhere: tools/okayms/survey.sh [okay-cl binary]
-# The command per file (Round 28; Rounds 23 to 27 had no okayscript/include):
-#   okay-cl /c <file> /I engine/include /I engine/src /I shared /I okayscript/include /I tools/okayms/stdinc
-# okayscript/include is the include folder CMake gives the engine through its okayscript_lang library.
+# The command per file (Round 47; Rounds 23 to 27 had no okayscript/include, Rounds 28 to 46 no okayinput/include):
+#   okay-cl /c <file> /I engine/include /I engine/src /I shared /I okayinput/include /I okayscript/include /I tools/okayms/stdinc
+# okayscript/include and okayinput/include are the include folders CMake gives the engine through its okayscript_lang and
+# okayinput libraries (the input code moved to okayinput/ on main, #1494: 36 engine files include okay/Input/...).
 # A file counts only when okay-cl exits 0 and writes the object; each file has a 300-second limit (SURVEY_LIMIT).
 # Two files are compiled at a time (SURVEY_JOBS; the machine is shared). Results go to $SURVEY_OUT (default
 # /tmp/okayms-survey): ok.txt (the files that compile), errors.txt (file<TAB>first error), and the summary is printed.
@@ -50,7 +51,7 @@ list_files | xargs -P "$JOBS" -I{} sh -c '
   obj="$OUT/obj/$(echo "$f" | tr / _).obj"
   rm -f "$obj"
   # shellcheck disable=SC2086
-  msg=$(timeout "$LIMIT" "$CL" /c "$f" /Fo"$obj" /I engine/include /I engine/src /I shared /I okayscript/include /I tools/okayms/stdinc $FLAGS 2>&1)
+  msg=$(timeout "$LIMIT" "$CL" /c "$f" /Fo"$obj" /I engine/include /I engine/src /I shared /I okayinput/include /I okayscript/include /I tools/okayms/stdinc $FLAGS 2>&1)
   rc=$?
   if [ "$rc" -eq 0 ] && [ -f "$obj" ]; then
     echo "$f" >> "$OUT/ok.txt"

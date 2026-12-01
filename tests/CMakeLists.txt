@@ -6031,3 +6031,15 @@ add_executable(test_scripting_examples test_scripting_examples.cpp)
 target_link_libraries(test_scripting_examples PRIVATE okay::engine)
 target_compile_definitions(test_scripting_examples PRIVATE OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 add_test(NAME scripting_examples COMMAND test_scripting_examples)
+
+# Engine C interface (okay/CApi/okay.h, engine/src/CApi, feature map 41.17): every call through the C header, the header
+# compiled as C, the engine headless, Automation by name with JSON, and the launcher's data on a temporary folder.
+if(TARGET okay_c)
+    add_executable(test_capi test_capi.cpp test_capi_header.c)
+    target_link_libraries(test_capi PRIVATE okay_c)
+    target_include_directories(test_capi PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/tests)
+    target_compile_definitions(test_capi PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    set_source_files_properties(test_capi_header.c PROPERTIES LANGUAGE C)
+    set_property(TARGET test_capi PROPERTY C_STANDARD 11)
+    add_test(NAME capi COMMAND test_capi)
+endif()

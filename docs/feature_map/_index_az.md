@@ -5,6 +5,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 
 **A**
 
+- A window-mode host at the screen's pixels (40.13.6)
 - A* (9.3)
 - A* grid (9.3)
 - A2S (16.4)

@@ -178,8 +178,8 @@ int main() {
         CHECK(!Game::Paused());
 
         Typed t("    public bool held; public bool popped;\n"
-                "    public void Open() { push_pause(\"menu\"); held = is_paused_by(\"menu\"); }\n"
-                "    public void Close() { popped = pop_pause(\"menu\"); held = is_paused_by(\"menu\"); }\n");
+                "    public void Open() { Time.PushPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n"
+                "    public void Close() { popped = Time.PopPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n");
         CHECK(t.ok);
         Game::PushPause("cutscene");
         t.sc->VM()->CallEvent("Open");
@@ -236,11 +236,11 @@ int main() {
             "    public float st; public float sut; public int sfc; public float udt; public float ut; public float fps;\n"
             "    public bool paused; public int hitches; public float tm;\n"
             "    void on_update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
-            "                    udt = Okay.Time.real_delta(); ut = Time.unscaledTime; fps = Time.fps; paused = Time.paused;\n"
-            "                    hitches = Time.hitchCount; tm = Okay.Time.since_start(); }\n"
-            "    public void Hit() { Okay.Time.hit_stop(0.2, 0.0); }\n"
-            "    public void Slow() { slow_motion(0.25, 3.0); }\n"
-            "    public void Ramp() { ramp_timescale(0.5, 2.0); }\n";
+            "                    udt = Time.unscaledDeltaTime; ut = Time.unscaledTime; fps = Time.fps; paused = Time.paused;\n"
+            "                    hitches = Time.hitchCount; tm = Time.time; }\n"
+            "    public void Hit() { Time.HitStop(0.2, 0.0); }\n"
+            "    public void Slow() { Time.SlowMotion(0.25, 3.0); }\n"
+            "    public void Ramp() { Time.RampTimeScale(0.5, 2.0); }\n";
         NextScriptVM vm;
         const auto diags = vm.ValidateAll("class T : Behaviour {\n" + src + "\n}\n");
         int errors = 0;
@@ -288,10 +288,11 @@ int main() {
         Time::CancelRamp();
     }
 
+    // (The typed language keeps the typed table's Time members; the OkayEngine API's names are OkayScript's, Lua's, JS's and C#'s.)
     // ---- the binding table lists them (this is what the visual-script nodes and docs/engine_api.md are generated from) --------
     {
-        for (const char* n : {"Time.sessionTime", "Time.sessionUnscaledTime", "Time.sessionFrameCount", "Okay.Time.real_delta()", "Time.unscaledTime",
-                              "Time.fps", "Time.hitchCount", "Time.paused", "Okay.Time.since_start()", "Time.HitStop/2", "Time.SlowMotion/2", "Time.RampTimeScale/2", "Time.PushPause/1", "Time.PopPause/1", "Time.IsPausedBy/1"}) {
+        for (const char* n : {"Time.sessionTime", "Time.sessionUnscaledTime", "Time.sessionFrameCount", "Time.unscaledDeltaTime", "Time.unscaledTime",
+                              "Time.fps", "Time.hitchCount", "Time.paused", "Time.time", "Time.HitStop/2", "Time.SlowMotion/2", "Time.RampTimeScale/2", "Time.PushPause/1", "Time.PopPause/1", "Time.IsPausedBy/1"}) {
             const vs::VsApiEntry* e = vs::VsApiFind(n);
             CHECK(e != nullptr);
             if (!e) std::printf("  no node %s\n", n);

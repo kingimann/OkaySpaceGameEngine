@@ -106,11 +106,13 @@ int main() {
         FakeTarget t; t.prog = Program(); t.Run("Assets/Scripts/Fake.okay");
         CHECK(stops == std::vector<int>({2, 3}));   // 10 and 11 are deeper: stepped over
         stops.clear();
+        d.RequestStep(dbg::Step::None);   // the step asked for at the last stop would carry into the next run
         next = dbg::Step::Into;
         FakeTarget t2; t2.prog = Program(); t2.Run("Assets/Scripts/Fake.okay");
         CHECK(stops == std::vector<int>({2, 10, 11, 3}));
         d.ClearBreakpoints();
         stops.clear();
+        d.RequestStep(dbg::Step::None);
         d.SetBreakpoint("Assets/Scripts/Fake.okay", 10, true);
         next = dbg::Step::Out;
         FakeTarget t3; t3.prog = Program(); t3.Run("Assets/Scripts/Fake.okay");
@@ -173,7 +175,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Hero");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         sc->SetPath("Assets/Scripts/Hero.okay");
-        sc->LoadSource("void Update() { var a = 1 }");
+        sc->LoadSource("void on_update() { var a = 1 }");
         CHECK(sc->DebugFile() == "Assets/Scripts/Hero.okay");
         ScriptComponent* inl = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(inl->DebugFile() == "scene:" + go->Guid() + "/1");   // the second Script component of the object, as the Script Editor keys it
@@ -188,9 +190,9 @@ int main() {
             "var count = 0\n"
             "var speed = 2\n"
             "var label = \"one\"\n"
-            "void Update(float dt) {\n"
+            "void on_update(float dt) {\n"
             "    count = count + 1\n"
-            "    transform.Translate(speed * dt, 0, 0)\n"
+            "    Okay.Transform.move_by(vec3(speed * dt, 0, 0))\n"
             "}\n";
         std::string err;
         CHECK(sc->LoadSource(v1, &err));
@@ -204,9 +206,9 @@ int main() {
             "var speed = 2\n"
             "var label = 7\n"
             "var extra = 3\n"
-            "void Update(float dt) {\n"
+            "void on_update(float dt) {\n"
             "    count = count + 10\n"
-            "    transform.Translate(speed * 2 * dt, 0, 0)\n"
+            "    Okay.Transform.move_by(vec3(speed * 2 * dt, 0, 0))\n"
             "}\n";
         HotReloadResult r;
         CHECK(sc->HotSwap(v2, &r));
@@ -224,7 +226,7 @@ int main() {
         CHECK_NEAR(go->transform->localPosition.x, 3.0f, 0.01f);   // 1 + 5 * 0.4: the object went on from where it was
         // v3 does not compile: the old version keeps running
         HotReloadResult bad;
-        CHECK(!sc->HotSwap("var count = \nvoid Update( {", &bad));
+        CHECK(!sc->HotSwap("var count = \nvoid on_update( {", &bad));
         CHECK(!bad.ok && !bad.error.empty());
         scene.Update(0.1f);
         CHECK(sc->VM()->GetGlobal("count").AsFloat() == 65.0f);
@@ -237,7 +239,7 @@ int main() {
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
         const fs::path file = dir / "Spin.okay";
-        { std::ofstream(file) << "var turns = 0\nvoid Update(float dt) { turns = turns + 1 }\n"; }
+        { std::ofstream(file) << "var turns = 0\nvoid on_update(float dt) { turns = turns + 1 }\n"; }
         Scene scene("Watch");
         GameObject* go = scene.CreateGameObject("Spinner");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
@@ -247,14 +249,14 @@ int main() {
         scene.Start();
         for (int i = 0; i < 3; ++i) scene.Update(0.1f);
         CHECK(sc->VM()->GetGlobal("turns").AsFloat() == 3.0f);
-        { std::ofstream(file) << "var turns = 0\nvoid Update(float dt) { turns = turns + 100 }\n"; }
+        { std::ofstream(file) << "var turns = 0\nvoid on_update(float dt) { turns = turns + 100 }\n"; }
         fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(5));   // a later time, whatever the clock's grain
         for (int i = 0; i < 3; ++i) scene.Update(0.1f);   // the watch looks within 0.2 s and swaps the saved version in
         const float turns = sc->VM()->GetGlobal("turns").AsFloat();
         CHECK(turns > 100.0f && turns < 400.0f);   // kept its 3+ turns, then counts by 100
         CHECK(sc->Source().find("+ 100") != std::string::npos);
         // ReloadFile: what the editor calls when the Script Editor saves during Play
-        const auto results = hotreload::ReloadFile(scene, file.u8string(), "var turns = 0\nvoid Update(float dt) { turns = turns - 1 }\n");
+        const auto results = hotreload::ReloadFile(scene, file.u8string(), "var turns = 0\nvoid on_update(float dt) { turns = turns - 1 }\n");
         CHECK(results.size() == 1 && results[0].ok);
         const float before = sc->VM()->GetGlobal("turns").AsFloat();
         scene.Update(0.1f);

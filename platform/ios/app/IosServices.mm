@@ -41,6 +41,7 @@
 #include "IosAppleGlue.h"
 #include "okay/Platform/Account/AccountDetail.hpp"   // PlatformSecretStore
 #include "okay/Platform/NativeHttp.hpp"              // PlatformClient, RequestOptions, ExResult
+#include "okay/Platform/OwnHttp.hpp"                 // ParseHeaderLine (the pure part of our own client)
 
 #include <sys/utsname.h>
 
@@ -616,14 +617,10 @@ okay::http::ExResult HttpRequestEx(const std::string& method, const std::string&
     req.HTTPShouldHandleCookies = NO;
     bool hasEncoding = false;
     for (const std::string& raw : headers) {
-        const std::string line = okay::http::CleanHeaderLine(raw);
-        const size_t colon = line.find(':');
-        if (colon == std::string::npos || colon == 0) continue;
-        std::string name = line.substr(0, colon), value = line.substr(colon + 1);
-        while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
-        while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.erase(0, 1);
-        if ([NS(name) caseInsensitiveCompare:@"Accept-Encoding"] == NSOrderedSame) hasEncoding = true;
-        [req addValue:NS(value) forHTTPHeaderField:NS(name)];
+        okay::ownhttp::Header h;   // the own client's strict split: a token name, a value with no control characters
+        if (!okay::ownhttp::ParseHeaderLine(okay::http::CleanHeaderLine(raw), h)) continue;
+        if ([NS(h.name) caseInsensitiveCompare:@"Accept-Encoding"] == NSOrderedSame) hasEncoding = true;
+        [req addValue:NS(h.value) forHTTPHeaderField:NS(h.name)];
     }
     const bool toFile = !outFile.empty() && method != "HEAD";
     if (toFile && !hasEncoding) [req setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];   // byte ranges of the file itself

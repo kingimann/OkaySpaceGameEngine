@@ -65,12 +65,12 @@ void RememberVm();
 /// Clear a pending Java exception. True when there was one; `what` gets "ClassName: message".
 bool TakeException(JNIEnv* e, std::string* what = nullptr, std::string* className = nullptr);
 /// A Java String from real UTF-8 (NewStringUTF wants modified UTF-8, which breaks emoji): new String(bytes, "UTF-8").
-jstring NewStringUtf8(JNIEnv* e, const std::string& s);
+jstring JavaString(JNIEnv* e, const std::string& s);
 /// A Java String as real UTF-8 (String.getBytes("UTF-8")).
 std::string StringUtf8(JNIEnv* e, jstring s);
-/// Java byte[] <-> bytes.
-jbyteArray NewBytes(JNIEnv* e, const std::string& bytes);
-std::string Bytes(JNIEnv* e, jbyteArray a);
+/// Java byte[] from bytes, and bytes from a Java byte[].
+jbyteArray JavaBytes(JNIEnv* e, const std::string& bytes);
+std::string BytesOf(JNIEnv* e, jbyteArray a);
 
 /// okay::account::detail::PlatformSecretStore's functions: AES-256-GCM with a key that lives in the AndroidKeyStore
 /// (KeyGenerator "AES" / "AndroidKeyStore", KeyGenParameterSpec PURPOSE_ENCRYPT | PURPOSE_DECRYPT, GCM, NoPadding; made on the

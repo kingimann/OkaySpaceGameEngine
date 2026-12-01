@@ -15,6 +15,7 @@
 #include "AndroidJni.hpp"
 #include "AndroidApp.hpp"
 #include "../AndroidDevice.hpp"
+#include "okay/Core/StringId.hpp"   // StringId::HashOf (a notification's request code)
 #include <atomic>
 #include <jni.h>
 
@@ -657,14 +658,14 @@ bool TakeException(JNIEnv* e, std::string* what, std::string* className) {
     return true;
 }
 
-jbyteArray NewBytes(JNIEnv* e, const std::string& bytes) {
+jbyteArray JavaBytes(JNIEnv* e, const std::string& bytes) {
     jbyteArray a = e->NewByteArray((jsize)bytes.size());
     if (!a) { e->ExceptionClear(); return nullptr; }
     if (!bytes.empty()) e->SetByteArrayRegion(a, 0, (jsize)bytes.size(), reinterpret_cast<const jbyte*>(bytes.data()));
     return a;
 }
 
-std::string Bytes(JNIEnv* e, jbyteArray a) {
+std::string BytesOf(JNIEnv* e, jbyteArray a) {
     std::string out;
     if (!a) return out;
     const jsize n = e->GetArrayLength(a);
@@ -673,13 +674,13 @@ std::string Bytes(JNIEnv* e, jbyteArray a) {
     return out;
 }
 
-jstring NewStringUtf8(JNIEnv* e, const std::string& s) {
+jstring JavaString(JNIEnv* e, const std::string& s) {
     jclass sc = e->FindClass("java/lang/String");
     if (!sc) { e->ExceptionClear(); return nullptr; }
     jmethodID ctor = e->GetMethodID(sc, "<init>", "([BLjava/lang/String;)V");
     jstring out = nullptr;
     if (ctor && !e->ExceptionCheck()) {
-        jbyteArray b = NewBytes(e, s);
+        jbyteArray b = JavaBytes(e, s);
         jstring cs = e->NewStringUTF("UTF-8");
         if (b && cs) out = (jstring)e->NewObject(sc, ctor, b, cs);
         if (e->ExceptionCheck()) { e->ExceptionClear(); out = nullptr; }
@@ -698,7 +699,7 @@ std::string StringUtf8(JNIEnv* e, jstring s) {
     if (gb && !e->ExceptionCheck()) {
         jstring cs = e->NewStringUTF("UTF-8");
         jbyteArray b = (jbyteArray)e->CallObjectMethod(s, gb, cs);
-        if (e->ExceptionCheck()) e->ExceptionClear(); else { out = Bytes(e, b); }
+        if (e->ExceptionCheck()) e->ExceptionClear(); else { out = BytesOf(e, b); }
         if (b) e->DeleteLocalRef(b);
         if (cs) e->DeleteLocalRef(cs);
     } else e->ExceptionClear();
@@ -798,7 +799,7 @@ jobject KeystoreKey(JNIEnv* e, bool create) {
     return key;
 }
 
-jobject NewCipher(JNIEnv* e) {
+jobject AesGcmCipher(JNIEnv* e) {
     jclass cc = Class(e, "javax/crypto/Cipher");
     jmethodID get = StaticMethod(e, cc, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;");
     if (!get) return nullptr;
@@ -813,11 +814,11 @@ bool AadAndFinal(JNIEnv* e, jobject cipher, const std::string& in, std::string& 
     jmethodID aad = Method(e, cc, "updateAAD", "([B)V");
     jmethodID fin = Method(e, cc, "doFinal", "([B)[B");
     if (!aad || !fin) return false;
-    e->CallVoidMethod(cipher, aad, NewBytes(e, std::string(kAad, sizeof(kAad) - 1)));
+    e->CallVoidMethod(cipher, aad, JavaBytes(e, std::string(kAad, sizeof(kAad) - 1)));
     if (TakeException(e)) return false;
-    jbyteArray r = (jbyteArray)e->CallObjectMethod(cipher, fin, NewBytes(e, in));
+    jbyteArray r = (jbyteArray)e->CallObjectMethod(cipher, fin, JavaBytes(e, in));
     if (TakeException(e) || !r) return false;
-    out = Bytes(e, r);
+    out = BytesOf(e, r);
     return true;
 }
 } // namespace
@@ -828,7 +829,7 @@ bool KeystoreProtect(const std::string& plain, std::string& blob) {
     LocalFrame frame(e, 128);
     if (!e || !frame.ok) return false;
     jobject key = KeystoreKey(e, true);
-    jobject cipher = key ? NewCipher(e) : nullptr;
+    jobject cipher = key ? AesGcmCipher(e) : nullptr;
     if (!cipher) return false;
     jclass cc = e->GetObjectClass(cipher);
     jmethodID init = Method(e, cc, "init", "(ILjava/security/Key;)V");
@@ -840,7 +841,7 @@ bool KeystoreProtect(const std::string& plain, std::string& blob) {
     if (!AadAndFinal(e, cipher, plain, ct)) return false;
     jbyteArray ivArr = (jbyteArray)e->CallObjectMethod(cipher, getIv);
     if (TakeException(e) || !ivArr) return false;
-    const std::string iv = Bytes(e, ivArr);
+    const std::string iv = BytesOf(e, ivArr);
     if (iv.empty() || iv.size() > 255 || ct.size() < (size_t)kGcmTagBits / 8) return false;
     blob.assign(kBlobMagic, sizeof(kBlobMagic));
     blob.push_back((char)iv.size());
@@ -859,12 +860,12 @@ bool KeystoreUnprotect(const std::string& blob, std::string& plain) {
     LocalFrame frame(e, 128);
     if (!e || !frame.ok) return false;
     jobject key = KeystoreKey(e, false);   // no key (a reset phone, another device's file): cannot be opened
-    jobject cipher = key ? NewCipher(e) : nullptr;
+    jobject cipher = key ? AesGcmCipher(e) : nullptr;
     if (!cipher) return false;
     jclass gc = Class(e, "javax/crypto/spec/GCMParameterSpec");
     jmethodID gctor = Method(e, gc, "<init>", "(I[B)V");
     if (!gctor) return false;
-    jobject spec = e->NewObject(gc, gctor, (jint)kGcmTagBits, NewBytes(e, blob.substr(at, ivLen)));
+    jobject spec = e->NewObject(gc, gctor, (jint)kGcmTagBits, JavaBytes(e, blob.substr(at, ivLen)));
     if (TakeException(e) || !spec) return false;
     jclass cc = e->GetObjectClass(cipher);
     jmethodID init = Method(e, cc, "init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V");
@@ -889,7 +890,7 @@ jobject SystemService(JNIEnv* e, jobject act, const char* name) {
 void PutStringExtra(JNIEnv* e, jobject intent, const char* key, const std::string& value) {
     jmethodID put = Method(e, e->GetObjectClass(intent), "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
     if (!put) return;
-    e->CallObjectMethod(intent, put, e->NewStringUTF(key), NewStringUtf8(e, value));
+    e->CallObjectMethod(intent, put, e->NewStringUTF(key), JavaString(e, value));
     TakeException(e);
 }
 
@@ -950,7 +951,7 @@ bool PostNotification(const mobile::Notification& n) {
     jmethodID chCtor = Method(e, chc, "<init>", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V");
     jmethodID create = Method(e, nmc, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V");
     if (!chCtor || !create) return false;
-    jobject ch = e->NewObject(chc, chCtor, NewStringUtf8(e, n.channel), NewStringUtf8(e, n.channelName), (jint)3 /* IMPORTANCE_DEFAULT */);
+    jobject ch = e->NewObject(chc, chCtor, JavaString(e, n.channel), JavaString(e, n.channelName), (jint)3 /* IMPORTANCE_DEFAULT */);
     if (TakeException(e) || !ch) return false;
     e->CallVoidMethod(nm, create, ch);
     if (TakeException(e)) return false;
@@ -959,8 +960,8 @@ bool PostNotification(const mobile::Notification& n) {
     jclass pic = Class(e, "android/app/PendingIntent");
     jmethodID getAct = StaticMethod(e, pic, "getActivity", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
     if (!open || !getAct) return false;
-    unsigned h = 2166136261u;   // FNV-1a of the id: one PendingIntent per notification, so each keeps its own extras
-    for (unsigned char c : n.id) { h ^= c; h *= 16777619u; }
+    // A request code per id (the engine's string hash): one PendingIntent per notification, so each keeps its own extras.
+    const std::uint64_t h = okay::StringId::HashOf(n.id);
     jobject pi = e->CallStaticObjectMethod(pic, getAct, act, (jint)(h & 0x7fffffff), open, (jint)(0x08000000 | 0x04000000));
     if (TakeException(e) || !pi) return false;
     // new Notification.Builder(context, channel).setSmallIcon(...).setContentTitle(...).setContentText(...)
@@ -975,11 +976,11 @@ bool PostNotification(const mobile::Notification& n) {
     jmethodID content = Method(e, bc, "setContentIntent", (std::string("(Landroid/app/PendingIntent;)") + bs).c_str());
     jmethodID build = Method(e, bc, "build", "()Landroid/app/Notification;");
     if (!bCtor || !icon || !title || !text || !autoCancel || !content || !build) return false;
-    jobject b = e->NewObject(bc, bCtor, act, NewStringUtf8(e, n.channel));
+    jobject b = e->NewObject(bc, bCtor, act, JavaString(e, n.channel));
     if (TakeException(e) || !b) return false;
     e->CallObjectMethod(b, icon, (jint)IconFor(e, act));
-    if (!n.title.empty()) e->CallObjectMethod(b, title, NewStringUtf8(e, n.title));
-    if (!n.body.empty()) e->CallObjectMethod(b, text, NewStringUtf8(e, n.body));
+    if (!n.title.empty()) e->CallObjectMethod(b, title, JavaString(e, n.title));
+    if (!n.body.empty()) e->CallObjectMethod(b, text, JavaString(e, n.body));
     e->CallObjectMethod(b, autoCancel, (jboolean)JNI_TRUE);
     e->CallObjectMethod(b, content, pi);
     if (TakeException(e)) return false;
@@ -987,7 +988,7 @@ bool PostNotification(const mobile::Notification& n) {
     if (TakeException(e) || !note) return false;
     jmethodID notify = Method(e, nmc, "notify", "(Ljava/lang/String;ILandroid/app/Notification;)V");
     if (!notify) return false;
-    e->CallVoidMethod(nm, notify, NewStringUtf8(e, n.id), (jint)0, note);
+    e->CallVoidMethod(nm, notify, JavaString(e, n.id), (jint)0, note);
     return !TakeException(e);
 }
 
@@ -1000,7 +1001,7 @@ bool CancelNotification(const std::string& id) {
     jobject nm = SystemService(e, act, "notification");
     jmethodID cancel = nm ? Method(e, e->GetObjectClass(nm), "cancel", "(Ljava/lang/String;I)V") : nullptr;
     if (!cancel) return false;
-    e->CallVoidMethod(nm, cancel, NewStringUtf8(e, id), (jint)0);
+    e->CallVoidMethod(nm, cancel, JavaString(e, id), (jint)0);
     return !TakeException(e);
 }
 
@@ -1016,7 +1017,7 @@ bool OpenUrl(const std::string& url) {
     jmethodID ctor = Method(e, ic, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V");
     jmethodID start = Method(e, e->GetObjectClass(act), "startActivity", "(Landroid/content/Intent;)V");
     if (!parse || !ctor || !start) return false;
-    jobject uri = e->CallStaticObjectMethod(uc, parse, NewStringUtf8(e, url));
+    jobject uri = e->CallStaticObjectMethod(uc, parse, JavaString(e, url));
     if (TakeException(e) || !uri) return false;
     jobject it = e->NewObject(ic, ctor, e->NewStringUTF("android.intent.action.VIEW"), uri);
     if (TakeException(e) || !it) return false;

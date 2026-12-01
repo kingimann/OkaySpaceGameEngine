@@ -18,7 +18,7 @@ static int g_fail = 0, g_checks = 0;
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 namespace {
-struct FakeNet {
+struct CacheNet {
     struct Sent { std::string url; std::vector<std::string> headers; RequestOptions ro; };
     std::vector<Sent> sent;
     std::map<std::string, std::string> bodies, etags, lastMod, cacheControl;
@@ -51,7 +51,7 @@ int main() {
     const fs::path dir = fs::temp_directory_path() / ("okay_http_cache_" + okay::account::detail::RandomHex(6));
     std::error_code ec;
     long long clock = 1000000;
-    FakeNet net;
+    CacheNet net;
     auto make = [&](std::uint64_t cap) {
         CacheOptions o; o.dir = dir; o.maxBytes = cap; o.defaultMaxAgeSec = 60; o.now = [&]() { return clock; };
         return ResponseCache(o, [&](const std::string& u, const std::vector<std::string>& h, const RequestOptions& ro) { return net.Fetch(u, h, ro); });

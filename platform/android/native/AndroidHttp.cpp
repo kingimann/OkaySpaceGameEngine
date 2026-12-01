@@ -24,7 +24,9 @@
 // java.io.OutputStream.write(byte[], int, int), and RFC 9110 (ranges, validators) and RFC 7232 (conditional requests).
 // No other project's code. Android only.
 #include "AndroidJni.hpp"
+#include "okay/Core/StringUtil.hpp"       // LowerAscii
 #include "okay/Platform/NativeHttp.hpp"
+#include "okay/Platform/OwnHttp.hpp"      // ParseHeaderLine (the pure part of our own client)
 
 #include <chrono>
 #include <cstdint>
@@ -42,14 +44,11 @@ using Clock = std::chrono::steady_clock;
 
 constexpr jsize kChunk = 64 * 1024;
 
-std::string Lower(std::string s) {
-    for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-    return s;
-}
+using okay::str::LowerAscii;
 
 bool StartsWithNoCase(const std::string& s, const char* prefix) {
     const std::string p = prefix;
-    return s.size() >= p.size() && Lower(s.substr(0, p.size())) == p;
+    return s.size() >= p.size() && LowerAscii(s.substr(0, p.size())) == p;
 }
 
 /// The exception classes that mean no request byte can have reached the server.
@@ -113,7 +112,7 @@ public:
         jmethodID open = Mid(urlC, "openConnection", "()Ljava/net/URLConnection;");
         hucC_ = Cls("java/net/HttpURLConnection");
         if (!urlCtor || !open || !hucC_) return Fail("no-client", "java.net.URL or HttpURLConnection is missing");
-        jobject u = e_->NewObject(urlC, urlCtor, NewStringUtf8(e_, url));
+        jobject u = e_->NewObject(urlC, urlCtor, JavaString(e_, url));
         if (Thrown()) return FailThrown("new URL");
         conn_ = e_->CallObjectMethod(u, open);
         if (Thrown()) return FailThrown("openConnection");
@@ -137,18 +136,14 @@ public:
         // The header lines, then what the options add (as the own client does).
         bool hasEncoding = false;
         auto add = [&](const std::string& name, const std::string& value) {
-            e_->CallVoidMethod(conn_, addProp, NewStringUtf8(e_, name), NewStringUtf8(e_, value));
+            e_->CallVoidMethod(conn_, addProp, JavaString(e_, name), JavaString(e_, value));
             return !Thrown();
         };
         for (const std::string& raw : headers) {
-            const std::string line = oh::CleanHeaderLine(raw);
-            const size_t colon = line.find(':');
-            if (colon == std::string::npos || colon == 0) continue;
-            std::string name = line.substr(0, colon), value = line.substr(colon + 1);
-            while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
-            while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.erase(0, 1);
-            if (Lower(name) == "accept-encoding") hasEncoding = true;
-            if (!add(name, value)) return FailThrown("header " + name);
+            okay::ownhttp::Header h;   // the own client's strict split: a token name, a value with no control characters
+            if (!okay::ownhttp::ParseHeaderLine(oh::CleanHeaderLine(raw), h)) continue;
+            if (LowerAscii(h.name) == "accept-encoding") hasEncoding = true;
+            if (!add(h.name, h.value)) return FailThrown("header " + h.name);
         }
         const bool toFile = !outFile.empty() && method != "HEAD";
         if (toFile && !hasEncoding && !add("Accept-Encoding", "identity")) return FailThrown("header");
@@ -339,7 +334,7 @@ private:
                 if (i == 0 && ks.empty()) { head = vs + "\r\n" + head; continue; }   // the status line
                 if (ks.empty()) continue;
                 head += ks + ": " + vs + "\r\n";
-                const std::string lk = Lower(ks);
+                const std::string lk = LowerAscii(ks);
                 if (lk == "etag") r_.etag = vs;
                 else if (lk == "last-modified") r_.lastModified = vs;
                 else if (lk == "content-range") contentRange = vs;

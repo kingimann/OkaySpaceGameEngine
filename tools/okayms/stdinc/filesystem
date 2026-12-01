@@ -553,6 +553,9 @@ bool is_empty(const path& p);
 bool is_empty(const path& p, error_code& ec);
 file_status status(const path& p);
 file_status status(const path& p, error_code& ec);
+// [fs.op.symlink.status] (Round 47): as status(), but a symbolic link is reported as itself, not followed.
+file_status symlink_status(const path& p);
+file_status symlink_status(const path& p, error_code& ec);
 std::uintmax_t file_size(const path& p);
 std::uintmax_t file_size(const path& p, error_code& ec);
 bool create_directory(const path& p);

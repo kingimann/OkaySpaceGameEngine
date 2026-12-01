@@ -89,3 +89,6 @@ dbg*.png
 
 # Import cache: compressed texture copies the engine builds next to pictures (rebuilt on demand)
 .okaycache/
+
+# Rust build output (rust/)
+rust/target/

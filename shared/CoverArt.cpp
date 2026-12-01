@@ -50,6 +50,23 @@ unsigned char* LoadRgbaFile(const std::string& path, int* w, int* h, int maxSide
     return px;
 }
 
+okay::ui2d::Tex LoadCoverTexture(okay::platform::Painter& painter, const std::string& scenePath, int* w, int* h) {
+    std::error_code ec;
+    for (const std::filesystem::path& p : CoverCandidates(scenePath)) {
+        if (!std::filesystem::exists(p, ec)) continue;
+        int pw = 0, ph = 0;
+        unsigned char* px = LoadRgbaFile(p.string(), &pw, &ph, 1024);
+        if (!px) continue;
+        okay::platform::TextureDesc d; d.width = pw; d.height = ph; d.scale = okay::platform::ScaleMode::Linear;
+        okay::ui2d::Tex tex = painter.CreateTexture(d, px);
+        std::free(px);
+        if (w) *w = pw;
+        if (h) *h = ph;
+        return tex;
+    }
+    return nullptr;
+}
+
 ImVec4 NameColor(const std::string& s) {
     unsigned h = 2166136261u;   // dup-allow: moved unchanged from launcher/main.cpp; a 32-bit hash so every name keeps its colour (StringId's is 64-bit)
     for (char ch : s) h = (h ^ (unsigned char)ch) * 16777619u;   // dup-allow: as above

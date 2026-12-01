@@ -508,6 +508,10 @@ if(OKAY_BUILD_ANDROID)
     add_subdirectory(platform/android)
 endif()
 
+# ---- Engine C interface (okay_c: okay/CApi/okay.h) -----------------------
+# What programs in other languages link to run on the engine (the Rust library in rust/). Built whenever its parts are.
+add_subdirectory(engine/src/CApi)
+
 # ---- Tests ------------------------------------------------------------
 if(OKAY_BUILD_TESTS)
     add_subdirectory(tests)

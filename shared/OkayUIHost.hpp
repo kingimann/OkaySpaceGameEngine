@@ -431,6 +431,20 @@ public:
             }
             break;
         }
+        // Touch (a phone's browser, the Xbox app): the first finger is the left button, and dragging it scrolls. Finger places
+        // are fractions of the window (0..1); Build turns them into pixels once it knows the display size.
+        case EventType::FingerDown:
+            if (m_finger != kNoFinger) break;
+            m_finger = e.fingerId; m_fx = e.fx; m_fy = e.fy; m_fingerPlace = true; m_left = true; m_leftTap = true; m_dragY = e.fy;
+            break;
+        case EventType::FingerMotion:
+            if (e.fingerId != m_finger) break;
+            m_fx = e.fx; m_fy = e.fy; m_fingerPlace = true; m_fingerScroll += e.fy - m_dragY; m_dragY = e.fy;
+            break;
+        case EventType::FingerUp:
+            if (e.fingerId != m_finger) break;
+            m_fx = e.fx; m_fy = e.fy; m_fingerPlace = true; m_left = false; m_finger = kNoFinger;
+            break;
         case EventType::WindowResized: m_resized = true; break;
         case EventType::Quit: case EventType::WindowClose: m_quit = true; break;
         default: break;
@@ -442,6 +456,11 @@ public:
     bool TakeResized() { const bool r = m_resized; m_resized = false; return r; }
     /// The input of the frame about to start; the one-shot state is cleared. `displayW/H` are the painter's output size.
     OkayUI::Input Build(float displayW, float displayH, bool blocked = false, bool deliverKeys = true) {
+        if (m_fingerPlace) { m_x = m_fx * displayW; m_y = m_fy * displayH; m_havePos = true; m_fingerPlace = false; }
+        if (m_fingerScroll != 0.0f) {   // a finger dragged down shows what is above, as the wheel turned up does (one notch per 40 px)
+            m_wheel += m_fingerScroll * displayH / 40.0f;
+            m_fingerScroll = 0.0f;
+        }
         OkayUI::Input in;
         in.mouseX = m_x; in.mouseY = m_y; in.displayW = displayW; in.displayH = displayH;
         in.mouseDown = m_left || m_leftTap; in.rightDown = m_right || m_rightTap; in.blocked = blocked; in.wheel = m_wheel;
@@ -460,6 +479,8 @@ public:
         return in;
     }
 private:
+    static constexpr long long kNoFinger = -1;
+    long long m_finger = kNoFinger; float m_fx = 0, m_fy = 0, m_dragY = 0, m_fingerScroll = 0; bool m_fingerPlace = false;
     float m_x = 0, m_y = 0, m_wheel = 0; bool m_havePos = false, m_left = false, m_right = false, m_leftTap = false, m_rightTap = false;
     bool m_ctrlAtPress = false, m_shiftAtPress = false;
     bool m_shift = false, m_ctrl = false, m_back = false, m_del = false, m_l = false, m_r = false, m_home = false, m_end = false, m_enter = false, m_escape = false;

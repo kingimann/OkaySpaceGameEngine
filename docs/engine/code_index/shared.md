@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 84 headers, 1134 names.
+Back to the [code index](../code_index.md). 84 headers, 1135 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -10,9 +10,10 @@ Back to the [code index](../code_index.md). 84 headers, 1134 names.
 
 ## `shared/AppIcon.hpp`
 
-- `AppIconRgba` function, line 20: The icon as 'n' x 'n' RGBA8 pixels (bytes R, G, B, A). 'opaque' (a phone's home screen: iOS wants no transparency and rounds
-- `AppLaunchRgba` function, line 88: The phone app's launch screen as 'w' x 'h' RGBA8 pixels: the app's page colour (23, 23, 26, OkayUI's default design) with
-- `SetAppIcon` function, line 108: The icon as the window icon of every OkaySpace program (64 px, rounded corners).
+- `AppIconRgba` function, line 23: The icon as 'n' x 'n' RGBA8 pixels (bytes R, G, B, A). 'opaque' (a phone's home screen: iOS wants no transparency and rounds
+- `AppLaunchRgba` function, line 91: The phone app's launch screen as 'w' x 'h' RGBA8 pixels: the app's page colour (23, 23, 26, OkayUI's default design) with
+- `AppIconPng` function, line 113: The icon as PNG file bytes (the engine's PNG writer), for the phone packers (platform/ios/IosPackage.hpp,
+- `SetAppIcon` function, line 126: The icon as the window icon of every OkaySpace program (64 px, rounded corners).
 
 ## `shared/AppRestart.hpp`
 

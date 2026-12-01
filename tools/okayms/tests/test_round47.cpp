@@ -104,11 +104,52 @@ int entry(void) {
 )OKMS", 0);
 }
 
+// A member function template whose result is a member type named by its bare name (`Step Update(...)`, [class.mem] 7,
+// [basic.scope.class]): its declaration is read with the class's member types bound when an instance is made, also from a
+// function of another class or at namespace scope. okay/Components/UITouchScroll.hpp's `const UITouchPress::Step st =
+// touch.Update(owner, exact, nearHit);` stopped 15 engine files with "expected a type" (main's Mobile change, after
+// Round 46's survey).
+static void r47_member_tmpl_result(Tally& tally) {
+    std::printf("r47_member_tmpl_result\n");
+    okayms_test::run_both(kRunEh, tally, "member_tmpl_result", R"OKMS(
+struct V { float x; };
+struct P {
+  enum class Step { None, Down, Tap };
+  struct Info { int n; };
+  template <class E, class N> Step Update(const void* owner, E exact, N near) {
+    V v{2.0f};
+    if (owner == nullptr) return Step::None;
+    return exact(v) ? Step::Tap : (near(v) ? Step::Down : Step::None);
+  }
+  template <class T> Info Count(T t) { Info i{(int)t * 2}; return i; }
+};
+struct B {
+  P m;
+  int f(float edge) {
+    const P::Step st = m.Update(this, [edge](const V& p) { return p.x > edge; }, [](const V&) { return true; });
+    using S = P::Step;
+    return st == S::Tap ? 1 : (st == S::Down ? 2 : 3);
+  }
+};
+static int g() { P m; P::Info i = m.Count(21); return i.n; }
+int entry(void) {
+  B b;
+  CK(1, b.f(1.0f) == 1);
+  CK(2, b.f(5.0f) == 2);
+  CK(3, g() == 42);
+  P m;
+  CK(4, m.Update(nullptr, [](const V&) { return true; }, [](const V&) { return true; }) == P::Step::None);
+  return 0;
+}
+)OKMS", 0);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     Tally tally;
     r47_const_probe(tally);
     r47_less_cv_ref(tally);
-    return tally.finish(2);
+    r47_member_tmpl_result(tally);
+    return tally.finish(3);
 }

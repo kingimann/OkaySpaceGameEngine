@@ -195,6 +195,17 @@ void check_program(Tally& tally, const std::string& root, const Program& program
             int code = -1;
             reference_text =
                 drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
+            // Round 47: the reference is MinGW g++'s program, not okay-ms's. When Wine itself faults while running it
+            // ("wine: Unhandled page fault ... starting debugger", in Wine's own code, seen with another Wine program
+            // running in the same prefix: link_official_publish's g++ build printed it once and the comparison of all
+            // three okay-ms levels failed though their text was right), that run says nothing about okay-ms: the
+            // reference is run again, at most twice, and each time is reported. okay-ms's own runs are never repeated.
+            for (int again = 0; again < 2 && reference_text.find("wine: Unhandled") != std::string::npos; ++again) {
+                std::fprintf(stderr, "  %s: Wine faulted in the g++ reference run (not okay-ms); running the reference again\n%s\n",
+                             program.name, reference_text.c_str());
+                reference_text =
+                    drop_lines(run_wine(exe, &code, program.run_args, !program.stdout_only), program.drop_lines_with);
+            }
             CHECK(tally, code == 0);
             CHECK(tally, !program.summary || reference_text.find(" 0 failures") != std::string::npos);
             if (code != 0) std::fprintf(stderr, "  %s: g++ exit %d\n%s\n", program.name, code, reference_text.c_str());
@@ -379,7 +390,7 @@ int main(int argc, char** argv) {
         // array, r45 found_while_linking).
         for (const char* t : {"crash_context", "crash_reports", "crash_scrub", "crash_upload", "inventory_arbiter",
                               "inventory_textfit", "launch_file", "library_scan", "net_crypto", "net_packet_layout",
-                              "own_switches", "platform_tray", "platform_xdnd", "project_version", "reader_numparse",
+                              "own_switches", "platform_tray", "platform_xdnd", "reader_numparse",
                               "renderer_features", "shader_compile_cache", "triangle_span", "vehicle_controls",
                               "vehicle_seat_fit"}) {
             const std::string name = std::string("link_") + t;
@@ -402,7 +413,10 @@ int main(int argc, char** argv) {
         // Round 47: test_project_context_model, which Round 46's scan found differing: `Tidy(v)` with a using-directive
         // in a block took the file's `Tidy(const std::vector<Item>&)` instead of the header's `Tidy(std::vector<Item>&)`
         // ([over.ics.rank] 3.2.6; test_round47's less_cv_ref).
-        for (const char* t : {"project_context_model"}) {
+        // Round 47 too: what main's shared/LongPathForm.hpp needs (std::wstring from a view, make_error_code,
+        // symlink_status, _wfindfirst64), first in link_round47, then test_project_version, unchanged, which includes it.
+        check_program(tally, root, {"link_round47", {}, true});
+        for (const char* t : {"project_context_model", "project_version"}) {
             const std::string name = std::string("link_") + t;
             check_program(tally, root, {name.c_str(), {}, true, std::string("tests/test_") + t + ".cpp"});
         }

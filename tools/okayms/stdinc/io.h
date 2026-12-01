@@ -34,4 +34,24 @@ int _unlink(const char *path);
 int _wunlink(const unsigned short *path);
 long long _get_osfhandle(int fd);
 int _open_osfhandle(long long handle, int flags);
+// Finding files (Round 47; shared/LongPathForm.hpp's ListDir): the pages of _wfindfirst64, _wfindnext64, _findclose and
+// the _wfinddata64_t structure ("File attribute constants" for the _A_ values). The structure: attrib (unsigned), the
+// creation, access and write times (__time64_t), size (__int64) and name (wchar_t[260]): 560 bytes.
+#define _A_NORMAL 0x00
+#define _A_RDONLY 0x01
+#define _A_HIDDEN 0x02
+#define _A_SYSTEM 0x04
+#define _A_SUBDIR 0x10
+#define _A_ARCH 0x20
+struct _wfinddata64_t {
+    unsigned attrib;
+    long long time_create;
+    long long time_access;
+    long long time_write;
+    long long size;
+    wchar_t name[260];
+};
+long long _wfindfirst64(const wchar_t *filespec, struct _wfinddata64_t *fileinfo);
+int _wfindnext64(long long handle, struct _wfinddata64_t *fileinfo);
+int _findclose(long long handle);
 }

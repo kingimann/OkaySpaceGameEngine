@@ -11506,6 +11506,20 @@ struct Parser {
         const size_t saved_at = at;
         at = body_decl.start;
         bool ok = true;
+        // The declaration is read with the class's member types bound ([basic.scope.class], [class.mem] 7;
+        // bind_class_tdefs): a result or parameter type that names a member type by its bare name (`Step Update(...)` of UITouchPress, okay/Components/UITouchScroll.hpp)
+        // is the class's, also when the instance is made from a function of another class or at namespace scope (Round 47;
+        // before, "expected a type" at the call). The caller's class comes back after the declaration.
+        struct ClassTypesAt {
+            Parser& p;
+            TdefSaves saved;
+            bool on = true;
+            void end() {
+                if (on) p.unbind_class_tdefs(saved);
+                on = false;
+            }
+            ~ClassTypesAt() { end(); }
+        } class_types_at{*this, bind_class_tdefs(owner)};
         if (is(TStatic)) next();
         bool imported = false;
         bool exported = false;
@@ -11588,6 +11602,7 @@ struct Parser {
             }
         }
         at = saved_at;
+        class_types_at.end();  // define_method binds the class's types itself; the caller's names are back first
         if (ok) ok = define_method(owner, mi);
         unbind_params(bound);
         unbind_params(ctx_bound);

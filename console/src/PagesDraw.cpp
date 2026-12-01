@@ -453,23 +453,30 @@ PageResult DrawStore(ImDrawList* dl, const Layout& lo, ImVec2 o, StorePage& page
     return out;
 }
 
+// ---- A layer above the screen: a frameless, see-through window of its own (the keyboard, the toasts, the loading screens) ----
+namespace {
+ImDrawList* BeginLayer(const char* id, ImVec2 pos, ImVec2 size, ImGuiWindowFlags extra) {
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kDeep, 0.0f));
+    ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | extra);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+    return ImGui::GetWindowDrawList();
+}
+}  // namespace
+
 // ---- The on-screen keyboard ----
 
 okaykb::PadResult DrawKeyboard(okaykb::PadKeyboard& kb, const Layout& lo, const PageStyle& st) {
     okaykb::PadResult out = okaykb::PadResult::None;
     if (!kb.IsOpen()) return out;
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->Pos);
-    ImGui::SetNextWindowSize(vp->Size);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kDeep, 0.0f));
-    ImGui::Begin("##consolekeyboard", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImDrawList* dl = BeginLayer("##consolekeyboard", vp->Pos, vp->Size, ImGuiWindowFlags_NoScrollWithMouse);
     const Pen pen = MakePen();
     const Sizes& s = lo.s;
     const float u = s.u;
@@ -559,17 +566,7 @@ void DrawToast(const Layout& lo, const std::string& title, const std::string& bo
     const float in = std::clamp(t / 0.08f, 0.0f, 1.0f), outF = std::clamp((1.0f - t) / 0.10f, 0.0f, 1.0f);
     const float a = std::min(in, outF), slide = (1.0f - in) * std::round(40 * u);
     const ImVec2 p(vp->Pos.x + vp->Size.x - s.margin - w, vp->Pos.y + lo.topBar.B() + std::round(24 * u) - slide);
-    ImGui::SetNextWindowPos(p);
-    ImGui::SetNextWindowSize(ImVec2(w, h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kDeep, 0.0f));
-    ImGui::Begin("##consoletoast", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs |
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImDrawList* dl = BeginLayer("##consoletoast", p, ImVec2(w, h), ImGuiWindowFlags_NoInputs);
     const Pen pen = MakePen();
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), okaytheme::U32(okaytheme::kRaised, a), s.rounding);
     dl->AddRectFilled(p, ImVec2(p.x + std::round(8 * u), p.y + h), okaytheme::U32(st.accent, a), s.rounding);
@@ -583,21 +580,6 @@ void DrawToast(const Layout& lo, const std::string& title, const std::string& bo
 
 // ---- The loading screen and the game start screen (Loading.hpp) ----
 namespace {
-// A full-window layer of its own, above the screen under it, taking no input.
-ImDrawList* BeginCover(const char* id) {
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->Pos);
-    ImGui::SetNextWindowSize(vp->Size);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kDeep, 0.0f));
-    ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs |
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-    return ImGui::GetWindowDrawList();
-}
 // The OkaySpace mark: the splash's isometric cube (okay::SplashCube) in the accent's three shades, with a rim on its top edges.
 void DrawMark(ImDrawList* dl, ImVec2 c, float size, const ImVec4& acc, float a) {
     const okay::SplashCubeMark k = okay::SplashCube(c.x, c.y, size);
@@ -615,7 +597,7 @@ void DrawMark(ImDrawList* dl, ImVec2 c, float size, const ImVec4& acc, float a) 
 void DrawLoading(const Layout& lo, const std::string& status, float progress, float opacity, double timeSec, const PageStyle& st,
                  const std::string& footer) {
     if (opacity <= 0.0f) return;
-    ImDrawList* dl = BeginCover("##consoleloading");
+    ImDrawList* dl = BeginLayer("##consoleloading", ImGui::GetMainViewport()->Pos, ImGui::GetMainViewport()->Size, ImGuiWindowFlags_NoInputs);
     const Pen pen = MakePen();
     ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 o = vp->Pos;
@@ -646,7 +628,7 @@ void DrawLoading(const Layout& lo, const std::string& status, float progress, fl
 void DrawGameStart(const Layout& lo, const Tile& game, const std::string& words, float opacity, double timeSec, const PageStyle& st,
                    const std::function<void(ImDrawList*, const Tile&, ImVec2, ImVec2, float, bool)>& drawArt) {
     if (opacity <= 0.0f) return;
-    ImDrawList* dl = BeginCover("##consolegamestart");
+    ImDrawList* dl = BeginLayer("##consolegamestart", ImGui::GetMainViewport()->Pos, ImGui::GetMainViewport()->Size, ImGuiWindowFlags_NoInputs);
     const Pen pen = MakePen();
     ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 o = vp->Pos;

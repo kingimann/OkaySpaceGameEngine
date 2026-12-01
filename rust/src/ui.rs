@@ -137,4 +137,38 @@ impl Frame {
     pub fn spacing(&mut self, h: f32) {
         unsafe { ffi::okay_ui_spacing(h) }
     }
+
+    /// Move the left edge right by `w` (a side margin) until [`Frame::unindent`].
+    pub fn indent(&mut self, w: f32) {
+        unsafe { ffi::okay_ui_indent(w) }
+    }
+    pub fn unindent(&mut self, w: f32) {
+        unsafe { ffi::okay_ui_unindent(w) }
+    }
+    /// A button `w` x `h` (w < 0 = the whole width, 0 = fit the label); for touch, h >= 44. True when pressed.
+    pub fn button_sized(&mut self, label: &str, w: f32, h: f32) -> bool {
+        let c = cstr(label);
+        unsafe { ffi::okay_ui_button_sized(c.as_ptr(), w, h) == 1 }
+    }
+    /// A card the width of the column: a picture `art_h` high (`art` = a game's scene path: its cover, else the launcher's
+    /// no-cover art), the title, a small dimmed line and a full-width button. True when the button was pressed.
+    pub fn card(&mut self, id: &str, title: &str, line: Option<&str>, art: Option<&str>, art_h: f32, button: Option<&str>) -> bool {
+        let (i, t) = (cstr(id), cstr(title));
+        let l = line.map(cstr);
+        let a = art.map(cstr);
+        let b = button.map(cstr);
+        let p = |c: &Option<std::ffi::CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        unsafe { ffi::okay_ui_card(i.as_ptr(), t.as_ptr(), p(&l), p(&a), art_h, p(&b)) == 1 }
+    }
+    /// A row of tabs across the column, the `selected` one marked. The tab pressed, if any.
+    pub fn tab_bar(&mut self, labels: &[&str], selected: usize) -> Option<usize> {
+        let owned: Vec<std::ffi::CString> = labels.iter().map(|l| cstr(l)).collect();
+        let ptrs: Vec<*const std::os::raw::c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+        let r = unsafe { ffi::okay_ui_tab_bar(ptrs.as_ptr(), ptrs.len() as c_int, selected as c_int) };
+        if r >= 0 {
+            Some(r as usize)
+        } else {
+            None
+        }
+    }
 }

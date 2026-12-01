@@ -43,8 +43,6 @@ void okay_string_free(char* s);
 /* ---- the engine: a scene that runs, in a window or headless -------------------------------------------------------- */
 
 typedef struct okay_engine okay_engine;
-/* An object in the engine's scene: GameObject::InstanceId. 0 = none. */
-typedef uint64_t okay_object;
 
 typedef struct okay_engine_desc {
     const char* title; /* the window's title (NULL = "OkaySpace") */
@@ -61,22 +59,17 @@ int okay_engine_load_scene(okay_engine* e, const char* path);
 /* Replace the scene with an empty one called `name`. */
 int okay_engine_empty_scene(okay_engine* e, const char* name);
 
-/* Objects. Find takes a name or a path ("Parent/Child"), as Scene::Find does. */
-int okay_object_count(okay_engine* e);
-okay_object okay_object_find(okay_engine* e, const char* name_or_path);
-okay_object okay_object_create(okay_engine* e, const char* name);
-int okay_object_destroy(okay_engine* e, okay_object obj);
-/* The object's name copied into buf (cut to cap - 1 bytes, always NUL-terminated when cap > 0). Returns the full length,
- * or -1 when there is no such object. */
-int okay_object_name(okay_engine* e, okay_object obj, char* buf, size_t cap);
+/* The editor's state with no window, as `okay mcp --headless` opens it: the project in `project_dir` (NULL = none) and
+ * `scene` (a .okayscene file, absolute or inside the project; NULL = the project's own scene, else an empty scene).
+ * okay_automation_run on it runs the editor's commands too (object.create / delete, undo.undo / redo, scene.save,
+ * prefab.*, vs.*...), each edit one step of the editor's undo history. Steps read input and draw; they do not play the
+ * scene (play.start does). Free it with okay_engine_destroy. */
+okay_engine* okay_editor_open(const char* project_dir, const char* scene);
 
-/* World position, rotation (Euler angles in degrees, Transform::EulerAngles) and local scale, as float[3]. */
-int okay_object_get_position(okay_engine* e, okay_object obj, float out_xyz[3]);
-int okay_object_set_position(okay_engine* e, okay_object obj, const float xyz[3]);
-int okay_object_get_rotation(okay_engine* e, okay_object obj, float out_degrees[3]);
-int okay_object_set_rotation(okay_engine* e, okay_object obj, const float degrees[3]);
-int okay_object_get_scale(okay_engine* e, okay_object obj, float out_xyz[3]);
-int okay_object_set_scale(okay_engine* e, okay_object obj, const float xyz[3]);
+/* Objects, transforms and components are read and changed through Automation commands (okay_automation_run below):
+ * scene.hierarchy, scene.find, transform.get / transform.set, component.get / component.set / component.add, ... An object
+ * is named by its id (the "id" those commands answer), its path ("Parent/Child") or its name. There is no second copy of
+ * them here (rule 19d). */
 
 /* Input, as the game sees it this frame (okay::Input). Keys by name: "w", "space", "escape", "up", "shift", "f1"...
  * (Input::KeyFromName). Buttons: 0 left, 1 right, 2 middle. */
@@ -104,12 +97,21 @@ int okay_engine_capture_png(okay_engine* e, const char* path, int width, int hei
 /* ---- Automation: the engine's (and, in round 2, the editor's) commands by name ------------------------------------- */
 
 /* Run an Automation command (okay::automation::Registry::Run, the same table MCP and `okay automation` use) on the
- * engine's scene. `args_json` is a JSON object or NULL. Returns the result as JSON text, always an object:
+ * engine's scene: with okay_engine_create the engine's commands (scene.*, transform.*, component.*, material.*, terrain.*,
+ * light.bake...), with okay_editor_open the editor's as well. `args_json` is a JSON object or NULL. Returns the result as JSON text, always an object:
  * {"ok":true,"data":{...}} or {"ok":false,"error":{"code":"...","message":"..."}}; free it with okay_string_free.
  * NULL only when the arguments are not JSON or the handle is null (okay_last_error says so). */
 char* okay_automation_run(okay_engine* e, const char* command, const char* args_json);
 /* The commands this program knows, as a JSON array of names (`prefix` "scene." keeps those that start with it; NULL = all). */
 char* okay_automation_list(const char* prefix);
+
+/* Read one value out of JSON text (an answer of okay_automation_run) with the engine's own JSON reader, so a caller needs
+ * no JSON parser of its own. `path` is keys and array indexes joined by '.' ("data.position.x", "data.objects.0.id").
+ * okay_json_number: OKAY_OK with the number (true is 1, false 0), OKAY_ERR_NOT_FOUND when the path is not there or not a
+ * number or boolean, OKAY_ERR_ARGUMENT when the text is not JSON. okay_json_text: a string's text, or any other value as
+ * compact JSON; NULL when the path is not there (free it with okay_string_free). */
+int okay_json_number(const char* json, const char* path, double* out);
+char* okay_json_text(const char* json, const char* path);
 
 /* ---- OkayUI: a window drawn by our own UI toolkit -------------------------------------------------------------------- */
 
@@ -144,6 +146,16 @@ void okay_ui_pop_id(void);
 /* A scrolling area w x h (w 0 = the panel's width, h 0 = the rest of the panel); okay_ui_child_end must follow. */
 int okay_ui_child_begin(const char* id, float w, float h);
 void okay_ui_child_end(void);
+void okay_ui_indent(float w);   /* move the left edge right (a side margin); okay_ui_unindent puts it back */
+void okay_ui_unindent(float w);
+/* A button `w` x `h` (w < 0 = the whole width, 0 = fit the label). For touch, h >= 44. */
+int okay_ui_button_sized(const char* label, float w, float h);
+/* A card the width of the column: a picture `art_h` high (art = a game's scene path: its cover, else the launcher's no-cover
+ * art in the game's colour; NULL = none), the title (wrapped), a small dimmed line (NULL = none) and a full-width button 48 px
+ * high (NULL = none). Returns 1 when the button was pressed. `id` keeps cards apart. */
+int okay_ui_card(const char* id, const char* title, const char* line, const char* art, float art_h, const char* button);
+/* A row of `count` tabs across the column, 56 px high, the `selected` one marked. Returns the tab pressed, or -1. */
+int okay_ui_tab_bar(const char* const* labels, int count, int selected);
 
 /* ---- the launcher's data: the same files and rules as the OkaySpace launcher and OkayConsole ------------------------- */
 

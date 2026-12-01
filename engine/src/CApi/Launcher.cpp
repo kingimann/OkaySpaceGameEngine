@@ -39,6 +39,13 @@
 #define OKAY_CAPI_PID() ((unsigned long)getpid())
 #endif
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define OKAY_CAPI_IOS 1
+#endif
+#endif
+
 #ifndef OKAY_DEFAULT_ACCOUNT_URL
 #define OKAY_DEFAULT_ACCOUNT_URL ""
 #endif
@@ -145,12 +152,12 @@ struct okay_launcher {
 };
 
 namespace {
-/// Start a program on its own (the game keeps running when this program ends). The one place this file starts one; in a
-/// browser there are no programs to start, so it says so.
+/// Start a program on its own (the game keeps running when this program ends). The one place this file starts one. A phone
+/// app cannot start another program this way (iOS allows none; Android starts activities instead), so there it says so.
 bool StartProgram(const std::vector<std::string>& argv, const std::string& cwd, std::string& err) {
-#if defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__) || defined(OKAY_CAPI_IOS) || defined(__EMSCRIPTEN__)
     (void)argv; (void)cwd;
-    err = "not available in the browser";
+    err = "starting another program is not available on this device yet";
     return false;
 #else
     okaycli::Child child;   // destroying it leaves the program running (Child::StartDetached)

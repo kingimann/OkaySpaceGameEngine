@@ -2,11 +2,13 @@
  * test_capi.cpp calls this. */
 #include "okay/CApi/okay.h"
 
+#include <string.h>
+
 int okay_capi_c_check(void) {
     okay_engine_desc d;
     okay_engine* e;
-    okay_object o;
-    float p[3] = {1.0f, 2.0f, 3.0f};
+    char* answer;
+    double x = 0.0;
     int ok = 1;
     d.title = "c";
     d.width = 64;
@@ -15,11 +17,12 @@ int okay_capi_c_check(void) {
     if (okay_capi_version() != OKAY_CAPI_VERSION) return 0;
     e = okay_engine_create(&d);
     if (!e) return 0;
-    o = okay_object_create(e, "FromC");
-    if (o == 0 || okay_object_set_position(e, o, p) != OKAY_OK) ok = 0;
-    p[0] = 0.0f;
-    if (okay_object_get_position(e, o, p) != OKAY_OK || p[0] != 1.0f) ok = 0;
-    if (okay_object_find(e, "FromC") != o) ok = 0;
+    /* An empty game scene gets a camera; move it through Automation and read it back. */
+    okay_string_free(okay_automation_run(e, "transform.set", "{\"object\":\"Main Camera\",\"position\":[4,5,6]}"));
+    answer = okay_automation_run(e, "transform.get", "{\"object\":\"Main Camera\"}");
+    if (!answer || okay_json_number(answer, "data.position.y", &x) != OKAY_OK || x != 5.0) ok = 0;
+    okay_string_free(answer);
+    if (okay_engine_step(e, 0.016f) != 1) ok = 0;
     okay_engine_destroy(e);
     return ok;
 }

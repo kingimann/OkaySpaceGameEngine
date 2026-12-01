@@ -1,10 +1,10 @@
 // The Engine C interface (okay/CApi/okay.h, engine/src/CApi): every call through the C header only, as a C or Rust program
-// makes them. The engine headless (a scene file loaded, objects made, found, moved and destroyed, keys fed and read, the frame
-// loop, a picture), Automation commands by name with JSON (scene.hierarchy on this host; object.create is the editor's and is
-// not in this program, which is what round 2's editor library adds), the launcher's data on a temporary folder (an exported
-// game played with a stand-in player and the play recorded, a project, an installed version checked by Verify files and
-// found changed, news, launcher.cfg settings kept line by line, the download queue), and the header compiled as C.
-// No window is opened (the OkayUI part is run by the Rust launcher's screenshot under Xvfb, not here).
+// makes them. The engine headless (a scene file loaded, objects and transforms read and changed through Automation, keys fed
+// and read, the frame loop, a picture), the editor's state through okay_editor_open (object.create, undo, redo, scene.save),
+// the JSON readers, the launcher's data on a temporary folder (an exported game played with a stand-in player and the play
+// recorded, a project, an installed version checked by Verify files and found changed, news, launcher.cfg settings kept line
+// by line, the download queue), the touch feed, and the header compiled as C. No window is opened (the OkayUI part is run
+// by the Rust launcher's screenshots under Xvfb, not here).
 #define OKAYUI_HOST_PLATFORM 1
 #include "test_framework.hpp"
 #include "OkayUIHost.hpp"            // the touch feed the Rust launcher's window gets on a phone
@@ -49,8 +49,30 @@ void TestCHeader() {
     CHECK(okay_capi_version() == OKAY_CAPI_VERSION);
 }
 
+double Num(const std::string& json, const char* path) {
+    double v = -12345.0;
+    okay_json_number(json.c_str(), path, &v);
+    return v;
+}
+std::string Run(okay_engine* e, const char* command, const std::string& args) { return Take(okay_automation_run(e, command, args.c_str())); }
+
+void TestJson() {
+    RUN_SUITE("JSON readers: the engine's own parser, paths of keys and indexes");
+    const char* j = "{\"ok\":true,\"data\":{\"position\":{\"x\":1.5,\"y\":-2},\"objects\":[{\"id\":\"ab\"},{\"id\":\"cd\"}],\"name\":\"Lamp\"}}";
+    double v = 0;
+    CHECK(okay_json_number(j, "data.position.x", &v) == OKAY_OK && v == 1.5);
+    CHECK(okay_json_number(j, "ok", &v) == OKAY_OK && v == 1.0);
+    CHECK(okay_json_number(j, "data.name", &v) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_json_number(j, "data.nothing.x", &v) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_json_number("{oops", "a", &v) == OKAY_ERR_ARGUMENT);
+    CHECK(Take(okay_json_text(j, "data.objects.1.id")) == "cd");
+    CHECK(Take(okay_json_text(j, "data.position")) == "{\"x\":1.5,\"y\":-2}");
+    CHECK(okay_json_text(j, "data.objects.7") == nullptr);
+    CHECK(okay_json_text(j, "data.objects.x") == nullptr);
+}
+
 void TestEngine(const fs::path& tmp) {
-    RUN_SUITE("engine: scene file, objects, transforms, input, frame loop, picture, Automation");
+    RUN_SUITE("engine: a scene file, Automation as the one route to objects and transforms, input, frame loop, picture");
     okay_engine_desc d{};
     d.headless = 1;
     d.width = 160;
@@ -59,29 +81,26 @@ void TestEngine(const fs::path& tmp) {
     CHECK(e != nullptr);
     if (!e) return;
 
-    // A real scene file from the repository loads (and keeps its objects); a missing one fails with a reason.
+    // A real scene file from the repository loads; a missing one fails with a reason.
     CHECK(okay_engine_load_scene(e, OKAY_SOURCE_DIR "/examples/input/input_playground.okayscene") == OKAY_OK);
-    CHECK(okay_object_count(e) > 1);
+    CHECK(Num(Run(e, "scene.info", "{}"), "data.objects") > 1);
     CHECK(okay_engine_load_scene(e, (tmp / "missing.okayscene").string().c_str()) == OKAY_ERR);
     CHECK(std::strstr(okay_last_error(), "missing.okayscene") != nullptr);
+    CHECK(okay_engine_load_scene(e, OKAY_SOURCE_DIR "/examples/input/input_playground.okayscene") == OKAY_OK);
 
-    CHECK(okay_engine_empty_scene(e, "Test") == OKAY_OK);
-    const okay_object cube = okay_object_create(e, "Cube");
-    CHECK(cube != 0);
-    CHECK(okay_object_find(e, "Cube") == cube);
-    CHECK(okay_object_find(e, "Nobody") == 0 && std::strstr(okay_last_error(), "Nobody") != nullptr);
-    char name[3];
-    CHECK(okay_object_name(e, cube, name, sizeof name) == 4 && std::string(name) == "Cu");   // cut, NUL-terminated, full length back
-    const float pos[3] = {1.5f, -2.0f, 3.25f}, rot[3] = {0.0f, 90.0f, 0.0f}, scl[3] = {2.0f, 2.0f, 2.0f};
-    float got[3] = {0, 0, 0};
-    CHECK(okay_object_set_position(e, cube, pos) == OKAY_OK && okay_object_get_position(e, cube, got) == OKAY_OK);
-    CHECK_NEAR(got[0], 1.5f, 1e-5f); CHECK_NEAR(got[1], -2.0f, 1e-5f); CHECK_NEAR(got[2], 3.25f, 1e-5f);
-    CHECK(okay_object_set_rotation(e, cube, rot) == OKAY_OK && okay_object_get_rotation(e, cube, got) == OKAY_OK);
-    CHECK_NEAR(got[1], 90.0f, 1e-3f);
-    CHECK(okay_object_set_scale(e, cube, scl) == OKAY_OK && okay_object_get_scale(e, cube, got) == OKAY_OK);
-    CHECK_NEAR(got[0], 2.0f, 1e-6f);
-    CHECK(okay_object_get_position(e, 0, got) == OKAY_ERR_NOT_FOUND);
-    CHECK(okay_object_set_position(nullptr, cube, pos) == OKAY_ERR_NOT_FOUND);
+    // Objects and transforms through the engine's Automation commands.
+    const std::string h = Run(e, "scene.hierarchy", "{}");
+    CHECK(h.find("\"ok\":true") != std::string::npos && h.find("Main Camera") != std::string::npos);
+    CHECK(Num(Run(e, "transform.set", "{\"object\":\"Main Camera\",\"position\":[1.5,-2,3.25],\"rotation\":[0,90,0]}"), "ok") == 1.0);
+    const std::string t = Run(e, "transform.get", "{\"object\":\"Main Camera\"}");
+    CHECK_NEAR(Num(t, "data.position.x"), 1.5, 1e-5); CHECK_NEAR(Num(t, "data.position.z"), 3.25, 1e-5);
+    CHECK_NEAR(Num(t, "data.rotation.y"), 90.0, 1e-3);
+    CHECK(Take(okay_json_text(Run(e, "transform.get", "{\"object\":\"Nobody\"}").c_str(), "error.code")) == "not_found");
+    // object.create is the editor's command: a plain engine has no editor state.
+    CHECK(Num(Run(e, "object.create", "{\"kind\":\"cube\",\"name\":\"Made\"}"), "ok") == 0.0);
+    CHECK(okay_automation_run(e, "scene.hierarchy", "{not json") == nullptr && std::strstr(okay_last_error(), "JSON") != nullptr);
+    const std::string list = Take(okay_automation_list("scene."));
+    CHECK(list.find("\"scene.hierarchy\"") != std::string::npos && list.find("\"transform.get\"") == std::string::npos);
 
     // Keys fed headless: down on the first frame, held, then released.
     CHECK(okay_input_set_keys(e, "w shift") == OKAY_OK);
@@ -96,21 +115,21 @@ void TestEngine(const fs::path& tmp) {
     float mx = -1, my = -1;
     CHECK(okay_mouse_position(e, &mx, &my) == OKAY_OK);
 
-    // The frame loop with a per-frame function: it moves the cube one unit a frame and stops after 5 frames.
-    struct Ctx { okay_object obj; int calls; } ctx{cube, 0};
-    const float zero[3] = {0, 0, 0};
-    okay_object_set_position(e, cube, zero);
+    // The frame loop with a per-frame function that moves the camera one unit a frame through transform.set, 5 frames.
+    Run(e, "transform.set", "{\"object\":\"Main Camera\",\"position\":[0,0,0]}");
+    int calls = 0;
     const int frames = okay_engine_run(e, [](okay_engine* en, float, void* user) -> int {
-        Ctx* c = static_cast<Ctx*>(user);
-        float p[3];
-        okay_object_get_position(en, c->obj, p);
-        p[0] += 1.0f;
-        okay_object_set_position(en, c->obj, p);
-        return ++c->calls < 6 ? 1 : 0;
-    }, &ctx, 0);
-    CHECK(frames == 5 && ctx.calls == 6);
-    okay_object_get_position(e, cube, got);
-    CHECK_NEAR(got[0], 6.0f, 1e-5f);
+        int* c = static_cast<int*>(user);
+        double x = 0;
+        char* got = okay_automation_run(en, "transform.get", "{\"object\":\"Main Camera\"}");
+        okay_json_number(got, "data.position.x", &x);
+        okay_string_free(got);
+        const std::string set = "{\"object\":\"Main Camera\",\"position\":[" + std::to_string(x + 1.0) + ",0,0]}";
+        okay_string_free(okay_automation_run(en, "transform.set", set.c_str()));
+        return ++*c < 6 ? 1 : 0;
+    }, &calls, 0);
+    CHECK(frames == 5 && calls == 6);
+    CHECK_NEAR(Num(Run(e, "transform.get", "{\"object\":\"Main Camera\"}"), "data.position.x"), 6.0, 1e-5);
     CHECK(okay_engine_run(e, nullptr, nullptr, 3) == 3);
 
     // A picture of the scene from its camera, as a PNG.
@@ -118,22 +137,43 @@ void TestEngine(const fs::path& tmp) {
     CHECK(okay_engine_capture_png(e, png.string().c_str(), 64, 36) == OKAY_OK);
     CHECK(Read(png).compare(0, 4, "\x89PNG") == 0);
 
-    // Automation by name with JSON: the engine's commands run on this scene.
-    const std::string h = Take(okay_automation_run(e, "scene.hierarchy", "{}"));
-    CHECK(h.find("\"ok\":true") != std::string::npos && h.find("Cube") != std::string::npos);
-    const std::string c = Take(okay_automation_run(e, "object.create", "{\"kind\":\"cube\",\"name\":\"Made\"}"));
-    CHECK(c.find("\"ok\":false") != std::string::npos);   // the editor's command: not in a program without the editor (round 2)
-    CHECK(okay_automation_run(e, "scene.hierarchy", "{not json") == nullptr && std::strstr(okay_last_error(), "JSON") != nullptr);
-    const std::string list = Take(okay_automation_list("scene."));
-    CHECK(list.find("\"scene.hierarchy\"") != std::string::npos && list.find("\"transform.get\"") == std::string::npos);
-
-    CHECK(okay_object_destroy(e, cube) == OKAY_OK);
-    CHECK(okay_engine_step(e, 1.0f / 60.0f) == 1);
-    CHECK(okay_object_find(e, "Cube") == 0);
+    CHECK(okay_engine_empty_scene(e, "Empty") == OKAY_OK);
+    CHECK(Run(e, "scene.hierarchy", "{}").find("Main Camera") != std::string::npos);   // an empty game scene gets a camera
     okay_engine_quit(e);
     CHECK(okay_engine_step(e, 1.0f / 60.0f) == 0);
     okay_engine_destroy(e);
     okay_engine_destroy(nullptr);
+}
+
+void TestEditor(const fs::path& tmp) {
+    RUN_SUITE("editor: okay_editor_open, the editor's commands with undo and save through Automation");
+    const fs::path proj = tmp / "EditProj";
+    std::error_code ec;
+    fs::create_directories(proj / "Assets", ec);
+    Write(proj / "project.okayproj", "engine_version=2.900.0\n");
+    CHECK(okay_editor_open((tmp / "nope").string().c_str(), nullptr) == nullptr);
+    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (!ed) return;
+    const std::string made = Run(ed, "object.create", "{\"kind\":\"cube\",\"name\":\"Made\",\"position\":[1,2,3]}");
+    CHECK(Num(made, "ok") == 1.0);
+    const std::string id = Take(okay_json_text(made.c_str(), "data.id"));
+    CHECK(!id.empty());
+    CHECK(Run(ed, "scene.hierarchy", "{}").find("Made") != std::string::npos);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + id + "\"}"), "data.position.y"), 2.0, 1e-5);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK(Run(ed, "scene.hierarchy", "{}").find("Made") == std::string::npos);
+    CHECK(Num(Run(ed, "undo.redo", "{}"), "ok") == 1.0);
+    CHECK(Run(ed, "scene.hierarchy", "{}").find("Made") != std::string::npos);
+    CHECK(okay_engine_step(ed, 1.0f / 60.0f) == 1);   // an editor step reads input and draws; it does not play the scene
+    const fs::path saved = proj / "Assets" / "EditProj.okayscene";
+    CHECK(Num(Run(ed, "scene.save", "{\"path\":\"" + saved.generic_string() + "\"}"), "ok") == 1.0);
+    CHECK(Read(saved).find("Made") != std::string::npos);
+    okay_engine_destroy(ed);
+    // Opened again: the project's own scene (the launcher's rule) with the saved cube.
+    okay_engine* again = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(again != nullptr && Run(again, "scene.hierarchy", "{}").find("Made") != std::string::npos);
+    okay_engine_destroy(again);
 }
 
 void TestLauncher(const fs::path& tmp) {
@@ -285,7 +325,9 @@ int main() {
     fs::create_directories(tmp, ec);
     TestCHeader();
     TestTouch();
+    TestJson();
     TestEngine(tmp);
+    TestEditor(tmp);
     TestLauncher(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();

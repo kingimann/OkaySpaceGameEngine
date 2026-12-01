@@ -14,7 +14,7 @@ mod launcher;
 pub mod launcher_app;
 mod ui;
 
-pub use engine::{Engine, Object};
+pub use engine::{json_string, Answer, Engine};
 pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
 pub use ui::{Frame, Ui};
 

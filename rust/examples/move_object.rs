@@ -1,5 +1,5 @@
 //! A Rust program running a scene on the engine: it loads a scene, moves one object with the keyboard every frame (W A S D or
-//! the arrows) and quits on Escape.
+//! the arrows; the move is the engine's transform.set command) and quits on Escape.
 //!   cargo run --example move_object -- [SCENE.okayscene] [OBJECT] [--headless --frames N]
 use okay::Engine;
 use std::path::PathBuf;
@@ -26,9 +26,12 @@ fn main() {
         eprintln!("move_object: {}", err);
         std::process::exit(1);
     }
-    // The object to move: the one named on the command line, else a new marker at the origin.
-    let target = if object.is_empty() { None } else { e.find(&object) };
-    let target = target.unwrap_or_else(|| e.create_object("Rust marker").expect("object"));
+    // The object to move (its name, path or id): the one named on the command line, else the scene's camera.
+    let target = if object.is_empty() { "Main Camera".to_string() } else { object };
+    if let Err(err) = e.position(&target) {
+        eprintln!("move_object: {}", err);
+        std::process::exit(1);
+    }
     if headless {
         e.set_keys(&["d"]).unwrap();
     }
@@ -38,14 +41,14 @@ fn main() {
             if e.key_pressed("escape") {
                 return false;
             }
-            let mut p = e.position(target).unwrap_or([0.0; 3]);
+            let mut p = e.position(&target).unwrap_or([0.0; 3]);
             let axis = |pos: &str, neg: &str| (e.key_held(pos) as i32 - e.key_held(neg) as i32) as f32;
             p[0] += axis("d", "a") * speed * dt;
             p[2] += axis("s", "w") * speed * dt;
-            let _ = e.set_position(target, p);
+            let _ = e.set_position(&target, p);
             true
         })
         .unwrap();
-    let p = e.position(target).unwrap_or([0.0; 3]);
-    println!("ran {} frames; {} is at ({:.2}, {:.2}, {:.2})", ran, e.name(target).unwrap_or_default(), p[0], p[1], p[2]);
+    let p = e.position(&target).unwrap_or([0.0; 3]);
+    println!("ran {} frames; {} is at ({:.2}, {:.2}, {:.2})", ran, target, p[0], p[1], p[2]);
 }

@@ -10,8 +10,19 @@ add_library(okay_c STATIC
     Common.cpp      # errors, strings, the version
     Engine.cpp      # the scene runtime, objects, input, the frame loop, pictures, Automation commands
     Ui.cpp          # a window drawn by OkayUI
+    Editor.cpp      # okay_editor_open: the editor's state and Automation host, no window
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
+    # The editor's ImGui-free state and Automation commands, as the okay command line builds them for `okay mcp --headless`:
+    ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationVs.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationOps.cpp
+    ${CMAKE_SOURCE_DIR}/editor/MenuActions.cpp
+    ${CMAKE_SOURCE_DIR}/editor/InspectorModel.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationClaudeCode.cpp   # the AI Agent's Claude Code backend (AutomationEditor.cpp refers to it)
+    ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp             # EditorState closes a file picker it may have open
     # The launcher's logic files, compiled here as the tests and OkayConsole compile them (one copy of the code, rule 19c):
+    ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp       # game covers and the no-cover art (the launcher's and OkayConsole's)
     ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp
     ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
@@ -22,9 +33,11 @@ add_library(okay_c STATIC
     ${CMAKE_SOURCE_DIR}/launcher/VersionsNet.cpp
     ${CMAKE_SOURCE_DIR}/launcher/InstallVerify.cpp)
 target_include_directories(okay_c PUBLIC ${CMAKE_SOURCE_DIR}/engine/include)
+target_include_directories(okay_c BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's (shared/CoverArt is in those names)
 target_include_directories(okay_c PRIVATE
     ${CMAKE_SOURCE_DIR}/shared
     ${CMAKE_SOURCE_DIR}/launcher
+    ${CMAKE_SOURCE_DIR}/editor
     ${CMAKE_SOURCE_DIR}/tools/okay-cli
     ${CMAKE_SOURCE_DIR}/engine/src/Render)   # InstallVerify.cpp's zip reader uses the engine's inflate header there
 target_compile_features(okay_c PUBLIC cxx_std_17)
@@ -34,7 +47,7 @@ if(TARGET Threads::Threads)
     target_link_libraries(okay_c PUBLIC Threads::Threads)
 endif()
 if(WIN32)
-    target_link_libraries(okay_c PUBLIC shell32 ole32 user32 ws2_32 winhttp)
+    target_link_libraries(okay_c PUBLIC shell32 comdlg32 ole32 user32 ws2_32 winhttp)
 endif()
 
 # The link line a program outside CMake needs (the Rust library's build.rs reads it): every static library and object file

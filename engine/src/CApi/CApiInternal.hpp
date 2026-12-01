@@ -7,9 +7,32 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <string>
 
+namespace okay { class Scene; }
+namespace okay::automation { class Host; }
+
 namespace okay::capi {
+
+/// What an okay_engine runs: its own scene with a plain Automation host (okay_engine_create), or an editor's state with the
+/// editor's own host, undo history and saving (okay_editor_open, Editor.cpp). Engine.cpp drives either the same way.
+struct SceneSource {
+    virtual ~SceneSource() = default;
+    virtual okay::Scene& scene() = 0;
+    virtual okay::automation::Host& host() = 0;
+    /// Replace the scene with a file; false with `err` (the scene is then empty, or, for the editor, as it was).
+    virtual bool Load(const std::string& path, std::string& err) = 0;
+    /// Replace the scene with an empty one.
+    virtual void Empty(const std::string& name) = 0;
+    /// True: steps run the game (Start, Update); false: the editor's scene is being edited, steps only read input and draw.
+    virtual bool RunsGame() const = 0;
+};
+/// The editor's commands in the command table (Editor.cpp; once). Every engine calls it, so a plain engine knows the editor's
+/// command names too and answers "needs the editor" for them, the same in every run.
+void RegisterEditorCommandsOnce();
+/// An engine over `source` (desc as okay_engine_create takes it); null with the last error set when its window failed.
+okay_engine* EngineOver(std::unique_ptr<SceneSource> source, const okay_engine_desc* desc);
 
 /// The text okay_last_error returns.
 std::string& LastError();
@@ -17,8 +40,6 @@ std::string& LastError();
 int Fail(int code, const std::string& why);
 /// A copy of `s` the caller frees with okay_string_free (malloc'd: okay_string_free is free()).
 char* Dup(const std::string& s);
-/// Copy `s` into a caller's buffer as okay_object_name describes; returns the full length.
-int CopyOut(const std::string& s, char* buf, std::size_t cap);
 
 /// Run `body` (returning int); an exception becomes OKAY_ERR with its message as the last error.
 template <class F>

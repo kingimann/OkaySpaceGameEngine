@@ -28,6 +28,10 @@ public:
     /// True for a game whose window is measured in points (IosBackend::SetWindowInPoints; the OkaySpace app, app/IosAppMain.mm).
     /// Asked once, before the backend sees the first layout.
     virtual bool WindowInPoints() const { return false; }
+    /// True for a game whose frames reach the screen only through the window's PresentPixels and that sends a frame only when its
+    /// picture changed (the OkaySpace app: its OkayUI host redraws only on a change, Host::SetRedrawOnChange). A display-link tick
+    /// in which it sent none presents nothing: the screen keeps the last frame and the GPU does no work for it.
+    virtual bool PresentsOnlyChangedFrames() const { return false; }
 };
 
 /// Give the shell the game; call before RunApp.

@@ -143,6 +143,24 @@ static void TestLifecycle() {
     CHECK(!a.createSurface && HasEvent(a, ET::AppResumed) && m.ShouldRender());
 }
 
+// The OkaySpace app's window in dp (native/AndroidAppMain.cpp): laid out in density-independent pixels (160 per inch), drawn at the
+// screen's own pixels, so the UI is the size it is on any phone and sharp.
+static void TestDpWindow() {
+    CHECK(DpScale(160) == 1.0f && DpScale(480) == 3.0f && std::abs(DpScale(420) - 2.625f) < 1e-6f);
+    CHECK(DpScale(0) == 1.0f && DpScale(0xfffe) == 1.0f && DpScale(0xffff) == 1.0f && DpScale(-5) == 1.0f);   // default / any / none
+    int w = 0, h = 0;
+    DpWindowSize(1080, 2400, 420, w, h);   // a 6.4-inch 1080 x 2400 phone at 420 dpi: 411 x 914 dp, as Android reports it
+    CHECK(w == 411 && h == 914);
+    DpWindowSize(1440, 3200, 560, w, h);   // a 1440 x 3200 phone at 560 dpi (3.5x)
+    CHECK(w == 411 && h == 914);
+    DpWindowSize(1170, 2532, 480, w, h);   // 3x
+    CHECK(w == 390 && h == 844);
+    DpWindowSize(800, 1280, 0, w, h);      // no density: pixels
+    CHECK(w == 800 && h == 1280);
+    DpWindowSize(0, -3, 480, w, h);        // never 0 or less
+    CHECK(w == 1 && h == 1);
+}
+
 static void TestDeviceFeed() {
     CHECK(std::string(ConnectionName(0)) == "none" && std::string(ConnectionName(1)) == "wifi" && std::string(ConnectionName(2)) == "cellular");
     CHECK(std::abs(BatteryFraction(50, 100) - 0.5f) < 1e-6f && BatteryFraction(-1, 100) < 0 && BatteryFraction(5, 0) < 0);
@@ -421,6 +439,7 @@ int main() {
     TestTouchAndPads();
     TestLifecycle();
     TestDeviceFeed();
+    TestDpWindow();
     TestManifest();
     TestSigning();
     TestCommands();

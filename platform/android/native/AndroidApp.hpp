@@ -40,6 +40,9 @@ struct App {
     std::string filesDir;                // internalDataPath
     std::string gameDir, saveDir;
     int contentLeft = 0, contentTop = 0, contentRight = 0, contentBottom = 0;   // onContentRectChanged
+    // The window is measured in dp, its drawable in pixels (the OkaySpace app, AndroidAppMain.cpp; set before the backend starts).
+    // Off (the player): the window is the frame, the screen divided by a whole number (AndroidBackend.cpp AndroidWindow::Scale).
+    bool windowInDp = false;
 };
 
 App& TheApp();

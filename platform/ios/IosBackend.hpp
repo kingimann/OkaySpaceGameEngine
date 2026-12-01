@@ -71,6 +71,7 @@ public:
     std::uint32_t Id() const override { return 1; }
     void* NativeHandle() const override;                 // the CAMetalLayer
     void GetSize(int& w, int& h) const override;
+    void GetDrawableSize(int& w, int& h) const override;   // pixels: the size of the frame the window shows
     bool IsFocused() const override;
     bool IsMinimized() const override;                   // in the background
     int Dpi() const override;                            // 96 x scale: the engine's "100 percent" is one point
@@ -104,7 +105,12 @@ public:
     /// OrientationChanged (x = mobile::Orientation).
     MetricsChange PushLayout(float widthPt, float heightPt, float scale, const InsetsPt& insets, mobile::Orientation o) {
         const ViewMetrics m = ComputeMetrics(widthPt, heightPt, pointsWindow_ ? 1.0f : scale, insets, o);
-        const MetricsChange c = haveMetrics_ ? Compare(metrics_, m) : MetricsChange{true, true, true};
+        MetricsChange c = haveMetrics_ ? Compare(metrics_, m) : MetricsChange{true, true, true};
+        // The frame's pixels: the drawable (CAMetalLayer.drawableSize, rounded as it is), whatever the window is measured in. A new
+        // scale with the same points (a display zoom) is a resize too: the frame has a new size.
+        const ViewMetrics px = pointsWindow_ ? ComputeMetrics(widthPt, heightPt, scale, insets, o) : m;
+        if (px.widthPx != drawW_ || px.heightPx != drawH_) c.size = true;
+        drawW_ = px.widthPx; drawH_ = px.heightPx;
         haveMetrics_ = true;
         metrics_ = m;
         touch_.SetView(m.widthPx, m.heightPx, m.scale);
@@ -121,9 +127,11 @@ public:
     }
     const ViewMetrics& Metrics() const { return metrics_; }
     /// A window measured in points instead of pixels (call before the first PushLayout): its size, the safe area, touches and the
-    /// mouse are in points (Dpi 96), so a UI drawn by the software painter at that size (the OkaySpace app, app/IosAppMain.mm) has
-    /// the sizes it has in a phone-sized browser window, and the frame is stretched over the screen's pixels by the Metal blit
-    /// (rhi::PixelBlit) and the layer. Off (the default, the player): pixels.
+    /// mouse are in points (Dpi 96), so a UI laid out at that size (the OkaySpace app, app/IosAppMain.mm) has the sizes it has in a
+    /// phone-sized browser window. Its drawable (GetDrawableSize) stays in pixels, points x the view's scale: the app's OkayUI host
+    /// draws its frame at that size (text baked and shapes drawn at the screen's own pixels, shared/OkayUIHost.hpp Host::SetWindow),
+    /// so the Metal blit copies it one to one and nothing is stretched. Off (the default, the player): pixels, and the drawable is
+    /// the window's size.
     void SetWindowInPoints(bool on) { pointsWindow_ = on; }
     bool WindowInPoints() const { return pointsWindow_; }
 
@@ -317,6 +325,7 @@ private:
     IosServices services_;
     bool haveMetrics_ = false;
     bool pointsWindow_ = false;
+    int drawW_ = 0, drawH_ = 0;   // the drawable in pixels (the window's size unless it is in points)
     bool inited_ = false, textInput_ = false;
     std::string err_;
     std::deque<platform::Event> q_;
@@ -335,6 +344,9 @@ private:
 
 inline void* IosWindow::NativeHandle() const { return b_->host_->MetalLayer(); }
 inline void IosWindow::GetSize(int& w, int& h) const { w = b_->metrics_.widthPx; h = b_->metrics_.heightPx; }
+inline void IosWindow::GetDrawableSize(int& w, int& h) const {
+    w = b_->drawW_ > 0 ? b_->drawW_ : b_->metrics_.widthPx; h = b_->drawH_ > 0 ? b_->drawH_ : b_->metrics_.heightPx;
+}
 inline bool IosWindow::IsFocused() const { return b_->life_.Focused(); }
 inline bool IosWindow::IsMinimized() const { return b_->life_.InBackground(); }
 inline int IosWindow::Dpi() const { return (int)(96.0f * b_->metrics_.scale + 0.5f); }

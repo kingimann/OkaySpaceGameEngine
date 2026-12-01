@@ -9,7 +9,10 @@
 #include "FakePlatformBackend.hpp"
 #include "okay/Components/UIAnchor.hpp"   // UICanvas::KeyboardHeight
 #include "okay/Platform/Mobile.hpp"
+#include "okay/Platform/SystemWindow.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <deque>
 #include <string>
 #include <vector>
@@ -155,6 +158,153 @@ int main() {
         CHECK(phone.calls.size() == 4 && !phone.calls[3]);
         okay::mobile::SetServices(nullptr);
         loop.Frame(ui);
+    }
+
+    // ---- a phone window at 3x (the iOS app's window in points, the Android app's in dp): laid out in points, drawn at the screen's
+    // own pixels. The window's size is in points and its drawable in pixels; the host takes the scale from the two, OkayUI lays out in
+    // points and bakes text at the pixel size, the painter draws every shape at 3x, and touches and the mouse stay in points.
+    {
+        struct PhoneWindow : plat::SystemWindow {
+            int w = 390, h = 844, dw = 1170, dh = 2532;
+            std::uint32_t Id() const override { return 1; }
+            void* NativeHandle() const override { return nullptr; }
+            void GetSize(int& a, int& b) const override { a = w; b = h; }
+            bool IsFocused() const override { return true; }
+            void GetDrawableSize(int& a, int& b) const override { a = dw; b = dh; }
+        } phone;
+        okayuitest::Reset();
+        UI::UseLauncherLook(true);
+        auto big = UI::soft::CreateBitmapPainter(1170, 2532);
+        FakeBackend pbe;
+        okayuihost::platform::FrameLoop ploop(pbe, *big);
+        ploop.GetHost().SetWindow(&phone);
+        int taps = 0; UI::Rect pbtn, ptext; std::string label = "Sharp text";
+        auto pui = [&] {
+            UI::BareNextWindow();
+            if (UI::Begin("phone", 0, 0, (float)ploop.GetHost().DisplayWidth(), (float)ploop.GetHost().DisplayHeight())) {
+                if (UI::Button("Tap me", UI::Vec2(200.0f, 60.0f))) ++taps;
+                pbtn = UI::GetItemRect();
+                UI::Text(label.c_str()); ptext = UI::GetItemRect();
+            }
+            UI::End();
+        };
+        CHECK(ploop.Frame(pui));
+        CHECK(ploop.GetHost().DisplayWidth() == 390 && ploop.GetHost().DisplayHeight() == 844);   // layout in points
+        CHECK(ploop.GetHost().Scale() == 3.0f && UI::GetDisplayScale() == 3.0f && UI::GetIO().DisplayFramebufferScale.x == 3.0f);
+        std::vector<std::uint8_t> ppx; int pw = 0, ph = 0;
+        CHECK(big->ReadPixels(ppx, pw, ph) && pw == 1170 && ph == 2532);
+        struct Px { int r, g, b; };
+        auto at = [&](float x, float y) { const std::size_t i = ((std::size_t)y * (std::size_t)pw + (std::size_t)x) * 4; return Px{ppx[i], ppx[i + 1], ppx[i + 2]}; };
+        // the button (in points) covers three times its size in pixels: its middle and its last pixel row are the button, the row
+        // just under it is not
+        const Px mid = at((pbtn.x + pbtn.w * 0.5f) * 3.0f, (pbtn.y + pbtn.h * 0.5f) * 3.0f);
+        const Px inside = at((pbtn.x + pbtn.w * 0.5f) * 3.0f, (pbtn.y + pbtn.h) * 3.0f - 4.0f);
+        const Px below = at((pbtn.x + pbtn.w * 0.5f) * 3.0f, (pbtn.y + pbtn.h) * 3.0f + 6.0f);
+        CHECK(mid.r == inside.r && mid.g == inside.g && mid.b == inside.b);
+        CHECK(mid.r != below.r || mid.g != below.g || mid.b != below.b);
+        // a tap (a finger at a fraction of the window) and a mouse click (window units: points) both land on the button
+        const float cx = pbtn.x + pbtn.w * 0.5f, cy = pbtn.y + pbtn.h * 0.5f;
+        plat::Event f; f.type = plat::EventType::FingerDown; f.fingerId = 3; f.fx = cx / 390.0f; f.fy = cy / 844.0f;
+        pbe.queue.push_back(f); ploop.Frame(pui);
+        f.type = plat::EventType::FingerUp; pbe.queue.push_back(f); ploop.Frame(pui); ploop.Frame(pui);
+        CHECK(taps == 1);
+        pbe.queue.push_back(Move((int)cx, (int)cy)); ploop.Frame(pui);
+        pbe.queue.push_back(Btn(true, (int)cx, (int)cy)); ploop.Frame(pui);
+        pbe.queue.push_back(Btn(false, (int)cx, (int)cy)); ploop.Frame(pui);
+        CHECK(taps == 2);
+
+        // the text: sharp at 3x. Its pixels are counted as ink (dark on the light look, or light on dark: anything far from the
+        // background) and as grey (between the two): drawn at the pixel size, few of the ink pixels are grey; the same text drawn at
+        // 1x and stretched 3x (what the iOS app did: a 390 x 844 picture on a 1170 x 2532 screen) is mostly grey.
+        CHECK(big->ReadPixels(ppx, pw, ph));
+        auto softness = [](const std::vector<std::uint8_t>& px, int w, int x0, int y0, int x1, int y1, int bgR) {
+            int ink = 0, grey = 0;
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+                const int v = px[((std::size_t)y * (std::size_t)w + (std::size_t)x) * 4];
+                const int d = v > bgR ? v - bgR : bgR - v;
+                if (d > 12) { ++ink; if (d < 150) ++grey; }
+            }
+            return ink > 0 ? (double)grey / (double)ink : 1.0;
+        };
+        const int tx0 = (int)(ptext.x * 3.0f), ty0 = (int)(ptext.y * 3.0f), tx1 = (int)((ptext.x + ptext.w) * 3.0f), ty1 = (int)((ptext.y + ptext.h) * 3.0f);
+        const int bg3 = ppx[((std::size_t)ty0 * (std::size_t)pw + (std::size_t)(tx1 + 6)) * 4];
+        const double sharp = softness(ppx, pw, tx0, ty0, tx1, ty1, bg3);
+        // the same page at 1x, then stretched to 3x with bilinear filtering (as the Metal blit and the layer stretched it)
+        ploop.GetHost().SetWindow(nullptr);
+        auto small = UI::soft::CreateBitmapPainter(390, 844);
+        okayuihost::platform::FrameLoop sloop(pbe, *small);
+        UI::SetDisplayScale(1.0f);
+        auto sui = [&] {
+            UI::BareNextWindow();
+            if (UI::Begin("phone", 0, 0, 390.0f, 844.0f)) { UI::Button("Tap me", UI::Vec2(200.0f, 60.0f)); UI::Text(label.c_str()); ptext = UI::GetItemRect(); }
+            UI::End();
+        };
+        sloop.Frame(sui); sloop.Frame(sui);
+        std::vector<std::uint8_t> spx; int sw = 0, sh = 0;
+        CHECK(small->ReadPixels(spx, sw, sh) && sw == 390);
+        std::vector<std::uint8_t> up((std::size_t)1170 * 2532 * 4);
+        for (int y = 0; y < 2532; ++y) for (int x = 0; x < 1170; ++x) {
+            const float sx = (x + 0.5f) / 3.0f - 0.5f, sy = (y + 0.5f) / 3.0f - 0.5f;
+            int x0 = (int)std::floor(sx), y0 = (int)std::floor(sy); const float ax = sx - x0, ay = sy - y0;
+            auto S = [&](int xx, int yy, int c) { xx = xx < 0 ? 0 : (xx > 389 ? 389 : xx); yy = yy < 0 ? 0 : (yy > 843 ? 843 : yy); return (float)spx[((std::size_t)yy * 390 + (std::size_t)xx) * 4 + c]; };
+            for (int c = 0; c < 4; ++c)
+                up[((std::size_t)y * 1170 + (std::size_t)x) * 4 + c] = (std::uint8_t)(S(x0, y0, c) * (1 - ax) * (1 - ay) + S(x0 + 1, y0, c) * ax * (1 - ay) + S(x0, y0 + 1, c) * (1 - ax) * ay + S(x0 + 1, y0 + 1, c) * ax * ay + 0.5f);
+        }
+        const double stretched = softness(up, 1170, (int)(ptext.x * 3.0f), (int)(ptext.y * 3.0f), (int)((ptext.x + ptext.w) * 3.0f), (int)((ptext.y + ptext.h) * 3.0f), bg3);
+        std::printf("text softness (grey pixels / ink pixels): %.2f drawn at 3x, %.2f drawn at 1x and stretched 3x\n", sharp, stretched);
+        CHECK(sharp < 0.45 && stretched > sharp * 1.6);
+
+        // redraw only when something changed: no event, no new picture, no texture change -> no clear, draw or present
+        ploop.GetHost().SetWindow(&phone);
+        ploop.GetHost().SetRedrawOnChange(true);
+        ploop.Frame(pui);
+        const int drawn = ploop.GetHost().Frames(), skipped = ploop.GetHost().Skipped();
+        ploop.Frame(pui); ploop.Frame(pui);
+        CHECK(ploop.GetHost().Frames() == drawn && ploop.GetHost().Skipped() == skipped + 2 && ploop.GetHost().LastFrameSkipped());
+        CHECK(big->ReadPixels(ppx, pw, ph) && pw == 1170);   // the last picture is still there
+        pbe.queue.push_back(Move(5, 5)); ploop.Frame(pui);            // any event: drawn
+        CHECK(ploop.GetHost().Frames() == drawn + 1 && !ploop.GetHost().LastFrameSkipped());
+        ploop.Frame(pui); CHECK(ploop.GetHost().Frames() == drawn + 1);
+        // a new picture is drawn; when it baked new glyphs (their atlas was uploaded while drawing) the next frame is drawn once more,
+        // then it settles
+        auto settle = [&] { const int f0 = ploop.GetHost().Frames(); for (int i = 0; i < 4; ++i) ploop.Frame(pui); return ploop.GetHost().Frames() - f0; };
+        int fc = ploop.GetHost().Frames();
+        label = "Changed"; ploop.Frame(pui);
+        CHECK(ploop.GetHost().Frames() == fc + 1);
+        CHECK(settle() <= 1 && settle() == 0);
+        fc = ploop.GetHost().Frames();
+        okay::platform::NotePainterTextureChange(); ploop.Frame(pui);  // a texture's pixels changed (a cover arrived): drawn
+        CHECK(ploop.GetHost().Frames() == fc + 1 && settle() == 0);
+        fc = ploop.GetHost().Frames();
+        phone.w = 844; phone.h = 390; phone.dw = 2532; phone.dh = 1170; ploop.Frame(pui);   // turned (the bitmap keeps its size): drawn
+        CHECK(ploop.GetHost().Frames() == fc + 1 && ploop.GetHost().DisplayWidth() == 844);
+        settle();
+        fc = ploop.GetHost().Frames();
+        ploop.GetHost().SetRedrawOnChange(false);
+        ploop.Frame(pui); ploop.Frame(pui);
+        CHECK(ploop.GetHost().Frames() == fc + 2);
+        phone.w = 390; phone.h = 844; phone.dw = 1170; phone.dh = 2532;
+
+        // a phone preview on a desktop (OKAY_UI_SCALE): the window is in pixels, OkayUI lays out at a third of it, mouse events in
+        // window pixels are turned into points
+        struct DeskWindow : plat::SystemWindow {
+            std::uint32_t Id() const override { return 2; }
+            void* NativeHandle() const override { return nullptr; }
+            void GetSize(int& a, int& b) const override { a = 1170; b = 2532; }
+            bool IsFocused() const override { return true; }
+        } desk;
+        ploop.GetHost().SetWindow(&desk, 3.0f);
+        ploop.Frame(pui);
+        CHECK(ploop.GetHost().DisplayWidth() == 390 && ploop.GetHost().Scale() == 3.0f);
+        const int before = taps;
+        const float dcx = (pbtn.x + pbtn.w * 0.5f) * 3.0f, dcy = (pbtn.y + pbtn.h * 0.5f) * 3.0f;
+        pbe.queue.push_back(Move((int)dcx, (int)dcy)); ploop.Frame(pui);
+        pbe.queue.push_back(Btn(true, (int)dcx, (int)dcy)); ploop.Frame(pui);
+        pbe.queue.push_back(Btn(false, (int)dcx, (int)dcy)); ploop.Frame(pui);
+        CHECK(taps == before + 1);
+        ploop.GetHost().SetWindow(nullptr);
+        UI::SetDisplayScale(1.0f);
+        UI::UseLauncherLook(false);
     }
 
     // quit: no frame is drawn after it, and the loop keeps saying no

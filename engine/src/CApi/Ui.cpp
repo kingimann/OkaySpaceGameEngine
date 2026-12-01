@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -73,10 +74,15 @@ okay_ui* okay_ui_open(const char* title, int width, int height) {
             Fail(OKAY_ERR, "no window system: " + (ui->backend ? ui->backend->LastError() : std::string("no platform backend")));
             return nullptr;
         }
+        // OKAY_UI_SCALE=<pixels per point> (0.25 to 16): a window of `width` x `height` POINTS at that many pixels per point, drawn as
+        // a phone at that scale draws it (a preview of the iOS app's 3x frame on a desktop, its screenshots and timings).
+        float force = 0.0f;
+        if (const char* v = std::getenv("OKAY_UI_SCALE")) { const float f = (float)std::atof(v); if (f >= 0.25f && f <= 16.0f) force = f; }
         okay::platform::WindowDesc wd;
         wd.title = title && *title ? title : "OkaySpace";
         wd.width = width > 0 ? width : 1100;
         wd.height = height > 0 ? height : 700;
+        if (force > 0.0f) { wd.width = (int)std::lround(wd.width * force); wd.height = (int)std::lround(wd.height * force); }
         wd.resizable = true;
         std::string err;
         if (!okayuihost::platform::OpenWindow(*ui->backend, wd, ui->window, ui->painter, err)) {
@@ -87,6 +93,19 @@ okay_ui* okay_ui_open(const char* title, int width, int height) {
         OkayUI::design::FollowUserFile();   // the person's design (appearance.json), shared with the launcher and the editor
         OkayUI::UseLauncherLook(true);
         ui->loop.reset(new okayuihost::platform::FrameLoop(*ui->backend, *ui->painter));
+#ifndef __EMSCRIPTEN__
+        // The display scale from the window: a phone's window is in points (iOS) or dp (Android) and its frame in the screen's pixels,
+        // so OkayUI lays out in points and draws at the pixels (sharp text and edges, not a stretched picture). 1 on a desktop window.
+        // (The browser's page has its own sizes, CSS pixels and devicePixelRatio: not done here yet.)
+        ui->loop->GetHost().SetWindow(ui->window.get(), force);
+#endif
+#if defined(__ANDROID__) || defined(OKAY_PLATFORM_IOS)
+        // A phone draws a frame only when something changed (a touch, an animation, a new picture): a screen that sits still costs no
+        // drawing and no present, which a full-resolution software frame would otherwise cost the battery 60 times a second.
+        ui->loop->GetHost().SetRedrawOnChange(true);
+#else
+        if (const char* v = std::getenv("OKAY_UI_REDRAW_ON_CHANGE")) ui->loop->GetHost().SetRedrawOnChange(*v == '1');   // to try it on a desktop
+#endif
         return ui.release();
     });
 }
@@ -108,11 +127,33 @@ int okay_ui_frame(okay_ui* ui, okay_ui_draw_fn draw, void* user) {
         if (!ui || !ui->loop) return Fail(OKAY_ERR_ARGUMENT, "null window");
         okayuihost::platform::FrameLoop& loop = *ui->loop;
         g_drawing = ui;
+        const std::uint64_t t0 = okay::platform::PerfCounter();
         const bool open = loop.Frame([&] {
             okayuiapp::FollowDesignColours();
             if (draw) draw(ui, (float)loop.GetHost().DisplayWidth(), (float)loop.GetHost().DisplayHeight(), user);
         });
         g_drawing = nullptr;
+        const double total = (double)(okay::platform::PerfCounter() - t0) * 1000.0 / (double)okay::platform::PerfFrequency();
+        okayuihost::platform::Host& host = loop.GetHost();
+        if (open && host.LastFrameSkipped()) {
+            // Nothing was drawn or presented, so nothing paced this frame: wait one refresh as the present would have (a display link
+            // that drives the frames, as on iOS, has a backend whose DelayMs does not sleep).
+            const int hz = ui->window ? ui->window->RefreshRateHz() : 0;
+            ui->backend->DelayMs((std::uint32_t)(1000 / (hz >= 20 && hz <= 360 ? hz : 60)));
+        }
+        // OKAY_PERF_DUMP (as the launcher's): every 120 frames, the average milliseconds of a frame's parts and how many were skipped.
+        static const bool dump = std::getenv("OKAY_PERF_DUMP") != nullptr;
+        if (dump) {
+            static double acc[3] = {0, 0, 0}; static int n = 0, drawn = 0;
+            ++n;
+            if (!host.LastFrameSkipped()) { ++drawn; acc[1] += host.PaintMs(); acc[2] += host.PresentMs(); acc[0] += total - host.PaintMs() - host.PresentMs(); }
+            else acc[0] += total;
+            if (n == 120) {
+                std::fprintf(stderr, "[perf] okay_ui %dx%d points at %.2fx: ui %.2f ms/frame, paint %.2f ms and present %.2f ms per drawn frame, %d of %d drawn\n",
+                             host.DisplayWidth(), host.DisplayHeight(), host.Scale(), acc[0] / n, drawn ? acc[1] / drawn : 0.0, drawn ? acc[2] / drawn : 0.0, drawn, n);
+                acc[0] = acc[1] = acc[2] = 0; n = drawn = 0;
+            }
+        }
         return open ? 1 : 0;
     });
 }

@@ -10,6 +10,12 @@
 > "will" below for later rounds is still a plan. Owner decisions that change the plan are in section 13, each with the
 > default this plan uses until the owner says otherwise.
 >
+> **The move to AWS (2026-12-01, branch `claude/backend-aws-1`):** the owner now wants to move to AWS slowly and easily, one service
+> at a time, each step one reversible switch. This replaces the "no extra hosting costs" default (section 13, decision 9). The plan
+> and what round 1 built (Storage on S3 and CloudFront, the per-service switch `config/backend.json`, `okay backend status` and
+> `okay backend migrate storage`, the publishers' copy to S3, `deploy/aws/okayspace.yaml`) are in
+> [section 20](#20-the-move-to-aws).
+>
 > **Last checked:** 2026-11-29 (the rounds done, against the round 2 to 6 tests in `tests/CMakeLists.txt`; the planned files of rounds 7 on do not exist yet).
 >
 > **Mobile app server side (2026-12-01, branch `claude/mobile-backend`, not a numbered round):** Storage got `Read`, a signed-in
@@ -47,6 +53,7 @@
 - [17. Round 4: what was built](#17-round-4-what-was-built)
 - [18. Round 5: what was built](#18-round-5-what-was-built)
 - [19. Round 6: what was built](#19-round-6-what-was-built)
+- [20. The move to AWS](#20-the-move-to-aws)
 
 ## 1. The short version
 
@@ -63,7 +70,8 @@
   `Custom` provider are retired once Local does their job; `INetBackend` stays the game-facing facade on top.
 - **Supabase stays.** Releases, the updater and every player's data stay on it. Moving a call site to OkayBackend must send
   the same bytes to Supabase as before, checked by a test that records both.
-- **No new costs.** Nothing new is hosted. The Local backend runs on the developer's computer or inside a test.
+- **No new costs** was the default until 2026-12-01. The owner then chose to move to AWS step by step (section 20, decision 13.9);
+  the Local backend still runs only on the developer's computer or inside a test.
 
 ## 2. Names and homes
 
@@ -452,6 +460,11 @@ Each has the default this plan uses until the owner decides.
 7. **Hosting the Local backend anywhere.** **Default: never; 127.0.0.1 only.**
 8. **Retiring the Python reference server** (`examples/account-server/`) and the `Custom` provider once Local covers their
    routes. **Default: yes, in round 10** (rule 19d: no second copy).
+9. **Hosting costs and AWS (owner, 2026-12-01: "can you improve the okaybackend, i want to slowly switch to aws but i want the
+   process to be very easy").** The earlier default "no extra hosting costs, Supabase stays production" is replaced: services move to
+   AWS one at a time behind the per-service switch (section 20), each step reversible. Supabase stays the record until the owner
+   flips a service to `aws`. The remaining defaults of section 20 (the order, Auth on our own code on Lambda) hold until the owner
+   says otherwise.
 
 ## 14. Implementation rounds
 
@@ -895,3 +908,96 @@ the test only) or against a real Supabase project.
 URL interface (pattern operators and `*` as the wildcard) and RFC 3986 (percent-encoding); the moved call sites are our own code,
 changed only in how they build the same text. No PostgREST, Supabase or other project's code was read or used, and no outside
 tool or library was used to make or check the golden texts.
+
+## 20. The move to AWS
+
+Owner, 2026-12-01: "can you improve the okaybackend, i want to slowly switch to aws but i want the process to be very easy". Decision
+13.9 records it. The aim: each online service moves to AWS on its own, by one switch the owner can flip back, with Supabase keeping
+everything until the owner is sure.
+
+### 20.1 The switch
+
+One file in the repository, `config/backend.json` (beside `config/public-account.json`; public values only, never a key):
+
+```json
+{ "storage": "supabase", "functions": "supabase", "database": "supabase", "auth": "supabase",
+  "aws": { "region": "", "publicBucket": "", "privateBucket": "", "avatarsBucket": "", "cdn": "" } }
+```
+
+- Each service is `supabase`, `aws` or `both`. Every default is `supabase`, so nothing changes until the owner flips one.
+- `both` is the safe middle step: writes go to Supabase first and, only when Supabase took them, to AWS too (Supabase's answer is
+  the answer, so Supabase stays the record); object reads try AWS first and fall back to Supabase; listings and public links stay
+  on Supabase (a half-copied store must not hide files, and links already stored in rows must keep working for every launcher).
+- **Going back** is the same line set to `supabase`: nothing was deleted on Supabase, and `okay backend migrate --from aws --to
+  supabase` copies anything that only reached AWS.
+- How it reaches the programs: CMake bakes the file into every build (`OKAY_DEFAULT_BACKEND_SERVICES`, only when something is not
+  the default); `backend.json` in a user's config folder and `OKAY_BACKEND_STORAGE` / `_FUNCTIONS` / `_DATABASE` / `_AUTH` override it
+  for testing (`okay::backend::LoadServices`, `okay/Backend/Backend.hpp`). A word that is not one of the three is ignored, so a typo
+  never moves a service. A service whose AWS side does not exist yet stays on Supabase whatever is set, and `okay backend status`
+  says so.
+- **The updater never follows the switch** (section 17): installed launchers read the Supabase `releases` bucket at the address built
+  into them. Releases are therefore published to both places for as long as old launchers exist (cheap: a few files per release).
+  A later launcher can try the CloudFront address first with Supabase as the fallback; that is its own step, after round 1.
+
+### 20.2 The order, safest and cheapest first
+
+| Step | What moves | How the switch flips | Going back | Rough cost (AWS's public price pages, read 2026-12-01) | Owner does |
+|---|---|---|---|---|---|
+| 1. Storage and downloads (round 1, this branch) | Releases, test builds, public downloads, workshop files, chat files, avatars, cloud projects: S3, public reads through CloudFront | Publishers copy to S3 as soon as the AWS keys are GitHub secrets; then `"storage": "both"`, later `"aws"` | `"storage": "supabase"`; Supabase has every file | CloudFront: a $0 "Free" flat-rate plan with 1M requests and 100 GB out a month (paid plans above). S3 Standard about $0.023 per GB-month in us-east-1 (last known figure: the S3 page fills prices in by script and could not be read) | Make the account, deploy `deploy/aws/okayspace.yaml`, put two keys in GitHub secrets, run the migration (deploy/aws/README.md) |
+| 2. Functions | `delete-account`, `session-ticket`, `okay-gateway`, the new `storage-presign`: AWS Lambda behind API Gateway (HTTP API) | `"functions": "both"` (call Lambda, fall back to Supabase on "not deployed"), then `"aws"` | `"functions": "supabase"` | Lambda: free tier of 1M requests and 400,000 GB-seconds a month, then $0.20 per million requests. API Gateway: 1M calls a month free for 12 months | Approve hosting our own code (decision 13.7 changes), deploy the round 2 template |
+| 3. Database | Postgres on Amazon RDS, keeping `docs/sql/` as the one schema | `"database": "both"` reads from RDS with Supabase as the fallback while writes stay on Supabase; then a short read-only window, a final copy, `"aws"` | `"database": "supabase"` before the final copy; after it, a copy back with `okay backend export/import` (section 8) | RDS's page fills prices by script; a small instance (db.t4g.micro) plus 20 GB is roughly $12 to $20 a month (last known figures: check). The RDS page lists 100 GB a month of data out free across AWS | Approve the monthly cost, pick the size |
+| 4. Auth | Sign-in, sign-up, tokens, password reset | `"auth": "both"`: new sign-ins on AWS, a person's first sign-in moves their password (below); then `"aws"` | `"auth": "supabase"` (people who changed their password on AWS reset it once) | Our own on Lambda: inside the Lambda free tier at today's size. (Amazon Cognito's page: Lite/Essentials free up to 10,000 monthly active users, then about $0.0055 each) | Approve; set up the sender address for emails (Amazon SES) |
+
+**Step 3, what is Supabase-only and what replaces it.** The SQL in `docs/sql/` is plain Postgres except for these:
+
+| Supabase-only | Used for | Replacement on RDS |
+|---|---|---|
+| `auth.uid()`, `auth.jwt()`, `auth.users` | every row rule says "your own rows" | an `auth` schema we create: `auth.uid()` as a SQL function reading the request's user id from `current_setting('request.jwt.claims')`, set per request by our HTTP front; `auth.users` becomes our own accounts table (step 4) |
+| The roles `anon`, `authenticated`, `service_role` and row-level security policies that name them | who may do what | the same roles created in RDS; the policies run unchanged, since our front switches to the right role per request (`set local role`) |
+| PostgREST (the `/rest/v1/` routes the programs call) | every table request | our own HTTP front answering the same route subset (the Local backend's query parser, section 7.3, rounds 9 and 10), on Lambda or a small container; no third-party server (rule 19a) |
+| Storage policies on `storage.objects` | who may write which file | the `storage-presign` function checks the same rules before it signs (step 2) |
+| `pg_cron` jobs | two nightly clean-ups | an Amazon EventBridge schedule calling a function |
+| Realtime | nothing yet (the programs poll, section 7.6) | nothing to move |
+
+**Step 4, the choice: our own Auth on Lambda, not Amazon Cognito.** Reasons: (a) the Local backend's Auth (round 9: Argon2id and
+Ed25519 tokens through libsodium, rule 18) is the same code, so there is one Auth, not two (rule 19d); (b) the programs read `sub`
+and `exp` from our tokens and the routes keep their shapes, so no program changes; (c) leaving Cognito later would be one more
+migration, and its emails and token format are its own; (d) cost is about the same at our size. Cognito stays a fallback if the owner
+prefers a managed service. **Existing users keep their passwords** either way: AWS cannot read Supabase's password hashes through a
+public API, so on a person's first sign-in to AWS the password is checked once against Supabase's documented sign-in route and, if
+Supabase accepts it, stored as our own Argon2id hash (the plan of section 8; Cognito's "user migration" trigger does the same). People
+who never sign in during the `both` period use "Forgot password".
+
+### 20.3 Round 1: what was built
+
+| File | What it holds |
+|---|---|
+| `engine/include/okay/Backend/Aws.hpp` (new) | `aws::sigv4` (canonical request, string to sign, signing key, signature, signed request, presigned URL), `S3Config`, `Signer` (keys for tools and CI, or a presign function for the programs), `FunctionPresigner`, `aws::Storage` (the Storage interface on S3: PutObject with `If-None-Match: *` unless replacing, GetObject, ListObjectsV2 paged and answered in Supabase's JSON shape, DeleteObject, public reads through CloudFront) |
+| `engine/include/okay/Backend/Backend.hpp` | `ServiceMode`, `Services`, `ApplyServicesJson`, `ApplyServicesText`, `LoadServices`; `StorageSwitch` (the three modes) and `MirrorReport` |
+| `engine/include/okay/Platform/Account/AccountService.hpp` | `Storage()` returns a `StorageSwitch`: Supabase as before, plus S3 when the switch says so, signed through the `storage-presign` function with the person's session (no AWS key on a player's computer) |
+| `engine/include/okay/Backend/Migrate.hpp` (new) | `migrate::CopyStorage`: list, copy, read back and compare SHA-256, journal for resuming, dry run; never writes to the source |
+| `tools/okay-cli/Backend.cpp` (new) | `okay backend status [--config FILE] [--json]` and `okay backend migrate storage --from supabase --to aws ...` |
+| `config/backend.json` (new), `CMakeLists.txt` | the switch file, baked in |
+| `scripts/s3_storage.py` (new), `scripts/storage-bucket.sh`, `scripts/publish-supabase.sh`, `publish-supabase-dev.sh`, `publish-supabase-downloads.sh`, `release.yml`, `dev-build.yml` | every upload of a release, test build or download is also copied to S3 when `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` are GitHub secrets; removals of old builds too. A failed copy is a warning (`S3_REQUIRED=1` stops instead) |
+| `deploy/aws/okayspace.yaml`, `deploy/aws/README.md` (new) | the one-step AWS set-up (three private buckets, CloudFront with origin access control, a publish user limited to `releases/`, a migrate user that cannot delete) and the owner's steps |
+
+**Tests.** `okay_backend_aws` and `okay_backend_aws_nosodium` (`tests/test_okay_backend_aws.cpp`, built with libsodium's HMAC and with
+the engine's own): AWS's published SigV4 examples (the four S3 header examples, the S3 presigned URL, three test-suite cases), the switch
+and every mode of `StorageSwitch`, S3 request shapes through a `RecordingTransport`, `AccountService::Storage()` following the switch,
+the migration between two fake stores. `test_okay_cli` runs `okay backend status` and `migrate storage` against a fake Supabase and a
+fake S3. `s3_storage_script` (`tests/scripts/test_s3_storage.py`) checks the Python signer against the same AWS examples, and
+`dev_publish_script` publishes test builds and a release to a fake Supabase and a fake S3 (`tests/scripts/fake_s3.py`).
+
+**Not built in round 1:** the `storage-presign` function (so in `both` mode a player's own uploads still reach only Supabase, and
+the migration fills S3 in), CloudFront-first downloads in the launcher, link checks that accept the CloudFront address (the SQL in
+`docs/sql/avatars.sql`, `admin.sql`, `gateway.sql` and the programs' `IsServerPublicObjectUrl`: needed before `"storage": "aws"`, not
+for `both`), the copy for `publish-official-game.sh` and `publish-content.sh`, steps 2 to 4. **Unverified:** nothing was sent to a real
+AWS or Supabase account; the CloudFormation template was not deployed; nothing ran on Windows (MinGW `-fsyntax-only` of the headers
+only).
+
+**Where the code comes from (IP).** Written from AWS's public documentation: "Create a signed AWS API request" and the SigV4 elements
+(IAM User Guide), the Amazon S3 API Reference (PutObject, GetObject, DeleteObject, ListObjectsV2, conditional writes, the SigV4
+examples), the CloudFormation resource reference and the CloudFront origin access control guide; and RFC 3986. The expected signatures
+in the tests are AWS's published example values, typed in. No AWS SDK, CLI or other project's code was read or used; HMAC-SHA256 is
+libsodium's (or the engine's existing one where libsodium is not built), so no new cryptography (rule 18). "AWS", "Amazon S3", "Amazon
+CloudFront", "AWS Lambda", "Amazon RDS", "Amazon Cognito" and "Amazon API Gateway" are Amazon's trademarks, used only to name the services.

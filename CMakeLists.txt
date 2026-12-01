@@ -263,6 +263,32 @@ if(OKAY_REQUIRE_SODIUM AND NOT OKAY_DEFAULT_ACCOUNT_URL MATCHES "^https://[a-z0-
     message(FATAL_ERROR "No update server for this release build: OKAY_DEFAULT_ACCOUNT_URL must be the https://<project>.supabase.co address "
                         "(config/public-account.json or the OKAY_DEFAULT_ACCOUNT_URL variable). Without it the programs could never update.")
 endif()
+# ---- Backend services switch (the move to AWS, docs/platform/okay_backend.md section 20) --------------------------
+# config/backend.json says where each online service is served from ("supabase", "aws" or "both") and holds the PUBLIC AWS
+# addresses (region, bucket names, the CloudFront address; never a key, config/README.md). Its values are baked in as one text,
+# OKAY_DEFAULT_BACKEND_SERVICES ("storage=both;region=...;cdn=..."), read by okay::backend::LoadServices. Only plain characters
+# are accepted (letters, digits, - . _ : /). Nothing is baked while every service is "supabase" and no AWS value is set, so the
+# programs are exactly as before until the owner flips a switch.
+set(_okay_backend_file "${CMAKE_CURRENT_SOURCE_DIR}/config/backend.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_okay_backend_file}")
+set(_okay_backend_text "")
+if(EXISTS "${_okay_backend_file}")
+    file(READ "${_okay_backend_file}" _okay_backend_json)
+    foreach(_k storage functions database auth region publicBucket privateBucket avatarsBucket cdn presignFunction)
+        if(_okay_backend_json MATCHES "\"${_k}\"[ \t\r\n]*:[ \t\r\n]*\"([A-Za-z0-9._:/-]*)\"")
+            set(_v "${CMAKE_MATCH_1}")
+            if(NOT _v STREQUAL "" AND NOT _v STREQUAL "supabase")
+                string(APPEND _okay_backend_text "${_k}=${_v};")
+            endif()
+        endif()
+    endforeach()
+endif()
+if(_okay_backend_text)
+    add_compile_definitions(OKAY_DEFAULT_BACKEND_SERVICES="${_okay_backend_text}")
+    message(STATUS "Backend services baked in from config/backend.json: ${_okay_backend_text}")
+else()
+    message(STATUS "Backend services: every service on Supabase (config/backend.json)")
+endif()
 # Hosted password-reset page (supabase/auth-pages/reset-password, docs/online/password-reset.md).
 # Empty = not configured; the launcher then says so when it sends a reset email.
 set(OKAY_DEFAULT_PASSWORD_RESET_URL "" CACHE STRING "URL of the hosted password-reset page, sent to Supabase as redirect_to")
@@ -488,6 +514,7 @@ endif()
 option(OKAY_BUILD_CLI "Build the okay command-line program" ON)
 if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
     add_library(okay_cli_lib STATIC tools/okay-cli/Cli.cpp tools/okay-cli/CommandTable.cpp tools/okay-cli/Vc.cpp tools/okay-cli/Engine.cpp tools/okay-cli/Content.cpp
+                tools/okay-cli/Backend.cpp   # okay backend status / migrate (OkayBackend's provider switch, the move to AWS)
                 tools/okay-cli/Git.cpp tools/okay-cli/Process.cpp
                 tools/okay-cli/CommandInput.cpp tools/okay-cli/CommandJob.cpp   # typed lines (shared with the launcher's page) and okay run inside a window
                 tools/okay-cli/AutomationCli.cpp)   # the automation commands that are okay commands (project, assets, checks, build)

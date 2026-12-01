@@ -338,7 +338,7 @@ CHHapticEngine* HapticEngine() {
     if (!engine || ![engine startAndReturnError:&e]) return nil;
     return engine;
 }
-id<CHHapticPatternPlayer>& CurrentPlayer() { static id<CHHapticPatternPlayer> p = nil; return p; }
+__strong id<CHHapticPatternPlayer>& CurrentPlayer() { static __strong id<CHHapticPatternPlayer> p = nil; return p; }   // ARC: a non-const reference to an object pointer must name its ownership
 
 bool HasHaptics() { return true; }   // impact taps work on every iPhone with a Taptic Engine; Core Haptics is checked when used
 
@@ -425,7 +425,7 @@ void RequestPermission(Permission p, std::function<void(PermissionStatus)> done)
             a.manager = [[CBCentralManager alloc] initWithDelegate:a queue:dispatch_get_main_queue()];
             return;
         }
-        case Permission::Notifications:
+        case Permission::Notifications: {   // braces: a block literal in an unbraced case makes ARC refuse the next case label
             [[UNUserNotificationCenter currentNotificationCenter]
                 requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
                               completionHandler:^(BOOL granted, NSError* error) {
@@ -435,11 +435,13 @@ void RequestPermission(Permission p, std::function<void(PermissionStatus)> done)
                                   OnMain(done, s);
                               }];
             return;
-        case Permission::Photos:
+        }
+        case Permission::Photos: {
             [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus s) {
                 OnMain(done, FromPh(Ph(s)));
             }];
             return;
+        }
         case Permission::Motion: {
             // Core Motion asks the first time activity data is read; a one-second query is enough to show the prompt.
             NSDate* now = [NSDate date];

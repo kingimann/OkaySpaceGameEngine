@@ -145,7 +145,7 @@ then this file gets updated. Keep this file short and true.
     A release without checksums must not become "latest" (players get "no checksum" update errors).
 14. Windows first. **Linux and macOS builds are parked** until the owner says otherwise. **Android and iOS are allowed
     for the mobile work** (owner, 2026-11-30, rule 24e): Android games built with the official SDK and NDK, and iOS
-    features usable from the engine and scripts (iOS is not compiled or exported by us). Windows code signing and Apple
+    apps built and packaged on GitHub macOS runners (owner, 2026-12-01). Windows code signing and Apple
     signing and notarization are the owner's, later.
 
 ## Security and secrets
@@ -329,13 +329,13 @@ then this file gets updated. Keep this file short and true.
     must match Microsoft's for programs to work; they are taken from Microsoft's public documentation pages, never by
     opening or copying the SDK's header files, and recorded in `docs/status/THIRD_PARTY.md`. Rule 19a holds otherwise.
 24e. **Exception: the official Android and Apple developer tools for mobile games (owner 2026-11-30: native Android and
-    iOS game development; "i dont want ios to be compiled, i want to be able to add ios features into the engine", "no i
-    dont want to export").** The official Android SDK, NDK and command-line tools, and Apple's official SDK and frameworks,
+    iOS game development; on 2026-12-01 a real installable iOS app replaced 2026-11-30's "no iOS compiling or export").** The official Android SDK, NDK and command-line tools, and Apple's official SDK and frameworks,
     may be used as build tools and APIs that the developer installs; nothing from them is copied into the repository or
     redistributed, and no unofficial copy of Apple's SDK is used. Code that needs them sits behind CMake options that are
     OFF by default (Android in `platform/android/`, iOS in `platform/ios/`); the shared, SDK-free part is the Mobile
-    system (`engine/include/okay/Platform/Mobile*.hpp`), on in every build. iOS is not compiled or exported by us: its
-    features are written so the engine and scripts can use them, and the editor's device simulator stands in for a phone.
+    system (`engine/include/okay/Platform/Mobile*.hpp`), on in every build. iOS apps are built and packaged on GitHub macOS
+    runners (owner 2026-12-01: a real native installable mobile app; unsigned IPAs for sideloading during testing; App
+    Store signing needs the owner's Apple developer account).
     Signing passwords are never stored in a project; they come from environment variables or the OS credential store
     at build time (rule 15). Say "unverified" for anything not run on a real device. Rule 19a still holds for everything
     else.

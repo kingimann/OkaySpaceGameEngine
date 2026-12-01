@@ -131,9 +131,9 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 - `HumanBytes` function, line 187
 - `ZipStats` struct, line 197
 - `WriteZip` function, line 201: Pack every file under 'rootDir' into 'zipPath' (paths relative to rootDir, '/' separators, sorted, so the
-- `ZipInput` struct, line 204: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
-- `ZipEntry` struct, line 211
-- `ReadZipDirectory` function, line 213: The central directory of a zip (what 'unzip -l' lists).
+- `ZipInput` struct, line 206: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
+- `ZipEntry` struct, line 213
+- `ReadZipDirectory` function, line 215: The central directory of a zip (what 'unzip -l' lists).
 
 ## `engine/include/okay/Core/Clipboard.hpp`
 

@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,7 @@ inline constexpr const char* Unavailable = "unavailable";     ///< this host can
 inline constexpr const char* Failed = "failed";               ///< the engine tried and reported a problem
 inline constexpr const char* NeedsUi = "needs_ui";            ///< it opens a dialog a person must answer (details name a parameter that does it without one, when there is)
 inline constexpr const char* Internal = "internal";           ///< a C++ exception escaped the handler
+inline constexpr const char* Cancelled = "cancelled";         ///< a long command (a job) was stopped before it finished
 }
 
 struct Error {
@@ -90,11 +92,84 @@ struct Result {
     json::Value data;                    ///< the answer (an object for every command)
     Error error;                         ///< set when !ok
     std::vector<Attachment> attachments;
+    std::string job;                     ///< set when the command went on as a job (JobTable): its id; data says {job, state}
 
     static Result Ok(json::Value data = json::Value::Obj());
     static Result Fail(std::string code, std::string message, json::Value details = json::Value());
     /// {"ok":true,"data":...} or {"ok":false,"error":{"code","message","details"}}: the one JSON form every host prints.
     json::Value ToJson() const;
+};
+
+class Host;
+
+/// A long command's state, as job.status reports it and MCP's progress notifications carry it.
+struct JobInfo {
+    enum class State : std::uint8_t { Running, Done, Failed, Cancelled };
+    std::string id;          ///< "job-3"
+    std::string command;     ///< the command that started it
+    State state = State::Running;
+    double progress = 0.0;   ///< how far: goes up only
+    double total = 0.0;      ///< out of this (0 = not known)
+    std::string message;     ///< what it is doing now, in words
+    std::vector<std::string> messages;   ///< lines it reported (the newest 200)
+    bool cancelRequested = false;        ///< job.cancel or MCP notifications/cancelled asked it to stop
+    std::uint64_t changes = 0;           ///< goes up whenever progress, message or state change (MCP sends a notification)
+    Result result;                       ///< the command's answer once it is not Running
+    /// Report progress (keeps it from going down) and, when given, a message.
+    void Report(double done, double outOf = 0.0, const std::string& what = {});
+    void Note(const std::string& line);   ///< add a message line (and make it the current message)
+    /// {id, command, state, progress, total, message, messages} and, with `withResult` once finished, the result.
+    json::Value ToJson(bool withResult = true) const;
+};
+const char* JobStateName(JobInfo::State s);
+
+/// The work of a long command, done a slice at a time on the thread that runs commands (the editor's main thread,
+/// between frames), so a build, a long play.step or a bake never holds a frame: Step does a few milliseconds of work, or
+/// looks whether its worker (okay::EngineJobs) is finished, and returns. Cancellation: once info.cancelRequested is set
+/// the job stops at its next Step (JobTable finishes it as Cancelled if it does not do so itself).
+class Job {
+public:
+    virtual ~Job() = default;
+    /// Do the next slice. Return true when finished, with info.result set (Result::Ok / Fail).
+    virtual bool Step(Host& host, JobInfo& info) = 0;
+    /// Asked to stop: stop any worker (the next Step should then finish).
+    virtual void Cancel() {}
+};
+
+/// The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
+/// (McpServer::Pump, the AI agent, the editor's frame). Finished jobs are kept (the newest 32) for job.status.
+class JobTable {
+public:
+    JobTable();
+    ~JobTable();
+    JobTable(const JobTable&) = delete;
+    JobTable& operator=(const JobTable&) = delete;
+    /// Register a job; returns its id.
+    std::string Start(const std::string& command, std::unique_ptr<Job> job);
+    JobInfo* Find(const std::string& id);
+    const JobInfo* Find(const std::string& id) const;
+    /// Ask a running job to stop. False when there is no such job or it already finished.
+    bool Cancel(const std::string& id);
+    /// Run slices of the running jobs for about `budgetMs` (every running job gets at least one Step). Returns how many
+    /// are still running.
+    int Pump(Host& host, double budgetMs);
+    /// Run one job to its end (a host with no frame to protect: okay automation call, a test). Its result.
+    Result RunToEnd(Host& host, const std::string& id);
+    int Running() const;
+    std::vector<const JobInfo*> List() const;
+
+private:
+    struct Entry;
+    std::vector<std::unique_ptr<Entry>> m_jobs;
+    int m_next = 1;
+    bool StepOne(Host& host, Entry& e);
+};
+
+/// How Registry::Run may run a command.
+struct RunOptions {
+    /// A long command may go on as a job: Run then answers at once with {job, state:"running"} (Result::job set) and
+    /// the caller pumps host.jobs(). False: Run waits for the job and returns its result (as before jobs existed).
+    bool background = false;
 };
 
 /// Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
@@ -124,6 +199,19 @@ public:
     virtual bool ScriptsAllowed() const { return true; }
     /// script.run ran `lines` lines of `language` here: the editor writes a notice line in its Console.
     virtual void NoteScriptRun(const std::string& language, int lines) { (void)language; (void)lines; }
+    /// How many steps the host's undo history holds now (-1 when it has none). The AI agent counts the steps of a run
+    /// with it, so the whole run can be undone together.
+    virtual int UndoCount() const { return -1; }
+    /// An Undoable command wrote an asset file (a material, a timeline): the editor ties it to the command's undo step
+    /// (EditorState::AttachUndoFiles), so Undo puts the old text back (or removes a file that was new).
+    virtual void RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) {
+        (void)path; (void)hadBefore; (void)before; (void)after;
+    }
+    /// The long commands running here (job.status, MCP progress).
+    JobTable& jobs() { return m_jobs; }
+
+private:
+    JobTable m_jobs;
 };
 
 /// What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
@@ -142,9 +230,19 @@ public:
     /// A Vec3 parameter as three floats (def when absent). JSON of either form ({x,y,z} or [x,y,z]).
     void Vec(const char* name, float out[3], float dx = 0, float dy = 0, float dz = 0) const;
 
+    /// Go on as a job (a long command): with RunOptions::background the answer is {job, state:"running", ...`info`} at
+    /// once; otherwise the job runs to its end here and its result is the answer. Registry::Run sets the mode.
+    Result StartJob(std::unique_ptr<Job> job, json::Value info = json::Value());
+    /// The command being run ("" outside Registry::Run) and whether it may go on in the background.
+    const std::string& command() const { return m_command; }
+    bool background() const { return m_background; }
+    void SetRun(const std::string& command, bool background) { m_command = command; m_background = background; }
+
 private:
     Host& m_host;
     const json::Value& m_params;
+    std::string m_command;
+    bool m_background = false;
 };
 
 using Handler = std::function<Result(Call&)>;
@@ -175,8 +273,9 @@ public:
     std::vector<const Command*> List(const std::string& prefix = {}) const;
     std::size_t Size() const { return m_commands.size(); }
 
-    /// Run `name` with `params` (an object, or null for none) on `host`. Never throws.
-    Result Run(Host& host, const std::string& name, const json::Value& params) const;
+    /// Run `name` with `params` (an object, or null for none) on `host`. Never throws. A long command started as a job
+    /// is waited for unless `options.background` (then Result::job names it).
+    Result Run(Host& host, const std::string& name, const json::Value& params, const RunOptions& options = {}) const;
 
     /// The command as data: name, summary, flags, parameters, inputSchema (JSON Schema), result, errors.
     static json::Value Describe(const Command& c);
@@ -205,6 +304,15 @@ Command MakeCommand(const char* name, const char* summary, std::vector<Param> pa
                     Handler handler, std::vector<std::string> errors = {});
 /// The failure an Error describes (from FindObject and the like).
 Result Fail(const Error& e);
+/// Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
+/// Host::RecordFileEdit, so the command's undo step puts the file back. False with `error` when it cannot be written.
+bool WriteAssetText(Call& c, const std::string& path, const std::string& text, std::string* error = nullptr);
+/// A whole text file (UTF-8 path). False when it cannot be read.
+bool ReadAssetText(const std::string& path, std::string& out);
+/// A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
+/// project), else <project>/<name>, else <project>/Assets/<name>; for a name found nowhere, `fallbackInAssets` gives the
+/// path it would have inside Assets (a file to create; absolute paths stay as they are), else it is returned as given.
+std::string ProjectPath(const std::string& projectDir, const std::string& given, bool fallbackInAssets = true);
 
 /// The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with `error`
 /// (not_found / ambiguous) when there is none or several.

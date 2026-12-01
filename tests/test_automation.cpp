@@ -12,16 +12,23 @@
 #include "MenuBarModel.hpp"
 #include "UIMenuModel.hpp"
 #include "MenuActions.hpp"
+#include "ToolbarModel.hpp"
+#include "okay/Automation/Agent.hpp"
 #include "okay/Automation/Automation.hpp"
 #include "okay/Automation/Link.hpp"
 #include "okay/Automation/Mcp.hpp"
 #include "okay/Components/Light.hpp"
+#include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/NavMeshSurface.hpp"
+#include "okay/Components/Terrain.hpp"
+#include "okay/Scene/PrefabTools.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Json.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Platform/Account/AccountDetail.hpp"   // NapMs
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okayscript/Runtime.hpp"   // okayscript::StepBudget
@@ -30,7 +37,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <deque>
 #include <fstream>
+#include <sstream>
 #if !defined(_WIN32)
 #include <sys/stat.h>
 #endif
@@ -766,6 +775,714 @@ void TestScriptRun(Driver& d) {
 
 // ---- Connect to Claude (shared/ClaudeConnect.hpp) ------------------------------------------------------------------
 
+
+// ---- Round 3: jobs, MCP progress / cancel / resources / prompts, the new commands, the AI agent -------------------------
+
+/// A job that does one unit of work per Step (each about `msPerStep` long) until `units` are done.
+struct CountJob : automation::Job {
+    int units, done = 0;
+    double msPerStep;
+    int* steps;
+    CountJob(int u, double ms, int* counter) : units(u), msPerStep(ms), steps(counter) {}
+    bool Step(automation::Host&, automation::JobInfo& info) override {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < msPerStep) {}
+        ++done;
+        if (steps) ++*steps;
+        info.Report(done, units, "unit " + std::to_string(done));
+        if (info.cancelRequested) { info.result = Result::Fail(automation::code::Cancelled, "stopped"); return true; }
+        if (done < units) return false;
+        info.result = Result::Ok(Value::Obj().Set("units", Value::Num(done)));
+        return true;
+    }
+};
+
+/// The steps every CountJob has done (a static: the registry below outlives each test's locals).
+int g_jobSteps = 0;
+
+automation::Registry& JobRegistry() {
+    int* steps = &g_jobSteps;
+    static automation::Registry r;
+    static bool made = false;
+    if (!made) {
+        made = true;
+        automation::Command c = Simple("test.slow", automation::flag::Slow, [steps](automation::Call& call) {
+            return call.StartJob(std::make_unique<CountJob>((int)call.Int("units", 5), call.Num("ms", 0.0), steps));
+        });
+        automation::Param p;
+        p.name = "units"; p.type = automation::ParamType::Integer;
+        c.params.push_back(p);
+        p.name = "ms"; p.type = automation::ParamType::Number;
+        c.params.push_back(p);
+        r.Add(c);
+        r.Add(*automation::Commands().Find("job.status"));
+        r.Add(*automation::Commands().Find("job.cancel"));
+        r.Add(*automation::Commands().Find("job.list"));
+    }
+    return r;
+}
+
+void TestJobs() {
+    RUN_SUITE("Jobs: a long command runs in slices, reports progress, can be cancelled, and never holds a frame");
+    int& steps = g_jobSteps;
+    automation::Registry& r = JobRegistry();
+    TestHost h;
+    // Not in the background: the job runs to its end inside Run (okay automation call, scripts).
+    Result res = r.Run(h, "test.slow", J(R"({"units":4})"));
+    CHECK(res.ok && res.job.empty() && res.data.Get("units") && res.data.Get("units")->number == 4);
+    // In the background: an id at once, nothing done yet.
+    automation::RunOptions bg;
+    bg.background = true;
+    steps = 0;
+    res = r.Run(h, "test.slow", J(R"({"units":400,"ms":1})"), bg);
+    CHECK(res.ok && !res.job.empty() && res.data.Get("state")->string == "running" && steps == 0);
+    const std::string id = res.job;
+    // A frame's budget: Pump returns after about 5 ms although the job needs 400 ms.
+    const auto t0 = std::chrono::steady_clock::now();
+    h.jobs().Pump(h, 5.0);
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(took < 30.0);
+    CHECK(steps >= 1 && steps < 400);
+    const automation::JobInfo* j = h.jobs().Find(id);
+    CHECK(j && j->state == automation::JobInfo::State::Running && j->total == 400 && j->progress == steps);
+    res = r.Run(h, "job.status", Value::Obj().Set("job", Value::Str(id)));
+    CHECK(res.ok && res.data.Get("state")->string == "running" && res.data.Get("progress")->number > 0 && !res.data.Get("result"));
+    res = r.Run(h, "job.cancel", Value::Obj().Set("job", Value::Str(id)));
+    CHECK(res.ok);
+    h.jobs().Pump(h, 5.0);
+    j = h.jobs().Find(id);
+    CHECK(j && j->state == automation::JobInfo::State::Cancelled && j->result.error.code == "cancelled");
+    res = r.Run(h, "job.cancel", Value::Obj().Set("job", Value::Str(id)));
+    CHECK(!res.ok && res.error.code == "refused");   // already finished
+    res = r.Run(h, "job.status", Value::Obj().Set("job", Value::Str("job-999")));
+    CHECK(!res.ok && res.error.code == "not_found");
+    res = r.Run(h, "job.list", Value());
+    CHECK(res.ok && res.data.Get("jobs")->array.size() >= 2 && res.data.Get("running")->number == 0);
+    // A job that throws finishes as failed (internal), not with the exception escaping.
+    struct Thrower : automation::Job { bool Step(automation::Host&, automation::JobInfo&) override { throw std::runtime_error("boom"); } };
+    const std::string tid = h.jobs().Start("test.throw", std::make_unique<Thrower>());
+    h.jobs().Pump(h, 1.0);
+    CHECK(h.jobs().Find(tid)->state == automation::JobInfo::State::Failed && h.jobs().Find(tid)->result.error.code == "internal");
+}
+
+void TestMcpJobs() {
+    RUN_SUITE("MCP progress and cancellation: a long tools/call is answered later, with notifications/progress; a cancelled one never");
+    automation::Registry& r = JobRegistry();
+    TestHost h;
+    automation::McpServer s(r, h);
+    s.Handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})");
+    CHECK(s.Handle(R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"test_slow","arguments":{"units":5},"_meta":{"progressToken":"tok"}}})").empty());
+    CHECK(s.Busy());
+    std::vector<Value> got;
+    for (int i = 0; i < 100 && s.Busy(); ++i) for (const std::string& line : s.Pump(0.0)) got.push_back(J(line));
+    int progress = 0;
+    double last = -1;
+    bool monotonic = true, answered = false;
+    for (const Value& m : got) {
+        const Value* meth = m.Get("method");
+        if (meth && meth->string == "notifications/progress") {
+            ++progress;
+            const Value* p = m.Get("params");
+            if (p->Get("progressToken")->string != "tok") monotonic = false;
+            if (p->Get("progress")->number <= last) monotonic = false;
+            last = p->Get("progress")->number;
+            if (!p->Get("total") || p->Get("total")->number != 5) monotonic = false;
+        } else if (m.Get("id") && m.Get("id")->number == 2) {
+            answered = m.Get("result") && !m.Get("result")->Get("isError")->boolean &&
+                       m.Get("result")->Get("structuredContent")->Get("data")->Get("units")->number == 5;
+            CHECK(progress >= 1);   // the progress came before the answer
+        }
+    }
+    CHECK(progress >= 2 && monotonic && answered);
+    // No progressToken: no notifications, only the answer.
+    s.Handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"test_slow","arguments":{"units":3}}})");
+    got.clear();
+    while (s.Busy()) for (const std::string& line : s.Pump(0.0)) got.push_back(J(line));
+    CHECK(got.size() == 1 && got[0].Get("id")->number == 3);
+    // Cancelled: the job stops and the request is never answered (MCP's cancellation rule).
+    s.Handle(R"({"jsonrpc":"2.0","id":"c1","method":"tools/call","params":{"name":"test_slow","arguments":{"units":1000}}})");
+    for (const std::string& line : s.Pump(0.0)) (void)line;
+    CHECK(s.Handle(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"c1","reason":"user"}})").empty());
+    CHECK(!s.Busy());
+    std::size_t after = 0;
+    for (int i = 0; i < 5; ++i) after += s.Pump(0.0).size();
+    CHECK(after == 0);
+    bool cancelled = false;
+    for (const automation::JobInfo* k : h.jobs().List()) if (k->state == automation::JobInfo::State::Cancelled) cancelled = true;
+    CHECK(cancelled);
+    // A batch waits for its job (its one reply holds every answer).
+    Value b = J(s.Handle(R"([{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"test_slow","arguments":{"units":2}}}])"));
+    CHECK(b.IsArray() && b.array.size() == 1 && b.array[0].Get("result"));
+    // Over stdio: the progress and the late answer are written before the next request's answer.
+    std::istringstream in(R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"test_slow","arguments":{"units":3},"_meta":{"progressToken":5}}})" "\n"
+                          R"({"jsonrpc":"2.0","id":11,"method":"ping"})" "\n");
+    std::ostringstream out;
+    automation::ServeStdio(s, in, out);
+    const std::string text = out.str();
+    const std::size_t prog = text.find("notifications/progress"), ans = text.find("\"id\":10"), ping = text.find("\"id\":11");
+    CHECK(prog != std::string::npos && ans != std::string::npos && ping != std::string::npos && prog < ans && ans < ping);
+}
+
+void TestMcpResourcesPrompts(Driver& d) {
+    RUN_SUITE("MCP resources and prompts: the open scene, its problems, the log and the command reference; prompts with arguments");
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    automation::McpServer s(automation::Commands(), d.host);
+    Value v = J(s.Handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})"));
+    const Value* caps = v.Get("result") ? v.Get("result")->Get("capabilities") : nullptr;
+    CHECK(caps && caps->Get("resources") && caps->Get("prompts") && caps->Get("tools"));
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":2,"method":"resources/list"})"));
+    const Value* list = v.Get("result") ? v.Get("result")->Get("resources") : nullptr;
+    bool scene = false, log = false, ref = false;
+    if (list) for (const Value& r : list->array) {
+        const std::string& u = r.Get("uri")->string;
+        CHECK(r.Get("name") && r.Get("mimeType") && r.Get("description"));
+        scene |= u == "okay://scene/hierarchy";
+        log |= u == "okay://console/log";
+        ref |= u == "okay://commands";
+    }
+    CHECK(scene && log && ref);
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"okay://scene/hierarchy"}})"));
+    const Value* contents = v.Get("result") ? v.Get("result")->Get("contents") : nullptr;
+    CHECK(contents && contents->array.size() == 1 && contents->array[0].Get("uri")->string == "okay://scene/hierarchy");
+    if (contents && !contents->array.empty()) {
+        const Value tree = J(contents->array[0].Get("text")->string);
+        CHECK(tree.Get("ok") && tree.Get("ok")->boolean && json::Write(tree).find("Main Camera") != std::string::npos);
+    }
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"okay://commands"}})"));
+    contents = v.Get("result") ? v.Get("result")->Get("contents") : nullptr;
+    CHECK(contents && contents->array[0].Get("mimeType")->string == "text/markdown" &&
+          contents->array[0].Get("text")->string.find("## object.create") != std::string::npos);
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"okay://nothing"}})"));
+    CHECK(v.Get("error") && v.Get("error")->Get("code")->number == -32002);
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":6,"method":"resources/templates/list"})"));
+    CHECK(v.Get("result") && v.Get("result")->Get("resourceTemplates")->IsArray());
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":7,"method":"prompts/list"})"));
+    const Value* prompts = v.Get("result") ? v.Get("result")->Get("prompts") : nullptr;
+    bool build = false;
+    if (prompts) for (const Value& p : prompts->array) if (p.Get("name")->string == "build_level") build = p.Get("arguments")->array.size() == 2;
+    CHECK(build);
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":8,"method":"prompts/get","params":{"name":"build_level","arguments":{"description":"a castle on a hill"}}})"));
+    const Value* msgs = v.Get("result") ? v.Get("result")->Get("messages") : nullptr;
+    CHECK(msgs && msgs->array.size() == 1 && msgs->array[0].Get("role")->string == "user" &&
+          msgs->array[0].Get("content")->Get("text")->string.find("a castle on a hill") != std::string::npos);
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"build_level"}})"));
+    CHECK(v.Get("error") && v.Get("error")->Get("code")->number == -32602);   // the required argument is missing
+    v = J(s.Handle(R"({"jsonrpc":"2.0","id":10,"method":"prompts/get","params":{"name":"nope"}})"));
+    CHECK(v.Get("error") && v.Get("error")->Get("code")->number == -32602);
+}
+
+void TestSystemCommands(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Round 3 commands reach their systems: light bake, nav bake, materials, terrain, animation graph, timeline, prefab mode, toolbar");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    CHECK(d.Run("object.create", R"({"kind":"plane","name":"Ground"})").ok);
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"Box","position":{"x":0,"y":0.5,"z":0}})").ok);
+    CHECK(d.Run("object.create", R"({"kind":"empty","name":"Sun"})").ok);
+    CHECK(d.Run("component.add", R"({"object":"Sun","type":"Light"})").ok);
+
+    // light.bake: face colours from the real bake; one undo step; undo takes it back.
+    int depth = d.ed.UndoDepth();
+    Result r = d.Run("light.bake");
+    GameObject* box = d.ed.scene().Find("Box");
+    auto* mr = box ? box->GetComponent<MeshRenderer>() : nullptr;
+    CHECK(r.ok && r.data.Get("baked")->number >= 2 && mr && mr->mesh.HasFaceColors() && mr->unlit);
+    CHECK(d.ed.UndoDepth() == depth + 1);
+    CHECK(d.Run("undo.undo").ok);
+    box = d.ed.scene().Find("Box");
+    mr = box ? box->GetComponent<MeshRenderer>() : nullptr;
+    CHECK(mr && !mr->mesh.HasFaceColors() && !mr->unlit);
+    // As a job: answered with an id, finished by pumping.
+    automation::RunOptions bg;
+    bg.background = true;
+    r = automation::Commands().Run(d.host, "light.bake", Value::Obj(), bg);
+    CHECK(r.ok && !r.job.empty());
+    for (int i = 0; i < 1000 && d.host.jobs().Running() > 0; ++i) d.host.jobs().Pump(d.host, 4.0);
+    CHECK(d.host.jobs().Find(r.job) && d.host.jobs().Find(r.job)->state == automation::JobInfo::State::Done);
+    r = d.Run("light.clear_bake");
+    CHECK(r.ok && r.data.Get("cleared")->number >= 2);
+
+    // nav.bake: a Nav Mesh Surface on the ground bakes polygons on EngineJobs.
+    CHECK(d.Run("component.add", R"({"object":"Ground","type":"NavMeshSurface"})").ok);
+    r = d.Run("nav.bake", R"({"save":false})");
+    CHECK(r.ok && r.data.Get("baked")->number == 1 && r.data.Get("surfaces")->array[0].Get("polygons")->number > 0);
+    GameObject* ground = d.ed.scene().Find("Ground");
+    CHECK(ground && ground->GetComponent<NavMeshSurface>() && ground->GetComponent<NavMeshSurface>()->HasMesh());
+    r = d.Run("nav.bake", R"({"object":"Box"})");
+    CHECK(!r.ok && r.error.code == "not_found");
+
+    // material.*: the .okaymat file (Material::ToText) and the renderer (ApplyTo); the file edit rides on the undo step.
+    const std::string mat = tmp.Sub("Red.okaymat");
+    r = d.Run("material.create", "{\"path\":\"" + mat + "\",\"props\":{\"color\":{\"r\":1,\"g\":0,\"b\":0,\"a\":1},\"shininess\":40}}");
+    CHECK(r.ok && fs::exists(mat));
+    r = d.Run("material.create", "{\"path\":\"" + mat + "\"}");
+    CHECK(!r.ok && r.error.code == "refused");
+    r = d.Run("material.assign", "{\"path\":\"" + mat + "\",\"objects\":[\"Box\"]}");
+    box = d.ed.scene().Find("Box");
+    CHECK(r.ok && box && box->GetComponent<MeshRenderer>()->color.r == 1.0f && box->GetComponent<MeshRenderer>()->color.g == 0.0f);
+    r = d.Run("material.set", "{\"path\":\"" + mat + "\",\"props\":{\"tiling\":{\"x\":3,\"y\":2},\"shader\":\"toon\"},\"objects\":[\"Box\"]}");
+    CHECK(r.ok && r.data.Get("material")->Get("shader")->string == "toon");
+    r = d.Run("material.get", "{\"path\":\"" + mat + "\"}");
+    CHECK(r.ok && r.data.Get("material")->Get("tiling")->Get("x")->number == 3 && r.data.Get("material")->Get("shininess")->number == 40);
+    r = d.Run("material.set", "{\"path\":\"" + mat + "\",\"props\":{\"glow\":1}}");
+    CHECK(!r.ok && r.error.code == "invalid_params");
+    CHECK(d.Run("undo.undo").ok);   // material.set: the file goes back to shininess 40, tiling 1
+    r = d.Run("material.get", "{\"path\":\"" + mat + "\"}");
+    CHECK(r.ok && r.data.Get("material")->Get("tiling")->Get("x")->number == 1);
+
+    // terrain.stroke: the Terrain's own brushes, one undo step.
+    CHECK(d.Run("object.create", R"({"kind":"empty","name":"Land"})").ok);
+    CHECK(d.Run("component.add", R"({"object":"Land","type":"Terrain"})").ok);
+    r = d.Run("terrain.info", R"({"object":"Land"})");
+    CHECK(r.ok && r.data.Get("highest")->number == 0);
+    depth = d.ed.UndoDepth();
+    r = d.Run("terrain.stroke", R"({"object":"Land","tool":"raise","points":[{"x":0,"z":0},{"x":2,"z":0}],"radius":6,"amount":3})");
+    CHECK(r.ok && r.data.Get("highest")->number > 1.0 && d.ed.UndoDepth() == depth + 1);
+    r = d.Run("terrain.stroke", R"({"object":"Land","tool":"paint","points":[{"x":0,"z":0}]})");
+    CHECK(!r.ok && r.error.code == "invalid_params");   // no paint layers yet
+    CHECK(d.Run("undo.undo").ok);
+    r = d.Run("terrain.info", R"({"object":"Land"})");
+    CHECK(r.ok && r.data.Get("highest")->number == 0);
+
+    // animgraph.*: the AnimStateMachine's states, transitions and parameters (what the Animator graph window edits).
+    CHECK(d.Run("animgraph.add_state", R"({"object":"Box","name":"Idle","clip":"idle","entry":true})").ok);
+    CHECK(d.Run("animgraph.add_state", R"({"object":"Box","name":"Run","clip":"run"})").ok);
+    CHECK(d.Run("animgraph.add_param", R"({"object":"Box","name":"speed","type":"float"})").ok);
+    r = d.Run("animgraph.add_transition", R"({"object":"Box","from":"Idle","to":"Run","cond":"float_greater","param":"speed","value":0.1})");
+    CHECK(r.ok);
+    r = d.Run("animgraph.add_transition", R"({"object":"Box","from":"Idle","to":"Nowhere","cond":"always"})");
+    CHECK(!r.ok && r.error.code == "not_found");
+    r = d.Run("animgraph.add_transition", R"({"object":"Box","from":"Run","to":"Idle","cond":"bool_true"})");
+    CHECK(!r.ok && r.error.code == "invalid_params");   // the condition needs a parameter
+    box = d.ed.scene().Find("Box");
+    AnimStateMachine* sm = box ? box->GetComponent<AnimStateMachine>() : nullptr;
+    CHECK(sm && sm->states.size() == 2 && sm->entry == "Idle" && sm->states[0].transitions.size() == 1 &&
+          sm->states[0].transitions[0].cond == AnimStateMachine::Cond::FloatGreater && sm->params.size() == 1);
+    r = d.Run("animgraph.remove_state", R"({"object":"Box","name":"Run"})");
+    CHECK(r.ok && r.data.Get("states")->array.size() == 1 && r.data.Get("states")->array[0].Get("transitions")->array.empty());
+    r = d.Run("animgraph.info", R"({"object":"Box"})");
+    CHECK(r.ok && r.data.Get("entry")->string == "Idle");
+
+    // timeline.*: the .okayseq file (Sequence::Parse / Write); create is undone by removing the file.
+    const std::string seq = tmp.Sub("Intro.okayseq");
+    CHECK(d.Run("timeline.create", "{\"path\":\"" + seq + "\",\"length\":4}").ok && fs::exists(seq));
+    CHECK(d.Run("timeline.add_key", "{\"path\":\"" + seq + "\",\"track\":\"transform\",\"object\":\"Box\",\"time\":1,\"value\":{\"x\":0,\"y\":2,\"z\":0}}").ok);
+    CHECK(d.Run("timeline.add_key", "{\"path\":\"" + seq + "\",\"track\":\"events\",\"time\":2,\"name\":\"door_open\"}").ok);
+    r = d.Run("timeline.add_key", "{\"path\":\"" + seq + "\",\"track\":\"animation\",\"object\":\"Box\",\"time\":0.5,\"cue\":\"play\",\"name\":\"wave\"}");
+    CHECK(r.ok && r.data.Get("timeline")->Get("tracks")->array.size() == 3);
+    Sequence loaded;
+    CHECK(Sequence::LoadFromFile(seq, loaded) && loaded.transforms.size() == 1 && loaded.transforms[0].position.size() == 1 &&
+          loaded.transforms[0].position[0].value.y == 2.0f && loaded.events.size() == 1 && loaded.length == 4.0f);
+    for (int i = 0; i < 4; ++i) d.Run("undo.undo");
+    CHECK(!fs::exists(seq));
+
+    // prefab mode: open, edit, save, close; the instance outside follows.
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"Crate"})").ok);
+    const std::string pf = tmp.Sub("Crate.okayprefab");
+    CHECK(PrefabTools::SavePrefab(*d.ed.scene().Find("Crate"), pf));
+    CHECK(d.Run("prefab.instantiate", "{\"path\":\"" + pf + "\",\"position\":{\"x\":5,\"y\":0,\"z\":0}}").ok);
+    r = d.Run("prefab.open", "{\"path\":\"" + pf + "\"}");
+    CHECK(r.ok && r.data.Get("prefabMode")->boolean && d.ed.InPrefabMode());
+    CHECK(d.Run("object.create", R"({"kind":"sphere","name":"Lid"})").ok);
+    CHECK(d.Run("object.reparent", R"({"object":"Lid","parent":"Crate"})").ok);
+    r = d.Run("prefab.save");
+    CHECK(r.ok && r.data.Get("saved")->boolean);
+    r = d.Run("prefab.close", R"({"save":true})");
+    CHECK(r.ok && !d.ed.InPrefabMode());
+    r = d.Run("scene.find", R"({"name":"Lid"})");
+    CHECK(r.ok && json::Write(r.data).find("Lid") != std::string::npos);   // the instance got the new child
+    r = d.Run("prefab.save");
+    CHECK(!r.ok && r.error.code == "refused");
+
+    // The toolbar and Scene view tools: one state for the drawing and the ops (ToolbarModel.hpp).
+    r = d.Run("op.tools.rotate");
+    CHECK(r.ok && oked::toolbar::Current().tool == oked::toolbar::Tool::Rotate);
+    r = d.Run("op.tools.snap", R"({"on":true})");
+    CHECK(r.ok && oked::toolbar::Current().snap && r.data.Get("checked")->boolean);
+    r = d.Run("editor.tools", R"({"tool":"scale","snapSize":0.5,"space":"local"})");
+    CHECK(r.ok && oked::toolbar::Current().tool == oked::toolbar::Tool::Scale && oked::toolbar::Current().snapSize == 0.5f &&
+          oked::toolbar::Current().gizmoLocal && r.data.Get("space")->string == "local");
+    r = d.Run("op.toolbar.pause");
+    CHECK(!r.ok && r.error.code == "refused");   // greyed out outside Play, with the toolbar's reason
+    const automation::Command* playAlias = automation::Commands().Find("op.toolbar.play");
+    CHECK(playAlias && playAlias->aliasOf == "play.start");
+    CHECK(d.Run("op.toolbar.play").ok && d.ed.isPlaying());
+    r = d.Run("op.toolbar.pause", R"({"on":true})");
+    CHECK(r.ok && d.ed.paused() && r.data.Get("checked")->boolean);
+    CHECK(d.Run("op.toolbar.step").ok);
+    r = d.Run("op.list", R"({"prefix":"toolbar."})");
+    CHECK(r.ok && r.data.Get("count")->number >= 5);
+    // A long play.step as a job: the frames run in slices, the result is the same.
+    r = automation::Commands().Run(d.host, "play.step", J(R"({"frames":240})"), bg);
+    CHECK(r.ok && !r.job.empty());
+    int pumps = 0;
+    for (; pumps < 10000 && d.host.jobs().Running() > 0; ++pumps) d.host.jobs().Pump(d.host, 2.0);
+    const automation::JobInfo* pj = d.host.jobs().Find(r.job);
+    CHECK(pj && pj->state == automation::JobInfo::State::Done && pj->result.data.Get("frames")->number == 240 && pj->total == 240);
+    r = d.Run("play.step", R"({"frames":10})");   // short: answered at once
+    CHECK(r.ok && r.job.empty() && r.data.Get("frames")->number == 10);
+    CHECK(d.Run("op.toolbar.stop").ok && !d.ed.isPlaying());
+    oked::toolbar::Current() = oked::toolbar::State();
+}
+
+// ---- The AI agent against a fake Messages API ----------------------------------------------------------------------
+
+/// Answers each request with the next scripted body (status 200 unless given); records what was sent.
+struct FakeApi : automation::AgentTransport {
+    struct Reply { long status; std::string body; };
+    std::deque<Reply> replies;
+    std::vector<automation::AgentHttpRequest> sent;
+    bool hold = false;     // do not answer yet
+    bool aborted = false;
+    bool pending = false;
+    void Start(const automation::AgentHttpRequest& r) override { sent.push_back(r); pending = true; }
+    bool Poll(automation::AgentHttpResponse& out) override {
+        if (!pending || hold || replies.empty()) return false;
+        pending = false;
+        out.reached = true;
+        out.status = replies.front().status;
+        out.body = replies.front().body;
+        replies.pop_front();
+        return true;
+    }
+    void Abort() override { aborted = true; pending = false; }
+};
+
+std::string ToolUse(const std::string& id, const std::string& name, const std::string& input) {
+    return "{\"type\":\"tool_use\",\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"input\":" + input + "}";
+}
+std::string Answer(const std::string& blocks, const char* stop, int in = 100, int out = 50) {
+    return "{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[" + blocks + "],\"stop_reason\":\"" + stop +
+           "\",\"usage\":{\"input_tokens\":" + std::to_string(in) + ",\"output_tokens\":" + std::to_string(out) + "}}";
+}
+
+void RunAgent(automation::Agent& a, int maxTicks = 2000) {
+    for (int i = 0; i < maxTicks && a.Running() && a.state() != automation::Agent::State::WaitingApproval; ++i) a.Tick();
+}
+
+void TestAgent(Driver& d) {
+    RUN_SUITE("AI agent: tool_use -> tool_result -> final answer, approval, limits, Stop, jobs, undo of the whole run (fake API)");
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    const std::string key = "sk-test-SECRET-123";
+
+    // Auto mode: plan, two edits, a summary.
+    {
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"1. Make a box\\n2. Lift it\"}," +
+                                          ToolUse("t1", "object_create", R"({"kind":"cube","name":"AgentBox"})"), "tool_use")});
+        f->replies.push_back({200, Answer(ToolUse("t2", "transform_set", R"({"object":"AgentBox","position":{"x":0,"y":3,"z":0}})") + "," +
+                                          ToolUse("t3", "scene_hierarchy", "{}"), "tool_use")});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Made AgentBox and lifted it.\"}", "end_turn")});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        const int undoBefore = d.ed.UndoDepth();
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("make a box and lift it"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done);
+        CHECK(a.plan().find("1. Make a box") == 0 && a.finalText() == "Made AgentBox and lifted it.");
+        CHECK(a.steps().size() == 3 && a.requests() == 3 && a.tokensUsed() == 450);
+        GameObject* b = d.ed.scene().Find("AgentBox");
+        CHECK(b && std::fabs(b->transform->localPosition.y - 3.0f) < 1e-4f);
+        CHECK(a.undoSteps() == 2 && d.ed.UndoDepth() == undoBefore + 2);   // one undo step per edit; the look-around made none
+        // What was sent: the model, the tools, the task; then the tool results, both in one user message.
+        CHECK(f->sent.size() == 3);
+        const Value first = J(f->sent[0].body);
+        CHECK(first.Get("model")->string == automation::kDefaultAgentModel && first.Get("max_tokens")->number == st.maxOutputTokens);
+        bool hasTool = false, hasOp = false;
+        for (const Value& t : first.Get("tools")->array) {
+            hasTool |= t.Get("name")->string == "object_create" && t.Get("input_schema")->Get("properties");
+            hasOp |= t.Get("name")->string.rfind("op_edit", 0) == 0;
+        }
+        CHECK(hasTool && !hasOp);   // op.list / op.run reach the menu items; each item is not a tool of its own
+        CHECK(first.Get("messages")->array.size() == 1 && first.Get("messages")->array[0].Get("content")->string == "make a box and lift it");
+        bool header = false;
+        for (const std::string& h : f->sent[0].headers) header |= h == "anthropic-version: 2023-06-01";
+        CHECK(header);
+        const Value second = J(f->sent[2].body);
+        const Value& msgs = *second.Get("messages");
+        CHECK(msgs.array.size() == 5);   // task, assistant, results, assistant, results
+        const Value& results = *msgs.array[4].Get("content");
+        CHECK(msgs.array[4].Get("role")->string == "user" && results.array.size() == 2 &&
+              results.array[0].Get("type")->string == "tool_result" && results.array[0].Get("tool_use_id")->string == "t2" &&
+              results.array[1].Get("tool_use_id")->string == "t3" && !results.array[0].Get("is_error"));
+        CHECK(msgs.array[3].Get("role")->string == "assistant" && msgs.array[3].Get("content")->array.size() == 2);   // sent back unchanged
+        // The key is in the request header only: never in the log or a body.
+        bool leaked = false;
+        for (const std::string& l : a.log()) leaked |= l.find(key) != std::string::npos;
+        for (const auto& req : f->sent) leaked |= req.body.find(key) != std::string::npos;
+        CHECK(!leaked);
+        // Undo the whole run.
+        CHECK(a.UndoRun());
+        CHECK(!d.ed.scene().Find("AgentBox") && d.ed.UndoDepth() == undoBefore);
+        CHECK(!a.UndoRun());
+    }
+    // Ask first: an edit waits; Skip tells the model no; a read-only command never waits; Allow runs it.
+    {
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200, Answer(ToolUse("a1", "scene_info", "{}") + "," + ToolUse("a2", "object_create", R"({"kind":"cube","name":"Nope"})"), "tool_use")});
+        f->replies.push_back({200, Answer(ToolUse("a3", "object_create", R"({"kind":"sphere","name":"Yes"})"), "tool_use")});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"ok\"}", "end_turn")});
+        automation::AgentSettings st;
+        st.askFirst = true;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("try"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::WaitingApproval && a.WaitingStep() && a.WaitingStep()->command == "object.create");
+        CHECK(a.steps()[0].state == automation::AgentStep::State::Done);   // scene.info ran without asking
+        a.Approve(false);
+        RunAgent(a);
+        CHECK(!d.ed.scene().Find("Nope") && a.steps()[1].state == automation::AgentStep::State::Skipped);
+        const Value sent = J(f->sent[1].body);
+        const Value& last = sent.Get("messages")->array.back();
+        CHECK(last.Get("content")->array.size() == 2 && last.Get("content")->array[1].Get("is_error") &&
+              last.Get("content")->array[1].Get("content")->array[0].Get("text")->string.find("did not allow") != std::string::npos);
+        CHECK(a.state() == Agent::State::WaitingApproval);
+        a.Approve(true);
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done && d.ed.scene().Find("Yes"));
+    }
+    // script.run asks even in Auto, unless scripts are allowed.
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({200, Answer(ToolUse("s1", "script_run", R"({"language":"lua","code":"return 1"})"), "tool_use")});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("run a script"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::WaitingApproval && a.WaitingStep()->command == "script.run");
+        a.Stop();
+        CHECK(a.state() == Agent::State::Stopped);
+    }
+    // The step limit: two edits asked for, one allowed.
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({200, Answer(ToolUse("l1", "object_create", R"({"name":"L1"})") + "," + ToolUse("l2", "object_create", R"({"name":"L2"})"), "tool_use")});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        st.maxSteps = 1;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("two"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Stopped && a.error().find("step limit") != std::string::npos);
+        CHECK(d.ed.scene().Find("L1") && !d.ed.scene().Find("L2"));
+    }
+    // The token limit: the first answer uses more than allowed; nothing runs.
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({200, Answer(ToolUse("k1", "object_create", R"({"name":"K1"})"), "tool_use", 5000, 100)});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        st.maxTokens = 1000;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("big"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Stopped && a.error().find("token limit") != std::string::npos && !d.ed.scene().Find("K1"));
+    }
+    // The cost limit, from the model's list price.
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({200, Answer(ToolUse("c1", "object_create", R"({"name":"C1"})"), "tool_use", 1000000, 0)});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        st.maxCostUsd = 1.0;   // a million input tokens of claude-opus-5-5 is $4
+        st.maxTokens = 0;      // (no token limit, so the cost limit is what stops it)
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("pricey"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Stopped && a.error().find("cost limit") != std::string::npos && std::fabs(a.costUsd() - 4.0) < 1e-6);
+    }
+    // Stop while the request is out: dropped at once.
+    {
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->hold = true;
+        Agent a(automation::Commands(), d.host, automation::AgentSettings(), std::move(api), key);
+        CHECK(a.Start("wait"));
+        for (int i = 0; i < 10; ++i) a.Tick();
+        CHECK(a.state() == Agent::State::Thinking);
+        a.Stop();
+        CHECK(a.state() == Agent::State::Stopped && f->aborted);
+    }
+    // An API error is reported plainly; no key or no task does not start.
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({401, R"({"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}})"});
+        Agent a(automation::Commands(), d.host, automation::AgentSettings(), std::move(api), key);
+        CHECK(a.Start("x"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Failed && a.error().find("401") != std::string::npos && a.error().find("refused") != std::string::npos);
+        Agent nokey(automation::Commands(), d.host, automation::AgentSettings(), std::make_unique<FakeApi>(), "");
+        CHECK(!nokey.Start("x") && nokey.error().find("ANTHROPIC_API_KEY") != std::string::npos);
+        CHECK(!a.Start("   "));
+    }
+    // A long command goes on as a job between ticks (play.step of many frames).
+    {
+        CHECK(d.Run("play.start").ok);
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({200, Answer(ToolUse("p1", "play_step", R"({"frames":120})"), "tool_use")});
+        api->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"played\"}", "end_turn")});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("play a bit"));
+        a.Tick();   // the answer arrives; play.step starts as a job
+        CHECK(a.state() == Agent::State::Running && !a.steps().empty() && !a.steps()[0].job.empty());
+        RunAgent(a, 100000);
+        CHECK(a.state() == Agent::State::Done && a.steps()[0].result.data.Get("frames")->number == 120);
+        CHECK(d.Run("play.stop").ok);
+    }
+    // The editor's agent (the AI Agent panel's state) starts on the editor's own host, and explains a missing key.
+    {
+        oked::automation::EditorAgent& ea = oked::automation::TheEditorAgent();
+        ea.findKey = [](std::string* s) { if (s) s->clear(); return std::string(); };
+        std::string err;
+        CHECK(!ea.Start(d.ed, "anything", err) && err.find("ANTHROPIC_API_KEY") != std::string::npos);
+        ea.findKey = [](std::string* s) { if (s) *s = "test"; return std::string("k"); };
+        ea.makeTransport = [] {
+            auto f = std::make_unique<FakeApi>();
+            f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"nothing to do\"}", "end_turn")});
+            return std::unique_ptr<automation::AgentTransport>(std::move(f));
+        };
+        CHECK(ea.Start(d.ed, "say hi", err));
+        for (int i = 0; i < 10 && ea.Running(); ++i) oked::automation::AgentFrame(d.ed);
+        CHECK(ea.agent && ea.agent->state() == Agent::State::Done && ea.agent->finalText() == "nothing to do");
+        ea.agent.reset();
+        ea.host.reset();
+        ea.ed = nullptr;
+    }
+}
+
+
+// ---- The AI agent on Claude Code (the person's Claude plan), against a fake claude program --------------------------
+
+#if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
+void SetEnv(const char* k, const std::string& v) { if (v.empty()) unsetenv(k); else setenv(k, v.c_str(), 1); }
+
+/// Run the editor's frames (the link and the agent) until `done` or 30 seconds.
+template <class F> bool Frames(Driver& d, F done) {
+    for (int i = 0; i < 15000; ++i) {
+        if (done()) return true;
+        oked::automation::LinkPoll(d.ed, true);
+        oked::automation::AgentFrame(d.ed);
+        okay::account::detail::NapMs(2);
+    }
+    return done();
+}
+
+void TestClaudeCodeBackend(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("AI agent on Claude Code (your Claude plan): detection, the command line, a run through the link, approval, Stop, undo, sign-in errors (fake claude)");
+    using automation::Agent;
+    namespace oa = oked::automation;
+    const std::vector<std::string> fake = {OKAY_TEST_PYTHON, "-I", OKAY_TEST_FAKE_CLAUDE};
+    // Detection: OKAY_CLAUDE_CODE names the program; `auth status` says signed in or not.
+    SetEnv("OKAY_CLAUDE_CODE", std::string(OKAY_TEST_PYTHON) + "|-I|" + OKAY_TEST_FAKE_CLAUDE);
+    SetEnv("FAKE_CLAUDE_MODE", "");
+    oa::ClaudeCodeStatus st = oa::CheckClaudeCode();
+    CHECK(st.found && st.signedIn && st.method == "claude.ai" && st.program == fake);
+    SetEnv("FAKE_CLAUDE_MODE", "signed_out");
+    st = oa::CheckClaudeCode();
+    CHECK(st.found && !st.signedIn && st.message.find("run `claude` once") != std::string::npos);
+    // Not installed: nothing named, nothing on PATH, nothing in the install folders.
+    const std::string path = std::getenv("PATH") ? std::getenv("PATH") : "", home = std::getenv("HOME") ? std::getenv("HOME") : "";
+    SetEnv("OKAY_CLAUDE_CODE", "");
+    SetEnv("PATH", tmp.Sub("nothing-here"));
+    SetEnv("HOME", tmp.root);
+    st = oa::CheckClaudeCode();
+    CHECK(!st.found && st.message.find("not installed") != std::string::npos);
+    SetEnv("PATH", path);
+    SetEnv("HOME", home);
+    SetEnv("OKAY_CLAUDE_CODE", std::string(OKAY_TEST_PYTHON) + "|-I|" + OKAY_TEST_FAKE_CLAUDE);
+    SetEnv("FAKE_CLAUDE_MODE", "");
+
+    // The command line: our MCP server only, no built-in tools, only our tools, the session tag, the step limit.
+    automation::AgentSettings cs;
+    cs.claudeProgram = {"claude"};
+    cs.okayProgram = {"/x/okay"};
+    cs.maxSteps = 7;
+    const std::vector<std::string> args = Agent::ClaudeCodeArgs(cs, "do it", "TAG1");
+    auto after = [&](const char* k) { for (std::size_t i = 0; i + 1 < args.size(); ++i) if (args[i] == k) return args[i + 1]; return std::string("?"); };
+    CHECK(after("-p") == "do it" && after("--output-format") == "stream-json" && after("--tools") == "" && after("--max-turns") == "7");
+    CHECK(after("--allowedTools") == "mcp__okayspace" && after("--permission-mode") == "dontAsk");
+    CHECK(std::find(args.begin(), args.end(), "--strict-mcp-config") != args.end());
+    CHECK(after("--mcp-config").find("\"--session-tag\",\"TAG1\"") != std::string::npos && after("--mcp-config").find("/x/okay") != std::string::npos);
+
+    // The editor's agent: the signed-in Claude Code becomes the default backend.
+    oa::EditorAgent& ea = oa::TheEditorAgent();
+    ea.claudeChecked = false;
+    ea.settings = automation::AgentSettings();
+    ea.CheckBackends();
+    CHECK(ea.settings.backend == automation::AgentBackend::ClaudeCode);
+    ea.okayProgram = {"/unused/okay"};   // the fake reaches the link itself
+    SetEnv("ANTHROPIC_API_KEY", "dummy-value-that-must-not-reach-claude-code");   // the fake refuses to run when it sees one
+
+    // 1. A full run in Auto: two commands through the link, each an undo step; Undo this run takes both back.
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    ea.settings.askFirst = false;
+    std::string err;
+    CHECK(ea.Start(d.ed, "make a box and lift it", err));
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent && ea.agent->state() == Agent::State::Done);
+    if (ea.agent && ea.agent->state() != Agent::State::Done) std::cout << "  (claude code run: " << ea.agent->error() << ")\n";
+    GameObject* box = d.ed.scene().Find("PlanBox");
+    CHECK(box && std::fabs(box->transform->localPosition.y - 2.0f) < 1e-4f);
+    CHECK(ea.agent && ea.agent->steps().size() == 2 && ea.agent->steps()[0].state == automation::AgentStep::State::Done &&
+          ea.agent->steps()[0].command == "object.create" && ea.agent->plan().find("1. Make a box") == 0 &&
+          ea.agent->finalText() == "Made PlanBox and lifted it." && ea.agent->costUsd() == 0.0 && ea.agent->undoSteps() == 2);
+    CHECK(ea.agent && ea.agent->UndoRun() && !d.ed.scene().Find("PlanBox"));
+
+    // 2. Ask first: the link holds the call; the panel's Skip answers "not allowed" and nothing is made.
+    SetEnv("FAKE_CLAUDE_MODE", "one");
+    ea.settings.askFirst = true;
+    CHECK(ea.Start(d.ed, "make a box", err));
+    CHECK(Frames(d, [&] { return ea.agent->state() == Agent::State::WaitingApproval || !ea.Running(); }));
+    const automation::AgentStep* w = ea.agent->WaitingStep();
+    CHECK(w && w->command == "object.create" && w->plain.find("Create a cube called \"PlanBox\"") == 0);
+    CHECK(!d.ed.scene().Find("PlanBox"));   // held, not run
+    ea.agent->Approve(false);
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent->state() == Agent::State::Done && !d.ed.scene().Find("PlanBox") &&
+          !ea.agent->steps().empty() && ea.agent->steps()[0].state == automation::AgentStep::State::Skipped);
+    // ... and Allow runs it.
+    CHECK(ea.Start(d.ed, "make a box", err));
+    CHECK(Frames(d, [&] { return ea.agent->state() == Agent::State::WaitingApproval || !ea.Running(); }));
+    ea.agent->Approve(true);
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent->state() == Agent::State::Done && d.ed.scene().Find("PlanBox") && ea.agent->undoSteps() == 1);
+    CHECK(ea.agent->UndoRun());
+
+    // 3. Stop ends the program mid-run; what it made stays undoable.
+    SetEnv("FAKE_CLAUDE_MODE", "slow");
+    ea.settings.askFirst = false;
+    CHECK(ea.Start(d.ed, "make a box slowly", err));
+    CHECK(Frames(d, [&] { return !ea.agent->steps().empty() && ea.agent->steps()[0].state == automation::AgentStep::State::Done; }));
+    const auto t0 = std::chrono::steady_clock::now();
+    ea.agent->Stop();
+    CHECK(ea.agent->state() == Agent::State::Stopped && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+    CHECK(ea.agent->undoSteps() == 1 && ea.agent->UndoRun() && !d.ed.scene().Find("PlanBox"));
+
+    // 4. Claude Code not signed in during a run: said plainly.
+    SetEnv("FAKE_CLAUDE_MODE", "fail_login");
+    CHECK(ea.Start(d.ed, "anything", err));
+    CHECK(Frames(d, [&] { return !ea.Running(); }));
+    CHECK(ea.agent->state() == Agent::State::Failed && ea.agent->error().find("not signed in") != std::string::npos);
+    // ... and before a run: Start refuses with the reason.
+    SetEnv("FAKE_CLAUDE_MODE", "signed_out");
+    CHECK(!ea.Start(d.ed, "anything", err) && err.find("not signed in") != std::string::npos);
+
+    SetEnv("FAKE_CLAUDE_MODE", "");
+    SetEnv("ANTHROPIC_API_KEY", "");
+    SetEnv("OKAY_CLAUDE_CODE", "");
+    ea.agent.reset();
+    ea.host.reset();
+    ea.ed = nullptr;
+    oa::LinkFlag() = false;
+    oa::LinkPoll(d.ed, false);
+}
+#endif
+
 void TestClaudeConnect(const TempDir& tmp) {
     RUN_SUITE("Connect to Claude: the Claude Desktop config merge, its backup, broken JSON refused, the Claude Code line");
     namespace cc = okay::claudeconnect;
@@ -838,7 +1555,15 @@ int main() {
         TestLink(d, tmp);
         TestOps(d);
         TestScriptRun(d);
+        TestMcpResourcesPrompts(d);
+        TestSystemCommands(d, tmp);
+        TestAgent(d);
+#if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
+        TestClaudeCodeBackend(d, tmp);
+#endif
     }
+    TestJobs();
+    TestMcpJobs();
     TestClaudeConnect(tmp);
     std::error_code ec;
     fs::remove_all(tmp.root, ec);

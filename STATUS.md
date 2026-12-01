@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1503) - OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`
+Last updated: 2026-12-01 (after #1507) - #1490 merged: OkayInstaller stages 7 and 8 (long paths, a damaged journal, recovery of cut-off installs at launcher start); the launcher Versions page and Verify files redesigned on `claude/launcher-versions-2` (PR #1504, not merged); OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit (the owner raised Supabase's upload limit to 500 MB on 2026-11-30); main's full run fixed (a key-shaped test value, okay-link's missing sources, Windows audio IDs for Visual Studio); OkayGateway, our own API gateway, built on `claude2/okay-gateway-1`; deploying it is yours (Waiting on you, item 7); #1501: the installer has its own 500 MB limit; it needs Supabase's project upload limit raised (Waiting on you, item 4); OkayInstaller stage 7 (long paths, a damaged journal, recovery at launcher start) on `claude2/okayinstaller-7`; stage 8 (long paths in the Windows backend, the installer program and the launcher) on `claude2/okayinstaller-8`; automation round 3 (the AI Agent in the editor, `claude/automation-3`) under Being worked on now
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -31,8 +31,6 @@ when one is done and we take it off.
      `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
    - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
      ([voice-server.md](docs/audio/voice-server.md));
-   - the installer is over 100 MB: raise the project's upload limit to 500 MB in Supabase > Settings > Storage. Until
-     then the publish leaves `OkaySpace-Setup.exe` out with a warning and the launcher offers Repair (#1501);
    - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run
      `select public.ac_purge_old();` by hand).
 5. **Try the next test build on Windows.** Since SDL2 and Dear ImGui were removed (2026-11-27), the editor and the
@@ -74,7 +72,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | Device simulator (phones and tablets): rotate, Home, Lock, sensors, location, network, interruptions, recording | Editor: View > Simulator, or the Game view's Device menu (branch `claude2/device-simulator`, not merged; never run in a window yet) | [in_game_ui.md](docs/ui/in_game_ui.md) (Phones and tablets) |
 | OkayHardware (hardware detection) | Editor: Help > System Information; player: F3 (Windows unverified) | [hw](docs/try_it/hw-hardware-detection.md) |
 | Test builds of a branch | Launcher: Settings > Behavior > Get test builds | [7v](docs/try_it/7v-test-builds-try-a-branch-before-it-is-re.md) |
-| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs. Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
+| Verify files (launcher and editor): check every installed file, repair the bad ones | Launcher: Versions > Verify files (this install, or a row under Installed); editor: Help > Verify Files... Every file from the next release on; older versions and test builds: only the programs (then "Download the programs again", never "reinstall"). Since 2026-11-30: progress bar with file counts, missing / changed counted apart with what Repair does for each, one Repair that checks again after; the Versions page shows disk use and free space, last used, projects per version, Open folder, What's new, and warns before an install that will not fit (branch `claude/launcher-versions-2`, not merged; Windows unverified). Since OkayInstaller stage 6 the check and the repair are OkayInstaller's core: a repair cut off by a crash is put back, and editor versions installed from now on are checked against their own install record (Windows unverified) | [updater.md "Verify files"](docs/release/updater.md#verify-files) |
 
 ## Being worked on now
 
@@ -99,6 +97,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |
+| Automation, MCP and the AI Agent (Claude works in the editor) | round 3 on branch `claude/automation-3` (not merged): View > Automation Link > AI Agent tab (type a task; runs on your Claude plan through your Claude Code, or with an API key; approve each step or Auto; Undo this run), `okay agent`, long commands with progress and cancel, MCP resources and prompts; run in the real editor on Linux against a fake API and a fake Claude Code only | a real Claude Code run, a real API call, a Windows run ([automation.md](docs/engine/automation.md)) |
 | OkayCode (script editor IDE), JavaScript, Lua, web export, Xbox (experimental) | first rounds built, tested on Linux | see [UNFINISHED.md](docs/status/UNFINISHED.md) |
 
 Everything else that is partly built (141 feature-map areas) is listed in [UNFINISHED.md](docs/status/UNFINISHED.md).
@@ -132,7 +131,7 @@ SDL2, Dear ImGui, Assimp, ufbx, stb and curl are gone. Details: [own_code_roadma
 
 ## Known problems
 
-- **Main CI red:** the account-deletion check after the bans PR, `command_line_panel`, and the sanitizer job. Being fixed.
+- **Main CI red since #1503:** the account server check (a key-shaped test value), and two optional Windows jobs (OkayLink vs link.exe, the Visual Studio build). Fixed in the "main's full run" PR; green again once it merges.
 - No release since 2.904.0: 2.904.1 is on main but waits for a green main.
 - The editor and launcher have not been run on a Windows PC since the UI change (item 5).
 - Open bugs and checklists: the "Verify:" issues #892 to #904 on GitHub.

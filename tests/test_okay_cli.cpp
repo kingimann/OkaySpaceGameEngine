@@ -1,7 +1,8 @@
 // The okay command line (tools/okay-cli): argument handling, help, the .gitignore / .gitattributes lines, reading
 // `git status`, the Windows command-line quoting, empty project creation and `okay test`, then (when git is installed)
 // version control on temporary repositories: init, who, status, save, history, undo, branch, switch, remote, sync,
-// and the scene merge driver that git calls: two edits of one scene that do not overlap merge with no hand editing, and
+// okay backend status / migrate storage against a fake Supabase and a fake S3 (no network, made-up keys), and the scene merge
+// driver that git calls: two edits of one scene that do not overlap merge with no hand editing, and
 // a real clash is reported in plain words while the file still loads.
 //
 // This program is also git's merge and diff driver during the test: `okay vc init` registers the running program, so
@@ -18,12 +19,17 @@
 
 #include <Okay.hpp>
 #include "okay/Core/StringUtil.hpp"
+#include "okay/Backend/Transport.hpp"   // okay backend: a fake Supabase and S3 behind SetBackendTransportForTest
+#include "okay/Core/Json.hpp"
+#include "okay_backend_golden.hpp"   // golden::StorageListing (the fake Supabase listing)
 
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
+#include <map>
 #include <sstream>
 #include <vector>
 
@@ -664,6 +670,110 @@ void UnsetEnv(const char* k) {
 #endif
 }
 
+// okay backend status / okay backend migrate storage, against a fake Supabase project and a fake S3 bucket behind the command's test
+// transport (no network; the keys are made up). The migration copies, checks, resumes and never writes to the source.
+void TestBackendCommands(const fs::path& tmp) {
+    namespace ob = okay::backend;
+    std::map<std::string, std::string> supa = {{"releases/VERSION.txt", "2.950.0\n"}, {"releases/v2.950.0/OkaySpace.exe", "MZ launcher"},
+                                               {"releases/v2.950.0/notes/a b.txt", "spaced"}};
+    std::map<std::string, std::string> s3;   // "<s3 bucket>/<key>"
+    std::vector<std::string> log;
+    ob::RecordingTransport t;
+    t.answer = [&](const ob::Request& r) {
+        ob::Response a;
+        a.reached = true;
+        a.status = 404;
+        const std::string sb = "https://sb.test/storage/v1/object/", s3base = "http://s3.test/";
+        log.push_back(r.method + " " + r.url);
+        auto ok = [&a](const std::string& body) { a.status = 200; a.ok = true; a.body = body; };
+        if (r.url.rfind(sb + "list/", 0) == 0 && r.method == "POST") {
+            okay::json::Value v;
+            okay::json::Parse(r.body, v);
+            const std::string bucket = r.url.substr((sb + "list/").size());
+            ok(golden::StorageListing(supa, bucket + "/" + (v.Get("prefix") ? v.Get("prefix")->string : std::string())));
+        } else if (r.url.rfind(sb + "authenticated/", 0) == 0) {
+            std::string key = r.url.substr((sb + "authenticated/").size());
+            for (std::size_t p; (p = key.find("%20")) != std::string::npos;) key.replace(p, 3, " ");
+            if (supa.count(key)) ok(supa[key]);
+        } else if (r.url.rfind(sb + "public/", 0) == 0) {
+            if (supa.count(r.url.substr((sb + "public/").size()))) ok(supa[r.url.substr((sb + "public/").size())]);
+        } else if (r.url.rfind(s3base, 0) == 0) {
+            bool signedOk = false;
+            for (const auto& h : r.headers) if (h.rfind("Authorization: AWS4-HMAC-SHA256 Credential=AKIDMADEUP/", 0) == 0) signedOk = true;
+            std::string key = r.url.substr(s3base.size());
+            for (std::size_t p; (p = key.find("%20")) != std::string::npos;) key.replace(p, 3, " ");
+            if (!signedOk) a.status = 403;
+            else if (r.method == "PUT") {
+                std::ifstream f(r.bodyFile, std::ios::binary);
+                s3[key] = std::string(std::istreambuf_iterator<char>(f), {});
+                ok("");
+            } else if (r.method == "GET" && s3.count(key)) ok(s3[key]);
+        }
+        return a;
+    };
+    okaycli::detail::SetBackendTransportForTest(&t);
+    const char* xdgWas = std::getenv("XDG_CONFIG_HOME");
+    const std::string xdgOld = xdgWas ? xdgWas : "";
+    const bool hadXdg = xdgWas != nullptr;
+    SetEnv("XDG_CONFIG_HOME", (tmp / "backend-config").string());   // not the developer's own backend.json
+    SetEnv("SUPABASE_URL", "https://sb.test");
+    SetEnv("SUPABASE_SERVICE_KEY", "made-up-service-key");
+    SetEnv("AWS_ACCESS_KEY_ID", "AKIDMADEUP");
+    SetEnv("AWS_SECRET_ACCESS_KEY", "made-up-aws-secret");
+    for (const char* n : {"OKAY_BACKEND_STORAGE", "OKAY_BACKEND_FUNCTIONS", "OKAY_BACKEND_DATABASE", "OKAY_BACKEND_AUTH", "AWS_SESSION_TOKEN"}) SetEnv(n, "");
+    const fs::path cfg = tmp / "backend.json";
+    Write(cfg, R"({"storage":"both","auth":"aws","aws":{"region":"eu-west-1","publicBucket":"okay-public","endpoint":"http://s3.test"}})");
+    Said said;
+
+    // status: each switch, the AWS side that is not built yet, both providers checked, no key printed.
+    s3["okay-public/releases/VERSION.txt"] = "2.950.0\n";
+    CHECK(Cli({"backend", "status", "--config", cfg.string()}, said) == 0);
+    CHECK(said.out.find("storage   both") != std::string::npos);
+    CHECK(said.out.find("auth      supabase  (set to aws: its AWS side is not built yet, so it stays on Supabase)") != std::string::npos);
+    CHECK(said.out.find("Supabase: https://sb.test  answers (status 200)") != std::string::npos);
+    CHECK(said.out.find("AWS: region eu-west-1, public bucket okay-public, no CDN  answers (status 200)") != std::string::npos);
+    CHECK(said.out.find("AWS keys in this environment: yes (not shown)") != std::string::npos);
+    CHECK(said.all().find("made-up-aws-secret") == std::string::npos && said.all().find("made-up-service-key") == std::string::npos);
+    CHECK(Cli({"backend", "status", "--config", cfg.string(), "--json"}, said) == 0);
+    okay::json::Value v;
+    CHECK(okay::json::Parse(said.out, v) && v.Get("services") && v.Get("services")->Get("storage")->Get("in_use")->string == "both");
+    s3.erase("okay-public/releases/VERSION.txt");
+    CHECK(Cli({"backend", "status", "--config", cfg.string()}, said) == 1);   // AWS is in use and does not answer
+    CHECK(said.err.find("does not answer") != std::string::npos);
+
+    // migrate: a dry run sends nothing to S3; a copy checks every file; a rerun skips what the journal has; the source is only read.
+    const std::string journal = (tmp / "migrate.journal").string();
+    log.clear();
+    CHECK(Cli({"backend", "migrate", "storage", "--from", "supabase", "--to", "aws", "--bucket", "releases", "--config", cfg.string(),
+               "--journal", journal, "--dry-run"}, said) == 0);
+    CHECK(said.out.find("would copy 3") != std::string::npos);
+    for (const std::string& l : log) CHECK(l.find("s3.test") == std::string::npos);
+    log.clear();
+    CHECK(Cli({"backend", "migrate", "storage", "--from", "supabase", "--to", "aws", "--bucket", "releases", "--config", cfg.string(),
+               "--journal", journal}, said) == 0);
+    CHECK(said.out.find("copied and checked 3, already done 0, failed 0") != std::string::npos);
+    CHECK(s3["okay-public/releases/v2.950.0/notes/a b.txt"] == "spaced" && s3["okay-public/releases/VERSION.txt"] == "2.950.0\n");
+    for (const std::string& l : log) CHECK(l.rfind("GET https://sb.test", 0) == 0 || l.rfind("POST https://sb.test/storage/v1/object/list/", 0) == 0 ||
+                                           l.find("http://s3.test/") != std::string::npos);
+    CHECK(Cli({"backend", "migrate", "storage", "--from", "supabase", "--to", "aws", "--bucket", "releases", "--config", cfg.string(),
+               "--journal", journal}, said) == 0);
+    CHECK(said.out.find("copied and checked 0, already done 3") != std::string::npos);
+    CHECK(said.all().find("made-up-aws-secret") == std::string::npos && said.all().find("made-up-service-key") == std::string::npos);
+
+    // Refusals: no keys, the wrong words.
+    SetEnv("AWS_SECRET_ACCESS_KEY", "");
+    CHECK(Cli({"backend", "migrate", "storage", "--from", "supabase", "--to", "aws", "--config", cfg.string()}, said) == 1);
+    CHECK(said.err.find("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") != std::string::npos);
+    CHECK(Cli({"backend", "migrate", "storage", "--from", "aws", "--to", "aws"}, said) == 2);
+    CHECK(Cli({"backend", "migrate", "database"}, said) == 2);
+    CHECK(Cli({"backend", "nothing"}, said) == 2);
+    CHECK(Cli({"backend"}, said) == 0 && said.out.find("okay backend status") != std::string::npos);
+    okaycli::detail::SetBackendTransportForTest(nullptr);
+    for (const char* n : {"SUPABASE_URL", "SUPABASE_SERVICE_KEY", "AWS_ACCESS_KEY_ID"}) SetEnv(n, "");
+    if (hadXdg) SetEnv("XDG_CONFIG_HOME", xdgOld);
+    else UnsetEnv("XDG_CONFIG_HOME");
+}
+
 void TestEngineArgs() {
     RUN_SUITE("okay engine: build arguments");
     using okaycli::engine::BuildOptions;
@@ -1162,6 +1272,7 @@ int main(int argc, char** argv) {
     TestSceneCommands(tmp);
     TestAssetCommands(tmp);
     TestProjectAndVsCommands(tmp);
+    TestBackendCommands(tmp);
     TestEngineArgs();
     TestEngineDetect(tmp);
     TestEnginePlan(tmp);

@@ -212,6 +212,7 @@ upload() {
     code="$(send "$@")"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(cat "$RESP")"
     echo "  uploaded $2 ($(( $(stat -c %s "$1") / 1024 )) KB)"
+    okay_s3_mirror "$1" "$BUCKET/$2" "$3" "$4"   # (the move to AWS: the same file to S3 when its keys are set; storage-bucket.sh)
 }
 
 # The installer goes FIRST: it is the one file that may be over the project's upload limit. Refused = a warning, and it is dropped from
@@ -220,6 +221,7 @@ if [ -n "${SRC[OkaySpace-Setup.exe]:-}" ]; then
     code="$(send "${SRC[OkaySpace-Setup.exe]}" "v$VER/OkaySpace-Setup.exe" application/octet-stream 3600)"
     if [ "$code" = 200 ]; then
         echo "  uploaded v$VER/OkaySpace-Setup.exe ($(( $(stat -c %s "${SRC[OkaySpace-Setup.exe]}") / 1024 )) KB)"
+        okay_s3_mirror "${SRC[OkaySpace-Setup.exe]}" "$BUCKET/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600
     else
         echo "  (the server answered $code: $(head -c 200 "$RESP"))" >&2
         okay_installer_refused_note OkaySpace-Setup.exe "$(stat -c %s "${SRC[OkaySpace-Setup.exe]}")"
@@ -321,7 +323,9 @@ for v in "${OLD[@]}"; do
     [ "${#FILES[@]}" -gt 0 ] || continue
     body=$(printf '%s\n' "${FILES[@]}" | python3 -c 'import sys, json; v = sys.argv[1]; print(json.dumps({"prefixes": ["v%s/%s" % (v, l.strip()) for l in sys.stdin if l.strip()]}))' "$v")
     curl -sS -o /dev/null -X DELETE "$SUPABASE_URL/storage/v1/object/$BUCKET" "${AUTH[@]}" -H "Content-Type: application/json" -d "$body"
+    s3keys=(); for f in "${FILES[@]}"; do s3keys+=("$BUCKET/v$v/$f"); done; okay_s3_remove "${s3keys[@]}"
     echo "  removed old v$v"
 done
+okay_s3_summary
 
 echo "Done: launchers will see v$VER at $PUBLIC/$VERSION_NAME"

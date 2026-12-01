@@ -357,6 +357,12 @@ jobs:
           OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
           SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
           CHANNEL: ${{ inputs.channel || 'latest' }}
+          # The move to AWS (docs/platform/okay_backend.md section 20): with these two secrets set, every uploaded file is also copied to Amazon S3
+          # (region and bucket from config/backend.json, or the OKAY_S3_REGION / OKAY_S3_BUCKET variables). Unset = Supabase only, as before.
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          OKAY_S3_REGION: ${{ vars.OKAY_S3_REGION }}
+          OKAY_S3_BUCKET: ${{ vars.OKAY_S3_BUCKET }}
         if: env.SUPABASE_PUBLISH == 'true'
         run: scripts/publish-supabase.sh
 
@@ -436,6 +442,12 @@ jobs:
           SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
           VER: ${{ steps.pkg.outputs.ver }}
           CHANNEL: ${{ inputs.channel || 'latest' }}
+          # The move to AWS (docs/platform/okay_backend.md section 20): with these two secrets set, every uploaded file is also copied to Amazon S3
+          # (region and bucket from config/backend.json, or the OKAY_S3_REGION / OKAY_S3_BUCKET variables). Unset = Supabase only, as before.
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          OKAY_S3_REGION: ${{ vars.OKAY_S3_REGION }}
+          OKAY_S3_BUCKET: ${{ vars.OKAY_S3_BUCKET }}
         if: env.SUPABASE_PUBLISH == 'true'
         run: scripts/publish-supabase-downloads.sh
 

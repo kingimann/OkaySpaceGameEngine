@@ -23,6 +23,23 @@ struct Parser {
     std::string current_ns;
     // The namespaces named by `using namespace`, in the order written.
     std::vector<std::string> using_namespaces{};
+    // Round 47: the lines of the preprocessed text where each of the first using_namespaces is in effect: from the
+    // directive to the '}' that closes the block or namespace it is written in ([namespace.udir] 2: to the end of its
+    // scope; INT32_MAX at file scope). Only pick_with_using reads them; the other lookups take every directive of the file.
+    std::vector<std::pair<int, int>> using_lines{};
+    std::pair<int, int> directive_lines(size_t i) const {
+        int depth = 0;
+        for (size_t k = i; k < tokens.size(); ++k) {
+            if (tokens[k].kind == TLBrace) ++depth;
+            else if (tokens[k].kind == TRBrace && depth-- == 0) return {tokens[i].line, tokens[k].line};
+        }
+        return {tokens[i].line, INT32_MAX};
+    }
+    bool using_in_effect(size_t u) const {
+        if (u >= using_lines.size() || at >= tokens.size()) return true;
+        const int line = tokens[at].line;
+        return line <= 0 || (line >= using_lines[u].first && line <= using_lines[u].second);
+    }
     std::string ns_mangled{};
     std::vector<std::string> ns_parts{};
     std::vector<size_t> ns_open{};  // how many names each open brace pushed (0 for an unnamed namespace)
@@ -707,7 +724,11 @@ struct Parser {
                         if (tokens[j].kind == TIdent) ns += tokens[j].text;
                         else if (tokens[j].kind == TColonColon) ns += "::";
                     }
-                    if (!ns.empty()) using_namespaces.push_back(ns);
+                    if (!ns.empty()) {
+                        using_lines.resize(using_namespaces.size(), {0, INT32_MAX});
+                        using_namespaces.push_back(ns);
+                        using_lines.push_back(directive_lines(i));
+                    }
                     i = j;
                     continue;
                 }
@@ -4566,8 +4587,30 @@ struct Parser {
     bool try_const_call(const Method& m, Node* out) {
         if (!m.params.empty() || !m.has_body || m.tok_body == 0 || m.tok_body + 3 >= tokens.size()) return false;
         if (tokens[m.tok_body].kind != TLBrace || tokens[m.tok_body + 1].kind != TReturn) return false;
+        // Only a number can be such a constant here (const_convert below): a class result is never read.
+        // Round 47: `static V XY() { return V{s_a[0], s_a[1]}; }` was read here at the call, in the caller, and the
+        // temporary's initialization stayed among the caller's statements (`__bt1 = {s_a[0], s_a[1]}` in main: "unknown
+        // name s_a", Scripting/ScriptApiCore.cpp through okayinput's Input::AccelerationXY; for a class with a
+        // constructor, the constructor ran once more in the caller, silently).
+        if (m.ret.base == 3 && m.ret.pointers == 0) return false;
         const size_t saved_at = at;
         const std::string saved_error = error;
+        // Whatever the probe makes for the statement (temporaries, their code, hidden locals) is its own and is dropped
+        // with it ([expr.const]: the call is replaced by its value; nothing of the body is evaluated).
+        struct ProbeRestore {
+            Parser* p;
+            std::vector<Node> pre;
+            std::vector<Temp> temps;
+            std::vector<std::string> storage;
+            size_t nlocals;
+            ~ProbeRestore() {
+                p->stmt_pre = std::move(pre);
+                p->stmt_temps = std::move(temps);
+                p->stmt_storage_ = std::move(storage);
+                if (p->cur_locals != nullptr && p->cur_locals->size() > nlocals)
+                    p->cur_locals->erase(p->cur_locals->begin() + static_cast<std::ptrdiff_t>(nlocals), p->cur_locals->end());
+            }
+        } probe_restore{this, stmt_pre, stmt_temps, stmt_storage_, cur_locals != nullptr ? cur_locals->size() : 0};
         // The names in the body mean what they mean in the class: a member of a class template instance is read with
         // the instance's own template arguments bound, not the ones of the code that calls it.
         std::vector<Binding> bound;
@@ -5977,6 +6020,38 @@ struct Parser {
     };
     std::map<std::string, std::vector<OvFn>> ovl{};
 
+    // A tie-break between overloads whose ranks are equal (Round 47, [over.ics.rank] 3.2.6): of two reference bindings
+    // that differ only in cv-qualification, the less qualified one is better, so a non-const lvalue argument prefers
+    // `T &` to `const T &` (tests/test_project_context_model.cpp's `Tidy(std::vector<Item>&)` against a file's
+    // `Tidy(const std::vector<Item>&)`). And a `T &` cannot bind a const lvalue ([dcl.init.ref] 5.1): such a candidate is
+    // put last (call_score does not look at the argument's const), as is one given a literal, an arithmetic result or an
+    // address. Only lvalues okay-ms can see are counted: a name, an element, a member, *p.
+    int ref_cv_penalty(const std::vector<Type>& params, const std::vector<Node>& args) const {
+        int total = 0;
+        for (size_t i = 0; i < args.size() && i < params.size(); ++i) {
+            const Type& p = params[i];
+            if (!p.is_ref || p.rref) continue;
+            const Node& a = args[i];
+            const bool lvalue = a.kind == Node::Name || a.kind == Node::Index || a.kind == Node::Field ||
+                                (a.kind == Node::Unary && a.op == TStar);
+            const bool par_const0 = p.pointers == 0 ? (p.is_const || p.pconst) : p.pconst;  // a const T& keeps const in either
+            if (!lvalue) {
+                // A non-const `T &` of a number or a pointer cannot bind a literal or a computed value ([dcl.init.ref]
+                // 5.2; `const int y = 3;` reaches here as the literal 3).
+                if (!par_const0 && (p.base != 3 || p.pointers > 0) &&
+                    (a.kind == Node::IntLit || a.kind == Node::Binary || (a.kind == Node::Unary && a.op == TAmp)))
+                    total += 1000;
+                continue;
+            }
+            Type at;
+            if (!static_type(a, &at)) continue;
+            const bool arg_const = at.pointers == 0 ? (at.is_const || at.pconst) : at.pconst;
+            const bool par_const = par_const0;
+            if (par_const && !arg_const) total += 1;
+            if (!par_const && arg_const) total += 1000;
+        }
+        return total;
+    }
     // The best of these overloads for the arguments: its internal name, or "" when there are none.
     std::string pick_from(const std::vector<const OvFn*>& list, const std::vector<Node>& args, bool strict = false) const {
         if (list.empty()) return std::string();
@@ -5984,6 +6059,7 @@ struct Parser {
         const OvFn* best = nullptr;
         const OvFn* fallback = nullptr;
         int best_score = 1 << 30;
+        int best_cv = 0;
         for (const OvFn* f : list) {
             const bool exact = f->params.size() == args.size();
             if (!exact && !(args.size() < f->params.size() && args.size() >= f->required) &&
@@ -5993,8 +6069,10 @@ struct Parser {
             int score = call_score(f->params, args);
             if (score < 0) continue;
             if (!exact) score += 100;
-            if (score < best_score) {
+            const int cv = ref_cv_penalty(f->params, args);
+            if (score < best_score || (score == best_score && best != nullptr && cv < best_cv)) {
                 best_score = score;
+                best_cv = cv;
                 best = f;
             }
         }
@@ -6008,6 +6086,38 @@ struct Parser {
         std::vector<const OvFn*> list;
         for (const OvFn& f : it->second) list.push_back(&f);
         return pick_from(list, args);
+    }
+    // A bare call `name(args)` that found a function of its own (so the using-directives were not looked in): the
+    // functions of the namespaces named by `using namespace` are candidates too ([namespace.udir] 2: their names are
+    // found as if declared in the enclosing namespace, so both sets take part in one overload resolution, [over.match]).
+    // Returns the internal name of a function from those namespaces when it is a strictly better match than every
+    // function of the own name, else "" (the own name's choice stays). Only the directives in effect at the call count
+    // (using_lines): one in a block ends with the block. Round 47.
+    std::string pick_with_using(const std::string& name, const std::vector<Node>& args) const {
+        if (name.find("::") != std::string::npos || using_namespaces.empty()) return std::string();
+        const auto own = ovl.find(name);
+        if (own == ovl.end()) return std::string();
+        std::vector<const OvFn*> list;
+        std::set<std::string> theirs;
+        for (size_t u = 0; u < using_namespaces.size(); ++u) {
+            if (!using_in_effect(u)) continue;
+            const std::string& ns = using_namespaces[u];
+            std::string open = current_ns;
+            for (;;) {
+                const std::string candidate = (open.empty() ? std::string() : open + "::") + ns + "::" + name;
+                const auto it = ovl.find(candidate);
+                if (it != ovl.end() && candidate != name)
+                    for (const OvFn& f : it->second)
+                        if (theirs.insert(f.internal).second) list.push_back(&f);
+                if (open.empty()) break;
+                const size_t cut = open.rfind("::");
+                open = cut == std::string::npos ? std::string() : open.substr(0, cut);
+            }
+        }
+        if (list.empty()) return std::string();
+        for (const OvFn& f : own->second) list.push_back(&f);
+        const std::string best = pick_from(list, args, true);
+        return theirs.count(best) != 0 ? best : std::string();
     }
     // The same over every namespace: the functions called `name` (an operator is found in the namespaces of
     // its operands in the standard; here every namespace is looked at).
@@ -11396,6 +11506,20 @@ struct Parser {
         const size_t saved_at = at;
         at = body_decl.start;
         bool ok = true;
+        // The declaration is read with the class's member types bound ([basic.scope.class], [class.mem] 7;
+        // bind_class_tdefs): a result or parameter type that names a member type by its bare name (`Step Update(...)` of UITouchPress, okay/Components/UITouchScroll.hpp)
+        // is the class's, also when the instance is made from a function of another class or at namespace scope (Round 47;
+        // before, "expected a type" at the call). The caller's class comes back after the declaration.
+        struct ClassTypesAt {
+            Parser& p;
+            TdefSaves saved;
+            bool on = true;
+            void end() {
+                if (on) p.unbind_class_tdefs(saved);
+                on = false;
+            }
+            ~ClassTypesAt() { end(); }
+        } class_types_at{*this, bind_class_tdefs(owner)};
         if (is(TStatic)) next();
         bool imported = false;
         bool exported = false;
@@ -11478,6 +11602,7 @@ struct Parser {
             }
         }
         at = saved_at;
+        class_types_at.end();  // define_method binds the class's types itself; the caller's names are back first
         if (ok) ok = define_method(owner, mi);
         unbind_params(bound);
         unbind_params(ctx_bound);

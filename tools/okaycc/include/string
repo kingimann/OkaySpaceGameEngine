@@ -64,7 +64,27 @@ public:
     string(initializer_list<char> il) : p_(nullptr), n_(0), cap_(0) {
         assignChars(il.begin(), (unsigned long)il.size());
     }
+    // A move takes o's buffer and leaves o empty ([string.cons] p2: o is left valid with an unspecified value; empty, as
+    // libstdc++ leaves it, so a program that prints a moved-from string prints the same; Round 43).
+    string(string &&o) : p_(o.p_), n_(o.n_), cap_(o.cap_) {
+        o.p_ = nullptr;
+        o.n_ = 0;
+        o.cap_ = 0;
+        o.release(o.grow(0));
+    }
     ~string() { delete[] p_; }
+    string &operator=(string &&o) {
+        if (this == &o) return *this;
+        delete[] p_;
+        p_ = o.p_;
+        n_ = o.n_;
+        cap_ = o.cap_;
+        o.p_ = nullptr;
+        o.n_ = 0;
+        o.cap_ = 0;
+        o.release(o.grow(0));
+        return *this;
+    }
     string &operator=(const string &o) {
         if (this == &o) return *this;
         n_ = 0;

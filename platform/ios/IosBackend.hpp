@@ -102,7 +102,7 @@ public:
     /// Size -> WindowResized (and the shared lifecycle's size); safe area -> UISafeInsets() and SafeAreaChanged; orientation ->
     /// OrientationChanged (x = mobile::Orientation).
     MetricsChange PushLayout(float widthPt, float heightPt, float scale, const InsetsPt& insets, mobile::Orientation o) {
-        const ViewMetrics m = ComputeMetrics(widthPt, heightPt, scale, insets, o);
+        const ViewMetrics m = ComputeMetrics(widthPt, heightPt, pointsWindow_ ? 1.0f : scale, insets, o);
         const MetricsChange c = haveMetrics_ ? Compare(metrics_, m) : MetricsChange{true, true, true};
         haveMetrics_ = true;
         metrics_ = m;
@@ -119,6 +119,12 @@ public:
         return c;
     }
     const ViewMetrics& Metrics() const { return metrics_; }
+    /// A window measured in points instead of pixels (call before the first PushLayout): its size, the safe area, touches and the
+    /// mouse are in points (Dpi 96), so a UI drawn by the software painter at that size (the OkaySpace app, app/IosAppMain.mm) has
+    /// the sizes it has in a phone-sized browser window, and the frame is stretched over the screen's pixels by the Metal blit
+    /// (rhi::PixelBlit) and the layer. Off (the default, the player): pixels.
+    void SetWindowInPoints(bool on) { pointsWindow_ = on; }
+    bool WindowInPoints() const { return pointsWindow_; }
 
     /// One UITouch from touchesBegan / Moved / Ended / Cancelled (address, phase, location in points).
     void PushTouch(std::uintptr_t touch, TouchPhase ph, float xPt, float yPt) {
@@ -297,6 +303,7 @@ private:
     IosHost* host_;
     IosServices services_;
     bool haveMetrics_ = false;
+    bool pointsWindow_ = false;
     bool inited_ = false, textInput_ = false;
     std::string err_;
     std::deque<platform::Event> q_;

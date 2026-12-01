@@ -13,6 +13,13 @@ fn main() {
         Ok(d) if !d.is_empty() => PathBuf::from(d),
         _ => manifest.join("..").join("build"),
     };
+    // A phone app (iOS, Android): the crate is built as a static library (`cargo rustc --lib --crate-type staticlib`, run by
+    // platform/ios/tools/build_ios.sh app) and the app's own CMake target links it together with okay_c, so nothing is linked
+    // here and no engine build folder is needed.
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if os == "ios" || os == "android" {
+        return;
+    }
     let list = build_dir.join("okay_c_link.txt");
     println!("cargo:rerun-if-changed={}", list.display());
     let text = fs::read_to_string(&list).unwrap_or_else(|e| {

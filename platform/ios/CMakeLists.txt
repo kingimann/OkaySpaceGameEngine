@@ -7,7 +7,8 @@
 #                      system frameworks, the C / C++ standard library and our own headers (tests/check_ios_sources.py)
 # With -DOKAY_BUILD_IOS=ON on a host (Linux, Windows, macOS): okay-ipa, the packer (tool/okay_ipa.cpp: <Name>.app and the .ipa).
 # With CMake's iOS toolchain (CMAKE_SYSTEM_NAME iOS; tools/build_ios.sh): the Objective-C++ app library okay_ios (app/*.mm and
-# the Metal RHI backend engine/src/Render/RHI/MetalDevice.mm) and okay-ios-player, the player as an iOS app executable.
+# the Metal RHI backend engine/src/Render/RHI/MetalDevice.mm), okay-ios-player, the player as an iOS app executable, and with
+# -DOKAY_IOS_RUST_LIB=<libokay.a> okay-ios-app, the OkaySpace app (the Rust app in rust/) as an iOS app executable.
 
 add_library(okay_ios_headers INTERFACE)
 add_library(okay::ios_headers ALIAS okay_ios_headers)
@@ -58,6 +59,19 @@ if(OKAY_BUILD_IOS)
         target_compile_options(okay-ios-player PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
         set_target_properties(okay-ios-player PROPERTIES MACOSX_BUNDLE OFF OUTPUT_NAME "OkaySpacePlayer"
                               RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+        # The OkaySpace app (Home, Games, Projects, Editor, Profile: rust/src/launcher_app) as the iOS app's executable "OkaySpace":
+        # app/IosAppMain.mm starts the Rust app and runs one frame per display-link tick. The Rust crate comes in as a static
+        # library built by cargo for this SDK's target (tools/build_ios.sh app: aarch64-apple-ios or aarch64-apple-ios-sim), and
+        # okay_c (engine/src/CApi, added after this folder; CMake resolves the name when it generates) is the C interface it calls.
+        set(OKAY_IOS_RUST_LIB "" CACHE FILEPATH "The Rust app as an iOS static library (libokay.a from cargo rustc --crate-type staticlib); empty = no okay-ios-app")
+        if(OKAY_IOS_RUST_LIB)
+            add_executable(okay-ios-app app/IosAppMain.mm)
+            target_link_libraries(okay-ios-app PRIVATE okay::ios okay_c okay::engine okay_ui okay_ui_soft "${OKAY_IOS_RUST_LIB}")
+            target_compile_options(okay-ios-app PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+            set_target_properties(okay-ios-app PROPERTIES MACOSX_BUNDLE OFF OUTPUT_NAME "OkaySpace"
+                                  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+        endif()
     else()
         # okay-ipa: the packer (like okay-apk for Android). It needs no Apple tool, so it runs where the engine builds.
         add_executable(okay-ipa tool/okay_ipa.cpp)

@@ -32,6 +32,7 @@ struct BuildRequest {
     SigningConfig signing;
     SdkLayout sdk;
     std::string exportDir;        // holds assets/ (game.okayscene, game.okayconfig, the game's files)
+    bool noGame = false;          // an app that ships no game (the OkaySpace app, okay-android-app): assets/ may be empty
     std::string workDir;          // scratch: stage/, obj/, build-<abi>/
     std::string outApk;           // the finished, signed APK
     std::vector<Abi> abis{Abi::Arm64};
@@ -106,7 +107,7 @@ std::vector<Step> PlanBuild(const BuildRequest& r, std::vector<std::string>& pro
     std::vector<Step> steps;
     for (const std::string& p : CheckSettings(r.app)) problems.push_back(p);
     for (const std::string& p : MissingTools(r.sdk, exists)) problems.push_back(p);
-    if (!exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayscene")) && !exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayconfig")))
+    if (!r.noGame && !exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayscene")) && !exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayconfig")))
         problems.push_back("the export folder has no assets/game.okayscene: export the game's data first");
     if (r.abis.empty()) problems.push_back("choose at least one ABI (arm64-v8a for phones, x86_64 for emulators)");
     if (r.workDir.empty() || r.outApk.empty()) problems.push_back("no build folder or APK path was given");

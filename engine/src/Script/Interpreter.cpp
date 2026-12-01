@@ -1025,7 +1025,8 @@ private:
 
     // Run `f` as code of object `o` (its fields, its class, `this`).
     template <typename F>
-    Value As(const ObjPtr& o, F&& f) {
+    Value As(const ObjPtr& obj, F&& f) {
+        const ObjPtr o = obj;   // a copy first: `obj` may be this_ itself (a call on `this`), which is moved out below
         std::vector<Value>* self = self_;
         const int cls = cls_;
         ObjPtr saved = std::move(this_);
@@ -1201,6 +1202,7 @@ private:
     }
     // Call method `index` of class `owner` on object `o` (its override when it is virtual).
     Value CallOn(const ObjPtr& o, int owner, int index, std::vector<Value>& args, bool noVirtual, int targs, std::vector<Value>* outs, SrcLoc loc) {
+        if (!o) throw RuntimeError("'" + prog_.classes[(std::size_t)owner].methods[(std::size_t)index].name + "' was called on null", loc);
         auto [c, m] = noVirtual ? std::pair<int, int>{owner, index} : Dispatch(o->cls, owner, index);
         if (c < 0) {   // an interface property that the object's class has as a plain field
             const std::string& n = prog_.classes[(std::size_t)owner].methods[(std::size_t)index].name;

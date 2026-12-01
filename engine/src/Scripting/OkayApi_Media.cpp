@@ -79,7 +79,7 @@ Camera& CameraOf(GameObject* self, const V& v) {
 V AudioPlay(GameObject* self, Args& a) {
     const std::string clip = a[0].AsString();
     AudioSource& src = SourceOf(Me(self, a[1]), !clip.empty());
-    if (!clip.empty() && clip != src.clipPath) LoadClip(src, clip);
+    if (!clip.empty() && (clip != src.clipPath || !src.HasAudio())) LoadClip(src, clip);   // a scene names the file but has not loaded it yet
     if (!src.HasAudio()) throw ScriptApiError("the AudioSource has no sound to play (give Okay.Audio.play a file)");
     src.Play();
     return V();

@@ -22,7 +22,7 @@ function on_start() {
     Okay.Inventory.craft("torch")
     Okay.Timer.after(0.5, "on_timer")
     saved = Okay.Save.save("example_okayscript", "OkayScript example")
-    loaded = Okay.Save.load("example_okayscript")
+    loaded = Okay.Save.label("example_okayscript") == "OkayScript example"   // read back (Okay.Save.load would put the whole game back)
     crate = Okay.Objects.from_prefab("crate.okayprefab", vec3(3, 4, 0))
     Okay.Scenes.add("part.okayscene", vec3(0, 0, 8), "on_part_loaded")
 }

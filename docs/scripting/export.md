@@ -1,12 +1,8 @@
 # Scripts in exported games, and the scripting examples
 
-> **Unfinished (2026-11-30):** the scripts, prefabs, sounds and level parts are in `examples/scripting/`, but the scene files
-> (`<language>.okayscene`) are not made yet, so nothing there runs and the Windows build does not check for them.
-> `scripting_examples` prints NOT RUN for each until they exist. Next step: build each scene with the engine and save it.
-
 > **What this is:** how an exported game runs its scripts without the editor, and the example scenes (one per language and
 > one mixed) that show and test it.
-> **Last checked:** 2026-11-30 (branch `claude2/script-tools-1`).
+> **Last checked:** 2026-11-30 (branch `claude/okay-api`).
 
 ## Scripts in an exported game
 
@@ -24,8 +20,13 @@ Prefabs, sounds and scene parts a script loads at run time must be in the game f
 `examples/scripting/<okayscript | lua | javascript | csharp | visual | mixed>/`, shipped in the Windows build
 (`scripts/build-windows-dist.sh`). Open one with File > Open (`examples\scripting\lua\lua.okayscene`) and press Play.
 
+The scene files are written by the engine itself: `test_scripting_examples --write-scenes` builds each scene (objects,
+components, the folder's script files) and saves it with `SceneSerializer`, so a scene never drifts from its scripts. Run it
+again after changing a script.
+
 Each language scene has a Player and a Target. The Player falls onto the ground and counts its hits, moves right while the
-Right arrow key is held, turns, plays a sound, sets its animation's `speed`, writes `Score: n` on screen, has the camera
+Right arrow key is held, turns, plays `beep.wav` (`Okay.Audio.play("beep.wav")`: an exported game loads a sound when a
+script names it), sets its animation's `speed`, writes `Score: n` on screen, has the camera
 follow it, runs a timer, sends `ping` to Target every ten frames, crafts a torch from wood and cloth, saves and loads a slot,
 adds a crate from `crate.okayprefab`, and adds `part.okayscene` over a few frames with a handler when it is done. The text
 scripts use the OkayEngine script API (`docs/scripting/okay_api.md`); the visual-script scene uses the engine's own blocks.
@@ -38,9 +39,7 @@ the ring with `Okay.Events.send` and writing what each saw last into `Okay.Store
 `scripting_examples` (tests/test_scripting_examples.cpp) copies each folder into a temporary game folder, opens it with the
 engine's loader alone, runs 150 frames and checks the engine state the scripts changed (positions, rotation, the hit count,
 the sound playing, the animation parameter, the score text, the camera, the timer, the messages counted by Target's own
-script, the inventory, the save slot, the crate and the scene part). A language whose build does not have the OkayEngine API
-bound yet is printed as NOT RUN with the reason and is not counted as passing; `examples_work` skips its scene with the same
-reason. The visual-script scene always runs.
+script, the inventory, the save slot, the crate and the scene part). The mixed scene runs 300 frames and checks that the
+number went round the five relays. `examples_work` opens every example scene in the editor's way as well.
 
-Unverified until the language branches land: the four text-language scenes and the mixed scene (they need the OkayEngine
-API in each language). Not covered: a real exported build on Windows, sound output, a window.
+Not covered: a real exported build on Windows, sound output, a window.

@@ -483,6 +483,7 @@ private:
         else type = Type(false);
         SrcLoc nameLoc = Peek().loc;
         if (cs_ && Is(T::KwThis) && Is(T::LBracket, 1)) throw ParseError{Peek().loc, "C# feature 'indexers' (this[...]) isn't supported yet: use a method, like Get(int i)"};
+        if (cs_ && IsWord("operator", 0)) throw ParseError{Peek().loc, "C# feature 'operator' (operator overloading) isn't supported yet"};   // int operator +(..)
         std::string name = Expect(T::Ident, "a name").text;
         if (cs_ && IsWord("operator", 0)) throw ParseError{Peek().loc, "C# feature 'operator' (operator overloading) isn't supported yet"};
         std::vector<std::string> methodTypeParams;
@@ -1150,7 +1151,8 @@ private:
     ExprPtr Argument() {
         if (!cs_) return Expression();
         std::string named;
-        if (Is(T::Ident) && Is(T::Colon, 1)) { named = Peek().text; pos_ += 2; }
+        SrcLoc namedAt{};
+        if (Is(T::Ident) && Is(T::Colon, 1)) { named = Peek().text; namedAt = Peek().loc; pos_ += 2; }
         const bool out = IsWord("out") && !Is(T::Comma, 1) && !Is(T::RParen, 1) && !Is(T::Dot, 1);
         const bool ref = IsWord("ref") && !Is(T::Comma, 1) && !Is(T::RParen, 1) && !Is(T::Dot, 1);
         if (IsWord("in") && !Is(T::Comma, 1) && !Is(T::RParen, 1) && !Is(T::Dot, 1))
@@ -1180,6 +1182,7 @@ private:
             e->isRef = ref;
         }
         e->argName = named;
+        if (!named.empty()) e->argNameLoc = namedAt;
         return e;
     }
     // <int, List<string>>( after a name: a generic call's type arguments (not a < b > (c)).

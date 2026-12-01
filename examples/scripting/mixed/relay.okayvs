@@ -16,7 +16,7 @@ node 7 Add
 data 7 0 6 0
 data 7 1 2 0
 node 8 SendEvent relay
-default 8 0 Relay OkayScript
+default 8 0 "Relay OkayScript"
 exec 5 0 8
 data 8 1 7 0
 decl got Number object 0

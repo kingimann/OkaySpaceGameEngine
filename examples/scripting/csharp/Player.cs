@@ -26,7 +26,7 @@ public class Player : Script
         Okay.Inventory.Craft("torch");
         Okay.Timer.After(0.5f, "OnTimer");
         saved = Okay.Save.Save("example_csharp", "C# example");
-        loaded = Okay.Save.Load("example_csharp");
+        loaded = Okay.Save.Label("example_csharp") == "C# example";   // read back (Okay.Save.Load would put the whole game back)
         Okay.Objects.FromPrefab("crate.okayprefab", new Vector3(3, 4, 0));
         Okay.Scenes.Add("part.okayscene", new Vector3(0, 0, 8), "OnPartLoaded");
     }
@@ -50,13 +50,13 @@ public class Player : Script
         Okay.Audio.Play("beep.wav");
     }
 
-    void OnTimer()
+    public void OnTimer()
     {
         timer_fired = true;
         score = score + 1;
     }
 
-    void OnPartLoaded()
+    public void OnPartLoaded()
     {
         part_loaded = true;
     }

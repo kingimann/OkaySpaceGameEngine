@@ -143,7 +143,7 @@ int main() {
         CHECK(a.Alive(a.enemies[2]));
         CHECK(NoErrors("plain name"));
     }
-    // ---- 108: Instantiate returns a reference to the new copy ----
+    // ---- 108: Okay.Objects.from_prefab returns a reference to the new copy ----
     {
         g_errs.clear();
         const std::string prefab = "okayscript_object_refs_test.okayprefab";
@@ -155,7 +155,7 @@ int main() {
         }
         Arena a(1, "bool made; string nm;\n"
                    "void on_start() {\n"
-                   "  var e = Okay.Objects.copy(\"" + prefab + "\", new Vector3(3, 0, 0), Quaternion.identity);\n"
+                   "  var e = Okay.Objects.from_prefab(\"" + prefab + "\", new Vector3(3, 0, 0));\n"
                    "  made = e != null; nm = $\"{e}\";\n"
                    "  Okay.Objects.component(\"Rigidbody3D\", e).velocity = new Vector3(0, 0, 9);\n"
                    "}\n");

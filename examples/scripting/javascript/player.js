@@ -21,7 +21,7 @@ function onStart() {
     Okay.Inventory.craft("torch");
     Okay.Timer.after(0.5, "onTimer");
     saved = Okay.Save.save("example_javascript", "JavaScript example");
-    loaded = Okay.Save.load("example_javascript");
+    loaded = Okay.Save.label("example_javascript") === "JavaScript example";   // read back (Okay.Save.load would put the whole game back)
     Okay.Objects.fromPrefab("crate.okayprefab", new Vector3(3, 4, 0));
     Okay.Scenes.add("part.okayscene", new Vector3(0, 0, 8), "onPartLoaded");
 }

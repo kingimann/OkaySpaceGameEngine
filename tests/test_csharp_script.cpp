@@ -52,7 +52,7 @@ static bool ErrorAt(const std::string& src, const std::string& text, int line, i
 }
 // A script class around `body`: the body starts on line 6.
 static std::string Cs(const std::string& body) {
-    return "using Okay;\nusing System.Collections.Generic;\n\npublic class T : Script\n{\n" + body + "\n}\n";
+    return "using Okay;\nusing System.Collections.Generic;\n\npublic class Hero : Script\n{\n" + body + "\n}\n";
 }
 static bool ErrHas(const std::string& s) { return typedtest::AnyHas(g_errs, s); }
 static bool LogHas(const std::string& s) { return typedtest::AnyHas(g_logs, s); }
@@ -219,7 +219,7 @@ static void Inheritance() {
         "        catch (InvalidCastException e) { result = \"caught: \" + e.Message; }\n",
         "    public string result;"), "result", "caught: Can't turn this Triangle into Square"));
     // errors: making an abstract class, a missing override, override of nothing, a sealed base
-    CHECK(ErrorAt(Lang(shapes, "        var s = new Shape(3);\n", ""), "Shape is abstract", 31, 17));
+    CHECK(ErrorAt(Lang(shapes, "        var s = new Shape(3);\n", ""), "Shape is abstract", 32, 17));
     CHECK(ErrorAt("public abstract class A { public abstract int F(); }\npublic class B : A { }\n" + Cs("void OnStart() { }"),
                   "B must override the abstract A.F()", 2, 14));
     CHECK(ErrorAt("public class A { }\npublic class B : A { public override int F() => 1; }\n" + Cs("void OnStart() { }"),
@@ -262,7 +262,7 @@ static void StaticClasses() {
         "        result = \"\" + Score.Total + \" \" + Score.Bonus;\n",
         "    public string result;"), "result", "13 5"));
     CHECK(ErrorAt("public static class U { public int x; }\n" + Cs("void OnStart() { }"), "U is a static class, so 'x' must be static too", 1, 36));
-    CHECK(ErrorAt("public static class U { }\n" + Cs("void OnStart() { var u = new U(); }"), "U is a static class", 6, 33));
+    CHECK(ErrorAt("public static class U { }\n" + Cs("void OnStart() { var u = new U(); }"), "U is a static class", 7, 26));
 }
 
 static void Generics() {
@@ -303,8 +303,8 @@ static void Generics() {
         "        bag.Put(new Coin()); bag.Put(new Gem()); bag.Put(new Coin());\n"
         "        result = \"\" + bag.Sum();\n",
         "    public string result;"), "result", "60"));
-    CHECK(ErrorAt(box + Cs("void OnStart() { var b = new Box<int, int>(1); }"), "Box takes 1 type argument", 15, 37));
-    CHECK(ErrorAt(Cs("static T Pick<T>(T a) => a;\nvoid OnStart() { var x = Pick(null); }"), "Can't tell what T is", 7, 24));
+    CHECK(ErrorAt(box + Cs("void OnStart() { var b = new Box<int, int>(1); }"), "Box takes 1 type argument", 16, 30));
+    CHECK(ErrorAt(Cs("static T Pick<T>(T a) => a;\nvoid OnStart() { var x = Pick(null); }"), "Can't tell what T is", 7, 26));
 }
 
 static void DelegatesAndEvents() {
@@ -329,8 +329,8 @@ static void DelegatesAndEvents() {
         "    int Add(int a, int b) => a + b;\n"
         "    void Note(string who) { log += who; }"), "result", "5 6 Ann!!"));
     CHECK(ErrorAt("public class D { public event Action Went; }\n" + Cs("void OnStart() { var d = new D(); d.Went(); }"),
-                  "only D can raise it", 6, 34));
-    CHECK(ErrorAt(Cs("void OnStart() { Action<int> a = Jump; }\nvoid Jump() { }"), "Jump() doesn't fit Action<int>", 6, 32));
+                  "only D can raise it", 7, 37));
+    CHECK(ErrorAt(Cs("void OnStart() { Action<int> a = Jump; }\nvoid Jump() { }"), "Jump() doesn't fit Action<int>", 6, 34));
 }
 
 static void Parameters() {
@@ -349,9 +349,9 @@ static void Parameters() {
         "    static int Sum(params int[] xs) { int s = 0; foreach (int x in xs) s += x; return s; }\n"
         "    static string Greet(string who, string greeting = \"hi\", string punct = \"!\") => greeting + \" \" + who + punct;"),
         "result", "3 2 4 6 0 hi Ann! hi Bo? hi Cy. True42False0"));
-    CHECK(ErrorAt(Cs("static void F(out int x) { x = 1; }\nvoid OnStart() { int y = 0; F(y); }"), "'x' is an out parameter", 6, 30));
-    CHECK(ErrorAt(Cs("static void F(int a, int b = 2) { }\nvoid OnStart() { F(b: 1); }"), "F() needs a value for 'a'", 6, 16));
-    CHECK(ErrorAt(Cs("static void F(int a) { }\nvoid OnStart() { F(c: 1); }"), "F() has no parameter called 'c'", 6, 18));
+    CHECK(ErrorAt(Cs("static void F(out int x) { x = 1; }\nvoid OnStart() { int y = 0; F(y); }"), "'x' is an out parameter", 7, 31));
+    CHECK(ErrorAt(Cs("static void F(int a, int b = 2) { }\nvoid OnStart() { F(b: 1); }"), "F() needs a value for 'a'", 7, 18));
+    CHECK(ErrorAt(Cs("static void F(int a) { }\nvoid OnStart() { F(c: 1); }"), "F() has no parameter called 'c'", 7, 20));
 }
 
 static void Exceptions() {
@@ -383,12 +383,12 @@ static void Exceptions() {
         CHECK(w.loaded);
         w.Frames(1);
         CHECK(ErrHas("OutOfAmmo: need 2"));
-        CHECK(ErrHas("at T.Inner() line 9"));
-        CHECK(ErrHas("at T.Outer() line 8"));
+        CHECK(ErrHas("at Hero.Inner() line 9"));
+        CHECK(ErrHas("at Hero.Outer() line 8"));
     }
-    CHECK(ErrorAt(Cs("void OnStart() { throw; }"), "only works inside a catch", 6, 16));
-    CHECK(ErrorAt(Cs("void OnStart() { throw 5; }"), "throw needs an exception", 6, 22));
-    CHECK(ErrorAt(Cs("void OnStart() { try { } catch (Exception) { } catch (FormatException) { } }"), "This catch can never run", 6, 46));
+    CHECK(ErrorAt(Cs("void OnStart() { throw; }"), "only works inside a catch", 6, 18));
+    CHECK(ErrorAt(Cs("void OnStart() { throw 5; }"), "throw needs an exception", 6, 24));
+    CHECK(ErrorAt(Cs("void OnStart() { try { } catch (Exception) { } catch (FormatException) { } }"), "This catch can never run", 6, 48));
     CHECK(ErrorAt(Cs("int F() { try { return 1; } finally { return 2; } }\nvoid OnStart() { F(); }"), "A finally block can't return", 6, 39));
 }
 
@@ -411,18 +411,18 @@ static void TextAndChars() {
         "        result = $\"{f:F2} {f:N1} {n:D3} {0.25f:P0} {255:X} {f:0.0} {n.ToString(\"D2\")} {f.ToString(\"F0\")} {int.Parse(\" 12 \") + 1} {float.Parse(\"2.5\") * 2}\";\n",
         "    public string result;"),
         "result", "1234.57 1,234.6 007 25% FF 1234.6 07 1235 13 5"));
-    CHECK(ErrorAt(Cs("void OnStart() { char c = 'ab'; }"), "A char holds one letter", 6, 25));
-    CHECK(ErrorAt(Cs("void OnStart() { float f = 1; string s = $\"{f:Q4}\"; }"), "isn't a number format", 6, 44));
-    CHECK(ErrorAt(Cs("void OnStart() { string s = \"x\"; int n = s.Lenght; }"), "Did you mean 'Length'", 6, 42));
+    CHECK(ErrorAt(Cs("void OnStart() { char c = 'ab'; }"), "A char holds one letter", 6, 27));
+    CHECK(ErrorAt(Cs("void OnStart() { float f = 1; string s = $\"{f:Q4}\"; }"), "isn't a number format", 6, 47));
+    CHECK(ErrorAt(Cs("void OnStart() { string s = \"x\"; int n = s.Lenght; }"), "Did you mean 'Length'", 6, 44));
 }
 
 static void MoreLanguageErrors() {
     // what still isn't supported is an error at its line and column, never silently skipped
     CHECK(ErrorAt(Cs("async void OnStart() { }"), "C# feature 'async' isn't supported yet", 6, 1));
     CHECK(ErrorAt(Cs("public static int operator +(int a, int b) => a;"), "operator", 6, 19));
-    CHECK(ErrorAt(Cs("void OnStart() { int x = 5; x = x << 1; }"), "C# feature '<<'", 6, 33));
+    CHECK(ErrorAt(Cs("void OnStart() { int x = 5; x = x << 1; }"), "C# feature '<<'", 6, 35));
     CHECK(ErrorAt("public class B<T> { public T Make() => new T(); }\n" + Cs("void OnStart() { }"), "C# feature 'new T()'", 1, 40));
-    CHECK(ErrorAt(Cs("void OnStart() { object o = 1; }"), "C# type 'object' isn't supported yet", 6, 16));
+    CHECK(ErrorAt(Cs("void OnStart() { object o = 1; }"), "C# type 'object' isn't supported yet", 6, 18));
 }
 
 // ---- hostile input: never crashes, always ends ----
@@ -503,14 +503,14 @@ static void Debugger() {
     CHECK(stops.size() == 4);
     if (stops.size() == 4) {
         CHECK(stops[0].language == "csharp" && stops[0].line == 17 && stops[0].reason == StopReason::Breakpoint);
-        CHECK(!stops[0].frames.empty() && stops[0].frames[0].function == "T.OnStart()");
+        CHECK(!stops[0].frames.empty() && stops[0].frames[0].function == "Hero.OnStart()");
         bool hasX = false;
         for (const Variable& v : stops[0].locals) if (v.name == "x" && v.value == "2") hasX = true;
         CHECK(hasX);
         CHECK(stops[0].watches.size() == 2 && stops[0].watches[0].ok && stops[0].watches[0].value.value == "2" &&
               stops[0].watches[1].ok && stops[0].watches[1].value.value == "1");
         CHECK(watched.size() == 1 && watched[0] == "0");
-        CHECK(stops[1].line == 10 && stops[1].frames.size() == 2 && stops[1].frames[0].function == "T.Add()" && stops[1].frames[1].line == 17);
+        CHECK(stops[1].line == 10 && stops[1].frames.size() == 2 && stops[1].frames[0].function == "Hero.Add()" && stops[1].frames[1].line == 17);
         bool hasA = false;
         for (const Variable& v : stops[1].locals) if (v.name == "a" && v.value == "2") hasA = true;
         CHECK(hasA);

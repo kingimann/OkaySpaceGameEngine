@@ -23,7 +23,7 @@ function Player:on_start()
     Okay.Inventory.craft("torch")
     Okay.Timer.after(0.5, "on_timer")
     self.saved = Okay.Save.save("example_lua", "Lua example")
-    self.loaded = Okay.Save.load("example_lua")
+    self.loaded = Okay.Save.label("example_lua") == "Lua example"   -- read back (Okay.Save.load would put the whole game back)
     Okay.Objects.from_prefab("crate.okayprefab", Vector3.new(3, 4, 0))
     Okay.Scenes.add("part.okayscene", Vector3.new(0, 0, 8), "on_part_loaded")
 end

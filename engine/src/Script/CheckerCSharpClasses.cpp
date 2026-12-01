@@ -454,7 +454,7 @@ bool Checker::BindMethodArgs(Expr& e, MethodDecl& m, int owner, const Type& recv
                 CheckExpr(*a);
                 std::vector<std::string> opts;
                 for (auto& p : m.params) opts.push_back(p.name);
-                Error(a->loc, m.name + "() has no parameter called '" + a->argName + "'" + Suggest(a->argName, opts));
+                Error(a->argNameLoc.line > 0 ? a->argNameLoc : a->loc, m.name + "() has no parameter called '" + a->argName + "'" + Suggest(a->argName, opts));
                 return false;
             }
             if (placed[pi]) { CheckExpr(*a); Error(a->loc, "'" + a->argName + "' is given twice"); return false; }

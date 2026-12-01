@@ -65,9 +65,12 @@ default 27 0 3
 exec 25 1 27
 exec 26 0 27
 node 28 GetVar score
+node 32 Concat
+default 32 0 "Score: "
+data 32 1 28 0
 node 29 SetText Score
 exec 27 0 29
-data 29 0 28 0
+data 29 0 32 0
 node 30 Const 1
 node 31 SendEvent ping
 default 31 0 Target

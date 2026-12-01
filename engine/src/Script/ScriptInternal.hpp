@@ -377,6 +377,7 @@ struct Expr {
     std::unique_ptr<LambdaDecl> lambda;   ///< Lambda
     // ---- C# ----
     std::string argName;            ///< a named argument, speed: 2 (the parameter's name)
+    SrcLoc argNameLoc{};            ///< where that name is written (for "no parameter called ...")
     bool isOut = false, isRef = false, outDecl = false;   ///< an argument written out x / ref x / out var x (outDecl declares x)
     bool asText = false;            ///< used as text: a char prints as its letter, a class object through its ToString()
     bool noVirtual = false;         ///< base.M(): the base class's own method, not an override

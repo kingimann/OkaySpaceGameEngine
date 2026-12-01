@@ -11,7 +11,9 @@ enum class errc {
     no_such_file_or_directory = 2,
     file_exists = 17,
     permission_denied = 13,
-    value_too_large = 132
+    value_too_large = 132,
+    io_error = 5,
+    not_a_directory = 20
 };
 // [syserr.errcat] (Round 31), minimal: a category is its name; generic_category() and system_category() are the two
 // there are. Own difference: no virtual message() or equivalent(), and each file has its own copy of each category
@@ -69,6 +71,9 @@ public:
     bool operator==(const error_code& o) const { return value_ == o.value_; }
     bool operator!=(const error_code& o) const { return value_ != o.value_; }
 };
+// make_error_code ([syserr.errcode.nonmembers] 1, Round 47): an errc as a code of the generic category, its value
+// the errc's (shared/LongPathForm.hpp's `std::make_error_code(std::errc::invalid_argument)`).
+inline error_code make_error_code(errc e) { return error_code(static_cast<int>(e), generic_category()); }
 // [syserr.syserr] (Round 31): an exception that carries an error_code; what() is the text given, ": " and the code's
 // message.
 class system_error : public runtime_error {

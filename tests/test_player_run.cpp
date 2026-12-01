@@ -106,7 +106,7 @@ int main() {
     {
         CHECK(pl::ClassifyError("OkayScript update(): line 4: no function") == pl::ErrorItem::Kind::Script);
         CHECK(pl::ClassifyError("[script] boom") == pl::ErrorItem::Kind::Script);
-        CHECK(pl::ClassifyError("[scene] could not load 'a.okayscene': no file") == pl::ErrorItem::Kind::Load);
+        CHECK(pl::ClassifyError("[scene] could not load 'a.okayscene': cannot open a.okayscene") == pl::ErrorItem::Kind::Load);
         CHECK(pl::ClassifyError("Audio Source: can't read Assets/a.wav") == pl::ErrorItem::Kind::MissingAsset);
         CHECK(pl::ClassifyError("texture not found: Assets/x.png") == pl::ErrorItem::Kind::MissingAsset);
         CHECK(pl::ClassifyError("something else") == pl::ErrorItem::Kind::Other);

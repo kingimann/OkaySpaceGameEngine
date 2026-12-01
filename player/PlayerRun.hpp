@@ -78,7 +78,8 @@ struct ErrorItem {
     int repeat = 1;           ///< how many times it was logged
 };
 /// Sort a log line into a kind (the rules the list uses): OkayScript and [script] lines are script errors, a scene or file
-/// that could not be loaded is a load error, a file that is missing, not found or cannot be opened is a missing asset.
+/// that could not be loaded is a load error (whatever the reason), else a file that is missing, not found or cannot be
+/// opened is a missing asset.
 ErrorItem::Kind ClassifyError(const std::string& message);
 /// The list now: errors and warnings since the run started (at most `max`, the newest kept), oldest first.
 std::vector<ErrorItem> Errors(std::size_t max = 64);

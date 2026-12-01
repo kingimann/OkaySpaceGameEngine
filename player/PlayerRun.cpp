@@ -148,9 +148,10 @@ ErrorItem::Kind ClassifyError(const std::string& message) {
     for (char& c : m) c = (char)std::tolower((unsigned char)c);
     auto has = [&m](const char* w) { return m.find(w) != std::string::npos; };
     if (m.compare(0, 10, "okayscript") == 0 || m.compare(0, 8, "[script]") == 0 || has("script error")) return ErrorItem::Kind::Script;
+    // A scene or file that did not load is a load error even when the reason is a missing file ("could not load 'x': cannot open x").
+    if (has("could not load") || has("couldn't load") || has("failed to load") || has("can't load") || has("could not read")) return ErrorItem::Kind::Load;
     if (has("missing") || has("not found") || has("can't open") || has("cannot open") || has("can't read") || has("no such file"))
         return ErrorItem::Kind::MissingAsset;
-    if (has("could not load") || has("couldn't load") || has("failed to load") || has("can't load") || has("could not read")) return ErrorItem::Kind::Load;
     return ErrorItem::Kind::Other;
 }
 

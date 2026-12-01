@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 54 headers, 529 names.
+Back to the [code index](../code_index.md). 55 headers, 531 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -498,6 +498,11 @@ Back to the [code index](../code_index.md). 54 headers, 529 names.
 - `RenderBackendName` function, line 178
 - `RenderBackendMentionOrder` function, line 189: Order used when a note lists the backends that ignore a switch.
 - `FeatureGapNote` function, line 198: Plain-English note for a switch some backends ignore. Empty when every
+
+## `engine/include/okay/Render/SceneLightBake.hpp`
+
+- `SceneLightBake` class, line 17
+- `ClearSceneLightBake` function, line 39: Remove baked face colours from every mesh renderer and give them real-time lighting back. Returns how many.
 
 ## `engine/include/okay/Render/ShadowMath.hpp`
 

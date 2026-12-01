@@ -2,6 +2,7 @@
 // code, written from the JSON Schema core vocabulary (draft 2020-12) for the schemas it writes.
 #include "okay/Automation/Automation.hpp"
 
+#include "okay/Platform/Account/AccountDetail.hpp"   // detail::NapMs: a short rest without <thread> (rule 21a)
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -9,8 +10,13 @@
 #include "okay/Scripting/ScriptBindings.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <system_error>
 #include <utility>
 
 namespace okay::automation {
@@ -302,7 +308,7 @@ std::string Registry::Validate(const Command& c, const json::Value& params) {
     return {};
 }
 
-Result Registry::Run(Host& host, const std::string& name, const json::Value& params) const {
+Result Registry::Run(Host& host, const std::string& name, const json::Value& params, const RunOptions& options) const {
     const Command* c = Find(name);
     if (!c) {
         // Name the commands that share its namespace, so a caller with a typo sees what exists.
@@ -324,6 +330,7 @@ Result Registry::Run(Host& host, const std::string& name, const json::Value& par
 
     static const json::Value kNone = json::Value::Obj();
     Call call(host, params.IsNull() ? kNone : params);
+    call.SetRun(c->aliasOf.empty() ? c->name : c->aliasOf, options.background);
     const bool undoable = (c->flags & flag::Undoable) && !playing;
     if (undoable) host.BeginEdit(c->undoName);
     Result r;
@@ -336,6 +343,176 @@ Result Registry::Run(Host& host, const std::string& name, const json::Value& par
     }
     if (undoable) host.EndEdit(r.ok);
     if (r.ok && r.data.IsNull()) r.data = json::Value::Obj();
+    return r;
+}
+
+// ---- Jobs (long commands) -----------------------------------------------------------------------------------------
+
+const char* JobStateName(JobInfo::State s) {
+    switch (s) {
+    case JobInfo::State::Running: return "running";
+    case JobInfo::State::Done: return "done";
+    case JobInfo::State::Failed: return "failed";
+    case JobInfo::State::Cancelled: return "cancelled";
+    }
+    return "running";
+}
+
+void JobInfo::Report(double done, double outOf, const std::string& what) {
+    if (done > progress) { progress = done; ++changes; }
+    if (outOf > 0.0 && outOf != total) { total = outOf; ++changes; }
+    if (!what.empty() && what != message) { message = what; ++changes; }
+}
+
+void JobInfo::Note(const std::string& line) {
+    if (line.empty()) return;
+    messages.push_back(line);
+    if (messages.size() > 200) messages.erase(messages.begin(), messages.begin() + (std::ptrdiff_t)(messages.size() - 200));
+    message = line;
+    ++changes;
+}
+
+json::Value JobInfo::ToJson(bool withResult) const {
+    json::Value v = json::Value::Obj();
+    v.Set("job", json::Value::Str(id)).Set("command", json::Value::Str(command)).Set("state", json::Value::Str(JobStateName(state)));
+    v.Set("progress", json::Value::Num(progress));
+    if (total > 0.0) v.Set("total", json::Value::Num(total));
+    if (!message.empty()) v.Set("message", json::Value::Str(message));
+    json::Value lines = json::Value::Arr();
+    for (const auto& l : messages) lines.Push(json::Value::Str(l));
+    v.Set("messages", std::move(lines));
+    if (withResult && state != State::Running) v.Set("result", result.ToJson());
+    return v;
+}
+
+struct JobTable::Entry {
+    JobInfo info;
+    std::unique_ptr<Job> job;
+};
+
+JobTable::JobTable() = default;
+JobTable::~JobTable() = default;
+
+std::string JobTable::Start(const std::string& command, std::unique_ptr<Job> job) {
+    auto e = std::make_unique<Entry>();
+    e->info.id = "job-" + std::to_string(m_next++);
+    e->info.command = command;
+    e->job = std::move(job);
+    const std::string id = e->info.id;
+    m_jobs.push_back(std::move(e));
+    // Keep the newest 32 finished ones (running jobs are never dropped).
+    int finished = 0;
+    for (const auto& j : m_jobs) if (j->info.state != JobInfo::State::Running) ++finished;
+    for (auto it = m_jobs.begin(); finished > 32 && it != m_jobs.end();) {
+        if ((*it)->info.state != JobInfo::State::Running) { it = m_jobs.erase(it); --finished; } else ++it;
+    }
+    return id;
+}
+
+JobInfo* JobTable::Find(const std::string& id) {
+    for (auto& e : m_jobs) if (e->info.id == id) return &e->info;
+    return nullptr;
+}
+const JobInfo* JobTable::Find(const std::string& id) const {
+    for (const auto& e : m_jobs) if (e->info.id == id) return &e->info;
+    return nullptr;
+}
+
+bool JobTable::Cancel(const std::string& id) {
+    for (auto& e : m_jobs) {
+        if (e->info.id != id) continue;
+        if (e->info.state != JobInfo::State::Running) return false;
+        if (!e->info.cancelRequested) {
+            e->info.cancelRequested = true;
+            ++e->info.changes;
+            if (e->job) e->job->Cancel();
+        }
+        return true;
+    }
+    return false;
+}
+
+bool JobTable::StepOne(Host& host, Entry& e) {
+    if (e.info.state != JobInfo::State::Running) return true;
+    bool done = false;
+    try {
+        done = !e.job || e.job->Step(host, e.info);
+        if (!e.job) e.info.result = Result::Fail(code::Internal, "The job has no work.");
+    } catch (const std::exception& ex) {
+        done = true;
+        e.info.result = Result::Fail(code::Internal, Plain(e.info.command, ex.what()));
+    } catch (...) {
+        done = true;
+        e.info.result = Result::Fail(code::Internal, e.info.command + " stopped with an unknown C++ exception.");
+    }
+    if (!done && e.info.cancelRequested) {   // a job that does not look at the request is stopped here
+        done = true;
+        e.info.result = Result::Fail(code::Cancelled, e.info.command + " was stopped before it finished.");
+    }
+    if (!done) return false;
+    if (e.info.result.ok && e.info.result.data.IsNull()) e.info.result.data = json::Value::Obj();
+    e.info.state = e.info.result.ok ? JobInfo::State::Done
+                 : e.info.result.error.code == code::Cancelled ? JobInfo::State::Cancelled : JobInfo::State::Failed;
+    if (e.info.state == JobInfo::State::Done && e.info.total > 0.0) e.info.progress = e.info.total;
+    ++e.info.changes;
+    e.job.reset();
+    return true;
+}
+
+int JobTable::Pump(Host& host, double budgetMs) {
+    const auto start = std::chrono::steady_clock::now();
+    auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+    bool first = true;
+    for (;;) {
+        bool any = false;
+        // Index loop: a job's Step may start another job (m_jobs grows); that one waits for the next round.
+        const std::size_t n = m_jobs.size();
+        for (std::size_t i = 0; i < n && i < m_jobs.size(); ++i) {
+            Entry& e = *m_jobs[i];
+            if (e.info.state != JobInfo::State::Running) continue;
+            if (!first && elapsed() >= budgetMs) break;
+            if (!StepOne(host, e)) any = true;
+        }
+        first = false;
+        if (!any || elapsed() >= budgetMs) break;
+    }
+    return Running();
+}
+
+Result JobTable::RunToEnd(Host& host, const std::string& id) {
+    for (auto& e : m_jobs) {
+        if (e->info.id != id) continue;
+        for (;;) {
+            const auto t0 = std::chrono::steady_clock::now();
+            if (StepOne(host, *e)) break;
+            // A job that waits for a worker answers at once: rest a moment instead of spinning.
+            if (std::chrono::steady_clock::now() - t0 < std::chrono::microseconds(500)) account::detail::NapMs(1);
+        }
+        return e->info.result;
+    }
+    return Result::Fail(code::NotFound, "There is no job '" + id + "'.");
+}
+
+int JobTable::Running() const {
+    int n = 0;
+    for (const auto& e : m_jobs) if (e->info.state == JobInfo::State::Running) ++n;
+    return n;
+}
+
+std::vector<const JobInfo*> JobTable::List() const {
+    std::vector<const JobInfo*> v;
+    for (const auto& e : m_jobs) v.push_back(&e->info);
+    return v;
+}
+
+Result Call::StartJob(std::unique_ptr<Job> job, json::Value info) {
+    const std::string name = m_command.empty() ? std::string("job") : m_command;
+    const std::string id = m_host.jobs().Start(name, std::move(job));
+    if (!m_background) return m_host.jobs().RunToEnd(m_host, id);
+    json::Value data = info.IsObject() ? std::move(info) : json::Value::Obj();
+    data.Set("job", json::Value::Str(id)).Set("state", json::Value::Str("running"));
+    Result r = Result::Ok(std::move(data));
+    r.job = id;
     return r;
 }
 
@@ -402,6 +579,42 @@ Command MakeCommand(const char* name, const char* summary, std::vector<Param> pa
 }
 
 Result Fail(const Error& e) { return Result::Fail(e.code, e.message, e.details); }
+
+std::string ProjectPath(const std::string& dir, const std::string& given, bool fallbackInAssets) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(fs::u8path(given), ec) || dir.empty()) return given;
+    for (const char* sub : {"/", "/Assets/"}) {
+        const std::string p = dir + sub + given;
+        if (fs::exists(fs::u8path(p), ec)) return p;
+    }
+    if (fallbackInAssets && !fs::u8path(given).is_absolute()) return dir + "/Assets/" + given;
+    return given;
+}
+
+bool ReadAssetText(const std::string& path, std::string& out) {
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool WriteAssetText(Call& c, const std::string& path, const std::string& text, std::string* error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    const bool had = fs::exists(p, ec);
+    std::string before;
+    if (had) ReadAssetText(path, before);
+    if (had && before == text) return true;
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+    {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (!out || !(out << text)) { if (error) *error = "The file " + path + " cannot be written."; return false; }
+    }
+    c.host().RecordFileEdit(path, had, before, text);
+    return true;
+}
 
 GameObject* FindObject(Scene& scene, const std::string& ref, Error& error) {
     if (ref.empty()) { error = {code::InvalidParams, "No object was named.", {}}; return nullptr; }

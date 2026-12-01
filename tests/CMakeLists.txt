@@ -3602,8 +3602,12 @@ endif()
 # animation, modeling, UI layout, visual script files, screenshots, the log). tests/scripts/test_automation_mcp.py runs a real okay mcp.
 add_executable(test_automation test_automation.cpp ${PROJECT_SOURCE_DIR}/editor/AutomationEditor.cpp ${PROJECT_SOURCE_DIR}/editor/AutomationVs.cpp
                ${PROJECT_SOURCE_DIR}/editor/AutomationOps.cpp ${PROJECT_SOURCE_DIR}/editor/MenuActions.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp
-               ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
-target_include_directories(test_automation PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+               ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp
+               ${PROJECT_SOURCE_DIR}/editor/AutomationClaudeCode.cpp ${PROJECT_SOURCE_DIR}/tools/okay-cli/Process.cpp)   # the Claude Code backend
+target_include_directories(test_automation PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli)
+# The fake Claude Code (tests/scripts/fake_claude.py) the Claude Code backend's checks run, and the Python that runs it.
+target_compile_definitions(test_automation PRIVATE OKAY_TEST_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/tests/scripts/fake_claude.py"
+                           $<$<BOOL:${OKAY_PYTHON}>:OKAY_TEST_PYTHON="${OKAY_PYTHON}">)
 target_link_libraries(test_automation PRIVATE okay::engine okayscript::lang)   # okayscript/Runtime.hpp (the step budget)
 if(WIN32)
     target_link_libraries(test_automation PRIVATE comdlg32 ole32 shell32 user32)

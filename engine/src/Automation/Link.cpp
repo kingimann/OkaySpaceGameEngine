@@ -175,7 +175,7 @@ bool ReadLinkInfo(const std::string& path, LinkInfo& out, std::string* error) {
 // ---- LinkServer ------------------------------------------------------------------------------------------------------
 
 struct LinkServer::Impl {
-    struct Client { Sock s = kNone; int id = 0; bool passed = false; std::string in; };
+    struct Client { Sock s = kNone; int id = 0; bool passed = false; bool broken = false; std::string in; };
     Sock listen = kNone;
     int port = 0;
     std::string token, info;
@@ -249,6 +249,16 @@ int LinkServer::Clients() const {
     return n;
 }
 
+bool LinkServer::Send(int connection, const std::string& line) {
+    for (auto& c : m->clients) {
+        if (c.id != connection || !c.passed) continue;
+        if (c.broken) return false;
+        if (!SendAll(c.s, line + "\n")) { c.broken = true; return false; }
+        return true;
+    }
+    return false;
+}
+
 int LinkServer::Poll(const Answer& answer) {
     if (m->listen == kNone) return 0;
     for (;;) {   // new connections
@@ -263,7 +273,7 @@ int LinkServer::Poll(const Answer& answer) {
     int answered = 0;
     for (std::size_t i = 0; i < m->clients.size();) {
         Impl::Client& c = m->clients[i];
-        bool drop = false;
+        bool drop = c.broken;
         char buf[65536];
         for (;;) {
             const int n = (int)::recv(c.s, buf, (int)sizeof buf, 0);

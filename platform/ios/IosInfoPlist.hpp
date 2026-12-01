@@ -10,7 +10,7 @@
 //
 // Written from Apple's "Information Property List" key reference (CFBundle*, LSRequiresIPhoneOS, MinimumOSVersion,
 // UIRequiredDeviceCapabilities, UISupportedInterfaceOrientations(~ipad), UIStatusBarHidden,
-// UIViewControllerBasedStatusBarAppearance, UIRequiresFullScreen, UILaunchScreen (UIColorName), UIApplicationSceneManifest,
+// UIViewControllerBasedStatusBarAppearance, UIRequiresFullScreen, UILaunchScreen (UIColorName), UIUserInterfaceStyle, UIApplicationSceneManifest,
 // CFBundleIcons (CFBundlePrimaryIcon, CFBundleIconFiles), CFBundleSupportedPlatforms, UIDeviceFamily,
 // UIBackgroundModes, GCSupportsControllerUserInteraction, GCSupportedGameControllers, NS*UsageDescription), the property list
 // XML format (the PLIST 1.0 DTD) and the asset catalog colour set format.
@@ -40,6 +40,8 @@ struct PlistApp {
     std::vector<std::string> iphoneIcons; // CFBundleIcons: icon file base names in the bundle root ("AppIcon60x60")
     std::vector<std::string> ipadIcons;   // CFBundleIcons~ipad
     bool launchColorAsset = true;         // UILaunchScreen names the asset catalog colour; false = the system background
+    std::string interfaceStyle;           // UIUserInterfaceStyle "Dark" or "Light" ("" = left out: the person's own choice).
+                                          // Dark makes the system launch background dark (the OkaySpace app's dark page).
     bool ipad = true;                     // UIDeviceFamily 1 (iPhone) and 2 (iPad); false = iPhone only
 };
 
@@ -145,6 +147,7 @@ inline std::string MakeInfoPlist(const mobile::Settings& s, const PlistApp& a) {
     boolean("UIStatusBarHidden", a.statusBarHidden, 1);
     strArray("UISupportedInterfaceOrientations", OrientationKeys(s.orientations), 1);
     strArray("UISupportedInterfaceOrientations~ipad", OrientationKeys(s.orientations), 1);
+    if (!a.interfaceStyle.empty()) str("UIUserInterfaceStyle", a.interfaceStyle, 1);
     boolean("UIViewControllerBasedStatusBarAppearance", false, 1);
     o += "</dict>\n</plist>\n";
     return o;

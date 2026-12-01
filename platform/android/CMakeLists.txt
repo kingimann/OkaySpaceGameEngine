@@ -40,6 +40,7 @@ endif()
 add_executable(okay-apk tool/okay_apk.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
 target_include_directories(okay-apk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_features(okay-apk PRIVATE cxx_std_17)
+target_link_libraries(okay-apk PRIVATE okay::engine)   # the PNG writer (Core/ImageWrite) for the OkaySpace app's launcher icons
 if(WIN32)
     target_link_libraries(okay-apk PRIVATE shell32 ole32)
 endif()
@@ -48,5 +49,6 @@ set_target_properties(okay-apk PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINAR
 if(OKAY_BUILD_TESTS)
     add_executable(test_android tests/test_android.cpp)
     target_include_directories(test_android PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_android PRIVATE okay::engine)   # the PNG writer and reader for the launcher icon checks
     add_test(NAME android COMMAND test_android)
 endif()

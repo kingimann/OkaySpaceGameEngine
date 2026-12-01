@@ -24,7 +24,8 @@ int Usage() {
         "Options: --bundle-id ID (default %s) --name \"Shown Name\" --executable NAME (default OkaySpacePlayer)\n"
         "  --version 1.0.0 --build 1 --min-os %s --simulator (an app for the iOS Simulator)\n"
         "  --orientation landscape|portrait|any --icon PNG (one square picture; default a plain colour) --icon-color #RRGGBB\n"
-        "  --iphone-only (no iPad) --no-game (an app that ships no game, the OkaySpace app: no --game)\n",
+        "  --iphone-only (no iPad) --no-game (an app that ships no game, the OkaySpace app: no --game; with no --icon its\n"
+        "    icons are the OkaySpace planet)\n",
         kTestBundleId, kPlayerMinOs);
     return 2;
 }

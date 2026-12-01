@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 83 headers, 1125 names.
+Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -762,9 +762,12 @@ Back to the [code index](../code_index.md). 83 headers, 1125 names.
 
 ## `shared/NotificationFeed.hpp`
 
-- `Kind` enum, line 31: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
-- `Item` struct, line 33
-- `Feed` class, line 44
+- `Kind` enum, line 33: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
+- `KindFromServer` function, line 37: The Kind of a server notification row's 'kind' word (docs/sql/notifications.sql; okay/Platform/Notifications.hpp).
+- `ServerKey` function, line 45: The key a server notification has in the feed ("srv:<id>"), and back (0 when 'key' is not one).
+- `ServerIdOf` function, line 46
+- `Item` struct, line 56
+- `Feed` class, line 67
 
 ## `shared/OfficialGame.hpp`
 

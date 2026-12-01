@@ -1611,6 +1611,16 @@ target_compile_features(test_okay_backend PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME okay_backend COMMAND test_okay_backend)
 
+# The mobile app's server clients against a fake server (no network): project cloud sync (okay/Platform/ProjectSync.hpp) with
+# every three-way case, conflict copies, offline and resumed syncs, a refused (stale) commit, bad downloads and scene merging
+# through a merge hook; private test sessions (TestSessions.hpp); server notifications (Notifications.hpp) folded into the one
+# feed (shared/NotificationFeed.hpp); the text filter (TextFilter.hpp) and where it is applied; avatar upload (Friends) and the
+# workshop's platform field. Header-only. The SQL side is tests/scripts/test_mobile_backend_sql.sh.
+add_executable(test_mobile_backend test_mobile_backend.cpp)
+target_compile_features(test_mobile_backend PRIVATE cxx_std_17)
+target_include_directories(test_mobile_backend PRIVATE ${CMAKE_SOURCE_DIR}/engine/include ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME mobile_backend COMMAND test_mobile_backend)
+
 # The editor's sign-in gate (editor/SignInGate.hpp): no session blocked, a confirmed session opens, an unconfirmed one is
 # blocked (no offline grace), the test switch, and the player / exported games never gated. Header-only like test_account.
 add_executable(test_editor_signin_gate test_editor_signin_gate.cpp)
@@ -3952,6 +3962,12 @@ add_test(NAME scene_diff COMMAND test_scene_diff)
 add_executable(test_scene_merge test_scene_merge.cpp)
 target_link_libraries(test_scene_merge PRIVATE okay::engine)
 add_test(NAME scene_merge COMMAND test_scene_merge)
+# Project cloud sync's scene merge hook (okay::projectsync::SceneMergeHook) on the engine's real SceneMerge: a clean merge is
+# taken, a clash is refused (then the sync keeps both copies).
+add_executable(test_mobile_backend_scene test_mobile_backend_scene.cpp)
+target_include_directories(test_mobile_backend_scene PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+target_link_libraries(test_mobile_backend_scene PRIVATE okay::engine)
+add_test(NAME mobile_backend_scene COMMAND test_mobile_backend_scene)
 
 add_executable(test_scene_migration test_scene_migration.cpp)
 target_link_libraries(test_scene_migration PRIVATE okay::engine)

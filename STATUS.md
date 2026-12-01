@@ -1,6 +1,6 @@
 # OkaySpace status: what needs work
 
-Last updated: 2026-12-01 (after #1508) - phone services built on `claude/mobile-services` (Android and iOS HTTPS, saved sign-in, notifications, links); a branch lets Rust programs run on the engine, with a phone-first Rust front end for the launcher (`claude/rust-app-1`, not merged); OkayCC round 43 and OkayMS round 47 on `claude/compilers-1` (Claude 2's compiler lane, taken over); OkayConsole and the launcher work as one (single copy and hand-off, Exit, one download queue, shared notifications and news, a loading screen that does real work); merged today: What's New lists only what changed since the last release, grouped New, Improved and Fixed (#1508), the launcher's Versions page and Verify files redesign (#1504), OkayInstaller stages 7 and 8 (#1490), the AI Agent in the editor (#1506), main's full run fixed (#1507); OkayGateway is built but deploying it is yours; the scripting rewrite onto our own OkayEngine API is one branch, `claude/okay-api` (Being worked on now)
+Last updated: 2026-12-01 (after #1511) - the OkayEngine script API is the one script API for OkayScript, Lua, JavaScript and C# (Claude 2's scripting chain combined); the mobile app's server side merged (your SQL step is item 8, #1511); phone services merged (#1512); Rust programs run on the engine (#1510)
 
 This is the one short page. It says what needs you, what works, what is being built and what is broken. Each line
 links to the long page with the details. Keep it short: `scripts/check_status_page.py` fails if it grows past 200 lines.
@@ -47,6 +47,13 @@ when one is done and we take it off.
    branch `claude2/okay-gateway-1`, not merged). Three steps in order, so released launchers keep working: run the SQL and
    deploy the function, release the launcher that uses it, then the lock-down SQL. A token from your environment, never
    chat: [okay_gateway.md "Rollout order"](docs/online/okay_gateway.md#12-rollout-order-keeps-every-released-launcher-working).
+
+8. **Run the mobile app's SQL** (#1511; or give me a working Supabase access token and I run it), in the Supabase SQL editor, in this
+   order: `docs/sql/project_sync.sql`, `docs/sql/test_sessions.sql`, `docs/sql/notifications.sql` (run it again after the
+   other two if you ran it first), `docs/sql/avatars.sql`, `docs/sql/workshop_platforms.sql`, then `docs/sql/gateway.sql`
+   again if OkayGateway is deployed (its audit knows the two new buckets). Then deploy `supabase/functions/delete-account`
+   again (it now also removes cloud projects, test sessions, notifications and the two new buckets' files). Push
+   notifications to a sleeping phone need Apple and Google push keys; not asked for yet.
 
 ## Works today (try it)
 
@@ -95,6 +102,7 @@ Windows PC yet; you would be the first. The full list is [docs/try_it.md](docs/t
 | OkayLive (livestream overlay games; `okay::stream` in code) | planned; round 1 in progress in PR #1453 (not merged) | the plan `docs/engine/okaylive_plan.md` arrives with that PR |
 | Project versions (no backup on every editor update) | step 1 done | next steps in [project_upgrade.md](docs/editor/project_upgrade.md) |
 | OkayGateway (our own API gateway in front of Supabase) | built and tested on Linux against a local Postgres (branch `claude2/okay-gateway-1`): five route groups, API keys, signed service calls, rate limits with backoff, a security log with incidents, storage and admin lock-down SQL; the launcher's admin writes use it. Not deployed | your deploy steps (item 7); a launcher page for developer keys; the relay and dedicated server calling the internal routes ([okay_gateway.md](docs/online/okay_gateway.md)) |
+| Mobile app server side: project cloud sync, private test sessions, server notifications, avatars, text filter | built and tested on Linux (fake server, local Postgres; #1511); no screen uses it yet; nothing deployed | your SQL step (item 8); the mobile app's screens; push needs APNs / FCM keys ([UNFINISHED.md](docs/status/UNFINISHED.md)) |
 | OkayBackend (one layer over Supabase, plus a local backend) | round 6 of 17; no open branch seen | round 7 ([okay_backend.md](docs/platform/okay_backend.md)) |
 | OkayBrowser (our own browser) | step 1: our pages open from chat links | [browser_plan.md](docs/platform/browser_plan.md) |
 | Modular engine (OkayEngine modules, part of OkayPlugins) | stage 0 (module list, report-only check) | [modular_status.md](docs/design/modular_status.md) |

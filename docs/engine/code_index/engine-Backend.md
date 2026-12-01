@@ -2,7 +2,7 @@
 
 # Code index: engine-Backend
 
-Back to the [code index](../code_index.md). 8 headers, 41 names.
+Back to the [code index](../code_index.md). 8 headers, 43 names.
 
 ## `engine/include/okay/Backend/Auth.hpp`
 
@@ -35,9 +35,9 @@ Back to the [code index](../code_index.md). 8 headers, 41 names.
 
 ## `engine/include/okay/Backend/Storage.hpp`
 
-- `UploadOptions` struct, line 24: How an upload is stored.
-- `ListOptions` struct, line 30: One page of a listing: the objects and folders directly under 'prefix' (a folder path ending in "/", or ""), sorted.
-- `Storage` class, line 39: The Storage calls every provider answers.
+- `UploadOptions` struct, line 25: How an upload is stored.
+- `ListOptions` struct, line 31: One page of a listing: the objects and folders directly under 'prefix' (a folder path ending in "/", or ""), sorted.
+- `Storage` class, line 40: The Storage calls every provider answers.
 
 ## `engine/include/okay/Backend/Supabase.hpp`
 
@@ -46,18 +46,20 @@ Back to the [code index](../code_index.md). 8 headers, 41 names.
 - `DirectSend` struct, line 220: The Database calls on Supabase (PostgREST): a table request goes to "/rest/v1/<table>?<query>", a function to
 - `Database` class, line 233
 - `Storage` class, line 263: The Storage calls on Supabase: an object at "/storage/v1/object/<bucket>/<path>", its public read under
-- `Functions` class, line 332: The Functions calls on Supabase: POST "/functions/v1/<name>" with the JSON body. AccountService passes its ApiTimed (the
+- `Functions` class, line 335: The Functions calls on Supabase: POST "/functions/v1/<name>" with the JSON body. AccountService passes its ApiTimed (the
 
 ## `engine/include/okay/Backend/SupabaseRoutes.hpp`
 
-- `StorageObjectRoot` function, line 20: The start every Storage object route shares ("/storage/v1/object/"). Also how the launcher recognises a link to a stored
-- `StorageObject` function, line 22: One object, for an upload or a single removal: "/storage/v1/object/<bucket>/<path>".
-- `StorageBucket` function, line 26: The bucket itself, for removing several objects in one request: "/storage/v1/object/<bucket>".
-- `StoragePublic` function, line 28: A public read: "/storage/v1/object/public/<bucket>/<path>" (with 'path' "", the bucket's public folder, ending in "/").
-- `StorageList` function, line 32: A listing: "/storage/v1/object/list/<bucket>".
-- `Function` function, line 34: An Edge Function: "/functions/v1/<name>".
-- `Gateway` function, line 37: OkayGateway, our own API gateway function (docs/online/okay_gateway.md): "/functions/v1/okay-gateway/v1/<route>",
-- `GatewayMissing` function, line 40: A 404 from Supabase itself (the gateway is not deployed on this server yet), not from the gateway: every answer the
+- `StorageObjectRoot` function, line 21: The start every Storage object route shares ("/storage/v1/object/"). Also how the launcher recognises a link to a stored
+- `StorageObject` function, line 23: One object, for an upload or a single removal: "/storage/v1/object/<bucket>/<path>".
+- `StorageBucket` function, line 27: The bucket itself, for removing several objects in one request: "/storage/v1/object/<bucket>".
+- `StoragePublic` function, line 29: A public read: "/storage/v1/object/public/<bucket>/<path>" (with 'path' "", the bucket's public folder, ending in "/").
+- `StorageAuthenticated` function, line 34: A signed-in read of an object in a PRIVATE bucket (the storage rules decide who may): "/storage/v1/object/authenticated
+- `IsServerPublicObjectUrl` function, line 40: Is 'url' a public object in 'bucket' on our own server 'serverUrl' ("<serverUrl>/storage/v1/object/public/<bucket>/<path>",
+- `StorageList` function, line 50: A listing: "/storage/v1/object/list/<bucket>".
+- `Function` function, line 52: An Edge Function: "/functions/v1/<name>".
+- `Gateway` function, line 55: OkayGateway, our own API gateway function (docs/online/okay_gateway.md): "/functions/v1/okay-gateway/v1/<route>",
+- `GatewayMissing` function, line 58: A 404 from Supabase itself (the gateway is not deployed on this server yet), not from the gateway: every answer the
 
 ## `engine/include/okay/Backend/Transport.hpp`
 

@@ -300,7 +300,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a section draws outside its window | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | a setting is missing in the Inspector (only fields of the exported class count) | [13.9](13-scripting.md#139-javascript-scripts-our-own-engine) JavaScript scripts (our own engine) |
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
-| a shader that should work on Metal | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
+| a shader that should work on Metal | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
 | a shared ball kicks players | [16.6](16-networking.md#166-anti-cheat-server-side) Anti-cheat (server side) |
 | a shortcut left behind after uninstall | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
@@ -422,7 +422,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an installer that says an earlier change could not be put back, every time | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
-| an iOS feature request | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
+| an iOS feature request | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | an item cannot be dragged | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
 | an item shows as plain text with no icon | [11.2](11-gameplay-systems.md#112-items-and-loot) Items and loot |
 | an item won't download | [17.6](17-launcher-platform.md#176-marketplace-and-workshop) Marketplace and Workshop |
@@ -479,7 +479,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
 | can another language run on the engine | [41.17](41-build-tools-infra.md#4117-engine-c-interface-and-the-rust-library) Engine C interface and the Rust library |
-| can the engine run on iPhone? | [18.20](18-build-export-release.md#1820-ios-platform-code-written-not-compiled-no-export) iOS platform code (written, not compiled; no export) |
+| can the engine run on iPhone? | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | can we run without Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | can't join with an invite code | [17.8](17-launcher-platform.md#178-servers-page-discord-style-community-servers) Servers page (Discord-style community servers) |
 | can't post | [17.5](17-launcher-platform.md#175-forums) Forums |

@@ -5,6 +5,7 @@
 // signed-in account. Gracefully no-ops offline / signed out.
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Admin.hpp"   // verify and badges: one path, through the gateway
+#include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
 #include <string>
 #include <vector>
 #include <map>
@@ -75,6 +76,7 @@ public:
                      const std::string& category, std::string* err, long sectionId = 0) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to post."; return false; }
         if (title.empty())       { if (err) *err = "Enter a title.";   return false; }
+        if (!textfilter::Default().Allowed(title) || !textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return false; }
         auto r = acct_.Api("/rest/v1/forum_threads", "POST",
                            "{\"title\":" + JStr(title) +
                            ",\"body\":" + JStr(body) +
@@ -155,6 +157,7 @@ public:
     bool Reply(long threadId, const std::string& body, std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to post."; return false; }
         if (threadId <= 0 || body.empty()) { if (err) *err = "Write a message."; return false; }
+        if (!textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return false; }
         auto r = acct_.Api("/rest/v1/forum_posts", "POST",
                            "{\"thread_id\":" + std::to_string(threadId) +
                            ",\"body\":" + JStr(body) +

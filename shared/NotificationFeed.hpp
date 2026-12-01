@@ -11,7 +11,9 @@
 // Marks are keyed by key + body, so a notification whose text changes ("2 friend requests" -> "3") counts as new.
 // The format is the launcher's, unchanged, so an existing notifications.cfg keeps working.
 //
-// Pure: no window, no clock (the caller passes the time), no threads (rule 21a). Tested in tests/test_notification_feed.cpp.
+// Server notifications (docs/sql/notifications.sql, read by okay/Platform/Notifications.hpp) join the same feed through
+// AddServer, so there is still one feed. Pure: no window, no clock (the caller passes the time), no threads (rule 21a).
+// Tested in tests/test_okayconsole_system.cpp and (the server rows) tests/test_mobile_backend.cpp.
 // Our own code.
 #include "okay/Core/StringUtil.hpp"   // okay::str::SplitExact (the tab-split lines)
 #include <algorithm>
@@ -28,7 +30,28 @@ namespace okay {
 namespace feed {
 
 /// What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
-enum Kind : int { System = 0, Friend = 1, Message = 2, Update = 3, Download = 4, Achievement = 5, FriendOnline = 6 };
+enum Kind : int { System = 0, Friend = 1, Message = 2, Update = 3, Download = 4, Achievement = 5, FriendOnline = 6,
+                  GameInvite = 7, TestSession = 8 };
+
+/// The Kind of a server notification row's `kind` word (docs/sql/notifications.sql; okay/Platform/Notifications.hpp).
+inline int KindFromServer(const std::string& kind) {
+    if (kind == "friend_request" || kind == "friend_accepted") return Friend;
+    if (kind == "message") return Message;
+    if (kind == "game_invite") return GameInvite;
+    if (kind == "test_invite" || kind == "test_feedback") return TestSession;
+    return System;
+}
+/// The key a server notification has in the feed ("srv:<id>"), and back (0 when `key` is not one).
+inline std::string ServerKey(long long id) { return "srv:" + std::to_string(id); }
+inline long long ServerIdOf(const std::string& key) {
+    if (key.rfind("srv:", 0) != 0 || key.size() < 5) return 0;
+    long long v = 0;
+    for (std::size_t i = 4; i < key.size(); ++i) {
+        if (key[i] < '0' || key[i] > '9' || v > 100000000000000000LL) return 0;
+        v = v * 10 + (key[i] - '0');
+    }
+    return v;
+}
 
 struct Item {
     std::string key;            ///< stable identity (de-dup / mark read)
@@ -73,6 +96,30 @@ public:
         items.insert(items.begin(), n);
         if (items.size() > kMaxItems) items.pop_back();
         return true;
+    }
+    /// Fold in one server notification row (okay/Platform/Notifications.hpp gives the words): the same feed, keyed
+    /// "srv:<id>", so it keeps its read / cleared marks like any other. `readOnServer`: marked read on another device, so it
+    /// is read here too. A row whose text changed (three messages instead of two) counts as new again. True when it was new.
+    bool AddServer(long long id, const std::string& kindWord, const std::string& title, const std::string& body, bool readOnServer,
+                   int gotoTab, std::uint32_t nowTicks, long wall) {
+        if (id <= 0) return false;
+        const std::string key = ServerKey(id);
+        const bool added = Upsert(key, title, body, KindFromServer(kindWord), gotoTab, nowTicks, wall);
+        if (readOnServer) MarkRead(key);
+        return added;
+    }
+    /// The ids of server notifications read here, of those in `unreadOnServer`: what to mark read on the server
+    /// (Notifications::MarkRead) so the other devices agree. A cleared one counts as read.
+    std::vector<long long> ServerIdsReadHere(const std::vector<long long>& unreadOnServer) const {
+        std::vector<long long> out;
+        for (long long id : unreadOnServer) {
+            const std::string key = ServerKey(id);
+            bool read = true;   // not in the list any more: cleared (or dropped as old), so read
+            for (const auto& n : items)
+                if (n.key == key) { read = n.read; break; }
+            if (read) out.push_back(id);
+        }
+        return out;
     }
     /// Drop a notification whose condition no longer holds (the last friend request was accepted). Not a "clear".
     void Remove(const std::string& key) {

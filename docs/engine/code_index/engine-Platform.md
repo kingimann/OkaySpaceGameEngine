@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 41 headers, 451 names.
+Back to the [code index](../code_index.md). 45 headers, 476 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -92,20 +92,20 @@ Back to the [code index](../code_index.md). 41 headers, 451 names.
 
 ## `engine/include/okay/Platform/Forums.hpp`
 
-- `ForumThread` struct, line 18
-- `ForumSection` struct, line 29: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
-- `ForumMember` struct, line 35
-- `ForumBan` struct, line 36
-- `ForumPost` struct, line 37
-- `Forums` class, line 42
+- `ForumThread` struct, line 19
+- `ForumSection` struct, line 30: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
+- `ForumMember` struct, line 36
+- `ForumBan` struct, line 37
+- `ForumPost` struct, line 38
+- `Forums` class, line 43
 
 ## `engine/include/okay/Platform/Friends.hpp`
 
-- `Friend` struct, line 33
-- `FriendEvent` struct, line 52
-- `FeedLine` struct, line 62: One line of the friends' activity panel: the newest of a run of the same event (same person, same kind, same detail), how
-- `GroupFeed` function, line 67: The activity panel's lines from the feed (newest first): your own events are left out (the server's activity policy lets
-- `Friends` class, line 86
+- `Friend` struct, line 36
+- `FriendEvent` struct, line 55
+- `FeedLine` struct, line 65: One line of the friends' activity panel: the newest of a run of the same event (same person, same kind, same detail), how
+- `GroupFeed` function, line 70: The activity panel's lines from the feed (newest first): your own events are left out (the server's activity policy lets
+- `Friends` class, line 89
 
 ## `engine/include/okay/Platform/GameIpc.hpp`
 
@@ -228,8 +228,8 @@ Back to the [code index](../code_index.md). 41 headers, 451 names.
 
 ## `engine/include/okay/Platform/Messages.hpp`
 
-- `DirectMessage` struct, line 28
-- `Messages` class, line 39
+- `DirectMessage` struct, line 29
+- `Messages` class, line 40
 
 ## `engine/include/okay/Platform/Mobile.hpp`
 
@@ -351,6 +351,11 @@ Back to the [code index](../code_index.md). 41 headers, 451 names.
 - `NoClientReason` function, line 166: Why a call failed on a build with no native client (the error text of Request, RequestEx and the seam).
 - `RequestOptions` struct, line 177: Extra controls for downloads (the own client on Linux, WinHTTP on Windows; elsewhere RequestEx returns
 - `ExResult` struct, line 216: Result of RequestEx: Result plus what a resumable download needs.
+
+## `engine/include/okay/Platform/Notifications.hpp`
+
+- `ServerNotification` struct, line 23: One row of docs/sql/notifications.sql.
+- `Notifications` class, line 36
 
 ## `engine/include/okay/Platform/OwnHttp.hpp`
 
@@ -512,6 +517,21 @@ Back to the [code index](../code_index.md). 41 headers, 451 names.
 - `ProfileBundle` struct, line 53
 - `Profiles` class, line 78
 
+## `engine/include/okay/Platform/ProjectSync.hpp`
+
+- `FileState` struct, line 53: One local file: its content hash, size and modification time (the time only decides whether to hash again).
+- `RemoteFile` struct, line 61: One row of cloud_project_files.
+- `CloudProject` struct, line 70: A project on the server.
+- `SceneMergeHook` function, line 80: The engine's scene merge (okay::SceneMerge), accepted only when it is clean. Calling this needs the engine linked.
+- `Options` struct, line 89
+- `Report` struct, line 99: What one Sync did, in counts and paths.
+- `Action` enum, line 110: What to do with one path.
+- `Step` struct, line 111
+- `ConflictName` function, line 147: "Assets/Main.okayscene" + "phone" -> "Assets/Main.conflict-phone.okayscene" (pure). The device name is cleaned to letters,
+- `WriteInside` function, line 178: Write 'bytes' as 'rel' inside 'root' (atomically: a temporary file renamed over), refusing any path that would leave the
+- `ListProjects` function, line 188: The projects of the signed-in player, most recently changed first (cloud_projects). 'reached' as in Notifications::Fetch.
+- `ProjectSync` class, line 211
+
 ## `engine/include/okay/Platform/PullAudio.hpp`
 
 - `ByteRing` class, line 21: Lock-free ring for ONE producer thread (Write) and ONE consumer thread (Read). Capacity is rounded up to a power of two.
@@ -563,6 +583,23 @@ Back to the [code index](../code_index.md). 41 headers, 451 names.
 - `MonotonicClock` class, line 39: Milliseconds and nanoseconds since the clock was made (std::chrono::steady_clock).
 - `SystemBackend` class, line 50: The calls such backends answer the same way: our own backend kind, time from a MonotonicClock, no sleeping (the system's
 
+## `engine/include/okay/Platform/TestSessions.hpp`
+
+- `TestSession` struct, line 19
+- `TestFile` struct, line 30
+- `TestFeedback` struct, line 35
+- `TestSessions` class, line 42
+
+## `engine/include/okay/Platform/TextFilter.hpp`
+
+- `Verdict` struct, line 29: What Check found. 'allowed' false: 'term' is the list word that matched (for a log or the block-list editor; never shown
+- `RefusalText` function, line 35: The message to show when a text is refused.
+- `Words` function, line 86: The words of 'text' after folding (see the top of the file), with runs of three or more single letters joined. Exposed
+- `Filter` class, line 111
+- `Default` function, line 215: The filter the programs share (the built-in list plus whatever the player added). Not locked: set it up on one thread
+- `Check` function, line 220: Default().Check(text).
+- `AllAllowed` function, line 222: True when every text in 'texts' passes Default().
+
 ## `engine/include/okay/Platform/WindowLogic.hpp`
 
 - `SizePx` struct, line 10: A size in pixels (a window, a back buffer). Shared by the app lifecycle (Lifecycle.hpp) and the Xbox display maths.
@@ -574,6 +611,6 @@ Back to the [code index](../code_index.md). 41 headers, 451 names.
 
 ## `engine/include/okay/Platform/Workshop.hpp`
 
-- `WorkshopItem` struct, line 29
-- `WorkshopReview` struct, line 46
-- `Workshop` class, line 54
+- `WorkshopItem` struct, line 30
+- `WorkshopReview` struct, line 52
+- `Workshop` class, line 60

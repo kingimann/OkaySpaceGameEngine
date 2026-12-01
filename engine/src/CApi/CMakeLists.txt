@@ -1,0 +1,96 @@
+# Engine C interface (okay/CApi/okay.h, docs/feature_map/41-build-tools-infra.md 41.17): one static library, okay_c, that
+# other languages link to run on the engine (the Rust library in rust/ is the first user). On in every build that has its
+# parts (rule 17): the engine, OkayUI's software painter and OkayInstaller's core (Verify files and the Versions page use it).
+if(NOT TARGET okay_engine OR NOT TARGET okay_ui_soft OR NOT TARGET okayinstall_core)
+    message(STATUS "Engine C interface (okay_c): not built, it needs okay_engine, okay_ui_soft and okayinstall_core in the build")
+    return()
+endif()
+
+add_library(okay_c STATIC
+    Common.cpp      # errors, strings, the version
+    Engine.cpp      # the scene runtime, objects, input, the frame loop, pictures, Automation commands
+    Ui.cpp          # a window drawn by OkayUI
+    Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
+    # The launcher's logic files, compiled here as the tests and OkayConsole compile them (one copy of the code, rule 19c):
+    ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp
+    ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp
+    ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
+    ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp
+    ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp
+    ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp
+    ${CMAKE_SOURCE_DIR}/launcher/VersionsInstall.cpp
+    ${CMAKE_SOURCE_DIR}/launcher/VersionsNet.cpp
+    ${CMAKE_SOURCE_DIR}/launcher/InstallVerify.cpp)
+target_include_directories(okay_c PUBLIC ${CMAKE_SOURCE_DIR}/engine/include)
+target_include_directories(okay_c PRIVATE
+    ${CMAKE_SOURCE_DIR}/shared
+    ${CMAKE_SOURCE_DIR}/launcher
+    ${CMAKE_SOURCE_DIR}/tools/okay-cli
+    ${CMAKE_SOURCE_DIR}/engine/src/Render)   # InstallVerify.cpp's zip reader uses the engine's inflate header there
+target_compile_features(okay_c PUBLIC cxx_std_17)
+target_link_libraries(okay_c PUBLIC okay::engine okay_ui_soft okay_ui okayinstall_core okay::crypto)
+find_package(Threads)
+if(TARGET Threads::Threads)
+    target_link_libraries(okay_c PUBLIC Threads::Threads)
+endif()
+if(WIN32)
+    target_link_libraries(okay_c PUBLIC shell32 ole32 user32 ws2_32 winhttp)
+endif()
+
+# The link line a program outside CMake needs (the Rust library's build.rs reads it): every static library and object file
+# okay_c brings in, then the system libraries, one per line, in ${CMAKE_BINARY_DIR}/okay_c_link.txt. Worked out here by
+# walking the targets' link properties, so it stays right when a library is added to the engine.
+function(_okay_c_link_closure root out_var)
+    set(_seen "")
+    set(_items "")
+    set(_queue ${root})
+    while(_queue)
+        list(GET _queue 0 _t)
+        list(REMOVE_AT _queue 0)
+        string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" _t "${_t}")
+        if(_t STREQUAL "" OR _t IN_LIST _seen)
+            continue()
+        endif()
+        list(APPEND _seen "${_t}")
+        if(TARGET ${_t})
+            get_target_property(_alias ${_t} ALIASED_TARGET)
+            if(_alias)
+                list(APPEND _queue ${_alias})
+                continue()
+            endif()
+            get_target_property(_type ${_t} TYPE)
+            get_target_property(_imported ${_t} IMPORTED)
+            if(_type STREQUAL "STATIC_LIBRARY" AND NOT _imported)
+                list(APPEND _items "$<TARGET_FILE:${_t}>")
+            elseif(_imported AND NOT _type STREQUAL "INTERFACE_LIBRARY")
+                list(APPEND _items "$<TARGET_FILE:${_t}>")
+            endif()
+            if(NOT _type STREQUAL "INTERFACE_LIBRARY")
+                get_target_property(_libs ${_t} LINK_LIBRARIES)
+                if(_libs)
+                    list(APPEND _queue ${_libs})
+                endif()
+            endif()
+            get_target_property(_ilibs ${_t} INTERFACE_LINK_LIBRARIES)
+            if(_ilibs)
+                list(APPEND _queue ${_ilibs})
+            endif()
+            get_target_property(_isrc ${_t} INTERFACE_SOURCES)   # the engine's input host object (engine/CMakeLists.txt)
+            if(_isrc)
+                foreach(_s IN LISTS _isrc)
+                    if(_s MATCHES "TARGET_OBJECTS")
+                        list(APPEND _items "${_s}")
+                    endif()
+                endforeach()
+            endif()
+        elseif(NOT _t MATCHES "^\\$<")
+            list(APPEND _items "${_t}")   # a system library ("dl", "-pthread")
+        else()
+            list(APPEND _items "${_t}")   # a generator expression: file(GENERATE) works it out
+        endif()
+    endwhile()
+    set(${out_var} "${_items}" PARENT_SCOPE)
+endfunction()
+_okay_c_link_closure(okay_c _okay_c_link)
+string(REPLACE ";" "\n" _okay_c_link_text "${_okay_c_link}")
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_c_link.txt" CONTENT "${_okay_c_link_text}\n")

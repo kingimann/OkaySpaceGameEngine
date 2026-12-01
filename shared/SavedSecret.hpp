@@ -35,8 +35,7 @@ inline std::string DropKeyLines(const std::string& text, const std::string& key)
 
 /// Save `value` to `file`, protected. An empty value removes the file (nothing to keep). False when it could not be saved.
 inline bool SaveSecret(const fs::path& file, const std::string& value, ProtectFn protect = &okay::account::detail::OsProtect) {
-    std::error_code ec;
-    if (value.empty()) { fs::remove(file, ec); return !fs::exists(file, ec); }
+    if (value.empty()) return okay::account::detail::RemoveSecretFile(file);   // (and the phone's Keychain item, on iOS)
     return okay::account::detail::WriteSecretFile(file, value, protect);
 }
 

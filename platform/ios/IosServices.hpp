@@ -1,6 +1,6 @@
 #pragma once
 // iOS's answer to the engine's mobile services seam (okay::mobile::Services, Platform/Mobile.hpp): vibrate, permissions,
-// orientations, keep the screen on, open Settings, share text, the on-screen keyboard. Pure C++ over IosHost (IosBackend.hpp),
+// orientations, keep the screen on, open Settings, share text, the on-screen keyboard, local notifications, opening a link. Pure C++ over IosHost (IosBackend.hpp),
 // so the decisions are tested on Linux with a fake host; the UIKit calls are app/IosServices.mm (written, not compiled).
 // app/IosHost.mm installs it with mobile::SetServices.
 //
@@ -37,6 +37,10 @@ struct IosServiceHost {
     virtual bool OpenSettings() { return false; }                   // UIApplicationOpenSettingsURLString
     virtual bool ShareText(const std::string&, const std::string&) { return false; }   // UIActivityViewController
     virtual bool ShowKeyboard(bool) { return false; }               // becomeFirstResponder / resignFirstResponder (UIKeyInput)
+    /// UNUserNotificationCenter addNotificationRequest: now (delaySeconds 0: no trigger) or after a UNTimeIntervalNotificationTrigger.
+    virtual bool PostNotification(const mobile::Notification&, int delaySeconds) { (void)delaySeconds; return false; }
+    virtual bool CancelNotification(const std::string&) { return false; }   // remove the pending and the delivered request
+    virtual bool OpenUrl(const std::string&) { return false; }              // UIApplication openURL:options:completionHandler:
 };
 
 class IosServices : public mobile::Services {
@@ -67,8 +71,21 @@ public:
     bool OpenAppSettings() override { return host_->OpenSettings(); }
     bool ShareText(const std::string& text, const std::string& subject) override { return !text.empty() && host_->ShareText(text, subject); }
     bool SetKeyboardVisible(bool visible) override { return host_->ShowKeyboard(visible); }
+    bool PostNotification(const mobile::Notification& n) override { return Notify(n, 0); }
+    bool ScheduleNotification(const mobile::Notification& n, int delaySeconds) override { return delaySeconds > 0 && Notify(n, delaySeconds); }
+    bool CancelNotification(const std::string& id) override { return host_->CancelNotification(id); }
+    bool OpenUrl(const std::string& url) override { return host_->OpenUrl(url); }
 
 private:
+    /// iOS shows nothing for an app the player has not allowed: never asked -> ask (the answer comes as
+    /// on_permission_result("notifications:...")) and false; refused -> false; allowed (also provisionally) -> add the request.
+    bool Notify(const mobile::Notification& n, int delaySeconds) {
+        const PermissionStatus s = host_->Permission(Permission::Notifications);
+        if (s == PermissionStatus::NotDetermined) { RequestPermission(Permission::Notifications); return false; }
+        if (s != PermissionStatus::Granted) return false;
+        return host_->PostNotification(n, delaySeconds);
+    }
+
     IosServiceHost* host_;
 };
 

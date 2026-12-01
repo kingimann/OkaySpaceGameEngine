@@ -2744,6 +2744,14 @@ if(OKAY_OWN_HTTP AND UNIX AND NOT APPLE)
     target_link_libraries(test_native_fetch PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     add_test(NAME native_fetch COMMAND test_native_fetch)
     set_tests_properties(native_fetch PROPERTIES TIMEOUT 120)
+    # The GET answer cache (okay/Platform/HttpCache.hpp: fresh hits, ETag / Last-Modified revalidation, 304, Cache-Control,
+    # offline copies, the least-recently-used size cap) over a fake network and a fake clock.
+    add_executable(test_http_cache test_http_cache.cpp)
+    target_compile_features(test_http_cache PRIVATE cxx_std_17)
+    target_compile_definitions(test_http_cache PRIVATE OKAY_OWN_HTTP=1)
+    target_include_directories(test_http_cache PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_http_cache PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME http_cache COMMAND test_http_cache)
     # PlayFab's HTTP helper through our own client against a loopback server (only a fake curl that counts its runs is on PATH there: a POST must never be re-sent).
     add_executable(test_playfab_own test_playfab_own.cpp)
     target_compile_features(test_playfab_own PRIVATE cxx_std_17)

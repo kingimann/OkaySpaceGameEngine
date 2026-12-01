@@ -230,7 +230,7 @@ static void SettingsTests() {
     a.SetRequest(m::Permission::Camera, true); a.SetRequest(m::Permission::Bluetooth, true);
     a.android.packageId = "com.acme.game"; a.android.versionCode = 42; a.android.versionName = "1.4"; a.android.minSdk = 26; a.android.targetSdk = 36;
     a.android.icon = "Assets/icon.png"; a.android.keystorePath = "keys/release.jks"; a.android.keyAlias = "upload";
-    a.android.keystorePasswordEnv = "MY_STORE_PASS"; a.android.keyPasswordEnv = "MY_KEY_PASS";
+    a.android.keystorePasswordEnv = "MY_STORE_PASS"; a.android.keyPasswordEnv = "MY_KEY_PASS"; a.android.internet = false;
     a.ios.bundleId = "com.acme.game"; a.ios.teamId = "ABCDE12345"; a.ios.version = "1.4.0"; a.ios.build = "77"; a.ios.deploymentTarget = "16.0";
     a.ios.usage[(int)m::Permission::Camera] = "To scan = QR codes"; a.ios.usage[(int)m::Permission::Bluetooth] = "Pads";
     a.ios.icon = "Assets/ios.png"; a.ios.launchColor = "#112233"; a.ios.signing = m::IosSigning::Manual; a.ios.profileName = "Acme Dist";
@@ -376,13 +376,67 @@ static void PathTests() {
     fs::remove_all(dir);
 }
 
+static void NotificationTests() {
+    RUN_SUITE("notifications and links: the rules, the seam, the opened event");
+    m::ResetSession(); m::SetServices(nullptr); device::Reset();
+    m::Notification n; n.id = "daily.reward-1"; n.title = "Your reward is ready"; n.body = "Come back for it"; n.payload = "{\"screen\":\"shop\"}";
+    CHECK(m::CheckNotification(n).empty());
+    { m::Notification b = n; b.id = ""; CHECK(!m::CheckNotification(b).empty()); }
+    { m::Notification b = n; b.id = "has space"; CHECK(!m::CheckNotification(b).empty()); }
+    { m::Notification b = n; b.id = std::string(65, 'a'); CHECK(!m::CheckNotification(b).empty()); }
+    { m::Notification b = n; b.channel = "bad/channel"; CHECK(!m::CheckNotification(b).empty()); }
+    { m::Notification b = n; b.title = ""; b.body = ""; CHECK(!m::CheckNotification(b).empty()); }
+    { m::Notification b = n; b.title = ""; CHECK(m::CheckNotification(b).empty()); }   // a text alone is enough
+    { m::Notification b = n; b.payload = std::string(m::kMaxNotificationPayload, 'p'); CHECK(m::CheckNotification(b).empty());
+      b.payload += "p"; CHECK(!m::CheckNotification(b).empty()); }
+    { m::Notification b = n; b.body = std::string(m::kMaxNotificationText + 1, 'b'); CHECK(!m::CheckNotification(b).empty()); }
+    { const m::Notification d = m::WithNotificationDefaults(n); CHECK(d.channel == "game" && d.channelName == "Game"); }
+    { m::Notification c = n; c.channel = "events"; const m::Notification d = m::WithNotificationDefaults(c); CHECK(d.channel == "events" && d.channelName == "events"); }
+
+    // The desktop logs every call and says it could not (no phone notifications there).
+    CHECK(!m::PostNotification(n) && m::Desktop().notifications.size() == 1 && m::Desktop().notifications[0].channel == "game");
+    CHECK(!m::ScheduleNotification(n, 60) && m::Desktop().scheduled.size() == 1 && m::Desktop().scheduled[0].second == 60);
+    CHECK(!m::CancelNotification(n.id) && m::Desktop().cancelledNotifications.size() == 1);
+    // Wrong input never reaches the platform.
+    { m::Notification b = n; b.id = ""; CHECK(!m::PostNotification(b)); }
+    CHECK(!m::ScheduleNotification(n, 0) && !m::ScheduleNotification(n, m::kMaxNotificationDelaySeconds + 1));
+    CHECK(!m::CancelNotification("no spaces allowed"));
+    CHECK(m::Desktop().notifications.size() == 1 && m::Desktop().scheduled.size() == 1 && m::Desktop().cancelledNotifications.size() == 1);
+
+    // A simulator that can notify: true, and the payload comes back as on_notification_opened when the player taps it.
+    m::DesktopServices sim; sim.name = "simulator"; sim.canNotify = true; sim.canOpenUrl = true;
+    m::SetServices(&sim);
+    CHECK(m::PostNotification(n) && sim.notifications.size() == 1 && sim.notifications[0].payload == n.payload);
+    CHECK(m::ScheduleNotification(n, m::kMaxNotificationDelaySeconds) && sim.scheduled.back().second == m::kMaxNotificationDelaySeconds);
+    CHECK(m::CancelNotification(n.id) && sim.cancelledNotifications.back() == n.id);
+    device::Reset();
+    m::PostNotificationOpened(n.id, n.payload);
+    CHECK(HasEvent(device::TakeEvents(), "on_notification_opened", n.payload));
+    CHECK(m::LastNotificationOpened().first == n.id && m::LastNotificationOpened().second == n.payload);
+
+    // Links: web and mail only (RFC 3986 scheme syntax), no spaces or control characters.
+    CHECK(m::CheckOpenUrl("https://okayspace.example/news?id=1").empty() && m::CheckOpenUrl("HTTP://host").empty());
+    CHECK(m::CheckOpenUrl("mailto:help@example.com").empty());
+    for (const char* bad : {"", "javascript:alert(1)", "file:///etc/passwd", "intent://x#Intent;end", "https://", "https:///path",
+                            "https://host/a b", "mailto:", "://x", "1http://x", "ht tp://x", "content://media/1"})
+        CHECK(!m::CheckOpenUrl(bad).empty());
+    CHECK(!m::CheckOpenUrl(std::string("https://host/") + std::string(4096, 'a')).empty());
+    CHECK(m::OpenUrl("https://okayspace.example/") && sim.openedUrls.size() == 1);
+    CHECK(!m::OpenUrl("javascript:alert(1)") && sim.openedUrls.size() == 1);   // refused before the platform sees it
+    m::SetServices(nullptr);
+    CHECK(!m::OpenUrl("https://okayspace.example/") && m::Desktop().openedUrls.size() == 1);
+    m::ResetSession(); device::Reset();
+    CHECK(m::Desktop().notifications.empty() && m::LastNotificationOpened().first.empty());
+}
+
 static void ScriptTests() {
     RUN_SUITE("Device.* calls from OkayScript, and the permission event reaches a script");
     m::ResetSession(); device::Reset();
     for (const char* n : {"device_vibrate", "device_vibrate_pattern", "device_permission", "device_request_permission", "device_lock_orientation",
                           "device_allow_orientations", "device_keep_screen_on", "device_open_app_settings", "device_share_text", "thermal_state",
                           "low_power_mode", "device_tier", "device_model", "device_kind", "device_permission_rationale",
-                          "device_show_keyboard", "device_hide_keyboard"}) {
+                          "device_show_keyboard", "device_hide_keyboard", "device_notify", "device_notify_later",
+                          "device_cancel_notification", "device_open_url"}) {
         const ScriptApiEntry* e = FindScriptApi(n);
         CHECK(e != nullptr && e && e->typedType == "Device");
     }
@@ -423,6 +477,31 @@ static void ScriptTests() {
     DispatchDeviceEvents(s, device::TakeEvents());
     vm = sc->VM();
     CHECK(vm && vm->GetGlobal("p").AsFloat() == 1.0f && vm->GetGlobal("low").AsFloat() == 1.0f && vm->GetGlobal("r").AsString() == "photos:denied");
+
+    // Notifications and links from a script; the tap's payload reaches on_notification_opened / OnNotificationOpened.
+    sim.canNotify = true; sim.canOpenUrl = true;
+    CHECK(sc->LoadSource("var posted = 0\nvar later = 0\nvar opened = \"\"\nvar link = 0\n"
+                         "function on_notification_opened(p) { opened = p }\n"
+                         "function start() {\n"
+                         "  if (device_notify(\"reward\", \"Reward\", \"Ready\", \"shop\")) { posted = 1 }\n"
+                         "  if (device_notify_later(\"lives\", \"Lives\", \"Full again\", 600)) { later = 1 }\n"
+                         "  device_cancel_notification(\"lives\")\n"
+                         "  if (device_open_url(\"https://okayspace.example/help\")) { link = 1 }\n"
+                         "}\n"));
+    s.Start(); s.Update(1.0f / 60.0f);
+    m::PostNotificationOpened("reward", "shop");
+    DispatchDeviceEvents(s, device::TakeEvents());
+    vm = sc->VM();
+    CHECK(vm && vm->GetGlobal("posted").AsFloat() == 1.0f && vm->GetGlobal("later").AsFloat() == 1.0f && vm->GetGlobal("link").AsFloat() == 1.0f);
+    CHECK(vm && vm->GetGlobal("opened").AsString() == "shop");
+    CHECK(sim.notifications.size() == 1 && sim.notifications[0].body == "Ready" && sim.scheduled.size() == 1 && sim.scheduled[0].second == 600);
+    CHECK(sim.cancelledNotifications.size() == 1 && sim.openedUrls.size() == 1);
+    CHECK(sc->LoadSource("var o = \"\"\nfunction OnNotificationOpened(p) { o = p }\n"));
+    s.Start(); s.Update(1.0f / 60.0f);
+    m::PostNotificationOpened("reward", "inbox");
+    DispatchDeviceEvents(s, device::TakeEvents());
+    vm = sc->VM();
+    CHECK(vm && vm->GetGlobal("o").AsString() == "inbox");
     m::SetServices(nullptr); m::ResetSession(); device::Reset();
 }
 
@@ -432,6 +511,7 @@ int main() {
     EventTests();
     RuleTests();
     ServiceTests();
+    NotificationTests();
     HardwareTests();
     SettingsTests();
     PowerTests();

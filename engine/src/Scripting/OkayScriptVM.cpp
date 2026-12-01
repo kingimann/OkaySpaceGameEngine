@@ -788,6 +788,7 @@ const std::unordered_map<std::string, std::vector<std::string>>& EventAliases() 
         {"on_permission_result", {"OnPermissionResult"}},
         {"on_orientation_changed", {"OnOrientationChanged"}},
         {"on_safe_area_changed",   {"OnSafeAreaChanged"}},
+        {"on_notification_opened", {"OnNotificationOpened"}},
     };
     return kAliases;
 }

@@ -1,7 +1,8 @@
 // The Mobile system's script calls, in the shared script table (okay/Scripting/ScriptApiRegistry.hpp), so OkayScript, Lua,
 // JavaScript, the typed C#-style language and the visual-script Engine API nodes all get the one binding. Under the `Device` type
 // next to the device simulator's Device.batteryLevel / Device.appPaused (ScriptApiCore.cpp), and only for what has no call yet:
-// vibration, permissions, orientation lock, keep screen on, the app's settings page, sharing, heat, low power, the tier.
+// vibration, permissions, orientation lock, keep screen on, the app's settings page, sharing, local notifications, opening a link,
+// heat, low power, the tier.
 // Written for this engine; no outside code.
 #include "okay/Platform/Mobile.hpp"
 #include "okay/Core/StringUtil.hpp"
@@ -92,6 +93,42 @@ void AddMobileScriptApi(std::vector<ScriptApiEntry>& out) {
         "Open the system share sheet with this text (and a subject, for e-mail). False when this platform has none.");
     share.typedMinParams = 1;
     out.push_back(std::move(share));
+
+    ScriptApiEntry notify = Entry("device_notify", "Notify",
+        K::Function, {ApiParam("id", T::String), ApiParam("title", T::String), ApiParam("text", T::String), ApiOptParam("payload", T::String, V(std::string()))}, T::Bool,
+        [](GameObject*, Args& a) {
+            Notification n; n.id = a[0].AsString(); n.title = a[1].AsString(); n.body = a[2].AsString(); n.payload = a[3].AsString();
+            const std::string why = CheckNotification(n);
+            if (!why.empty()) throw ScriptApiError(why);
+            return V(PostNotification(n));
+        },
+        "Show a notification on this phone now. Tapping it opens the game with on_notification_opened(payload). The same id replaces "
+        "the one shown before. False when it cannot be shown (no permission yet: Android 13 and newer then ask for it; a desktop).");
+    notify.typedMinParams = 3;
+    out.push_back(std::move(notify));
+    ScriptApiEntry later = Entry("device_notify_later", "NotifyLater",
+        K::Function, {ApiParam("id", T::String), ApiParam("title", T::String), ApiParam("text", T::String), ApiParam("seconds", T::Int),
+                      ApiOptParam("payload", T::String, V(std::string()))}, T::Bool,
+        [](GameObject*, Args& a) {
+            Notification n; n.id = a[0].AsString(); n.title = a[1].AsString(); n.body = a[2].AsString(); n.payload = a[4].AsString();
+            const std::string why = CheckNotification(n);
+            if (!why.empty()) throw ScriptApiError(why);
+            return V(ScheduleNotification(n, IntArg(a[3], 0)));
+        },
+        "Show a notification this many seconds from now (1 second to 30 days), also when the game is closed by then. False when this "
+        "platform cannot schedule one (iOS can; Android cannot yet).");
+    later.typedMinParams = 4;
+    out.push_back(std::move(later));
+    out.push_back(Entry("device_cancel_notification", "CancelNotification", K::Function, {ApiParam("id", T::String)}, T::Bool,
+        [](GameObject*, Args& a) { return V(CancelNotification(a[0].AsString())); },
+        "Take away a notification that is shown or waiting to be shown."));
+    out.push_back(Entry("device_open_url", "OpenUrl", K::Function, {ApiParam("url", T::String)}, T::Bool,
+        [](GameObject*, Args& a) {
+            const std::string why = CheckOpenUrl(a[0].AsString());
+            if (!why.empty()) throw ScriptApiError(why);
+            return V(OpenUrl(a[0].AsString()));
+        },
+        "Open a web (https://...) or mail (mailto:...) link in the phone's browser or mail app. False when nothing could open it."));
 
     out.push_back(Entry("device_show_keyboard", "ShowKeyboard", K::Function, {}, T::Bool,
         [](GameObject*, Args&) { return V(ShowKeyboard()); }, "Show the on-screen keyboard (a text field does this itself). False when there is none (a desktop)."));

@@ -148,7 +148,8 @@ public:
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             int r = preg[i];
             const Type* t = F.params[i];
-            if (t->IsAggregate()) {
+            if (t->IsAggregate() || F.modes[i] == ParamMode::Ref) {
+                // the address of the value (a `ref` parameter of any type: the caller's storage)
                 varReg_[i] = r;
                 varMem_[i] = 1;
             } else if (F.vars[i].addrTaken) {
@@ -1118,9 +1119,26 @@ private:
             result = Local(g.result->size);
             in.args.push_back(R(result));
         }
+        std::size_t first = 0;
+        if (g.methodOf >= 0) {
+            // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
+            const Expr& recv = *e.kids[0]->kids[0];
+            Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
+            if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
+                int copy = Local(g.params[0]->size);
+                Copy(R(copy), v, g.params[0]->size);
+                v = R(copy);
+            }
+            in.args.push_back(v);
+            first = 1;
+        }
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const Expr& arg = *e.kids[i];
-            const Type* pt = g.params[i - 1];
+            const Type* pt = g.params[first + i - 1];
+            if (g.modes[first + i - 1] == ParamMode::Ref) {  // the caller's storage itself
+                in.args.push_back(Address(arg));
+                continue;
+            }
             Operand v = Value(arg);
             if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the

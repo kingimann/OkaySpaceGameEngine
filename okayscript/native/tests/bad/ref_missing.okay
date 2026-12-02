@@ -1,0 +1,8 @@
+module m
+
+void Inc(ref i32 n) { n++ }
+
+void main() {
+    i32 a = 1
+    Inc(a)
+}

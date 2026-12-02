@@ -57,6 +57,138 @@ void StartPos(const Expr& e, int& line, int& col) {
     Fail(code, line, col, msg);
 }
 
+// ---- copies of declarations, for the instances of generics (each instance is checked and annotated on its own copy)
+std::unique_ptr<TypeRef> CloneType(const TypeRef* t);
+std::unique_ptr<Expr> CloneExpr(const Expr* e);
+std::unique_ptr<Stmt> CloneStmt(const Stmt* s);
+
+std::vector<std::unique_ptr<TypeRef>> CloneTypes(const std::vector<std::unique_ptr<TypeRef>>& v) {
+    std::vector<std::unique_ptr<TypeRef>> out;
+    for (const auto& t : v) out.push_back(CloneType(t.get()));
+    return out;
+}
+std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
+    if (!t) return nullptr;
+    auto c = std::make_unique<TypeRef>();
+    c->kind = t->kind;
+    c->name = t->name;
+    c->elem = CloneType(t->elem.get());
+    c->size = CloneExpr(t->size.get());
+    c->args = CloneTypes(t->args);
+    c->line = t->line;
+    c->col = t->col;
+    return c;
+}
+std::unique_ptr<Expr> CloneExpr(const Expr* e) {
+    if (!e) return nullptr;
+    auto c = std::make_unique<Expr>();
+    c->kind = e->kind;
+    c->line = e->line;
+    c->col = e->col;
+    c->text = e->text;
+    c->op = e->op;
+    c->boolValue = e->boolValue;
+    if (e->kind == ExprKind::Char) c->value = e->value;  // the parser's code point
+    for (const auto& k : e->kids) c->kids.push_back(CloneExpr(k.get()));
+    c->fieldNames = e->fieldNames;
+    c->fieldLines = e->fieldLines;
+    c->fieldCols = e->fieldCols;
+    c->type = CloneType(e->type.get());
+    c->parens = e->parens;
+    c->refArg = e->refArg;
+    c->ownArg = e->ownArg;
+    c->typeArgs = CloneTypes(e->typeArgs);
+    c->qual = e->qual;
+    return c;
+}
+Pattern ClonePattern(const Pattern& p) {
+    Pattern c;
+    c.kind = p.kind;
+    c.name = p.name;
+    c.literal = CloneExpr(p.literal.get());
+    for (const Pattern& s : p.subs) c.subs.push_back(ClonePattern(s));
+    c.hasParens = p.hasParens;
+    c.line = p.line;
+    c.col = p.col;
+    return c;
+}
+std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
+    if (!s) return nullptr;
+    auto c = std::make_unique<Stmt>();
+    c->kind = s->kind;
+    c->line = s->line;
+    c->col = s->col;
+    for (const auto& b : s->body) c->body.push_back(CloneStmt(b.get()));
+    c->name = s->name;
+    c->nameLine = s->nameLine;
+    c->nameCol = s->nameCol;
+    c->declType = CloneType(s->declType.get());
+    c->expr = CloneExpr(s->expr.get());
+    c->target = CloneExpr(s->target.get());
+    c->op = s->op;
+    c->thenS = CloneStmt(s->thenS.get());
+    c->elseS = CloneStmt(s->elseS.get());
+    c->loop = CloneStmt(s->loop.get());
+    c->init = CloneStmt(s->init.get());
+    c->step = CloneStmt(s->step.get());
+    c->opLine = s->opLine;
+    c->opCol = s->opCol;
+    c->idxName = s->idxName;
+    c->idxLine = s->idxLine;
+    c->idxCol = s->idxCol;
+    for (const auto& cv : s->caseValues) {
+        std::vector<std::unique_ptr<Expr>> vs;
+        for (const auto& v : cv) vs.push_back(CloneExpr(v.get()));
+        c->caseValues.push_back(std::move(vs));
+    }
+    c->caseLines = s->caseLines;
+    c->caseCols = s->caseCols;
+    for (const MatchArm& a : s->arms) {
+        MatchArm m;
+        m.pattern = ClonePattern(a.pattern);
+        m.guard = CloneExpr(a.guard.get());
+        m.body = CloneStmt(a.body.get());
+        m.line = a.line;
+        m.col = a.col;
+        c->arms.push_back(std::move(m));
+    }
+    return c;
+}
+FuncDecl CloneFunc(const FuncDecl& f) {
+    FuncDecl c;
+    c.name = f.name;
+    c.line = f.line;
+    c.col = f.col;
+    c.isPublic = f.isPublic;
+    c.isUnsafe = f.isUnsafe;
+    c.result = CloneType(f.result.get());
+    for (const Param& p : f.params) {
+        Param q;
+        q.type = CloneType(p.type.get());
+        q.name = p.name;
+        q.line = p.line;
+        q.col = p.col;
+        q.mode = p.mode;
+        c.params.push_back(std::move(q));
+    }
+    c.body = CloneStmt(f.body.get());
+    c.isMethod = f.isMethod;
+    c.thisMode = f.thisMode;
+    return c;  // type parameters are not copied: an instance has none
+}
+std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
+    std::vector<FieldDecl> out;
+    for (const FieldDecl& f : v) {
+        FieldDecl c;
+        c.type = CloneType(f.type.get());
+        c.name = f.name;
+        c.line = f.line;
+        c.col = f.col;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 // Linux x86-64 system call numbers std.arch.linux_x64 names (the kernel's documented x86-64 system call table).
 const std::map<std::string, int>& SyscallNumbers() {
     static const std::map<std::string, int> n = {{"READ", 0},    {"WRITE", 1},   {"OPEN", 2},       {"CLOSE", 3},
@@ -70,6 +202,7 @@ struct ModScope {
     int file = 0;
     std::map<std::string, int> funcs;
     std::map<std::string, int> structs;
+    std::map<std::string, int> enums;            // name -> index into Program::enums
     std::map<std::string, int> consts;           // name -> index into Program::consts
     std::map<std::string, int> globals;          // name -> index into Program::globals
     std::map<std::string, std::string> imports;  // alias -> module path
@@ -107,8 +240,10 @@ public:
         }
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
-            InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
-        for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+            if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.funcs.size(); ++i)
+            if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+        signaturesDone = true;
         // The prelude's print helpers and the panic function.
         ModScope& core = mods[1];
         for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
@@ -125,7 +260,9 @@ public:
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
-        for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Body(P.funcs[i]); });
+        // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
+        for (std::size_t i = 0; i < P.funcs.size(); ++i)
+            if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { InInstance(P.funcs[i], [&] { Body(P.funcs[i]); }); });
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
         if (it == mods[0].funcs.end()) Fail("OS2014", prog.line, prog.col, "no `main` function");
@@ -156,6 +293,10 @@ private:
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
+    bool signaturesDone = false;
+    std::set<std::string> symbols;
+    // The type parameters of the generic instance being worked on (its struct's, enum's or function's), or null.
+    const std::map<std::string, const Type*>* bind = nullptr;
 
     // The function being checked.
     FuncInfo* fn = nullptr;
@@ -363,14 +504,18 @@ private:
             si.name = sd.name;
             si.module = ms.name;
             si.decl = &sd;
+            si.isGeneric = !sd.typeParams.empty();
             auto t = std::make_unique<Type>();
             t->kind = Type::Kind::Struct;
             t->name = sd.name;
             t->structId = static_cast<int>(P.structs.size());
             si.type = t.get();
             P.typeStore.push_back(std::move(t));
-            ms.structs[sd.name] = static_cast<int>(P.structs.size());
+            int id = static_cast<int>(P.structs.size());
+            ms.structs[sd.name] = id;
             P.structs.push_back(std::move(si));
+            if (!sd.typeParams.empty()) continue;  // a template: its instances get the methods
+            for (const FuncDecl& md : sd.methods) DeclareMethod(id, md, ms);
         }
         for (const FuncDecl& fd : file.funcs) {
             auto dup = ms.funcs.find(fd.name);
@@ -380,11 +525,14 @@ private:
                          std::to_string(P.funcs[static_cast<std::size_t>(dup->second)].decl->line) + ")");
             FuncInfo fi;
             fi.name = fd.name;
+            fi.display = fd.name;
             fi.module = ms.name;
             fi.file = ms.file;
             fi.decl = &fd;
             fi.isUnsafe = fd.isUnsafe;
+            fi.isGeneric = !fd.typeParams.empty();
             fi.symbol = (ms.file == 0 && fd.name == "main") ? "main" : ms.name + "." + fd.name;
+            symbols.insert(fi.symbol);
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());
             P.funcs.push_back(std::move(fi));
         }
@@ -418,6 +566,45 @@ private:
         }
     }
 
+    // A method of struct `sid` (a non-generic struct, or an instance of a generic one): a function whose first
+    // parameter is `this`, named "Struct.Method" in messages and "module.Struct.Method" in the executable.
+    int DeclareMethod(int sid, const FuncDecl& md, const ModScope& ms) {
+        StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        auto dup = si.methods.find(md.name);
+        if (dup != si.methods.end())
+            Fail("OS2004", md.line, md.col,
+                 "`" + md.name + "` is already defined in " + si.name + " (line " +
+                     std::to_string(P.funcs[static_cast<std::size_t>(dup->second)].decl->line) + ")");
+        for (const FieldDecl& fd : si.decl->fields)
+            if (fd.name == md.name)
+                Fail("OS2004", md.line, md.col, "`" + md.name + "` is already a field of " + si.name + " (line " +
+                                                    std::to_string(fd.line) + ")");
+        if (md.name == "Cleanup" && (md.thisMode != ParamMode::Ref || !md.params.empty() || md.result))
+            Fail("OS2046", md.line, md.col, "a Cleanup method is written `void Cleanup(ref this)`");
+        FuncInfo fi;
+        fi.name = md.name;
+        fi.display = si.name + "." + md.name;
+        fi.module = ms.name;
+        fi.file = ms.file;
+        fi.decl = &md;
+        fi.isUnsafe = md.isUnsafe;
+        fi.methodOf = sid;
+        fi.tbind = si.tbind;
+        fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
+        int idx = static_cast<int>(P.funcs.size());
+        si.methods[md.name] = idx;
+        P.funcs.push_back(std::move(fi));
+        if (signaturesDone) InFile(ms.file, [&] { Signature(P.funcs[static_cast<std::size_t>(idx)]); });
+        return idx;
+    }
+    // Instances of generics are named after their type arguments, which can repeat across modules (two `Vec2`s): a
+    // symbol is made unique with a number.
+    std::string UniqueSymbol(const std::string& want) {
+        std::string s = want;
+        for (int n = 2; !symbols.insert(s).second; ++n) s = want + "#" + std::to_string(n);
+        return s;
+    }
+
     // Everything the checker keeps while it works on one function, so a module-level constant can be worked out in
     // the middle of another function's body without seeing its names.
     struct Context {
@@ -428,8 +615,9 @@ private:
         int unsafeDepth;
         std::vector<ConstInfo> localConsts;
         std::vector<LoopCtx> loops;
+        const std::map<std::string, const Type*>* bind;
     };
-    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops}; }
+    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops, bind}; }
     void RestoreContext(Context& c) {
         fn = c.fn;
         mod = c.mod;
@@ -438,6 +626,7 @@ private:
         unsafeDepth = c.unsafeDepth;
         localConsts = std::move(c.localConsts);
         loops = std::move(c.loops);
+        bind = c.bind;
     }
     void EnterModule(const std::string& module) {
         fn = nullptr;
@@ -447,6 +636,25 @@ private:
         unsafeDepth = 0;
         localConsts.clear();
         loops.clear();
+        bind = nullptr;
+    }
+    // A mistake inside an instance of a generic says which instance and where it was first used.
+    template <class Fn>
+    void InInstance(const FuncInfo& f, Fn run) {
+        if (f.usedAt.empty()) {
+            run();
+            return;
+        }
+        try {
+            run();
+        } catch (CompileError& e) {
+            if (std::string(e.what()).find(" (in ") == std::string::npos) {
+                CompileError again(e.code, e.line, e.col, std::string(e.what()) + " (in " + f.display + ", used at " + f.usedAt + ")");
+                again.file = e.file;
+                throw again;
+            }
+            throw;
+        }
     }
 
     void EnsureConst(int idx) {
@@ -672,6 +880,31 @@ private:
 
     void Signature(FuncInfo& f) {
         const ModScope& ms = ScopeOf(f.module);
+        const auto* savedBind = bind;
+        bind = f.tbind.empty() ? nullptr : &f.tbind;
+        struct Restore {
+            const std::map<std::string, const Type*>*& b;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { b = v; }
+        } restore{bind, savedBind};
+        f.params.clear();
+        f.vars.clear();
+        f.modes.clear();
+        if (f.methodOf >= 0) {
+            // `this`: the struct the method is called on (passed by its address unless the method takes it with `own`)
+            const StructInfo& si = P.structs[static_cast<std::size_t>(f.methodOf)];
+            f.params.push_back(si.type);
+            f.modes.push_back(f.decl->thisMode);
+            VarInfo v;
+            v.name = "this";
+            v.type = si.type;
+            v.isParam = true;
+            v.mode = f.decl->thisMode;
+            v.isRef = f.decl->thisMode == ParamMode::Ref;
+            v.borrowed = f.decl->thisMode != ParamMode::Own;
+            v.line = f.decl->line;
+            f.vars.push_back(v);
+        }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
         if (ContainsSlice(f.result))
             Fail("OS2011", f.decl->result->line, f.decl->result->col,
@@ -682,13 +915,23 @@ private:
                 Fail("OS2004", p.line, p.col, "parameter `" + p.name + "` is already defined");
             if (ms.consts.count(p.name) || ms.globals.count(p.name))
                 Fail("OS2004", p.line, p.col, "`" + p.name + "` is already defined at the top of the module");
+            if (f.methodOf >= 0) {
+                for (const FieldDecl& fi : P.structs[static_cast<std::size_t>(f.methodOf)].decl->fields)
+                    if (fi.name == p.name)
+                        Fail("OS2004", p.line, p.col, "`" + p.name + "` is already a field of " +
+                                                          P.structs[static_cast<std::size_t>(f.methodOf)].name);
+            }
             const Type* t = Resolve(*p.type, ms);
             f.params.push_back(t);
+            f.modes.push_back(p.mode);
             VarInfo v;
             v.name = p.name;
             v.type = t;
             v.isParam = true;
             v.line = p.line;
+            v.mode = p.mode;
+            v.isRef = p.mode == ParamMode::Ref;
+            v.borrowed = p.mode != ParamMode::Own;
             f.vars.push_back(v);
         }
     }
@@ -697,6 +940,7 @@ private:
     void Body(FuncInfo& f) {
         fn = &f;
         mod = &ScopeOf(f.module);
+        bind = f.tbind.empty() ? nullptr : &f.tbind;
         scopes.assign(1, {});
         flow = Flow{};
         flow.set.assign(f.vars.size(), 1);
@@ -706,8 +950,9 @@ private:
         loops.clear();
         BlockStmts(*f.decl->body);
         if (!flow.dead && f.result != voidT)
-            Fail("OS2008", f.decl->line, f.decl->col, "`" + f.name + "` can reach its end without returning a value");
+            Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
         fn = nullptr;
+        bind = nullptr;
     }
 
     int Lookup(const std::string& name) const {
@@ -728,8 +973,31 @@ private:
         else if (raw <= -2) prev = localConsts[static_cast<std::size_t>(-2 - raw)].line;
         else if (mod->consts.count(name)) prev = P.consts[static_cast<std::size_t>(mod->consts.at(name))].decl->line;
         else if (mod->globals.count(name)) prev = P.globals[static_cast<std::size_t>(mod->globals.at(name))].decl->line;
+        else if (const FieldDecl* fd = ThisField(name))
+            Fail("OS2004", line, col, "`" + name + "` is already a field of " + P.structs[static_cast<std::size_t>(fn->methodOf)].name +
+                                          " (line " + std::to_string(fd->line) + ")");
         else return;
         Fail("OS2004", line, col, "`" + name + "` is already defined (line " + std::to_string(prev) + ")");
+    }
+    // Inside a method, the field `name` of the struct it belongs to, or null.
+    const FieldDecl* ThisField(const std::string& name) const {
+        if (!fn || fn->methodOf < 0) return nullptr;
+        for (const FieldDecl& fd : P.structs[static_cast<std::size_t>(fn->methodOf)].decl->fields)
+            if (fd.name == name) return &fd;
+        return nullptr;
+    }
+    // Inside a method a field is named on its own (`x` for `this.x`): turn the name into that field access.
+    bool ToThisField(Expr& e) {
+        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || !ThisField(e.text)) return false;
+        auto self = std::make_unique<Expr>();
+        self->kind = ExprKind::Name;
+        self->text = "this";
+        self->line = e.line;
+        self->col = e.col;
+        e.kind = ExprKind::Field;
+        e.kids.clear();
+        e.kids.push_back(std::move(self));
+        return true;
     }
     int NewVar(const std::string& name, const Type* t, int line, bool readOnly) {
         VarInfo v;
@@ -987,6 +1255,7 @@ private:
     // The left side of an assignment: a variable (not a parameter, a `foreach` item or a constant), a field or an array
     // element of one, *p, p[i], or an element of a slice.
     const Type* Target(Expr& e, bool plain) {
+        ToThisField(e);
         if (e.kind == ExprKind::Field && IsModuleAlias(*e.kids[0])) ResolveQualified(e);
         if (e.kind == ExprKind::Name && !e.qual.empty()) {
             if (ScopeOf(e.qual).consts.count(e.text))
@@ -1010,6 +1279,12 @@ private:
         if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*")))
             FailAt("OS2019", e, "this cannot be assigned to");
         const Type* t = Check(e, nullptr);
+        Changeable(e);
+        return t;
+    }
+    // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a
+    // field or array element of one, *p, p[i], or an element of a slice. The root variable's index, or -1.
+    int Changeable(const Expr& e) {
         if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a str cannot be changed: it is read-only");
         const Expr* root = &e;
         for (;;) {
@@ -1025,12 +1300,19 @@ private:
         if (!(root->kind == ExprKind::Name || root->kind == ExprKind::Index ||
               (root->kind == ExprKind::Unary && root->op == "*")))
             FailAt("OS2019", e, "this cannot be assigned to");
-        if (root->kind == ExprKind::Name && root->var >= 0)
+        if (root->kind == ExprKind::Name && root->var >= 0) {
             ReadOnlyCheck(fn->vars[static_cast<std::size_t>(root->var)], root->line, root->col);
-        return t;
+            return root->var;
+        }
+        if (root->kind == ExprKind::Name && root->isConst)
+            FailAt("OS2022", *root, "`" + root->text + "` is a constant: it cannot be changed");
+        return -1;
     }
     void ReadOnlyCheck(const VarInfo& vi, int line, int col) {
-        if (vi.isParam) Fail("OS2006", line, col, "`" + vi.name + "` is a parameter: it can be read, not changed");
+        if (vi.isParam && vi.mode == ParamMode::Read && vi.name == "this")
+            Fail("OS2006", line, col, "this method borrows `this` to read: write `ref this` to change it");
+        if (vi.isParam && vi.mode == ParamMode::Read)
+            Fail("OS2006", line, col, "`" + vi.name + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)");
         if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
     }
 
@@ -1431,6 +1713,7 @@ private:
         case ExprKind::Name: {
             if (!e.qual.empty()) return QualifiedName(e);
             int v = Lookup(e.text);
+            if (v == -1 && ToThisField(e)) return CheckInner(e, want);
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
                 e.isConst = true;
@@ -1703,6 +1986,17 @@ private:
     const Type* Call(Expr& e) {
         Expr& callee = *e.kids[0];
         std::size_t nargs = e.kids.size() - 1;
+        if (callee.kind == ExprKind::Name && fn && fn->methodOf >= 0 && Lookup(callee.text) == -1 &&
+            P.structs[static_cast<std::size_t>(fn->methodOf)].methods.count(callee.text)) {
+            // inside a method, another method of the same struct is called on its own: `Other()` is `this.Other()`
+            auto self = std::make_unique<Expr>();
+            self->kind = ExprKind::Name;
+            self->text = "this";
+            self->line = callee.line;
+            self->col = callee.col;
+            callee.kind = ExprKind::Field;
+            callee.kids.push_back(std::move(self));
+        }
         if (callee.kind == ExprKind::Name) {
             const std::string& name = callee.text;
             if (Lookup(name) >= 0) Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
@@ -1782,9 +2076,140 @@ private:
             e.builtin = member == "Length" ? kStrLength : kStrData;
             return member == "Length" ? u64 : PtrTo(u8);
         }
-        if (bt->kind == Type::Kind::Struct)
-            Fail("OS2011", callee.line, callee.col, "methods are not in the language yet (stage 4)");
+        if (bt->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+            auto m = si.methods.find(member);
+            if (m == si.methods.end()) Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
+            if (member == "Cleanup")
+                Fail("OS2045", callee.line, callee.col,
+                     "Cleanup runs by itself when the owner of the value ends; it is not called by hand");
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
+            if (g.isUnsafe && unsafeDepth == 0)
+                Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
+            if (nargs + 1 != g.params.size())
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + g.display + "` takes " + Plural(g.params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+            ParamMode mode = g.modes[0];
+            if (mode == ParamMode::Ref) {
+                // `ref this`: the method changes the value it is called on, so that must be changeable storage (or a
+                // new value, which is changed and then cleaned up)
+                if (!IsTemporary(base)) {
+                    int root = Changeable(base);
+                    if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                }
+            }
+            e.thisMode = static_cast<int>(mode);
+            Args(e, g, 1, callee);
+            Consume(base, mode == ParamMode::Own);
+            ExclusiveCheck(e, mode == ParamMode::Ref ? &base : nullptr);
+            e.callee = m->second;
+            return g.result;
+        }
         Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
+    }
+
+    // How a checked value is used (design note 3.1 rules 1 and 2): `move` when it goes to a new owner (a variable,
+    // an `own` parameter, a field of a new struct, a result), else it is only lent. Filled in with ownership below.
+    void Consume(Expr& e, bool move) {
+        (void)e;
+        (void)move;
+    }
+
+    static bool IsTemporary(const Expr& e) {
+        return e.kind == ExprKind::Call || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit;
+    }
+
+    // The arguments of a call of `g`, from its parameter `first` on (1 for a method: 0 is `this`): their modes, types,
+    // and what moves.
+    void Args(Expr& e, const FuncInfo& g, std::size_t first, const Expr& callee) {
+        std::size_t nargs = e.kids.size() - 1;
+        for (std::size_t i = 0; i < nargs; ++i) {
+            Expr& arg = *e.kids[i + 1];
+            const Type* pt = g.params[first + i];
+            ParamMode mode = g.modes[first + i];
+            if (mode == ParamMode::Ref) {
+                if (!arg.refArg)
+                    FailAt("OS2048", arg, "`" + g.display + "` changes this argument: write `ref` before it");
+                const Type* at = Check(arg, nullptr);
+                if (at != pt)
+                    FailAt("OS2002", arg, "expected " + pt->name + ", found " + at->name +
+                                              " (a `ref` argument has exactly the parameter's type)");
+                if (!IsTemporary(arg)) {
+                    int root = Changeable(arg);
+                    if (root >= 0 && arg.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                }
+                continue;
+            }
+            if (arg.refArg) FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `ref`: leave `ref` out");
+            if (arg.ownArg && mode != ParamMode::Own)
+                FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `own`: leave `own` out");
+            Require(arg, Check(arg, pt), pt);
+            Consume(arg, mode == ParamMode::Own);
+        }
+        (void)callee;
+    }
+
+    // Design note 3.1 rule 5: while a value is lent to be changed (`ref`), nothing else in the same call may use it.
+    static void Roots(const Expr& e, std::vector<int>& out) {
+        if (e.kind == ExprKind::Name && e.var >= 0) out.push_back(e.var);
+        for (const auto& k : e.kids)
+            if (k) Roots(*k, out);
+    }
+    static int RootVar(const Expr* e) {
+        while (e && (e->kind == ExprKind::Field || (e->kind == ExprKind::Index && e->kids[0]->ty &&
+                                                    e->kids[0]->ty->kind == Type::Kind::Array)))
+            e = e->kids[0].get();
+        return e && e->kind == ExprKind::Name ? e->var : -1;
+    }
+    // The path from the root variable: field names and constant indexes ("" for an index not known while compiling).
+    static int Path(const Expr* e, std::vector<std::string>& out) {
+        std::vector<std::string> rev;
+        while (e && (e->kind == ExprKind::Field || (e->kind == ExprKind::Index && e->kids[0]->ty &&
+                                                    e->kids[0]->ty->kind == Type::Kind::Array))) {
+            if (e->kind == ExprKind::Field) rev.push_back("." + e->text);
+            else rev.push_back(e->kids[1]->isConst ? "[" + Dec(e->kids[1]->value) + "]" : "");
+            e = e->kids[0].get();
+        }
+        out.assign(rev.rbegin(), rev.rend());
+        return e && e->kind == ExprKind::Name ? e->var : -1;
+    }
+    static bool Overlap(const Expr* a, const Expr* b) {
+        std::vector<std::string> pa, pb;
+        int ra = Path(a, pa), rb = Path(b, pb);
+        if (ra < 0 || ra != rb) return false;
+        for (std::size_t i = 0; i < pa.size() && i < pb.size(); ++i)
+            if (!pa[i].empty() && !pb[i].empty() && pa[i] != pb[i]) return false;
+        return true;
+    }
+    void ExclusiveCheck(const Expr& call, const Expr* refThis) {
+        std::vector<std::pair<int, const Expr*>> lent;
+        if (refThis) lent.push_back({RootVar(refThis), refThis});
+        for (std::size_t i = 1; i < call.kids.size(); ++i)
+            if (call.kids[i]->refArg) lent.push_back({RootVar(call.kids[i].get()), call.kids[i].get()});
+        for (const auto& l : lent) {
+            if (l.first < 0) continue;
+            std::vector<const Expr*> others;
+            if (refThis && l.second != refThis) others.push_back(refThis);
+            if (call.kids[0]->kind == ExprKind::Field && !refThis && call.thisMode >= 0) others.push_back(call.kids[0]->kids[0].get());
+            for (std::size_t i = 1; i < call.kids.size(); ++i)
+                if (call.kids[i].get() != l.second) others.push_back(call.kids[i].get());
+            for (const Expr* o : others) {
+                if (o->refArg || o == refThis) {
+                    // two things lent to be changed: a conflict unless they are different parts of the value
+                    // (different fields, or array elements at different constant indexes)
+                    if (Overlap(l.second, o))
+                        FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(l.first)].name +
+                                                 "` is lent to be changed twice in this call");
+                    continue;
+                }
+                std::vector<int> used;
+                Roots(*o, used);
+                for (int u : used)
+                    if (u == l.first)
+                        FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(u)].name +
+                                                 "` is lent to be changed in this call, so it cannot be used again in it");
+            }
+        }
     }
 
     // A call of the function with index `idx` in the program: unsafe, argument count and argument types.
@@ -1796,7 +2221,8 @@ private:
         if (nargs != g.params.size())
             Fail("OS2005", callee.line, callee.col,
                  "`" + name + "` takes " + Plural(g.params.size(), "argument") + ", got " + std::to_string(nargs));
-        for (std::size_t i = 0; i < nargs; ++i) Require(*e.kids[i + 1], Check(*e.kids[i + 1], g.params[i]), g.params[i]);
+        Args(e, g, 0, callee);
+        ExclusiveCheck(e, nullptr);
         e.callee = idx;
         return g.result;
     }

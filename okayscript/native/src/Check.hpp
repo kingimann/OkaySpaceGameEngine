@@ -9,6 +9,7 @@
 // then it moves there unchanged in behaviour (only its includes change).
 #include "ModuleAst.hpp"
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -21,14 +22,17 @@ namespace native {
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
     const Type* elem = nullptr;  // Ptr, Array, Slice
     long long count = 0;         // Array: the number of elements
     int structId = -1;           // Struct
-    std::string name;            // as messages print it: i32, ptr<u8>, Vec2
+    int enumId = -1;             // Enum
+    bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
+    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>
+    mutable int cleanup = -1;    // worked out on first use: 1 when the value owns something (design note 3.1 rule 1)
 
     bool IsInt() const { return kind == Kind::Int; }
     bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
@@ -36,8 +40,10 @@ struct Type {
     // Kept in memory and handled by address (copied as bytes): structs, arrays, and str and slices (a pointer and a
     // length, 16 bytes).
     bool IsAggregate() const {
-        return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice;
+        return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice ||
+               (kind == Kind::Enum && payload);
     }
+    bool IsPlainEnum() const { return kind == Kind::Enum && !payload; }  // a number with names: held like an integer
 };
 
 struct FieldInfo {
@@ -53,6 +59,38 @@ struct StructInfo {
     Type* type = nullptr;
     std::vector<FieldInfo> fields;
     int state = 0;  // 0 not laid out, 1 in progress, 2 done
+    std::map<std::string, int> methods;  // name -> index into Program::funcs
+    // Generics (design note 2.2): a generic struct is a template (isGeneric) that is never laid out; each distinct
+    // list of type arguments makes one instance with its own copy of the declaration (ownDecl).
+    bool isGeneric = false;
+    int templ = -1;                          // an instance: the template's index
+    std::vector<const Type*> targs;          // an instance: its type arguments
+    std::map<std::string, const Type*> tbind;  // an instance: type parameter name -> type argument
+    std::shared_ptr<StructDecl> ownDecl;
+};
+
+struct VariantInfo {
+    std::string name;
+    const VariantDecl* decl = nullptr;
+    std::vector<FieldInfo> fields;  // the case's data; offsets count from the start of the enum value
+    __int128 value = 0;             // the tag
+};
+
+// An enum (design note 2.1): a plain enum is a number (its tag type); one with data is a tag followed by the largest
+// case's data, kept in memory like a struct.
+struct EnumInfo {
+    std::string name;
+    std::string module;
+    const EnumDecl* decl = nullptr;
+    Type* type = nullptr;
+    const Type* tagType = nullptr;
+    std::vector<VariantInfo> variants;
+    int state = 0;
+    bool isGeneric = false;
+    int templ = -1;
+    std::vector<const Type*> targs;
+    std::map<std::string, const Type*> tbind;
+    std::shared_ptr<EnumDecl> ownDecl;
 };
 
 struct VarInfo {
@@ -62,6 +100,9 @@ struct VarInfo {
     bool addrTaken = false;  // `&x` somewhere: kept in memory, not in a register
     bool readOnly = false;   // a `foreach` item or index: it can be read, not changed
     int line = 0;
+    ParamMode mode = ParamMode::Read;  // a parameter: how it was passed
+    bool isRef = false;      // holds the address of the value, not the value: `ref` parameters, `match` names
+    bool borrowed = false;   // may not be moved out of: parameters without `own`, `foreach` items, `match` names
 };
 
 struct FuncInfo {
@@ -74,6 +115,15 @@ struct FuncInfo {
     std::vector<const Type*> params;
     std::vector<VarInfo> vars;  // parameters first, in order
     bool isUnsafe = false;
+    std::vector<ParamMode> modes;  // per parameter
+    int methodOf = -1;             // a method: the struct's index (params[0] is `this`)
+    std::string display;           // as messages print it: f, Vec2.Length, Max<i32>
+    // Generics: a generic function is a template that is never checked or lowered itself; each distinct list of type
+    // arguments makes one instance with its own copy of the declaration, checked and lowered like any function.
+    bool isGeneric = false;
+    std::map<std::string, const Type*> tbind;
+    std::shared_ptr<FuncDecl> ownDecl;
+    std::string usedAt;            // an instance: "file:line:col" of the first use (for messages)
 };
 
 // A module-level `const` (its value is known while compiling) or variable.
@@ -116,14 +166,26 @@ enum Builtin {
     kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
     kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): std.core helpers
     kStrEq = 8,                                  // a == b and a != b on strs (std.core's StrEq)
-    kSyscall0 = 10
-};  // kSyscall0 + n: SyscallN  // kSyscall0 + n: SyscallN
+    kSyscall0 = 10,                              // kSyscall0 + n: SyscallN
+    // Stage 4 and 5 (design note section 22)
+    kMake = 20,         // `T()` or `T(args)`: a struct's zero value, then its Init method when it has one
+    kEnumMake = 21,     // `E.Case(..)` or `E.Case`: an enum value with data (Expr::variant)
+    kSizeOf = 22,       // SizeOf<T>(): the bytes a T takes, a u64 constant
+    kCleanupAt = 23,    // CleanupAt(p): in `unsafe`, run the cleanup of the value p points at
+    kNeedsCleanup = 24, // NeedsCleanup<T>(): a bool constant
+    kHash = 25,         // Hash(x): a u64 from an integer, bool, char or str (std.core's HashU64 / HashStr)
+    kPanic = 26,        // panic("message"): the message must be a literal
+    kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
+    kWrapAdd = 30, kWrapSub = 31, kWrapMul = 32,  // x.WrappingAdd(y) ...: two's complement, never a panic
+};
 
 struct Program {
     std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, [1] the prelude std.core, then imported modules
     std::vector<std::unique_ptr<Type>> typeStore;
-    std::vector<StructInfo> structs;
-    std::vector<FuncInfo> funcs;
+    // deques: instances of generics are added while other entries are being worked on, so references must stay valid
+    std::deque<StructInfo> structs;
+    std::deque<EnumInfo> enums;
+    std::deque<FuncInfo> funcs;
     std::vector<ConstInfo> consts;
     std::vector<GlobalInfo> globals;
     int mainFunc = -1;

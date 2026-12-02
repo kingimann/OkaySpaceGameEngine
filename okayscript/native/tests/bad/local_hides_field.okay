@@ -1,0 +1,12 @@
+module m
+
+struct P {
+    i32 x
+    i32 F() {
+        i32 x = 2
+        return x
+    }
+}
+
+void main() {
+}

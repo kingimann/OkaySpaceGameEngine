@@ -1,0 +1,13 @@
+module m
+
+struct P {
+    i32 x
+    void Bump(ref this) { x++ }
+}
+
+void Use(P p) {
+    p.Bump()
+}
+
+void main() {
+}

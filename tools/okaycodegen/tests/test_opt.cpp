@@ -658,6 +658,25 @@ void inlineTests() {
         optimizeModule(m);
         check("variadic not inlined", countOp(*find(m, "main"), Op::Call) == 1, text(m));
     }
+    {  // an inline (weak) function that reaches file-local data is not inlined elsewhere: the linker keeps one copy of it,
+       // and that copy must stay the only way to the data (a static local of an inline function)
+        Module m;
+        Global g;
+        g.name = ".Ls0_n";
+        g.size = 4;
+        g.bytes.assign(4, 0);
+        m.globals.push_back(g);
+        Function counter = func("Counter", 0, {block("entry", {leaSym(0, ".Ls0_n"), ret(v(0))})});
+        counter.weakSym = true;
+        m.funcs.push_back(counter);
+        m.funcs.push_back(func("other", 0, {block("entry", {call("Counter", 0, {}), ret(v(0))})}));
+        optimizeModule(m);
+        check("weak function with local data not inlined", countOp(*find(m, "other"), Op::Call) == 1, text(m));
+        m.funcs[0].weakSym = false;  // the same function, not weak: inlined
+        m.funcs[1] = func("other", 0, {block("entry", {call("Counter", 0, {}), ret(v(0))})});
+        optimizeModule(m);
+        check("strong function with local data inlined", countOp(*find(m, "other"), Op::Call) == 0, text(m));
+    }
     {  // a big callee is not inlined
         std::vector<Inst> body;
         for (int i = 0; i < 80; ++i) body.push_back(op(Op::Add, i + 1, v(i), n(1)));

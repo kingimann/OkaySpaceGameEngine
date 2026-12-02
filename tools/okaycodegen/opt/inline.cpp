@@ -38,7 +38,20 @@ bool refusedName(const std::string& n) {
     return n.find("frame_address") != std::string::npos || n.find("return_address") != std::string::npos;
 }
 
-bool candidate(const Function& f) {
+// A function that every file may define (weakSym: an inline function, a template) is kept once by the linker, so its
+// copy here may be the one that runs for the whole program. Its static locals and other file-local writable data are
+// then one object only because they are reached through that one copy; inlining it elsewhere would make a second.
+bool reachesLocalData(const Function& f, const std::set<std::string>& localData) {
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if ((in.op == Inst::Op::LeaSym || in.op == Inst::Op::GLoad || in.op == Inst::Op::GStore) &&
+                localData.count(in.func))
+                return true;
+    return false;
+}
+
+bool candidate(const Function& f, const std::set<std::string>& localData) {
+    if (f.weakSym && reachesLocalData(f, localData)) return false;
     if (!understood(f) || f.varIntNamed >= 0 || !f.fpParams.empty() || f.params > kMaxRegsPassed) return false;
     if (f.blocks.size() > static_cast<std::size_t>(kMaxCalleeBlocks)) return false;
     int size = 0;
@@ -160,9 +173,12 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
 }  // namespace
 
 void inlineCalls(Module& m) {
+    std::set<std::string> localData;  // writable data with a name only this file sees (the object-file writer's rule)
+    for (const Global& g : m.globals)
+        if (!g.rodata && (g.localSym || (!g.name.empty() && g.name[0] == '.'))) localData.insert(g.name);
     std::map<std::string, Function> body;  // the callees as they are when the pass starts
     for (const Function& f : m.funcs)
-        if (candidate(f)) body.emplace(f.name, f);
+        if (candidate(f, localData)) body.emplace(f.name, f);
     if (body.empty()) return;
     for (Function& caller : m.funcs) {
         if (!understood(caller)) continue;

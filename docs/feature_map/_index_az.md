@@ -3206,6 +3206,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Logging and profiling (1.10)
 - logic link (11.5)
 - Logic links (11.5.2)
+- Logic on a phone (14.9.5)
 - login (17.2, 37.9, 39.11, 42.4)
 - logo (2.9)
 - long command (41.15)

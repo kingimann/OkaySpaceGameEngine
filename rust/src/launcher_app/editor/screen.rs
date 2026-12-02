@@ -1,6 +1,6 @@
 //! The Editor section's drawing: the touch editor over the whole page while a project is open. At the top a plain bar (Back to
 //! the projects, the project's name and whether it is saved, Save when there is unsaved work, Play); the Scene view with the
-//! selected object's buttons floating above it (Duplicate, Delete, Settings, Focus, Drop), a view menu (look from the front,
+//! selected object's buttons floating above it (Logic, Duplicate, Delete, Settings or Drop, Focus), a view menu (look from the front,
 //! the side, the top, or at everything) and a few words when the scene is empty or nothing is picked; at the bottom, in a
 //! thumb's reach, the toolbar of big buttons with words (Add, Objects, Move, Rotate, Size, Undo, More); Objects and Object
 //! Settings as a phone's panel above it or a tablet's side columns; a note with Undo after an add or a delete; the first-time
@@ -115,6 +115,8 @@ fn draw_sym(f: &mut Frame, s: Sym, cx: f32, cy: f32, size: f32, c: Rgba) {
 /// The selected object's floating buttons: what each does, its symbol and its word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ctx {
+    /// The object's Visual Script (logic.rs).
+    Logic,
     Duplicate,
     Delete,
     Settings,
@@ -125,19 +127,20 @@ enum Ctx {
 }
 
 fn ctx_items(split: bool, is_2d: bool) -> Vec<Ctx> {
-    let mut v = vec![Ctx::Duplicate, Ctx::Delete];
+    let mut v = vec![Ctx::Logic, Ctx::Duplicate, Ctx::Delete];
     if !split {
         v.push(Ctx::Settings); // a tablet shows Object Settings all the time
     }
     v.push(Ctx::Focus);
-    if !is_2d {
-        v.push(Ctx::Drop);
+    if !is_2d && split {
+        v.push(Ctx::Drop); // a phone has room for five: Drop to the ground is in More there
     }
     v
 }
 
 fn ctx_face(c: Ctx) -> (Sym, &'static str) {
     match c {
+        Ctx::Logic => (Sym::I(Icon::Sparkle), "Logic"),
         Ctx::Duplicate => (Sym::G(Glyph::Duplicate), "Duplicate"),
         Ctx::Delete => (Sym::I(Icon::Trash), "Delete"),
         Ctx::Settings => (Sym::I(Icon::Gear), "Settings"),
@@ -218,6 +221,9 @@ impl App {
         self.editor.tick(dt);
         self.editor_2d_tick(f); // the photo picker's answer, the animation preview (twod_screen.rs)
         let playing = self.editor.play.is_some();
+        if self.editor.logic.is_some() && !playing {
+            return self.logic_screen(f, x, y, w, h, top); // the selected object's logic (logic.rs)
+        }
         let panel = if playing { Panel::None } else { self.editor.panel };
         let mut lay = layout::layout(x, y, w, h, top, panel);
         if playing {
@@ -557,7 +563,9 @@ impl App {
         if extra.is_some() {
             items.push(Ctx::TwoD);
         }
-        let w = CTX_W * items.len() as f32 + 8.0;
+        // six buttons (Logic and a 2D one) are narrowed to fit a phone's width, not cut off at its edge
+        let cw = CTX_W.min(((v.w - 24.0) / items.len() as f32).max(44.0));
+        let w = cw * items.len() as f32 + 8.0;
         let busy = self.editor.touch.dragging() || self.editor.view_menu || self.editor.twod.paint.is_some(); // not under the view menu or while painting
         let Some(r) = layout::context_bar(sel, v, w, CTX_H + 8.0, 14.0).filter(|_| !busy) else {
             self.editor.ctx_rect = None;
@@ -567,19 +575,19 @@ impl App {
         f.fill_rect(r.x, r.y, r.w, r.h, ON_VIEW, radius::LARGE);
         let mut chosen = None;
         for (i, c) in items.iter().enumerate() {
-            let bx = r.x + 4.0 + CTX_W * i as f32;
-            let hit = k.hit(f, &format!("##ctx{}", i), bx, r.y + 4.0, CTX_W, CTX_H);
+            let bx = r.x + 4.0 + cw * i as f32;
+            let hit = k.hit(f, &format!("##ctx{}", i), bx, r.y + 4.0, cw, CTX_H);
             if hit.held {
-                f.fill_rect(bx + 2.0, r.y + 4.0, CTX_W - 4.0, CTX_H, Rgba::rgba(255, 255, 255, 40), radius::MEDIUM);
+                f.fill_rect(bx + 2.0, r.y + 4.0, cw - 4.0, CTX_H, Rgba::rgba(255, 255, 255, 40), radius::MEDIUM);
             }
             let (sym, word) = match (c, extra) {
                 (Ctx::TwoD, Some((i, w))) => (Sym::I(i), w),
                 _ => ctx_face(*c),
             };
             let ink = if *c == Ctx::Delete { Rgba::rgb(255, 130, 130) } else { ON_VIEW_INK };
-            draw_sym(f, sym, bx + CTX_W * 0.5, r.y + 23.0, 22.0, ink);
+            draw_sym(f, sym, bx + cw * 0.5, r.y + 23.0, 22.0, ink);
             let ww = k.width(f, word, text::CAPTION);
-            f.draw_text(bx + (CTX_W - ww) * 0.5, r.y + 39.0, word, ink, text::CAPTION);
+            f.draw_text(bx + (cw - ww) * 0.5, r.y + 39.0, word, ink, text::CAPTION);
             if hit.pressed {
                 chosen = Some(*c);
             }
@@ -592,6 +600,9 @@ impl App {
 
     fn editor_object_action(&mut self, c: Ctx) {
         match c {
+            Ctx::Logic => {
+                self.editor.logic_open();
+            }
             Ctx::Duplicate => {
                 self.editor.duplicate_selected();
             }
@@ -1077,7 +1088,7 @@ impl App {
         let mut close = false;
         if let Some(name) = self.editor.selected_name() {
             k.section(f, &name, None);
-            let mut acts: Vec<Ctx> = vec![Ctx::Settings, Ctx::Duplicate, Ctx::Focus];
+            let mut acts: Vec<Ctx> = vec![Ctx::Logic, Ctx::Settings, Ctx::Duplicate, Ctx::Focus];
             if !self.editor.is_2d {
                 acts.push(Ctx::Drop);
             }
@@ -1085,6 +1096,7 @@ impl App {
             for a in acts {
                 let (sym, _) = ctx_face(a);
                 let label = match a {
+                    Ctx::Logic => "Logic (what it does in the game)",
                     Ctx::Settings => "Object Settings",
                     Ctx::Duplicate => "Duplicate",
                     Ctx::Focus => "Focus on it",
@@ -1403,9 +1415,13 @@ mod tests {
         );
         // a tablet shows Objects all the time: Redo instead
         assert!(toolbar_items(true).contains(&Bar::Redo) && !toolbar_items(true).contains(&Bar::Objects));
-        assert_eq!(ctx_items(false, false), [Ctx::Duplicate, Ctx::Delete, Ctx::Settings, Ctx::Focus, Ctx::Drop]);
-        assert_eq!(ctx_items(true, true), [Ctx::Duplicate, Ctx::Delete, Ctx::Focus]); // 2D: no ground to drop to
-                                                                                      // five buttons fit across a small phone with a margin
+        assert_eq!(ctx_items(false, false), [Ctx::Logic, Ctx::Duplicate, Ctx::Delete, Ctx::Settings, Ctx::Focus]);
+        assert_eq!(ctx_items(true, false), [Ctx::Logic, Ctx::Duplicate, Ctx::Delete, Ctx::Focus, Ctx::Drop]);
+        assert_eq!(ctx_items(true, true), [Ctx::Logic, Ctx::Duplicate, Ctx::Delete, Ctx::Focus]); // 2D: no ground to drop to
+        for (split, flat) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(ctx_items(split, flat).len() <= 5);
+        }
+        // five buttons fit across a small phone with a margin
         const { assert!(CTX_W * 5.0 + 8.0 <= 375.0 - 16.0) };
     }
 

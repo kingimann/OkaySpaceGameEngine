@@ -13,6 +13,7 @@ pub mod fields;
 pub mod glyph;
 pub mod guide;
 pub mod layout;
+pub mod logic;
 pub mod perf;
 mod screen;
 mod settings;
@@ -275,6 +276,8 @@ pub struct EditorView {
     pub project_menu: Option<ProjectMenu>,
     /// 2D: painting a tile map, the picture and animation panels, the layers list, the photo picker ([`twod`]).
     pub twod: twod::TwoD,
+    /// The selected object's logic (its Visual Script) while it is open over the editor ([`logic`]).
+    pub logic: Option<logic::Logic>,
 }
 
 /// A project's menu on the Create page: which one (its place in the launcher's list, its name and folder), the new name
@@ -855,6 +858,8 @@ impl EditorView {
         for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let (what, arg) = step.split_once(':').unwrap_or((step, ""));
             match what {
+                // the logic editor's steps (logic.rs) while it is open, and `logic` to open it
+                _ if (what == "logic" || self.logic.is_some()) && self.logic_try_step(what, arg) => {}
                 "select" => {
                     let id = self
                         .run("scene.find", &format!("{{\"name\":{}}}", json_string(arg)))

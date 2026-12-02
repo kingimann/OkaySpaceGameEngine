@@ -164,3 +164,91 @@ fn edit_a_project_like_a_finger_would() {
     drop(w);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Logic by touch on the engine: the selected object gets its Visual Script (Logic), a recipe goes on it, a block is added
+/// and joined, a wire made and taken away, a value typed, Undo, and Play runs it (held right arrow moves the object).
+#[test]
+fn logic_on_an_object_like_a_finger_would() {
+    let _t = turn();
+    let base = std::env::temp_dir().join(format!("okay_app_logic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let mut launcher = okay::Launcher::open(Some(&base)).unwrap();
+    let dir = launcher.create_project("Logic Game", Some("Empty")).unwrap();
+    let mut v = EditorView::default();
+    v.open(Some(("Logic Game", &dir))).unwrap();
+    assert!(!v.logic_open(), "nothing selected");
+    assert!(v.add(&kind("mesh:Cube")));
+    assert!(v.logic_open(), "{}", v.message);
+    let path = v.logic.as_ref().unwrap().path.clone();
+    assert!(path.ends_with(".okayvs") && std::path::Path::new(&path).is_file());
+    assert!(v.logic.as_ref().unwrap().graph.blocks.is_empty());
+    // the recipes, the first four for a phone game first
+    v.logic_recipes();
+    let names: Vec<String> = v.logic.as_ref().unwrap().recipes.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(names[0], "Move with arrow keys");
+    assert_eq!(names[3], "Restart when falling");
+    // the fourth in the phone's order is not the fourth of the model's list: it goes by name
+    assert!(v.logic_add_recipe(3), "{}", v.message);
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks.len(), 1);
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks[0].kind, "QbRule");
+    assert!(v.logic_undo());
+    assert!(v.logic.as_ref().unwrap().graph.blocks.is_empty());
+    assert!(v.logic_add_recipe(3), "{}", v.message);
+    assert!(v.logic_add_recipe(1), "{}", v.message);
+    let g = &v.logic.as_ref().unwrap().graph;
+    assert_eq!(g.blocks.len(), 2);
+    assert!(g.blocks[1].y >= g.blocks[0].y + g.blocks[0].size().1, "the second recipe goes under the first as drawn");
+    assert!(v.logic_undo() && v.logic_undo());
+    assert!(v.logic_add_recipe(0), "{}", v.message);
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks.len(), 1);
+    let qb = &v.logic.as_ref().unwrap().graph.blocks[0];
+    assert_eq!(qb.kind, "QbMoveWithKeys");
+    assert!(qb.inputs.iter().any(|p| !p.choices.is_empty()), "the Keys field is a choice");
+    // On Start, then Print joined to it (the selected block)
+    v.logic_try_step("palette", "");
+    v.logic_palette();
+    assert!(v.logic.as_ref().unwrap().topics.len() > 10);
+    assert!(!v.logic.as_ref().unwrap().rows.is_empty());
+    v.logic.as_mut().unwrap().selected = None;
+    assert!(v.logic_add_block("OnStart", "On Start"));
+    let start = v.logic.as_ref().unwrap().selected.unwrap();
+    assert!(v.logic_add_block("Print", "Print"), "{}", v.message);
+    let g = &v.logic.as_ref().unwrap().graph;
+    assert_eq!(g.blocks.len(), 3);
+    assert_eq!(g.wires.len(), 1, "joined to On Start");
+    let print = v.logic.as_ref().unwrap().selected.unwrap();
+    let w = g.wires[0];
+    assert_eq!((w.from, w.to), (start, print));
+    // a tap on the wire takes it away; Undo brings it back
+    assert!(v.logic_cut_wire(w));
+    assert!(v.logic.as_ref().unwrap().graph.wires.is_empty());
+    assert!(v.logic_undo());
+    assert_eq!(v.logic.as_ref().unwrap().graph.wires.len(), 1);
+    // a value typed on Print's input, a copy, a delete
+    assert!(v.logic_set_value(print, 0, "Hello"));
+    let p = v.logic.as_ref().unwrap().graph.block(print).unwrap().clone();
+    assert_eq!(p.inputs[0].value, "Hello");
+    assert!(v.logic_duplicate(print));
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks.len(), 4);
+    let copy = v.logic.as_ref().unwrap().selected.unwrap();
+    assert!(v.logic_delete(copy));
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks.len(), 3);
+    // a block moved by a finger stays where it was let go
+    assert!(v.logic_place(print, 500.0, 300.0));
+    let p = v.logic.as_ref().unwrap().graph.block(print).unwrap().clone();
+    assert_eq!((p.x, p.y), (500.0, 300.0));
+    // Play: the held right arrow moves the cube
+    assert!(v.play_start());
+    v.held_keys = vec!["d", "right"];
+    for _ in 0..20 {
+        v.play_frame(1.0 / 60.0, None);
+    }
+    let x = v.logic_object_position().unwrap()[0];
+    assert!(x > 0.5, "moved {}", x);
+    v.play_stop();
+    v.logic_close();
+    assert!(v.logic.is_none());
+    drop(v);
+    let _ = std::fs::remove_dir_all(&base);
+}

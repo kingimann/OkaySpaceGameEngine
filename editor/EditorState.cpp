@@ -5,6 +5,7 @@
 #include "EditorState.hpp"
 #include "okay/Modeling/MeshAsset.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
+#include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsVariables.hpp"
 #include "okay/Core/Log.hpp"
@@ -293,6 +294,26 @@ void EditorState::PushUndoText(std::string before, const std::string& name, std:
     m_known = std::move(cur);
 }
 
+namespace {
+/// Every Visual Script that runs from a file takes the file's text when it differs (the scene keeps each graph's text as well as
+/// its file). A step that changed a graph file and the scene (Automation's vs.* commands, the phone's logic editor) rebuilds
+/// the scene before its file is put back on Undo (and after it is written on Redo), and the rebuild reads the file: this
+/// brings the graphs in line once the whole step is done. True when one changed.
+bool RefreshFileGraphs(Scene& scene) {
+    bool changed = false;
+    for (const auto& up : scene.Objects())
+        for (auto* vc : up->GetComponents<VisualScriptComponent>()) {
+            if (vc->Path().empty()) continue;
+            std::ifstream f(vc->Path(), std::ios::binary);
+            if (!f) continue;
+            std::ostringstream text;
+            text << f.rdbuf();
+            if (text.str() != vc->Source() && vc->Reload()) changed = true;
+        }
+    return changed;
+}
+}  // namespace
+
 bool EditorState::Undo() {
     if (m_playing) return false;
     // The step's objects go away: a built-in dialog queued earlier would write through a
@@ -301,7 +322,9 @@ bool EditorState::Undo() {
     ++m_undoSerial;
     SyncHistory();
     if (!m_stack->CanUndo()) return false;
-    return m_stack->Undo();
+    const bool ok = m_stack->Undo();
+    if (ok && RefreshFileGraphs(m_scene)) m_known = SceneSerializer::Serialize(m_scene);
+    return ok;
 }
 
 bool EditorState::Redo() {
@@ -310,7 +333,9 @@ bool EditorState::Redo() {
     ++m_undoSerial;
     SyncHistory();
     if (!m_stack->CanRedo()) return false;
-    return m_stack->Redo();
+    const bool ok = m_stack->Redo();
+    if (ok && RefreshFileGraphs(m_scene)) m_known = SceneSerializer::Serialize(m_scene);
+    return ok;
 }
 
 std::vector<std::string> EditorState::UndoNames(std::size_t max) const {
@@ -1180,6 +1205,8 @@ void EditorState::Play() {
         LoadSceneAudio(m_scene, m_projectDir, AudioMixer::sampleRate, &missing);
         for (const auto& p : missing) Log::Warning("Audio Source: can't read ", p, " (WAV, OGG, MP3 or FLAC)");
     }
+    // A graph that runs from a file runs what the file holds now (a file changed outside the Visual Script window).
+    RefreshFileGraphs(m_scene);
     // Check every visual script first and say what's wrong in the Console
     // (errors in red: that part won't work; warnings: probably not what you meant).
     {

@@ -433,19 +433,34 @@ impl Kit {
 
     /// A grouped list (one card, rows split by inset hairlines, as a phone's settings): which row was tapped.
     pub fn group(&self, f: &mut Frame, id: &str, rows: &[Row]) -> Option<usize> {
+        self.group_hold(f, id, rows, &mut |_, _| (false, false)).0
+    }
+
+    /// [`Kit::group`] where a row held down is told too: `hold(i, down)` is called for every row each frame with whether a finger
+    /// is on it, and answers (fired, used): `fired` once when the hold is long enough (that row is the second answer), `used`
+    /// while the press is a hold or a scroll, so the tap on letting go is dropped. Returns (the row tapped, the row held).
+    pub fn group_hold(
+        &self,
+        f: &mut Frame,
+        id: &str,
+        rows: &[Row],
+        hold: &mut dyn FnMut(usize, bool) -> (bool, bool),
+    ) -> (Option<usize>, Option<usize>) {
         if rows.is_empty() {
-            return None;
+            return (None, None);
         }
         let (x, y) = f.cursor();
         let w = self.col;
         let total: f32 = rows.iter().map(Kit::row_height).sum();
         self.card(f, x, y, w, total, false);
         let mut tapped = None;
+        let mut held = None;
         let mut ry = y;
         for (i, r) in rows.iter().enumerate() {
             let h = Kit::row_height(r);
             let rid = format!("{}#{}", id, i);
             let hit = self.hit(f, &rid, x, ry, w, h);
+            let (fired, used) = hold(i, hit.held);
             // the row lights while pressed and fades after the finger lifts
             let p = self.press(&rid, hit.held);
             if p > 0.0 || r.selected {
@@ -453,7 +468,9 @@ impl Kit {
                 let c = if p > 0.0 { base.mix(self.l.card_pressed, p) } else { base };
                 f.clipped(x, ry, w, h, |f| f.fill_rect(x, y, w, total, c, radius::LARGE));
             }
-            if hit.pressed {
+            if fired {
+                held = Some(i);
+            } else if hit.pressed && !used {
                 tapped = Some(i);
             }
             let text_x = self.row_body(f, r, x + r.indent, ry, w - r.indent, h);
@@ -463,7 +480,7 @@ impl Kit {
             ry += h;
         }
         f.reserve(w, total + space::L);
-        tapped
+        (tapped, held)
     }
 
     /// One row's content over (x, y, w, h); returns where its text starts (the separator's start).

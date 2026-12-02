@@ -1388,6 +1388,51 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chat_message(a, okay_account_chat_message_count(a) - 1, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_IMAGE && Read(msg.media_path) == "MY-PHOTO");
     CHECK(okay_account_chat_send_file(a, sam.c_str(), (data / "none.png").string().c_str()) == OKAY_ERR_NOT_FOUND);
 
+    // Messages extras (ChatExtras.cpp): the list's newest message and, for a direct chat, typing and how far my newest one got.
+    {
+        int64_t lastId = 0, lastWhen = 0;
+        int lastMine = 0;
+        CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+        CHECK(okay_account_chat_last(a, sam.c_str(), &lastId, &lastWhen, &lastMine) == 1 && lastMine == 1 && lastId > 0 && lastWhen > 0);   // my photo is the newest
+        CHECK(okay_account_chat_last(a, "d:nobody", &lastId, &lastWhen, &lastMine) == 0 && okay_account_chat_last(nullptr, sam.c_str(), nullptr, nullptr, nullptr) == 0);
+        okay_chat_status cs{};
+        CHECK(okay_account_chat_status(a, kSam, lastId, lastWhen, &cs) == OKAY_OK && cs.typing == 1);   // Sam is typing (srv.samTyping)
+        CHECK(cs.receipt == OKAY_RECEIPT_SENT || cs.receipt == OKAY_RECEIPT_DELIVERED);                 // Sam read up to 258 only
+        srv.samRead = (long)lastId;
+        srv.samTyping = false;
+        CHECK(okay_account_chat_status(a, kSam, lastId, lastWhen, &cs) == OKAY_OK && cs.typing == 0 && cs.receipt == OKAY_RECEIPT_SEEN);
+        CHECK(okay_account_chat_status(a, kSam, 0, 0, &cs) == OKAY_OK && cs.receipt == OKAY_RECEIPT_NONE);   // theirs is the newest: no receipt
+        CHECK(okay_account_chat_status(a, "", 0, 0, &cs) == OKAY_ERR_ARGUMENT && okay_account_chat_status(a, kSam, 0, 0, nullptr) == OKAY_ERR_ARGUMENT);
+        srv.samRead = 258;
+        srv.samTyping = true;
+        // a voice message's sound: fetched once from this server's chat files; elsewhere is refused; a file that is not a sound does not play
+        char vpath[512];
+        const std::string vurl = "https://fake.supabase.test/storage/v1/object/public/chat/u/c3-hello.wav";
+        const int before = srv.downloads;
+        CHECK(okay_account_voice_fetch(a, vurl.c_str(), vpath, sizeof vpath) == OKAY_OK && Read(vpath) == "PICTURE-BYTES" && srv.downloads == before + 1);
+        char again[512];
+        CHECK(okay_account_voice_fetch(a, vurl.c_str(), again, sizeof again) == OKAY_OK && std::string(again) == vpath && srv.downloads == before + 1);   // kept
+        CHECK(okay_account_voice_fetch(a, "https://elsewhere.example/v.wav", again, sizeof again) == OKAY_ERR_REFUSED);
+        CHECK(okay_account_voice_fetch(a, vurl.c_str(), again, 4) == OKAY_ERR_ARGUMENT && okay_account_voice_fetch(a, nullptr, again, sizeof again) == OKAY_ERR_ARGUMENT);
+        CHECK(okay_voice_play(vpath) != OKAY_OK && okay_voice_play(nullptr) == OKAY_ERR_ARGUMENT);
+        float pos = 0.5f;
+        CHECK(okay_voice_state(vpath, &pos) == 0 && pos == 0.0f && okay_voice_pause(1) == OKAY_ERR_NOT_FOUND);
+        okay_voice_stop();
+        // the time zone: whole minutes, within a day's reach, and following TZ where the system has it
+        const int off = okay_utc_offset_seconds();
+        CHECK(off % 60 == 0 && off >= -14 * 3600 && off <= 14 * 3600);
+#ifndef _WIN32
+        setenv("TZ", "Etc/GMT-3", 1);   // POSIX names it with the sign turned: three hours east of UTC
+        tzset();
+        CHECK(okay_utc_offset_seconds() == 3 * 3600);
+        setenv("TZ", "Etc/GMT+5", 1);
+        tzset();
+        CHECK(okay_utc_offset_seconds() == -5 * 3600);
+        unsetenv("TZ");
+        tzset();
+#endif
+    }
+
     // Pin, mute and mark unread: kept on this device, pinned first, a muted chat left out of the total.
     CHECK(okay_account_chats_refresh(a) == OKAY_OK);
     okay_chat_info c{};

@@ -3,7 +3,7 @@
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
 use crate::{Account, Chat, ChatMark, ChatMessage, Friend, Invite, Member, MessageKind, Notification, ReportKind, Starred, TextBox};
-use super::gesture::LongPress;
+use super::gesture::{LongPress, SwipeReply};
 use super::chatlive::{group_hits, merge_page, worth_searching, Answer, ChatLive, ChatWorker, Done, SEARCH_WAIT};
 use std::collections::HashMap;
 
@@ -365,6 +365,8 @@ pub struct Chats {
     pub file_path: TextBox,
     /// A bubble held down (gesture.rs's long press): which message, and whether its menu already opened.
     pub hold: LongPress,
+    /// A bubble dragged sideways to answer it (gesture.rs's swipe).
+    pub swipe: SwipeReply,
     /// The conversation's height last frame, and its height before an older page was added (to keep the same message
     /// under the reader); the top was left since the last older page (reaching it again reads the next one).
     pub chat_h: f32,
@@ -383,6 +385,17 @@ pub struct Chats {
     pub info: Option<ChatMessage>,
     /// Saved messages (on this device).
     pub starred: Vec<Starred>,
+    /// Messages waiting for their time (chatkinds.rs; kept on this device in chat_scheduled_<account>.cfg), whose account they
+    /// were read for, the box for a typed date and time, and the last time they were looked at (unix seconds).
+    pub scheduled: Vec<super::chatkinds::Scheduled>,
+    pub sched_user: String,
+    pub later_at: TextBox,
+    pub sched_checked: i64,
+    /// A conversation row held down in the list (its menu), and the group whose people the @mention bar read.
+    pub row_menu: Option<Chat>,
+    pub members_for: String,
+    /// The names the @mention bar picks from in the open conversation (read each frame by the box).
+    pub mention_cache: Vec<String>,
     /// The pinned bar, the jump to a message, the search over every conversation, edit history and the worker that looks at
     /// the server (chatlive.rs).
     pub live: ChatLive,
@@ -423,6 +436,7 @@ impl Default for Chats {
             rename: TextBox::new(64),
             file_path: TextBox::new(1024),
             hold: LongPress::default(),
+            swipe: SwipeReply::default(),
             chat_h: 0.0,
             older_from: None,
             older_armed: false,
@@ -433,6 +447,13 @@ impl Default for Chats {
             forwarding: Vec::new(),
             info: None,
             starred: Vec::new(),
+            scheduled: Vec::new(),
+            sched_user: String::new(),
+            later_at: TextBox::new(32),
+            sched_checked: 0,
+            row_menu: None,
+            members_for: String::new(),
+            mention_cache: Vec::new(),
             live: ChatLive::default(),
         }
     }
@@ -616,7 +637,7 @@ impl Chats {
     }
     /// The worker, started on first use; false when there is none (a test's account, no thread, not signed in): the look is
     /// then done here, on the UI thread.
-    fn worker_ready(&mut self, account: &Account) -> bool {
+    pub(super) fn worker_ready(&mut self, account: &Account) -> bool {
         if self.live.off || !account.signed_in() {
             return false;
         }
@@ -642,7 +663,7 @@ impl Chats {
         true
     }
     /// What the worker found since the last frame, applied: true when the conversation shown changed.
-    fn take_answer(&mut self) -> bool {
+    pub(super) fn take_answer(&mut self) -> bool {
         let Some(w) = self.live.worker.as_mut() else { return false };
         let done = match w.take() {
             Answer::Came(d) => d,
@@ -658,6 +679,15 @@ impl Chats {
                 self.live.worker = None;
                 self.live.off = true;
                 self.live.waiting = false;
+                false
+            }
+            Done::Statuses { rows } => {
+                self.live.status_wait = false;
+                self.live.status = rows;
+                false
+            }
+            Done::Voiced { url, path } => {
+                self.voice_arrived(url, path);
                 false
             }
             Done::Searched { query, hits } => {

@@ -164,6 +164,14 @@ pub struct okay_chat_info {
     pub archived: c_int,
 }
 
+/// okay_account_chat_status (ChatExtras.cpp).
+#[repr(C)]
+#[derive(Default)]
+pub struct okay_chat_status {
+    pub typing: c_int,
+    pub receipt: c_int,
+}
+
 /// okay_account_chat_set_flag's marks.
 pub const OKAY_CHAT_PINNED: c_int = 1;
 pub const OKAY_CHAT_MUTED: c_int = 2;
@@ -622,6 +630,14 @@ extern "C" {
     pub fn okay_account_chat_search(a: *mut okay_account, query: *const c_char) -> c_int;
     pub fn okay_account_chat_search_hit(a: *mut okay_account, index: c_int, out: *mut okay_search_hit_info) -> c_int;
     pub fn okay_account_chat_forward(a: *mut okay_account, id: i64, to_key: *const c_char) -> c_int;
+    pub fn okay_account_chat_last(a: *mut okay_account, key: *const c_char, id: *mut i64, when: *mut i64, mine: *mut c_int) -> c_int;
+    pub fn okay_account_chat_status(a: *mut okay_account, peer_id: *const c_char, last_id: i64, last_when: i64, out: *mut okay_chat_status) -> c_int;
+    pub fn okay_account_voice_fetch(a: *mut okay_account, url: *const c_char, path_out: *mut c_char, cap: c_int) -> c_int;
+    pub fn okay_voice_play(path: *const c_char) -> c_int;
+    pub fn okay_voice_pause(paused: c_int) -> c_int;
+    pub fn okay_voice_stop();
+    pub fn okay_utc_offset_seconds() -> c_int;
+    pub fn okay_voice_state(path: *const c_char, position: *mut f32) -> c_int;
     pub fn okay_account_group_members_refresh(a: *mut okay_account, key: *const c_char) -> c_int;
     pub fn okay_account_group_member_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_group_member(a: *mut okay_account, index: c_int, out: *mut okay_member_info) -> c_int;

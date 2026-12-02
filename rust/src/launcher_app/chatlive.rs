@@ -9,7 +9,7 @@
 //! thread cannot be made (the browser version) or the worker cannot sign in, every job simply runs on the UI thread as before.
 //! Our own code; no library beyond the standard one.
 
-use crate::{Account, ChatMessage, EditVersion, Starred};
+use crate::{Account, ChatMessage, EditVersion, Receipt, Starred};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
@@ -133,6 +133,18 @@ enum Job {
     /// the other person I am typing first.
     Look { key: String, typing: bool },
     Search { query: String },
+    /// For the conversation list: is each of these people typing, and how far did my newest message to them get.
+    Status { asks: Vec<StatusAsk> },
+    /// Fetch a voice message's sound.
+    Voice { url: String },
+}
+
+/// One direct chat the list asks about: its key, the other person's account id, and my newest message (id, time) when it is mine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusAsk {
+    pub key: String,
+    pub peer: String,
+    pub last: Option<(i64, i64)>,
 }
 
 /// What a look found, as plain copies for the UI thread.
@@ -140,6 +152,10 @@ enum Job {
 pub enum Done {
     Looked { key: String, changed: bool, messages: Vec<ChatMessage>, has_older: bool, peer_typing: bool },
     Searched { query: String, hits: Vec<Starred> },
+    /// (key, typing now, my newest message's receipt) for each chat asked about that answered.
+    Statuses { rows: Vec<(String, bool, Receipt)> },
+    /// A voice message's sound is on this device (its path), or why not.
+    Voiced { url: String, path: Result<String, String> },
     /// The worker could not do it (not signed in): the UI thread does it itself from now on.
     Failed,
 }
@@ -194,6 +210,25 @@ impl ChatWorker {
                             Done::Looked { key, changed, messages, has_older: account.has_older_messages(), peer_typing: account.peer_typing() }
                         }
                     }
+                    Job::Status { asks } => {
+                        if !account.signed_in() {
+                            Done::Failed
+                        } else {
+                            let rows = asks
+                                .into_iter()
+                                .filter_map(|a| account.chat_status(&a.peer, a.last).map(|(t, r)| (a.key, t, r)))
+                                .collect();
+                            Done::Statuses { rows }
+                        }
+                    }
+                    Job::Voice { url } => {
+                        if !account.signed_in() {
+                            Done::Failed
+                        } else {
+                            let path = account.voice_fetch(&url).map_err(|e| e.message);
+                            Done::Voiced { url, path }
+                        }
+                    }
                     Job::Search { query } => {
                         if !account.signed_in() {
                             Done::Failed
@@ -219,6 +254,14 @@ impl ChatWorker {
     /// Ask for a search over every conversation.
     pub fn search(&mut self, query: &str) -> bool {
         self.send(Job::Search { query: query.to_string() })
+    }
+    /// Ask for the typing and receipt of some direct chats.
+    pub fn status(&mut self, asks: Vec<StatusAsk>) -> bool {
+        self.send(Job::Status { asks })
+    }
+    /// Ask for a voice message's sound to be fetched.
+    pub fn voice(&mut self, url: &str) -> bool {
+        self.send(Job::Voice { url: url.to_string() })
     }
     fn send(&mut self, job: Job) -> bool {
         if self.jobs.send(job).is_ok() {
@@ -271,6 +314,17 @@ pub struct ChatLive {
     /// The message whose earlier versions the Details sheet shows, as read when it opened.
     pub history: Vec<EditVersion>,
     pub history_of: i64,
+    /// The list's "typing..." and receipts: for each direct chat asked about (its key), typing now and my newest message's
+    /// receipt; when they were last asked for, and whether an answer is awaited.
+    pub status: Vec<(String, bool, Receipt)>,
+    pub status_at: f64,
+    pub status_wait: bool,
+    /// Voice messages: the sound's place on this device by address, the one being fetched, the one chosen to play (its path), and
+    /// the reason in words when one could not be fetched.
+    pub voice_files: Vec<(String, String)>,
+    pub voice_wait: Option<String>,
+    pub voice_play: Option<String>,
+    pub voice_error: Option<String>,
 }
 
 /// How many older pages a jump reads at most before it gives up (50 messages each).

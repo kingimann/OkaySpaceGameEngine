@@ -2,12 +2,16 @@
 # Linux builds OkayCodegen and its tests, which write three Windows x64 programs (PE, linked by okay-link) and four
 # ARM64 Linux programs (ELF). Then a Windows runner and an ARM64 Linux runner run them and check their exit codes and
 # output against tools/okaycodegen/tests/win64_expect.txt and test_arm64_programs.cpp. Nothing here builds the engine.
-# By hand only (not a PR check, not part of releases): OkayScript stage 8 and stage 13 exit tests
+# By hand, and on pushes that change OkayCodegen or this file (not a PR check, not part of releases): OkayScript stage 8 and stage 13 exit tests
 # (docs/scripting/okayscript_systems_design.md, sections 17 and 18).
 name: okaycodegen-run
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'tools/okaycodegen/**'
+      - '.github/workflows/okaycodegen-run.yml'
 
 permissions:
   contents: read

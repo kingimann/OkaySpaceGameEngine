@@ -617,6 +617,10 @@ impl App {
             Sheet::Attach => self.attach_sheet(f),
             Sheet::Forward => self.forward_sheet(f),
             Sheet::MessageInfo => self.message_info_sheet(f),
+            Sheet::Stickers => self.sticker_sheet(f),
+            Sheet::SendLater => self.send_later_sheet(f),
+            Sheet::Scheduled => self.scheduled_sheet(f),
+            Sheet::ChatRow => self.chat_row_sheet(f),
         }
     }
     // the Delete account sheet: settings.rs

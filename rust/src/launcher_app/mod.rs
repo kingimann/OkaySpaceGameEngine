@@ -15,8 +15,10 @@
 
 pub mod achievements;
 mod chat;
+mod chatextras;
 pub mod chatkinds;
 pub mod chatlive;
+pub mod chatsticker;
 pub mod chattext;
 mod chrome;
 pub mod cloud;

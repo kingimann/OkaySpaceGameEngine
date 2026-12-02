@@ -7,6 +7,7 @@
 //! screen. (Blocked people are in Settings > Privacy and safety, settings.rs.) Every action is one call of [`super::forms::Chats`] (the launcher's Messages code in
 //! the engine). Our own layout, written from what phone messaging apps visibly do; no code from anywhere else.
 
+use super::chatkinds::{self, parse_sticker, parse_voice};
 use super::chatlive::{history_rows, pin_bar, worth_searching, FLASH_SECS, JUMP_PAGES};
 use super::chattext::{self, Piece, Style};
 use super::chrome::Sheet;
@@ -66,10 +67,11 @@ fn quote_line(m: &ChatMessage) -> String {
 impl App {
     /// The height of the box under a conversation: taller while the quote of the message it answers (or changes) sits over it.
     pub(super) fn composer_height(&self) -> f32 {
+        let strips = self.strips_height();
         if self.chats.reply.is_some() || self.chats.editing.is_some() {
-            COMPOSER_H + QUOTE_H
+            COMPOSER_H + QUOTE_H + strips
         } else {
-            COMPOSER_H
+            COMPOSER_H + strips
         }
     }
 
@@ -137,6 +139,7 @@ impl App {
         }
         if let Some(a) = self.account.as_mut() {
             self.chats.search_all(a, self.now);
+            self.chats.poll_status(a, self.now);
         }
         let list = self.chats.shown_list();
         if list.is_empty() && self.chats.live.groups.is_empty() {
@@ -153,10 +156,10 @@ impl App {
         let rows: Vec<Row> = list
             .iter()
             .map(|c| {
+                let (typing, receipt) = self.chats.status_of(&c.key);
                 let line = match self.chats.draft_of(&c.key) {
-                    Some(d) => format!("Draft: {}", d.replace('\n', " ")),
-                    None if c.line.is_empty() => "No messages yet".to_string(),
-                    None => c.line.clone(),
+                    Some(d) if !typing => format!("Draft: {}", d.replace('\n', " ")),
+                    _ => chatkinds::row_line(c, typing),
                 };
                 let mut r = Row::new(c.title.clone()).sub(if c.pinned { format!("Pinned \u{b7} {}", line) } else { line });
                 r = if c.group { r.icon(Icon::Friends, k.l.accent) } else { r.avatar(c.title.clone(), Some(c.online)) };
@@ -165,7 +168,10 @@ impl App {
                     r = r.badge(n, if c.muted { k.l.faint } else { k.l.danger });
                     r.dot = !c.muted;
                 } else {
-                    let when = ago_of(c.when);
+                    let mut when = ago_of(c.when);
+                    if !c.group && receipt != Receipt::None && c.line.starts_with("You: ") {
+                        when = format!("{} \u{b7} {}", receipt_words(receipt), when);
+                    }
                     r = r.value(if c.muted { format!("Muted \u{b7} {}", when) } else { when });
                     r.dot = c.marked_unread;
                 }
@@ -173,9 +179,33 @@ impl App {
             })
             .collect();
         if !rows.is_empty() {
-            if let Some(i) = k.group(f, "##chats", &rows) {
+            // a tap opens it; holding a row opens its menu (pin, mute, archive, mark unread: kept on this device)
+            let (px, py, _) = f.pointer();
+            let (sy, now, fresh) = (f.scroll_y(), self.now, !self.prev_down);
+            let hold = &mut self.chats.hold;
+            let (tapped, held) = k.group_hold(f, "##chats", &rows, &mut |i, down| {
+                let id = -(i as i64) - 1;
+                let fired = down && hold.step(id, true, fresh, (px, py, sy), now);
+                (fired, hold.used(id))
+            });
+            if let Some(i) = held {
+                self.haptic(0);
+                self.chats.row_menu = Some(list[i].clone());
+                self.open_sheet(Sheet::ChatRow);
+            } else if let Some(i) = tapped {
                 self.chats.choose(&list[i]);
                 self.open(Page::Chat);
+            }
+        }
+        // Archived: a row at the bottom opens the conversations put away (the chips have it too)
+        let (archived, news) = chatkinds::archived_counts(&self.chats.list);
+        if archived > 0 && self.chats.filter != ChatFilter::Archived && self.chats.search.text().trim().is_empty() {
+            let mut r = Row::new("Archived").icon(Icon::Folder, GREY).value(archived.to_string()).chevron();
+            if news > 0 {
+                r.dot = true;
+            }
+            if k.group(f, "##archivedrow", &[r]).is_some() {
+                self.chats.filter = ChatFilter::Archived;
             }
         }
         // the words in the box found in the messages of every conversation: one section for each conversation, a tap opens it at
@@ -329,6 +359,7 @@ impl App {
         let mut details: Option<ChatMessage> = None;
         let mut toggle: Option<(i64, String)> = None;
         let mut swipe_reply: Option<ChatMessage> = None;
+        let mut voice_tap: Option<String> = None;
         for (i, m) in msgs.iter().enumerate() {
             let (x, y) = f.cursor();
             let mut top = y;
@@ -382,6 +413,8 @@ impl App {
             } else if hit.pressed && !self.chats.hold.used(m.id) && !self.chats.swipe.used(m.id) {
                 if m.kind == MessageKind::Image && !m.media_path.is_empty() {
                     view = Some(m.media_path.clone());
+                } else if let Some(v) = parse_voice(&m.body) {
+                    voice_tap = Some(v.url); // a voice message: a tap plays or pauses it (holding opens its menu)
                 } else {
                     menu = Some(m.clone());
                 }
@@ -476,6 +509,11 @@ impl App {
         }
         if let Some(p) = view {
             self.chats.viewer = Some(p);
+        }
+        if let Some(url) = voice_tap {
+            if let Some(a) = self.account.as_mut() {
+                self.chats.voice_tap(a, &url);
+            }
         }
         if let Some(m) = swipe_reply {
             self.chats.start_reply(&m);
@@ -634,6 +672,16 @@ impl App {
                 (bx, w, bh)
             }
             _ => {
+                if let Some(st) = parse_sticker(&m.body) {
+                    // one of our stickers: drawn big, without a bubble
+                    let s = 128.0;
+                    let bx = place(s);
+                    super::chatsticker::draw(f, st, bx, top, s);
+                    return (bx, s, s);
+                }
+                if let Some(v) = parse_voice(&m.body) {
+                    return self.draw_voice(f, x, top, m, &v);
+                }
                 let body = m.body.clone();
                 let pieces = chattext::pieces(&body);
                 let big = if quote { 0 } else { chattext::emoji_only(&pieces) };
@@ -700,7 +748,10 @@ impl App {
             return;
         }
         self.chats.keep_draft();
-        let mut y = y;
+        if let Some(a) = self.account.as_mut() {
+            self.chats.mention_cache = self.chats.mention_names(a);
+        }
+        let mut y = self.draw_strips(f, x, y, w);
         let quote = match (&self.chats.editing, &self.chats.reply) {
             (Some(m), _) => Some(("Editing your message".to_string(), quote_line(m))),
             (None, Some(m)) => Some((format!("Replying to {}", if m.mine { "yourself" } else { m.sender.as_str() }), quote_line(m))),
@@ -717,9 +768,20 @@ impl App {
             y += QUOTE_H;
         }
         let editing = self.chats.editing.is_some();
-        let lead = if editing { 0.0 } else { 46.0 };
+        let lead = if editing { 0.0 } else { 92.0 };
         if !editing && k.icon_button(f, "##attach", x + 20.0, y + 8.0 + 23.0, 40.0, Icon::Camera, k.l.accent, None, true) {
             self.open_sheet(Sheet::Attach);
+        }
+        if !editing {
+            // stickers: a small drawn face
+            let hit = k.hit(f, "##stickers", x + 46.0, y + 8.0 + 3.0, 40.0, 40.0);
+            if hit.held {
+                f.fill_circle(x + 66.0, y + 8.0 + 23.0, 20.0, k.l.fill_pressed);
+            }
+            super::chatsticker::draw(f, super::chatkinds::Sticker::Laugh, x + 52.0, y + 8.0 + 9.0, 28.0);
+            if hit.pressed {
+                self.open_sheet(Sheet::Stickers);
+            }
         }
         f.set_cursor(x + lead, y + 8.0);
         f.next_width(w - 56.0 - lead);
@@ -1023,6 +1085,7 @@ impl App {
         f.reserve(k.col, space::M);
         let mut acts: Vec<(&str, Row)> = vec![
             ("search", Row::new("Search in this conversation").icon(Icon::Search, k.l.info)),
+            ("later", Row::new("Send later...").icon(Icon::Refresh, k.l.accent).sub("Write the message in the box first, then choose when")),
             ("pin", Row::new(if c.pinned { "Unpin" } else { "Pin to the top" }).icon(Icon::ArrowUp, k.l.accent)),
             (
                 "mute",
@@ -1042,6 +1105,10 @@ impl App {
                 }),
             ),
         ];
+        let waiting = self.chats.scheduled_here().len();
+        if waiting > 0 {
+            acts.push(("waiting", Row::new("Waiting to be sent").icon(Icon::Refresh, k.l.info).value(waiting.to_string()).chevron()));
+        }
         if c.group {
             acts.push(("people", Row::new("People").icon(Icon::Friends, k.l.accent).value(c.members.to_string()).chevron()));
             if c.owner {
@@ -1058,6 +1125,14 @@ impl App {
         };
         let Some(a) = self.account.as_mut() else { return true };
         match acts[i].0 {
+            "later" => {
+                self.sheet = Some(Sheet::SendLater);
+                return false;
+            }
+            "waiting" => {
+                self.sheet = Some(Sheet::Scheduled);
+                return false;
+            }
             "search" => {
                 self.chats.finding = true;
                 self.pending_top = true; // the search box is at the top

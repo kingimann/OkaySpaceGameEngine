@@ -1530,6 +1530,29 @@ char* okay_updates_content_file(okay_updates* u, const char* name);
 /* A live config value now ("app.message"), or NULL when it is not set. Free it. */
 char* okay_updates_config(okay_updates* u, const char* key);
 
+/* ---- Messages extras (ChatExtras.cpp): the list's typing and Sent / Delivered / Seen, and playing a voice message ---- */
+typedef struct okay_chat_status {
+    int typing;    /* the other person is typing to me now */
+    int receipt;   /* Sent / Delivered / Seen of my newest message (OKAY_RECEIPT_*); 0 when it is theirs or there is none */
+} okay_chat_status;
+/* The newest message of a conversation in the list read last (okay_account_chats_refresh): its id and time, and whether I sent
+   it. 1 when there is one. */
+int okay_account_chat_last(okay_account* a, const char* key, int64_t* id, int64_t* when, int* mine);
+/* A direct chat's other person (their account id): typing now, and my newest message's receipt when `last_id` is not 0 (the id
+   and time okay_account_chat_last gave). Asks the server (a few requests): not for every frame. */
+int okay_account_chat_status(okay_account* a, const char* peer_id, int64_t last_id, int64_t last_when, okay_chat_status* out);
+/* A voice message's sound ("[Voice] m:ss <address>"): fetched once from this server's chat files into the account's folder; its
+   path goes into `path_out` (cap bytes). Asks the server: not for every frame. */
+int okay_account_voice_fetch(okay_account* a, const char* url, char* path_out, int cap);
+/* Play a WAV clip from the start (one clip at a time: it replaces the one playing), pause or continue it, stop it. */
+int okay_voice_play(const char* path);
+int okay_voice_pause(int paused);
+void okay_voice_stop(void);
+/* This device's time zone: seconds east of UTC now ("tonight" and "tomorrow morning" in Send later). */
+int okay_utc_offset_seconds(void);
+/* Whether `path` is the clip playing (1), paused (2) or not (0), and how far it has played (0 to 1; 1 once it ended). */
+int okay_voice_state(const char* path, float* position);
+
 #ifdef __cplusplus
 }
 #endif

@@ -61,6 +61,14 @@ pub enum Sheet {
     Forward,
     /// A message's details: when it was sent, and who has read it.
     MessageInfo,
+    /// The sticker grid.
+    Stickers,
+    /// Send later: choose when the words in the box go.
+    SendLater,
+    /// The messages waiting to be sent in a conversation, each with Cancel.
+    Scheduled,
+    /// A conversation row held down in the list: pin, mute, archive, mark unread.
+    ChatRow,
 }
 
 /// A short message near the bottom.
@@ -337,6 +345,7 @@ impl App {
             let s = std::mem::take(&mut self.status);
             self.show_toast(&s);
         }
+        self.pump_scheduled(); // Messages: anything scheduled whose time has come goes now (chatextras.rs)
         if let Some(t) = self.sheet_closing {
             if progress(self.now, t, self.stage.sheet_close_len) >= 1.0 {
                 self.finish_closing();
@@ -1384,6 +1393,10 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::Attach => "Send a photo or file",
         Sheet::Forward => "Forward to",
         Sheet::MessageInfo => "Message details",
+        Sheet::Stickers => "Stickers",
+        Sheet::SendLater => "Send later",
+        Sheet::Scheduled => "Waiting to be sent",
+        Sheet::ChatRow => "Conversation",
     }
 }
 

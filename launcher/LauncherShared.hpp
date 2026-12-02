@@ -11,6 +11,7 @@
 #include "JoinPlan.hpp"                     // okay::joinplan::Candidate (MpJoinProjects)
 #include "okay/Platform/Messages.hpp"      // okay::Messages (chat helpers)
 #include "okay/Platform/Friends.hpp"       // okay::Friend (the friends list)
+#include "ProfileColours.hpp"                // okay::profilecolours (kAccentPresets)
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -126,19 +127,15 @@ static const MktKind kMktKinds[] = {
 // theme-allow-end
 static const int kMktKindN = (int)(sizeof(kMktKinds) / sizeof(kMktKinds[0]));
 int MktKindIndex(const std::string& k);       // the kMktKinds row of a kind key (unknown -> game)
-// Selectable accent colors (name, main, dim) — mirror the editor's accent presets.
+// Selectable accent colors (name, main, dim), from the one table the launcher and the Engine C interface share
+// (shared/ProfileColours.hpp).
 struct AccentPreset { const char* name; ImVec4 col; ImVec4 dim; };
-// theme-allow-begin: the accent colours people pick
-const AccentPreset kAccentPresets[] = {
-    {"Classic", ImVec4(0.235f, 0.475f, 0.800f, 1), ImVec4(0.172f, 0.360f, 0.600f, 1)},  // muted selection blue (default)
-    {"Blue",   ImVec4(0.26f, 0.59f, 0.98f, 1), ImVec4(0.19f, 0.43f, 0.72f, 1)},
-    {"Teal",   ImVec4(0.18f, 0.78f, 0.74f, 1), ImVec4(0.13f, 0.56f, 0.53f, 1)},
-    {"Violet", ImVec4(0.56f, 0.46f, 0.96f, 1), ImVec4(0.40f, 0.33f, 0.70f, 1)},
-    {"Green",  ImVec4(0.36f, 0.80f, 0.46f, 1), ImVec4(0.26f, 0.58f, 0.33f, 1)},
-    {"Amber",  ImVec4(0.95f, 0.66f, 0.26f, 1), ImVec4(0.70f, 0.48f, 0.19f, 1)},
-    {"Rose",   ImVec4(0.96f, 0.42f, 0.56f, 1), ImVec4(0.70f, 0.30f, 0.41f, 1)},
-};
-// theme-allow-end
+#define OKL_ACCENT(i) {okay::profilecolours::kAll[i].name, \
+    ImVec4(okay::profilecolours::kAll[i].r, okay::profilecolours::kAll[i].g, okay::profilecolours::kAll[i].b, 1), \
+    ImVec4(okay::profilecolours::kAll[i].dr, okay::profilecolours::kAll[i].dg, okay::profilecolours::kAll[i].db, 1)}
+const AccentPreset kAccentPresets[] = {OKL_ACCENT(0), OKL_ACCENT(1), OKL_ACCENT(2), OKL_ACCENT(3), OKL_ACCENT(4), OKL_ACCENT(5), OKL_ACCENT(6)};
+#undef OKL_ACCENT
+static_assert(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]) == okay::profilecolours::kCount, "one row per profile colour");
 // Multiplayer (main.cpp): joining and inviting, used by the chat and the profile page.
 void MpJoin(const std::string& link, const std::string& from);   // Multiplayer, below
 bool MpCanInvite();                                             // in a joinable match right now

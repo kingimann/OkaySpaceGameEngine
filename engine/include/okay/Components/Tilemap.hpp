@@ -33,10 +33,34 @@ public:
         return true;
     }
 
+    /// How one tile is turned when it is drawn (a bit set, 0 = as cut). Where a corner of the drawn tile reads the tile set
+    /// picture: with the tile's own square centred on (0, 0) and y down, the point is turned in this order: swapped
+    /// (kTileTranspose: x and y change places), then x negated (kTileFlipH), then y negated (kTileFlipV). Rotating a tile a
+    /// quarter turn to the right is kTileTranspose | kTileFlipV, to the left kTileTranspose | kTileFlipH.
+    enum : int { kTileFlipH = 1, kTileFlipV = 2, kTileTranspose = 4, kTileFlagMask = 7 };
+    /// Where the drawn point (x, y) of a tile (-0.5..0.5 each way, y down) reads the tile's own picture, same units.
+    static void TileSourcePoint(int flags, float& x, float& y) {
+        if (flags & kTileTranspose) { const float t = x; x = y; y = t; }
+        if (flags & kTileFlipH) x = -x;
+        if (flags & kTileFlipV) y = -y;
+    }
+    /// The tile set picture's coordinates at the four corners of a drawn tile (bottom-left, bottom-right, top-right,
+    /// top-left) for the cell rectangle u0,v0 - u1,v1 (as TileUv gives it) turned by `flags`.
+    static void TileCornerUv(int flags, float u0, float v0, float u1, float v1, float uv[4][2]) {
+        const float cx[4] = {-0.5f, 0.5f, 0.5f, -0.5f}, cy[4] = {0.5f, 0.5f, -0.5f, -0.5f};
+        for (int k = 0; k < 4; ++k) {
+            float x = cx[k], y = cy[k];
+            TileSourcePoint(flags, x, y);
+            uv[k][0] = u0 + (x + 0.5f) * (u1 - u0);
+            uv[k][1] = v0 + (y + 0.5f) * (v1 - v0);
+        }
+    }
+
     void Resize(int width, int height) {
         m_w = width < 0 ? 0 : width;
         m_h = height < 0 ? 0 : height;
         m_tiles.assign(static_cast<std::size_t>(m_w) * m_h, 0);
+        m_flags.assign(m_tiles.size(), 0);
     }
     int Width() const { return m_w; }
     int Height() const { return m_h; }
@@ -46,10 +70,18 @@ public:
     int GetTile(int x, int y) const {
         return InBounds(x, y) ? m_tiles[static_cast<std::size_t>(y) * m_w + x] : 0;
     }
+    /// Set a tile (turned as cut: any turn it had goes).
     void SetTile(int x, int y, int id) {
-        if (InBounds(x, y)) m_tiles[static_cast<std::size_t>(y) * m_w + x] = id;
+        if (InBounds(x, y)) { m_tiles[static_cast<std::size_t>(y) * m_w + x] = id; m_flags[static_cast<std::size_t>(y) * m_w + x] = 0; }
     }
-    void Fill(int id) { std::fill(m_tiles.begin(), m_tiles.end(), id); }
+    /// A tile's turn (kTileFlipH | kTileFlipV | kTileTranspose bits).
+    int GetTileFlags(int x, int y) const { return InBounds(x, y) ? m_flags[static_cast<std::size_t>(y) * m_w + x] : 0; }
+    void SetTileFlags(int x, int y, int flags) {
+        if (InBounds(x, y)) m_flags[static_cast<std::size_t>(y) * m_w + x] = static_cast<unsigned char>(flags & kTileFlagMask);
+    }
+    /// A tile and its turn together.
+    void SetTileTurned(int x, int y, int id, int flags) { SetTile(x, y, id); SetTileFlags(x, y, flags); }
+    void Fill(int id) { std::fill(m_tiles.begin(), m_tiles.end(), id); std::fill(m_flags.begin(), m_flags.end(), static_cast<unsigned char>(0)); }
     /// The colour a tile id is drawn in when there is no tile set: stable and distinct for each id (each channel 80..207).
     static void TileColor(int id, unsigned char rgb[3]) {
         const unsigned h = static_cast<unsigned>(id) * 2654435761u;
@@ -58,12 +90,22 @@ public:
         rgb[2] = static_cast<unsigned char>(80 + ((h >> 16) & 0x7F));
     }
     /// A new size that keeps the tiles where they are (cells off the new edge are dropped, new cells are empty).
-    void ResizeKeep(int width, int height) {
+    void ResizeKeep(int width, int height) { Reframe(0, 0, width - m_w, height - m_h); }
+    /// Grow (or shrink, with negative numbers) the map on each side, keeping every tile and its turn where it is: the cell
+    /// (x, y) becomes (x + left, y + down). The caller moves the object by (-left, -down) tiles to keep the tiles in place in
+    /// the world. Cells that fall off an edge are dropped, new cells are empty.
+    void Reframe(int left, int down, int right, int up) {
         const std::vector<int> old = m_tiles;
+        const std::vector<unsigned char> oldFlags = m_flags;
         const int ow = m_w, oh = m_h;
-        Resize(width, height);
-        for (int y = 0; y < std::min(oh, m_h); ++y)
-            for (int x = 0; x < std::min(ow, m_w); ++x) m_tiles[static_cast<std::size_t>(y) * m_w + x] = old[static_cast<std::size_t>(y) * ow + x];
+        Resize(ow + left + right, oh + down + up);
+        for (int y = 0; y < oh; ++y)
+            for (int x = 0; x < ow; ++x) {
+                const int nx = x + left, ny = y + down;
+                if (!InBounds(nx, ny)) continue;
+                m_tiles[static_cast<std::size_t>(ny) * m_w + nx] = old[static_cast<std::size_t>(y) * ow + x];
+                m_flags[static_cast<std::size_t>(ny) * m_w + nx] = oldFlags[static_cast<std::size_t>(y) * ow + x];
+            }
     }
 
     /// World-space center of cell (x, y).
@@ -87,10 +129,14 @@ public:
     }
 
     const std::vector<int>& Tiles() const { return m_tiles; }
+    /// Every tile's turn, in the same order as Tiles().
+    const std::vector<unsigned char>& TileFlags() const { return m_flags; }
+    bool AnyTurned() const { for (unsigned char f : m_flags) if (f) return true; return false; }
 
 private:
     int m_w = 0, m_h = 0;
     std::vector<int> m_tiles;
+    std::vector<unsigned char> m_flags;   // each tile's turn, same order as m_tiles
 };
 
 } // namespace okay

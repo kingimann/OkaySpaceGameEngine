@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,11 @@ struct View2D {
     bool painting = false;
     std::string paintObject;
     std::vector<int> paintBefore;
+    std::vector<unsigned char> paintBeforeFlags;
+    /// What the stroke grew the map by (left, down, right, up), so a cancel can shrink it back.
+    int paintGrown[4] = {0, 0, 0, 0};
+    /// Tile maps hidden one by one in the editor (their object ids; not saved, the game draws every map).
+    std::set<std::string> hiddenMaps;
     /// Picture names resolved to a file in the project (a sprite's "Assets/hero.png" read from the project folder).
     std::map<std::string, std::string> resolved;
 };

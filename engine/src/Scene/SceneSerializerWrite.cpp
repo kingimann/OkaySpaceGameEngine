@@ -2520,7 +2520,9 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                 out << " " << Quote(c.name) << " " << c.row << " " << c.fps << " " << (c.loop ? 1 : 0)
                     << " " << c.frames.size();
                 for (const auto& f : c.frames) out << " " << Quote(f);
+                if (c.firstFrame || c.frameCount) out << " " << c.firstFrame << " " << c.frameCount;   // optional (newest): a part of the row
             }
+            if (!an->startClip.empty()) out << " " << Quote(an->startClip);   // optional (newest): the clip that plays at the start
         }
         out << "\n";
     }
@@ -2578,6 +2580,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         for (int t : tm->Tiles()) out << " " << t;
         // optional (newest): the tile set picture and how it is cut, only when there is one
         if (!tm->tileset.empty()) out << " " << Quote(tm->tileset) << " " << tm->tileColumns << " " << tm->tileRows;
+        // optional (newest): each tile's turn (flips and quarter turns), only when one is turned; older files have none
+        if (tm->AnyTurned()) { out << " turns"; for (unsigned char f : tm->TileFlags()) out << " " << (int)f; }
         out << "\n";
     }
     for (TilemapCollider2D* dupKeep_ : go->GetComponents<TilemapCollider2D>()) { (void)dupKeep_; out << "  tilemapcollider\n"; }

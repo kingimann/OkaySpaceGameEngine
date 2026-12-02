@@ -15,6 +15,8 @@ struct SpriteClip {
     std::string name;
     std::vector<std::string> frames; // texture paths; empty = use atlas row `row`
     int   row  = 0;                  // atlas row (when frames is empty)
+    int   firstFrame = 0;            // atlas mode: the first frame of the row it plays
+    int   frameCount = 0;            // atlas mode: how many frames from there (0 = to the end of the row)
     float fps  = 8.0f;
     bool  loop = true;
 };
@@ -42,6 +44,7 @@ public:
     int rowOverride = -1;
 
     std::vector<SpriteClip> clips;   // named clips, switched with Play(name)
+    std::string startClip;           // the clip that plays when the game starts ("" = the base frames / atlas)
 
     void Start() override { Apply(); }
     /// A pooled object that is reused begins its animation again, with the clip and the play state it was made with.
@@ -49,7 +52,10 @@ public:
         if (!m_seen) return;
         m_clip = m_clipOnReuse; m_time = 0.0f; m_frame = 0; m_hold = false; playing = m_playOnReuse; Apply();
     }
-    void Awake() override { m_seen = true; m_clipOnReuse = m_clip; m_playOnReuse = playing; }
+    void Awake() override {
+        if (!startClip.empty()) { const int i = FindClip(startClip); if (i >= 0) m_clip = i; }
+        m_seen = true; m_clipOnReuse = m_clip; m_playOnReuse = playing;
+    }
 
     void Update(float dt) override {
         OKAY_PROFILE("Anim.Sprite");
@@ -93,7 +99,10 @@ public:
         if (const SpriteClip* c = Clip()) {
             if (!c->frames.empty()) return static_cast<int>(c->frames.size());
             if (atlasColumns <= 0) return 0;
-            return atlasCount > 0 && atlasCount < atlasColumns ? atlasCount : atlasColumns;
+            const int first = c->firstFrame > 0 ? (c->firstFrame < atlasColumns ? c->firstFrame : atlasColumns - 1) : 0;
+            const int room = atlasColumns - first;
+            if (c->frameCount > 0) return c->frameCount < room ? c->frameCount : room;
+            return atlasCount > 0 && atlasCount < room ? atlasCount : room;
         }
         if (atlasColumns > 0) {
             int total = atlasColumns * (atlasRows > 0 ? atlasRows : 1);
@@ -146,7 +155,7 @@ private:
             sr->texture = c->frames[i];
         } else if (atlasColumns > 0) {
             int rows = atlasRows > 0 ? atlasRows : 1;
-            int col = m_frame % atlasColumns;
+            int col = (m_frame + (c ? c->firstFrame : 0)) % atlasColumns;
             int row = c ? (((c->row % rows) + rows) % rows)
                     : (rowOverride >= 0) ? (rowOverride % rows) : ((m_frame / atlasColumns) % rows);
             AtlasCell(row * atlasColumns + col, atlasColumns, rows, sr->uvMin, sr->uvMax);

@@ -131,8 +131,75 @@ impl Engine {
         let o = obj(object);
         check(unsafe { ffi::okay_tilemap_resize(self.ptr, ptr(&o), width, height) })
     }
+    /// Grow a tile map on each side; every tile stays where it is in the world. Inside a stroke it is part of the stroke.
+    pub fn tilemap_grow(&mut self, object: Option<&str>, left: i32, down: i32, right: i32, up: i32) -> Result<()> {
+        let o = obj(object);
+        check(unsafe { ffi::okay_tilemap_grow(self.ptr, ptr(&o), left, down, right, up) })
+    }
+    /// The scene's tile maps in drawing order (the first is drawn first, at the back): (object id, name, hidden in the editor).
+    pub fn tilemap_list(&mut self) -> Vec<(String, String, bool)> {
+        let n = unsafe { ffi::okay_tilemap_list(self.ptr, std::ptr::null_mut(), 0) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; n as usize + 1];
+        unsafe { ffi::okay_tilemap_list(self.ptr, buf.as_mut_ptr() as *mut c_char, n + 1) };
+        buf.truncate(n as usize);
+        parse_map_list(&String::from_utf8_lossy(&buf))
+    }
+    /// Draw a tile map one place further back (-1) or to the front (1) among the tile maps.
+    pub fn tilemap_order(&mut self, object: Option<&str>, dir: i32) -> Result<()> {
+        let o = obj(object);
+        check(unsafe { ffi::okay_tilemap_order(self.ptr, ptr(&o), dir) })
+    }
+    /// Hide (Some(true)) or show one tile map in the editor, or only read (None): hidden now.
+    pub fn tilemap_hidden(&mut self, object: Option<&str>, hidden: Option<bool>) -> bool {
+        let o = obj(object);
+        unsafe { ffi::okay_tilemap_hidden(self.ptr, ptr(&o), hidden.map_or(-1, |h| h as c_int)) == 1 }
+    }
+    /// A sprite's animation clips as the engine's text (the start clip, then a line a clip).
+    pub fn sprite_clips(&mut self, object: Option<&str>) -> Result<String> {
+        let o = obj(object);
+        let n = unsafe { ffi::okay_sprite_clips(self.ptr, ptr(&o), std::ptr::null_mut(), 0) };
+        if n < 0 {
+            return Err(Error::last(ffi::OKAY_ERR));
+        }
+        let mut buf = vec![0u8; n as usize + 1];
+        unsafe { ffi::okay_sprite_clips(self.ptr, ptr(&o), buf.as_mut_ptr() as *mut c_char, n + 1) };
+        buf.truncate(n as usize);
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+    /// Replace a sprite's animation clips (one undo step).
+    pub fn sprite_set_clips(&mut self, object: Option<&str>, text: &str) -> Result<()> {
+        let (o, t) = (obj(object), cstr(text));
+        check(unsafe { ffi::okay_sprite_set_clips(self.ptr, ptr(&o), t.as_ptr()) })
+    }
     /// The game camera kept inside the level (or free again).
     pub fn camera2d_bounds(&mut self, on: bool) -> Result<()> {
         check(unsafe { ffi::okay_camera2d_bounds(self.ptr, on as c_int) })
+    }
+}
+
+/// The engine's tile map list text: a line each of object id, name and 1 when hidden, tab apart.
+pub fn parse_map_list(text: &str) -> Vec<(String, String, bool)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (id, name, hidden) = (f.next()?, f.next()?, f.next().unwrap_or("0"));
+            (!id.is_empty()).then(|| (id.to_string(), name.to_string(), hidden == "1"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tile_map_list_is_read_in_order() {
+        let l = parse_map_list("a1\tGround\t0\nb2\tSky map\t1\n");
+        assert_eq!(l, vec![("a1".to_string(), "Ground".to_string(), false), ("b2".to_string(), "Sky map".to_string(), true)]);
+        assert!(parse_map_list("").is_empty());
+        assert!(parse_map_list("\n\tnameless\t0\n").is_empty());
     }
 }

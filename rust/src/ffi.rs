@@ -788,5 +788,11 @@ extern "C" {
     pub fn okay_tilemap_paint(e: *mut okay_engine, cells: *const c_int, count: c_int) -> c_int;
     pub fn okay_tilemap_paint_end(e: *mut okay_engine, keep: c_int) -> c_int;
     pub fn okay_tilemap_resize(e: *mut okay_engine, object: *const c_char, width: c_int, height: c_int) -> c_int;
+    pub fn okay_tilemap_grow(e: *mut okay_engine, object: *const c_char, left: c_int, down: c_int, right: c_int, up: c_int) -> c_int;
+    pub fn okay_tilemap_list(e: *mut okay_engine, out: *mut c_char, cap: c_int) -> c_int;
+    pub fn okay_tilemap_order(e: *mut okay_engine, object: *const c_char, dir: c_int) -> c_int;
+    pub fn okay_tilemap_hidden(e: *mut okay_engine, object: *const c_char, hidden: c_int) -> c_int;
+    pub fn okay_sprite_clips(e: *mut okay_engine, object: *const c_char, out: *mut c_char, cap: c_int) -> c_int;
+    pub fn okay_sprite_set_clips(e: *mut okay_engine, object: *const c_char, text: *const c_char) -> c_int;
     pub fn okay_camera2d_bounds(e: *mut okay_engine, on: c_int) -> c_int;
 }

@@ -3149,9 +3149,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 float u0 = sr->uvMin.x, v0 = sr->uvMin.y, u1 = sr->uvMax.x, v1 = sr->uvMax.y;
                 if (sr->flipX) std::swap(u0, u1);
                 if (sr->flipY) std::swap(v0, v1);
-                float tuv[4][2];   // the tile's own turn (flips and quarter turns) decides which picture corner each corner reads
-                            Tilemap::TileCornerUv(tm->GetTileFlags(x, y), u0, v0, u1, v1, tuv);
-                            const ui2d::FPoint uv[4] = {{tuv[0][0], tuv[0][1]}, {tuv[1][0], tuv[1][1]}, {tuv[2][0], tuv[2][1]}, {tuv[3][0], tuv[3][1]}};
+                const ui2d::FPoint uv[4] = {{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}};
                 ui2d::Vertex vtx[4];
                 for (int k = 0; k < 4; ++k) {
                     Vec3 wpos = model.MultiplyPoint(corners[k]);

@@ -1,0 +1,8 @@
+16
+<width> * ( <height> + 2 ) - <depth> / 4 + <width> * <width>  . 
+3
+1
+(((width * (height + 2)) - (depth / 4)) + (width * width))
+88
+width! width depth height width 
+0

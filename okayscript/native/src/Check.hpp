@@ -105,6 +105,7 @@ struct VarInfo {
     ParamMode mode = ParamMode::Read;  // a parameter: how it was passed
     bool isRef = false;      // holds the address of the value, not the value: `ref` parameters, `match` names
     bool borrowed = false;   // may not be moved out of: parameters without `own`, `foreach` items, `match` names
+    bool everMoved = false;  // some statement moves its value out (the lowering then keeps a drop flag for it)
 };
 
 struct FuncInfo {
@@ -126,6 +127,15 @@ struct FuncInfo {
     std::map<std::string, const Type*> tbind;
     std::shared_ptr<FuncDecl> ownDecl;
     std::string usedAt;            // an instance: "file:line:col" of the first use (for messages)
+    // `ref T f(..)` (design note 3.1 rule 4): the result is the address of a place inside a parameter. It may be
+    // changed through when the function has a `ref` parameter (refChangeable), else it is only read.
+    bool refResult = false;
+    bool refChangeable = false;
+    // A method of a generic struct's instance is checked and compiled only when something calls it (as a C++ template's
+    // members are), so List<String> works although List.Sort needs `<` (section 22). Cleanup is always used.
+    bool lazy = false;
+    bool used = false;
+    bool checked = false;  // its body was checked: it is compiled
     // C interop (section 21): cAbi functions use the System V C calling convention and layout (export "C" and extern
     // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
     bool cAbi = false;
@@ -210,6 +220,10 @@ struct Program {
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
                                       Target target = Target::LinuxX64, bool objectMode = false);
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
+
+// Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
+// that does. For a checked program (all its types are laid out).
+bool TypeNeedsCleanup(const Program& p, const Type* t);
 
 }  // namespace native
 }  // namespace okayscript

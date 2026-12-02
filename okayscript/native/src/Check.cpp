@@ -15,6 +15,25 @@
 
 namespace okayscript {
 namespace native {
+// Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does
+// (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
+bool TypeNeedsCleanup(const Program& P, const Type* t) {
+    if (t->cleanup >= 0) return t->cleanup == 1;
+    bool need = false;
+    if (t->kind == Type::Kind::Array) {
+        need = TypeNeedsCleanup(P, t->elem);
+    } else if (t->kind == Type::Kind::Struct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        need = si.methods.count("Cleanup") != 0;
+        for (const FieldInfo& f : si.fields) need = TypeNeedsCleanup(P, f.type) || need;
+    } else if (t->kind == Type::Kind::Enum) {
+        for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+            for (const FieldInfo& f : v.fields) need = TypeNeedsCleanup(P, f.type) || need;
+    }
+    t->cleanup = need ? 1 : 0;
+    return need;
+}
+
 namespace {
 
 using i128 = __int128;
@@ -162,6 +181,9 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.isPublic = f.isPublic;
     c.isUnsafe = f.isUnsafe;
     c.result = CloneType(f.result.get());
+    c.refResult = f.refResult;
+    c.cExport = f.cExport;
+    c.cExtern = f.cExtern;
     for (const Param& p : f.params) {
         Param q;
         q.type = CloneType(p.type.get());
@@ -267,9 +289,17 @@ public:
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
         // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
-        for (std::size_t i = 0; i < P.funcs.size(); ++i)
-            if (!P.funcs[i].isGeneric && !P.funcs[i].isExtern)
-                InFile(P.funcs[i].file, [&] { InInstance(P.funcs[i], [&] { Body(P.funcs[i]); }); });
+        // Methods of instances wait until a checked body calls them, so this goes round until nothing new is used.
+        for (bool again = true; again;) {
+            again = false;
+            for (std::size_t i = 0; i < P.funcs.size(); ++i) {
+                FuncInfo& f = P.funcs[i];
+                if (f.isGeneric || f.isExtern || f.checked || (f.lazy && !f.used)) continue;
+                f.checked = true;
+                again = true;
+                InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
+            }
+        }
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
@@ -314,6 +344,8 @@ private:
     std::vector<std::map<std::string, int>> scopes;
     struct Flow {
         std::vector<char> set;  // per variable: set on every path to here
+        // per variable: where its value moved out on some path to here (line, column; line 0: not moved)
+        std::vector<std::pair<int, int>> moved;
         bool dead = false;      // no path reaches here (after `return`)
     } flow;
     int unsafeDepth = 0;
@@ -448,6 +480,7 @@ private:
                 Fail("OS2011", r.line, r.col,
                      "a slice inside an array or another slice is not in the language yet (stage 5: borrows)");
             if (el->kind == Type::Kind::Struct) Layout(el->structId);
+            if (el->kind == Type::Kind::Enum) LayoutEnum(el->enumId);
             if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
@@ -485,12 +518,17 @@ private:
         if (n == "f32") return f32T;
         if (n == "f64") return f64T;
         if (n == "char") return charT;
-        if (n == "String" || n == "string")
-            Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 5)");
+        if (n == "string") n = "String";  // the script files' name for std.text's String (design note 1.2)
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
-        int sid = FindNamed(n, ms, kFindStruct, r.line, r.col);
-        int eid = sid < 0 ? FindNamed(n, ms, kFindEnum, r.line, r.col) : -1;
+        // the module's own names first (an `enum List` of the module hides std's List), then the prelude's
+        int sid = -1, eid = -1;
+        if (n.find('.') == std::string::npos && ms.enums.count(n)) {
+            eid = ms.enums.at(n);
+        } else {
+            sid = FindNamed(n, ms, kFindStruct, r.line, r.col);
+            eid = sid < 0 ? FindNamed(n, ms, kFindEnum, r.line, r.col) : -1;
+        }
         if (sid >= 0 || eid >= 0) {
             bool generic = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].isGeneric : P.enums[static_cast<std::size_t>(eid)].isGeneric;
             const std::vector<TypeParam>& tps =
@@ -503,8 +541,9 @@ private:
                      "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
                          ">), got " + std::to_string(r.args.size()));
             if (!generic) {
+                // an enum is laid out where its size is needed (a field, an element, a variable), not here: a Box<E>
+                // inside E's own cases must be able to name E while E is being laid out
                 if (sid >= 0) return P.structs[static_cast<std::size_t>(sid)].type;
-                LayoutEnum(eid);
                 return P.enums[static_cast<std::size_t>(eid)].type;
             }
             std::vector<const Type*> args;
@@ -599,6 +638,7 @@ private:
         auto t = std::make_unique<Type>();
         t->kind = Type::Kind::Enum;
         t->name = ei.name;
+        for (const VariantDecl& v : decl->variants) t->payload = t->payload || !v.fields.empty();
         int id = static_cast<int>(P.enums.size());
         t->enumId = id;
         ei.type = t.get();
@@ -720,6 +760,7 @@ private:
             auto t = std::make_unique<Type>();
             t->kind = Type::Kind::Enum;
             t->name = ed.name;
+            for (const VariantDecl& v : ed.variants) t->payload = t->payload || !v.fields.empty();
             t->enumId = static_cast<int>(P.enums.size());
             ei.type = t.get();
             P.typeStore.push_back(std::move(t));
@@ -821,6 +862,7 @@ private:
         fi.isUnsafe = md.isUnsafe;
         fi.methodOf = sid;
         fi.tbind = si.tbind;
+        fi.lazy = si.templ >= 0 && md.name != "Cleanup";
         fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
         int idx = static_cast<int>(P.funcs.size());
         si.methods[md.name] = idx;
@@ -963,6 +1005,10 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
+                if (NeedsCleanup(t))
+                    Fail("OS2060", g.decl->line, g.decl->col,
+                         "a module variable cannot hold a " + t->name + ": it needs cleanup, and a module variable never "
+                         "ends (keep it in a function and lend it with `ref`)");
                 if (d.init) Flatten(*d.init, t, 0, g.init);
             });
         } catch (...) {
@@ -1145,6 +1191,7 @@ private:
             if (ContainsSlice(ft))
                 Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
             if (ft->kind == Type::Kind::Struct) Layout(ft->structId);
+            if (ft->kind == Type::Kind::Enum) LayoutEnum(ft->enumId);
             if (offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
             offset += ft->size;
@@ -1207,6 +1254,7 @@ private:
                 const Type* t = Resolve(*fd.type, ms);
                 if (ContainsSlice(t)) Fail("OS2011", fd.line, fd.col, "a slice in an enum case is not in the language yet (stage 5: borrows)");
                 if (t->kind == Type::Kind::Struct) Layout(t->structId);
+                if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
                 if (t->align > dataAlign) dataAlign = t->align;
                 ft.push_back(t);
             }
@@ -1316,6 +1364,9 @@ private:
             f.vars.push_back(v);
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        f.refResult = f.decl->refResult;
+        if (f.refResult && f.cAbi)
+            Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
         if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
         if (ContainsSlice(f.result))
             Fail("OS2011", f.decl->result->line, f.decl->result->col,
@@ -1346,6 +1397,8 @@ private:
             v.borrowed = p.mode != ParamMode::Own;
             f.vars.push_back(v);
         }
+        f.refChangeable = false;
+        for (ParamMode m : f.modes) f.refChangeable = f.refChangeable || m == ParamMode::Ref;
     }
 
     // ---- bodies
@@ -1442,12 +1495,39 @@ private:
         m.set.assign(n, 0);
         for (std::size_t i = 0; i < n; ++i)
             m.set[i] = (i < a.set.size() && a.set[i]) && (i < b.set.size() && b.set[i]);
+        std::size_t nm = a.moved.size() > b.moved.size() ? a.moved.size() : b.moved.size();
+        m.moved.assign(nm, {0, 0});
+        for (std::size_t i = 0; i < nm; ++i) {
+            if (i < a.moved.size() && a.moved[i].first) m.moved[i] = a.moved[i];
+            else if (i < b.moved.size()) m.moved[i] = b.moved[i];
+        }
         return m;
     }
     void MarkSet(int v) {
         if (v < 0) return;
         if (static_cast<std::size_t>(v) >= flow.set.size()) flow.set.resize(static_cast<std::size_t>(v) + 1, 0);
         flow.set[static_cast<std::size_t>(v)] = 1;
+        if (static_cast<std::size_t>(v) < flow.moved.size()) flow.moved[static_cast<std::size_t>(v)] = {0, 0};
+    }
+    std::pair<int, int> MovedAt(int v) const {
+        if (flow.dead || v < 0 || static_cast<std::size_t>(v) >= flow.moved.size()) return {0, 0};
+        return flow.moved[static_cast<std::size_t>(v)];
+    }
+    void MarkMoved(int v, int line, int col) {
+        if (static_cast<std::size_t>(v) >= flow.moved.size()) flow.moved.resize(static_cast<std::size_t>(v) + 1, {0, 0});
+        flow.moved[static_cast<std::size_t>(v)] = {line, col};
+    }
+    // Design note 3.1 rule 2 in a loop: a variable from before the loop whose value moves out in the body (and is not
+    // set again by the end of the round) would be used moved in the next round.
+    void LoopMoves(const Flow& before, const Flow& end, std::size_t outer) {
+        if (end.dead) return;
+        for (std::size_t i = 0; i < outer && i < end.moved.size(); ++i) {
+            if (!end.moved[i].first) continue;
+            if (i < before.moved.size() && before.moved[i].first) continue;
+            Fail("OS2059", end.moved[i].first, end.moved[i].second,
+                 "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
+                 "again before the round ends, or `break` after the move)");
+        }
     }
     bool IsSet(int v) const {
         return flow.dead || (static_cast<std::size_t>(v) < flow.set.size() && flow.set[static_cast<std::size_t>(v)]);
@@ -1472,6 +1552,13 @@ private:
             } else {
                 t = Check(*s.expr, nullptr);
                 if (t == voidT) FailAt("OS2002", *s.expr, "expected a value, found void");
+            }
+            if (s.expr) Consume(*s.expr, true);
+            if (!s.expr && t->kind == Type::Kind::Array && NeedsCleanup(t)) {
+                std::string why;
+                if (!Zeroable(t, why))
+                    Fail("OS2054", s.nameLine, s.nameCol,
+                         "an array of " + t->elem->name + " without a value would start as zeros, but " + why);
             }
             s.var = NewVar(s.name, t, s.nameLine, false);
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
@@ -1498,6 +1585,7 @@ private:
                 if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
+                Consume(*s.expr, true);
             } else {
                 std::string op = s.op.substr(0, 1);
                 if (t->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
@@ -1518,6 +1606,8 @@ private:
         case StmtKind::ExprStmt:
             if (s.expr->kind != ExprKind::Call) Fail("OS2013", s.line, s.col, "this statement does nothing");
             Check(*s.expr, nullptr);
+            Consume(*s.expr, false);
+            if (s.expr->builtin == kPanic) flow.dead = true;  // the program ends there
             return;
         case StmtKind::If: {
             Condition(*s.expr);
@@ -1532,10 +1622,13 @@ private:
         case StmtKind::While: {
             Condition(*s.expr);
             Flow before = flow;
+            std::size_t outer = fn->vars.size();
             loops.emplace_back();
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
+            for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            LoopMoves(before, flow, outer);
             flow = before;
             // `while (true)` is only left by `break` or `return`.
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
@@ -1548,6 +1641,7 @@ private:
             if (s.expr) Condition(*s.expr);
             bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
             Flow before = flow;
+            std::size_t outer = fn->vars.size();
             loops.emplace_back();
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
@@ -1555,6 +1649,7 @@ private:
             // The step runs after the body and after every `continue`.
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             if (s.step) Statement(*s.step);
+            LoopMoves(before, flow, outer);
             flow = before;
             if (forever) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
@@ -1565,6 +1660,8 @@ private:
             const Type* ct = Check(*s.expr, nullptr);
             if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
                 FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a str, found " + ct->name);
+            Consume(*s.expr, false);
+            std::size_t outer = fn->vars.size();
             scopes.emplace_back();
             if (!s.idxName.empty()) {
                 CheckNewName(s.idxName, s.idxLine, s.idxCol);
@@ -1576,12 +1673,15 @@ private:
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
             s.var = NewVar(s.name, ct == strT ? charT : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
+            fn->vars[static_cast<std::size_t>(s.var)].borrowed = true;
             MarkSet(s.var);
             Flow before = flow;
             loops.emplace_back();
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
+            for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            LoopMoves(before, flow, outer);
             flow = before;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             scopes.pop_back();
@@ -1654,7 +1754,16 @@ private:
                     FailAt("OS2017", *s.expr, "`" + fn->name + "` returns nothing: `return` takes no value here");
             } else {
                 if (!s.expr) Fail("OS2017", s.line, s.col, "`" + fn->name + "` must return a " + fn->result->name);
-                Require(*s.expr, Check(*s.expr, fn->result), fn->result);
+                const Type* rt = Check(*s.expr, fn->result);
+                if (fn->refResult) {
+                    if (rt != fn->result)
+                        FailAt("OS2002", *s.expr, "expected " + fn->result->name + ", found " + rt->name +
+                                                      " (a `ref` result is a place of exactly the result's type)");
+                    RefResultPlace(*s.expr, *s.expr);
+                } else {
+                    Require(*s.expr, rt, fn->result);
+                    Consume(*s.expr, true);
+                }
             }
             flow.dead = true;
             return;
@@ -1902,9 +2011,11 @@ private:
             }
             return Check(e, nullptr);  // a variable of the module, or an unknown name
         }
-        if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*")))
+        if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*") ||
+              e.kind == ExprKind::Call))
             FailAt("OS2019", e, "this cannot be assigned to");
         const Type* t = Check(e, nullptr);
+        if (e.kind == ExprKind::Call && !e.refPlace) FailAt("OS2019", e, "this cannot be assigned to");
         Changeable(e);
         return t;
     }
@@ -1922,6 +2033,12 @@ private:
             } else {
                 break;
             }
+        }
+        if (root->kind == ExprKind::Call && root->refPlace) {
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(root->callee)];
+            if (!g.refChangeable)
+                FailAt("OS2006", *root, "`" + g.display + "` lends this place to be read only (it has no `ref` parameter)");
+            return -1;
         }
         if (!(root->kind == ExprKind::Name || root->kind == ExprKind::Index ||
               (root->kind == ExprKind::Unary && root->op == "*")))
@@ -2211,6 +2328,13 @@ private:
         if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
         const Type* t = CheckInner(e, want);
         e.ty = t;
+        if (e.kind == ExprKind::Call && e.callee >= 0) {
+            FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+            if (g.lazy && !g.used) g.usedAt = Where(e);  // its mistakes say where it was first called
+            g.used = true;
+        }
+        if (e.kind == ExprKind::Call && e.builtin == 0 && e.callee >= 0 && P.funcs[static_cast<std::size_t>(e.callee)].refResult)
+            e.refPlace = true;
         Fold(e);
         return t;
     }
@@ -2394,6 +2518,9 @@ private:
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
+            if (MovedAt(v).first)
+                Fail("OS2059", e.line, e.col, "`" + e.text + "` was moved on line " + std::to_string(MovedAt(v).first) +
+                                                  ": it cannot be used until it is set again");
             e.var = v;
             return fn->vars[static_cast<std::size_t>(v)].type;
         }
@@ -2411,6 +2538,7 @@ private:
                 Fail("OS2001", e.line, e.col,
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
             const Type* bt = Check(base, nullptr);
+            Consume(base, false);
             if ((bt->kind == Type::Kind::Array || bt->kind == Type::Kind::Slice) && e.text == "length") {
                 e.isLength = true;
                 if (bt->kind == Type::Kind::Array) {
@@ -2441,6 +2569,7 @@ private:
         }
         case ExprKind::Index: {
             const Type* bt = Check(*e.kids[0], nullptr);
+            Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];
             if (bt->kind == Type::Kind::Ptr) {
                 NeedUnsafe(e.line, e.col, "indexing a pointer");
@@ -2498,7 +2627,10 @@ private:
                 et = Check(*e.kids[0], nullptr);
                 if (et == voidT) FailAt("OS2002", *e.kids[0], "expected a value, found void");
             }
-            for (auto& k : e.kids) Require(*k, Check(*k, et), et);
+            for (auto& k : e.kids) {
+                Require(*k, Check(*k, et), et);
+                Consume(*k, true);
+            }
             if (ContainsSlice(et))
                 Fail("OS2011", e.line, e.col, "a slice inside an array is not in the language yet (stage 5: borrows)");
             if (static_cast<long long>(e.kids.size()) * (et->size > 0 ? et->size : 1) > kMaxArrayBytes)
@@ -2771,10 +2903,80 @@ private:
     }
 
     // How a checked value is used (design note 3.1 rules 1 and 2): `move` when it goes to a new owner (a variable,
-    // an `own` parameter, a field of a new struct, a result), else it is only lent. Filled in with ownership below.
+    // an `own` parameter, a field of a new struct or case, a result), else it is only lent. Only values that need
+    // cleanup are tracked (the others are copied). A new value that is only lent is cleaned up when its statement ends
+    // (dropAfter); a variable's value that moves is no longer its (moveFrom); a value that is only lent, or lives in a
+    // field, an element or a place a call lends, cannot move: its owner keeps it.
     void Consume(Expr& e, bool move) {
-        (void)e;
-        (void)move;
+        const Type* t = e.ty;
+        if (!t || t == voidT || !NeedsCleanup(t)) return;
+        if (IsTemporary(e) || e.builtin == kEnumMake) {
+            if (!move) e.dropAfter = true;
+            return;
+        }
+        if (!move) return;
+        if (e.kind == ExprKind::Name && e.var >= 0) {
+            VarInfo& v = fn->vars[static_cast<std::size_t>(e.var)];
+            if (v.borrowed)
+                FailAt("OS2057", e, "`" + e.text + "` is only lent here (" +
+                                        (v.isParam ? std::string("a parameter without `own`") : std::string("a `foreach` or `match` name")) +
+                                        "): its value cannot move out of it");
+            e.moveFrom = true;
+            v.everMoved = true;
+            MarkMoved(e.var, e.line, e.col);
+            return;
+        }
+        if (RawRoot(e)) return;  // behind a pointer in `unsafe` code: the bytes are copied, the code answers for them
+        if (e.kind == ExprKind::Name)
+            FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
+        FailAt("OS2058", e, "a " + t->name + " cannot move out of a field, an element or a place a call lends: it stays "
+                            "with its owner (put another value in its place, or call a method that takes it out)");
+    }
+    // The place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).
+    static bool RawRoot(const Expr& e) {
+        const Expr* r = &e;
+        while (r->kind == ExprKind::Field ||
+               (r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Array))
+            r = r->kids[0].get();
+        if (r->kind == ExprKind::Unary && r->op == "*") return true;
+        return r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Ptr;
+    }
+    // `return e` in a function with a `ref` result: e must be a place inside a parameter that the caller lent (a
+    // `ref` one when the result may be changed through; a read one is enough otherwise, for an aggregate, which is
+    // passed by its address), or behind a pointer in `unsafe` code, or such a place lent by another call of this kind
+    // on one of those. Anything else (a local, a new value) is gone when the function returns.
+    void RefResultPlace(const Expr& e, const Expr& shown) {
+        const Expr* r = &e;
+        while (r->kind == ExprKind::Field || (r->kind == ExprKind::Index && r->kids[0]->ty &&
+                                              (r->kids[0]->ty->kind == Type::Kind::Array || r->kids[0]->ty->kind == Type::Kind::Slice)))
+            r = r->kids[0].get();
+        if (RawRoot(*r)) return;
+        if (r->kind == ExprKind::Call && r->refPlace) {
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(r->callee)];
+            if (g.refChangeable && !fn->refChangeable)
+                FailAt("OS2061", shown, "`" + fn->display + "` has no `ref` parameter, so its result is only read: it "
+                                        "cannot hand on a place lent to be changed");
+            const Expr* first = r->kids[0]->kind == ExprKind::Field && g.methodOf >= 0 ? r->kids[0]->kids[0].get()
+                                : r->kids.size() > 1 ? r->kids[1].get() : nullptr;
+            if (!first) FailAt("OS2061", shown, "a `ref` result must be a place inside a parameter");
+            RefResultPlace(*first, shown);
+            return;
+        }
+        if (r->kind == ExprKind::Name && r->var >= 0) {
+            const VarInfo& v = fn->vars[static_cast<std::size_t>(r->var)];
+            if (v.isParam && v.mode == ParamMode::Ref) return;
+            if (v.isParam && v.mode == ParamMode::Read && v.type->IsAggregate()) {
+                if (fn->refChangeable)
+                    FailAt("OS2061", shown, "`" + v.name + "` is only lent to read, but this function's `ref` result may be "
+                                            "changed through (it has a `ref` parameter)");
+                return;
+            }
+            FailAt("OS2061", shown, "`" + v.name + "` " +
+                                        (v.isParam ? std::string("is passed in a register or taken with `own`: it ends with the call")
+                                                   : std::string("is a local: it ends when the function returns")) +
+                                        ", so a `ref` result cannot point into it");
+        }
+        FailAt("OS2061", shown, "a `ref` result must be a place inside a parameter (or behind a pointer in `unsafe` code)");
     }
 
     // `E.Case` (with `call` 0: e is the Field) or `E.Case(args)` (with `call` 1: e is the Call): a plain enum's
@@ -2846,7 +3048,7 @@ private:
     }
 
     static bool IsTemporary(const Expr& e) {
-        return e.kind == ExprKind::Call || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit;
+        return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit;
     }
 
     // The arguments of a call of `g`, from its parameter `first` on (1 for a method: 0 is `this`): their modes, types,
@@ -2984,8 +3186,71 @@ private:
 
     // Calls the compiler answers itself (design note section 22): SizeOf<T>(), NeedsCleanup<T>().
     const Type* Intrinsic(Expr& e, Expr& callee) {
-        const std::string& name = callee.text;
+        const std::string name = callee.text;
         std::size_t nargs = e.kids.size() - 1;
+        auto args = [&](std::size_t n) {
+            if (nargs != n)
+                Fail("OS2005", callee.line, callee.col, "`" + name + "` takes " + Plural(n, "argument") + ", got " + std::to_string(nargs));
+            if (!callee.typeArgs.empty()) Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
+        };
+        // `x.Name(rest)`: the call turned into a method call on its first argument
+        auto toMethod = [&](const char* method) {
+            auto f = std::make_unique<Expr>();
+            f->kind = ExprKind::Field;
+            f->text = method;
+            f->line = callee.line;
+            f->col = callee.col;
+            f->kids.push_back(std::move(e.kids[1]));
+            e.kids.erase(e.kids.begin() + 1);
+            e.kids[0] = std::move(f);
+            return Call(e);
+        };
+        if (name == "CleanupAt") {
+            // CleanupAt(p): run the cleanup of the value p points at (unsafe: p must point at one, and it must not be
+            // used afterwards); what std.mem's Box and the collections do with what they hold
+            args(1);
+            NeedUnsafe(callee.line, callee.col, "`CleanupAt`");
+            const Type* pt = Check(*e.kids[1], nullptr);
+            if (pt->kind != Type::Kind::Ptr) FailAt("OS2002", *e.kids[1], "`CleanupAt` takes a pointer, found " + pt->name);
+            e.builtin = kCleanupAt;
+            e.made = pt->elem;
+            return voidT;
+        }
+        if (name == "panic") {
+            args(1);
+            if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a str literal: the message");
+            Check(*e.kids[1], strT);
+            e.builtin = kPanic;
+            return voidT;
+        }
+        if (name == "CheckIndex") {
+            // CheckIndex(i, n): the program panics with "index out of bounds" unless i < n (the collections' check)
+            args(2);
+            for (int k = 1; k <= 2; ++k) Require(*e.kids[static_cast<std::size_t>(k)], Check(*e.kids[static_cast<std::size_t>(k)], u64), u64);
+            e.builtin = kCheckIndex;
+            return voidT;
+        }
+        if (name == "Hash" || name == "Equal") {
+            // Hash(x): a u64 from a whole number, bool, char, plain enum or str (std.collections' HashU64 and HashStr),
+            // or x.Hash() for a struct. Equal(a, b): a == b, or a.Equals(b) for a struct. What Map's keys need.
+            args(name == "Hash" ? 1 : 2);
+            const Type* t = Check(*e.kids[1], nullptr);
+            if (t->kind == Type::Kind::Struct) return toMethod(name == "Hash" ? "Hash" : "Equals");
+            if (!t->IsInt() && t != boolT && !t->IsChar() && !t->IsPlainEnum() && t != strT)
+                FailAt("OS2002", *e.kids[1], "`" + name + "` takes a whole number, a bool, a char, a plain enum, a str, or a "
+                                             "struct with a " + (name == "Hash" ? "Hash()" : "Equals(other)") + " method; found " + t->name);
+            if (name == "Equal") {
+                e.kind = ExprKind::Binary;
+                e.op = "==";
+                e.kids.erase(e.kids.begin());
+                return CheckInner(e, nullptr);
+            }
+            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("std.collections"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, "std.collections has no HashU64/HashStr");
+            e.builtin = kHash;
+            e.callee = f;
+            return u64;
+        }
         if (name == "SizeOf" || name == "NeedsCleanup") {
             if (callee.typeArgs.size() != 1)
                 Fail("OS2056", callee.line, callee.col, "`" + name + "` takes one type argument: " + name + "<T>()");
@@ -2993,6 +3258,8 @@ private:
             const Type* t = Resolve(*callee.typeArgs[0], *mod);
             e.made = t;
             e.isConst = true;
+            if (t->kind == Type::Kind::Struct) Layout(t->structId);
+            if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
             if (name == "SizeOf") {
                 e.builtin = kSizeOf;
                 e.value = t->size;
@@ -3007,19 +3274,10 @@ private:
     // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does.
     bool NeedsCleanup(const Type* t) {
         if (t->cleanup >= 0) return t->cleanup == 1;
-        bool need = false;
-        if (t->kind == Type::Kind::Array) {
-            need = NeedsCleanup(t->elem);
-        } else if (t->kind == Type::Kind::Struct) {
-            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-            need = si.methods.count("Cleanup") != 0;
-            for (const FieldInfo& f : si.fields) need = need || NeedsCleanup(f.type);
-        } else if (t->kind == Type::Kind::Enum) {
-            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
-                for (const FieldInfo& f : v.fields) need = need || NeedsCleanup(f.type);
-        }
-        t->cleanup = need ? 1 : 0;
-        return need;
+        if (t->kind == Type::Kind::Struct) Layout(t->structId);
+        if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
+        if (t->kind == Type::Kind::Array) NeedsCleanup(t->elem);
+        return TypeNeedsCleanup(P, t);
     }
 
     // Design note 3.1 rule 5: while a value is lent to be changed (`ref`), nothing else in the same call may use it.
@@ -3075,6 +3333,9 @@ private:
                                                  "` is lent to be changed twice in this call");
                     continue;
                 }
+                // a number, bool, char or pointer is read into a register before the call starts: a copy, so reading the
+                // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address
+                if (o->ty && !o->ty->IsAggregate()) continue;
                 std::vector<int> used;
                 Roots(*o, used);
                 for (int u : used)
@@ -3255,6 +3516,7 @@ private:
             if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
             if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
             Require(*e.kids[i], Check(*e.kids[i], f->type), f->type);
+            Consume(*e.kids[i], true);
         }
         for (const FieldInfo& fi : si.fields)
             if (!seen.count(fi.name))

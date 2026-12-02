@@ -1,0 +1,69 @@
+module heap_box_tree
+
+// std.mem's Box<T> (section 22): a binary tree of Boxes through an enum (a recursive type needs the Box), built,
+// summed, changed in place through `ref` results, and taken apart with Take. Then LiveBlocks() is 0.
+
+enum Tree {
+    Leaf,
+    Node(i64 value, Box<Tree> left, Box<Tree> right),
+}
+
+Tree Build(i64 lo, i64 hi) {
+    if (lo > hi) {
+        return Tree.Leaf
+    }
+    i64 mid = (lo + hi) / 2
+    return Tree.Node(mid, Box<Tree>(Build(lo, mid - 1)), Box<Tree>(Build(mid + 1, hi)))
+}
+
+i64 Sum(Tree t) {
+    match (t) {
+        Leaf => return 0
+        Node(v, l, r) => return v + Sum(l.Get()) + Sum(r.Get())
+    }
+}
+
+i64 Depth(Tree t) {
+    match (t) {
+        Leaf => return 0
+        Node(_, l, r) => {
+            i64 a = Depth(l.Get())
+            i64 b = Depth(r.Get())
+            if (a > b) {
+                return a + 1
+            }
+            return b + 1
+        }
+    }
+}
+
+struct Counter {
+    i64 hits
+    i64[4] slots
+}
+
+void Work() {
+    Tree t = Build(1, 1000)
+    print(Sum(t))
+    print(Depth(t))
+    print(LiveBlocks())
+
+    Box<Counter> c = Box<Counter>(Counter{hits = 0, slots = [0, 0, 0, 0]})
+    for (i64 i = 0; i < 10; i++) {
+        c.At().hits += i
+        c.At().slots[i % 4] += 1
+    }
+    print(c.Get().hits)
+    print(c.Get().slots[1])
+    Counter plain = c.Take()   // the Box ends; its Counter moves out
+    print(plain.hits)
+
+    Box<Box<i32>> nested = Box<Box<i32>>(Box<i32>(7))
+    nested.At().At() *= 6
+    print(nested.Get().Get())
+}
+
+void main() {
+    Work()
+    print(LiveBlocks())
+}

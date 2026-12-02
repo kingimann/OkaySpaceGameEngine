@@ -81,6 +81,7 @@ struct Expr {
     const Type* made = nullptr;  // kMake, kSizeOf, kNeedsCleanup: the type
     bool moveFrom = false;   // Name: the value moves out of this variable here (its cleanup will not run)
     bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
+    bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
 };
 
 enum class StmtKind {
@@ -174,6 +175,7 @@ struct FuncDecl {
     bool isPublic = false;
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
+    bool refResult = false;           // `ref T f(..)`: the result is a place inside a parameter (design note 3.1 rule 4)
     std::vector<Param> params;
     std::unique_ptr<Stmt> body;  // null for an `extern "C"` declaration
     // C interop (design note 6.7, section 21): `export "C"` makes the function callable from C under its own name with

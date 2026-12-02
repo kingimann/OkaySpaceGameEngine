@@ -1,0 +1,8 @@
+module strings
+
+// String is std.text's (section 22); like every variable, one without a value cannot be read.
+
+void main() {
+    String s
+    print(s.Length())
+}

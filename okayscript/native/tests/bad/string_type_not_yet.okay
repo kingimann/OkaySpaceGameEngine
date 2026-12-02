@@ -1,5 +1,0 @@
-module strings
-
-void main() {
-    String s
-}

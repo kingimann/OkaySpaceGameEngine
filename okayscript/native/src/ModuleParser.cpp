@@ -397,7 +397,12 @@ private:
         f.cExtern = c == 2;
         std::unique_ptr<TypeRef> declType;
         bool isVar = false;
-        if (IsWord("void")) {
+        if (IsWord("ref") && Peek(1).type == Tok::Ident) {
+            // `ref T Name(..)`: a function whose result is a place in one of its parameters
+            Next();
+            f.refResult = true;
+            f.result = Type();
+        } else if (IsWord("void")) {
             Next();
         } else if (Is(Tok::Var)) {
             Next();
@@ -410,6 +415,7 @@ private:
         f.col = Peek().column;
         f.name = ExpectPlainIdent("a function name");
         if (Is(Tok::Lt) && !isVar) f.typeParams = TypeParams();
+        if (!Is(Tok::LParen) && f.refResult) Expected("'(' (only a function can have a `ref` result)");
         if (!Is(Tok::LParen)) {
             // A module-level variable: `i32 count = 0`, `var total = 5`, or `i32[8] cells` (zero until set).
             if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
@@ -462,13 +468,17 @@ private:
                 Next();
                 memberUnsafe = true;
             }
-            if (IsWord("void") || memberUnsafe) {
+            if (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident)) {
                 // a method
                 FuncDecl f;
                 f.isMethod = true;
                 f.isPublic = memberPublic;
                 f.isUnsafe = memberUnsafe;
-                if (IsWord("void")) Next();
+                if (IsWord("ref") && Peek(1).type == Tok::Ident) {
+                    Next();
+                    f.refResult = true;
+                }
+                if (IsWord("void") && !f.refResult) Next();
                 else f.result = Type();
                 f.line = Peek().line;
                 f.col = Peek().column;

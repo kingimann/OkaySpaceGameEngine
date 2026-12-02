@@ -1,5 +1,8 @@
 module std.core
 import std.arch.linux_x64 as sys
+import std.mem
+import std.collections
+import std.text
 
 // The prelude of every module file (design note 8): what `print` calls. Written in OkayScript itself and compiled with
 // each program; it needs no C library, only the write(2) and writev(2) system calls of std.arch.linux_x64.
@@ -431,32 +434,35 @@ unsafe void PrintFloatDigits(bool negative, u64 f, i64 e, i64 minE, u64 hiBit) {
     WriteAll(1, &text[0], len)
 }
 
-public void PrintF64(f64 v) {
+// The shortest text that reads back as v (as `print` shows it, without the newline) into `out` (room for 64 bytes);
+// returns its length. Also what std.text's String.AppendF64 writes.
+public unsafe u64 FormatF64(f64 v, ptr<u8> out) {
     var x = v
-    u64 bits = 0
-    unsafe {
-        bits = (&x as ptr<u64>)[0]
-    }
+    u64 bits = (&x as ptr<u64>)[0]
     bool negative = (bits >> 63) != 0
     u64 ex = (bits >> 52) & 2047
     u64 fr = bits & 4503599627370495
+    str special = ""
     if (ex == 2047) {
         if (fr != 0) {
-            PrintStr("nan")
+            special = "nan"
         } else if (negative) {
-            PrintStr("-inf")
+            special = "-inf"
         } else {
-            PrintStr("inf")
+            special = "inf"
         }
-        return
-    }
-    if (ex == 0 && fr == 0) {
+    } else if (ex == 0 && fr == 0) {
         if (negative) {
-            PrintStr("-0.0")
+            special = "-0.0"
         } else {
-            PrintStr("0.0")
+            special = "0.0"
         }
-        return
+    }
+    if (special.length != 0) {
+        for (u64 i = 0; i < special.length; i++) {
+            out[i] = special[i]
+        }
+        return special.length
     }
     u64 f = fr
     i64 e = -1074
@@ -464,8 +470,18 @@ public void PrintF64(f64 v) {
         f = fr + 4503599627370496
         e = (ex as i64) - 1075
     }
+    u8[32] digits
+    i64[1] kBox
+    u64 n = ShortestDigits(f, e, -1074, 4503599627370496, &digits[0], &kBox[0])
+    return FormatFloatText(out, negative, &digits[0], n, kBox[0]) - 1  // without its newline
+}
+
+public void PrintF64(f64 v) {
+    u8[64] text
     unsafe {
-        PrintFloatDigits(negative, f, e, -1074, 4503599627370496)
+        u64 len = FormatF64(v, &text[0])
+        text[len] = 10
+        WriteAll(1, &text[0], len + 1)
     }
 }
 
@@ -508,7 +524,7 @@ public void PrintF32(f32 v) {
 }
 
 // UTF-8 (RFC 3629): the bytes of a code point (a Unicode scalar value) into `out`; returns how many (1 to 4).
-unsafe u64 Utf8Encode(u32 cp, ptr<u8> out) {
+public unsafe u64 Utf8Encode(u32 cp, ptr<u8> out) {
     if (cp < 128) {
         out[0] = cp as u8
         return 1

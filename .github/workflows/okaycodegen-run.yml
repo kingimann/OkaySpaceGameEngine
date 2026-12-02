@@ -17,6 +17,7 @@ on:
       - 'tools/okaycodegen/**'
       - 'okayscript/native/**'
       - 'okayscript/std/**'
+      - 'tools/okaycc/**'
       - '.github/workflows/okaycodegen-run.yml'
 
 permissions:
@@ -38,6 +39,14 @@ jobs:
           bash okayscript/native/build.sh
           bash okayscript/native/tests/target_programs.sh okayscript/native/build/okayscript out/okayscript
           ls -l out/okayscript/windows-x64 out/okayscript/linux-arm64
+      # okay-cc --target arm64: its own run-and-compare C programs (tools/okaycc/tests/progs), built for AArch64 and
+      # linked with our C library by OkayCodegen's linker, with the exit code and output of the same programs built for
+      # x86-64 and run here. The ARM64 job below runs the AArch64 ones and compares.
+      - name: Build okay-cc and write its test programs as ARM64 executables
+        run: |
+          mkdir -p out/arm64cc
+          OKAYCC_ONLY=arm64 OKAY_ARM64_CPP=1 OKAY_ARM64_CC_OUT="$PWD/out/arm64cc" bash tools/okaycc/build.sh
+          echo "$(ls out/arm64cc | grep -vc '\.\(code\|out\)$') programs written to out/arm64cc"
       - uses: actions/upload-artifact@v6
         with:
           name: okaycodegen-programs
@@ -139,3 +148,29 @@ jobs:
             fi
           done < expect.txt
           exit $bad
+      # One line per program, then a total. Each program's expected exit code (<name>.code) and standard output
+      # (<name>.out) come from the x86-64 build of the same source, run on the Linux job.
+      - name: Run okay-cc's programs built for ARM64
+        if: always()
+        run: |
+          set +e
+          total=0
+          good=0
+          for exe in out/arm64cc/*; do
+            case "$exe" in *.code | *.out) continue ;; esac
+            name="$(basename "$exe")"
+            chmod +x "$exe"
+            got="$(timeout 60 "$exe" 2>/dev/null)"
+            code=$?
+            want_code="$(cat "$exe.code")"
+            want_out="$(cat "$exe.out")"
+            total=$((total + 1))
+            if [ "$code" = "$want_code" ] && [ "$got" = "$want_out" ]; then
+              good=$((good + 1))
+              echo "ok   $name (exit $code)"
+            else
+              echo "FAIL $name: exit $code, want $want_code; output differs: $([ "$got" = "$want_out" ] && echo no || echo yes)"
+            fi
+          done
+          echo "okay-cc ARM64 on $(uname -m): $good of $total programs matched the x86-64 run"
+          [ "$total" -gt 0 ] && [ "$good" = "$total" ]

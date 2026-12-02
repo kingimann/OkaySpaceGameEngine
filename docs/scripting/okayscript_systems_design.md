@@ -1325,6 +1325,44 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   64-bit Architecture, the Linux arm64 system call numbers (exit 93, write 64, rt_sigreturn 139). IP: none found.
 ---
 
+### 18.1 okay-cc on ARM64 (2026-12-02)
+
+- **What exists now:** `okay-cc --target arm64 --obj|--elf out file.c` (`--target x86-64` is the default and writes the
+  same bytes as before). One switch, `okaycc::setTarget` (`tools/okaycc/src/target.hpp`), is read by three places: the
+  preprocessor (defines `__aarch64__` and `__AARCH64EL__` instead of `__x86_64__`), the lowering (`cc_` is
+  `arm64::aapcs64()` instead of `x64::sysv()`; the `va_list` of AAPCS64 is lowered by `lowerVaNegative`: `gr_top`, `vr_top`
+  and the negative `gr_offs`/`vr_offs`) and `compile.cpp` (`arm64::elfObject` / `elfExecutable`). `include/stdarg.h` has the
+  32-byte AAPCS64 `va_list` under `#ifdef __aarch64__`. `--asm` has no AArch64 listing yet and says so.
+- **The C library** (`tools/okaycc/lib/*.c`): the system call numbers are names from `include/__okay_sysnum.h` (x86-64
+  numbers on x86-64, the numbers of the kernel's generic system call table on AArch64: read 63, write 64, brk 214,
+  mmap 222, clock_gettime 113, ...). The generated x86-64 code is unchanged. setjmp, longjmp, the atomics and the
+  `syscall` helper are intrinsics of the back end, so they needed no library code. Calls the generic table has no number
+  for (open, stat, pipe, poll, fork, unlink, mkdir, rename, readlink, access, chmod, select, pause) are `-1` on AArch64:
+  the kernel answers ENOSYS and the function fails with errno ENOSYS. `getenv` reads `/proc/self/environ` with `openat`.
+  `fstat` and the `struct stat` of `include/sys/stat.h` (x86-64 layout) and the `struct sigaction` of `lib/signal.c`
+  (it has a restorer field the AArch64 kernel structure lacks) are not ported.
+- **The linker** (`link/link.cpp`, the one linker): objects of either machine (not mixed); on AArch64 the relocations
+  `ABS64`, `PREL32`, `CONDBR19`, `JUMP26`, `CALL26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `LDST8/16/32/64/128_ABS_LO12_NC`
+  (range and alignment checked), a start stub written with the AArch64 encoder (argc, argv, envp, `__okay_init_*`,
+  `main`, `__okay_fini_*`, exit 93), `EM_AARCH64` and a 64 KiB `p_align`.
+- **Bugs found and fixed on the way:** (1) exceptions: the try record (`parser.cpp`, `ehRecordDecl`) held 8 longs for the
+  saved registers, enough for x86-64's setjmp but not AArch64's 14: a `try` overwrote the stack above it. It is 20 longs
+  on AArch64. (2) the lowering sent a struct result's address in x0 and counted no register for it, so the first
+  argument also went to x0; AAPCS64 says x8, which the IR cannot carry, so the address is x0 on AArch64 (counted as one
+  register, like System V): only a call into code not made by okay-cc would notice.
+- **Tests:** `tools/okaycc/tests/test_arm64.cpp` (in `build.sh`) builds and links the programs of `tests/progs` (the ones
+  `test_diff` runs), the multi-file sets of `test_link`, `libc/use.c` and `var/main.c` for AArch64, runs each in
+  OkayCodegen's AArch64 interpreter and compares exit code and output with the same program built for x86-64 and run
+  natively. `OKAY_ARM64_CPP=1` adds the C++ programs of `test_cppdiff`. `tools/okaycodegen/tests/test_arm64_link.cpp`
+  tests the linker alone. The interpreter learnt brk, mmap, mprotect, munmap, getpid, read, close and openat (no files).
+- **Hardware:** `okaycodegen-run` writes these executables on the Linux job (`OKAYCC_ONLY=arm64 bash tools/okaycc/build.sh`
+  with `OKAY_ARM64_CC_OUT`) and the ARM64 job runs each, one line per program and a total. Unverified until that run.
+- **Differences from the ABI, because okay-cc has no other callers:** `char` is signed (AArch64 Linux's is unsigned),
+  structs over 16 bytes travel in the stack argument area instead of by address, homogeneous floating-point aggregates
+  go in integer registers.
+- **Written from:** the Arm Architecture Reference Manual (A64), AAPCS64, ELF for the Arm 64-bit Architecture (relocation
+  operations), the Linux generic system call table, the C standard. IP: none found.
+
 ## 19. Stage 3b report (2026-12-02): every frame, DWARF lines, floats, `char`, `str`, imports
 
 Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive changes only (`ir`, `x64`, `obj`).

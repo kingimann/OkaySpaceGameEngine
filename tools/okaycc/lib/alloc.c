@@ -1,3 +1,4 @@
+#include <__okay_sysnum.h>
 long syscall(long n, long a, long b, long c, long d, long e, long f);
 void *memset(void *dst, int c, int n);
 void *memcpy(void *dst, void *src, int n);
@@ -50,11 +51,11 @@ int blk_grow(int n) {
     struct Blk *b;
     int span;
     if (!heap_on) {
-        cur = syscall(12, 0, 0, 0, 0, 0, 0);
+        cur = syscall(__NR_brk, 0, 0, 0, 0, 0, 0);
         base = (cur + 15) & ~15L;
         need = base + 8192;
         if (need < base + 32 + n) need = base + 32 + n + 256;
-        got = syscall(12, need, 0, 0, 0, 0, 0);
+        got = syscall(__NR_brk, need, 0, 0, 0, 0, 0);
         if (got < base + 32 + n) return 0;
         b = (struct Blk *)base;
         span = (int)(got - base - 32);
@@ -72,7 +73,7 @@ int blk_grow(int n) {
     }
     cur = (long)heap_hi;
     need = cur + 32 + n;
-    got = syscall(12, need, 0, 0, 0, 0, 0);
+    got = syscall(__NR_brk, need, 0, 0, 0, 0, 0);
     if (got < need) return 0;
     b = (struct Blk *)cur;
     span = (int)(got - cur - 32);
@@ -145,9 +146,9 @@ char *guard_malloc(int n) {
     body = n;
     if (body % 16) body = body + (16 - body % 16);
     total = ((body + 32 + 4095) & ~4095L) + 4096;
-    base = syscall(9, 0, total, 3, 0x22, -1, 0);  /* PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS */
+    base = syscall(__NR_mmap, 0, total, 3, 0x22, -1, 0);  /* PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS */
     if (base < 0 && base > -4096) return 0;
-    syscall(10, base + total - 4096, 4096, 0, 0, 0, 0);
+    syscall(__NR_mprotect, base + total - 4096, 4096, 0, 0, 0, 0);
     p = (char *)(base + total - 4096 - body);
     ((long *)p)[-1] = base;
     ((long *)p)[-2] = total;
@@ -160,7 +161,7 @@ void guard_free(char *p) {
     if (p == 0) return;
     base = ((long *)p)[-1];
     total = ((long *)p)[-2];
-    syscall(10, base, total, 0, 0, 0, 0);
+    syscall(__NR_mprotect, base, total, 0, 0, 0, 0);
 }
 char *guard_realloc(char *p, int n) {
     char *np;

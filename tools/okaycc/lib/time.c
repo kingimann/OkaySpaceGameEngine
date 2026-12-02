@@ -3,6 +3,7 @@
  * CLOCK_PROCESS_CPUTIME_ID 2 for clock()). There is no time zone database: local time is UTC, as
  * with TZ unset. The calendar arithmetic is the proleptic Gregorian calendar of ISO C 7.27.1 p4
  * (struct tm), done year by year and month by month. */
+#include <__okay_sysnum.h>
 long syscall(long n, long a, long b, long c);
 int snprintf(char *buf, unsigned long n, char *fmt, ...);
 
@@ -21,13 +22,13 @@ struct tm {
 };
 
 /* POSIX clock_gettime: the system call itself (seconds and nanoseconds in ts), -1 on an error. */
-int clock_gettime(int clk, long *ts) { return syscall(228, (long)clk, (long)ts, 0) == 0 ? 0 : -1; }
+int clock_gettime(int clk, long *ts) { return syscall(__NR_clock_gettime, (long)clk, (long)ts, 0) == 0 ? 0 : -1; }
 /* Nanoseconds on the clock 'clk' (0 realtime, 1 monotonic, 2 process CPU time). */
 long __okay_clock_ns(int clk) {
     long ts[2];
     ts[0] = 0;
     ts[1] = 0;
-    if (syscall(228, (long)clk, (long)ts, 0) != 0) return 0;
+    if (syscall(__NR_clock_gettime, (long)clk, (long)ts, 0) != 0) return 0;
     return ts[0] * 1000000000 + ts[1];
 }
 

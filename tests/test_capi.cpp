@@ -1539,7 +1539,7 @@ void TestAppUpdates(const fs::path& tmp) {
     Write(fs::u8path(info.file), "tampered");
     desk.canInstallPackages = true;
     CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);
-    CHECK(desk.installedPackages.size() == 1);
+    CHECK(desk.installedPackages.size() == 2);   // the two hand-overs above (one the installer refused); not this one
     desk.canInstallPackages = false;
     okay_updates_close(u);
 
@@ -1574,7 +1574,7 @@ void TestAppUpdates(const fs::path& tmp) {
 
     // the iPhone: no download by the app (Apple's rules); the link opens in Safari
     u = OpenApp(data, "ios-test", 35, srv, keys);
-    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_REQUIRED);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_AVAILABLE);
     CHECK(info.can_install == 0 && info.build == 41);
     CHECK(okay_updates_download(u, 1) == OKAY_ERR_REFUSED);
     desk.canOpenUrl = true;

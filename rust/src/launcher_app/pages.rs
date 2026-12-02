@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 /// "Edited 3 days ago" from the scene file's (else the folder's) last change; "" when it cannot be read.
-fn edited_line(scene: &str, dir: &str) -> String {
+pub(super) fn edited_line(scene: &str, dir: &str) -> String {
     let when = std::fs::metadata(scene).or_else(|_| std::fs::metadata(dir)).and_then(|m| m.modified()).ok();
     match when.map(|t| SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO)) {
         Some(d) => format!("Edited {}", style::ago(d.as_secs() as i64)),
@@ -43,6 +43,24 @@ impl App {
             return;
         }
         self.watch_achievements(); // a game played in the app unlocked one: a toast (achievements.rs)
+        if self.nav.section == Section::Messages && !self.signed_in() {
+            // the Messages tab signed out: what it is, and the way in
+            let k = self.k;
+            if k.empty(
+                f,
+                "##nomessages",
+                Icon::Chat,
+                "Messages",
+                "Sign in to chat with your friends and groups.",
+                Some(("Sign in", Icon::Person)),
+                None,
+            ) == Some(0)
+            {
+                self.open(Page::SignIn);
+            }
+            f.reserve(k.col, space::XXL);
+            return;
+        }
         if self.community_page(f) {
             // Messages, a conversation, the servers, the forums (community.rs)
             f.reserve(self.k.col, space::XXL);
@@ -62,8 +80,8 @@ impl App {
         match self.nav.section {
             Section::Home => self.home(f),
             Section::Games => self.games(f),
-            Section::Projects => self.projects(f),
-            Section::Editor => self.editor_page(f),
+            Section::Create => self.projects(f),
+            Section::Messages => {} // its first page is the conversation list (community_page above)
             Section::Profile => self.profile_page(f),
         }
         f.reserve(self.k.col, space::XXL);
@@ -209,7 +227,7 @@ impl App {
         let last = projects.first().cloned();
         let tiles: [(Icon, &str, Rgba); 4] = [
             (Icon::Plus, "New project", k.l.accent),
-            (Icon::Folder, if last.is_some() { "Last project" } else { "Projects" }, k.l.info),
+            (Icon::Pencil, if last.is_some() { "Last project" } else { "Create" }, k.l.info),
             (Icon::Gamepad, "Games", k.l.success),
             (Icon::Chat, "Messages", k.l.warning),
         ];
@@ -236,10 +254,10 @@ impl App {
             Some(0) => self.open_sheet(Sheet::NewScene),
             Some(1) => match last {
                 Some(p) => self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir)))),
-                None => self.go(Section::Projects),
+                None => self.go(Section::Create),
             },
             Some(2) => self.go(Section::Games),
-            Some(_) if self.signed_in() => self.open(Page::Messages),
+            Some(_) if self.signed_in() => self.go(Section::Messages),
             Some(_) => self.open(Page::SignIn),
             None => {}
         }
@@ -396,49 +414,7 @@ impl App {
         }
     }
 
-    // ---- Projects ------------------------------------------------------------------------------------------------------
-
-    pub(super) fn projects(&mut self, f: &mut Frame) {
-        let k = self.k;
-        let projects = self.launcher.projects();
-        if projects.is_empty() {
-            if k.empty(
-                f,
-                "##noprojects",
-                Icon::Folder,
-                "No projects yet",
-                "Make your first game here: pick a template, give it a name, and build it with your fingers.",
-                Some(("New project", Icon::Plus)),
-                None,
-            ) == Some(0)
-            {
-                self.open_sheet(Sheet::NewScene);
-            }
-            return;
-        }
-        if k.button(f, "##newscene", "New project", Some(Icon::Plus), Variant::Primary) {
-            self.open_sheet(Sheet::NewScene);
-        }
-        k.section(f, "Your projects", None);
-        let rows: Vec<Row> = projects
-            .iter()
-            .map(|p| {
-                let v = if p.version.is_empty() { String::new() } else { format!("v{}", p.version) };
-                let edited = edited_line(&p.scene, &p.dir);
-                let sub = match (edited.is_empty(), v.is_empty()) {
-                    (false, false) => format!("{} \u{b7} {}", edited, v),
-                    (false, true) => edited,
-                    (true, false) => format!("Made with {}", v),
-                    (true, true) => "Editor version not recorded".into(),
-                };
-                Row::new(p.name.clone()).thumb(p.scene.clone()).sub(sub).chevron()
-            })
-            .collect();
-        if let Some(i) = k.group(f, "##projects", &rows) {
-            let p = &projects[i];
-            self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir))));
-        }
-    }
+    // ---- Projects: editor/start.rs (the start screen for making games) ----------------------------------------------------
 
     // ---- Profile -------------------------------------------------------------------------------------------------------
 
@@ -624,6 +600,8 @@ impl App {
         match s {
             Sheet::NewScene => self.new_project_sheet(f),
             Sheet::AddObject => self.editor_add_sheet(f),
+            Sheet::EditorMore => self.editor_more_sheet(f),
+            Sheet::EditorChoice => self.editor_choice_sheet(f),
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),

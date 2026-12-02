@@ -9,6 +9,10 @@ use std::os::raw::{c_float, c_int, c_void};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 
+#[path = "engine2d.rs"]
+mod twod; // the touch editor's 2D calls (okay_sprite_*, okay_tilemap_*, okay_view_layer ...)
+pub use twod::TileMapInfo;
+
 /// The answer of an Automation command: JSON text, read with the engine's own JSON reader (okay_json_number / okay_json_text).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {

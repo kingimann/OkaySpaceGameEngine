@@ -100,7 +100,7 @@ fn toolbar_items(split: bool) -> [Bar; 7] {
 
 /// A button's symbol: one of the app's icons or one of the editor's drawn glyphs.
 #[derive(Clone, Copy)]
-enum Sym {
+pub(super) enum Sym {
     I(Icon),
     G(Glyph),
 }
@@ -120,6 +120,8 @@ enum Ctx {
     Settings,
     Focus,
     Drop,
+    /// 2D: Paint for a tile map, In front for a sprite (twod_screen.rs).
+    TwoD,
 }
 
 fn ctx_items(split: bool, is_2d: bool) -> Vec<Ctx> {
@@ -141,6 +143,7 @@ fn ctx_face(c: Ctx) -> (Sym, &'static str) {
         Ctx::Settings => (Sym::I(Icon::Gear), "Settings"),
         Ctx::Focus => (Sym::G(Glyph::Focus), "Focus"),
         Ctx::Drop => (Sym::G(Glyph::Drop), "Drop"),
+        Ctx::TwoD => (Sym::I(Icon::ArrowUp), "In front"),
     }
 }
 
@@ -213,6 +216,7 @@ impl App {
         let dt = (self.now - self.editor_last_now()).clamp(0.0, 0.1) as f32;
         self.editor.last_now = self.now;
         self.editor.tick(dt);
+        self.editor_2d_tick(f); // the photo picker's answer, the animation preview (twod_screen.rs)
         let playing = self.editor.play.is_some();
         let panel = if playing { Panel::None } else { self.editor.panel };
         let mut lay = layout::layout(x, y, w, h, top, panel);
@@ -224,8 +228,9 @@ impl App {
         }
         // the tips lie over everything: what is under them takes no taps
         let tips = self.editor.tips.showing().is_some() && !playing;
+        let panel2d = self.editor.twod.panel.is_some() && !playing; // a 2D panel lies over everything too
         let was_blocked = self.k.blocked;
-        if tips {
+        if tips || panel2d {
             self.k.blocked = true;
         }
         let l = self.k.l;
@@ -251,6 +256,8 @@ impl App {
         self.k.blocked = was_blocked;
         if tips {
             self.editor_tips(f, x, y, w, h);
+        } else if panel2d {
+            self.editor_2d_panel(f, x, y, w, h);
         }
         self.editor_said();
         if self.editor.perf.on() {
@@ -404,6 +411,8 @@ impl App {
             }
             let finger = (v.contains(px, py) && !on_control).then_some(((px - v.x) * sx, (py - v.y) * sy, down));
             self.editor.play_frame(dt.max(1.0 / 120.0), finger);
+        } else if !blocked && self.editor_paint_takes(f, v, sx, sy, on_control) {
+            // one finger paints the tile map (twod_screen.rs)
         } else if !blocked {
             // the fingers: orbit, slide, pinch, tap, double tap, long press, a handle's drag
             let g = f.gesture();
@@ -469,13 +478,17 @@ impl App {
             f.image(pic, v.x, v.y, v.w, v.h, 0.0);
         }
         let overlay = std::mem::take(&mut self.editor.overlay);
-        f.clipped(v.x, v.y, v.w, v.h, |f| draw_overlay(f, &overlay, v, sx, sy, self.editor.tool));
+        let handles: &[f32] = if self.editor.twod.paint.is_some() { &[] } else { &overlay }; // no handles while painting
+        f.clipped(v.x, v.y, v.w, v.h, |f| draw_overlay(f, handles, v, sx, sy, self.editor.tool));
         let sel = if self.editor.selected.is_some() && !playing {
             layout::overlay_bounds(&overlay, ffi::OKAY_VIEW_RECORD, ffi::OKAY_VIEW_OUTLINE..=ffi::OKAY_VIEW_CENTRE, (v.x, v.y), sx, sy)
         } else {
             None
         };
         self.editor.overlay = overlay;
+        if !playing {
+            self.editor_2d_over_view(f, v, sx, sy); // the brush under the finger and the paint strip
+        }
         if playing {
             self.editor.ctx_rect = None;
             self.editor.menu_rect = None;
@@ -539,9 +552,13 @@ impl App {
     /// The selected object's buttons, floating above it (under it when there is no room).
     fn editor_context_bar(&mut self, f: &mut Frame, v: R, sel: Option<(f32, f32, f32, f32)>, split: bool) {
         let k = self.k;
-        let items = ctx_items(split, self.editor.is_2d);
+        let mut items = ctx_items(split, self.editor.is_2d);
+        let extra = self.editor_2d_ctx();
+        if extra.is_some() {
+            items.push(Ctx::TwoD);
+        }
         let w = CTX_W * items.len() as f32 + 8.0;
-        let busy = self.editor.touch.dragging() || self.editor.view_menu; // not under the view menu
+        let busy = self.editor.touch.dragging() || self.editor.view_menu || self.editor.twod.paint.is_some(); // not under the view menu or while painting
         let Some(r) = layout::context_bar(sel, v, w, CTX_H + 8.0, 14.0).filter(|_| !busy) else {
             self.editor.ctx_rect = None;
             return;
@@ -555,7 +572,10 @@ impl App {
             if hit.held {
                 f.fill_rect(bx + 2.0, r.y + 4.0, CTX_W - 4.0, CTX_H, Rgba::rgba(255, 255, 255, 40), radius::MEDIUM);
             }
-            let (sym, word) = ctx_face(*c);
+            let (sym, word) = match (c, extra) {
+                (Ctx::TwoD, Some((i, w))) => (Sym::I(i), w),
+                _ => ctx_face(*c),
+            };
             let ink = if *c == Ctx::Delete { Rgba::rgb(255, 130, 130) } else { ON_VIEW_INK };
             draw_sym(f, sym, bx + CTX_W * 0.5, r.y + 23.0, 22.0, ink);
             let ww = k.width(f, word, text::CAPTION);
@@ -586,6 +606,7 @@ impl App {
             Ctx::Drop => {
                 self.editor.drop_selected();
             }
+            Ctx::TwoD => self.editor_2d_ctx_action(),
         }
     }
 
@@ -1069,6 +1090,7 @@ impl App {
                     Ctx::Focus => "Focus on it",
                     Ctx::Drop => "Drop to the ground",
                     Ctx::Delete => "Delete",
+                    Ctx::TwoD => "",
                 };
                 if sheet_row(f, k, &format!("##mo{:?}", a), sym, label, None, a == Ctx::Delete, true) {
                     self.editor_object_action(a);
@@ -1103,6 +1125,9 @@ impl App {
         if sheet_row(f, k, "##mosnap", Sym::G(Glyph::Grid), "Snap to grid", Some(snap), false, true) {
             let on = !self.editor.snap;
             self.editor.set_snap(on);
+            close = true;
+        }
+        if self.more_sheet_2d(f, k) {
             close = true;
         }
         if sheet_row(f, k, "##motips", Sym::I(Icon::Info), "Show the tips again", None, false, true) {
@@ -1189,6 +1214,9 @@ impl App {
         let child_pad = self.child_pad;
         f.set_cursor(r.x + pad - child_pad, top + 4.0);
         f.scroll("##objects_list", k.col + 8.0 + 2.0 * child_pad, r.y + r.h - top - 8.0, |f| {
+            if self.editor.is_2d && want.is_empty() {
+                self.editor_layers_2d(f, k); // the layers' Show and Lock switches
+            }
             if n == 0 {
                 k.note(f, Icon::Info, l.info, "No objects yet. Tap Add to put one in.");
                 return;
@@ -1236,7 +1264,7 @@ impl App {
 
 /// A row of the More sheet: its symbol, its words, a value at the right; greyed out and inert when not `enabled`.
 #[allow(clippy::too_many_arguments)]
-fn sheet_row(f: &mut Frame, k: Kit, id: &str, sym: Sym, label: &str, value: Option<&str>, danger: bool, enabled: bool) -> bool {
+pub(super) fn sheet_row(f: &mut Frame, k: Kit, id: &str, sym: Sym, label: &str, value: Option<&str>, danger: bool, enabled: bool) -> bool {
     let l = k.l;
     let (x, y) = f.cursor();
     let h = 54.0;

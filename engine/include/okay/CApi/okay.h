@@ -148,6 +148,70 @@ int okay_view_camera(okay_engine* e, float out[6]);
 int okay_view_drop(okay_engine* e);
 int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
 
+/* ---- 2D in the touch editor (engine/src/CApi/Editor2D.cpp; since version 6) ------------------------------------------------------------
+ * okay_view_render draws the tile maps (behind) and the sprites (back to front by sorting layer and order) with their
+ * pictures: a sprite sheet's region, flips and the tint; "Pixel" sprites and tiles crisp (nearest), the rest smooth. In the
+ * editor it also draws the snap grid (snap on, a 2D scene) and the selected tile map's cells. Every change below is one
+ * step of the editor's undo; `object` is an id, a path or a name, NULL for the selection. A picture is a file in the project
+ * (written into the scene relative to the project folder) or a full path. */
+/* A picture file's size in pixels from its header (any format the engine reads, no window needed): 1 when known, else 0. */
+int okay_picture_size(const char* path, int* w, int* h);
+/* `width` x `height` RGBA pixels (rows top to bottom) written as a PNG file by the engine's own writer; folders are made. */
+int okay_picture_write_png(const char* path, int width, int height, const unsigned char* rgba);
+/* A new sprite showing `picture` where the camera looks (on the grid when snapping): 16 picture pixels to a world unit,
+ * its longer side kept between 1 and 4 units; a picture up to 256 pixels is pixel art (crisp). It is selected. */
+int okay_sprite_add_picture(okay_engine* e, const char* picture);
+/* Give a sprite another picture (the whole picture, its shape at the sprite's height; an animation of the old one goes). */
+int okay_sprite_set_picture(okay_engine* e, const char* object, const char* picture);
+/* Drawing order inside the sprite's sorting layer: to the very back, one behind the next sprite behind it, one in front of
+ * the next in front of it, to the very front. Already there: OKAY_OK and no step. */
+#define OKAY_ORDER_BACK 0
+#define OKAY_ORDER_BACKWARD 1
+#define OKAY_ORDER_FORWARD 2
+#define OKAY_ORDER_FRONT 3
+int okay_sprite_order(okay_engine* e, const char* object, int how);
+/* Physics in one tap: SOLID gives a sprite a box the size of its picture (nothing passes through; a tile map gets solid
+ * tiles), FALL also a body that gravity pulls down, NOT_SOLID takes both away, STILL keeps it solid and stops it falling. */
+#define OKAY_MAKE_SOLID 1
+#define OKAY_MAKE_FALL 2
+#define OKAY_MAKE_NOT_SOLID 3
+#define OKAY_MAKE_STILL 4
+int okay_sprite_make(okay_engine* e, const char* object, int what);
+/* Play the sprite's picture as a sprite sheet: `columns` x `rows` frames read row by row from the top-left, the first
+ * `count` of them (0 = all), `fps` frames a second, looping or not. The sprite takes one frame's shape at its height.
+ * `columns` 0 stops animating (the whole picture again). */
+int okay_sprite_animate(okay_engine* e, const char* object, int columns, int rows, int count, float fps, int loop);
+/* The animation preview: sprites with an animation show their frame `seconds` after it starts (< 0: off). Not saved. */
+int okay_view_preview(okay_engine* e, float seconds);
+/* A sorting layer's switches in the editor (not saved, the game shows every layer): OKAY_LAYER_HIDDEN is not drawn,
+ * OKAY_LAYER_LOCKED cannot be tapped; both leave its objects unselected. `flags` < 0 only reads. Returns the flags (-1 on an
+ * error). Tile maps are the layer OKAY_LAYER_TILE_MAPS. */
+#define OKAY_LAYER_HIDDEN 1
+#define OKAY_LAYER_LOCKED 2
+#define OKAY_LAYER_TILE_MAPS 1000000
+int okay_view_layer(okay_engine* e, int layer, int flags);
+/* A tile map `width` x `height` tiles of one world unit, its middle where the camera looks, its tiles cut from `tileset`
+ * (`columns` x `rows` cells, tile 1 the top-left one, row by row; NULL or "": coloured tiles). It is selected. */
+int okay_tilemap_add(okay_engine* e, const char* tileset, int columns, int rows, int width, int height);
+/* out: width, height, the tile set's columns and rows; *tile_size (may be NULL) one tile's size in the world. */
+int okay_tilemap_info(okay_engine* e, const char* object, int out[4], float* tile_size);
+/* The tiles (0 = empty), row 0 at the bottom, into `out` (up to `cap`); returns how many there are (-1 on an error). */
+int okay_tilemap_tiles(okay_engine* e, const char* object, int* out, int cap);
+/* The cell under picture point (x, y) of the last okay_view_render (it may be outside the map); and the screen quad of the
+ * cells from (x0, y0) to (x1, y1): its bottom-left, bottom-right, top-right and top-left corners as x, y pairs. */
+int okay_tilemap_cell_at(okay_engine* e, const char* object, float x, float y, int out[2]);
+int okay_tilemap_cell_quad(okay_engine* e, const char* object, int x0, int y0, int x1, int y1, float out[8]);
+/* A stroke: begin, paint `count` x, y, id triples as often as the finger moves (cells off the map are left out; returns
+ * how many changed, -1 on an error), end: `keep` 1 makes the whole stroke one undo step, 0 puts the cells back. */
+int okay_tilemap_paint_begin(okay_engine* e, const char* object);
+int okay_tilemap_paint(okay_engine* e, const int* cells, int count);
+int okay_tilemap_paint_end(okay_engine* e, int keep);
+/* A new size in tiles; the tiles stay where they are (those off the new edge go). */
+int okay_tilemap_resize(okay_engine* e, const char* object, int width, int height);
+/* The game camera keeps its picture inside the level (every tile map and every sprite that does not move by physics), or
+ * goes free again (on 0). A camera with no Camera Follow gets one that follows the Player. */
+int okay_camera2d_bounds(okay_engine* e, int on);
+
 /* Autosave and recovery, the desktop editor's (editor/AutosaveModel.hpp: rotating copies of the unsaved scene in `dir`, the
  * copies a crashed or closed-unsaved run left offered at the next start; since version 3). okay_editor_autosave_start returns
  * how many recovered copies wait (-1 on an error); okay_editor_autosave_tick once a frame (`dt` seconds) returns 1 when it

@@ -19,6 +19,7 @@ add_library(okay_c STATIC
     Engine.cpp      # the scene runtime, objects, input, the frame loop, pictures, Automation commands
     Ui.cpp          # a window drawn by OkayUI
     Editor.cpp      # okay_editor_open: the editor's state and Automation host, no window
+    Editor2D.cpp    # the touch editor's 2D part: sprites with their pictures, tile maps painted by finger, layers, one-tap physics
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
     Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
     Social.cpp      # messages, reports and blocks (the launcher's social code)

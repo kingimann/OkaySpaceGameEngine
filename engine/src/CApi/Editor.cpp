@@ -12,6 +12,7 @@
 // drag ends as one transform.set (one step of the editor's undo). Written from those headers and plain projection geometry
 // (a point's distance to a segment, a point inside a convex quad, a perspective view's size at a distance); our own code.
 #include "CApiInternal.hpp"
+#include "Editor2D.hpp"        // the 2D part: sprites with their pictures, tile maps, layers (Editor2D.cpp)
 
 #include "AutomationEditor.hpp"   // editor/: EditorHost, RegisterEditorCommands
 #include "AutosaveModel.hpp"      // editor/: autosave and recovery, the desktop editor's (okay_editor_autosave_*)
@@ -24,6 +25,7 @@
 #include "TemplateTable.hpp"      // editor/: a template's title -> the EditorState builder of its scene
 #include "ToolbarModel.hpp"       // editor/: the Scene view tools' snap switch and grid step (editor.tools), the desktop toolbar's
 #include "okay/Automation/Automation.hpp"
+#include "okay/Components/Tilemap.hpp"
 #include "okay/Core/BuildInfo.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Json.hpp"
@@ -94,6 +96,7 @@ struct EditorSource final : okay::capi::SceneSource {
     ViewState view;
     std::unique_ptr<okay::editor::autosave::Model> autosave;
     okay::editor::autosave::Settings autosaveSettings;
+    okay::capi::View2D view2d;   // the 2D calls' state (Editor2D.cpp)
     double clock = 0.0;
     EditorSource() : editorHost(new oked::automation::EditorHost(ed, "capi")) {}
     ~EditorSource() override {
@@ -178,20 +181,6 @@ bool SpriteCorners(const okay::GameObject& go, okay::Vec3 out[4]) {
     return true;
 }
 
-/// True when (px, py) is inside the convex quad `q` (x, y pairs, either winding).
-bool InQuad(const float q[8], float px, float py) {
-    int sign = 0;
-    for (int i = 0; i < 4; ++i) {
-        const float ax = q[i * 2], ay = q[i * 2 + 1], bx = q[(i * 2 + 2) % 8], by = q[(i * 2 + 3) % 8];
-        const float cr = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-        const int s = cr > 0.0f ? 1 : (cr < 0.0f ? -1 : 0);
-        if (s == 0) continue;
-        if (sign == 0) sign = s;
-        else if (s != sign) return false;
-    }
-    return true;
-}
-
 using Quad = std::pair<okay::GameObject*, std::array<float, 8>>;
 /// The sprites' quads on screen, back to front.
 void SpriteQuads(const okay::Scene& scene, const sv::Frame& f, std::vector<Quad>& out) {
@@ -203,45 +192,6 @@ void SpriteQuads(const okay::Scene& scene, const sv::Frame& f, std::vector<Quad>
         for (int i = 0; i < 4 && ok; ++i) ok = sv::ToScreen(f, c[i], q[i * 2], q[i * 2 + 1]);
         if (ok) out.push_back({go, q});
     }
-}
-
-void Blend(std::uint32_t& d, std::uint32_t rgba);
-
-/// Fill the convex quad `q` (screen x, y pairs, either winding) into a w x h picture with `rgba` (0xAABBGGRR), blended by
-/// its alpha. Its edges are anti-aliased: a pixel is covered by how far its centre is inside the nearest edge (half a pixel
-/// out = 0, half a pixel in = 1), the distance-to-edge coverage idea, so a sprite's slanted side is smooth at any scale.
-void FillQuad(std::vector<std::uint32_t>& px, int w, int h, const float q[8], std::uint32_t rgba) {
-    float lx = q[0], hx = q[0], ly = q[1], hy = q[1];
-    for (int i = 1; i < 4; ++i) { lx = std::min(lx, q[i * 2]); hx = std::max(hx, q[i * 2]); ly = std::min(ly, q[i * 2 + 1]); hy = std::max(hy, q[i * 2 + 1]); }
-    const int x0 = std::max(0, (int)std::floor(lx)), x1 = std::min(w - 1, (int)std::ceil(hx));
-    const int y0 = std::max(0, (int)std::floor(ly)), y1 = std::min(h - 1, (int)std::ceil(hy));
-    const std::uint32_t a = rgba >> 24;
-    if (a == 0) return;
-    // each edge as a line a*x + b*y + c, scaled to pixels of distance and signed so the inside is positive
-    float area = 0.0f;
-    for (int i = 0; i < 4; ++i) area += q[i * 2] * q[(i * 2 + 3) % 8] - q[(i * 2 + 2) % 8] * q[i * 2 + 1];
-    if (std::fabs(area) < 1e-6f) return;
-    const float sign = area > 0.0f ? 1.0f : -1.0f;
-    float ea[4], eb[4], ec[4];
-    int edges = 0;
-    for (int i = 0; i < 4; ++i) {
-        const float ax = q[i * 2], ay = q[i * 2 + 1], bx = q[(i * 2 + 2) % 8], by = q[(i * 2 + 3) % 8];
-        const float len = std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-        if (len < 1e-6f) continue;   // a corner repeated: no edge there
-        ea[edges] = -(by - ay) / len * sign;
-        eb[edges] = (bx - ax) / len * sign;
-        ec[edges] = -(ea[edges] * ax + eb[edges] * ay);
-        ++edges;
-    }
-    for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x) {
-            const float cx = (float)x + 0.5f, cy = (float)y + 0.5f;
-            float d = 1e30f;
-            for (int k = 0; k < edges; ++k) d = std::min(d, ea[k] * cx + eb[k] * cy + ec[k]);
-            if (d <= -0.5f) continue;
-            const float cover = d >= 0.5f ? 1.0f : d + 0.5f;
-            Blend(px[(std::size_t)y * w + x], (rgba & 0x00ffffffu) | ((std::uint32_t)std::lround((float)a * cover) << 24));
-        }
 }
 
 /// Blend `rgba` into one pixel by its alpha.
@@ -391,6 +341,11 @@ bool WorldBox(const okay::GameObject& go, okay::Vec3& lo, okay::Vec3& hi) {
         }
     } else if (SpriteCorners(go, c)) {
         corners = 4;
+    } else if (auto* tm = go.GetComponent<okay::Tilemap>(); tm && tm->Width() > 0 && tm->Height() > 0) {
+        const okay::Vec3 o = go.transform->Position();   // a tile map: its cells' rectangle
+        const float w = tm->Width() * tm->tileSize, h = tm->Height() * tm->tileSize;
+        c[0] = o; c[1] = {o.x + w, o.y, o.z}; c[2] = {o.x + w, o.y + h, o.z}; c[3] = {o.x, o.y + h, o.z};
+        corners = 4;
     }
     if (!corners) return false;
     lo = hi = c[0];
@@ -448,6 +403,10 @@ bool FrameTarget(const okay::GameObject& go, okay::Vec3& centre, float& dist) {
     } else if (auto* sr = go.GetComponent<okay::SpriteRenderer>()) {
         const okay::Vec3 sc = go.transform->LossyScale();
         radius = std::max(radius, 0.5f * std::max(std::fabs(sr->size.x * sc.x), std::fabs(sr->size.y * sc.y)));
+    } else if (auto* tm = go.GetComponent<okay::Tilemap>(); tm && tm->Width() > 0 && tm->Height() > 0) {
+        const float w = tm->Width() * tm->tileSize, h = tm->Height() * tm->tileSize;   // a tile map: its middle, all of it
+        centre = centre + okay::Vec3{w * 0.5f, h * 0.5f, 0.0f};
+        radius = std::max(radius, 0.5f * std::max(w, h));
     }
     dist = std::max(3.0f, radius * 3.2f);
     return true;
@@ -528,10 +487,8 @@ int RenderView(okay_engine* e, int width, int height, float scale, int mode, boo
                     DepthLine(v.pixels, depth, f, l, c, std::max(1.0f, use * ((l.xAxis || l.zAxis) ? 1.5f : 1.0f)));
                 }
             }
-            // the sprites (the software renderer draws meshes only): each a flat quad in its colour, back to front, over the meshes
-            std::vector<Quad> quads;
-            SpriteQuads(s->ed.scene(), f, quads);
-            for (const Quad& q : quads) FillQuad(v.pixels, pw, ph, q.second.data(), Pack(q.first->GetComponent<okay::SpriteRenderer>()->color));
+            // the tile maps and the sprites (the software renderer draws meshes only), over the meshes: with their pictures
+            okay::capi::DrawFlat(s->ed, s->view2d, f, v.pixels, pw, ph, game);
             // what it cost, for the next moving picture's size
             v.costMs[v.costAt] = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
             v.costMpx[v.costAt] = (float)pw * (float)ph * 1e-6f;
@@ -557,6 +514,17 @@ int RenderView(okay_engine* e, int width, int height, float scale, int mode, boo
 }  // namespace
 
 void okay::capi::RegisterEditorCommandsOnce() { oked::automation::RegisterEditorCommands(); }
+
+bool okay::capi::Editor2DOf(okay_engine* e, Editor2D& out) {
+    EditorSource* s = EditorOf(e);
+    if (!s) { NoEditor(e); return false; }
+    out.ed = &s->ed;
+    out.host = s->editorHost.get();
+    out.v2d = &s->view2d;
+    ++s->touched;   // a 2D call may change the scene or what is drawn (layers, the animation preview): the view draws again
+    out.frame = FrameOf(*s, OKAY_VIEW_EDITOR);
+    return true;
+}
 
 extern "C" {
 
@@ -681,6 +649,11 @@ int okay_view_frame_selected(okay_engine* e) {
                 centre = (lo + hi) * 0.5f;
                 const okay::Vec3 d = hi - lo;
                 dist = std::min(400.0f, std::max(3.0f, std::sqrt(okay::Vec3::Dot(d, d)) * 0.95f));   // the box's half-diagonal in a 60 degree view, with a margin
+                if (okay::SceneLooks2D(s->ed.scene())) {
+                    // a 2D scene seen straight on: the box's width and height both fit the view's shape (a phone is narrow)
+                    const float t = std::tan(30.0f * okay::Mathf::Deg2Rad), aspect = (float)std::max(1, s->view.w) / (float)std::max(1, s->view.h);
+                    dist = std::min(400.0f, std::max(3.0f, 1.1f * std::max(d.y * 0.5f / t, d.x * 0.5f / (t * aspect))));
+                }
             }
         }
         s->ed.camTarget = centre;
@@ -697,11 +670,7 @@ int okay_view_pick(okay_engine* e, float x, float y) {
         if (s->ed.isPlaying()) return Fail(OKAY_ERR_REFUSED, "the game is playing: stop it to pick objects");
         const sv::Frame f = FrameOf(*s, OKAY_VIEW_EDITOR);
         okay::GameObject* hit = sv::Pick(s->ed.scene(), f, x, y);
-        if (!hit) {   // sprites (flat, no mesh): the topmost under the point
-            std::vector<Quad> quads;
-            SpriteQuads(s->ed.scene(), f, quads);
-            for (auto it = quads.rbegin(); it != quads.rend() && !hit; ++it) if (InQuad(it->second.data(), x, y)) hit = it->first;
-        }
+        if (!hit) hit = okay::capi::PickFlat(s->ed, s->view2d, f, x, y);   // sprites and tile maps (flat, no mesh), not in a hidden or locked layer
         s->ed.Select(hit);
         return hit ? (int)OKAY_OK : Fail(OKAY_ERR_NOT_FOUND, "nothing there");
     });
@@ -719,6 +688,9 @@ int okay_view_overlay(okay_engine* e, int tool, float handle_px, float* out, int
         if (game) return (int)OKAY_OK;
         if (okay::GameObject* sel = s->ed.selected()) {
             for (const sv::Seg& sg : sv::BoundsOutline(*sel, f)) Push(v, {(float)OKAY_VIEW_OUTLINE, sg.x0, sg.y0, sg.x1, sg.y1});
+            std::vector<float> map;   // a tile map's edge
+            okay::capi::Outline2D(s->ed, f, map);
+            for (std::size_t i = 0; i + 4 <= map.size(); i += 4) Push(v, {(float)OKAY_VIEW_OUTLINE, map[i], map[i + 1], map[i + 2], map[i + 3]});
             for (const Quad& q : quads)
                 if (q.first == sel)
                     for (int i = 0; i < 4; ++i) Push(v, {(float)OKAY_VIEW_OUTLINE, q.second[i * 2], q.second[i * 2 + 1], q.second[(i * 2 + 2) % 8], q.second[(i * 2 + 3) % 8]});

@@ -738,3 +738,55 @@ extern "C" {
     pub fn okay_account_market_review_send(a: *mut okay_account, id: i64, stars: c_int, body: *const c_char) -> c_int;
     pub fn okay_account_market_review_delete(a: *mut okay_account, id: i64) -> c_int;
 }
+
+// ---- 2D in the touch editor (okay.h "2D in the touch editor", engine/src/CApi/Editor2D.cpp) ----
+pub const OKAY_ORDER_BACK: c_int = 0;
+pub const OKAY_ORDER_BACKWARD: c_int = 1;
+pub const OKAY_ORDER_FORWARD: c_int = 2;
+pub const OKAY_ORDER_FRONT: c_int = 3;
+pub const OKAY_MAKE_SOLID: c_int = 1;
+pub const OKAY_MAKE_FALL: c_int = 2;
+pub const OKAY_MAKE_NOT_SOLID: c_int = 3;
+pub const OKAY_MAKE_STILL: c_int = 4;
+pub const OKAY_LAYER_HIDDEN: c_int = 1;
+pub const OKAY_LAYER_LOCKED: c_int = 2;
+pub const OKAY_LAYER_TILE_MAPS: c_int = 1000000;
+
+extern "C" {
+    pub fn okay_picture_size(path: *const c_char, w: *mut c_int, h: *mut c_int) -> c_int;
+    pub fn okay_picture_write_png(path: *const c_char, width: c_int, height: c_int, rgba: *const u8) -> c_int;
+    pub fn okay_sprite_add_picture(e: *mut okay_engine, picture: *const c_char) -> c_int;
+    pub fn okay_sprite_set_picture(e: *mut okay_engine, object: *const c_char, picture: *const c_char) -> c_int;
+    pub fn okay_sprite_order(e: *mut okay_engine, object: *const c_char, how: c_int) -> c_int;
+    pub fn okay_sprite_make(e: *mut okay_engine, object: *const c_char, what: c_int) -> c_int;
+    pub fn okay_sprite_animate(
+        e: *mut okay_engine,
+        object: *const c_char,
+        columns: c_int,
+        rows: c_int,
+        count: c_int,
+        fps: c_float,
+        looped: c_int,
+    ) -> c_int;
+    pub fn okay_view_preview(e: *mut okay_engine, seconds: c_float) -> c_int;
+    pub fn okay_view_layer(e: *mut okay_engine, layer: c_int, flags: c_int) -> c_int;
+    pub fn okay_tilemap_add(e: *mut okay_engine, tileset: *const c_char, columns: c_int, rows: c_int, width: c_int, height: c_int)
+        -> c_int;
+    pub fn okay_tilemap_info(e: *mut okay_engine, object: *const c_char, out: *mut c_int, tile_size: *mut c_float) -> c_int;
+    pub fn okay_tilemap_tiles(e: *mut okay_engine, object: *const c_char, out: *mut c_int, cap: c_int) -> c_int;
+    pub fn okay_tilemap_cell_at(e: *mut okay_engine, object: *const c_char, x: c_float, y: c_float, out: *mut c_int) -> c_int;
+    pub fn okay_tilemap_cell_quad(
+        e: *mut okay_engine,
+        object: *const c_char,
+        x0: c_int,
+        y0: c_int,
+        x1: c_int,
+        y1: c_int,
+        out: *mut c_float,
+    ) -> c_int;
+    pub fn okay_tilemap_paint_begin(e: *mut okay_engine, object: *const c_char) -> c_int;
+    pub fn okay_tilemap_paint(e: *mut okay_engine, cells: *const c_int, count: c_int) -> c_int;
+    pub fn okay_tilemap_paint_end(e: *mut okay_engine, keep: c_int) -> c_int;
+    pub fn okay_tilemap_resize(e: *mut okay_engine, object: *const c_char, width: c_int, height: c_int) -> c_int;
+    pub fn okay_camera2d_bounds(e: *mut okay_engine, on: c_int) -> c_int;
+}

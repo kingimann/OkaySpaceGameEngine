@@ -25,7 +25,7 @@ mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
 pub use cloud::{share_code_of, CloudProject, CloudState, CloudStatus, CloudUsage, Keep, SharedGame, SyncReport};
-pub use engine::{json_string, Answer, Engine};
+pub use engine::{json_string, Answer, Engine, TileMapInfo};
 pub use forums::{ForumPost, ForumSection, ForumThread};
 pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use market::{market_kinds, Creator, MarketItem, MarketKind, Review, MARKET_SORTS, SHOWCASE_VIEWS};

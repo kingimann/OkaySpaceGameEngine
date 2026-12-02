@@ -28,6 +28,7 @@
 #include <vector>
 
 extern "C" int okay_capi_c_check(void);
+void TestProfileSettings(const std::filesystem::path& tmp);   // test_capi_profile.cpp
 
 namespace fs = std::filesystem;
 
@@ -539,7 +540,10 @@ void TestAccount(const fs::path& tmp) {
 
     CHECK(okay_account_profile(a, &p) == OKAY_OK);
     CHECK(std::string(p.display_name) == "Maya" && std::string(p.bio) == "Hi" && std::string(p.friend_code) == "MAYA42");
-    CHECK(okay_account_set_profile(a, nullptr, "Builds moss games", nullptr) == OKAY_OK);
+    okay_profile_info change{};
+    change.bio = "Builds moss games";
+    change.accent = -1;
+    CHECK(okay_account_set_profile(a, &change) == OKAY_OK);
     CHECK(srv.lastPatch.find("\"bio\":\"Builds moss games\"") != std::string::npos && srv.lastPatch.find("display_name") == std::string::npos);
 
     CHECK(okay_account_friends_refresh(a) == OKAY_OK);
@@ -1173,6 +1177,7 @@ int main() {
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);
+    TestProfileSettings(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

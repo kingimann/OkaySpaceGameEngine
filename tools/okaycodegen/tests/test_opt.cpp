@@ -1,0 +1,836 @@
+// The optimizer (tools/okaycodegen/opt/): IR in, IR out checks for each pass, the cases that must NOT be folded, and a
+// differential test: random programs run by a small interpreter before and after optimizing must give the same
+// result (a trap before is a trap after).
+#include "check.hpp"
+
+#include "ir/build.hpp"
+#include "ir/ir.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace okaycodegen;
+using namespace okaycodegen::build;
+using okaycodegen_test::check;
+using Op = Inst::Op;
+
+namespace {
+
+// ---- helpers to look at a module ----
+int countOp(const Function& f, Op op) {
+    int n = 0;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.op == op) ++n;
+    return n;
+}
+int countInsts(const Function& f) {
+    int n = 0;
+    for (const Block& b : f.blocks) n += static_cast<int>(b.code.size());
+    return n;
+}
+const Function* find(const Module& m, const std::string& name) {
+    for (const Function& f : m.funcs)
+        if (f.name == name) return &f;
+    return nullptr;
+}
+Module one(Function f) {
+    Module m;
+    m.funcs.push_back(std::move(f));
+    return m;
+}
+std::string text(const Module& m) { return printModule(m); }
+Inst withExtra(Inst in, int extra, bool uns = false) {
+    in.extra = extra;
+    in.uns = uns;
+    return in;
+}
+Inst unsOp(Inst in) {
+    in.uns = true;
+    return in;
+}
+Inst arith(Inst in) {
+    in.arith = true;
+    return in;
+}
+Inst leaSym(int dst, const std::string& sym) {
+    Inst i = op(Op::LeaSym, dst, Operand::none());
+    i.func = sym;
+    return i;
+}
+
+// ---- a small interpreter, to compare programs before and after optimizing ----
+struct Outcome {
+    bool trap = false;
+    bool timeout = false;
+    std::int64_t value = 0;
+    bool operator==(const Outcome& o) const {
+        return trap == o.trap && timeout == o.timeout && (trap || timeout || value == o.value);
+    }
+};
+
+std::int64_t fit(std::int64_t v, int width, bool uns) {
+    if (width >= 8 || width <= 0) return v;
+    std::uint64_t mask = width >= 4 ? 0xffffffffull : width == 2 ? 0xffffull : 0xffull;
+    std::uint64_t bits = static_cast<std::uint64_t>(v) & mask;
+    if (!uns && (bits & (1ull << (width * 8 - 1)))) bits |= ~mask;
+    return static_cast<std::int64_t>(bits);
+}
+
+struct Machine {
+    const Module& m;
+    std::map<std::int64_t, unsigned char> mem;
+    std::int64_t nextLocal = 0x10000;
+    long steps = 0;
+    bool trap = false;
+    bool timeout = false;
+    explicit Machine(const Module& mod) : m(mod) {}
+
+    std::int64_t call(const Function& f, const std::vector<std::int64_t>& args, int depth) {
+        std::vector<std::int64_t> r(static_cast<std::size_t>(registerCountOf(f)) + 2, 0);
+        for (std::size_t i = 0; i < args.size() && i < r.size(); ++i) r[i] = args[i];
+        std::map<std::string, int> id;
+        for (std::size_t i = 0; i < f.blocks.size(); ++i) id[f.blocks[i].name] = static_cast<int>(i);
+        int bi = 0;
+        std::size_t ii = 0;
+        auto val = [&](const Operand& o) -> std::int64_t {
+            if (o.kind == Operand::Kind::Imm) return o.imm;
+            if (o.kind == Operand::Kind::Reg) return r[static_cast<std::size_t>(o.reg)];
+            return 0;
+        };
+        while (!trap && !timeout) {
+            if (++steps > 400000 || depth > 60) {
+                timeout = true;
+                return 0;
+            }
+            const Block& b = f.blocks[static_cast<std::size_t>(bi)];
+            if (ii >= b.code.size()) {
+                ++bi;
+                ii = 0;
+                if (bi >= static_cast<int>(f.blocks.size())) return 0;
+                continue;
+            }
+            const Inst& in = b.code[ii++];
+            std::uint64_t x = static_cast<std::uint64_t>(val(in.a));
+            std::uint64_t y = static_cast<std::uint64_t>(val(in.b));
+            std::int64_t sx = static_cast<std::int64_t>(x), sy = static_cast<std::int64_t>(y);
+            auto set = [&](std::int64_t v) { r[static_cast<std::size_t>(in.dst)] = v; };
+            switch (in.op) {
+            case Op::Mov: set(fit(sx, in.extra, in.uns)); break;
+            case Op::Add: set(static_cast<std::int64_t>(x + y)); break;
+            case Op::Sub: set(static_cast<std::int64_t>(x - y)); break;
+            case Op::Mul: set(static_cast<std::int64_t>(x * y)); break;
+            case Op::Div:
+            case Op::Mod:
+                if (y == 0 || (!in.uns && sx == INT64_MIN && sy == -1)) {
+                    trap = true;
+                    return 0;
+                }
+                if (in.uns) set(static_cast<std::int64_t>(in.op == Op::Div ? x / y : x % y));
+                else set(in.op == Op::Div ? sx / sy : sx % sy);
+                break;
+            case Op::And: set(static_cast<std::int64_t>(x & y)); break;
+            case Op::Or: set(static_cast<std::int64_t>(x | y)); break;
+            case Op::Xor: set(static_cast<std::int64_t>(x ^ y)); break;
+            case Op::Shl: set(static_cast<std::int64_t>(x << (y & 63))); break;
+            case Op::Shr:
+                if (in.arith) set(sx >> (y & 63));
+                else set(static_cast<std::int64_t>(x >> (y & 63)));
+                break;
+            case Op::Neg: set(static_cast<std::int64_t>(0 - x)); break;
+            case Op::Not: set(static_cast<std::int64_t>(~x)); break;
+            case Op::Ceq: set(x == y); break;
+            case Op::Cne: set(x != y); break;
+            case Op::Clt: set(in.uns ? x < y : sx < sy); break;
+            case Op::Cle: set(in.uns ? x <= y : sx <= sy); break;
+            case Op::Cgt: set(in.uns ? x > y : sx > sy); break;
+            case Op::Cge: set(in.uns ? x >= y : sx >= sy); break;
+            case Op::Jmp: bi = id.at(in.label); ii = 0; break;
+            case Op::Br: bi = id.at(x != 0 ? in.label : in.label2); ii = 0; break;
+            case Op::Ret: return fit(sx, in.extra, in.uns);
+            case Op::Call: {
+                const Function* g = find(m, in.func);
+                std::vector<std::int64_t> a;
+                for (const Operand& o : in.args) a.push_back(val(o));
+                std::int64_t v = g ? call(*g, a, depth + 1) : 0;
+                if (in.dst >= 0) set(v);
+                break;
+            }
+            case Op::Local: {
+                set(nextLocal);
+                nextLocal += (in.a.imm + 15) / 8 * 8;
+                break;
+            }
+            case Op::Store:
+                for (int k = 0; k < in.extra; ++k) mem[sx + k] = static_cast<unsigned char>((sy >> (8 * k)) & 0xff);
+                break;
+            case Op::Load: {
+                std::uint64_t v = 0;
+                for (int k = 0; k < in.extra && k < 8; ++k) v |= static_cast<std::uint64_t>(mem[sx + k]) << (8 * k);
+                set(fit(static_cast<std::int64_t>(v), in.extra, in.uns));
+                break;
+            }
+            default:
+                trap = true;
+                return 0;
+            }
+        }
+        return 0;
+    }
+    static int registerCountOf(const Function& f) {
+        int n = f.params;
+        auto see = [&](const Operand& o) {
+            if (o.kind == Operand::Kind::Reg && o.reg + 1 > n) n = o.reg + 1;
+        };
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) {
+                if (in.dst + 1 > n) n = in.dst + 1;
+                see(in.a);
+                see(in.b);
+                for (const Operand& o : in.args) see(o);
+            }
+        return n;
+    }
+};
+
+Outcome runFunction(const Module& m, const std::string& name, const std::vector<std::int64_t>& args) {
+    Machine mc(m);
+    Outcome o;
+    const Function* f = find(m, name);
+    if (!f) {
+        o.trap = true;
+        return o;
+    }
+    o.value = mc.call(*f, args, 0);
+    o.trap = mc.trap;
+    o.timeout = mc.timeout;
+    return o;
+}
+
+// ---- random programs ----
+struct Rng {
+    std::uint64_t s;
+    std::uint64_t next() {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        return s >> 33;
+    }
+    int below(int n) { return static_cast<int>(next() % static_cast<std::uint64_t>(n)); }
+};
+
+struct Gen {
+    Rng rng;
+    std::vector<Block> blocks;
+    int label = 0;
+    int depth = 0;
+    bool useCalls = true;
+    explicit Gen(std::uint64_t seed) : rng{seed} {}
+
+    Block& cur() { return blocks.back(); }
+    std::string fresh() { return "L" + std::to_string(label++); }
+    void start(const std::string& name) { blocks.push_back(block(name, {})); }
+    void emit(Inst in) { cur().code.push_back(in); }
+
+    Operand pick() {
+        static const long long imms[] = {0, 1, 2, -1, 3, 7, 8, 255, 65535, 63, 64, 65, 100000, -5, INT64_MIN, INT64_MAX};
+        if (rng.below(3) == 0) return n(imms[rng.below(16)]);
+        return v(rng.below(6));
+    }
+    Operand pickReg() { return v(rng.below(6)); }
+
+    void assign() {
+        static const Op ops[] = {Op::Add, Op::Sub, Op::Mul, Op::And, Op::Or, Op::Xor, Op::Shl, Op::Shr, Op::Div, Op::Mod,
+                                 Op::Ceq, Op::Cne, Op::Clt, Op::Cle, Op::Cgt, Op::Cge, Op::Neg, Op::Not, Op::Mov};
+        Op o = ops[rng.below(19)];
+        int dst = rng.below(6);
+        Inst in = op(o, dst, rng.below(4) == 0 ? n(rng.below(10)) : pick(), pick());
+        if (o == Op::Div || o == Op::Mod) {
+            // mostly keep the divisor safe, sometimes not
+            if (rng.below(4) != 0) in.b = n(1 + rng.below(9));
+        }
+        if (o == Op::Mov) {
+            static const int widths[] = {8, 8, 1, 2, 4};
+            in.extra = widths[rng.below(5)];
+            in.uns = rng.below(2) == 0;
+            in.b = Operand::none();
+        }
+        if (o == Op::Neg || o == Op::Not) in.b = Operand::none();
+        if (o == Op::Shr && rng.below(2)) in.arith = true;
+        if (o == Op::Clt || o == Op::Cle || o == Op::Cgt || o == Op::Cge || o == Op::Div || o == Op::Mod || o == Op::Shr)
+            in.uns = rng.below(2) == 0 && !in.arith;
+        if (in.op == Op::Mul && rng.below(3) == 0) in.b = n(1LL << rng.below(6));
+        emit(in);
+    }
+    void memory() {
+        // store a value to a local slot then load it back with a width
+        int slot = 6;
+        static const int widths[] = {1, 2, 4, 8};
+        int w = widths[rng.below(4)];
+        emit(op(Op::Local, slot, n(16)));
+        emit(store(v(slot), pick(), w));
+        Inst ld = op(Op::Load, rng.below(6), v(slot));
+        ld.extra = w;
+        ld.uns = rng.below(2) == 0;
+        emit(ld);
+    }
+    void callHelper() {
+        emit(call("helper", rng.below(6), {pick(), pick()}));
+    }
+    void statements(int count) {
+        for (int i = 0; i < count; ++i) {
+            int k = rng.below(10);
+            if (k < 5 || depth >= 2) {
+                assign();
+            } else if (k == 5) {
+                memory();
+            } else if (k == 6 && useCalls) {
+                callHelper();
+            } else if (k == 7 || k == 8) {
+                ifElse();
+            } else {
+                loop();
+            }
+        }
+    }
+    void ifElse() {
+        static const Op cmp[] = {Op::Ceq, Op::Cne, Op::Clt, Op::Cgt};
+        emit(op(cmp[rng.below(4)], 11, pickReg(), pick()));
+        std::string t = fresh(), e = fresh(), j = fresh();
+        emit(br(v(11), t, e));
+        ++depth;
+        start(t);
+        statements(1 + rng.below(3));
+        emit(jmp(j));
+        start(e);
+        if (rng.below(3)) statements(1 + rng.below(3));
+        emit(jmp(j));
+        --depth;
+        start(j);
+    }
+    void loop() {
+        int counter = 8 + depth;
+        emit(op(Op::Mov, counter, n(1 + rng.below(5))));
+        std::string h = fresh(), x = fresh();
+        emit(jmp(h));
+        ++depth;
+        start(h);
+        statements(1 + rng.below(4));
+        emit(op(Op::Sub, counter, v(counter), n(1)));
+        emit(op(Op::Cgt, 11 + depth, v(counter), n(0)));
+        emit(br(v(11 + depth), h, x));
+        --depth;
+        start(x);
+    }
+};
+
+Module randomModule(std::uint64_t seed) {
+    Gen g(seed);
+    g.start("entry");
+    for (int r = 2; r < 6; ++r) g.emit(op(Op::Mov, r, n(static_cast<long long>(g.rng.below(50)) - 10)));
+    g.statements(4 + g.rng.below(8));
+    Operand acc = v(0);
+    for (int r = 1; r < 6; ++r) {
+        g.emit(op(Op::Xor, 6, acc, v(r)));
+        acc = v(6);
+    }
+    g.emit(ret(acc));
+    Function f = func("test", 2, std::move(g.blocks));
+    Module m;
+    // helper(a, b): a small leaf with a branch
+    m.funcs.push_back(func("helper", 2,
+                           {block("entry", {op(Op::Add, 2, v(0), v(1)), op(Op::Cgt, 3, v(2), n(10)),
+                                            br(v(3), "big", "small")}),
+                            block("big", {op(Op::Sub, 4, v(2), n(10)), ret(v(4))}),
+                            block("small", {op(Op::Mul, 4, v(2), n(3)), ret(v(4))})}));
+    m.funcs.push_back(std::move(f));
+    return m;
+}
+
+// ---- checks ----
+void foldingTests() {
+    {  // 2 + 3 folds, and the dead moves go
+        Module m = one(func("f", 0, {block("entry", {op(Op::Add, 0, n(2), n(3)), ret(v(0))})}));
+        optimizeModule(m);
+        check("fold add", text(m) == "func f\nentry:\n  ret 5\n", text(m));
+    }
+    {  // wrap-around at 64 bits
+        Module m = one(func("f", 0, {block("entry", {op(Op::Add, 0, n(INT64_MAX), n(1)), ret(v(0))})}));
+        optimizeModule(m);
+        check("fold add wraps", text(m) == "func f\nentry:\n  ret " + std::to_string(INT64_MIN) + "\n", text(m));
+    }
+    {  // a division by a constant zero stays at run time
+        Module m = one(func("f", 1, {block("entry", {op(Op::Div, 1, n(7), n(0)), ret(v(1))})}));
+        optimizeModule(m);
+        check("div by zero kept", countOp(m.funcs[0], Op::Div) == 1, text(m));
+    }
+    {  // so does a modulo by zero, in either signedness
+        Module m = one(func("f", 1, {block("entry", {unsOp(op(Op::Mod, 1, v(0), n(0))), ret(v(1))})}));
+        optimizeModule(m);
+        check("mod by zero kept", countOp(m.funcs[0], Op::Mod) == 1, text(m));
+    }
+    {  // INT64_MIN / -1 faults on x86-64: not folded
+        Module m = one(func("f", 0, {block("entry", {op(Op::Div, 0, n(INT64_MIN), n(-1)), ret(v(0))})}));
+        optimizeModule(m);
+        check("min / -1 kept", countOp(m.funcs[0], Op::Div) == 1, text(m));
+    }
+    {  // the same in unsigned is fine: 2^64-1 / 2
+        Module m = one(func("f", 0, {block("entry", {unsOp(op(Op::Div, 0, n(-1), n(2))), ret(v(0))})}));
+        optimizeModule(m);
+        check("unsigned div folds", text(m) == "func f\nentry:\n  ret " + std::to_string(INT64_MAX) + "\n", text(m));
+    }
+    {  // signed modulo takes the sign of the dividend
+        Module m = one(func("f", 0, {block("entry", {op(Op::Mod, 0, n(-7), n(2)), ret(v(0))})}));
+        optimizeModule(m);
+        check("signed mod folds", text(m) == "func f\nentry:\n  ret -1\n", text(m));
+    }
+    {  // a shift by 64 or more, or by a negative count, is not folded
+        Module m = one(func("f", 0, {block("entry", {op(Op::Shl, 0, n(1), n(64)), op(Op::Shr, 1, n(1), n(-1)),
+                                                     op(Op::Add, 2, v(0), v(1)), ret(v(2))})}));
+        optimizeModule(m);
+        check("big shifts kept", countOp(m.funcs[0], Op::Shl) == 1 && countOp(m.funcs[0], Op::Shr) == 1, text(m));
+    }
+    {  // a shift by 63 is exact
+        Module m = one(func("f", 0, {block("entry", {op(Op::Shl, 0, n(1), n(63)), ret(v(0))})}));
+        optimizeModule(m);
+        check("shift 63 folds", text(m) == "func f\nentry:\n  ret " + std::to_string(INT64_MIN) + "\n", text(m));
+    }
+    {  // arithmetic and logical right shift of a negative value
+        Module m = one(func("f", 0, {block("entry", {arith(op(Op::Shr, 0, n(-16), n(2))), op(Op::Shr, 1, n(-16), n(60)),
+                                                     op(Op::Add, 2, v(0), v(1)), ret(v(2))})}));
+        optimizeModule(m);
+        check("sar and shr fold", text(m) == "func f\nentry:\n  ret 11\n", text(m));  // -4 + 15
+    }
+    {  // a narrowing move: signed byte 200 is -56, unsigned is 200, and 300 is 44
+        Module m = one(func("f", 0, {block("entry", {withExtra(op(Op::Mov, 0, n(200)), 1, false),
+                                                     withExtra(op(Op::Mov, 1, n(300)), 1, true),
+                                                     withExtra(op(Op::Mov, 2, n(200)), 1, true),
+                                                     op(Op::Add, 3, v(0), v(1)), op(Op::Add, 4, v(3), v(2)), ret(v(4))})}));
+        optimizeModule(m);
+        check("narrow moves fold", text(m) == "func f\nentry:\n  ret 188\n", text(m));  // -56 + 44 + 200
+    }
+    {  // signed and unsigned compares differ on a negative number
+        Module m = one(func("f", 0, {block("entry", {op(Op::Clt, 0, n(-1), n(1)), unsOp(op(Op::Clt, 1, n(-1), n(1))),
+                                                     op(Op::Add, 2, v(0), v(1)), ret(v(2))})}));
+        optimizeModule(m);
+        check("compares fold by signedness", text(m) == "func f\nentry:\n  ret 1\n", text(m));
+    }
+    {  // a value set in a loop is not a constant
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Add, 1, v(1), n(1)), op(Op::Clt, 2, v(1), v(0)),
+                                                    br(v(2), "loop", "done")}),
+                                     block("done", {ret(v(1))})}));
+        optimizeModule(m);
+        check("loop counter not constant", countOp(m.funcs[0], Op::Add) == 1 && m.funcs[0].blocks.size() >= 2, text(m));
+    }
+}
+
+void algebraTests() {
+    {  // x + 0, x - 0, x * 1, x | 0, x ^ 0, x << 0 are x
+        Module m = one(func("f", 1, {block("entry", {op(Op::Add, 1, v(0), n(0)), op(Op::Mul, 2, v(1), n(1)),
+                                                     op(Op::Or, 3, v(2), n(0)), op(Op::Xor, 4, v(3), n(0)),
+                                                     op(Op::Sub, 5, v(4), n(0)), op(Op::Shl, 6, v(5), n(0)), ret(v(6))})}));
+        optimizeModule(m);
+        check("identities vanish", text(m) == "func f\nentry:\n  ret v0\n", text(m));
+    }
+    {  // x * 0, x & 0 and x - x are 0; x ^ x too
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mul, 1, v(0), n(0)), op(Op::And, 2, v(0), n(0)),
+                                                     op(Op::Sub, 3, v(0), v(0)), op(Op::Xor, 4, v(0), v(0)),
+                                                     op(Op::Add, 5, v(1), v(2)), op(Op::Add, 6, v(5), v(3)),
+                                                     op(Op::Add, 7, v(6), v(4)), ret(v(7))})}));
+        optimizeModule(m);
+        check("zeroing identities", text(m) == "func f\nentry:\n  ret 0\n", text(m));
+    }
+    {  // a multiply by a power of two becomes a shift
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mul, 1, v(0), n(8)), ret(v(1))})}));
+        optimizeModule(m);
+        check("mul by 8 is shl 3", countOp(m.funcs[0], Op::Mul) == 0 && countOp(m.funcs[0], Op::Shl) == 1, text(m));
+    }
+    {  // a multiply by 3 stays
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mul, 1, v(0), n(3)), ret(v(1))})}));
+        optimizeModule(m);
+        check("mul by 3 kept", countOp(m.funcs[0], Op::Mul) == 1, text(m));
+    }
+    {  // x == x is 1 for integers
+        Module m = one(func("f", 1, {block("entry", {op(Op::Ceq, 1, v(0), v(0)), ret(v(1))})}));
+        optimizeModule(m);
+        check("x == x", text(m) == "func f\nentry:\n  ret 1\n", text(m));
+    }
+    {  // a narrowing move of a register is NOT a copy: it must stay
+        Module m = one(func("f", 1, {block("entry", {withExtra(op(Op::Mov, 1, v(0)), 1, false), ret(v(1))})}));
+        optimizeModule(m);
+        check("narrowing move kept", countOp(m.funcs[0], Op::Mov) == 1, text(m));
+    }
+    {  // x / 1 is x only when nothing can fault: kept as x (unsigned) and for signed too
+        Module m = one(func("f", 1, {block("entry", {op(Op::Div, 1, v(0), n(1)), ret(v(1))})}));
+        optimizeModule(m);
+        check("div by 1", text(m) == "func f\nentry:\n  ret v0\n", text(m));
+    }
+}
+
+void flowTests() {
+    {  // a branch on a constant: the dead side and its block go
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(1)), br(v(1), "yes", "no")}),
+                                     block("yes", {ret(n(10))}), block("no", {ret(n(20))})}));
+        optimizeModule(m);
+        check("constant branch", text(m) == "func f\nentry:\n  ret 10\n", text(m));
+    }
+    {  // a branch on a value known only through a join of equal constants
+        Module m = one(func("f", 1, {block("entry", {br(v(0), "a", "b")}),
+                                     block("a", {op(Op::Mov, 1, n(4)), jmp("j")}),
+                                     block("b", {op(Op::Mov, 1, n(4)), jmp("j")}),
+                                     block("j", {op(Op::Ceq, 2, v(1), n(4)), br(v(2), "t", "e")}),
+                                     block("t", {ret(n(1))}), block("e", {ret(n(0))})}));
+        optimizeModule(m);
+        check("join of equal constants", countOp(m.funcs[0], Op::Br) <= 1 && find(m, "f") &&
+                                             text(m).find("ret 0") == std::string::npos, text(m));
+    }
+    {  // a constant that holds only on the taken edge makes a later branch known
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(0)), op(Op::Ceq, 2, v(1), n(0)), br(v(2), "a", "b")}),
+                                     block("a", {op(Op::Mov, 3, n(5)), jmp("j")}),
+                                     block("b", {op(Op::Mov, 3, v(0)), jmp("j")}),
+                                     block("j", {op(Op::Ceq, 4, v(3), n(5)), br(v(4), "t", "e")}),
+                                     block("t", {ret(n(1))}), block("e", {ret(n(2))})}));
+        optimizeModule(m);
+        check("only feasible branches count", text(m) == "func f\nentry:\n  ret 1\n", text(m));
+    }
+    {  // an unreachable block is removed
+        Module m = one(func("f", 0, {block("entry", {ret(n(1))}), block("dead", {op(Op::Add, 0, n(1), n(2)), ret(v(0))})}));
+        optimizeModule(m);
+        check("unreachable block", m.funcs[0].blocks.size() == 1, text(m));
+    }
+    {  // instructions after a terminator are dropped
+        Module m = one(func("f", 1, {block("entry", {ret(v(0)), op(Op::Add, 1, v(0), n(1))})}));
+        optimizeModule(m);
+        check("code after ret", countInsts(m.funcs[0]) == 1, text(m));
+    }
+    {  // both sides of a branch to the same block is a jump
+        Module m = one(func("f", 1, {block("entry", {br(v(0), "x", "x")}), block("x", {ret(n(3))})}));
+        optimizeModule(m);
+        check("br same target", text(m) == "func f\nentry:\n  ret 3\n", text(m));
+    }
+    {  // a chain of jumps becomes one block
+        Module m = one(func("f", 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), jmp("b")}),
+                                     block("b", {op(Op::Add, 2, v(1), n(1)), jmp("c")}),
+                                     block("c", {op(Op::Add, 3, v(2), n(1)), ret(v(3))})}));
+        optimizeModule(m);
+        check("blocks merged", m.funcs[0].blocks.size() == 1, text(m));
+    }
+    {  // a jump to an empty block that only jumps on is threaded
+        Module m = one(func("f", 1, {block("entry", {br(v(0), "hop", "other")}), block("hop", {jmp("end")}),
+                                     block("other", {op(Op::Add, 1, v(0), n(1)), jmp("end")}),
+                                     block("end", {ret(v(0))})}));
+        optimizeModule(m);
+        bool hop = false;
+        for (const Block& b : m.funcs[0].blocks) hop = hop || b.name == "hop";
+        check("empty block threaded", !hop, text(m));
+    }
+    {  // the loop of a countdown stays a loop and keeps its meaning
+        Module m = one(func("f", 1, {block("entry", {jmp("loop")}),
+                                     block("loop", {op(Op::Sub, 0, v(0), n(1)), op(Op::Cgt, 1, v(0), n(0)),
+                                                    br(v(1), "loop", "out")}),
+                                     block("out", {ret(v(0))})}));
+        optimizeModule(m);
+        check("loop kept", countOp(m.funcs[0], Op::Br) == 1, text(m));
+        check("loop runs", runFunction(m, "f", {5}).value == 0, text(m));
+    }
+}
+
+void deadCodeTests() {
+    {  // an unused pure result goes, an unused call stays, an unused store stays
+        Module m = one(func("f", 2, {block("entry", {op(Op::Add, 2, v(0), v(1)), call("g", 3, {v(0)}),
+                                                     store(v(0), v(1), 8), ret(n(0))})}));
+        optimizeModule(m);
+        check("dead add removed", countOp(m.funcs[0], Op::Add) == 0, text(m));
+        check("call kept", countOp(m.funcs[0], Op::Call) == 1, text(m));
+        check("store kept", countOp(m.funcs[0], Op::Store) == 1, text(m));
+    }
+    {  // an unused load stays (it can fault)
+        Module m = one(func("f", 1, {block("entry", {op(Op::Load, 1, v(0)), ret(n(0))})}));
+        optimizeModule(m);
+        check("load kept", countOp(m.funcs[0], Op::Load) == 1, text(m));
+    }
+    {  // an unused division stays (it can fault)
+        Module m = one(func("f", 2, {block("entry", {op(Op::Div, 2, v(0), v(1)), ret(n(0))})}));
+        optimizeModule(m);
+        check("div kept", countOp(m.funcs[0], Op::Div) == 1, text(m));
+    }
+    {  // a value overwritten before it is read is dead (not just unused)
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mul, 1, v(0), n(3)), op(Op::Add, 1, v(0), n(2)), ret(v(1))})}));
+        optimizeModule(m);
+        check("overwritten value dead", countOp(m.funcs[0], Op::Mul) == 0 && countOp(m.funcs[0], Op::Add) == 1, text(m));
+    }
+    {  // a copy chain collapses
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, v(0)), op(Op::Mov, 2, v(1)), op(Op::Mov, 3, v(2)),
+                                                     op(Op::Add, 4, v(3), n(5)), ret(v(4))})}));
+        optimizeModule(m);
+        check("copy chain", text(m) == "func f\nentry:\n  add v4, v0, 5\n  ret v4\n", text(m));
+    }
+    {  // a register whose address is taken is not propagated through
+        Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(5)), op(Op::Lea, 2, v(1)), store(v(2), n(9), 8),
+                                                     op(Op::Add, 3, v(1), n(0)), ret(v(3))})}));
+        optimizeModule(m);
+        const Function& f = m.funcs[0];
+        bool retConst = false;
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Ret && in.a.kind == Operand::Kind::Imm) retConst = true;
+        check("address-taken register is not a constant", !retConst && countOp(f, Op::Store) == 1, text(m));
+    }
+}
+
+void inlineTests() {
+    auto add1 = func("add1", 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), ret(v(1))})});
+    {  // a small function is inlined and the constant folds through it
+        Module m;
+        m.funcs.push_back(add1);
+        m.funcs.push_back(func("main", 0, {block("entry", {call("add1", 0, {n(41)}), ret(v(0))})}));
+        optimizeModule(m);
+        check("inline folds", text(m).find("func main\nentry:\n  ret 42\n") != std::string::npos, text(m));
+        check("callee kept", find(m, "add1") != nullptr && countInsts(*find(m, "add1")) == 2, text(m));
+    }
+    {  // two calls, two copies, no clash of registers or labels
+        Module m;
+        m.funcs.push_back(func("pick", 1, {block("entry", {op(Op::Cgt, 1, v(0), n(10)), br(v(1), "hi", "lo")}),
+                                           block("hi", {ret(n(100))}), block("lo", {ret(v(0))})}));
+        m.funcs.push_back(func("main", 1, {block("entry", {call("pick", 1, {v(0)}), call("pick", 2, {n(50)}),
+                                                           op(Op::Add, 3, v(1), v(2)), ret(v(3))})}));
+        optimizeModule(m);
+        check("inline twice: no call left", countOp(*find(m, "main"), Op::Call) == 0, text(m));
+        Module before;
+        before.funcs.push_back(m.funcs[0]);
+        before.funcs.push_back(func("main", 1, {block("entry", {call("pick", 1, {v(0)}), call("pick", 2, {n(50)}),
+                                                                op(Op::Add, 3, v(1), v(2)), ret(v(3))})}));
+        bool same = true;
+        for (long long x : {0LL, 5LL, 10LL, 11LL, -3LL, 1000LL})
+            same = same && runFunction(before, "main", {x}) == runFunction(m, "main", {x});
+        check("inline twice: same results", same, text(m));
+    }
+    {  // a recursive function is not inlined into itself
+        Module m;
+        m.funcs.push_back(func("fact", 1, {block("entry", {op(Op::Cle, 1, v(0), n(1)), br(v(1), "base", "rec")}),
+                                           block("base", {ret(n(1))}),
+                                           block("rec", {op(Op::Sub, 2, v(0), n(1)), call("fact", 3, {v(2)}),
+                                                         op(Op::Mul, 4, v(0), v(3)), ret(v(4))})}));
+        optimizeModule(m);
+        check("recursion kept", countOp(m.funcs[0], Op::Call) == 1, text(m));
+        check("recursion runs", runFunction(m, "fact", {5}).value == 120, text(m));
+    }
+    {  // a callee with a stack local is not inlined
+        Module m;
+        m.funcs.push_back(func("loc", 1, {block("entry", {op(Op::Local, 1, n(8)), store(v(1), v(0), 8),
+                                                          op(Op::Load, 2, v(1)), ret(v(2))})}));
+        m.funcs.push_back(func("main", 0, {block("entry", {call("loc", 0, {n(7)}), ret(v(0))})}));
+        optimizeModule(m);
+        check("local blocks inlining", countOp(*find(m, "main"), Op::Call) == 1, text(m));
+    }
+    {  // a variadic callee, a call with float arguments and a call through a pointer are left alone
+        Function var = func("var", 1, {block("entry", {ret(v(0))})});
+        var.varIntNamed = 1;
+        Module m;
+        m.funcs.push_back(var);
+        Inst c = call("var", 0, {n(1)});
+        c.variadic = true;
+        m.funcs.push_back(func("main", 0, {block("entry", {c, ret(v(0))})}));
+        optimizeModule(m);
+        check("variadic not inlined", countOp(*find(m, "main"), Op::Call) == 1, text(m));
+    }
+    {  // a big callee is not inlined
+        std::vector<Inst> body;
+        for (int i = 0; i < 80; ++i) body.push_back(op(Op::Add, i + 1, v(i), n(1)));
+        body.push_back(ret(v(80)));
+        Module m;
+        m.funcs.push_back(func("big", 1, {block("entry", body)}));
+        m.funcs.push_back(func("main", 1, {block("entry", {call("big", 1, {v(0)}), ret(v(1))})}));
+        optimizeModule(m);
+        check("big callee kept as a call", countOp(*find(m, "main"), Op::Call) == 1, text(m));
+    }
+    {  // a narrow return value keeps its narrowing through the inlined copy
+        Module m;
+        m.funcs.push_back(func("narrow", 1, {block("entry", {withExtra(ret(v(0)), 1, false)})}));
+        m.funcs.push_back(func("main", 1, {block("entry", {call("narrow", 1, {v(0)}), ret(v(1))})}));
+        Module before = m;
+        optimizeModule(m);
+        bool same = true;
+        for (long long x : {0LL, 127LL, 128LL, 255LL, 256LL, -1LL, 100000LL})
+            same = same && runFunction(before, "main", {x}) == runFunction(m, "main", {x});
+        check("narrow return kept", same, text(m));
+    }
+}
+
+void licmTests() {
+    {  // an invariant multiply moves out of the loop
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Mul, 4, v(1), n(7)), op(Op::Add, 3, v(3), v(4)),
+                                                    op(Op::Add, 2, v(2), n(1)), op(Op::Clt, 5, v(2), v(0)),
+                                                    br(v(5), "loop", "out")}),
+                                     block("out", {ret(v(3))})}));
+        optimizeModule(m);
+        const Function& f = m.funcs[0];
+        int loopMuls = 0;
+        for (const Block& b : f.blocks)
+            if (b.name == "loop")
+                for (const Inst& in : b.code)
+                    if (in.op == Op::Mul) ++loopMuls;
+        check("invariant moved out", loopMuls == 0 && countOp(f, Op::Mul) + countOp(f, Op::Shl) >= 1, text(m));
+        check("invariant: same result", runFunction(m, "f", {6, 5}).value == 6 * 35, text(m));
+    }
+    {  // a value that depends on the loop counter stays
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Mul, 4, v(2), n(7)), op(Op::Add, 3, v(3), v(4)),
+                                                    op(Op::Add, 2, v(2), n(1)), op(Op::Clt, 5, v(2), v(0)),
+                                                    br(v(5), "loop", "out")}),
+                                     block("out", {ret(v(3))})}));
+        optimizeModule(m);
+        int loopMuls = 0;
+        for (const Block& b : m.funcs[0].blocks)
+            if (b.name == "loop")
+                for (const Inst& in : b.code)
+                    if (in.op == Op::Mul || in.op == Op::Shl) ++loopMuls;
+        check("dependent value stays", loopMuls == 1, text(m));
+    }
+    {  // a division is not hoisted (it could fault when the loop runs zero times)
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 3, n(0)), jmp("test")}),
+                                     block("test", {op(Op::Clt, 4, v(3), v(0)), br(v(4), "body", "out")}),
+                                     block("body", {op(Op::Div, 5, v(1), v(2)), op(Op::Add, 3, v(3), n(1)), jmp("test")}),
+                                     block("out", {ret(v(3))})}));
+        optimizeModule(m);
+        bool inEntry = false;
+        for (const Inst& in : m.funcs[0].blocks[0].code) inEntry = inEntry || in.op == Op::Div;
+        check("div not hoisted", !inEntry && countOp(m.funcs[0], Op::Div) == 1, text(m));
+        check("div by zero in loop still faults", runFunction(m, "f", {3, 9, 0}).trap, text(m));
+        check("div loop zero trips fine", !runFunction(m, "f", {0, 9, 0}).trap, text(m));
+    }
+    {  // a load is not hoisted: a store in the loop may change it
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Load, 4, v(1)), op(Op::Add, 4, v(4), n(1)), store(v(1), v(4), 8),
+                                                    op(Op::Add, 3, v(3), v(4)), op(Op::Add, 2, v(2), n(1)),
+                                                    op(Op::Clt, 5, v(2), v(0)), br(v(5), "loop", "out")}),
+                                     block("out", {ret(v(3))})}));
+        optimizeModule(m);
+        int loopLoads = 0;
+        for (const Block& b : m.funcs[0].blocks)
+            if (b.name == "loop")
+                for (const Inst& in : b.code)
+                    if (in.op == Op::Load) ++loopLoads;
+        check("load stays in loop", loopLoads == 1, text(m));
+    }
+    {  // a symbol address moves out of a loop, and out of two nested loops to before the outer one
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), jmp("outer")}),
+                                     block("outer", {op(Op::Mov, 4, n(0)), jmp("inner")}),
+                                     block("inner", {leaSym(5, "table"), op(Op::Add, 6, v(5), v(1)),
+                                                     op(Op::Add, 3, v(3), v(6)), op(Op::Add, 4, v(4), n(1)),
+                                                     op(Op::Clt, 7, v(4), v(0)), br(v(7), "inner", "next")}),
+                                     block("next", {op(Op::Add, 2, v(2), n(1)), op(Op::Clt, 8, v(2), v(0)),
+                                                    br(v(8), "outer", "out")}),
+                                     block("out", {ret(v(3))})}));
+        optimizeModule(m);
+        int inLoops = 0;
+        for (const Block& b : m.funcs[0].blocks)
+            if (b.name == "outer" || b.name == "inner" || b.name == "next")
+                for (const Inst& in : b.code)
+                    if (in.op == Op::LeaSym) ++inLoops;
+        check("leasym out of nested loops", inLoops == 0 && countOp(m.funcs[0], Op::LeaSym) == 1, text(m));
+    }
+    {  // a value that is read before it is set in the loop is not hoisted (the first pass reads the old value)
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), op(Op::Mov, 4, n(100)),
+                                                     jmp("loop")}),
+                                     block("loop", {op(Op::Add, 3, v(3), v(4)), op(Op::Mul, 4, v(1), n(7)),
+                                                    op(Op::Add, 2, v(2), n(1)), op(Op::Clt, 5, v(2), v(0)),
+                                                    br(v(5), "loop", "out")}),
+                                     block("out", {ret(v(3))})}));
+        Module before = m;
+        optimizeModule(m);
+        bool same = true;
+        for (long long n0 : {1LL, 2LL, 4LL}) same = same && runFunction(before, "f", {n0, 3}) == runFunction(m, "f", {n0, 3});
+        check("read-before-set not hoisted", same, text(m));
+    }
+    {  // a conditional definition that is live after the loop is not hoisted
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 3, n(5)), op(Op::Mov, 4, n(0)), jmp("test")}),
+                                     block("test", {op(Op::Clt, 5, v(4), v(0)), br(v(5), "body", "out")}),
+                                     block("body", {op(Op::Add, 4, v(4), n(1)), br(v(2), "set", "test")}),
+                                     block("set", {op(Op::Mul, 3, v(1), n(9)), jmp("test")}),
+                                     block("out", {ret(v(3))})}));
+        Module before = m;
+        optimizeModule(m);
+        bool same = true;
+        for (long long c : {0LL, 1LL})
+            for (long long n0 : {0LL, 1LL, 3LL}) same = same && runFunction(before, "f", {n0, 4, c}) == runFunction(m, "f", {n0, 4, c});
+        check("conditional def not hoisted", same, text(m));
+    }
+}
+
+void levelTests() {
+    Module m = one(func("f", 0, {block("entry", {op(Op::Add, 0, n(2), n(3)), ret(v(0))})}));
+    Module off = m;
+    optimizeModule(off, 0);
+    check("level 0 changes nothing", text(off) == text(m), text(off));
+    Module scalar = m;
+    optimizeModule(scalar, 1);
+    check("level 1 folds", text(scalar) == "func f\nentry:\n  ret 5\n", text(scalar));
+    // level 1 does not inline
+    Module n1;
+    n1.funcs.push_back(func("add1", 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), ret(v(1))})}));
+    n1.funcs.push_back(func("main", 1, {block("entry", {call("add1", 1, {v(0)}), ret(v(1))})}));
+    optimizeModule(n1, 1);
+    check("level 1 keeps calls", countOp(*find(n1, "main"), Op::Call) == 1, text(n1));
+    optimizeModule(n1, 2);
+    check("level 2 inlines", countOp(*find(n1, "main"), Op::Call) == 0, text(n1));
+}
+
+void unknownTests() {
+    // A function that refuses to be understood keeps its code: every opcode here is known, so this checks the
+    // floating-point flag instead: an fp add of two constants is not folded as an integer add.
+    Inst fadd = op(Op::Add, 0, n(1), n(2));
+    fadd.fp = true;
+    fadd.extra = 8;
+    Module m = one(func("f", 0, {block("entry", {fadd, ret(v(0))})}));
+    optimizeModule(m);
+    bool kept = false;
+    for (const Inst& in : m.funcs[0].blocks[0].code) kept = kept || (in.op == Op::Add && in.fp);
+    check("fp add not folded as integer", kept, text(m));
+}
+
+void differentialTests() {
+    int bad = 0;
+    int programs = 0;
+    int changed = 0;
+    std::string first;
+    const std::uint64_t seeds = std::getenv("OPT_FUZZ") ? static_cast<std::uint64_t>(std::atoi(std::getenv("OPT_FUZZ"))) : 600;
+    for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
+        Module base = randomModule(seed * 7919u);
+        for (int level : {1, 2}) {
+            Module m = base;
+            optimizeModule(m, level);
+            ++programs;
+            if (text(m) != text(base)) ++changed;
+            for (long long a : {0LL, 1LL, -1LL, 7LL, 1000LL}) {
+                Outcome want = runFunction(base, "test", {a, a * 3 - 2});
+                Outcome got = runFunction(m, "test", {a, a * 3 - 2});
+                if (!(want == got)) {
+                    if (first.empty()) first = "seed " + std::to_string(seed * 7919u) + " level " + std::to_string(level);
+                    ++bad;
+                    break;
+                }
+            }
+        }
+    }
+    check("random programs agree before and after (" + std::to_string(programs) + " runs)", bad == 0, first);
+    check("the random programs really were changed", changed * 10 > programs * 9, std::to_string(changed));
+}
+
+}  // namespace
+
+int main() {
+    foldingTests();
+    algebraTests();
+    flowTests();
+    deadCodeTests();
+    inlineTests();
+    licmTests();
+    levelTests();
+    unknownTests();
+    differentialTests();
+    return okaycodegen_test::finish("opt");
+}

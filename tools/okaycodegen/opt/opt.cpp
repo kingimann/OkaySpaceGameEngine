@@ -1,0 +1,149 @@
+#include "opt/opt.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <set>
+
+namespace okaycodegen {
+namespace opt {
+
+bool isTerminator(Inst::Op op) { return op == Inst::Op::Jmp || op == Inst::Op::Br || op == Inst::Op::Ret; }
+
+namespace {
+
+bool knownOp(Inst::Op op) {
+    switch (op) {
+    case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div:
+    case Inst::Op::Mod: case Inst::Op::And: case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl:
+    case Inst::Op::Shr: case Inst::Op::Neg: case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne:
+    case Inst::Op::Clt: case Inst::Op::Cle: case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Jmp:
+    case Inst::Op::Br: case Inst::Op::Call: case Inst::Op::Ret: case Inst::Op::Local: case Inst::Op::Lea:
+    case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Load: case Inst::Op::Store:
+    case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt:
+        return true;
+    }
+    return false;
+}
+
+// A hash of everything in a function that a pass can change: run() stops when a round leaves it as it was.
+std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h;
+}
+std::uint64_t hashString(std::uint64_t h, const std::string& s) {
+    for (unsigned char c : s) h = mix(h, c);
+    return mix(h, s.size());
+}
+std::uint64_t hashOperand(std::uint64_t h, const Operand& o) {
+    h = mix(h, static_cast<std::uint64_t>(o.kind));
+    h = mix(h, static_cast<std::uint64_t>(o.reg));
+    return mix(h, static_cast<std::uint64_t>(o.imm));
+}
+std::uint64_t fingerprint(const Function& f) {
+    std::uint64_t h = f.blocks.size();
+    for (const Block& b : f.blocks) {
+        h = hashString(h, b.name);
+        h = mix(h, b.code.size());
+        for (const Inst& in : b.code) {
+            h = mix(h, static_cast<std::uint64_t>(in.op));
+            h = mix(h, static_cast<std::uint64_t>(in.dst));
+            h = mix(h, static_cast<std::uint64_t>(in.extra));
+            h = mix(h, (in.uns ? 1u : 0u) | (in.fp ? 2u : 0u) | (in.arith ? 4u : 0u));
+            h = hashOperand(h, in.a);
+            h = hashOperand(h, in.b);
+            h = hashString(h, in.label);
+            h = hashString(h, in.label2);
+            h = hashString(h, in.func);
+            for (const Operand& o : in.args) h = hashOperand(h, o);
+            for (const Operand& o : in.memArgs) h = hashOperand(h, o);
+            for (const Operand& o : in.fpArgs) h = hashOperand(h, o);
+        }
+    }
+    return h;
+}
+
+void scalarRounds(Function& f) {
+    std::uint64_t last = fingerprint(f);
+    for (int round = 0; round < 8; ++round) {
+        simplifyCfg(f);
+        foldAndPropagate(f);
+        simplifyCfg(f);
+        eliminateDead(f);
+        std::uint64_t now = fingerprint(f);
+        if (now == last) break;
+        last = now;
+    }
+}
+
+}  // namespace
+
+bool understood(const Function& f) {
+    std::set<std::string> names;
+    for (const Block& b : f.blocks) {
+        if (!names.insert(b.name).second) return false;  // two blocks with one name: jumps are ambiguous
+        for (const Inst& in : b.code)
+            if (!knownOp(in.op)) return false;
+    }
+    return !f.blocks.empty();
+}
+
+bool pureOp(const Inst& in) {
+    switch (in.op) {
+    case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And:
+    case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:
+    case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
+    case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame:
+    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt:
+        return true;
+    default:
+        return false;
+    }
+}
+
+int registerCount(const Function& f) {
+    int n = f.params;
+    for (int s : f.fpParams) n = std::max(n, s + 1);
+    auto see = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) n = std::max(n, o.reg + 1);
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            n = std::max(n, in.dst + 1);
+            see(in.a);
+            see(in.b);
+            for (const Operand& o : in.args) see(o);
+            for (const Operand& o : in.memArgs) see(o);
+            for (const Operand& o : in.fpArgs) see(o);
+        }
+    return n;
+}
+
+std::vector<char> addressTaken(const Function& f) {
+    std::vector<char> taken(static_cast<std::size_t>(registerCount(f)), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg && in.a.reg >= 0)
+                taken[static_cast<std::size_t>(in.a.reg)] = 1;
+    return taken;
+}
+
+void run(Module& m, int level) {
+    if (level <= 0) return;
+    for (Function& f : m.funcs)
+        if (understood(f)) scalarRounds(f);
+    if (level < 2) return;
+    for (int round = 0; round < 2; ++round) {
+        inlineCalls(m);
+        for (Function& f : m.funcs)
+            if (understood(f)) scalarRounds(f);
+    }
+    for (Function& f : m.funcs) {
+        if (!understood(f)) continue;
+        std::uint64_t before = fingerprint(f);
+        hoistInvariants(f);
+        if (fingerprint(f) != before) scalarRounds(f);
+    }
+}
+
+}  // namespace opt
+}  // namespace okaycodegen

@@ -44,7 +44,7 @@ if ! cmp -s "$B/gen/StdFiles.cpp.new" "$B/gen/StdFiles.cpp"; then mv "$B/gen/Std
 
 # One object per source, rebuilt when the source (or any header of ours) is newer.
 SOURCES=()
-for s in "$CG"/ir/ir.cpp "$CG"/x64/encode.cpp "$CG"/x64/abi_sysv.cpp "$CG"/x64/select.cpp "$CG"/x64/linux_elf.cpp \
+for s in "$CG"/ir/ir.cpp "$CG"/opt/{opt,cfg,scalar,dce,inline,licm}.cpp "$CG"/x64/encode.cpp "$CG"/x64/abi_sysv.cpp "$CG"/x64/select.cpp "$CG"/x64/linux_elf.cpp \
          "$CG"/x64/listing.cpp "$CG"/obj/image.cpp "$CG"/obj/elf.cpp "$CG"/link/link.cpp; do SOURCES+=("$s"); done
 for s in "$ROOT"/okayscript/src/*.cpp; do SOURCES+=("$s"); done
 for s in src/*.cpp; do SOURCES+=("$HERE/$s"); done

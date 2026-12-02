@@ -14,7 +14,7 @@ if [[ "${SAN:-}" == "1" ]]; then
   FLAGS+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
 
-SOURCES=(ir/ir.cpp x64/encode.cpp x64/abi_sysv.cpp x64/abi_win64.cpp x64/select.cpp x64/linux_elf.cpp x64/listing.cpp
+SOURCES=(ir/ir.cpp opt/opt.cpp opt/cfg.cpp opt/scalar.cpp opt/dce.cpp opt/inline.cpp opt/licm.cpp x64/encode.cpp x64/abi_sysv.cpp x64/abi_win64.cpp x64/select.cpp x64/linux_elf.cpp x64/listing.cpp
          x64/windows_coff.cpp arm64/encode.cpp arm64/abi_aapcs64.cpp arm64/select.cpp arm64/linux_elf.cpp
          obj/image.cpp obj/elf.cpp obj/coff.cpp link/link.cpp)
 # The Windows programs (a PE file) are linked by okay-link's linker (tools/okayms/), so these files need its headers and its
@@ -36,7 +36,7 @@ if [[ "${1:-}" == "--lib" ]]; then
 fi
 
 TESTS=(test_encode test_objfile test_abi test_ir test_coff test_win64_abi test_arm64_encode test_arm64_abi test_arm64_elf
-       test_arm64_programs)
+       test_arm64_programs test_opt)
 WIN_TESTS=(test_win64_pe test_win64_programs test_win64_exec)
 for t in "${TESTS[@]}"; do
   "$CXX" "${FLAGS[@]}" -o "build/$t" "tests/$t.cpp" "${objs[@]}"

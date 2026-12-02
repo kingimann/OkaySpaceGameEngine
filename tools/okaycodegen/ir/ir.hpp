@@ -107,10 +107,16 @@ struct Module {
 // with "  @file:line:col".
 std::string printModule(const Module& m, bool positions = false);
 
-// Constant folding, cross-block constant and copy propagation, and dead-code
-// elimination. A value that is changed in a loop is not treated as a constant.
-// From the integer rules in ISO/IEC 9899 and two's-complement wrapping.
+// The optimizer (tools/okaycodegen/opt/): constant folding, constant and copy propagation across blocks (a branch
+// that a known constant decides is not followed), simple algebra, dead code and unreachable block removal, jump
+// threading, inlining of small functions and loop-invariant code motion. A value that is changed in a loop is not
+// treated as a constant. From the integer rules in ISO/IEC 9899, two's-complement wrapping, and the textbook
+// dataflow methods named in opt/opt.hpp. Every pass keeps the program's results (a division by a constant zero stays a
+// run-time division).
 void optimizeModule(Module& m);
+// The same at an optimization level: 0 changes nothing, 1 the scalar passes, 2 adds inlining and loop-invariant code
+// motion (opt/opt.hpp; the one-argument form is level 2).
+void optimizeModule(Module& m, int level);
 
 // Linear scan over rbx, r12–r15, rsi, rdi, and r8–r11. rax, rcx, and rdx stay
 // scratch. home[v] is -1 when v stays in its stack slot, otherwise an index into

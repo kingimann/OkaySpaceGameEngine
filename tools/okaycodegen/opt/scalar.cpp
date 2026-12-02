@@ -1,0 +1,445 @@
+// Constant folding, constant and copy propagation, and simple algebra, on the IR's mutable registers.
+//
+// The analysis is a forward dataflow over the blocks. Each register has a cell: unknown yet, a constant, a copy of
+// another register, or many values; two paths join to the cell both agree on. A branch on a constant is followed
+// to one side only, so code that can never run adds nothing to the facts (the idea of Wegman and Zadeck, "Constant
+// Propagation with Conditional Branches", 1991, on a form that is not SSA). The integer rules are those of two's
+// complement and ISO/IEC 9899: results wrap, a division by a constant zero or INT64_MIN / -1 is left for run
+// time, and a shift count outside 0..63 is not folded.
+#include "opt/opt.hpp"
+
+#include <algorithm>
+#include <cstdint>
+
+namespace okaycodegen {
+namespace opt {
+namespace {
+
+std::int64_t fitWidth(std::int64_t v, int width, bool uns) {
+    if (width >= 8 || width <= 0) return v;
+    std::uint64_t mask = width >= 4 ? 0xffffffffull : width == 2 ? 0xffffull : 0xffull;
+    std::uint64_t bits = static_cast<std::uint64_t>(v) & mask;
+    if (!uns && (bits & (1ull << (width * 8 - 1)))) bits |= ~mask;
+    return static_cast<std::int64_t>(bits);
+}
+
+bool asImm(const Operand& o, std::int64_t& v) {
+    if (o.kind != Operand::Kind::Imm) return false;
+    v = o.imm;
+    return true;
+}
+
+bool cmpFold(Inst::Op op, std::uint64_t x, std::uint64_t y, bool uns, bool& out) {
+    std::int64_t sx = static_cast<std::int64_t>(x);
+    std::int64_t sy = static_cast<std::int64_t>(y);
+    switch (op) {
+    case Inst::Op::Ceq: out = x == y; return true;
+    case Inst::Op::Cne: out = x != y; return true;
+    case Inst::Op::Clt: out = uns ? x < y : sx < sy; return true;
+    case Inst::Op::Cle: out = uns ? x <= y : sx <= sy; return true;
+    case Inst::Op::Cgt: out = uns ? x > y : sx > sy; return true;
+    case Inst::Op::Cge: out = uns ? x >= y : sx >= sy; return true;
+    default: return false;
+    }
+}
+
+// The value of an integer instruction whose operands are constants, when it is safe to compute it here.
+bool foldInst(const Inst& in, std::int64_t& out) {
+    if (in.fp) return false;
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+    if (in.op == Inst::Op::Mov && asImm(in.a, x)) {
+        out = fitWidth(x, in.extra, in.uns);
+        return true;
+    }
+    if (in.op == Inst::Op::Neg && asImm(in.a, x)) {
+        out = static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(x));
+        return true;
+    }
+    if (in.op == Inst::Op::Not && asImm(in.a, x)) {
+        out = static_cast<std::int64_t>(~static_cast<std::uint64_t>(x));
+        return true;
+    }
+    if (!asImm(in.a, x) || !asImm(in.b, y)) return false;
+    switch (in.op) {
+    case Inst::Op::Add:
+        out = static_cast<std::int64_t>(static_cast<std::uint64_t>(x) + static_cast<std::uint64_t>(y));
+        return true;
+    case Inst::Op::Sub:
+        out = static_cast<std::int64_t>(static_cast<std::uint64_t>(x) - static_cast<std::uint64_t>(y));
+        return true;
+    case Inst::Op::Mul:
+        out = static_cast<std::int64_t>(static_cast<std::uint64_t>(x) * static_cast<std::uint64_t>(y));
+        return true;
+    case Inst::Op::And: out = x & y; return true;
+    case Inst::Op::Or: out = x | y; return true;
+    case Inst::Op::Xor: out = x ^ y; return true;
+    case Inst::Op::Shl:
+    case Inst::Op::Shr: {
+        if (y < 0 || y > 63) return false;
+        auto ux = static_cast<std::uint64_t>(x);
+        unsigned s = static_cast<unsigned>(y);
+        if (in.op == Inst::Op::Shr && in.arith) out = x < 0 ? ~static_cast<std::int64_t>(~ux >> s) : static_cast<std::int64_t>(ux >> s);
+        else out = static_cast<std::int64_t>(in.op == Inst::Op::Shl ? (ux << s) : (ux >> s));
+        return true;
+    }
+    case Inst::Op::Div:
+    case Inst::Op::Mod:
+        if (y == 0 || (!in.uns && x == INT64_MIN && y == -1)) return false;
+        if (in.uns) {
+            auto ux = static_cast<std::uint64_t>(x), uy = static_cast<std::uint64_t>(y);
+            out = static_cast<std::int64_t>(in.op == Inst::Op::Div ? ux / uy : ux % uy);
+            return true;
+        }
+        out = in.op == Inst::Op::Div ? x / y : x % y;
+        return true;
+    default:
+        break;
+    }
+    bool bit = false;
+    if (!cmpFold(in.op, static_cast<std::uint64_t>(x), static_cast<std::uint64_t>(y), in.uns, bit)) return false;
+    out = bit ? 1 : 0;
+    return true;
+}
+
+void makeConst(Inst& in, std::int64_t v) {
+    in.op = Inst::Op::Mov;
+    in.a = Operand::number(v);
+    in.b = Operand::none();
+    in.extra = 8;
+    in.uns = false;
+    in.arith = false;
+    in.args.clear();
+    in.memArgs.clear();
+    in.fpArgs.clear();
+    in.fpWidths.clear();
+    in.func.clear();
+    in.label.clear();
+    in.label2.clear();
+}
+
+void makeCopy(Inst& in, const Operand& from) {
+    Operand x = from;
+    makeConst(in, 0);
+    in.a = x;
+}
+
+bool isReg(const Operand& o) { return o.kind == Operand::Kind::Reg; }
+bool isImmOf(const Operand& o, std::int64_t v) { return o.kind == Operand::Kind::Imm && o.imm == v; }
+bool sameReg(const Operand& a, const Operand& b) { return isReg(a) && isReg(b) && a.reg == b.reg; }
+
+// Folds an integer instruction whose operands are known, or rewrites it by an algebraic identity into a copy, a
+// constant or a cheaper operation. A branch on a constant becomes a jump.
+void simplify(Inst& in) {
+    if (in.op == Inst::Op::Br) {
+        if (in.a.kind == Operand::Kind::Imm) {
+            in.label = in.a.imm != 0 ? in.label : in.label2;
+            in.op = Inst::Op::Jmp;
+            in.label2.clear();
+            in.a = Operand::none();
+        }
+        return;
+    }
+    if (in.fp || in.dst < 0) return;
+    std::int64_t folded = 0;
+    if (foldInst(in, folded)) {
+        // A Mov that is already "mov v, imm" with the full width is left as it is.
+        if (!(in.op == Inst::Op::Mov && in.extra >= 8 && in.a.kind == Operand::Kind::Imm)) makeConst(in, folded);
+        return;
+    }
+    switch (in.op) {
+    case Inst::Op::Add:
+    case Inst::Op::Mul:
+    case Inst::Op::And:
+    case Inst::Op::Or:
+    case Inst::Op::Xor:
+        if (in.a.kind == Operand::Kind::Imm && isReg(in.b)) std::swap(in.a, in.b);  // the constant goes second
+        break;
+    default:
+        break;
+    }
+    const Operand a = in.a;
+    const Operand b = in.b;
+    switch (in.op) {
+    case Inst::Op::Add:
+    case Inst::Op::Sub:
+    case Inst::Op::Or:
+    case Inst::Op::Xor:
+        if (isImmOf(b, 0)) makeCopy(in, a);
+        else if (in.op == Inst::Op::Sub && sameReg(a, b)) makeConst(in, 0);
+        else if (in.op == Inst::Op::Xor && sameReg(a, b)) makeConst(in, 0);
+        else if (in.op == Inst::Op::Or && sameReg(a, b)) makeCopy(in, a);
+        else if (in.op == Inst::Op::Or && isImmOf(b, -1)) makeConst(in, -1);
+        break;
+    case Inst::Op::Mul:
+        if (isImmOf(b, 1)) makeCopy(in, a);
+        else if (isImmOf(b, 0)) makeConst(in, 0);
+        else if (b.kind == Operand::Kind::Imm && b.imm > 1 && (b.imm & (b.imm - 1)) == 0) {
+            int k = 0;
+            while ((std::int64_t{1} << k) != b.imm) ++k;
+            in.op = Inst::Op::Shl;
+            in.b = Operand::number(k);
+            in.uns = false;
+        }
+        break;
+    case Inst::Op::And:
+        if (isImmOf(b, 0)) makeConst(in, 0);
+        else if (isImmOf(b, -1) || sameReg(a, b)) makeCopy(in, a);
+        break;
+    case Inst::Op::Shl:
+    case Inst::Op::Shr:
+        if (isImmOf(b, 0)) makeCopy(in, a);
+        break;
+    case Inst::Op::Div:
+        if (isImmOf(b, 1)) makeCopy(in, a);
+        break;
+    case Inst::Op::Mod:
+        if (isImmOf(b, 1)) makeConst(in, 0);
+        break;
+    case Inst::Op::Ceq:
+    case Inst::Op::Cle:
+    case Inst::Op::Cge:
+        if (sameReg(a, b)) makeConst(in, 1);
+        break;
+    case Inst::Op::Cne:
+    case Inst::Op::Clt:
+    case Inst::Op::Cgt:
+        if (sameReg(a, b)) makeConst(in, 0);
+        break;
+    default:
+        break;
+    }
+}
+
+// ---- the facts ----
+
+struct Cell {
+    int kind = 0;  // 0 unknown yet, 1 constant, 2 copy of src, 3 many values
+    std::int64_t n = 0;
+    int src = -1;
+};
+const Cell kMany{3, 0, -1};
+
+Cell joinCell(const Cell& a, const Cell& b) {
+    if (a.kind == 0) return b;
+    if (b.kind == 0) return a;
+    if (a.kind == 3 || b.kind == 3) return kMany;
+    if (a.kind == 1 && b.kind == 1 && a.n == b.n) return a;
+    if (a.kind == 2 && b.kind == 2 && a.src == b.src) return a;
+    return kMany;
+}
+
+void joinState(std::vector<Cell>& dst, const std::vector<Cell>& src) {
+    if (dst.size() < src.size()) dst.resize(src.size());
+    for (std::size_t i = 0; i < dst.size(); ++i) dst[i] = joinCell(dst[i], i < src.size() ? src[i] : Cell{});
+}
+
+bool sameState(const std::vector<Cell>& a, const std::vector<Cell>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i].kind != b[i].kind || a[i].n != b[i].n || a[i].src != b[i].src) return false;
+    return true;
+}
+
+void defReg(std::vector<Cell>& st, int r, Cell now) {
+    if (r < 0) return;
+    if (r >= static_cast<int>(st.size())) st.resize(static_cast<std::size_t>(r + 1));
+    for (Cell& c : st)
+        if (c.kind == 2 && c.src == r) c = kMany;
+    if (now.kind == 2 && now.src == r) now = kMany;
+    st[static_cast<std::size_t>(r)] = now;
+}
+
+bool isTaken(const std::vector<char>& taken, int r) {
+    return r >= 0 && r < static_cast<int>(taken.size()) && taken[static_cast<std::size_t>(r)];
+}
+
+void transfer(const Inst& in, std::vector<Cell>& st, const std::vector<char>& taken) {
+    if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) defReg(st, in.b.reg, kMany);
+    if (in.dst < 0) return;
+    if (in.fp || isTaken(taken, in.dst)) {
+        defReg(st, in.dst, kMany);
+        return;
+    }
+    if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm) {
+        defReg(st, in.dst, Cell{1, fitWidth(in.a.imm, in.extra, in.uns), -1});
+        return;
+    }
+    // A narrowing move (extra below 8: the low bytes, sign- or zero-extended) is not a copy: (unsigned
+    // char)c of a char parameter c kept c's sign bits, (int)v of a long v all of v.
+    if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8 && !isTaken(taken, in.a.reg)) {
+        Cell now{2, 0, in.a.reg};
+        if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
+            const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
+            if (s.kind == 1) now = Cell{1, s.n, -1};
+            else if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
+        }
+        defReg(st, in.dst, now);
+        return;
+    }
+    defReg(st, in.dst, kMany);
+}
+
+void applyCell(Operand& o, const std::vector<Cell>& st, bool asValue) {
+    if (o.kind != Operand::Kind::Reg || o.reg < 0 || o.reg >= static_cast<int>(st.size())) return;
+    const Cell& c = st[static_cast<std::size_t>(o.reg)];
+    if (asValue && c.kind == 1) {
+        o = Operand::number(c.n);
+        return;
+    }
+    if (c.kind == 2 && c.src >= 0 && c.src != o.reg) o.reg = c.src;
+}
+
+// Puts known constants and the originals of copies into an instruction's operands. A float instruction is left
+// alone (its operands are not integers), and so are float call arguments, Lea's operand (a register whose address
+// is taken) and a Call's second result.
+void rewriteUses(Inst& in, const std::vector<Cell>& st) {
+    if (in.fp || in.op == Inst::Op::Lea) return;
+    bool addrA = in.op == Inst::Op::Load || in.op == Inst::Op::Store || (in.op == Inst::Op::Call && in.func.empty());
+    applyCell(in.a, st, !addrA);
+    if (in.op != Inst::Op::Call) applyCell(in.b, st, true);
+    for (Operand& arg : in.args) applyCell(arg, st, true);
+    for (Operand& word : in.memArgs) applyCell(word, st, true);
+}
+
+// Runs one block over a state. With mutate, the instructions are rewritten; without, a copy is analysed. feasible
+// gets the blocks control can go to next.
+void walk(Block& b, std::vector<Cell>& st, const std::vector<char>& taken, bool mutate, const Cfg& g, int self,
+          std::vector<int>* feasible) {
+    bool ended = false;
+    for (std::size_t k = 0; k < b.code.size(); ++k) {
+        Inst scratch;
+        Inst* p = &b.code[k];
+        if (!mutate) {
+            scratch = *p;
+            p = &scratch;
+        }
+        rewriteUses(*p, st);
+        simplify(*p);
+        transfer(*p, st, taken);
+        auto go = [&](const std::string& label) {
+            if (!feasible) return;
+            auto it = g.id.find(label);
+            if (it != g.id.end()) feasible->push_back(it->second);
+        };
+        if (p->op == Inst::Op::Jmp) {
+            go(p->label);
+            ended = true;
+        } else if (p->op == Inst::Op::Br) {
+            go(p->label);
+            go(p->label2);
+            ended = true;
+        } else if (p->op == Inst::Op::Ret) {
+            ended = true;
+        }
+        if (ended) break;
+    }
+    if (!ended && feasible && self + 1 < g.n) feasible->push_back(self + 1);
+}
+
+// Cells for every block at once: n blocks times registers. A function bigger than this keeps only the
+// per-block folding below; the pass only improves code, so leaving it out changes no result.
+constexpr long long kMaxCells = 8000000;
+
+bool propagate(Function& f, const std::vector<char>& taken) {
+    const int n = static_cast<int>(f.blocks.size());
+    const int regs = registerCount(f);
+    if (static_cast<long long>(n) * regs > kMaxCells) return false;
+    Cfg g = buildCfg(f);
+    std::vector<std::vector<Cell>> inS(static_cast<std::size_t>(n));
+    std::vector<std::vector<Cell>> outS(static_cast<std::size_t>(n));
+    std::vector<std::vector<int>> feas(static_cast<std::size_t>(n));
+    std::vector<char> ready(static_cast<std::size_t>(n), 0);
+    // Every parameter has a value on entry that is not known here: the integer ones and those that arrive in float
+    // registers (a float parameter left "unknown" would join with one branch's copy and be replaced by it).
+    std::vector<Cell> entry(static_cast<std::size_t>(f.params), kMany);
+    for (int s : f.fpParams) {
+        if (s < 0) continue;
+        if (s >= static_cast<int>(entry.size())) entry.resize(static_cast<std::size_t>(s + 1));
+        entry[static_cast<std::size_t>(s)] = kMany;
+    }
+    // Registers that are never written in the function (and are not parameters) hold whatever the stack had:
+    // they are not constants either, but they stay "unknown" and are never replaced, which is safe.
+    long long budget = static_cast<long long>(n) * 4 + 64;
+    bool changed = true;
+    while (changed) {
+        if (budget-- <= 0) return false;
+        changed = false;
+        for (int i = 0; i < n; ++i) {
+            std::vector<Cell> joined;
+            bool any = false;
+            if (i == 0) {
+                joined = entry;
+                any = true;
+            }
+            for (int p : g.pred[static_cast<std::size_t>(i)]) {
+                if (!ready[static_cast<std::size_t>(p)]) continue;
+                const std::vector<int>& fs = feas[static_cast<std::size_t>(p)];
+                if (std::find(fs.begin(), fs.end(), i) == fs.end()) continue;
+                if (!any) {
+                    joined = outS[static_cast<std::size_t>(p)];
+                    any = true;
+                } else {
+                    joinState(joined, outS[static_cast<std::size_t>(p)]);
+                }
+            }
+            if (!any) continue;  // nothing reaches it (yet)
+            std::vector<Cell> st = joined;
+            std::vector<int> fs;
+            walk(f.blocks[static_cast<std::size_t>(i)], st, taken, false, g, i, &fs);
+            if (!ready[static_cast<std::size_t>(i)] || !sameState(joined, inS[static_cast<std::size_t>(i)]) ||
+                !sameState(st, outS[static_cast<std::size_t>(i)]) || fs != feas[static_cast<std::size_t>(i)]) {
+                inS[static_cast<std::size_t>(i)] = std::move(joined);
+                outS[static_cast<std::size_t>(i)] = std::move(st);
+                feas[static_cast<std::size_t>(i)] = std::move(fs);
+                ready[static_cast<std::size_t>(i)] = 1;
+                changed = true;
+            }
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!ready[static_cast<std::size_t>(i)]) continue;  // unreachable: simplifyCfg removes it
+        std::vector<Cell> st = inS[static_cast<std::size_t>(i)];
+        walk(f.blocks[static_cast<std::size_t>(i)], st, taken, true, g, i, nullptr);
+    }
+    return true;
+}
+
+// The cheap fallback for a function too big for propagate: constants known inside one block.
+void foldLocal(Function& f, const std::vector<char>& taken) {
+    for (Block& b : f.blocks) {
+        std::map<int, std::int64_t> known;
+        for (Inst& in : b.code) {
+            if (!in.fp && in.op != Inst::Op::Lea) {
+                bool addrA = in.op == Inst::Op::Load || in.op == Inst::Op::Store || (in.op == Inst::Op::Call && in.func.empty());
+                auto sub = [&](Operand& o, bool asValue) {
+                    if (!asValue || o.kind != Operand::Kind::Reg) return;
+                    auto it = known.find(o.reg);
+                    if (it != known.end()) o = Operand::number(it->second);
+                };
+                sub(in.a, !addrA);
+                if (in.op != Inst::Op::Call) sub(in.b, true);
+                for (Operand& o : in.args) sub(o, true);
+                for (Operand& o : in.memArgs) sub(o, true);
+            }
+            simplify(in);
+            if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) known.erase(in.b.reg);
+            if (in.dst < 0) continue;
+            if (!in.fp && !isTaken(taken, in.dst) && in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm)
+                known[in.dst] = fitWidth(in.a.imm, in.extra, in.uns);
+            else
+                known.erase(in.dst);
+        }
+    }
+}
+
+}  // namespace
+
+void foldAndPropagate(Function& f) {
+    if (!understood(f)) return;
+    std::vector<char> taken = addressTaken(f);
+    if (!propagate(f, taken)) foldLocal(f, taken);
+}
+
+}  // namespace opt
+}  // namespace okaycodegen

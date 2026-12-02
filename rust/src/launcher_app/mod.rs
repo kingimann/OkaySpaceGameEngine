@@ -17,7 +17,9 @@ mod chrome;
 mod community;
 pub mod editor;
 pub mod forms;
+pub mod gesture;
 pub mod kit;
+mod login;
 pub mod nav;
 mod pages;
 pub mod style;
@@ -40,7 +42,7 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "games" | "library" => (Section::Games, None),
         "projects" => (Section::Projects, None),
         "editor" => (Section::Editor, None),
-        "profile" | "signin" => (Section::Profile, None),
+        "profile" => (Section::Profile, None),
         "edit" => (Section::Profile, Some(Page::Edit)),
         "friends" => (Section::Profile, Some(Page::Friends)),
         "notifications" => (Section::Profile, Some(Page::Notifications)),
@@ -56,16 +58,21 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "section" => (Section::Home, Some(Page::ForumSection)),
         "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
         "newpost" => (Section::Home, Some(Page::NewThread)),
+        "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
         _ => return None,
     })
 }
 
 struct Args {
     headless: bool,
-    /// A sheet open at the start (`--page signin`, `--page newscene`, `--page add`).
+    /// A sheet open at the start (`--page newscene`, `--page add`).
     sheet: Option<Sheet>,
     /// Lay the window out with these safe-area insets (a phone's notch and home bar tried on a desktop).
     safe_area: Option<[f32; 4]>,
+    /// Lay it out as if the on-screen keyboard covered this many points (a phone's keyboard tried on a desktop).
+    keyboard: Option<f32>,
+    /// Open the side menu at the start (screenshots).
+    menu: bool,
     /// A fixed clock step per frame in seconds (screenshots of motion: the same frames every run).
     frame_time: Option<f64>,
     /// After the first frame, go to this page (with its motion): a transition for screenshots.
@@ -94,7 +101,7 @@ pub fn usage() -> &'static str {
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
      \x20      signin, newscene, add (a sheet over its page).\n\
-     Phone tries: --safe-area L,T,R,B  --frame-time MS  --go PAGE  --shots N,N,...\n\
+     Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --frame-time MS  --go PAGE  --shots N,N,...\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
 
@@ -103,6 +110,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         headless: false,
         sheet: None,
         safe_area: None,
+        keyboard: None,
+        menu: false,
         frame_time: None,
         go: None,
         shots: Vec::new(),
@@ -130,7 +139,6 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let p = it.next().ok_or("--page needs a name")?;
                 a.page_set = true;
                 match p.to_ascii_lowercase().as_str() {
-                    "signin" => a.sheet = Some(Sheet::SignIn),
                     "newscene" => {
                         a.sheet = Some(Sheet::NewScene);
                         a.page = (Section::Projects, None);
@@ -157,6 +165,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
                 a.safe_area = Some([n[0], n[1], n[2], n[3]]);
             }
+            "--keyboard" => {
+                a.keyboard = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--keyboard needs points")?);
+            }
+            "--menu" => a.menu = true,
             "--frame-time" => {
                 let ms: f64 = it.next().and_then(|n| n.parse().ok()).ok_or("--frame-time needs milliseconds")?;
                 a.frame_time = Some(ms / 1000.0);
@@ -287,9 +299,20 @@ pub struct App {
     /// The back swipe from the left edge: where and when it started, and how far it has gone.
     swipe: Option<(f32, f64)>,
     swipe_dx: f32,
-    /// Pull to refresh at the top of a page: where the press started, and how far it pulled.
-    pull: Option<f32>,
-    pull_d: f32,
+    /// Pull to refresh: the gesture (the finger's, or the pointer's from where it was pressed at the top of the page).
+    pull: gesture::Pull,
+    pull_start: Option<f32>,
+    /// The side menu (a phone), and the swipe that drags it: where and when it started, and whether it opened it.
+    drawer: gesture::Drawer,
+    drawer_swipe: Option<(f32, f64, bool)>,
+    /// The page's content is scrolled down (the header then shows its bottom line over it).
+    scrolled: bool,
+    /// How many points the on-screen keyboard covers this frame.
+    keyboard: f32,
+    /// The sign-in page: sending (2 the frame that shows it, 1 the frame that waits for the server), and the box to give the
+    /// keyboard to next (Return in the one before it).
+    login_busy: u8,
+    login_focus: Option<forms::AuthField>,
     /// Friends and notifications load on the frame after their placeholders were shown.
     loading_shown: bool,
     /// Games: the search box.
@@ -359,8 +382,14 @@ impl App {
             was_down: false,
             swipe: None,
             swipe_dx: 0.0,
-            pull: None,
-            pull_d: 0.0,
+            pull: gesture::Pull::default(),
+            pull_start: None,
+            drawer: gesture::Drawer::default(),
+            drawer_swipe: None,
+            scrolled: false,
+            keyboard: 0.0,
+            login_busy: 0,
+            login_focus: None,
             loading_shown: false,
             search: TextBox::new(64),
             shelf_x: 0.0,
@@ -393,8 +422,7 @@ impl App {
         self.nav.go(s);
         if (self.nav.section, self.nav.page()) != before {
             self.motion = Some((Motion::Tab, self.now));
-            self.pull = None;
-            self.pull_d = 0.0;
+            self.pull_start = None;
         }
     }
     /// A tab or a sidebar row was tapped: another section fades in; the section shown goes back to its first page, or on its
@@ -403,8 +431,7 @@ impl App {
         match self.nav.tap(s) {
             Tap::Switched => {
                 self.motion = Some((Motion::Tab, self.now));
-                self.pull = None;
-                self.pull_d = 0.0;
+                self.pull_start = None;
             }
             Tap::ToFirstPage => self.motion = Some((Motion::Pop, self.now)),
             Tap::ToTop => self.pending_top = true,
@@ -414,6 +441,10 @@ impl App {
     pub(super) fn back_key(&mut self) {
         if self.active_sheet().is_some() {
             self.close_sheet();
+            return;
+        }
+        if self.drawer.open {
+            self.drawer.hide(self.now);
             return;
         }
         match self.nav.back_key() {
@@ -433,6 +464,10 @@ impl App {
             let pushed = self.nav.depth() > before.depth();
             self.motion = Some((if pushed { Motion::Push } else { Motion::Pop }, self.now));
         }
+        self.opened(p);
+    }
+    /// A page was opened: what it shows is read again.
+    fn opened(&mut self, p: Page) {
         match p {
             Page::Friends | Page::Notifications => self.social.fresh = false,
             Page::Messages => self.chats.fresh = false,
@@ -442,6 +477,10 @@ impl App {
             Page::ForumThread => self.forums.posts_fresh = false,
             Page::Edit => self.profile.loaded = None,
             Page::Delete => self.delete = DeleteForm::default(),
+            Page::SignIn => {
+                self.login_busy = 0;
+                self.login_focus = None;
+            }
             _ => {}
         }
     }
@@ -598,6 +637,8 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     if let Some(sa) = args.safe_area {
         ui.set_safe_area(sa);
     }
+    // no keyboard at the start (the inset is OkayUI's, kept between windows of one process), or the one --keyboard tries
+    ui.set_keyboard_inset(args.keyboard.unwrap_or(0.0));
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.frame_time = args.frame_time;
@@ -614,6 +655,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
         }
     }
     app.motion = None; // the first page is simply there
+    if args.menu {
+        app.drawer.show(-10.0); // already open
+    }
     if let Some(sh) = args.sheet {
         app.open_sheet(sh);
         app.sheet_t0 = -10.0; // already open
@@ -740,7 +784,7 @@ mod tests {
         assert!(parse(&["--what"]).is_err());
         let c =
             parse(&["--page", "signin", "--safe-area", "0,47,0,34", "--frame-time", "16", "--go", "friends", "--shots", "2,4"]).unwrap();
-        assert_eq!((c.page, c.sheet), ((Section::Profile, None), Some(Sheet::SignIn)));
+        assert_eq!((c.page, c.sheet), ((Section::Profile, Some(Page::SignIn)), None));
         assert_eq!(c.safe_area, Some([0.0, 47.0, 0.0, 34.0]));
         assert_eq!(c.frame_time, Some(0.016));
         assert_eq!(c.go, Some((Section::Profile, Some(Page::Friends))));
@@ -748,6 +792,9 @@ mod tests {
         assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Projects, None));
         assert_eq!(parse(&["--page", "add"]).unwrap().sheet, Some(Sheet::AddObject));
         assert!(parse(&["--safe-area", "1,2"]).is_err());
+        let k = parse(&["--keyboard", "336", "--menu"]).unwrap();
+        assert_eq!((k.keyboard, k.menu), (Some(336.0), true));
+        assert!(parse(&["--keyboard", "x"]).is_err());
         let d = parse(&["--write-icon", "/t/i.png", "--icon-size", "180"]).unwrap();
         assert_eq!((d.write_icon, d.icon_size), (Some(PathBuf::from("/t/i.png")), 180));
         assert_eq!(parse(&["--help"]).err(), Some(String::new()));

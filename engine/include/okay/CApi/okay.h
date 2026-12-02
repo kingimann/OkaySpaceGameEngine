@@ -164,6 +164,11 @@ int okay_ui_tab_bar(const char* const* labels, int count, int selected);
  * the text changed. */
 #define OKAY_UI_INPUT_PASSWORD 1
 #define OKAY_UI_INPUT_EMAIL 2
+/* OKAY_UI_INPUT_SUBMIT: the call returns 2 on the frame Return (a phone keyboard's Go / Next key) is pressed in the field, and
+ * still 1 on a frame the text changed. */
+#define OKAY_UI_INPUT_SUBMIT 4
+/* The next okay_ui_input drawn takes the keyboard (Return in one field moves on to the next). */
+void okay_ui_focus_next_input(void);
 /* The next okay_ui_input's width in points (once; 0 = the rest of the column, as without it). */
 void okay_ui_next_width(float w);
 int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags);
@@ -255,7 +260,10 @@ float okay_ui_font_size(void);            /* the body text's size */
 #define OKAY_UI_ICON_FORUM 37   /* two speech bubbles (forums) */
 #define OKAY_UI_ICON_FLAG 38    /* a flag (report) */
 #define OKAY_UI_ICON_BLOCK 39   /* a circle with a slash (block) */
-#define OKAY_UI_ICON_COUNT 40
+#define OKAY_UI_ICON_MENU 40     /* three lines (the side menu) */
+#define OKAY_UI_ICON_EYE 41      /* an eye (show a password) */
+#define OKAY_UI_ICON_EYE_OFF 42  /* an eye struck through (hide it) */
+#define OKAY_UI_ICON_COUNT 43
 void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
@@ -273,6 +281,22 @@ int okay_ui_back_pressed(void);
  * (iOS, Android) or by okay_ui_set_safe_area (a phone's layout tried on a desktop: it wins over the platform's from then on). */
 void okay_ui_safe_area(float* left, float* top, float* right, float* bottom);
 void okay_ui_set_safe_area(float left, float top, float right, float bottom);
+/* How many points the on-screen keyboard covers at the bottom of the display (0 while it is down): the platform's (iOS,
+ * Android), or okay_ui_set_keyboard_inset's (a phone's keyboard tried on a desktop, for tests and screenshots). A page keeps its
+ * text fields, buttons and pinned boxes above it. */
+float okay_ui_keyboard_inset(void);
+void okay_ui_set_keyboard_inset(float bottom);
+/* Pull to refresh with a finger (OkayUI::GetTouchPull): `distance` is how far (points) a finger has dragged a scrolling area down
+ * past its top (the area stays put), `held` 1 while the finger is down, `released` 1 on the one frame the finger lifts after a
+ * pull (distance is then how far it went). All 0 when no finger pulls. Any out may be NULL. An area with nothing to scroll does
+ * not pull this way: its drag is the pointer's (okay_ui_pointer). */
+void okay_ui_touch_pull(float* distance, int* held, int* released);
+/* The scroll bars of okay_ui_child_begin's areas: OKAY_UI_SCROLL_BARS_SLIM (the default: a slim bar while the content is taller)
+ * or OKAY_UI_SCROLL_BARS_PHONE (no bar at rest; a thin one only while a finger scrolls or the content glides, as phones show). */
+#define OKAY_UI_SCROLL_BARS_SLIM 0
+#define OKAY_UI_SCROLL_BARS_PHONE 1
+void okay_ui_set_scroll_bars(int style);
+int okay_ui_scroll_bars(void);
 /* A short buzz on a phone (okay::mobile::Vibrate); 0 where there is none (a desktop, the browser). */
 #define OKAY_UI_HAPTIC_LIGHT 0
 #define OKAY_UI_HAPTIC_SUCCESS 1
@@ -406,6 +430,15 @@ const char* okay_account_username(okay_account* a); /* "" when signed out */
 int okay_account_sign_in(okay_account* a, const char* email, const char* password);
 /* Sign out (the saved sign-in is forgotten). */
 int okay_account_sign_out(okay_account* a);
+/* Make a new account (okay::account::AccountService::Register): the email, a password (6 characters or more) and the username
+ * others see (2 to 32 characters; NULL or "" = none yet). Signed in when the server allows it at once; when it asks to confirm
+ * the email first, OKAY_ERR with that in okay_account_message ("check your email to confirm ..."). */
+int okay_account_sign_up(okay_account* a, const char* email, const char* password, const char* username);
+/* Forgot password: ask the server to email a reset code (and link) to `email` (AccountService::RequestPasswordReset; online
+ * accounts only). Then okay_account_reset_password with the code from that email sets a new password; the person signs in
+ * with it afterwards (the reset keeps no session). */
+int okay_account_request_password_reset(okay_account* a, const char* email);
+int okay_account_reset_password(okay_account* a, const char* email, const char* code, const char* new_password);
 /* Renew the session when it is near its end (AccountService::RefreshIfExpiring), and when the server says it is no longer
  * valid, sign out. Returns 1 while signed in, 0 when signed out. */
 int okay_account_keep_alive(okay_account* a);
@@ -508,7 +541,10 @@ typedef struct okay_message_info {
     int64_t when;
     int mine;
     int edited;
+    int kind;                /* OKAY_MESSAGE_TEXT, or OKAY_MESSAGE_PARTY_INVITE (body is then "Party invite", never the raw party id) */
+    const char* invite_from; /* a party invite: the inviter's name as the invite carries it ("" when it has none); "" otherwise */
 } okay_message_info;
+enum { OKAY_MESSAGE_TEXT = 0, OKAY_MESSAGE_PARTY_INVITE = 1 };
 int okay_account_chat_message_count(okay_account* a);
 int okay_account_chat_message(okay_account* a, int index, okay_message_info* out);
 /* Send a message (refused in words by the text filter or a privacy rule); the open conversation is read again. */

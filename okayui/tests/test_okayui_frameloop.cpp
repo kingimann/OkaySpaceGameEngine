@@ -272,6 +272,32 @@ int main() {
         label = "Changed"; ploop.Frame(pui);
         CHECK(ploop.GetHost().Frames() == fc + 1);
         CHECK(settle() <= 1 && settle() == 0);
+        // an animation with no input at all (a page sliding in, a spinner, a toast fading): every frame of it is drawn, because its
+        // picture differs, and once it ends the frames are skipped again
+        {
+            int step = 0;
+            const int steps = 12;
+            auto anim = [&] {
+                UI::BareNextWindow();
+                if (UI::Begin("phone", 0, 0, 390.0f, 844.0f)) {
+                    const float t = (float)std::min(step, steps) / (float)steps;   // 0..1 of the way, then it rests
+                    UI::GetWindowDrawList()->AddRectFilled(UI::Vec2(390.0f * (1.0f - t), 100.0f), UI::Vec2(390.0f * (1.0f - t) + 200.0f, 300.0f), UI::RGBA(200, 80, 80));
+                }
+                UI::End();
+                ++step;
+            };
+            ploop.Frame(anim); ploop.Frame(anim);
+            const int a0 = ploop.GetHost().Frames();
+            for (int i = 0; i < steps - 2; ++i) ploop.Frame(anim);
+            CHECK(ploop.GetHost().Frames() == a0 + steps - 2);   // every moving frame drawn, no event needed
+            for (int i = 0; i < 3; ++i) ploop.Frame(anim);   // it reaches its end (that frame is drawn), then rests
+            const int a1 = ploop.GetHost().Frames();
+            for (int i = 0; i < 5; ++i) ploop.Frame(anim);
+            CHECK(ploop.GetHost().Frames() == a1 && ploop.GetHost().LastFrameSkipped());   // at rest: skipped again
+            label = "Changed again"; ploop.Frame(pui);   // the next page (new picture) is drawn at once
+            CHECK(ploop.GetHost().Frames() == a1 + 1);
+            settle();
+        }
         fc = ploop.GetHost().Frames();
         okay::platform::NotePainterTextureChange(); ploop.Frame(pui);  // a texture's pixels changed (a cover arrived): drawn
         CHECK(ploop.GetHost().Frames() == fc + 1 && settle() == 0);

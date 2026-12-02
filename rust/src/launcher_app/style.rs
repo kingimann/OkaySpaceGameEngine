@@ -82,10 +82,10 @@ impl Look {
         let accent = c(DesignColor::Accent);
         Look {
             page,
-            card: page.mix(ink, 0.06),
-            card_pressed: page.mix(ink, 0.11),
-            elevated: page.mix(ink, 0.085),
-            line: ink.alpha(0.09),
+            card: page.mix(ink, 0.07),
+            card_pressed: page.mix(ink, 0.12),
+            elevated: page.mix(ink, 0.095),
+            line: ink.alpha(0.1),
             text: c(DesignColor::Text),
             dim: c(DesignColor::TextDim),
             faint: c(DesignColor::TextFaint),

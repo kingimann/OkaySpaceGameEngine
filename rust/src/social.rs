@@ -37,6 +37,10 @@ pub struct ChatMessage {
     pub when: i64,
     pub mine: bool,
     pub edited: bool,
+    /// A party invite from the launcher (the body is then "Party invite"; the party's id is never shown).
+    pub party_invite: bool,
+    /// A party invite: who sent it, as the invite carries it ("" when it does not say).
+    pub invite_from: String,
 }
 
 /// A forum section (id 0: the general board).
@@ -183,6 +187,8 @@ impl Account {
                 when: m.when,
                 mine: m.mine != 0,
                 edited: m.edited != 0,
+                party_invite: m.kind == ffi::OKAY_MESSAGE_PARTY_INVITE,
+                invite_from: text(m.invite_from),
             },
         )
     }

@@ -57,6 +57,10 @@ okay_ui* g_drawing = nullptr;   // the window whose frame is being drawn (okay_u
 float g_nextWidth = 0.0f;         // okay_ui_next_width: the next text field's width (0 = the column's)
 bool g_safeOverride = false;      // okay_ui_set_safe_area was called: its insets win over the platform's
 float g_safe[4] = {0, 0, 0, 0};   // left, top, right, bottom (points)
+int g_scrollBars = OKAY_UI_SCROLL_BARS_SLIM;   // okay_ui_set_scroll_bars
+bool g_barHidden[16] = {};        // okay_ui_child_begin pushed see-through bar colours for the area at this depth (child_end pops them)
+int g_childDepth = 0;
+int g_submitFrame = -1;           // the frame a field last reported Return in (okay_ui_input with OKAY_UI_INPUT_SUBMIT)
 OkayUI::Color32 Pack(const unsigned char* v) { return OkayUI::RGBA(v[0], v[1], v[2], v[3]); }
 ImVec4 AccentV4() {
     const unsigned char* a = OkayUI::Style().accent;
@@ -200,13 +204,30 @@ int okay_ui_child_begin(const char* id, float w, float h) {
         const float rest = OkayUI::GetContentRegionAvail().y;
         h = rest > 40.0f ? rest : 40.0f;
     }
-    // A slim scroll bar (8 points, a 4-point thumb), as phones draw theirs, instead of the desktop's wide one.
+    // A slim scroll bar (8 points, a 4-point thumb), as phones draw theirs, instead of the desktop's wide one. The phone style
+    // draws no bar at rest and a faint thin one only while a finger scrolls or the content glides (the colours are read when the
+    // area ends, so they stay pushed until okay_ui_child_end).
     OkayUI::PushStyleVar(OkayUI::StyleVar_ScrollbarSize, 8.0f);
+    const bool hide = g_scrollBars == OKAY_UI_SCROLL_BARS_PHONE;
+    if (hide) {
+        const unsigned char* ink = OkayUI::Style().text;
+        const unsigned char a = OkayUI::IsTouchScrolling() ? 90 : 0;
+        for (OkayUI::Col c : {OkayUI::Col_ScrollbarGrab, OkayUI::Col_ScrollbarGrabHovered, OkayUI::Col_ScrollbarGrabActive})
+            OkayUI::PushStyleColor(c, ink[0], ink[1], ink[2], a);
+    }
+    if (g_childDepth < 16) g_barHidden[g_childDepth] = hide;
+    ++g_childDepth;
     const bool open = OkayUI::BeginChild(id ? id : "child", OkayUI::Vec2(w, h), OkayUI::Child_None, 0);
     OkayUI::PopStyleVar();
     return open ? 1 : 0;
 }
-void okay_ui_child_end(void) { OkayUI::EndChild(); }
+void okay_ui_child_end(void) {
+    OkayUI::EndChild();
+    if (g_childDepth > 0) --g_childDepth;
+    if (g_childDepth < 16 && g_barHidden[g_childDepth]) { OkayUI::PopStyleColor(3); g_barHidden[g_childDepth] = false; }
+}
+void okay_ui_set_scroll_bars(int style) { g_scrollBars = style == OKAY_UI_SCROLL_BARS_PHONE ? OKAY_UI_SCROLL_BARS_PHONE : OKAY_UI_SCROLL_BARS_SLIM; }
+int okay_ui_scroll_bars(void) { return g_scrollBars; }
 
 void okay_ui_indent(float w) { OkayUI::Indent(w); }
 void okay_ui_unindent(float w) { OkayUI::Unindent(w); }
@@ -299,10 +320,23 @@ int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int f
     // A touch-sized field: 12 points inside on the left and right, about 46 points tall, rounder corners.
     OkayUI::PushStyleVar(OkayUI::StyleVar_FramePadding, OkayUI::Vec2(12.0f, 13.0f));
     OkayUI::PushStyleVar(OkayUI::StyleVar_FrameRounding, 10.0f);
-    const bool changed = OkayUI::InputTextWithHint(label ? label : "##input", hint ? hint : "", buf, cap, f);
+    int result = 0;
+    if (flags & OKAY_UI_INPUT_SUBMIT) {   // Return returns true (InputText_EnterReturnsTrue); a change is seen by comparing the text
+        const std::string before(buf);
+        const bool entered = OkayUI::InputTextWithHint(label ? label : "##input", hint ? hint : "", buf, cap, f | (unsigned)OkayUI::InputText_EnterReturnsTrue);
+        // One Return is one submit: when it moved the keyboard on to the next field in the same frame (okay_ui_focus_next_input),
+        // that field sees the same key and must not send the form too.
+        const int frame = OkayUI::GetFrameCount();
+        const bool again = entered && g_submitFrame == frame;
+        if (entered) g_submitFrame = frame;
+        result = entered && !again ? 2 : (before != buf ? 1 : 0);
+    } else {
+        result = OkayUI::InputTextWithHint(label ? label : "##input", hint ? hint : "", buf, cap, f) ? 1 : 0;
+    }
     OkayUI::PopStyleVar(2);
-    return changed ? 1 : 0;
+    return result;
 }
+void okay_ui_focus_next_input(void) { OkayUI::SetKeyboardFocusHere(); }
 
 int okay_ui_row(const char* label, int selected, float indent, float h) {
     if (indent > 0.0f) OkayUI::Indent(indent);
@@ -413,7 +447,7 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color) {
         HierIconRedo, HierIconTrash, HierIconSave, HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose,
         HierIconSparkle, HierIconArrowUp, HierIconMesh, HierIconSphere, HierIconCamera, HierIconEmpty, HierIconSprite, HierIconLight,
         HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum,
-        HierIconFlag, HierIconBlock};
+        HierIconFlag, HierIconBlock, HierIconMenu, HierIconEye, HierIconEyeOff};
     if (icon < 0 || icon >= (int)(sizeof(kMap) / sizeof(kMap[0])) || !(size > 0.0f)) return;
     OkayUIPen pen{OkayUI::GetWindowDrawList()};
     HierDrawIcon(pen, kMap[icon], cx - size * 0.5f, cy - size * 0.5f, size, color);
@@ -485,6 +519,15 @@ void okay_ui_set_safe_area(float left, float top, float right, float bottom) {
     g_safe[2] = right > 0.0f ? right : 0.0f; g_safe[3] = bottom > 0.0f ? bottom : 0.0f;
     g_safeOverride = true;
 }
+float okay_ui_keyboard_inset(void) { return OkayUI::GetKeyboardInset(); }
+void okay_ui_set_keyboard_inset(float bottom) { OkayUI::SetKeyboardInset(bottom > 0.0f ? bottom : 0.0f); }
+void okay_ui_touch_pull(float* distance, int* held, int* released) {
+    const OkayUI::TouchPull p = OkayUI::GetTouchPull();
+    if (distance) *distance = p.distance;
+    if (held) *held = p.held ? 1 : 0;
+    if (released) *released = p.released ? 1 : 0;
+}
+
 void okay_ui_safe_area(float* left, float* top, float* right, float* bottom) {
     float v[4] = {0, 0, 0, 0};
     if (g_safeOverride) {

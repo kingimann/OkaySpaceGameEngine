@@ -90,6 +90,9 @@ pub const OKAY_UI_HIT_HOVERED: c_int = 2;
 pub const OKAY_UI_HIT_HELD: c_int = 4;
 pub const OKAY_UI_INPUT_PASSWORD: c_int = 1;
 pub const OKAY_UI_INPUT_EMAIL: c_int = 2;
+pub const OKAY_UI_INPUT_SUBMIT: c_int = 4;
+pub const OKAY_UI_SCROLL_BARS_SLIM: c_int = 0;
+pub const OKAY_UI_SCROLL_BARS_PHONE: c_int = 1;
 
 #[repr(C)]
 pub struct okay_profile_info {
@@ -161,7 +164,12 @@ pub struct okay_message_info {
     pub when: i64,
     pub mine: c_int,
     pub edited: c_int,
+    pub kind: c_int,
+    pub invite_from: *const c_char,
 }
+
+/// okay_message_info::kind
+pub const OKAY_MESSAGE_PARTY_INVITE: c_int = 1;
 
 #[repr(C)]
 pub struct okay_forum_section_info {
@@ -301,6 +309,12 @@ extern "C" {
     pub fn okay_ui_back_pressed() -> c_int;
     pub fn okay_ui_safe_area(left: *mut c_float, top: *mut c_float, right: *mut c_float, bottom: *mut c_float);
     pub fn okay_ui_set_safe_area(left: c_float, top: c_float, right: c_float, bottom: c_float);
+    pub fn okay_ui_keyboard_inset() -> c_float;
+    pub fn okay_ui_set_keyboard_inset(bottom: c_float);
+    pub fn okay_ui_touch_pull(distance: *mut c_float, held: *mut c_int, released: *mut c_int);
+    pub fn okay_ui_set_scroll_bars(style: c_int);
+    pub fn okay_ui_scroll_bars() -> c_int;
+    pub fn okay_ui_focus_next_input();
     pub fn okay_ui_haptic(kind: c_int) -> c_int;
     pub fn okay_ui_write_app_icon_png(path: *const c_char, width: c_int, height: c_int, icon: c_int) -> c_int;
 
@@ -340,6 +354,14 @@ extern "C" {
     pub fn okay_account_username(a: *mut okay_account) -> *const c_char;
     pub fn okay_account_sign_in(a: *mut okay_account, email: *const c_char, password: *const c_char) -> c_int;
     pub fn okay_account_sign_out(a: *mut okay_account) -> c_int;
+    pub fn okay_account_sign_up(a: *mut okay_account, email: *const c_char, password: *const c_char, username: *const c_char) -> c_int;
+    pub fn okay_account_request_password_reset(a: *mut okay_account, email: *const c_char) -> c_int;
+    pub fn okay_account_reset_password(
+        a: *mut okay_account,
+        email: *const c_char,
+        code: *const c_char,
+        new_password: *const c_char,
+    ) -> c_int;
     pub fn okay_account_keep_alive(a: *mut okay_account) -> c_int;
     pub fn okay_account_profile(a: *mut okay_account, out: *mut okay_profile_info) -> c_int;
     pub fn okay_account_set_profile(

@@ -53,10 +53,12 @@ pub enum Page {
     ForumThread,
     /// A section > New post.
     NewThread,
+    /// The sign-in page (and making an account, and a forgotten password), opened over whatever needed an account.
+    SignIn,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 15] = [
+const PAGES: [(Page, &str); 16] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -72,6 +74,7 @@ const PAGES: [(Page, &str); 15] = [
     (Page::ForumSection, "section"),
     (Page::ForumThread, "thread"),
     (Page::NewThread, "newpost"),
+    (Page::SignIn, "signin"),
 ];
 
 impl Section {
@@ -106,6 +109,7 @@ impl Page {
             Page::ForumSection => "Section",
             Page::ForumThread => "Post",
             Page::NewThread => "New post",
+            Page::SignIn => "Sign in",
         }
     }
     /// The page needs a signed-in account.
@@ -125,7 +129,64 @@ impl Page {
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
     /// that asks something (Delete account, a new group or post) is not: the app opens on the page under it.
     fn kept(self) -> bool {
-        !matches!(self, Page::Delete | Page::Chat | Page::NewGroup | Page::ForumSection | Page::ForumThread | Page::NewThread)
+        !matches!(
+            self,
+            Page::Delete | Page::Chat | Page::NewGroup | Page::ForumSection | Page::ForumThread | Page::NewThread | Page::SignIn
+        )
+    }
+}
+
+/// A place the side menu and the PC's sidebar list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dest {
+    /// A section's first page.
+    Section(Section),
+    /// A page, opened over its home section's first page.
+    Page(Page),
+}
+
+/// The side menu's places in order (the PC's sidebar lists the same): the five sections, then the pages people go to often.
+/// One list for both, so the phone and the PC never disagree.
+pub const DESTINATIONS: [Dest; 12] = [
+    Dest::Section(Section::Home),
+    Dest::Section(Section::Games),
+    Dest::Section(Section::Projects),
+    Dest::Section(Section::Editor),
+    Dest::Section(Section::Profile),
+    Dest::Page(Page::Messages),
+    Dest::Page(Page::Friends),
+    Dest::Page(Page::Forums),
+    Dest::Page(Page::Servers),
+    Dest::Page(Page::Notifications),
+    Dest::Page(Page::Settings),
+    Dest::Page(Page::About),
+];
+
+impl Dest {
+    pub fn name(self) -> &'static str {
+        match self {
+            Dest::Section(s) => s.name(),
+            Dest::Page(p) => p.title(),
+        }
+    }
+    /// The list's first part (the sections) ends after this one: a line goes under it.
+    pub fn last_section(self) -> bool {
+        self == Dest::Section(Section::Profile)
+    }
+}
+
+impl Page {
+    /// The section whose stack a listed page opens in (Messages, the forums and notifications on Home, the servers on Games,
+    /// the account's pages on Profile).
+    pub fn home(self) -> Section {
+        match self {
+            Page::Messages | Page::Chat | Page::NewGroup | Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => {
+                Section::Home
+            }
+            Page::Notifications => Section::Home,
+            Page::Servers => Section::Games,
+            _ => Section::Profile,
+        }
     }
 }
 
@@ -283,6 +344,39 @@ impl Nav {
                 stack.truncate(i.max(1));
             }
         }
+    }
+    /// Signed in: the sign-in page closes wherever it was open (the page under it shows, the one that needed the account).
+    pub fn signed_in(&mut self) {
+        for stack in self.stacks.iter_mut() {
+            if let Some(i) = stack.iter().position(|p| *p == Page::SignIn) {
+                stack.truncate(i.max(1));
+            }
+        }
+    }
+    /// Go to a place the side menu (or the PC's sidebar) lists: its section, on its first page, with the page opened over it.
+    /// True when what is shown changed.
+    pub fn go_to(&mut self, d: Dest) -> bool {
+        let before = (self.section, self.stack().clone());
+        match d {
+            Dest::Section(s) => {
+                self.section = s;
+                self.stack_mut().truncate(1);
+            }
+            Dest::Page(p) => {
+                self.section = p.home();
+                self.stack_mut().truncate(1);
+                self.open(p);
+            }
+        }
+        (self.section, self.stack().clone()) != before
+    }
+    /// The side menu's row for what is shown (a section's first page, or one of the listed pages on top of its home section).
+    pub fn current_dest(&self) -> Option<Dest> {
+        if self.depth() == 1 {
+            return Some(Dest::Section(self.section));
+        }
+        let p = self.page();
+        DESTINATIONS.iter().copied().find(|d| *d == Dest::Page(p) && p.home() == self.section)
     }
     /// A page's heading in the section shown (its first page is titled by the section, but for Profile's).
     pub fn title_of(&self, p: Page) -> &'static str {
@@ -530,6 +624,68 @@ mod tests {
         assert!(!swipe_goes_back(60.0, 0.5, 90.0)); // short and slow: snaps back
         assert!(swipe_goes_back(60.0, 0.08, 90.0)); // short but quick: a flick
         assert!(!swipe_goes_back(10.0, 0.01, 90.0)); // a twitch is not a flick
+    }
+
+    #[test]
+    fn the_sign_in_page_opens_over_anything_and_closes_on_signing_in() {
+        let mut n = Nav::default();
+        n.open(Page::Forums);
+        n.open(Page::SignIn);
+        assert_eq!((n.page(), n.title(), n.parent_title()), (Page::SignIn, "Sign in", "Forums"));
+        assert!(!Page::SignIn.needs_account());
+        assert_eq!(n.place(), "home/forums"); // never kept: the app opens on the page under it
+        assert!(Nav::from_place("home/signin").is_none());
+        n.go(Section::Profile);
+        n.open(Page::SignIn);
+        n.signed_in();
+        assert_eq!(n.page(), Page::Main); // Profile's own page, now the signed-in profile
+        n.go(Section::Home);
+        assert_eq!(n.page(), Page::Forums); // back where the sign-in was asked for
+        assert!(n.back_key() == BackKey::Popped && n.page() == Page::Main);
+        n.open(Page::SignIn);
+        assert_eq!(n.back_key(), BackKey::Popped); // Back leaves the sign-in page
+        assert_eq!(n.page(), Page::Main);
+    }
+
+    #[test]
+    fn side_menu_places() {
+        let names: Vec<&str> = DESTINATIONS.iter().map(|d| d.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "Home",
+                "Games",
+                "Projects",
+                "Editor",
+                "Profile",
+                "Messages",
+                "Friends",
+                "Forums",
+                "Servers",
+                "Notifications",
+                "Settings",
+                "About"
+            ]
+        );
+        assert_eq!(DESTINATIONS.iter().filter(|d| d.last_section()).count(), 1);
+        let mut n = Nav::default();
+        assert_eq!(n.current_dest(), Some(Dest::Section(Section::Home)));
+        // a page opens over its home section's first page, wherever the person was
+        n.go(Section::Projects);
+        assert!(n.go_to(Dest::Page(Page::Servers)));
+        assert_eq!((n.section, n.page(), n.parent()), (Section::Games, Page::Servers, Some(Page::Main)));
+        assert_eq!(n.current_dest(), Some(Dest::Page(Page::Servers)));
+        assert!(n.go_to(Dest::Page(Page::Messages)));
+        assert_eq!((n.section, n.depth()), (Section::Home, 2));
+        assert!(!n.go_to(Dest::Page(Page::Messages))); // already there
+        n.open(Page::Chat);
+        assert_eq!(n.current_dest(), None); // a conversation is no row of the menu
+        assert!(n.go_to(Dest::Page(Page::Settings)));
+        assert_eq!((n.section, n.page(), n.parent_title()), (Section::Profile, Page::Settings, "Profile"));
+        assert!(n.go_to(Dest::Section(Section::Profile))); // a section goes to its first page
+        assert_eq!(n.page(), Page::Main);
+        n.go(Section::Home);
+        assert_eq!(n.page(), Page::Chat); // the other sections keep their pages
     }
 
     #[test]

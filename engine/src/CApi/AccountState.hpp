@@ -28,7 +28,7 @@ struct ChatRow {
     int unread = 0, group = 0, members = 0, online = 0;
 };
 /// One message of the open conversation.
-struct MessageRow { long long id = 0, when = 0; std::string sender, senderId, body; int mine = 0, edited = 0; };
+struct MessageRow { long long id = 0, when = 0; std::string sender, senderId, body, inviteFrom; int mine = 0, edited = 0, kind = 0; };
 /// A forum section (0 = the general board: threads posted in no section).
 struct SectionRow { long long id = 0, threads = 0, members = 0; std::string name, description; int joined = 0, banned = 0; };
 /// A game server from the server browser's listing (okay::Matchmaking::BrowseWith).

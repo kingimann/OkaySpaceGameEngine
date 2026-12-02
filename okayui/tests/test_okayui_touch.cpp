@@ -153,6 +153,67 @@ int main() {
         }
     }
 
+    // ---- pull to refresh: a finger dragging the list down at its top pulls (the list stays put), the lift reports the pull once;
+    //      a normal scroll is no pull, and going back up takes the pull back before the list scrolls ------------------------------
+    {
+        Fresh(); Sim sim(kW, kH); ListApp app;
+        sim.Frames(2, std::ref(app));
+        CHECK(app.scroll == 0.0f && app.maxScroll > 100.0f);
+        CHECK(UI::GetTouchPull().distance == 0.0f && !UI::GetTouchPull().held && !UI::GetTouchPull().released);
+        sim.FingerDown(1, 100.0f, 120.0f); sim.Frame(std::ref(app));
+        for (int i = 1; i <= 8; ++i) { sim.FingerMove(1, 100.0f, 120.0f + 12.0f * (float)i); sim.Frame(std::ref(app)); }
+        UI::TouchPull p = UI::GetTouchPull();
+        CHECK(p.held && !p.released);
+        CHECK(std::fabs(p.distance - 96.0f) < 0.5f);   // the whole drag (the slop is caught up), as far as the finger went
+        CHECK(app.scroll == 0.0f);                      // the list stays at its top
+        // back up a little: the pull shrinks first, the list does not scroll
+        sim.FingerMove(1, 100.0f, 196.0f); sim.Frame(std::ref(app));
+        CHECK(std::fabs(UI::GetTouchPull().distance - 76.0f) < 0.5f && app.scroll == 0.0f);
+        sim.FingerUp(1); sim.Frame(std::ref(app));
+        p = UI::GetTouchPull();
+        CHECK(p.released && !p.held && std::fabs(p.distance - 76.0f) < 0.5f);
+        CHECK(app.Total() == 0);                         // a pull is never a tap
+        sim.Frame(std::ref(app));
+        p = UI::GetTouchPull();
+        CHECK(!p.released && !p.held && p.distance == 0.0f);   // reported on one frame only
+        sim.Frames(10, std::ref(app));
+        CHECK(app.scroll == 0.0f && !UI::IsTouchScrolling());   // no glide after a pull
+
+        // up past where it started: the pull is taken back, then the list scrolls
+        sim.FingerDown(1, 100.0f, 300.0f); sim.Frame(std::ref(app));
+        sim.FingerMove(1, 100.0f, 340.0f); sim.Frame(std::ref(app));
+        CHECK(std::fabs(UI::GetTouchPull().distance - 40.0f) < 0.5f);
+        sim.FingerMove(1, 100.0f, 240.0f); sim.Frame(std::ref(app));
+        CHECK(UI::GetTouchPull().distance == 0.0f && !UI::GetTouchPull().held);
+        CHECK(std::fabs(app.scroll - 60.0f) < 0.5f);
+        sim.FingerUp(1); sim.Frame(std::ref(app));
+        CHECK(!UI::GetTouchPull().released);           // the pull was taken back: nothing to report
+
+        // a normal scroll down the list (finger up) is no pull, and neither is a drag down while the list is not at its top
+        Fresh(); Sim s2(kW, kH); ListApp a2;
+        s2.Frames(2, std::ref(a2));
+        DragUp(s2, a2, 100.0f, 390.0f, 10.0f, 10);
+        CHECK(a2.scroll > 50.0f && UI::GetTouchPull().distance == 0.0f);
+        s2.FingerUp(1); s2.Frame(std::ref(a2));
+        CHECK(!UI::GetTouchPull().released);
+        s2.Frames(200, std::ref(a2));
+        const float at = a2.scroll;
+        CHECK(at > 20.0f);
+        s2.FingerDown(1, 100.0f, 100.0f); s2.Frame(std::ref(a2));
+        s2.FingerMove(1, 100.0f, 115.0f); s2.Frame(std::ref(a2));
+        CHECK(UI::GetTouchPull().distance == 0.0f && a2.scroll < at);   // it scrolls back towards the top instead
+        s2.FingerUp(1); s2.Frame(std::ref(a2));
+
+        // a cancelled touch (the system took it) reports no release
+        Fresh(); Sim s3(kW, kH); ListApp a3;
+        s3.Frames(2, std::ref(a3));
+        s3.FingerDown(1, 100.0f, 120.0f); s3.Frame(std::ref(a3));
+        s3.FingerMove(1, 100.0f, 220.0f); s3.Frame(std::ref(a3));
+        CHECK(UI::GetTouchPull().held);
+        s3.FingerCancel(1); s3.Frame(std::ref(a3));
+        CHECK(!UI::GetTouchPull().released && UI::GetTouchPull().distance == 0.0f);
+    }
+
     // ---- long press: fires once, opens the context menu (a right click there), and the lift does not click --------------------
     {
         Fresh(); Sim sim(kW, kH); ListApp app;

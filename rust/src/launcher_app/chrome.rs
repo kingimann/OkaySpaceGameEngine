@@ -294,7 +294,7 @@ impl App {
     pub(super) fn display_name(&self) -> String {
         match &self.profile.loaded {
             Some(p) if !p.display_name.is_empty() => p.display_name.clone(),
-            _ => self.account.as_ref().map(|a| a.username()).unwrap_or_default(),
+            _ => self.who(),
         }
     }
 
@@ -323,6 +323,7 @@ impl App {
 
     /// One frame of the whole app.
     pub(super) fn draw(&mut self, f: &mut Frame) {
+        self.work_frame(); // an answer from the reading thread comes back first (work.rs)
         let (w, h) = (f.width, f.height);
         self.phone = w < 700.0 || h > w;
         self.now = match self.frame_time {
@@ -1117,7 +1118,7 @@ impl App {
             f.fill_rect(x, y, w, h, k.l.fill, radius::MEDIUM);
         }
         let cy = y + h * 0.5;
-        match self.account.as_ref().filter(|a| a.signed_in()).map(|a| a.username()) {
+        match Some(self.who()).filter(|_| self.is_signed_in()) {
             Some(u) => {
                 let name = self.display_name();
                 k.avatar(f, x + 28.0, cy, 20.0, &name);

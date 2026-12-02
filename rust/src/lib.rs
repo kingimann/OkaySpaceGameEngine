@@ -23,7 +23,7 @@ mod servers;
 mod social;
 mod ui;
 
-pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
+pub use account::{Account, SharedHttp, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
 pub use cloud::{share_code_of, CloudProject, CloudState, CloudStatus, CloudUsage, Keep, SharedGame, SyncReport};
 pub use engine::{json_string, Answer, Engine, TileMapInfo};
 pub use forums::{ForumPost, ForumSection, ForumThread};

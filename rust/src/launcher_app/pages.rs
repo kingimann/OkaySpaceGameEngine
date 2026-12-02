@@ -95,17 +95,11 @@ impl App {
     /// The friends, invites and notifications are read once the page has shown its placeholders for a frame (the reading
     /// waits for the server). True when they are there to draw.
     pub(super) fn social_ready(&mut self) -> bool {
-        if self.social.fresh || !self.signed_in() {
+        if (self.social.fresh && self.chats.fresh) || !self.signed_in() {
             return true;
         }
-        if !self.read_now() {
-            return false;
-        }
-        if let Some(a) = self.account.as_mut() {
-            self.social.refresh(a);
-            self.chats.refresh(a); // the unread count on Home's Messages button, Profile and the tab
-        }
-        true
+        // read on the reading thread (work.rs), the unread count on Home's Messages button, Profile and the tab with it
+        (self.social.fresh || self.read_ready(|a| &mut a.social, |s, a| s.refresh(a))) && self.read_chats_now()
     }
 
     pub(super) fn test_version_card(&mut self, f: &mut Frame) {

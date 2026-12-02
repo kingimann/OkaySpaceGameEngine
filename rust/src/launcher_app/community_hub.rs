@@ -87,9 +87,7 @@ impl App {
             }
         }
         if !self.social.fresh && self.signed_in() {
-            if let Some(a) = self.account.as_mut() {
-                self.social.refresh(a);
-            }
+            self.read_ready(|a| &mut a.social, |s, a| s.refresh(a)); // on the reading thread (work.rs)
         }
         k.section(f, "Friends playing now", None);
         let playing = playing_now(&self.social.friends);

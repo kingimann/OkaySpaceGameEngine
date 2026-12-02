@@ -307,18 +307,14 @@ impl App {
         if self.market.fresh {
             return true;
         }
-        if !self.read_now() {
-            return false;
-        }
-        if let Some(a) = self.account.as_mut() {
-            self.market.failed = match a.refresh_market() {
+        self.read_ready(|a| &mut a.market, |m, a| {
+            m.failed = match a.refresh_market() {
                 Ok(()) => String::new(),
                 Err(e) => e.message,
             };
-        }
-        self.market.fresh = true;
-        self.market.list_key.clear();
-        true
+            m.fresh = true;
+            m.list_key.clear();
+        })
     }
 
     /// The failure when nothing could be read (true: it was drawn and the page ends there).

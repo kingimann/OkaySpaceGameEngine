@@ -37,6 +37,7 @@ pub mod settings;
 pub mod share;
 pub mod style;
 pub mod updates;
+mod work;
 
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
@@ -404,6 +405,8 @@ pub struct App {
     login_focus: Option<forms::AuthField>,
     /// Friends and notifications load on the frame after their placeholders were shown.
     loading_shown: bool,
+    /// The read that holds the account away from the frame, and what the frame knew of it (work.rs).
+    work: work::Work,
     /// Games: the search box.
     search: TextBox,
     /// Home: how far "Continue playing" is scrolled sideways, and the drag that scrolls it.
@@ -490,6 +493,7 @@ impl App {
             login_busy: 0,
             login_focus: None,
             loading_shown: false,
+            work: Default::default(),
             search: TextBox::new(64),
             shelf_x: 0.0,
             shelf_drag: None,
@@ -506,16 +510,15 @@ impl App {
             chat_demo: None,
         };
         app.updates = updates::Updates::start(&app.launcher.data_dir(), app.device);
-        if let Some(a) = app.account.as_mut() {
-            if a.signed_in() {
-                a.keep_alive();
-            }
+        if app.account.as_ref().is_some_and(|a| a.signed_in()) {
+            app.work_frame(); // what the first frame knows of the account (work.rs)
+            app.keep_alive_away(); // renewed on a thread: the first frame does not wait for the server
         }
         app
     }
 
     fn signed_in(&self) -> bool {
-        self.account.as_ref().is_some_and(|a| a.signed_in())
+        self.is_signed_in()
     }
 
     /// Go to a section, on the page it was left on (and leave what the last page said behind): a short fade between sections.

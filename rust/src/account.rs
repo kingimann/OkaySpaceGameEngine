@@ -99,7 +99,12 @@ pub struct Account {
     pub(crate) ptr: *mut ffi::okay_account,
     // The function set_http gave (boxed twice, so its address stays put while the engine holds it).
     http: Option<Box<HttpFn>>,
+    // The fake server that [`Account::set_http_shared`] gave: it may be asked from any thread.
+    shared: bool,
 }
+
+/// A fake server that more than one thread may ask (see [`Account::set_http_shared`]).
+pub type SharedHttp = std::sync::Arc<dyn Fn(&HttpRequest) -> Option<(i32, String)> + Send + Sync>;
 
 pub(crate) fn opt(p: Option<&std::ffi::CString>) -> *const c_char {
     p.map_or(std::ptr::null(), |c| c.as_ptr())
@@ -115,7 +120,7 @@ impl Account {
         if ptr.is_null() {
             Err(Error::last(ffi::OKAY_ERR))
         } else {
-            Ok(Account { ptr, http: None })
+            Ok(Account { ptr, http: None, shared: false })
         }
     }
 
@@ -275,18 +280,34 @@ impl Account {
         check(unsafe { ffi::okay_account_delete(self.ptr, t.as_ptr(), p.as_ptr(), understood as c_int) })
     }
 
+    /// [`Account::set_http`] with a fake server that is safe to ask from any thread (tests that want the app to read on its
+    /// own thread give this; a plain `set_http` keeps every request on the thread that made it).
+    pub fn set_http_shared(&mut self, f: SharedHttp) -> Result<()> {
+        self.set_http(Some(Box::new(move |r: &HttpRequest| f(r))))?;
+        self.shared = true;
+        Ok(())
+    }
+
+    /// The account may be handed to another thread for a while (the engine's own network, or a fake server from
+    /// [`Account::set_http_shared`]); a `set_http` fake lives on its own thread and must not move.
+    pub fn movable(&self) -> bool {
+        self.http.is_none() || self.shared
+    }
+
     /// Send every request to `f` instead of the network (None = the network again).
     pub fn set_http(&mut self, f: Option<HttpFn>) -> Result<()> {
         match f {
             None => {
                 check(unsafe { ffi::okay_account_set_http(self.ptr, None, std::ptr::null_mut()) })?;
                 self.http = None;
+                self.shared = false;
             }
             Some(f) => {
                 let mut boxed: Box<HttpFn> = Box::new(f);
                 let user = &mut *boxed as *mut HttpFn as *mut c_void;
                 check(unsafe { ffi::okay_account_set_http(self.ptr, Some(http_tramp), user) })?;
                 self.http = Some(boxed);
+                self.shared = false;
             }
         }
         Ok(())

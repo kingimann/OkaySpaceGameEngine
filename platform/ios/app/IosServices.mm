@@ -24,7 +24,10 @@
 // (addNotificationRequest:withCompletionHandler:, removePendingNotificationRequestsWithIdentifiers:,
 // removeDeliveredNotificationsWithIdentifiers:, UNUserNotificationCenterDelegate), UNMutableNotificationContent,
 // UNTimeIntervalNotificationTrigger and UIApplication openURL:options:completionHandler:, and RFC 9110 / RFC 7232 for the
-// ranges and conditional headers. The platform's certificate checks are never changed (no authentication-challenge
+// ranges and conditional headers. The photo picker (PickPhoto) was written from Apple's documentation of PHPickerViewController,
+// PHPickerConfiguration (filter, selectionLimit), PHPickerFilter imagesFilter, PHPickerViewControllerDelegate
+// picker:didFinishPicking:, PHPickerResult itemProvider, NSItemProvider canLoadObjectOfClass: / loadObjectOfClass:completionHandler:,
+// UIGraphicsImageRenderer and UIImageJPEGRepresentation. The platform's certificate checks are never changed (no authentication-challenge
 // handler). No cipher of our own (CLAUDE.md rule 18): the Keychain keeps the secret. No other project's code.
 #import <AVFoundation/AVFoundation.h>
 #import <CoreBluetooth/CoreBluetooth.h>
@@ -34,6 +37,7 @@
 #import <Metal/Metal.h>
 #import <Network/Network.h>
 #import <Photos/Photos.h>
+#import <PhotosUI/PhotosUI.h>
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
@@ -787,4 +791,62 @@ bool OpenUrl(const std::string& url) {
     return true;
 }
 
+// ---- the photo picker ----
+namespace {
+/// A picture at most `side` points on its long side (smaller ones as they are): a phone photo is 12 MP or more, the chat
+/// sends at most 2048.
+UIImage* Fitted(UIImage* img, CGFloat side) {
+    const CGSize s = img.size;
+    const CGFloat longest = MAX(s.width, s.height);
+    if (longest <= side || longest <= 0) return img;
+    const CGFloat k = side / longest;
+    const CGSize to = CGSizeMake(floor(s.width * k), floor(s.height * k));
+    UIGraphicsImageRendererFormat* f = [UIGraphicsImageRendererFormat defaultFormat];
+    f.scale = 1;
+    UIGraphicsImageRenderer* r = [[UIGraphicsImageRenderer alloc] initWithSize:to format:f];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext*) { [img drawInRect:CGRectMake(0, 0, to.width, to.height)]; }];
+}
+void PostPicked(const std::string& path) {
+    dispatch_async(dispatch_get_main_queue(), ^{ okay::mobile::PostPickedPhoto(path); });
+}
+} // namespace
+} // namespace okay::ios::apple
+
+@interface OkayPhotoPickerDelegate : NSObject <PHPickerViewControllerDelegate>
+@end
+static OkayPhotoPickerDelegate* g_photoDelegate = nil;   // kept alive while the picker is up (the picker holds it weakly)
+
+@implementation OkayPhotoPickerDelegate
+- (void)picker:(PHPickerViewController*)picker didFinishPicking:(NSArray<PHPickerResult*>*)results {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    g_photoDelegate = nil;
+    NSItemProvider* item = results.firstObject.itemProvider;
+    if (!item || ![item canLoadObjectOfClass:[UIImage class]]) { okay::ios::apple::PostPicked(""); return; }
+    [item loadObjectOfClass:[UIImage class] completionHandler:^(id<NSItemProviderReading> object, NSError* error) {
+        UIImage* img = [object isKindOfClass:[UIImage class]] ? (UIImage*)object : nil;
+        if (!img || error) { okay::ios::apple::PostPicked(""); return; }
+        NSData* jpeg = UIImageJPEGRepresentation(okay::ios::apple::Fitted(img, 2048), 0.8);   // HEIC and others become JPEG
+        NSString* name = [NSString stringWithFormat:@"okay_photo_%@.jpg", [NSUUID UUID].UUIDString];
+        NSString* path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+        if (!jpeg || ![jpeg writeToFile:path atomically:YES]) { okay::ios::apple::PostPicked(""); return; }
+        okay::ios::apple::PostPicked(std::string([path UTF8String]));
+    }];
+}
+@end
+
+namespace okay::ios::apple {
+bool PickPhoto(UIViewController* from) {
+    if (!from) return false;
+    if (@available(iOS 14.0, *)) {
+        PHPickerConfiguration* c = [[PHPickerConfiguration alloc] init];
+        c.filter = [PHPickerFilter imagesFilter];
+        c.selectionLimit = 1;
+        PHPickerViewController* p = [[PHPickerViewController alloc] initWithConfiguration:c];
+        g_photoDelegate = [OkayPhotoPickerDelegate new];
+        p.delegate = g_photoDelegate;
+        [Top(from) presentViewController:p animated:YES completion:nil];
+        return true;
+    }
+    return false;
+}
 } // namespace okay::ios::apple

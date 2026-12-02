@@ -7,11 +7,13 @@
 
 #include "imgui.h"          // OkayUI's Dear ImGui names (okayui/probe), which shared/CoverArt is written in
 #include "AppIcon.hpp"       // AppIconRgba / AppLaunchRgba: the app icon (the ringed planet) and the launch screen
+#include "ChatEmoji.hpp"     // the launcher's emoji drawings (okay_ui_emoji)
 #include "CoverArt.hpp"      // the launcher's game covers and its no-cover art
 #include "HierarchyPanelModel.hpp"   // the shared drawn icons (HierDrawIcon)
 #include "OkayUIAppKit.hpp"
 #include "OkayUIFrameLoop.hpp"
 #include "OkayUIPen.hpp"
+#include "OkayUI_SoftPainter.hpp"   // SoftPainterLastDrawnRows (OKAY_PERF_DUMP)
 #include "okay/Components/UISafeArea.hpp"   // the platform's safe-area insets (fractions of the screen)
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Platform/Mobile.hpp"   // okay::mobile::Vibrate (a phone's haptics)
@@ -51,6 +53,16 @@ struct okay_ui {
         Cover c;
         c.tex = okaycover::LoadCoverTexture(*painter, scene, &c.w, &c.h);
         return covers.emplace(scene, c).first->second;
+    }
+    std::map<std::string, Cover> images;   // a picture file (a chat photo) as a texture, loaded once
+    /// A picture file as a texture (okaycover::LoadImageTexture, at most 1024 pixels on its long side); an empty Cover when it
+    /// does not decode.
+    const Cover& ImageOf(const std::string& file) {
+        auto it = images.find(file);
+        if (it != images.end()) return it->second;
+        Cover c;
+        c.tex = okaycover::LoadImageTexture(*painter, file, &c.w, &c.h, 1024);
+        return images.emplace(file, c).first->second;
     }
 };
 
@@ -134,6 +146,19 @@ int okay_ui_frame(okay_ui* ui, okay_ui_draw_fn draw, void* user) {
         if (!ui || !ui->loop) return Fail(OKAY_ERR_ARGUMENT, "null window");
         okayuihost::platform::FrameLoop& loop = *ui->loop;
         g_drawing = ui;
+        // OKAY_UI_DRAG=x,y,dx,dy (a timing aid, with OKAY_PERF_DUMP): a finger put down at (x, y) and moved by (dx, dy) every frame,
+        // all in fractions of the window, so a list keeps scrolling or a side menu keeps opening with nobody at the machine (the frame
+        // times of a moving screen).
+        static const char* drag = std::getenv("OKAY_UI_DRAG");
+        static float dragAt[4] = {0, 0, 0, 0};
+        static int dragState = drag && std::sscanf(drag, "%f,%f,%f,%f", &dragAt[0], &dragAt[1], &dragAt[2], &dragAt[3]) == 4 ? 1 : 0;
+        if (dragState) {
+            okay::platform::Event e; e.fingerId = 1; e.fx = dragAt[0]; e.fy = dragAt[1];
+            e.type = dragState == 1 ? okay::platform::EventType::FingerDown : okay::platform::EventType::FingerMotion;
+            loop.GetHost().Feed(e);
+            dragState = 2;
+            dragAt[0] = std::min(1.0f, std::max(0.0f, dragAt[0] + dragAt[2])); dragAt[1] = std::min(1.0f, std::max(0.0f, dragAt[1] + dragAt[3]));
+        }
         const std::uint64_t t0 = okay::platform::PerfCounter();
         const bool open = loop.Frame([&] {
             okayuiapp::FollowDesignColours();
@@ -148,17 +173,21 @@ int okay_ui_frame(okay_ui* ui, okay_ui_draw_fn draw, void* user) {
             const int hz = ui->window ? ui->window->RefreshRateHz() : 0;
             ui->backend->DelayMs((std::uint32_t)(1000 / (hz >= 20 && hz <= 360 ? hz : 60)));
         }
-        // OKAY_PERF_DUMP (as the launcher's): every 120 frames, the average milliseconds of a frame's parts and how many were skipped.
-        static const bool dump = std::getenv("OKAY_PERF_DUMP") != nullptr;
+        // OKAY_PERF_DUMP (as the launcher's): every 120 frames (OKAY_PERF_DUMP=<n>: every n), the average milliseconds of a frame's
+        // parts and how many were skipped.
+        static const char* dumpEnv = std::getenv("OKAY_PERF_DUMP");
+        static const bool dump = dumpEnv != nullptr;
+        static const int period = dumpEnv && std::atoi(dumpEnv) > 0 ? std::atoi(dumpEnv) : 120;
         if (dump) {
-            static double acc[3] = {0, 0, 0}; static int n = 0, drawn = 0;
+            static double acc[3] = {0, 0, 0}; static int n = 0, drawn = 0; static long rows = 0;
             ++n;
-            if (!host.LastFrameSkipped()) { ++drawn; acc[1] += host.PaintMs(); acc[2] += host.PresentMs(); acc[0] += total - host.PaintMs() - host.PresentMs(); }
+            if (!host.LastFrameSkipped()) { ++drawn; rows += OkayUI::soft::SoftPainterLastDrawnRows(*ui->painter); acc[1] += host.PaintMs(); acc[2] += host.PresentMs(); acc[0] += total - host.PaintMs() - host.PresentMs(); }
             else acc[0] += total;
-            if (n == 120) {
-                std::fprintf(stderr, "[perf] okay_ui %dx%d points at %.2fx: ui %.2f ms/frame, paint %.2f ms and present %.2f ms per drawn frame, %d of %d drawn\n",
-                             host.DisplayWidth(), host.DisplayHeight(), host.Scale(), acc[0] / n, drawn ? acc[1] / drawn : 0.0, drawn ? acc[2] / drawn : 0.0, drawn, n);
-                acc[0] = acc[1] = acc[2] = 0; n = drawn = 0;
+            if (n == period) {
+                std::fprintf(stderr, "[perf] okay_ui %dx%d points at %.2fx: ui %.2f ms/frame, paint %.2f ms and present %.2f ms per drawn frame, %d of %d drawn, %ld pixel rows painted a frame\n",
+                             host.DisplayWidth(), host.DisplayHeight(), host.Scale(), acc[0] / n, drawn ? acc[1] / drawn : 0.0, drawn ? acc[2] / drawn : 0.0, drawn, n,
+                             drawn ? rows / drawn : 0L);
+                acc[0] = acc[1] = acc[2] = 0; n = drawn = 0; rows = 0;
             }
         }
         return open ? 1 : 0;
@@ -499,12 +528,20 @@ void okay_ui_cover(const char* art, const char* title, float x, float y, float w
     else okaycover::DrawCoverPlaceholder(dl, title ? title : "", AccentV4(), a, b, radius);
 }
 
-void okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h) {
-    if (!g_drawing || !g_drawing->painter || !key || width < 1 || height < 1) return;
+int okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h,
+                  float radius) {
+    if (!g_drawing || !g_drawing->painter || !key || !*key) return 0;
+    if (width < 1 || height < 1) {   // a picture file: decoded once, cropped to fill the box
+        if (rgba) return 0;
+        const okay_ui::Cover& c = g_drawing->ImageOf(key);
+        if (!c.tex) return 0;
+        okaycover::DrawCoverFill(OkayUI::GetWindowDrawList(), (ImTextureID)c.tex, c.w, c.h, ImVec2(x, y), ImVec2(x + w, y + h), radius);
+        return 1;
+    }
     okay::platform::Painter& painter = *g_drawing->painter;
     okay_ui::Picture& p = g_drawing->pictures[key];
     if (p.tex && (p.w != width || p.h != height)) { painter.DestroyTexture(p.tex); p.tex = nullptr; }
-    if (!rgba && (!p.tex || p.version != version)) return;   // no pixels: only a picture already uploaded at this version shows
+    if (!rgba && (!p.tex || p.version != version)) return 0;   // no pixels: only a picture already uploaded at this version shows
     if (!p.tex) {
         okay::platform::TextureDesc d;
         d.width = width;
@@ -519,7 +556,10 @@ void okay_ui_image(const char* key, const void* rgba, int width, int height, uns
         painter.UpdateTexture(p.tex, nullptr, rgba, width * 4);
         p.version = version;
     }
-    if (p.tex) OkayUI::GetWindowDrawList()->AddImage((ImTextureID)p.tex, OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h));
+    if (!p.tex) return 0;
+    if (radius > 0.0f) okaycover::DrawCoverFill(OkayUI::GetWindowDrawList(), (ImTextureID)p.tex, p.w, p.h, ImVec2(x, y), ImVec2(x + w, y + h), radius);
+    else OkayUI::GetWindowDrawList()->AddImage((ImTextureID)p.tex, OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h));
+    return 1;
 }
 
 void okay_ui_gesture_read(okay_ui_gesture* out) {
@@ -591,6 +631,41 @@ int okay_ui_haptic(int kind) {
     v.pattern = {kind == OKAY_UI_HAPTIC_SUCCESS ? 18 : kind == OKAY_UI_HAPTIC_WARNING ? 30 : 10};
     v.strength = kind == OKAY_UI_HAPTIC_LIGHT ? 0.35f : 0.6f;
     return okay::mobile::Vibrate(v) ? 1 : 0;
+}
+
+int okay_ui_image_size(const char* path, int* w, int* h) {
+    if (w) *w = 0;
+    if (h) *h = 0;
+    if (!g_drawing || !path || !*path) return 0;
+    const okay_ui::Cover& c = g_drawing->ImageOf(path);
+    if (!c.tex) return 0;
+    if (w) *w = c.w;
+    if (h) *h = c.h;
+    return 1;
+}
+
+void okay_ui_emoji(const char* key, float cx, float cy, float size) {
+    const std::string k = key ? key : "";
+    int id = okaychat::kEmojiUnknown;
+    static const char* const kNames[] = {"smile", "grin", "sad", "heart", "fire", "star", "laugh", "wow", "cool", "thumbsup"};
+    for (int i = 0; i < 10; ++i)
+        if (k == kNames[i]) id = i;
+    okaychat::DrawEmoji(OkayUI::GetWindowDrawList(), ImVec2(cx, cy), size, id);
+}
+
+void okay_ui_copy_text(const char* text) { OkayUI::SetClipboardText(text ? text : ""); }
+
+int okay_ui_open_url(const char* url) { return url && okay::mobile::OpenUrl(url) ? 1 : 0; }
+
+int okay_ui_pick_photo(void) { return okay::mobile::PickPhoto() ? 1 : 0; }
+
+const char* okay_ui_picked_photo(int* ready) {
+    static std::string picked;
+    std::string p;
+    const bool got = okay::mobile::TakePickedPhoto(p);
+    if (ready) *ready = got ? 1 : 0;
+    picked = got ? p : std::string();
+    return picked.c_str();
 }
 
 int okay_ui_write_app_icon_png(const char* path, int width, int height, int icon) {

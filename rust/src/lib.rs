@@ -2,7 +2,8 @@
 //! (engine/include/okay/CApi/okay.h). Safe types over it: [`Engine`] (a scene in a window or headless, its objects, input and
 //! the frame loop, and Automation commands by name), [`Ui`] (a window drawn by OkayUI, the engine's UI toolkit) and
 //! [`Launcher`] (the launcher's library, projects, versions, news, settings and downloads, with the launcher's own rules), and
-//! [`Account`] (sign-in, the profile, friends, notifications, Messages, the forums and the game server list).
+//! [`Account`] (sign-in, the profile, friends, notifications, Messages, the forums, the game server list, and the cloud:
+//! projects backed up and games shared to test).
 //!
 //! Rust's standard library only (CLAUDE.md rule 19a). Every handle is used from the thread that made it: the types hold raw
 //! pointers, so they are neither `Send` nor `Sync`. Written from the Rust Reference (FFI, `extern "C"`, `#[repr(C)]`), the
@@ -11,6 +12,7 @@
 pub mod ffi;
 
 mod account;
+mod cloud;
 mod engine;
 mod launcher;
 pub mod launcher_app;
@@ -18,6 +20,7 @@ mod social;
 mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
+pub use cloud::{share_code_of, CloudProject, CloudState, CloudStatus, CloudUsage, Keep, SharedGame, SyncReport};
 pub use engine::{json_string, Answer, Engine};
 pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use social::{report_reasons, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, ReportKind};

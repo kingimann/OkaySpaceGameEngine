@@ -724,6 +724,122 @@ typedef void (*okay_http_fn)(void* user, const char* method, const char* url, co
 int okay_account_set_http(okay_account* a, okay_http_fn fn, void* user);
 /* `status` is the HTTP status (> 0); `body` holds `len` bytes. */
 void okay_http_reply_set(okay_http_reply* reply, int status, const char* body, size_t len);
+/* The request's body length in bytes (inside the function: an upload's body is the file's bytes and can hold NUL bytes, so
+ * `body` is read for this many bytes, not up to the first NUL). */
+size_t okay_http_request_body_size(const okay_http_reply* reply);
+
+/* ---- the cloud: projects backed up to the account, and games shared to test ------------------------------------------ */
+
+/* Project cloud sync through okay::projectsync::ProjectSync (okay/Platform/ProjectSync.hpp, docs/sql/project_sync.sql): a
+ * project folder kept the same on every device of the person signed in, offline first. Only changed files go up or come
+ * down (each file's SHA-256 against the last agreed list); a file changed on two devices keeps both copies (this device's
+ * as "name.conflict-<device>.ext"); nothing is ever deleted (files the server removed go to .okaysync/trash/). Every call is
+ * that code's; this part only carries its answers across (engine/src/CApi/Cloud.cpp). A call that talks to the server
+ * blocks until it is done; `progress` (may be NULL) is called after each file with (user, done, total, path). */
+typedef void (*okay_cloud_progress_fn)(void* user, int done, int total, const char* path);
+
+enum {
+    OKAY_CLOUD_NOT_BACKED_UP = 0, /* the folder is not linked to a cloud project */
+    OKAY_CLOUD_SYNCED = 1,        /* nothing changed here since the last sync */
+    OKAY_CLOUD_CHANGES = 2,       /* changes here wait to go up (or an offline queue waits) */
+    OKAY_CLOUD_CONFLICT = 3       /* conflict copies are in the folder: the person chooses which version to keep */
+};
+/* What the folder says about its sync, without asking the server. */
+typedef struct okay_cloud_status_info {
+    int state;              /* OKAY_CLOUD_* */
+    const char* project_id; /* the cloud project's id ("" when not backed up) */
+    int64_t revision;       /* the revision the last sync agreed on (0 = never synced) */
+    int changes;            /* files changed here since then (new, edited or deleted) */
+    int conflicts;          /* conflict copies in the folder */
+    int queued;             /* 1 = a sync was cut off or the device was offline: the changes wait in the queue */
+} okay_cloud_status_info;
+int okay_cloud_status(okay_account* a, const char* project_dir, okay_cloud_status_info* out);
+
+/* What one sync did. */
+typedef struct okay_cloud_sync_info {
+    int ok;
+    int offline;        /* no answer from the server: nothing was lost, the changes wait for the next sync */
+    int64_t revision;   /* the project's revision afterwards */
+    int uploaded, downloaded, deleted, trashed, merged;
+    int conflicts;      /* conflict copies made by this sync */
+    int skipped;        /* files left out (too big, a name the server cannot store, changed while syncing) */
+} okay_cloud_sync_info;
+/* Back up now: a folder not backed up yet gets a new cloud project called `name` (NULL or "" = the folder's name), then the
+ * folder and the server are brought to the same files. OKAY_ERR with the reason in okay_account_message (offline:
+ * okay_cloud_sync_info.offline is 1 and nothing is lost); OKAY_ERR_REFUSED when signed out. */
+int okay_cloud_sync(okay_account* a, const char* project_dir, const char* name, okay_cloud_progress_fn progress, void* user,
+                    okay_cloud_sync_info* out);
+
+/* My cloud projects, most recently changed first (cloud_projects), for "Get from cloud". */
+typedef struct okay_cloud_project_info {
+    const char* id;
+    const char* name;
+    int64_t revision;
+    int64_t updated; /* unix seconds */
+} okay_cloud_project_info;
+int okay_cloud_projects_refresh(okay_account* a);
+int okay_cloud_project_count(okay_account* a);
+int okay_cloud_project(okay_account* a, int index, okay_cloud_project_info* out);
+/* Get from cloud: a new folder for the project in `parent_dir` (its name, made unique), linked to it and filled with its
+ * files. Returns the folder (free it), or NULL with the reason in okay_account_message (nothing half-made is left behind). */
+char* okay_cloud_download(okay_account* a, const char* project_id, const char* parent_dir, okay_cloud_progress_fn progress,
+                          void* user);
+/* The storage used: bytes in my cloud projects' files (each project's latest revision), and the server's limits. */
+typedef struct okay_cloud_usage_info {
+    int64_t bytes;           /* used */
+    int64_t project_bytes;   /* the limit for one project (2 GB) */
+    int64_t file_bytes;      /* the limit for one file (50 MB) */
+    int projects;            /* cloud projects I have */
+    int project_limit;       /* 50 */
+} okay_cloud_usage_info;
+int okay_cloud_usage(okay_account* a, okay_cloud_usage_info* out);
+/* The conflict copies in a folder, one path per line ("" for none; free it). Then okay_cloud_resolve settles one:
+ * OKAY_CLOUD_KEEP_OTHER keeps the version under the real name, OKAY_CLOUD_KEEP_MINE puts this copy under the real name,
+ * OKAY_CLOUD_KEEP_BOTH keeps both (the copy becomes "name-<device>.ext"). What goes is moved to .okaysync/trash/, never
+ * deleted; the next sync sends the result. */
+enum { OKAY_CLOUD_KEEP_OTHER = 0, OKAY_CLOUD_KEEP_MINE = 1, OKAY_CLOUD_KEEP_BOTH = 2 };
+char* okay_cloud_conflicts(okay_account* a, const char* project_dir);
+int okay_cloud_resolve(okay_account* a, const char* project_dir, const char* copy_path, int keep);
+
+/* Share to test (okay::TestSessions, okay/Platform/TestSessions.hpp, docs/sql/test_sessions.sql): a private 8-character code
+ * (and its okay://play?code=... link) for one synced revision of a project. Friends who enter the code download that
+ * snapshot (every file checked against its SHA-256) and play it in the app. The owner can stop sharing at any time; the
+ * people they blocked never see it. */
+typedef struct okay_share_info {
+    int64_t id;
+    const char* code;       /* "ABCD2345" */
+    const char* link;       /* "okay://play?code=ABCD2345" */
+    const char* title;
+    const char* access;     /* "friends" (friends and people invited) or "code" (anyone with the code) */
+    const char* owner_id;   /* the sharing account (for report and block) */
+    const char* owner_name; /* filled by okay_share_join */
+    int64_t revision;
+    int64_t expires;        /* unix seconds */
+    int live;               /* 1 = neither stopped nor expired */
+    int mine;               /* 1 = I shared it */
+} okay_share_info;
+/* Share a project: it is backed up first (okay_cloud_sync), then that revision is shared. `access` "friends" or "code";
+ * `hours` 1..720. */
+int okay_share_create(okay_account* a, const char* project_dir, const char* title, const char* access, int hours,
+                      okay_share_info* out);
+/* Mine and those shared with me, newest first (people I blocked left out). */
+int okay_share_refresh(okay_account* a);
+int okay_share_count(okay_account* a);
+int okay_share(okay_account* a, int index, okay_share_info* out);
+/* Stop sharing now: the testers lose access to the files at once. */
+int okay_share_stop(okay_account* a, int64_t id);
+/* The code in what a person typed or tapped (a code, "abcd-2345", or an okay://play link): a string to free, NULL when
+ * there is none. Needs no account. */
+char* okay_share_code_of(const char* text);
+/* Join with a code or link and download the game into a new folder in `parent_dir`. Returns the folder (free it; play it with
+ * okay_editor_open and play.start, in this process), or NULL with the reason in okay_account_message. `out` (may be NULL)
+ * gets the session. */
+char* okay_share_join(okay_account* a, const char* code_or_link, const char* parent_dir, okay_cloud_progress_fn progress,
+                      void* user, okay_share_info* out);
+/* Report a shared game to the moderators (the reports table: the person who shared it, with the code and title in the note),
+ * `reason` one of okay_report_reason_key; and block the person who shared it (their shares leave the list). */
+int okay_share_report(okay_account* a, int64_t id, const char* reason, const char* note);
+int okay_share_block(okay_account* a, int64_t id);
 
 #ifdef __cplusplus
 }

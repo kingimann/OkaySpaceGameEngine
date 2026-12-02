@@ -33,6 +33,8 @@ pub enum Sheet {
     Actions,
     /// Report something: the reasons to pick from.
     Report,
+    /// The cloud: a project's backup, a conflict, Share to test, Enter a code, a shared game (cloud.rs, share.rs).
+    Cloud(super::cloud::CloudSheet),
 }
 
 /// A short message near the bottom.
@@ -930,6 +932,7 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",
         Sheet::Report => "Report",
+        Sheet::Cloud(c) => c.title(),
     }
 }
 

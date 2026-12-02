@@ -789,6 +789,110 @@ static void TestWorkshopPlatforms() {
     CHECK(shop.ListFor("switch", &reached).empty() && !reached);
 }
 
+
+static void TestConflictChoicesAndCodes() {
+    RUN_SUITE("conflict copies settled by the person, progress, share codes and links, file bodies for a platform's HTTP");
+    CHECK(ps::OriginalOfConflict("Assets/notes.conflict-phone-3fa2.txt") == "Assets/notes.txt");
+    CHECK(ps::OriginalOfConflict("Main.conflict-pc.okayscene") == "Main.okayscene");
+    CHECK(ps::OriginalOfConflict("README.conflict-pc") == "README");
+    CHECK(ps::OriginalOfConflict(ps::ConflictName("a.b/readme", "x")) == "a.b/readme");
+    CHECK(ps::OriginalOfConflict("Assets/notes.txt").empty() && ps::OriginalOfConflict(".conflict-x").empty() &&
+          ps::OriginalOfConflict("a.conflict-.txt").empty());
+
+    FakeCloud cloud;
+    Device phone(cloud, 1), pc(cloud, 1);
+    const fs::path a = Dir("cf_a"), b = Dir("cf_b");
+    Put(a, "notes.txt", "notes\n");
+    Put(a, "story.txt", "story\n");
+    Put(a, "keep.txt", "keep\n");
+    std::vector<std::string> ticks;
+    ps::Options o;
+    o.deviceName = "phone";
+    o.progress = [&](int done, int total, const std::string& path) { ticks.push_back(std::to_string(done) + "/" + std::to_string(total) + path); };
+    ps::ProjectSync sa(a, phone.db, phone.st, "u1", o);
+    CHECK(sa.SyncedRevision() == 0 && !sa.HasQueue());
+    const std::string pid = sa.CreateProject("Notes");
+    CHECK(sa.Sync().ok);
+    CHECK(ticks.size() == 3 && ticks.back().rfind("3/3", 0) == 0);   // one tick per file sent
+    CHECK(sa.SyncedRevision() == 1);
+    auto sb = Sync(pc, b, "pc");
+    CHECK(sb.Link(pid) && sb.Sync().ok);
+    for (const char* f : {"notes.txt", "story.txt", "keep.txt"}) { Put(a, f, std::string("phone ") + f); Put(b, f, std::string("pc ") + f); }
+    CHECK(sb.Sync().ok);
+    const ps::Report r = sa.Sync();
+    CHECK(r.ok && r.conflicts.size() == 3);
+    std::vector<std::string> copies = sa.ConflictCopies();
+    CHECK(copies.size() == 3);
+    auto copyOf = [&](const std::string& f) { for (const auto& c : copies) if (ps::OriginalOfConflict(c) == f) return c; return std::string(); };
+    std::string err;
+    CHECK(!sa.ResolveConflict("notes.txt", 1, &err) && !err.empty());
+    CHECK(!sa.ResolveConflict(copyOf("notes.txt"), 5, &err));
+    // keep the other: the copy goes to the trash
+    CHECK(sa.ResolveConflict(copyOf("notes.txt"), 0));
+    CHECK(Get(a, "notes.txt") == "pc notes.txt" && !Has(a, copyOf("notes.txt")));
+    // keep mine: the copy takes the real name, the other version goes to the trash
+    CHECK(sa.ResolveConflict(copyOf("story.txt"), 1));
+    CHECK(Get(a, "story.txt") == "phone story.txt" && !Has(a, copyOf("story.txt")));
+    // keep both: a plain file beside it
+    CHECK(sa.ResolveConflict(copyOf("keep.txt"), 2));
+    CHECK(Get(a, "keep.txt") == "pc keep.txt" && Get(a, "keep-phone.txt") == "phone keep.txt");
+    CHECK(sa.ConflictCopies().empty());
+    int trashed = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(a / ".okaysync" / "trash", ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file()) ++trashed;
+    CHECK(trashed == 2);   // nothing deleted
+    CHECK(sa.Sync().ok && sb.Sync().ok);
+    CHECK(Get(b, "story.txt") == "phone story.txt" && Get(b, "keep-phone.txt") == "phone keep.txt");
+    // offline: the queue is there until a sync gets through
+    Put(a, "late.txt", "x");
+    cloud.online = false;
+    CHECK(sa.Sync().offline && sa.HasQueue());
+    cloud.online = true;
+    CHECK(sa.Sync().ok && !sa.HasQueue());
+
+    // codes and links
+    CHECK(okay::TestSessions::Link("abcd-2345") == "okay://play?code=ABCD2345");
+    CHECK(okay::TestSessions::CodeFromText(" abcd 2345 ") == "ABCD2345");
+    CHECK(okay::TestSessions::CodeFromText("okay://play?code=ABCD2345") == "ABCD2345");
+    CHECK(okay::TestSessions::CodeFromText("okay://play?from=chat&code=abcd2345&x=1") == "ABCD2345");
+    CHECK(okay::TestSessions::CodeFromText("okay://play?nocode").empty());
+    CHECK(okay::TestSessions::CodeFromText("https://example.com/play?code=ABCD2345").empty());
+    CHECK(okay::TestSessions::CodeFromText("ABCD234").empty() && okay::TestSessions::CodeFromText("ABCD23450").empty());
+    CHECK(okay::TestSessions::CodeFromText("ABCD0OI1").empty());   // never in a code
+    const auto rows = okay::TestSessions::ParseSessions(R"([{"id":3,"owner":"u2","code":"ABCD2345","title":"T","revoked_at":null}])");
+    CHECK(rows.size() == 1 && rows[0].ownerId == "u2" && !rows[0].revoked);
+
+    // a platform's own HTTP (SetTransport, the C interface, the browser) gets an upload's bytes; a test function does not
+    const fs::path file = Dir("hook") / "body.bin";
+    Put(file.parent_path(), "body.bin", std::string("a\0b", 3));
+    okay::backend::HookTransport h;
+    std::string seen = "unset";
+    h.SetHook([&](const std::string&, const std::string&, const std::vector<std::string>&, const std::string& body) {
+        seen = body;
+        okay::http::Result res;
+        res.reached = true;
+        res.status = 200;
+        return res;
+    }, /*fileBodies=*/true);
+    Request up;
+    up.method = "POST";
+    up.url = "https://backend.example.test/storage/v1/object/projects/x";
+    up.bodyFile = file.u8string();
+    CHECK(h.Send(up).ok && seen == std::string("a\0b", 3));
+    h.SetHook([&](const std::string&, const std::string&, const std::vector<std::string>&, const std::string& body) {
+        seen = body;
+        okay::http::Result res;
+        res.reached = true;
+        res.status = 200;
+        return res;
+    });
+    CHECK(h.Send(up).ok && seen.empty());
+    up.bodyFile = (Dir("hook") / "missing.bin").u8string();
+    h.SetHook([&](const std::string&, const std::string&, const std::vector<std::string>&, const std::string&) { return okay::http::Result(); }, true);
+    CHECK(!h.Send(up).reached);
+}
+
 static void TestHelpers() {
     RUN_SUITE("shared helpers");
     using okay::account::detail::ParseIsoUtc;
@@ -829,6 +933,7 @@ int main() {
     TestTextFilter();
     TestFilterAppliedAndAvatars();
     TestWorkshopPlatforms();
+    TestConflictChoicesAndCodes();
     TestHelpers();
     std::error_code ec;
     fs::remove_all(g_tmp, ec);

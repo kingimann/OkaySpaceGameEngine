@@ -428,10 +428,19 @@ impl App {
                 Row::new(p.name.clone()).thumb(p.scene.clone()).sub(sub).chevron()
             })
             .collect();
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .zip(&projects)
+            .map(|(r, p)| match self.cloud_badge(&p.dir) {
+                Some((w, c)) => r.badge(w, c),
+                None => r,
+            })
+            .collect();
         if let Some(i) = k.group(f, "##projects", &rows) {
             let p = &projects[i];
             self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir))));
         }
+        self.cloud_sections(f);
     }
 
     // ---- Profile -------------------------------------------------------------------------------------------------------
@@ -921,6 +930,7 @@ impl App {
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
+            Sheet::Cloud(c) => self.cloud_sheet(f, c),
         }
     }
 

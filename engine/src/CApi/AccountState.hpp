@@ -37,6 +37,14 @@ struct ServerRow {
     int players = 0, maxPlayers = 0, password = 0, dedicated = 0;
 };
 
+/// Cloud.cpp: a cloud project ("Get from cloud") and a shared game, as okay_cloud_project / okay_share hand them out.
+struct CloudRow { std::string id, name; long long revision = 0, updated = 0; };
+struct ShareRow {
+    long long id = 0, revision = 0, expires = 0;
+    std::string code, link, title, access, ownerId, ownerName;
+    int live = 0, mine = 0;
+};
+
 }  // namespace okay::capi
 
 struct okay_account {
@@ -64,6 +72,12 @@ struct okay_account {
     long long openThread = 0;
     std::vector<okay::ForumPost> forumPosts;
     std::vector<okay::capi::ServerRow> servers;
+
+    // ---- Cloud.cpp: cloud projects and shared games ----
+    std::string cloudStatusId;                           // okay_cloud_status's project id
+    std::vector<okay::capi::CloudRow> cloudProjects;
+    std::vector<okay::capi::ShareRow> shares;
+    okay::capi::ShareRow lastShare;                      // okay_share_create's / okay_share_join's answer
 
     std::filesystem::path SessionFile() const { return config / "session.txt"; }
     std::filesystem::path FeedFile() const { return dir / "notifications.cfg"; }
@@ -103,5 +117,6 @@ struct okay_account {
         chats.clear(); chatUnread = 0; openChat.clear(); chatMessages.clear();
         sections.clear(); forumThreads.clear(); threadView.clear(); openThread = 0; forumPosts.clear();
         servers.clear();
+        cloudStatusId.clear(); cloudProjects.clear(); shares.clear(); lastShare = {};
     }
 };

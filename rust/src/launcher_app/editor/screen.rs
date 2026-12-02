@@ -185,7 +185,8 @@ impl App {
         }
         bx -= 48.0;
         if !playing {
-            let tools: [(&str, Icon, bool); 4] = [
+            let tools: [(&str, Icon, bool); 5] = [
+                ("share", Icon::ArrowUp, self.editor.project.is_some()),
                 ("save", Icon::Save, self.editor.project.is_some()),
                 ("redo", Icon::Redo, self.editor.can_redo),
                 ("undo", Icon::Undo, self.editor.can_undo),
@@ -232,6 +233,7 @@ impl App {
             Some("save") => {
                 self.editor.save();
             }
+            Some("share") => self.share_from_editor(),
             Some("undo") => {
                 self.editor.undo();
             }

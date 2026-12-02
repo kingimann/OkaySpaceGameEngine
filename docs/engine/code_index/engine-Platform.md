@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 46 headers, 485 names.
+Back to the [code index](../code_index.md). 46 headers, 486 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -623,6 +623,7 @@ Back to the [code index](../code_index.md). 46 headers, 485 names.
 
 ## `engine/include/okay/Platform/Workshop.hpp`
 
-- `WorkshopItem` struct, line 30
-- `WorkshopReview` struct, line 52
-- `Workshop` class, line 60
+- `WorkshopKind` struct, line 32: The listing kinds (workshop_items.kind) in the Marketplace's order, with their words: one table for the launcher (which adds
+- `WorkshopItem` struct, line 46
+- `WorkshopReview` struct, line 68
+- `Workshop` class, line 76

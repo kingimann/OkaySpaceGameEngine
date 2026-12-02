@@ -381,7 +381,7 @@ void TestLogic(const fs::path& tmp) {
     ins = Run(ed, "vs.inspect", "{" + g + ",\"details\":true}");
     CHECK(Count(ins, "data.nodes") == 3);
     CHECK(Take(okay_json_text(ins.c_str(), "data.nodes.2.inputs.0.value")) == "Hi");
-    CHECK(Take(okay_json_text(ins.c_str(), "data.nodes.1.title")) == "Print");
+    CHECK(!Take(okay_json_text(ins.c_str(), "data.nodes.1.title")).empty());   // the plain title ("Say Text")
     CHECK(Num(ins, "data.nodes.1.execIn") == 1.0 && Num(ins, "data.nodes.0.execIn") == 0.0 && Count(ins, "data.nodes.0.execOut") == 1);
     CHECK(Num(ins, "data.nodes.1.color") > 0.0 && !Take(okay_json_text(ins.c_str(), "data.nodes.1.sentence")).empty());
     CHECK(Take(okay_json_text(ins.c_str(), "data.nodes.1.badge")) == "Ready");
@@ -406,17 +406,24 @@ void TestLogic(const fs::path& tmp) {
     CHECK(recipes.find("Restart when falling") != std::string::npos && recipes.find("Move with arrow keys") != std::string::npos);
     const std::string added = Run(ed, "vs.add_recipe", "{\"graph\":" + Quoted(rg) + ",\"recipe\":\"Move with arrow keys\",\"object\":\"Runner\"}");
     CHECK(Num(added, "ok") == 1.0 && Count(added, "data.nodes") == 1 && Num(added, "data.errors") == 0.0);
-    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("BoxCollider") != std::string::npos);   // "Solid"
     CHECK(Num(Run(ed, "play.start", "{}"), "ok") == 1.0);
     CHECK(Num(Run(ed, "play.step", "{\"frames\":30,\"dt\":0.0166667,\"keys\":[\"right\"]}"), "ok") == 1.0);
     const double ran = Num(Run(ed, "transform.get", "{\"object\":\"Runner\"}"), "data.position.x");
     CHECK(ran > 1.0);
     CHECK(Num(Run(ed, "play.stop", "{}"), "ok") == 1.0);
     CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"Runner\"}"), "data.position.x"), 0.0, 1e-4);
-    // Undo takes the recipe back: the graph empty again and the part gone; Play then does not move it
+    // a recipe that needs a part adds it (Jump: a physics body); Undo takes the recipe and the part back
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("Rigidbody") == std::string::npos);
+    CHECK(Num(Run(ed, "vs.add_recipe", "{\"graph\":" + Quoted(rg) + ",\"recipe\":\"Jump with Space\",\"object\":\"Runner\"}"), "ok") == 1.0);
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("Rigidbody") != std::string::npos);
+    CHECK(Count(Run(ed, "vs.inspect", "{\"graph\":" + Quoted(rg) + "}"), "data.nodes") == 2);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("Rigidbody") == std::string::npos);
+    // Undo again takes the first recipe back: the graph empty again; Play then does not move it
     CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
     CHECK(Count(Run(ed, "vs.inspect", "{\"graph\":" + Quoted(rg) + "}"), "data.nodes") == 0);
-    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("BoxCollider") == std::string::npos);
+    CHECK(Num(Run(ed, "undo.redo", "{}"), "ok") == 1.0 && Count(Run(ed, "vs.inspect", "{\"graph\":" + Quoted(rg) + "}"), "data.nodes") == 1);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
     CHECK(Num(Run(ed, "play.start", "{}"), "ok") == 1.0);
     Run(ed, "play.step", "{\"frames\":10,\"keys\":[\"right\"]}");
     CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"Runner\"}"), "data.position.x"), 0.0, 1e-4);

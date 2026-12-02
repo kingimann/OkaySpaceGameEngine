@@ -188,6 +188,14 @@ Result EditGraph(Call& c, EditorState& ed, bool create, const std::function<Resu
     fe.before = before;
     fe.after = after;
     ed.AttachUndoFiles({fe});
+    // The objects that run this file run the new text, in the same undo step (the scene keeps each graph's text too, so Undo
+    // puts both back, and Play runs what the file holds), as the Visual Script window's Save does (PublishOpenGraph).
+    const fs::path same = fs::weakly_canonical(fs::u8path(path), ec);
+    for (const auto& up : ed.scene().Objects())
+        for (okay::VisualScriptComponent* vc : up->GetComponents<okay::VisualScriptComponent>()) {
+            std::error_code e2;
+            if (!vc->Path().empty() && fs::weakly_canonical(fs::u8path(vc->Path()), e2) == same) vc->Reload();
+        }
     int errors = 0;
     r.data.Set("graph", Value::Str(path)).Set("changed", Value::Boolean(true));
     r.data.Set("issues", IssuesJson(after, ed.projectDir().empty() ? fs::u8path(path).parent_path().string() : ed.projectDir(), &errors));

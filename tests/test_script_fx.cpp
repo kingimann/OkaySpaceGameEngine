@@ -15,7 +15,7 @@ int main() {
         ps->playing = true;
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { emit(10); set_x(particles_alive()); particles_on(false); }"));
+            "function on_start() { emit(10); set_x(particles_alive()); particles_on(false); }"));
         scene.Start();
         CHECK_NEAR(go->transform->localPosition.x, 10.0f, 0.001f); // 10 emitted & alive
         CHECK(ps->playing == false);                               // particles_on(false)

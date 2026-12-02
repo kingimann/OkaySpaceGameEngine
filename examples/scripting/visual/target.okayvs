@@ -1,0 +1,12 @@
+# Target (visual script): counts the "ping" events the Player sends and turns a little at each one.
+node 1 OnEvent ping
+entry OnEvent:ping 1
+pos 1 40 40
+node 2 Const 1
+node 3 AddVar pings
+exec 1 0 3
+data 3 0 2 0
+node 4 Rotate
+default 4 0 15
+exec 3 0 4
+decl pings Number object 0

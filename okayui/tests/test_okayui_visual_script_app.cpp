@@ -130,6 +130,7 @@ int main() {
         CHECK(bx1 > bx0 && by1 > by0);
 
         // ---- the Add Block list: a click on empty canvas, Space, type, Enter ----
+        app.FinishWork();   // the block library is built over the first frames (with its bar): the picture is of the whole list
         float ex = 0, ey = 0;
         CHECK(EmptySpot(app, app.Active().g, 40, 90, W * 0.6f, H - 80, ex, ey));
         sim.Click(ex, ey, ui);
@@ -282,7 +283,7 @@ int main() {
         sim.Frames(2, ui);
 
         // ---- the OkayScript text, a breakpoint and the paused debugger's keys ----
-        CHECK(app.OkayScriptText().find("Debug.Log(\"Ready!") != std::string::npos);   // the starter's Print
+        CHECK(app.OkayScriptText().find("Okay.log(\"Ready!") != std::string::npos);   // the starter's Print
 
         app.Active().sel = {print}; app.Active().selected = print;
         CHECK(app.ToggleBreakpoint());

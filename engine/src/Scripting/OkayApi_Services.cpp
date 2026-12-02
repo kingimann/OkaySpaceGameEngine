@@ -1,0 +1,447 @@
+// OkayEngine script API bodies: Events, Store, Scripts, Timer, Net, Scenes, Save, Inventory (docs/scripting/okay_api.md).
+// These are the services scripts in different languages share: they go through the engine (IScriptVM for scripts,
+// VisualScriptComponent for graphs, the scene's Scheduler, Net), so every language reaches the same ones.
+// Written for this engine from its own classes; no other engine's code.
+#include "OkayApiInternal.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Components/BuildMode.hpp"
+#include "okay/Components/Crafting.hpp"
+#include "okay/Components/Inventory.hpp"
+#include "okay/Components/ScriptComponent.hpp"
+#include "okay/Components/VisualScriptComponent.hpp"
+#include "okay/Core/Log.hpp"
+#include "okay/Core/Prefs.hpp"
+#include "okay/Core/SaveData.hpp"
+#include "okay/Core/SaveGame.hpp"
+#include "okay/Core/ScriptPaths.hpp"
+#include "okay/Net/Net.hpp"
+#include "okay/Net/NetworkManager.hpp"
+#include "okay/Testing/ObjectPath.hpp"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <unordered_map>
+
+namespace okay {
+
+namespace okayapi {
+
+namespace {
+using Store = std::map<std::string, V>;
+Store& ProgramStore() { static Store s; return s; }
+Store* SceneStore(Scene* scene, bool make) {
+    if (!scene) return &ProgramStore();
+    std::shared_ptr<void>& slot = scene->ScriptStoreSlot();
+    if (!slot) {
+        if (!make) return nullptr;
+        slot = std::make_shared<Store>();
+    }
+    return static_cast<Store*>(slot.get());
+}
+
+struct Listener { std::uint64_t object; std::string handler; };
+std::unordered_map<std::string, std::vector<Listener>>& Listeners() { static std::unordered_map<std::string, std::vector<Listener>> l; return l; }
+
+struct TimerRec { std::uint64_t owner; Scheduler::Handle handle; };
+std::unordered_map<int, TimerRec>& Timers() { static std::unordered_map<int, TimerRec> t; return t; }
+int g_nextTimer = 1;
+
+GameObject* Me(GameObject* self, const V& v) { return NeedObject(self, v, self, "object"); }
+
+// Call `handler(args)` on the object with this instance id, if it is still there.
+void CallById(std::uint64_t id, const std::string& handler, const std::vector<V>& args) {
+    if (GameObject* g = GameObject::FromInstanceId(id)) CallOnObject(g, handler, args);
+}
+
+int Schedule(GameObject* owner, float seconds, bool repeat, std::function<void()> fn) {
+    if (!owner) throw ScriptApiError("a timer needs an object to belong to");
+    Scene* s = owner->scene();
+    if (!s) throw ScriptApiError("a timer needs its object to be in a scene");
+    if (!std::isfinite(seconds) || seconds < 0.0f) throw ScriptApiError("a timer's seconds must be 0 or more");
+    if (repeat && seconds <= 0.0f) throw ScriptApiError("a repeating timer needs more than 0 seconds");
+    Scheduler::Options o;
+    o.object = owner;
+    o.tag = "okay-api";
+    const int id = g_nextTimer++;
+    auto wrapped = [fn = std::move(fn), id, repeat] {
+        if (!repeat) Timers().erase(id);
+        fn();
+    };
+    Scheduler::Handle h = repeat ? s->scheduler().InvokeRepeating(seconds, wrapped, -1, o) : s->scheduler().Invoke(seconds, wrapped, o);
+    if (h == Scheduler::InvalidHandle) return 0;
+    Timers()[id] = {owner->InstanceId(), h};
+    return id;
+}
+
+std::string PayloadText(const V& v) { return v.AsString(); }
+}
+
+int CallOnObject(GameObject* target, const std::string& function, const std::vector<V>& args, V* result, GameObject* sender) {
+    if (!target || function.empty()) return 0;
+    int ran = 0;
+    const std::uint64_t id = target->InstanceId();
+    // Copy the lists: a handler may add or remove components.
+    std::vector<ScriptComponent*> scripts = target->GetComponents<ScriptComponent>();
+    for (ScriptComponent* sc : scripts) {
+        if (!GameObject::FromInstanceId(id)) break;
+        IScriptVM* vm = sc ? sc->VM() : nullptr;
+        if (!vm || !vm->HasEvent(function)) continue;
+        std::string err;
+        V r = vm->CallEventArgs(function, args, &err);
+        if (!err.empty()) Log::Error("Script on '", target->name, "', ", function, ": ", err);
+        if (result && ran == 0) *result = r;
+        ++ran;
+    }
+    std::vector<VisualScriptComponent*> graphs = target->GetComponents<VisualScriptComponent>();
+    std::string key = function;
+    for (char& c : key) if (c == ' ' || c == '\t') c = '_';
+    for (VisualScriptComponent* vc : graphs) {
+        if (!GameObject::FromInstanceId(id)) break;
+        if (!vc || !vc->Graph() || vc->Graph()->Entries("OnEvent:" + key).empty()) continue;
+        vc->SendEvent(function, args.empty() ? V() : args[0], sender);
+        ++ran;
+    }
+    return ran;
+}
+
+bool ObjectHasFunction(GameObject* target, const std::string& function) {
+    if (!target) return false;
+    for (ScriptComponent* sc : target->GetComponents<ScriptComponent>())
+        if (sc && sc->VM() && sc->VM()->HasEvent(function)) return true;
+    return false;
+}
+
+int After(GameObject* owner, float seconds, std::function<void()> fn) { return Schedule(owner, seconds, false, std::move(fn)); }
+int Every(GameObject* owner, float seconds, std::function<void()> fn) { return Schedule(owner, seconds, true, std::move(fn)); }
+
+bool CancelTimer(int timer) {
+    auto it = Timers().find(timer);
+    if (it == Timers().end()) return false;
+    const TimerRec rec = it->second;
+    Timers().erase(it);
+    GameObject* owner = GameObject::FromInstanceId(rec.owner);
+    return owner && owner->scene() && owner->scene()->scheduler().Cancel(rec.handle);
+}
+
+float TimerRemaining(int timer) {
+    auto it = Timers().find(timer);
+    if (it == Timers().end()) return -1.0f;
+    GameObject* owner = GameObject::FromInstanceId(it->second.owner);
+    if (!owner || !owner->scene()) return -1.0f;
+    return owner->scene()->scheduler().Remaining(it->second.handle);
+}
+
+int Announce(const std::string& event, const V& payload) {
+    auto it = Listeners().find(event);
+    if (it == Listeners().end()) return 0;
+    // Drop listeners whose object is gone, then call the rest (a copy: a handler may listen or ignore).
+    auto& list = it->second;
+    list.erase(std::remove_if(list.begin(), list.end(), [](const Listener& l) { return !GameObject::FromInstanceId(l.object); }),
+               list.end());
+    const std::vector<Listener> now = list;
+    int heard = 0;
+    for (const Listener& l : now)
+        if (GameObject* g = GameObject::FromInstanceId(l.object)) heard += CallOnObject(g, l.handler, {payload}) > 0 ? 1 : 0;
+    return heard;
+}
+
+void StoreSet(Scene* scene, const std::string& key, const V& v) { (*SceneStore(scene, true))[key] = v; }
+V StoreGet(Scene* scene, const std::string& key, const V& fallback) {
+    Store* s = SceneStore(scene, false);
+    if (!s) return fallback;
+    auto it = s->find(key);
+    return it == s->end() ? fallback : it->second;
+}
+bool StoreHas(Scene* scene, const std::string& key) { Store* s = SceneStore(scene, false); return s && s->count(key); }
+void StoreErase(Scene* scene, const std::string& key) { if (Store* s = SceneStore(scene, false)) s->erase(key); }
+
+void ResetServices() {
+    ProgramStore().clear();
+    Listeners().clear();
+    Timers().clear();
+}
+
+// ---- Events ----
+V EventsSend(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    return V((float)CallOnObject(g, a[0].AsString(), {a[1]}, nullptr, self));
+}
+V EventsSendAll(GameObject* self, Args& a) {
+    Scene& s = NeedScene(self);
+    std::vector<std::uint64_t> ids;
+    for (const auto& o : s.Objects()) if (o && o->ActiveInHierarchy()) ids.push_back(o->InstanceId());
+    int ran = 0;
+    const std::string fn = a[0].AsString();
+    for (std::uint64_t id : ids)
+        if (GameObject* g = GameObject::FromInstanceId(id)) ran += CallOnObject(g, fn, {a[1]}, nullptr, self);
+    return V((float)ran);
+}
+V EventsListen(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    auto& list = Listeners()[a[0].AsString()];
+    const std::string handler = a[1].AsString();
+    for (const Listener& l : list) if (l.object == g->InstanceId() && l.handler == handler) return V();
+    list.push_back({g->InstanceId(), handler});
+    return V();
+}
+V EventsIgnore(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    auto it = Listeners().find(a[0].AsString());
+    if (it == Listeners().end()) return V();
+    const std::string handler = a[1].AsString();
+    auto& list = it->second;
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [&](const Listener& l) { return l.object == g->InstanceId() && l.handler == handler; }),
+               list.end());
+    return V();
+}
+V EventsAnnounce(GameObject*, Args& a) { return V((float)Announce(a[0].AsString(), a[1])); }
+
+// ---- Store ----
+V StoreSet(GameObject* self, Args& a) { StoreSet(&NeedScene(self), a[0].AsString(), a[1]); return V(); }
+V StoreGet(GameObject* self, Args& a) { return StoreGet(&NeedScene(self), a[0].AsString(), a[1]); }
+V StoreHas(GameObject* self, Args& a) { return V(StoreHas(&NeedScene(self), a[0].AsString())); }
+V StoreErase(GameObject* self, Args& a) { StoreErase(&NeedScene(self), a[0].AsString()); return V(); }
+V StoreSetGlobal(GameObject*, Args& a) { StoreSet(nullptr, a[0].AsString(), a[1]); return V(); }
+V StoreGetGlobal(GameObject*, Args& a) { return StoreGet(nullptr, a[0].AsString(), a[1]); }
+V StoreHasGlobal(GameObject*, Args& a) { return V(StoreHas(nullptr, a[0].AsString())); }
+
+// ---- Scripts ----
+V ScriptsCall(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    const std::string fn = a[0].AsString();
+    if (!ObjectHasFunction(g, fn)) throw ScriptApiError("no script on '" + g->name + "' has a function called '" + fn + "'");
+    V r;
+    for (ScriptComponent* sc : g->GetComponents<ScriptComponent>()) {
+        if (!sc->VM() || !sc->VM()->HasEvent(fn)) continue;
+        std::string err;
+        r = sc->VM()->CallEventArgs(fn, {a[1]}, &err);
+        if (!err.empty()) throw ScriptApiError(fn + " on '" + g->name + "' failed: " + err);
+        break;
+    }
+    return r;
+}
+V ScriptsHas(GameObject* self, Args& a) { return V(ObjectHasFunction(Me(self, a[1]), a[0].AsString())); }
+V ScriptsGet(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    const std::string name = a[0].AsString();
+    for (ScriptComponent* sc : g->GetComponents<ScriptComponent>()) {
+        if (!sc->VM()) continue;
+        const std::vector<std::string> names = sc->VM()->GlobalNames();
+        if (names.empty() || std::find(names.begin(), names.end(), name) != names.end()) return sc->VM()->GetGlobal(name);
+    }
+    throw ScriptApiError("no script on '" + g->name + "' has a setting called '" + name + "'");
+}
+V ScriptsSet(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    const std::string name = a[0].AsString();
+    for (ScriptComponent* sc : g->GetComponents<ScriptComponent>()) {
+        if (!sc->VM()) continue;
+        const std::vector<std::string> names = sc->VM()->GlobalNames();
+        if (names.empty() || std::find(names.begin(), names.end(), name) != names.end()) { sc->VM()->SetGlobal(name, a[1]); return V(); }
+    }
+    throw ScriptApiError("no script on '" + g->name + "' has a setting called '" + name + "'");
+}
+
+// ---- Timer ----
+V TimerAfter(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    const std::uint64_t id = g->InstanceId();
+    const std::string h = a[1].AsString();
+    return V((float)Schedule(g, a[0].AsFloat(), false, [id, h] { CallById(id, h, {}); }));
+}
+V TimerEvery(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    const std::uint64_t id = g->InstanceId();
+    const std::string h = a[1].AsString();
+    return V((float)Schedule(g, a[0].AsFloat(), true, [id, h] { CallById(id, h, {}); }));
+}
+V TimerCancel(GameObject*, Args& a) { return V(CancelTimer(IntArg(a[0]))); }
+V TimerRemaining(GameObject*, Args& a) { return V(TimerRemaining(IntArg(a[0]))); }
+
+// ---- Net ----
+namespace {
+const char* kCallEvent = "__okay_call";
+// The receiving side of call_everywhere: "path\nfunction\npayload" -> run it on the object with that path.
+void EnsureCallRelay() {
+    static NetworkManager* relayedOn = nullptr;
+    NetworkManager* m = Net::Manager();
+    if (!m || m == relayedOn) return;
+    relayedOn = m;
+    Net::On(kCallEvent, [](std::uint32_t, const std::string& data) {
+        const std::size_t a = data.find('\n'), b = a == std::string::npos ? a : data.find('\n', a + 1);
+        if (b == std::string::npos) return;
+        NetworkManager* nm = Net::Manager();
+        Scene* s = nm && nm->gameObject ? nm->gameObject->scene() : nullptr;
+        if (!s) return;
+        GameObject* g = s->FindByPath(data.substr(0, a));
+        if (g) CallOnObject(g, data.substr(a + 1, b - a - 1), {V(data.substr(b + 1))});
+    });
+}
+}
+V NetHost(GameObject*, Args& a) {
+    const int port = IntArg(a[0]);
+    if (port < 0 || port > 65535) throw ScriptApiError("a port is a number from 1 to 65535 (0 = the default)");
+    const bool ok = port == 0 ? Net::Host() : Net::Host((std::uint16_t)port);
+    if (ok) EnsureCallRelay();
+    return V(ok);
+}
+V NetJoin(GameObject*, Args& a) { const bool ok = Net::Join(a[0].AsString()); if (ok) EnsureCallRelay(); return V(ok); }
+V NetLeave(GameObject*, Args&) { Net::Leave(); return V(); }
+V NetIsHost(GameObject*, Args&) { return V(Net::IsHost()); }
+V NetConnected(GameObject*, Args&) { return V(Net::IsConnected()); }
+V NetMyId(GameObject*, Args&) { return V((float)Net::MyId()); }
+V NetPlayerCount(GameObject*, Args&) { return V((float)Net::Players().size()); }
+V NetSend(GameObject*, Args& a) { return V(Net::Send(a[0].AsString(), PayloadText(a[1]))); }
+V NetSendTo(GameObject*, Args& a) {
+    const int p = IntArg(a[0]);
+    if (p < 0) throw ScriptApiError("a player number is 0 or more");
+    return V(Net::SendTo((std::uint32_t)p, a[1].AsString(), PayloadText(a[2])));
+}
+V NetListen(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    if (!Net::Manager()) throw ScriptApiError("there's no network game (call Okay.Net.host or Okay.Net.join, or add a NetworkManager)");
+    EnsureCallRelay();
+    const std::uint64_t id = g->InstanceId();
+    const std::string handler = a[1].AsString();
+    return V((float)Net::On(a[0].AsString(), [id, handler](std::uint32_t from, const std::string& data) {
+        CallById(id, handler, {V(data), V((float)from)});
+    }));
+}
+V NetCallEverywhere(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    const std::string fn = a[0].AsString();
+    if (fn.find('\n') != std::string::npos) throw ScriptApiError("a function name can't have a line break");
+    CallOnObject(g, fn, {a[1]});
+    if (!Net::Manager()) return V(false);
+    EnsureCallRelay();
+    return V(Net::Send(kCallEvent, testing::ObjectPath(g) + "\n" + fn + "\n" + PayloadText(a[1])));
+}
+V NetSetShared(GameObject*, Args& a) { Net::SetVar(a[0].AsString(), a[1].AsString()); return V(); }
+V NetShared(GameObject*, Args& a) { return V(Net::GetVar(a[0].AsString())); }
+V NetSpawn(GameObject*, Args& a) {
+    const std::string prefab = a[0].AsString();
+    if (!ScriptAssetPathOk(prefab, "Okay.Net.spawn")) throw ScriptApiError("'" + prefab + "' is not a file inside the game");
+    return Obj(Net::Spawn(prefab, a[1].AsVec3()));
+}
+V NetPing(GameObject*, Args&) { return V(Net::Ping()); }
+
+// ---- Scenes ----
+namespace {
+std::string ScenePath(const V& v, const char* api) {
+    const std::string p = v.AsString();
+    if (!ScriptAssetPathOk(p, api)) throw ScriptApiError("'" + p + "' is not a scene file inside the game");
+    return SceneSerializer::GameFile(p);
+}
+int BeginLoad(GameObject* self, const std::string& path, bool additive, const Vec3& offset, const std::string& handler,
+              GameObject* target) {
+    Scene& s = NeedScene(self);
+    Scene::AsyncLoadOptions o;
+    o.additive = additive;
+    o.offset = offset;
+    if (!handler.empty()) {
+        const std::uint64_t id = target ? target->InstanceId() : 0;
+        o.onDone = [id, handler](bool ok) { CallById(id, handler, {V(ok)}); };
+    }
+    return s.BeginAsyncLoad(path, std::move(o));
+}
+}
+V ScenesName(GameObject* self, Args&) { return V(NeedScene(self).Name()); }
+V ScenesLoad(GameObject* self, Args& a) { NeedScene(self).RequestLoad(ScenePath(a[0], "Okay.Scenes.load")); return V(); }
+V ScenesLoadOverTime(GameObject* self, Args& a) {
+    return V((float)BeginLoad(self, ScenePath(a[0], "Okay.Scenes.load_over_time"), false, Vec3::Zero, a[1].AsString(),
+                              ObjectArg(self, a[2], self)));
+}
+V ScenesAdd(GameObject* self, Args& a) {
+    return V((float)BeginLoad(self, ScenePath(a[0], "Okay.Scenes.add"), true, a[1].AsVec3(), a[2].AsString(),
+                              ObjectArg(self, a[3], self)));
+}
+V ScenesUnload(GameObject* self, Args& a) { return V(NeedScene(self).UnloadAdditive(IntArg(a[0]))); }
+V ScenesProgress(GameObject* self, Args& a) { return V(NeedScene(self).LoadProgress(IntArg(a[0]))); }
+V ScenesIsLoaded(GameObject* self, Args& a) { return V(NeedScene(self).IsLoaded(IntArg(a[0]))); }
+V ScenesObjectCount(GameObject* self, Args&) { return V((float)NeedScene(self).Objects().size()); }
+
+// ---- Save ----
+namespace {
+std::string SlotOf(const V& v) {
+    const std::string s = v.AsString();
+    if (!ScriptPathOk(s, "Okay.Save")) throw ScriptApiError("'" + s + "' can't be a save slot name");
+    return s;
+}
+}
+V SaveSave(GameObject* self, Args& a) {
+    std::string err;
+    const bool ok = SaveGame::Save(NeedScene(self), SlotOf(a[0]), a[1].AsString(), &err);
+    if (!ok) Log::Warning("[script] save to slot '", a[0].AsString(), "' failed: ", err);
+    return V(ok);
+}
+V SaveLoad(GameObject* self, Args& a) {
+    std::string err;
+    const bool ok = SaveGame::Load(NeedScene(self), SlotOf(a[0]), &err);
+    if (!ok) Log::Warning("[script] load of slot '", a[0].AsString(), "' failed: ", err);
+    return V(ok);
+}
+V SaveExists(GameObject*, Args& a) { return V(SaveGame::Exists(SlotOf(a[0]))); }
+V SaveErase(GameObject*, Args& a) { return V(SaveGame::Delete(SlotOf(a[0]))); }
+V SaveLabel(GameObject*, Args& a) { return V(SaveGame::Info(SlotOf(a[0])).label); }
+V SavePlayTime(GameObject*, Args&) { return V(SaveGame::PlayTime()); }
+V SaveSetSetting(GameObject*, Args& a) {
+    const std::string k = a[0].AsString();
+    const V& v = a[1];
+    if (v.IsBool()) Prefs::SetBool(k, v.AsBool());
+    else if (v.IsNumber()) Prefs::SetFloat(k, v.AsFloat());
+    else if (v.IsVec3()) Prefs::SetVec3(k, v.AsVec3());
+    else Prefs::SetString(k, v.AsString());
+    return V();
+}
+V SaveSetting(GameObject*, Args& a) {
+    const std::string k = a[0].AsString();
+    const V& fb = a[1];
+    if (!Prefs::Has(k)) return fb;
+    if (fb.IsBool()) return V(Prefs::GetBool(k, fb.AsBool()));
+    if (fb.IsVec3()) return V(Prefs::GetVec3(k, fb.AsVec3()));
+    if (fb.IsNumber() && !(fb.AsFloat() == 0.0f && Prefs::GetString(k).find_first_not_of("-+.0123456789eE") != std::string::npos))
+        return V(Prefs::GetFloat(k, fb.AsFloat()));
+    return V(Prefs::GetString(k));
+}
+V SaveWriteSettings(GameObject*, Args&) { return V(Prefs::Save(Save::Resolve("game.okayprefs"))); }
+
+// ---- Inventory, crafting, building ----
+V InventoryAdd(GameObject* self, Args& a) {
+    const int n = IntArg(a[1]);
+    if (n <= 0) throw ScriptApiError("add at least 1 item");
+    return V(Need<Inventory>(Me(self, a[2]), "Inventory").Add(a[0].AsString(), n));
+}
+V InventoryTake(GameObject* self, Args& a) {
+    const int n = IntArg(a[1]);
+    if (n <= 0) throw ScriptApiError("take at least 1 item");
+    return V(Need<Inventory>(Me(self, a[2]), "Inventory").Remove(a[0].AsString(), n));
+}
+V InventoryCount(GameObject* self, Args& a) { return V((float)Need<Inventory>(Me(self, a[1]), "Inventory").Count(a[0].AsString())); }
+V InventoryIsFull(GameObject* self, Args& a) { return V(Need<Inventory>(Me(self, a[0]), "Inventory").IsFull()); }
+V InventoryEmptyOut(GameObject* self, Args& a) { Need<Inventory>(Me(self, a[0]), "Inventory").Clear(); return V(); }
+V InventoryCraft(GameObject* self, Args& a) {
+    const int n = IntArg(a[1]);
+    if (n <= 0) throw ScriptApiError("craft at least once");
+    return V(Need<Crafting>(Me(self, a[2]), "Crafting").Craft(a[0].AsString(), n));
+}
+V InventoryCanCraft(GameObject* self, Args& a) { return V(Need<Crafting>(Me(self, a[1]), "Crafting").CanCraft(a[0].AsString())); }
+V InventorySetBuilding(GameObject* self, Args& a) { Need<BuildMode>(Me(self, a[1]), "BuildMode").SetActive(a[0].AsBool()); return V(); }
+V InventoryIsBuilding(GameObject* self, Args& a) { return V(Need<BuildMode>(Me(self, a[0]), "BuildMode").Active()); }
+V InventoryAddBuildPiece(GameObject* self, Args& a) {
+    const std::string prefab = a[1].AsString();
+    if (!ScriptAssetPathOk(prefab, "Okay.Inventory.add_build_piece")) throw ScriptApiError("'" + prefab + "' is not a file inside the game");
+    return V((float)Need<BuildMode>(Me(self, a[2]), "BuildMode").AddToPalette(a[0].AsString(), prefab));
+}
+V InventoryChooseBuildPiece(GameObject* self, Args& a) { Need<BuildMode>(Me(self, a[1]), "BuildMode").SelectSlot(IntArg(a[0])); return V(); }
+V InventoryBuildAt(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    BuildMode& b = Need<BuildMode>(g, "BuildMode");
+    Scene* s = g->scene();
+    if (!s) throw ScriptApiError("'" + g->name + "' is not in a scene");
+    return Obj(b.PlaceAt(*s, a[0].AsVec3(), a[1].AsVec3()));
+}
+
+} // namespace okayapi
+
+} // namespace okay

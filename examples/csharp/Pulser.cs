@@ -1,35 +1,37 @@
-using UnityEngine;
-using System.Collections;
+using Okay;
 using System.Collections.Generic;
 
-// Pulser: IEnumerator Start() is a coroutine. Every second it changes the cube's size and says so in the Console.
-public class Pulser : MonoBehaviour
+// Pulser: every `interval` seconds it changes the cube's size and says so in the Console.
+// Okay.Timer.Every runs a method again and again on the scene's clock, until the object is removed.
+public class Pulser : Script
 {
-    [Tooltip("Seconds between steps")]
+    // setting range=0.1..5 unit="s" tip="Seconds between steps"
     public float interval = 1f;
 
-    private List<float> sizes = new List<float> { 1f, 1.5f, 2f, 1.5f };
-    private Dictionary<string, int> counts = new Dictionary<string, int>();
-    private int step;
+    List<float> sizes = new List<float> { 1f, 1.5f, 2f, 1.5f };
+    Dictionary<string, int> counts = new Dictionary<string, int>();
+    int step;
 
-    IEnumerator Start()
+    void OnStart()
     {
-        while (true)
+        Pulse();
+        Okay.Timer.Every(interval, Pulse);
+    }
+
+    void Pulse()
+    {
+        float size = sizes[step % sizes.Count];
+        Okay.Transform.SetScale(new Vector3(size, size, size));
+        string word;
+        switch (step % 4)
         {
-            float size = sizes[step % sizes.Count];
-            transform.localScale = Vector3.one * size;
-            string word;
-            switch (step % 4)
-            {
-                case 0: word = "small"; break;
-                case 2: word = "big"; break;
-                default: word = "middle"; break;
-            }
-            if (!counts.ContainsKey(word)) counts[word] = 0;
-            counts[word] += 1;
-            Debug.Log($"Pulser step {step}: {word} ({size:F1}), {counts[word]} times so far");
-            step++;
-            yield return new WaitForSeconds(interval);
+            case 0: word = "small"; break;
+            case 2: word = "big"; break;
+            default: word = "middle"; break;
         }
+        if (!counts.ContainsKey(word)) counts[word] = 0;
+        counts[word] += 1;
+        Okay.Log($"Pulser step {step}: {word} ({size:F1}), {counts[word]} times so far");
+        step++;
     }
 }

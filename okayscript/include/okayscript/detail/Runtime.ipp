@@ -9,6 +9,7 @@ namespace okayscript {
 
 namespace detail {
 template <class V> V Arith(Tok op, const V& a, const V& b);   // Eval.ipp
+template <class V> bool SameListener(const V& a, const V& b);   // below (events)
 // The error names the function only when it is raised: building that text on every call cost a heap allocation.
 /// The memory meter went over the run's limit (RunBudgets).
 [[noreturn]] inline void MemoryOver(const RunBudgets& b) {
@@ -482,7 +483,7 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
             auto mp = inst.AsMap();
             auto it = mp->find(method);
             V fv = it == mp->end() ? V{} : it->second;
-            if (IsLambda(fv)) return CallLambda(fv, args);
+            if (detail::IsCallableValue(fv)) return CallValue(fv, args);   // a lambda or an event kept in a field
         }
         throw RuntimeError(c->name + " has no method '" + method + "'", 0);
     }
@@ -581,7 +582,52 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
     }
     return false;
 }
+template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& type) {
+    if (detail::IsClassInstance(v)) {
+        for (const UserClass* c = ClassOf(v); c; c = BaseOf(*c)) if (c->name == type) return true;
+        return type == "object";
+    }
+    if (type == "null") return IsNullish(v) && !v.IsBool();
+    if (type == "number" || type == "float" || type == "double") return v.IsNumber();
+    if (type == "int" || type == "long") {
+        if (detail::IntOf(v)) return true;
+        if (!v.IsNumber()) return false;
+        const float f = v.AsFloat();
+        return f == std::floor(f);
+    }
+    if (type == "string" || type == "text") return v.IsString();
+    if (type == "bool") return v.IsBool();
+    if (type == "vector" || type == "Vector3" || type == "Vector2") return v.IsVec3();
+    if (type == "function") return IsLambda(v) || detail::IsCallableValue(v);
+    if (type == "event") { auto m = v.AsMap(); return m && m->count("__event"); }
+    if (type == "list" || type == "List" || type == "array") return v.IsArray();
+    if (type == "map" || type == "Dictionary") {
+        auto m = v.AsMap();
+        return m && !m->count("__lambda") && !m->count("__fn") && !m->count("__event") && !m->count("__gen");
+    }
+    if (type == "generator") return GeneratorOf(v) != nullptr;
+    if (type == "object") return v.IsObject();
+    if (!FindClass(type))
+        throw RuntimeError("'is " + type + "': there is no class or kind of value named " + type +
+                           " (kinds: number, int, string, bool, list, map, function, event, vector, null)", 0);
+    return false;
+}
 template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b) {
+    if (op == Tok::Is) return V{IsType(a, b.AsString())};
+    // An object's own event (`obj.Died += f` / `-= f`): its listener list changes and the event stays itself.
+    if ((op == Tok::Plus || op == Tok::Minus) && detail::IsCallableValue(b))
+        if (auto m = a.AsMap()) {
+            auto subs = m->find("__subs");
+            if (subs != m->end() && m->count("__event")) {
+                auto list = subs->second.AsArray();
+                if (list) {
+                    if (op == Tok::Plus) list->push_back(b);
+                    else for (auto it = list->begin(); it != list->end(); ++it)
+                        if (detail::SameListener(*it, b)) { list->erase(it); break; }
+                }
+                return a;
+            }
+        }
     if (!classes.empty() && (detail::IsClassInstance(a) || detail::IsClassInstance(b))) {
         V out;
         if (ClassOperator(op, a, b, out)) return out;
@@ -767,8 +813,9 @@ V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t arg
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
     const Chunk& code = CodeFor(fn.params, fn.body, fn.code);
     detail::Frame<V> frame(code);   // the locals: slots, not a scope map
-    const int callerLine = curLine;
+    const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
+    scopes.back().fnName = &fn.name; scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) { scopes.back().env = V::MakeMap(); scopes.back().boxed = &code.boxNames; }
     BumpVars();
@@ -799,13 +846,13 @@ V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t arg
     }
     BumpVars();   // the parameters are new names in this scope
     if (code.generator) {   // a `yield value` in it: the call makes a generator, the body runs as it is asked
-        curLine = callerLine;
+        curLine = callerLine; curCol = callerCol;
         return MakeGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
     }
     V ret;
     // A stray break/continue (no loop around it) ends the function, like return.
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
-    curLine = callerLine;
+    curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) return CoerceToKind<V>(fn.returnKind, ret, what());
     return ret;
 }
@@ -864,6 +911,11 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         if (HasMethod(name)) return CallMethod(self, name, args, false);   // inside a method, its class's own first
         auto f = functions.find(name);
         if (f != functions.end()) return Invoke(*f->second, args, names);
+        if (!selfClass.empty() && name.find('.') == std::string::npos && detail::IsClassInstance(self) && SelfField(name)) {
+            // inside a method: a field holding a lambda or the object's own event (`Died(name)`)
+            auto it = self.AsMap()->find(name);
+            if (it != self.AsMap()->end() && detail::IsCallableValue(it->second)) { const V fv = it->second; return CallValue(fv, args, names); }
+        }
 
         // `name.Method(...)` on a variable: s.ToUpper(), xs.Add(3), m.ContainsKey("a").
         const auto dot = name.rfind('.');
@@ -888,8 +940,21 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             }
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
+            if (ok && !obj.IsObject() && base.find('.') == std::string::npos && Has(base)) {   // a script variable
+                V hostOut;
+                if (hooks && hooks->CallUnknown(*this, name, args, hostOut)) return hostOut;
+                throw RuntimeError("'" + method + "' isn't a method of " + base + " (" + detail::ValueKindName(obj) + ")", line);
+            }
         }
-        if (Has(name) && IsLambda(Get(name))) return CallLambda(Get(name), args, names);   // Action f = () => ...; f();
+        if (Has(name)) {   // Action f = () => ...; f(); a local function; an event (`event Hit` ... Hit(3))
+            const V held = Get(name);
+            if (IsLambda(held)) return CallLambda(held, args, names);
+            if (detail::IsCallableValue(held)) return CallValue(held, args, names);
+            V out;
+            if (!(hooks && hooks->CallUnknown(*this, name, args, out)))
+                throw RuntimeError("'" + name + "' is " + detail::ValueKindName(held) + ", not a function, so it can't be called", line);
+            return out;
+        }
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
         throw RuntimeError("call to undefined function '" + name + "'", line);
@@ -905,7 +970,7 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
     auto lb = lambdas.find(detail::SafeInt(it->second.AsFloat()));
     if (lb == lambdas.end()) throw RuntimeError("lambda is no longer available", 0);
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a lambda"); });
-    const int callerLine = curLine;
+    const int callerLine = curLine, callerCol = curCol;
     const std::shared_ptr<const LambdaProto> proto = lb->second;   // kept alive while it runs
     const auto& ps = proto->params;
     std::vector<char> present;
@@ -915,6 +980,8 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
     detail::Frame<V> frame(code);
     V closure = ClosureOf(f);   // the box of the code it was made in (closures)
     scopes.push_back(Env{});
+    { static const std::string kLambda("lambda"); scopes.back().fnName = &kLambda; }
+    scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) {
         scopes.back().env = V::MakeMap();
@@ -932,12 +999,12 @@ template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& arg
         Define(ps[i], v);
     }
     if (code.generator) {
-        curLine = callerLine;
+        curLine = callerLine; curCol = callerCol;
         return MakeGenerator(proto->body, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
     }
     V ret;
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
-    curLine = callerLine;
+    curLine = callerLine; curCol = callerCol;
     return ret;
 }
 
@@ -951,6 +1018,19 @@ template <class V> V BasicRuntime<V>::CallValue(const V& fn, std::vector<V>& arg
         }
     }
     if (fn.IsString()) return Call(fn.AsString(), args, names);
+    if (auto m = fn.AsMap()) {   // an event (`event Hit`): calling it raises it
+        auto it = m->find("__event");
+        if (it != m->end()) {
+            auto own = m->find("__subs");
+            if (own != m->end() && own->second.AsArray()) {   // an object's own event: its listeners, in order
+                const std::vector<V> snap = *own->second.AsArray();
+                for (const V& fnv : snap) { std::vector<V> a = args; CallValue(fnv, a); }
+                return V{};
+            }
+            FireSubs(it->second.AsString(), args);
+            return V{};
+        }
+    }
     throw RuntimeError(std::string("not a function (") + detail::ValueKindName(fn) + ")", 0);
 }
 

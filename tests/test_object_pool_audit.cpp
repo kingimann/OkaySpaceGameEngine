@@ -269,14 +269,14 @@ void TestScriptCalls() {
     const std::string prefab = MakePrefab("test_pool_audit_bullet.okayprefab", [](GameObject& g) {
         g.AddComponent<SpriteRenderer>();
         auto* s = g.AddComponent<ScriptComponent>("okayscript");
-        s->LoadSource("var t = 0;\nfunction update(d) { t = t + d; if (t >= 0.25) { pool_release(); } }\n");
+        s->LoadSource("var t = 0;\nfunction on_update(d) { t = t + d; if (t >= 0.25) { pool_release(); } }\n");
     });
     Scene sc("s");
     GameObject* gun = sc.CreateGameObject("Gun");
     auto* gs = gun->AddComponent<ScriptComponent>("okayscript");
     const std::string src =
         "var fired = 0;\n"
-        "function update(d) { }\n"
+        "function on_update(d) { }\n"
         "function fire() { pool_get(\"" + prefab + "\", 1, 2, 3); fired = fired + 1; }\n"
         "function idle() { set(\"idle\", pool_idle(\"" + prefab + "\")); }\n"
         "function warm() { set(\"warm\", pool_prewarm(\"" + prefab + "\", 3)); }\n";
@@ -320,7 +320,7 @@ void TestScriptCalls() {
     // pool_release from an object that did not come from a pool destroys it.
     GameObject* loose = sc.CreateGameObject("Loose");
     auto* ls = loose->AddComponent<ScriptComponent>("okayscript");
-    CHECK(ls->LoadSource("function update(d) { pool_release(); }"));
+    CHECK(ls->LoadSource("function on_update(d) { pool_release(); }"));
     sc.Update(0.016f);
     sc.Update(0.016f);
     CHECK(sc.Find("Loose") == nullptr);

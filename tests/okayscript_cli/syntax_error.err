@@ -1,1 +1,1 @@
-syntax_error.okay:4: parse error: expected ')', got '{'
+syntax_error.okay:4:13: parse error: expected ')', got '{'

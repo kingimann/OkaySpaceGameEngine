@@ -372,7 +372,7 @@ int main() {
         auto* sc = read->AddComponent<ScriptComponent>("okayscript");
         std::string err;
         CHECK(sc->LoadSource(
-            "function update(dt) {\n"
+            "function on_update(dt) {\n"
             "  if (gesture(\"tap\")) set_text(\"tap\");\n"
             "  if (gesture(\"double tap\")) set_text(\"double\");\n"
             "  if (gesture(\"swipe up\")) set_text(swipe_direction());\n"

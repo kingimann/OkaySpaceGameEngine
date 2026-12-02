@@ -4,9 +4,9 @@
 >
 > **Status:** combined on 2026-11-20 from 2 older pages, one section each (listed below). Every fact was kept; text marked **Outdated** is kept for history.
 >
-> **Last checked:** 2026-11-29 (the "Standalone OkayScript" section against `okayscript/` and `tests/CMakeLists.txt`; the language guide text was not re-checked).
+> **Last checked:** 2026-11-30 (the C#-style layer replaced by the OkayEngine API: sections "The OkayEngine API" and "Hooks"); before that 2026-11-29 (the "Standalone OkayScript" section against `okayscript/` and `tests/CMakeLists.txt`; the language guide text was not re-checked).
 
-> Other script languages, each on our own interpreter: real C# (`.cs`, a MonoBehaviour class) in
+> Every language uses our own OkayEngine API: [okay_api.md](okay_api.md). Other script languages, each on our own interpreter: C# in
 > [csharp.md](csharp.md), Lua in [lua.md](lua.md), JavaScript in [javascript.md](javascript.md).
 
 ## Contents
@@ -40,8 +40,8 @@ The whole point is minimal code:
 
   ```c
   // start() runs once, update(dt) runs every frame — no 'function' keyword.
-  start()      { set_pos(0, 0) }
-  update(dt)   { if (key_down("space")) jump(8) }   // no braces for one line
+  on_start()      { set_pos(0, 0) }
+  on_update(dt)   { if (key_down("space")) jump(8) }   // no braces for one line
   ```
 
 - **Movement one-liners are dt-scaled for you** — you never write `* dt`.
@@ -52,163 +52,90 @@ Attach a `ScriptComponent` to a GameObject and the engine calls your `start()`
 and `update(dt)` (plus event handlers like `on_collision(other)`) as part of the
 normal scene lifecycle.
 
-### C#-style syntax
+### The OkayEngine API (since 2026-11-30)
 
-Scripts read like C#, and every piece of syntax does something. A script's
-fields and functions **are** the component: there is no class or base type to
-write. A new script starts empty, with just the two
-functions you almost always want:
+OkayScript calls the engine through **our own OkayEngine API**, the same one C#, Lua, JavaScript and visual
+scripts use: `Okay.<Area>.<name>(...)`. The full list of areas, names, hooks and the rules is in
+[okay_api.md](okay_api.md). The C#-style layer that copied another engine's script API (its base class, logging,
+clock, input, lifecycle and collision names, inspector attributes and coroutine waits) is gone: a script that still
+uses one of those names does not load, and the error says, with line and column, what to use instead:
 
-```csharp
+```
+line 3, column 5: 'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'
+```
+
+A new script starts with the two hooks almost every script wants:
+
+```c
 // Runs once, before the first frame.
-void Start()
+function on_start()
 {
 }
 
-// Runs every frame.
-void Update()
+// Runs every frame; dt is the seconds since the last frame.
+function on_update(dt)
 {
 }
 ```
 
-Fill them in as you go. A fuller example, with an Inspector field, movement
-from the keyboard and a coroutine:
+A fuller example, with a setting, movement from the keyboard, a timer and a message to another object:
 
-```csharp
-// Attach this script to an object. Its fields and functions are the component.
+```c
+// setting group="Movement" range=0..20 unit="m/s" tip="How fast the player walks"
+var speed = 5;
+var hops = 0;
 
-[Header("Movement")]
-public float speed = 5;        // public: shows in the Inspector
-public float hopHeight = 1;
-public int maxHops = 3;
-
-int hops = 0;                   // not public: only this script sees it
-
-void Start()
-{
-    Debug.Log($"{gameObject.name} is ready");
+function on_start() {
+    Okay.log("ready: " + Okay.Objects.name());
+    Okay.Timer.every(1, "tick");
 }
 
-void Update()
-{
-    float h = Input.GetAxis("Horizontal");
-    float v = Input.GetAxis("Vertical");
-    transform.position += new Vector3(h, v, 0) * speed * Time.deltaTime;
-
-    if (Input.GetKeyDown(KeyCode.Space) && hops < maxHops)
-    {
-        hops++;
-        StartCoroutine(Hop());
+function on_update(dt) {
+    if (Okay.Input.key_held("d")) Okay.Transform.move_by(vec3(speed * dt, 0, 0));
+    if (Okay.Input.key_pressed("space") && hops < 2) {
+        Okay.Physics.kick(vec3(0, 6, 0));
+        hops = hops + 1;
     }
 }
 
-IEnumerator Hop()
-{
-    transform.position += Vector3.up * hopHeight;
-    yield return new WaitForSeconds(0.25);
-    transform.position -= Vector3.up * hopHeight;
+function on_hit_begin(other) {
+    hops = 0;
+    if (Okay.Objects.has_tag("Coin", other)) {
+        Okay.Objects.remove(other);
+        Okay.Events.send("add_score", 1, "Score");   // runs add_score(1) on the Score object, in any language
+    }
 }
+
+function tick() { Okay.Store.set("seconds", Okay.Store.get("seconds", 0) + 1); }
 ```
 
-#### What each part does
+#### Hooks the engine calls
 
-| Syntax | What it does |
+| Hook | Runs |
 |---|---|
-| `public float speed = 5;` | `public` shows the field in the Inspector so it can be tuned per object. Fields without it are private to the script. `[SerializeField]` shows a non-public field too. |
-| `[Header("Movement")]`, `[Tooltip("...")]`, `[Range(0, 10)]` | A heading above the next fields, a hover tip, a slider in the Inspector. |
-| `int`, `float`, `bool`, `string` | Real types. An `int` drops the decimals (`int half = 7 / 2;` is 3). Putting the wrong kind of value in one (text in an `int`, a number in a `string`) is an error, shown in the editor as you type when it's a literal. `double`/`decimal` are floats; `long`/`short`/`byte`/... are ints. |
-| `var x = ...;` | A variable that can hold anything. Vector3, List, Dictionary and other types also hold anything of their kind. |
-| `const` / `readonly` | Can't change after it's set: assigning again is an error. |
-| `static int alive;` | One value shared by every object running this script (for example a count of all enemies). |
-| `void Hit(int dmg, int bonus = 2)` | Typed parameters convert their argument (`Hit(7.9)` gets 7). A parameter can have a default, and those come last: `Hit(5)` uses 2 for `bonus`. Call with names: `Hit(bonus: 4, dmg: 1)`. `int Score()` converts what it returns. A `void` function can't return a value. |
-| `IEnumerator Blink()` + `yield return ...` | A coroutine: runs across frames, pausing at each `yield`. Start it with `StartCoroutine(Blink())`. |
-| `enum State { Idle, Run }` | Named values: `State.Run`, `switch (state)`. |
+| `on_create()` | once, when the script is created in a running scene |
+| `on_start()` | once, before the first `on_update` |
+| `on_update(dt)` | every frame |
+| `on_step(dt)` | every physics step (50 a second) |
+| `on_after_update(dt)` | every frame after every `on_update` |
+| `on_switch_on()` / `on_switch_off()` | the object was switched on / off |
+| `on_remove()` | the object is being removed |
+| `on_hit_begin(other)` / `on_hit_continue(other)` / `on_hit_end(other)` | solid bodies touch, keep touching, part |
+| `on_overlap_begin(other)` / `on_overlap_continue(other)` / `on_overlap_end(other)` | an object comes into, stays in, leaves a trigger zone |
+| `on_pointer_enter()` / `on_pointer_leave()` / `on_pointer_over()` / `on_pointer_press()` / `on_pointer_release()` | the mouse pointer and this object |
+| `on_click()` | the object or its UI button was clicked |
 
-#### Functions the engine calls
+#### Routines (waiting inside a function)
 
-| Function | When |
-|---|---|
-| `Awake()`, `OnEnable()`, `Start()` | Once each, in that order, when the scene starts. |
-| `Update()` / `LateUpdate()` | Every frame (`Time.deltaTime` is the seconds since the last). |
-| `FixedUpdate()` | 50 times a second, however fast the game draws. |
-| `OnDisable()`, `OnDestroy()` | When the object is destroyed. |
-| `OnCollisionEnter/Stay/Exit(string other)`, `OnTriggerEnter/Stay/Exit(string other)` | Physics contacts, 2D and 3D. `other` is a reference to the exact object that was touched, even when several copies share its name (`other.name`, `other.CompareTag(..)`, `other.transform.position`, `other.GetComponent<Rigidbody>()`, `Destroy(other)`). |
-| `OnMouseDown/Up/Enter/Exit/Over()`, `OnClick()` | Pointer events on the object. |
+`start_routine(blink(0.2))` runs `blink` across frames; inside it `yield return wait_seconds(t)` waits (`wait_real_seconds`
+ignores the time scale), `yield return wait_until(() => ready)` / `wait_while(...)` wait for a condition and
+`yield return wait_frame()` waits one frame. `stop_routine(blink)` and `stop_all_routines()` stop them. For a plain
+delay or repeat, `Okay.Timer.after(seconds, "name")` and `Okay.Timer.every(seconds, "name")` are simpler.
 
-#### Syntax that does nothing
+#### Components
 
-Pasted C# still runs, but these have no effect, and the Script Editor marks
-each one with a warning saying what to delete:
-
-- `using X;` and `namespace X { }`: everything is already available.
-- A `class X : Base { }` wrapper: the fields and functions inside are the component either way.
-- `virtual`, `override`, `abstract`, `sealed`, `protected`, `internal`, `partial`, and `private` (already the default).
-- Number suffixes like `5f`: every number is already a decimal.
-- Methods the engine never calls (`OnGUI`, `OnApplicationQuit`, `OnBecameVisible`, ...).
-
-#### Also available
-
-| Area | Supported |
-|---|---|
-| Collections | `List<T>`, `Dictionary<K,V>`, arrays `int[]` (`new int[3]`, `new[] {1, 2}`, `{1, 2, 3}`), `int a = 1, b = 2;` |
-| Expressions | casts `(int)x`, `$"interpolated {strings}"`, `?:`, `%=`, bitwise `& \| ^`, `++x`, Vector3 maths (`v + w`, `v * 2`, `-v`, `v / 2`), `(a - b).normalized` |
-| Methods on values | strings: `ToUpper`, `ToLower`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `Substring`, `Replace`, `Split`, `Trim`, `PadLeft`...; numbers: `ToString("F2")`; lists: `Add`, `Remove`, `RemoveAt`, `Insert`, `Contains`, `IndexOf`, `Clear`, `Sort`, `Reverse`, `Count`; dictionaries: `Add`, `ContainsKey`, `Remove`, `Keys`, `Values`, `GetValueOrDefault`, `foreach (var kv in d)` |
-| Lambdas | `x => x * 2`, `(a, b) => { ... }`, and defaults `(x = 3) => x + 1`, with `ForEach`, `Where`, `Select`, `Find`, `FindIndex`, `Any`, `All`, `Count`, `RemoveAll`, `OrderBy`, `Sum`, `Max`, `Sort((a, b) => a - b)` |
-| Coroutines | `StartCoroutine(Routine(args))`, `yield return null`, `yield return new WaitForSeconds(t)` (`WaitForSecondsRealtime` ignores time scale), `yield return new WaitUntil(() => cond)`, `yield return new WaitWhile(() => cond)`, `yield return StartCoroutine(Other())`, `yield break`, `StopCoroutine`, `StopAllCoroutines` |
-| Components | `GetComponent<T>()` returns a usable reference (`other.GetComponent<T>()` is the other object's component): `Rigidbody` (see below), `Rigidbody2D` (`velocity`, `angularVelocity`, `mass`, `drag`, `gravityScale`, `isKinematic`, `bodyType`, `AddForce(v [, ForceMode2D.Impulse])`, `AddTorque`, `AddImpulse`, `AddRelativeForce`, `AddForceAtPosition`, `AddExplosionForce`, `MovePosition`, `MoveRotation`), `SpriteRenderer`/`Renderer` (`color`, `enabled`, `flipX`), `Text` (`text`, `color`), `Animator` (`SetTrigger`, `SetBool`, `SetFloat`, `Play`), `AudioSource` (`Play`, `Stop`, `volume`) |
-| Engine API | `transform.Translate/Rotate/LookAt`, `eulerAngles`/`localEulerAngles`, `Vector3.*` (constants, `Distance`, `Lerp`, `MoveTowards`, `Cross`, `Dot`...), `Mathf.*` (incl. `RoundToInt`, `FloorToInt`), `Random.Range`, `Input.GetKey/GetKeyDown/GetAxis/GetAxisRaw/GetMouseButton`, `Time.time/deltaTime/frameCount`, `Time.sessionTime/sessionFrameCount/unscaledDeltaTime/fps/paused`, `Time.HitStop/SlowMotion/RampTimeScale`, `Debug.Log/LogWarning/LogError`, `GameObject.Find/FindWithTag/FindGameObjectsWithTag` (active objects only), `GameObject.FindIncludingInactive`, `Instantiate(prefab, pos, rot)`, `Destroy(obj, delay)`, `Invoke`, `InvokeRepeating`, `CancelInvoke`, `string.Join/IsNullOrEmpty`, `int.Parse` |
-
-#### Object references
-
-`other` in a collision or trigger handler, `GameObject.Find(..)`,
-`FindWithTag(..)`, each entry of `FindGameObjectsWithTag(..)`, `gameObject`,
-and what `Instantiate(..)` / `spawn(..)` return are **references**: they carry
-the object's unique instance id, so they always mean that one object, even when
-spawned copies all have the same name ("Enemy", "Enemy", "Enemy"). A bullet
-that runs `Destroy(other)` destroys the enemy it hit, and a loop over
-`FindGameObjectsWithTag("Foe")` reaches every enemy.
-
-A reference still behaves like the object's name where text is expected:
-`print(other)` and `$"{other}"` show the name, `other == "Target"` compares the
-name, and `string other` parameters keep working. Two references are equal only
-when they are the same object, and a destroyed object's reference equals `null`.
-
-What you can do through a reference: read `.name`, `.tag`, `.activeSelf`,
-`.transform.position` / `localPosition` / `localScale` / `eulerAngles` /
-`forward`; write `.transform.position` (and `.x` / `.y` / `.z`),
-`localPosition`, `localScale`, `eulerAngles`; call `.CompareTag(..)`,
-`.SetActive(..)`, `.GetComponent<T>()` and `.transform.Translate / Rotate /
-LookAt(..)`; and pass it to `Destroy`, `send_event` and most builtins that take
-an object name. (A few builtins, such as the NPC, Spawner, logic and UI-frame
-helpers, still look the name up and so use the first object with that name.)
-
-A plain name in quotes (`Destroy("Enemy")`) still means the **first** object
-with that name, exactly as before. `GameObject.Find`, `FindWithTag` and
-`FindGameObjectsWithTag` skip switched-off (inactive) objects, as the API docs
-say; `GameObject.FindIncludingInactive("Door")` finds a hidden one.
-
-#### Rigidbody (3D) from a script
-
-`Rigidbody rb = GetComponent<Rigidbody>();` (or `other.GetComponent<Rigidbody>()`)
-gives the body. Properties: `velocity`, `angularVelocity` (radians per second),
-`mass` (more than 0), `drag`, `angularDrag`, `gravityScale`, `useGravity`
-(off sets `gravityScale` to 0), `isKinematic`, `freezeRotation`, `bounciness`,
-`friction`, `maxFallSpeed`, `position`, `isSleeping`. Methods:
-`AddForce(v [, ForceMode.Force / Acceleration / Impulse / VelocityChange])`,
-`AddRelativeForce`, `AddImpulse`, `AddTorque(v [, mode])`, `AddRelativeTorque`,
-`AddForceAtPosition(force, point [, mode])`, `AddExplosionForce(force, center,
-radius [, upwards])`, `MovePosition` (moves the transform directly, it does not
-sweep through physics), `MoveRotation`, `WakeUp`, `Sleep`, `IsSleeping`.
-Torque in `Impulse` mode is spread over one physics step. A method the body
-doesn't have is an error; a property it doesn't have is ignored with a warning in
-the Console (once).
-
-Not supported: your own classes as types
-you `new`, generics you declare yourself, `ref`/`out` parameters, LINQ query
-syntax, and properties with bodies.
-
-In the Script Editor, **Insert ▸ C# snippets** adds fields, handlers, coroutines
-and collections, and **Help ▸ Cheat Sheet** shows the short version.
+`Okay.Objects.component("Light")` gives the object's component of that type (or null); its own methods and settings
+are then usable: `var light = Okay.Objects.component("Light"); light.SetIntensity(2);`.
 
 ### Compatibility: C-style syntax also parses
 
@@ -220,7 +147,7 @@ short native form for new code.
 ```c
 speed = 5
 
-update(dt) {
+on_update(dt) {
     // Move with the arrow/WASD axes.
     transform.position.x += axis_x() * speed * dt
     transform.position.y += axis_y() * speed * dt
@@ -331,17 +258,17 @@ sprite (or 2D collider) bounds under the cursor, using the main camera.
 
 | Handler | Fires when |
 | --- | --- |
-| `on_trigger_enter()` / `on_trigger_stay()` / `on_trigger_exit()` | A trigger collider begins / continues / ends overlapping another |
-| `on_collision_enter()` / `on_collision_stay()` / `on_collision_exit()` | A solid collider starts / continues / stops touching another |
-| `on_mouse_enter()` / `on_mouse_exit()` | The cursor moves onto / off the object |
-| `on_mouse_over()` | Every frame the cursor is over the object |
-| `on_mouse_down()` / `on_mouse_up()` | The left button is pressed / released over it |
+| `on_overlap_begin(other)` / `on_overlap_continue(other)` / `on_overlap_end(other)` | A trigger collider begins / continues / ends overlapping another |
+| `on_hit_begin(other)` / `on_hit_continue(other)` / `on_hit_end(other)` | A solid collider starts / continues / stops touching another |
+| `on_pointer_enter()` / `on_pointer_leave()` | The cursor moves onto / off the object |
+| `on_pointer_over()` | Every frame the cursor is over the object |
+| `on_pointer_press()` / `on_pointer_release()` | The left button is pressed / released over it |
 | `on_click()` | A full press-and-release on the same object (or a UI Button press) |
 | `on_change()` / `on_toggle()` | A sibling UI Slider is dragged / UI Toggle is clicked |
 | `on_spline_end(which)` | A Spline Follower on the object reaches an end of its curve (`which` is `"end"` or `"start"`) |
 
-The older `on_trigger()` and `on_collision()` names still work — they're treated
-as the *enter* handlers.
+The older names (`on_trigger`, `on_collision`, `on_trigger_enter`, `OnTriggerEnter` ...) are refused with an error
+that names the new hook.
 
 Subscribe without replacing the function. `+=` adds a listener and `-=` removes
 one. The right-hand side is a function name or a lambda. A number on the right
@@ -351,7 +278,7 @@ named `OnHurt`, if there is one).
 
 ```
 function AddBonus(n) { print("BONUS " + n); }
-function start() {
+function on_start() {
     OnHurt += (n) => { print("HURT " + n); };
     OnHurt += AddBonus;
     raise("OnHurt", 3);    // HURT 3, then BONUS 3
@@ -369,7 +296,7 @@ Inside a collision or trigger handler these describe the touch:
 | `impact_speed` | how hard it hit (closing speed; 0 for triggers) |
 
 ```
-function on_collision_enter(other) {
+function on_hit_begin(other) {
     if (impact_speed > 8) spawn3("Sparks", contact_x, contact_y, contact_z)
 }
 ```
@@ -788,7 +715,7 @@ delay, pause...).
   `sine`, `expo`, `circ`, `back`, `elastic` or `bounce`.
 
 ```c
-function start() {
+function on_start() {
   tween_move(5, 0, 1.0, "out_quad", "arrived");          // calls arrived() when done
   tween_loops(tween_move_by(0, 0.3, 0.8, "in_out_sine"), -1, "yoyo");   // bob forever
   var intro = seq_new();
@@ -849,7 +776,7 @@ config). Create one by right-clicking in the Project panel: **Create → Data As
 | `data_save(path)` | write the asset back to disk |
 
 ```c
-function start() {
+function on_start() {
   var hp = data_num("data/goblin.okaydata", "health", 10);
   set_text(data_str("data/goblin.okaydata", "name", "?") + " HP:" + hp);
 }
@@ -1199,54 +1126,39 @@ panel. The same reference is available inside the editor under
 > interpreter; they use `function ... end`. See [lua.md](lua.md).
 
 
-### C#-style syntax
+### Hooks
 
-Scripts read like C#, and every piece of syntax does something: a script's fields
-and functions **are** the component (no class or base type), `public` fields show
-in the Inspector, `int` / `float` / `bool` / `string` are enforced, `const` can't
-change and `static` is shared by every object running the script. Syntax that
-would do nothing (`using`, `namespace`, a class wrapper, `override`, `5f`, ...)
-still runs when pasted, but the Script Editor flags it.
+The engine calls these functions by name (docs: [okay_api.md](okay_api.md)):
 
-See **C#-style syntax** in [scripting.md](scripting.md#okayscript-1) for the starter script,
-what each part does, the functions the engine calls, and the full API list.
-
-### Lifecycle
-
-The engine calls these functions by name (PascalCase or lowercase both work):
-
-```cs
-void Start() {
+```c
+function on_start() {
     // once, when the scene starts (or when you press Play)
 }
 
-void Update() {
-    // every frame; Time.deltaTime is the seconds since the last frame
+function on_update(dt) {
+    // every frame; dt is the seconds since the last frame
 }
 
-void FixedUpdate() {
-    // 50 times a second, however fast the game draws
+function on_step(dt) {
+    // every physics step, 50 times a second, however fast the game draws
 }
 ```
 
-`Awake()` and `OnEnable()` run just before `Start()`; `OnDisable()` and
-`OnDestroy()` run when the object is destroyed.
-
-See **C#-style syntax** in [scripting.md](scripting.md#okayscript-1) for the full list of
-supported properties, methods, and event-handler names.
+`on_create()` and `on_switch_on()` run just before `on_start()`; `on_switch_off()` and `on_remove()` run when the
+object is removed. The old names (`Start`, `Update`, `start`, `update`, `Awake` ...) give an error that names the new one.
 
 A complete movement example:
 
 ```
-function start() {
+function on_start() {
     set_pos(0, 0);
-    set("score", 0);
+    Okay.Store.set("score", 0);
 }
 
-function update(dt) {
+function on_update(dt) {
     var speed = 5;
     move(axis_x() * speed * dt, axis_y() * speed * dt);
-    if (key_down("space")) { set("score", get("score") + 1); }
+    if (Okay.Input.key_pressed("space")) { Okay.Store.set("score", Okay.Store.get("score", 0) + 1); }
 }
 ```
 
@@ -1747,8 +1659,8 @@ docs/scripting/scripting.md).
 If this object has a collider, define either of these to react to contacts:
 
 ```
-function on_collision() { /* hit a solid */ }
-function on_trigger()   { /* entered a trigger volume */ }
+function on_hit_begin() { /* hit a solid */ }
+function on_overlap_begin()   { /* entered a trigger volume */ }
 ```
 
 ## Standalone OkayScript

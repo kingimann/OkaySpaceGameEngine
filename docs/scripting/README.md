@@ -12,6 +12,7 @@
 > **Last checked:** 2026-11-29 (page list, `AvailableScriptLanguages()`: okayscript, lua, javascript; no C# option in CMake).
 
 - [One table of engine functions](script_api_registry.md): The shared table every script language reads (OkayScript, the C#-style typed language, visual-script nodes); how to add a function once.
+- [OkayScript language guide](okayscript.md): The complete OkayScript reference, beginner and advanced: the language, errors, the debugger, hot reload, autocomplete, the command line.
 - [OkayScript](scripting.md): The OkayScript language guide and its function reference, in one page, and notes on the standalone `okayscript/` library and CLI.
 - [Lua scripts (okay::lua)](lua.md): Our own Lua 5.4 interpreter for `.lua` scripts: what it supports, how scripts bind to the engine, and what each file was written from.
 - [JavaScript scripts (okay::js)](javascript.md): Our own JavaScript engine (ECMA-262) for `.js` scripts: what it supports and does not, the sandbox and budget, how scripts bind to the engine, and what each file was written from.

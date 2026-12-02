@@ -1,0 +1,170 @@
+okayscene 3
+name "Scripting example (five languages)"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+rendersettings 1 0.27450982 0.47058824 0.78431374 0.5882353 0.7254902 0.88235295 0.47058824 0.47058824 0.50980395 0.15
+fog 0 0.5882353 0.7254902 0.88235295 20 90
+tonemap 1
+gameobject 0 "Sun"
+  guid "dfade9a291429a8433375fb2f3195cd5"
+  active 1
+  parent -1
+  transform 0 0 0 0.40821794 -0.23456973 0.10938166 0.8754261 1 1 1
+  light 1 1 1 1 0.3 1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 1 "Main Camera"
+  guid "0e89ea36e2bc2264a36dd0088c4580a5"
+  active 1
+  tag "MainCamera"
+  parent -1
+  transform 0 4 12 -0.1305262 0 0 0.9914449 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 2 "Ground"
+  guid "1193154d57b7e3520a6ad288d1f37bb1"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 30 1 30
+  mesh "Cube" 0.45 0.5 0.45 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+end
+gameobject 3 "Relay OkayScript"
+  guid "b77ee40d570ccacdcce48125b2288ba9"
+  active 1
+  parent -1
+  transform -6 0.5 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.5 0.5 0.8 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "okayscript" "// Relay (OkayScript): starts the relay, then passes each number it gets on to the Lua relay, one more each time.
+// The five relays (OkayScript -> Lua -> JavaScript -> C# -> visual script -> OkayScript) are in five languages and talk
+// only through the engine: Okay.Events.send for the number, Okay.Store for what each one saw last.
+var got = 0
+var last = 0
+
+function on_start() {
+    Okay.Timer.after(0.1, \"pass\")
+}
+
+function relay(n) {
+    got = got + 1
+    last = n
+    Okay.Store.set(\"okayscript_last\", n)
+    Okay.Timer.after(0.05, \"pass\")
+}
+
+function pass() {
+    Okay.Events.send(\"relay\", last + 1, \"Relay Lua\")
+}
+" "relay.okay" 0
+end
+gameobject 4 "Relay Lua"
+  guid "f7320dd8af79c0df712594852e9ac022"
+  active 1
+  parent -1
+  transform -3 0.5 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.5 0.5 0.8 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "lua" "-- Relay (Lua): passes each number it gets on to the JavaScript relay, one more each time.
+local Relay = { got = 0, last = 0 }
+
+function Relay:relay(n)
+    self.got = self.got + 1
+    self.last = n
+    Okay.Store.set(\"lua_last\", n)
+    Okay.Timer.after(0.05, \"pass\")
+end
+
+function Relay:pass()
+    Okay.Events.send(\"relay\", self.last + 1, \"Relay JavaScript\")
+end
+
+return Relay
+" "relay.lua" 0
+end
+gameobject 5 "Relay JavaScript"
+  guid "beac91413d91584277ce1302c166758d"
+  active 1
+  parent -1
+  transform 0 0.5 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.5 0.5 0.8 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "javascript" "// Relay (JavaScript): passes each number it gets on to the C# relay, one more each time.
+var got = 0;
+var last = 0;
+
+function relay(n) {
+    got = got + 1;
+    last = n;
+    Okay.Store.set(\"javascript_last\", n);
+    Okay.Timer.after(0.05, \"pass\");
+}
+
+function pass() {
+    Okay.Events.send(\"relay\", last + 1, \"Relay CSharp\");
+}
+" "relay.js" 0
+end
+gameobject 6 "Relay CSharp"
+  guid "47ecd6454a527e972053ddc60cd27a7e"
+  active 1
+  parent -1
+  transform 3 0.5 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.5 0.5 0.8 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "csharp" "using Okay;
+
+// Relay (C#): passes each number it gets on to the visual-script relay, one more each time.
+public class Relay : Script
+{
+    public int got = 0;
+    public int last = 0;
+
+    public void relay(int n)
+    {
+        got = got + 1;
+        last = n;
+        Okay.Store.Set(\"csharp_last\", n);
+        Okay.Timer.After(0.05f, \"pass\");
+    }
+
+    public void pass()
+    {
+        Okay.Events.Send(\"relay\", last + 1, \"Relay Visual\");
+    }
+}
+" "Relay.cs" 0
+end
+gameobject 7 "Relay Visual"
+  guid "b68ac64fd9b39d1f42e0b06956ce07eb"
+  active 1
+  parent -1
+  transform 6 0.5 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.5 0.5 0.8 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  visualscript "# Relay (visual script): counts each \"relay\" it hears, waits a moment and sends the number plus one to the OkayScript relay.
+node 1 OnEvent relay
+entry OnEvent:relay 1
+pos 1 40 40
+node 2 Const 1
+node 3 AddVar got
+exec 1 0 3
+data 3 0 2 0
+node 4 SetVar last
+exec 3 0 4
+data 4 0 1 0
+node 5 Delay 0.05
+exec 4 0 5
+node 6 GetVar last
+node 7 Add
+data 7 0 6 0
+data 7 1 2 0
+node 8 SendEvent relay
+default 8 0 \"Relay OkayScript\"
+exec 5 0 8
+data 8 1 7 0
+decl got Number object 0
+decl last Number object 0
+"
+  visualscriptpath "relay.okayvs"
+end

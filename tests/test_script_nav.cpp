@@ -40,7 +40,7 @@ int main() {
         auto* sc = Load(hero,
             "var near = 0\nvar far = 0\nvar island = 0\nvar lenAround = 0\nvar lenStraight = 0\nvar lenIsland = 0\n"
             "var ok = 0\nvar nope = 0\nvar nx = 0\nvar nz = 0\nvar keepX = 0\nvar missing = 0\n"
-            "func start() {\n"
+            "func on_start() {\n"
             "  near = nav_path_exists(-5, 0, 5)\n"
             "  far = nav_path_exists(5, 0, 0)\n"
             "  island = nav_path_exists(16, 0, 0)\n"
@@ -78,7 +78,7 @@ int main() {
         GameObject* hero = s.CreateGameObject("Hero");
         auto* sc = Load(hero,
             "var w = 1\nvar ex = 0\n"
-            "func start() {\n  w = nav_point_walkable(1, 0, 1)\n  ex = nav_path_exists(3, 0, 3)\n}\n");
+            "func on_start() {\n  w = nav_point_walkable(1, 0, 1)\n  ex = nav_path_exists(3, 0, 3)\n}\n");
         CHECK(sc != nullptr);
         if (sc) {
             s.Start();

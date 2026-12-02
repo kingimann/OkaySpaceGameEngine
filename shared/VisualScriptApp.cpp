@@ -107,6 +107,11 @@ void VisualScriptApp::Impl::saveSettings() {
 }
 
 bool VisualScriptApp::Impl::openFile(const std::string& path) {
+    {   // a large graph is built over several frames with a loading bar (VisualScriptAppWork.cpp)
+        std::error_code ec;
+        const auto size = fs::file_size(fs::u8path(path), ec);
+        if (!ec && cfg.largeGraphBytes > 0 && size >= cfg.largeGraphBytes && vsed::VsFindTabByPath(path) < 0) return startLoad(path);
+    }
     vsed::OpenFile(path);
     vsed::VsEditState& s = st();
     if (s.missing) { note("Could not open " + path, 2); return false; }
@@ -225,6 +230,20 @@ void VisualScriptApp::Impl::toggleBreakpointOn(int id) {
 
 void VisualScriptApp::Impl::checkNow() {
     vsed::VsEditState& s = st();
+    if (cfg.largeCheckNodes > 0 && s.g.nodes.size() >= cfg.largeCheckNodes) {   // a large graph: checked over frames with a bar
+        const std::string text = s.g.toText();
+        std::string key = vsed::VsCheckKey(text);
+        if (key == s.checkedText) { checkJob.reset(); return; }
+        if (!checkJob || checkJobKey != key) { checkJob.reset(new vsed::VsValidateJob(s.g, root())); checkJobKey = std::move(key); }
+        if (!inFrame) {   // the API asked: the results now
+            checkJob->Finish();
+            s.issues = checkJob->Issues();
+            s.exportIssues = checkJob->ExportIssues();
+            s.checkedText = checkJobKey;
+            checkJob.reset();
+        }
+        return;   // in a frame: pumpWork does the steps
+    }
     vsed::VsRefreshChecks(s, s.g, s.g.toText(), root());
 }
 
@@ -949,6 +968,8 @@ void VisualScriptApp::Impl::followCustomNodes(bool rescan) {
 }
 
 void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
+    struct InFrame { bool& b; explicit InFrame(bool& x) : b(x) { b = true; } ~InFrame() { b = false; } } inFrameScope(inFrame);
+    pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     const bool modal = modalOpen();
     shortcuts(modal);
     followCustomNodes(false);
@@ -963,7 +984,8 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     refreshLive();
     vsed::VsUpdateFlashes(s, live, UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f);
 
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f, dbgH = dv.stopped ? 30.0f : 0.0f;
+    const float workH = 28.0f * (float)work().size();
+    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workH, dbgH = dv.stopped ? 30.0f : 0.0f;
     // The Details / Blocks pane: roomy by default (the owner: "its to cramped and clamped"), and as wide as its left edge was dragged
     // (kept in the settings), never so wide that the canvas has less than half the window.
     const float sideDefault = std::min(440.0f, std::max(320.0f, W * 0.32f));
@@ -980,7 +1002,8 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     drawCanvas(X + outlineW, bodyY, cw, std::max(30.0f, bodyH - panelH), modal);
     if (detailsW > 0) drawSidePane(X + outlineW + cw, bodyY, detailsW, bodyH - panelH, modal);
     if (panelH > 0) drawPanel(X, bodyY + bodyH - panelH, W, panelH, modal);
-    drawStatus(X, Y + H - statusH, W, statusH);
+    if (workH > 0) drawWork(X, Y + H - statusH, W, workH);
+    drawStatus(X, Y + H - 24.0f, W, 24.0f);
     if (!modal) drawHelpCard(modal);
     if (nodeMenu >= 0) drawNodeMenu();
     if (tabMenu >= 0) drawTabMenu();
@@ -1012,6 +1035,12 @@ bool VisualScriptApp::OpenFolder(const std::string& folder) {
     return true;
 }
 bool VisualScriptApp::OpenFile(const std::string& path) { return m->openFile(path); }
+bool VisualScriptApp::BeginOpenFile(const std::string& path) {
+    m->inFrame = true;   // as a frame's Open does: a large graph is built by the next frames
+    const bool ok = m->openFile(path);
+    m->inFrame = false;
+    return ok;
+}
 bool VisualScriptApp::OpenPath(const std::string& path) {
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) return OpenFolder(path);

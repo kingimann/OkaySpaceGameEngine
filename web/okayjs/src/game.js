@@ -1,16 +1,14 @@
-// okay.js game loop: a Game owns a Scene, a Renderer, an Input and the Time and Debug objects scripts see, and
-// runs the frame in the engine's order: input, new scripts (Awake, OnEnable, Start), FixedUpdate at a fixed step
-// (1/50 s, at most 5 steps a frame, as the engine's FixedTimestep), Update, LateUpdate, then drawing.
+// okay.js game loop: a Game owns a Scene, a Renderer, an Input, the clock and the log the scripts' `Okay` API reads,
+// and runs the frame in the engine's order: input, new scripts (onCreate, onSwitchOn, onStart), onStep at a fixed step
+// (1/50 s, at most 5 steps a frame, as the engine's FixedTimestep), onUpdate, onAfterUpdate, then drawing.
 // Our own design; frame pacing from the browser's requestAnimationFrame (HTML Living Standard).
 
 import { Scene, GameObject } from './scene.js';
 import { Renderer } from './renderer.js';
 import { Input } from './input.js';
 import { ScriptComponent } from './script.js';
-import { Vector3, Mathf } from './math.js';
-import * as okayAll from '../okay.js';   // the whole library, as the script global `okay` (used only at run time)
 
-/** Frame timing, with the engine's Time names. */
+/** Frame timing (what Okay.Time reads). */
 export class Time {
     constructor() {
         this.deltaTime = 0;            // seconds this frame, scaled (the fixed step inside FixedUpdate)
@@ -37,17 +35,8 @@ export class Game {
         this.Time = new Time();
         this.maxSteps = maxSteps;
         this.maxDelta = maxDelta;
-        this.log = [];          // every Debug line, newest last (for tests and an on-page console)
+        this.log = [];          // every Okay.log / warn / error line, newest last (for tests and an on-page console)
         this.onLog = null;      // optional (level, text) => void
-        const say = (level, write) => (...parts) => {
-            const text = parts.map(String).join(' ');
-            this.log.push({ level, text });
-            if (this.log.length > 1000) this.log.shift();
-            if (this.onLog) this.onLog(level, text);
-            write(text);
-        };
-        this.Debug = Object.freeze({ Log: say('info', t => console.log(t)), LogWarning: say('warning', t => console.warn(t)),
-                                     LogError: say('error', t => console.error(t)) });
         this._acc = 0;
         this._running = false;
         this._last = 0;
@@ -55,20 +44,13 @@ export class Game {
         this._fpsFrames = 0; this._fpsTime = 0;
     }
 
-    /** What a script sees as its globals (the engine's names). */
-    ScriptGlobals(go) {
-        const scene = this.scene;
-        const GameObjectApi = Object.freeze({
-            Find: name => scene.Find(String(name)),
-            FindWithTag: tag => scene.FindWithTag(String(tag)),
-            [Symbol.hasInstance]: v => v instanceof GameObject,
-        });
-        return {
-            GameObject: GameObjectApi, Vector3, Input: this.input, Time: this.Time, Debug: this.Debug, Mathf,
-            GetComponent: name => go.GetComponent(name),
-            Destroy: obj => scene.Destroy(obj),
-            gameObject: go, transform: go.transform, okay: okayAll,
-        };
+    /** Write a line to the game's log (and the browser console): what Okay.log / warn / error do. */
+    _say(level, message) {
+        const text = String(message);
+        this.log.push({ level, text });
+        if (this.log.length > 1000) this.log.shift();
+        if (this.onLog) this.onLog(level, text);
+        (level === 'error' ? console.error : level === 'warning' ? console.warn : console.log)(text);
     }
 
     /** Put a script on an object (script text, a class or an object). Returns the ScriptComponent. */
@@ -80,7 +62,7 @@ export class Game {
         const T = this.Time;
         this.input.BeginFrame();
         const scripts = this.scene.FindComponents(ScriptComponent);
-        // new scripts are loaded at once; Awake, OnEnable and Start run together the first frame the script can run
+        // new scripts are loaded at once; onCreate, onSwitchOn and onStart run together the first frame the script can run
         // (enabled, on an active object), as the engine's ScriptComponent::Start and JavaScriptVM::CallStart do
         for (const s of scripts) if (!s.instance && !s._failed && !s.Load(this)) s._failed = true;
         const live = [];
@@ -90,9 +72,9 @@ export class Game {
             if (!s._started) {
                 if (!on) continue;
                 s._started = true; s._enabledSeen = true;
-                s.Call('Awake'); s.Call('OnEnable'); s.Call('Start');
+                s.Call('onCreate'); s.Call('onSwitchOn'); s.Call('onStart');
             } else if (on !== s._enabledSeen) {
-                s._enabledSeen = on; s.Call(on ? 'OnEnable' : 'OnDisable');
+                s._enabledSeen = on; s.Call(on ? 'onSwitchOn' : 'onSwitchOff');
             }
             if (on) live.push(s);
         }
@@ -106,13 +88,13 @@ export class Game {
             this._acc -= T.fixedDeltaTime;
             ++steps;
             T.deltaTime = T.fixedDeltaTime;
-            for (const s of live) if (alive(s)) s.Call('FixedUpdate', T.fixedDeltaTime);
+            for (const s of live) if (alive(s)) s.Call('onStep', T.fixedDeltaTime);
         }
         if (steps === this.maxSteps && this._acc >= T.fixedDeltaTime) this._acc %= T.fixedDeltaTime;   // drop what can't be caught up
         T.deltaTime = scaled;
         if (!T.paused) {
-            for (const s of live) if (alive(s)) s.Call('Update', scaled);
-            for (const s of live) if (alive(s)) s.Call('LateUpdate', scaled);
+            for (const s of live) if (alive(s)) s.Call('onUpdate', scaled);
+            for (const s of live) if (alive(s)) s.Call('onAfterUpdate', scaled);
         }
         T.sessionTime += scaled;
         T.sessionUnscaledTime += dt;

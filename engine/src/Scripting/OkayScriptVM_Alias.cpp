@@ -6,19 +6,12 @@ void OkayScriptVM::Impl::RegisterFriendlyAliasBuiltins(BuiltinCtx& c) {
         auto alias = c.alias;
         // ---- Friendly aliases: intuitive names for common builtins so games
         //      read naturally. Each points at an already-registered function. ----
-        alias("delta_time", "dt");
-        alias("get_key", "key");
-        alias("get_key_down", "key_down");
-        alias("get_key_up", "key_up");
         alias("is_key_down", "key");
         alias("random", "rand");
         alias("random_int", "randi");
-        alias("random_range", "rand");
         alias("pick", "choose");
         alias("distance", "dist");
         alias("distance_to", "dist_to");
-        alias("instantiate", "spawn");
-        alias("instantiate3", "spawn3");
         alias("destroy_self", "destroy");
         alias("translate", "move");
         alias("rotate_z", "rotate");
@@ -41,9 +34,7 @@ void OkayScriptVM::Impl::RegisterFriendlyAliasBuiltins(BuiltinCtx& c) {
 void OkayScriptVM::Impl::RegisterCsApiBuiltins(BuiltinCtx& c) {
         auto& b = c.b;
         auto alias = c.alias;
-        // ---- API: write scripts that look like C#. -----
-        //      Dotted names are single tokens (see the lexer), so these read as
-        //      Input.GetKeyDown("space"), Mathf.Sin(t), Debug.Log(x), etc.
+        // ---- Vector and colour values, and vec_* maths. -----
         b["Vector3"] = [](std::vector<Value>& a) -> Value {
             return Value{Vec3{a.size() > 0 ? a[0].AsFloat() : 0.0f,
                               a.size() > 1 ? a[1].AsFloat() : 0.0f,
@@ -83,7 +74,7 @@ void OkayScriptVM::Impl::RegisterCsApiBuiltins(BuiltinCtx& c) {
             return Value{Vec3{d.x - 2.0f * dn * n.x, d.y - 2.0f * dn * n.y, d.z - 2.0f * dn * n.z}};
         };
         b["vec_clamp_len"] = [](std::vector<Value>& a) -> Value {
-            // Clamp a vector's magnitude to at most maxLen (Vector3.ClampMagnitude).
+            // Clamp a vector's length to at most maxLen.
             if (a.empty()) return Value{Vec3::Zero};
             Vec3 v = a[0].AsVec3(); float maxLen = a.size() > 1 ? a[1].AsFloat() : 1.0f;
             float m = v.Magnitude();
@@ -108,7 +99,7 @@ void OkayScriptVM::Impl::RegisterCsApiBuiltins(BuiltinCtx& c) {
             Vec3 v = a[0].AsVec3(); float m = v.Magnitude();
             return Value{m > 1e-6f ? v * (1.0f / m) : Vec3::Zero};
         };
-        // Angle in degrees between two vectors (Vector3.Angle).
+        // Angle in degrees between two vectors.
         b["vec_angle"] = [](std::vector<Value>& a) -> Value {
             if (a.size() < 2) return Value{0.0f};
             Vec3 u = a[0].AsVec3(), v = a[1].AsVec3();
@@ -162,27 +153,6 @@ void OkayScriptVM::Impl::RegisterCsApiBuiltins(BuiltinCtx& c) {
         };
         alias("vec3", "Vector3");
         alias("vec2", "Vector2");
-        alias("Vector3.Lerp", "vec_lerp");
-        alias("Vector3.Dot", "vec_dot");
-        alias("Vector3.Normalize", "vec_normalize");
-        alias("Vector3.MoveTowards", "vec_move_towards");
-        alias("Mathf.PerlinNoise", "noise");
-        alias("Mathf.Clamp01", "clamp01");
-        alias("Mathf.InverseLerp", "inverse_lerp");
-        alias("Mathf.Repeat", "math_repeat");
-        alias("Mathf.DeltaAngle", "delta_angle");
-        alias("Mathf.LerpAngle", "lerp_angle");
-        alias("Mathf.Approximately", "approximately");
-        alias("Mathf.Log", "log");   alias("Mathf.Exp", "exp");
-        alias("Mathf.Asin", "asin"); alias("Mathf.Acos", "acos"); alias("Mathf.Atan", "atan");
-        alias("Color.Lerp", "lerp_color");
-        alias("Vector3.LerpUnclamped", "vec_lerp");
-        alias("Vector2.Lerp", "vec_lerp");
-        alias("Vector3.Angle", "vec_angle");
-        alias("Vector2.Angle", "vec_angle");
-        alias("Input.GetButton", "key");
-        alias("Input.GetButtonDown", "key_down");
-        alias("Input.GetButtonUp", "key_up");
         alias("string.Format", "format");
         alias("String.Format", "format");
         // Quaternion.Euler(x, y, z) -> a Vec3 of euler angles (assignable to
@@ -234,12 +204,6 @@ void OkayScriptVM::Impl::RegisterPlainAliasBuiltins(BuiltinCtx& c) {
         alias("repeat_every", "every");
         alias("set_time_scale", "set_timescale");
         alias("time_scale", "timescale");
-        alias("Time.PushPause", "push_pause");
-        alias("Time.PopPause", "pop_pause");
-        alias("Time.IsPausedBy", "is_paused_by");
-        alias("Time.HitStop", "hit_stop");
-        alias("Time.SlowMotion", "slow_motion");
-        alias("Time.RampTimeScale", "ramp_timescale");
         alias("ramp_time_scale", "ramp_timescale");
         // Objects & scene
         alias("create_object", "spawn");
@@ -316,58 +280,10 @@ void OkayScriptVM::Impl::RegisterCsCompatBuiltins(BuiltinCtx& c) {
         b["__new_list"] = okayscript::detail::NewList<Value>;     // the language core's (okayscript/detail/Support.hpp)
         b["__new_array"] = okayscript::detail::NewArray<Value>;
         b["__new_map"] = okayscript::detail::NewMap<Value>;
-        // Invoke("Fire", 2f) / InvokeRepeating("Spawn", 1f, 0.5f) / CancelInvoke().
-        b["Invoke"] = [this](std::vector<Value>& a) {
-            if (!a.empty()) rt.timers.push_back({a.size() > 1 ? a[1].AsFloat() : 0.0f, 0.0f, a[0].AsString(), false});
-            return Value{};
-        };
-        b["InvokeRepeating"] = [this](std::vector<Value>& a) {
-            if (a.empty()) return Value{};
-            float first = a.size() > 1 ? a[1].AsFloat() : 0.0f, rate = a.size() > 2 ? a[2].AsFloat() : 1.0f;
-            if (rate <= 0.0f) rate = 0.0001f;
-            rt.timers.push_back({first, rate, a[0].AsString(), false});
-            return Value{};
-        };
-        b["CancelInvoke"] = [this](std::vector<Value>& a) {
-            if (a.empty()) rt.timers.clear();
-            else { std::string fn = a[0].AsString(); for (auto& t : rt.timers) if (t.fn == fn) t.dead = true; }
-            return Value{};
-        };
         // transform.Translate(Vector3 / x, y, z) moves in the object's own space
         //; pass Space.World to move in world axes.
         // The two-number OkayScript form translate(x, y) stays a plain 2D move.
-        b["transform.Translate"] = [tf](std::vector<Value>& a) {
-            Transform* t = tf(); if (!t || a.empty()) return Value{};
-            if (a.size() == 2 && !a[0].IsVec3()) { t->Translate({a[0].AsFloat(), a[1].AsFloat(), 0.0f}); return Value{}; }
-            Vec3 d; std::size_t next;
-            if (a[0].IsVec3()) { d = a[0].AsVec3(); next = 1; }
-            else { d = {a[0].AsFloat(), a.size() > 1 ? a[1].AsFloat() : 0.0f, a.size() > 2 ? a[2].AsFloat() : 0.0f}; next = 3; }
-            const bool world = a.size() > next && a[next].AsFloat() != 0.0f;
-            t->Translate(world ? d : t->localRotation * d);
-            return Value{};
-        };
         // transform.Rotate(x, y, z) / Rotate(Vector3) / Rotate(axis, angle); one number = 2D spin about Z.
-        b["transform.Rotate"] = [tf](std::vector<Value>& a) {
-            Transform* t = tf(); if (!t || a.empty()) return Value{};
-            if (a[0].IsVec3() && a.size() >= 2 && !a[1].IsVec3() && a[1].AsFloat() != 0.0f && a.size() == 2 &&
-                std::fabs(a[0].AsVec3().Magnitude() - 1.0f) < 1e-3f) {
-                t->localRotation = (t->localRotation * Quat::AngleAxis(a[1].AsFloat(), a[0].AsVec3())).Normalized();
-                return Value{};
-            }
-            Vec3 e = a[0].IsVec3() ? a[0].AsVec3()
-                   : (a.size() == 1 ? Vec3{0, 0, a[0].AsFloat()}
-                                    : Vec3{a[0].AsFloat(), a.size() > 1 ? a[1].AsFloat() : 0.0f, a.size() > 2 ? a[2].AsFloat() : 0.0f});
-            t->Rotate(e);
-            return Value{};
-        };
-        alias("Debug.LogWarning", "log_warn");
-        alias("Debug.LogError", "log_error");
-        alias("Debug.LogFormat", "format");
-        b["Input.GetAxisRaw"] = [](std::vector<Value>& a) -> Value {
-            std::string ax = a.empty() ? std::string{} : a[0].AsString();
-            float v = ax == "Vertical" ? Input::AxisWASD().y : Input::AxisWASD().x;
-            return Value{v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f)};
-        };
         b["string.IsNullOrEmpty"] = [](std::vector<Value>& a) { return Value{a.empty() || a[0].AsString().empty()}; };
         b["string.IsNullOrWhiteSpace"] = [](std::vector<Value>& a) {
             if (a.empty()) return Value{true};
@@ -393,14 +309,6 @@ void OkayScriptVM::Impl::RegisterCsCompatBuiltins(BuiltinCtx& c) {
         alias("double.Parse", "float.Parse");
         alias("Convert.ToInt32", "int.Parse");
         alias("Convert.ToSingle", "float.Parse");
-        b["Mathf.RoundToInt"] = [](std::vector<Value>& a) { return Value{a.empty() ? 0.0f : std::round(a[0].AsFloat())}; };
-        b["Mathf.FloorToInt"] = [](std::vector<Value>& a) { return Value{a.empty() ? 0.0f : std::floor(a[0].AsFloat())}; };
-        b["Mathf.CeilToInt"]  = [](std::vector<Value>& a) { return Value{a.empty() ? 0.0f : std::ceil(a[0].AsFloat())}; };
-        b["Mathf.Log10"]      = [](std::vector<Value>& a) { return Value{a.empty() ? 0.0f : std::log10(a[0].AsFloat())}; };
-        alias("Vector3.Cross", "vec_cross");
-        alias("Vector3.ClampMagnitude", "vec_clamp_len");
-        alias("Vector3.Reflect", "vec_reflect");
-        alias("Mathf.Clamp01", "clamp01");
 
 }
 

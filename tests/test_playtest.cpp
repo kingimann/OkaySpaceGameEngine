@@ -70,7 +70,7 @@ struct Scored { int points; };
 GameObject* AddMover(Scene& s, const char* name = "Mover", float speed = 2.0f) {
     GameObject* go = s.CreateGameObject(name);
     auto* sc = go->AddComponent<ScriptComponent>();
-    CHECK(sc->LoadSource("function update(dt) { move(" + std::to_string(speed) + " * dt, 0); }"));
+    CHECK(sc->LoadSource("function on_update(dt) { move(" + std::to_string(speed) + " * dt, 0); }"));
     return go;
 }
 

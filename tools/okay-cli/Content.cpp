@@ -188,7 +188,7 @@ int ScriptNew(const std::string& name, const std::string& root, const Io& io) {
     fs::create_directories(file.parent_path(), ec);
     std::string e;
     if (!okayproj::WriteTextAtomic(file.string(), okay::StarterScriptSource("okayscript"), &e)) { io.Warn("Couldn't write the script: " + e); return 1; }
-    io.Say("Made " + RelTo(file.string(), root) + " (Start and Update, empty). Check it with: okay script check " + RelTo(file.string(), root));
+    io.Say("Made " + RelTo(file.string(), root) + " (on_start and on_update, empty). Check it with: okay script check " + RelTo(file.string(), root));
     return 0;
 }
 

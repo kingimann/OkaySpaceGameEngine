@@ -481,7 +481,7 @@ int main() {
         auto* sc = host->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var placed = 0;\nvar removed = 0;\nvar last = \"\";\nvar slot = -1;\nvar count = 0;\nvar countAfter = -1;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  build_enter();\n"
             "  build_palette_clear();\n"
             "  build_palette_add(\"Block\", \"" + std::string(kBlock) + "\", \"\");\n"

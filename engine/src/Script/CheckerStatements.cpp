@@ -27,10 +27,6 @@ bool Checker::CheckStmt(Stmt& s) {
         case SK::Expr: {
             CheckExpr(*s.expr);
             EK k = s.expr->kind;
-            if (cs_ && k == EK::Call && s.expr->type.kind == TK::Enumerator && s.expr->bind != Bind::StartCoroutine) {
-                Error(s.expr->loc, "Calling " + s.expr->name + "() on its own doesn't run the coroutine: write StartCoroutine(" + s.expr->name + "())");
-                return true;
-            }
             if (k != EK::Assign && k != EK::IncDec && k != EK::Call && !(k == EK::NullCond && s.expr->lhs->kind == EK::Call))
                 Error(s.expr->loc, "This line does nothing: it works out a value but doesn't use it");
             return true;
@@ -98,14 +94,12 @@ bool Checker::CheckStmt(Stmt& s) {
             return !( !s.expr && !ContainsBreak(*s.loopBody));
         }
         case SK::Yield: case SK::YieldBreak: return CheckYield(s);
+        case SK::Try: return CheckTry(s);
+        case SK::Throw: return CheckThrow(s);
         case SK::Return: {
+            if (finallyDepth_ > 0 && !lambda_) Error(s.loc, "A finally block can't return: it runs after the try has finished");
             if (lambda_) return CheckLambdaReturn(s);
             const Type& rt = method_->retType;
-            if (method_->isCoroutine) {
-                if (s.expr) CheckExpr(*s.expr);
-                Error(s.loc, "A coroutine can't use return: write yield break; to end it");
-                return false;
-            }
             if (s.expr && method_->isCtor) { CheckExpr(*s.expr); Error(s.loc, "A constructor can't return a value"); return false; }
             if (s.expr) {
                 CheckExpr(*s.expr);
@@ -130,6 +124,7 @@ bool Checker::CheckStmt(Stmt& s) {
             Type elem{};
             const Type& ct = s.expr->type;
             if (ct.kind == TK::Array) elem = prog_.arrays[(std::size_t)ct.id];
+            else if (cs_ && ct.kind == TK::String) elem = Type::Of(TK::Char);   // foreach (char c in text)
             else if (ct.kind == TK::List) elem = Gen(ct).a;
             else if (ct.kind == TK::Dict) elem = prog_.GenericOf(TK::Pair, Gen(ct).a, Gen(ct).b);
             else if (ct.kind != TK::Error) Error(s.expr->loc, "foreach needs an array, a List or a Dictionary, not " + TypeName(ct));
@@ -186,7 +181,7 @@ bool Checker::CheckLambdaReturn(Stmt& s) {
 bool Checker::CheckSwitch(Stmt& s) {
     CheckExpr(*s.expr);
     const Type t = s.expr->type;
-    const bool okType = t.kind == TK::Int || t.kind == TK::String || t.kind == TK::Enum;
+    const bool okType = t.kind == TK::Int || t.kind == TK::String || t.kind == TK::Enum || t.kind == TK::Char;
     if (!okType && t.kind != TK::Error)
         Error(s.expr->loc, "switch works on an int, a string or an enum, not " + TypeName(t) +
                            (t.kind == TK::Float || t.kind == TK::Bool ? ": use if / else" : ""));

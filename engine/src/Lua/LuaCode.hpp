@@ -91,6 +91,10 @@ struct Proto : GcObj {
     std::string chunk;             ///< chunk name
     /// What an operand was, by pc, for error messages: "global 'x'", "local 'y'", "field 'z'", "method 'm'".
     std::unordered_map<int, std::string> hints;
+    /// Debug information for the debugger: each named local, its frame slot and the pcs where it is in scope
+    /// (startPc inclusive, endPc exclusive). Hidden loop state ("(for state)") is left out.
+    struct LocalInfo { std::string name; int slot = 0, startPc = 0, endPc = 0x7fffffff; };
+    std::vector<LocalInfo> locals;
     Proto() : GcObj(Type::Proto) {}
 };
 

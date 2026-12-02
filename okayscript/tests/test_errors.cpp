@@ -18,15 +18,15 @@ int main() {
     CHECK_EQ(Run("function a() {\n  b()\n}\nfunction b() {\n  var x = 1\n  nope(x)\n}\na()"),
              std::string("ERROR runtime 6: call to undefined function 'nope'"));   // the innermost line, not the caller's
     CHECK_EQ(Run("var i = 0\nwhile (i < 5) {\n  i++\n  if (i == 3)\n    throw \"three\"\n}"), std::string("ERROR runtime 5: three"));
-    CHECK_EQ(Run("var f = x => {\n  return x.Nope()\n}\nf(1)"), std::string("ERROR runtime 2: call to undefined function 'x.Nope'"));
+    CHECK_EQ(Run("var f = x => {\n  return x.Nope()\n}\nf(1)"), std::string("ERROR runtime 2: 'Nope' isn't a method of x (a number)"));
     CHECK_EQ(Run("var xs = [1]\n\nprint(xs[0].Bogus)"), std::string("ERROR runtime 3: no property 'Bogus' on this value"));
     CHECK_EQ(Run("var xs = [1]\n\nprint((xs).Bogus)"), std::string("ERROR runtime 3: no property 'Bogus' on this value"));
     CHECK_EQ(Run("var xs = [1]\nprint(xs.Bogus)"), std::string("0\n"));   // a dotted name nobody knows reads as 0 (engine rule)
-    CHECK_EQ(Run("var xs = [1]\nxs.Explode()"), std::string("ERROR runtime 2: call to undefined function 'xs.Explode'"));
+    CHECK_EQ(Run("var xs = [1]\nxs.Explode()"), std::string("ERROR runtime 2: 'Explode' isn't a method of xs (a list)"));
     CHECK_EQ(Run("function f(a) { }\nf(b: 1)"), std::string("ERROR runtime 2: f() has no parameter 'b'"));
     CHECK_EQ(Run("function down(n) {\n  return down(n + 1)\n}\ndown(0)"),
              std::string("ERROR runtime 2: down() calls itself too deeply (endless recursion?)"));
-    CHECK_EQ(Run("var s = 1\nprint($\"value {s.Nope()}\")"), std::string("ERROR runtime 2: call to undefined function 's.Nope'"));
+    CHECK_EQ(Run("var s = 1\nprint($\"value {s.Nope()}\")"), std::string("ERROR runtime 2: 'Nope' isn't a method of s (a number)"));
     CHECK_EQ(Run("int n = 1\nfunction f() {\n  n = \"x\"\n}\nf()"), std::string("ERROR runtime 3: 'n' is an int, so it can't hold text (use int.Parse(text))"));
 
     TEST("the loop limit is a runtime error (when set)");

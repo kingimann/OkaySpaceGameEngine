@@ -276,6 +276,14 @@ std::string ScriptIdeApp::Impl::wordAt(const Doc& d, UI::CodePos p) const {
 }
 
 SymbolIndex ScriptIdeApp::Impl::buildIndex() const {
+    if (projectIndexReady) {   // the project's index (built on a worker, with a loading bar), with the open documents over it
+        SymbolIndex idx = projectIndex;
+        for (const auto& d : docs) {
+            if (!d->path.empty() && d->key != d->path) idx.RemoveFile(d->path);
+            idx.SetFile(d->key, d->code.Edit().GetText(), d->language);
+        }
+        return idx;
+    }
     SymbolIndex idx;
     std::set<std::string> open;
     for (const auto& d : docs) {   // open documents with their unsaved text, under their key (a file's key is its path)

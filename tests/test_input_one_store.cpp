@@ -154,7 +154,7 @@ int main() {
         g->AddComponent<TextRenderer>();
         auto* sc = g->AddComponent<ScriptComponent>();
         std::string err;
-        CHECK(sc->LoadSource(R"(function update(dt) {
+        CHECK(sc->LoadSource(R"(function on_update(dt) {
   if (key_down("r")) { set_text("rebind " + ia_rebind("Jump", 0, 0, "key:j") + " " + ia_rebind("Nope", 0, 0, "key:j") + " " + ia_rebind("Jump", 9, 0, "key:j") + " " + ia_rebind("Jump", 0, 0, "not_a_key")); }
   if (key_down("v")) { ia_save(); }
   if (key_down("z")) { ia_reset_bindings(); }
@@ -279,7 +279,7 @@ int main() {
         g->AddComponent<TextRenderer>();
         auto* sc = g->AddComponent<ScriptComponent>();
         std::string err;
-        CHECK(sc->LoadSource(R"(function update(dt) {
+        CHECK(sc->LoadSource(R"(function on_update(dt) {
   set_text("" + action("Jump") + " " + ia_down("Jump") + " " + action_x("Move") + " " + ia_x("Move"));
 })", &err));
         scene.Start();

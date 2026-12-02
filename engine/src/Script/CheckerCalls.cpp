@@ -1,5 +1,6 @@
 // The script checker's calls: engine method overloads and arguments, calls, GetComponent, collection members and LINQ, and new (methods of class Checker, see CheckerInternal.hpp).
 #include "CheckerInternal.hpp"
+#include "okay/Scripting/ScriptApiRegistry.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -9,6 +10,14 @@
 
 namespace okay::script::checker_detail {
 
+// An engine call's value: what Convertible allows, and (C#) an object's name where the call takes an object (the
+// OkayEngine API's rule: "a target is an object reference or an object's name in quotes").
+bool Checker::ApiArgFits(const Type& from, const Type& to) const {
+    if (Convertible(from, to)) return true;
+    if (to == Type::ApiStrings()) return from.kind == TK::Array && from.id >= 0 && prog_.arrays[(std::size_t)from.id].kind == TK::String;
+    return cs_ && from.kind == TK::String && to.kind == TK::Object && to.id == api_.gameObject;
+}
+
 // Pick the overload whose parameters fit the (already checked) arguments.
 const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const std::string& owner, Expr& e) {
     std::vector<const ApiMethod*> named;
@@ -17,7 +26,7 @@ const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const s
     for (const ApiMethod* m : named) {
         if (m->params.size() != e.args.size()) continue;
         bool ok = true;
-        for (std::size_t i = 0; i < e.args.size(); ++i) if (!Convertible(e.args[i]->type, m->params[i])) { ok = false; break; }
+        for (std::size_t i = 0; i < e.args.size(); ++i) if (!ApiArgFits(e.args[i]->type, m->params[i])) { ok = false; break; }
         if (ok) return m;
     }
     // Explain why nothing fits.
@@ -30,7 +39,7 @@ const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const s
     } else {
         for (const ApiMethod* m : named) if (m->params.size() == e.args.size())
             for (std::size_t i = 0; i < e.args.size(); ++i)
-                if (!Convertible(e.args[i]->type, m->params[i])) {
+                if (!ApiArgFits(e.args[i]->type, m->params[i])) {
                     Error(e.args[i]->loc, ConvertError(e.args[i]->type, m->params[i], owner + e.name + "'s " + m->paramNames[i]));
                     return nullptr;
                 }
@@ -40,7 +49,26 @@ const ApiMethod* Checker::PickOverload(const std::vector<ApiMethod>& ms, const s
 
 void Checker::BindArgs(Expr& e, const ApiMethod& m) {
     for (std::size_t i = 0; i < e.args.size(); ++i) {
-        Expect(*e.args[i], m.params[i], m.paramNames[i]);
+        Expr& a = *e.args[i];
+        const bool isOut = (m.outMask >> i) & 1u;
+        if (cs_ && (isOut || a.isOut || a.isRef)) {   // int.TryParse(text, out int n)
+            if (!isOut) { Error(a.loc, "'" + m.paramNames[i] + "' isn't an out parameter: delete '" + (a.isOut ? "out" : "ref") + "'"); continue; }
+            if (!a.isOut) { Error(a.loc, "'" + m.paramNames[i] + "' is an out parameter: write out before the variable (out x, or out var x to make one)"); continue; }
+            const Type pt = m.params[i];
+            if (a.outDecl) {
+                const bool isVar = a.typeArg.name == "var" && a.typeArg.rank == 0;
+                const Type dt = isVar ? pt : ResolveType(a.typeArg, false);
+                if (dt.kind != TK::Error && dt != pt) Error(a.loc, "out " + TypeName(dt) + " " + a.name + " doesn't fit: '" + m.paramNames[i] + "' is " + TypeName(pt));
+                a.slot = Declare(a.name, dt, a.loc);
+                a.bind = Bind::Local;
+                a.type = dt;
+            } else if (a.type.kind != TK::Error && Assignable(a) && a.type != pt) {
+                Error(a.loc, "out needs a variable of type " + TypeName(pt) + " here, not " + TypeName(a.type));
+            }
+            continue;
+        }
+        if (cs_ && e.args[i]->type.kind == TK::String && m.params[i].kind == TK::Object && m.params[i].id == api_.gameObject) continue;   // an object by its name
+        Expect(*e.args[i], FromApi(m.params[i]), m.paramNames[i]);
         if (m.checkLiteral && e.args[i]->kind == EK::StringLit) {
             std::string msg = m.checkLiteral((int)i, e.args[i]->sval);
             if (!msg.empty()) Error(e.args[i]->loc, msg);
@@ -95,10 +123,67 @@ void Checker::CheckCall(Expr& e) {
         AsInvoke(e, nullptr);   // a variable or field holding a function
         return;
     }
+    if (cs_ && CheckCSharpSpecialCall(e)) return;
     if (cs_ && CheckCSharpCall(e)) return;
+    if (cs_ && (!e.object || e.object->kind == EK::This)) {   // a method of this class or a base class (or a static one)
+        int owner = -1;
+        const int mi = FindMethod(ClassId(), e.name, owner);
+        if (mi >= 0 && !(e.name == "GetComponent" && InComponent())) {
+            MethodDecl& m = prog_.classes[(std::size_t)owner].methods[(std::size_t)mi];
+            if (e.object && method_ && method_->isStatic) { for (auto& a : e.args) CheckExpr(*a); Error(e.object->loc, "A static method has no `this`"); return; }
+            if (inFieldInit_ && !m.isStatic) { for (auto& a : e.args) if (a->kind != EK::Lambda) CheckExpr(*a); Error(e.loc, "A field's starting value can't call methods: set it up in Start()"); return; }
+            if (!CanAccess(owner, m.isPublic, m.isProtected)) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, AccessError(e.name, owner, m.isProtected)); return; }
+            if (&m != method_) m.called = true;
+            if (!m.isStatic && RejectInStatic(e.name, e.loc)) { for (auto& a : e.args) CheckExpr(*a); return; }
+            if (!m.isStatic) UsesSelf();
+            e.object.reset();
+            if (!BindMethodArgs(e, m, owner, SelfType(ClassId()))) return;
+            e.bind = Bind::Method; e.slot = mi; e.member = owner;
+            e.type = MemberType(SelfType(ClassId()), owner, m.retType);
+            if (e.targs >= 0) e.type = Subst(e.type, -2, {}, m.typeParamIds, prog_.typeArgLists[(std::size_t)e.targs]);
+            return;
+        }        if (mi < 0 && !InComponent() && (e.name == "GetType" || e.name == "ToString" || e.name == "Equals")) {   // this.GetType()
+            if (!e.object) { auto t = std::make_unique<Expr>(); t->kind = EK::This; t->loc = e.loc; e.object = std::move(t); }
+            CheckExpr(*e.object);
+            if (e.object->type.kind == TK::Error) { for (auto& a : e.args) CheckExpr(*a); return; }
+            for (auto& a : e.args) CheckExpr(*a);
+            if (CheckValueCall(e, e.object->type)) return;
+        }
+    }
+    if (cs_ && e.object && e.object->kind == EK::Name && !FindLocal(e.object->name) && FieldIndex(e.object->name) < 0) {
+        const bool isBase = e.object->name == "base";
+        const int ci = isBase ? cls_->baseClass : ClassIndex(e.object->name);
+        if (isBase && ci < 0) { for (auto& a : e.args) CheckExpr(*a); Error(e.object->loc, cls_->name + " has no base class: `base` names the class it derives from"); return; }
+        if (ci >= 0 && (isBase || ci != prog_.component || !InComponent())) {   // Util.Max(...) / base.Hit(...)
+            ClassDecl& k = prog_.classes[(std::size_t)ci];
+            int owner = -1;
+            const int mi = FindMethod(ci, e.name, owner);
+            if (mi < 0) {
+                for (auto& a : e.args) CheckExpr(*a);
+                std::vector<std::string> opts;
+                for (auto& m : k.methods) if (!m.isCtor) opts.push_back(m.name);
+                Error(e.loc, k.name + " has no method '" + e.name + "'" + Suggest(e.name, opts));
+                return;
+            }
+            MethodDecl& m = prog_.classes[(std::size_t)owner].methods[(std::size_t)mi];
+            if (!isBase && !m.isStatic) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "'" + e.name + "' isn't static: call it on a " + k.name + " object, not on the class"); return; }
+            if (isBase && (inFieldInit_ || (method_ && method_->isStatic))) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "`base` only works inside an object's own methods"); return; }
+            if (isBase && m.isAbstract) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "base." + e.name + "() is abstract: it has no code to call"); return; }
+            if (!CanAccess(owner, m.isPublic, m.isProtected)) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, AccessError(e.name, owner, m.isProtected)); return; }
+            m.called = true;
+            if (isBase) UsesSelf();
+            e.object.reset();
+            const Type recv = isBase ? cls_->baseType : Type{TK::Class, ci, -1};
+            if (!BindMethodArgs(e, m, owner, recv)) return;
+            e.bind = Bind::Method; e.slot = mi; e.member = owner; e.noVirtual = isBase;
+            e.type = MemberType(recv, owner, m.retType);
+            if (e.targs >= 0) e.type = Subst(e.type, -2, {}, m.typeParamIds, prog_.typeArgLists[(std::size_t)e.targs]);
+            return;
+        }
+    }
     if (inFieldInit_ && !e.object) { Error(e.loc, "A field's starting value can't call methods: set it up in Start()"); return; }
     // GetComponent<T>() (on this object or another)
-    if (e.name == "GetComponent") { CheckGetComponent(e); return; }
+    if (e.name == "GetComponent" && !cs_) { CheckGetComponent(e); return; }
     if (!e.typeArg.name.empty()) { Error(e.loc, e.name + " doesn't take a <type>"); return; }
     if (!e.object || e.object->kind == EK::This || IsOwnClass(*e.object)) {
         if (e.object && e.object->kind == EK::This && method_ && method_->isStatic) {
@@ -113,7 +198,7 @@ void Checker::CheckCall(Expr& e) {
             return;
         }
         if (e.object) e.object.reset();
-        if (e.name == "Destroy") {
+        if (e.name == "Destroy" && !cs_) {
             if (inFieldInit_) { Error(e.loc, "A field's starting value can't destroy things"); return; }
             for (auto& a : e.args) CheckExpr(*a);
             if (e.args.size() != 1) { Error(e.loc, "Destroy takes the object to destroy: Destroy(gameObject)"); return; }
@@ -155,6 +240,47 @@ void Checker::CheckCall(Expr& e) {
         CheckInvoke(e);
         return;
     }
+    if (cs_ && r == 0 && MemberView(e.object->type).kind == TK::Class) {   // obj.M(...): a method of the object's class or its bases
+        const Type ot = MemberView(e.object->type);
+        ClassDecl& k = prog_.classes[(std::size_t)ot.id];
+        int owner = -1;
+        const int mi = FindMethod(ot.id, e.name, owner);
+        if (mi >= 0) {
+            MethodDecl& m = prog_.classes[(std::size_t)owner].methods[(std::size_t)mi];
+            if (!CanAccess(owner, m.isPublic, m.isProtected)) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, AccessError(e.name, owner, m.isProtected)); return; }
+            if (m.isStatic) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "'" + e.name + "' is static: call it through the class, " + prog_.classes[(std::size_t)owner].name + "." + e.name + "(...)"); return; }
+            if (&m != method_) m.called = true;
+            if (!BindMethodArgs(e, m, owner, ot)) return;
+            e.bind = Bind::ObjMethod; e.slot = mi; e.member = owner;
+            e.type = MemberType(ot, owner, m.retType);
+            if (e.targs >= 0) e.type = Subst(e.type, -2, {}, m.typeParamIds, prog_.typeArgLists[(std::size_t)e.targs]);
+            return;
+        }
+        int g = -1, fowner = -1;
+        if (FieldDecl* f = FindField(ot.id, e.name, &g, &fowner); f && f->resolved.kind == TK::Func) {   // obj.onHit(): a field holding a function
+            if (!CanAccess(fowner, f->isPublic, f->isProtected)) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, AccessError(e.name, fowner, f->isProtected)); return; }
+            if (f->isEvent && fowner != ClassId()) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "'" + e.name + "' is an event: only " + prog_.classes[(std::size_t)fowner].name + " can raise it (others use += and -=)"); return; }
+            f->read = true;
+            auto mm = std::make_unique<Expr>();
+            mm->kind = EK::Member; mm->loc = e.loc; mm->name = e.name;
+            mm->object = std::move(e.object);
+            mm->bind = Bind::ObjField; mm->slot = g; mm->type = MemberType(ot, fowner, f->resolved);
+            mm->nullCond = e.nullCond;
+            e.nullCond = false;
+            e.object = std::move(mm);
+            e.name = "Invoke";
+            CheckInvoke(e);
+            return;
+        }
+        if (CheckValueCall(e, ot)) return;   // ToString, GetType, Equals
+        for (auto& a : e.args) CheckExpr(*a);
+        std::vector<std::string> opts;
+        for (int kk = ot.id; kk >= 0; kk = prog_.classes[(std::size_t)kk].baseClass)
+            for (auto& m : prog_.classes[(std::size_t)kk].methods) if (!m.isCtor) opts.push_back(m.name);
+        Error(e.loc, k.name + " has no method '" + e.name + "'" + Suggest(e.name, opts));
+        return;
+    }
+    if (cs_ && r == 0 && CheckValueCall(e, e.object->type)) return;   // members of strings, chars, numbers; ToString / GetType
     if (r == 0 && e.object->type.kind == TK::Class && !e.nullCond) {   // obj.onHit(): a public field holding a function
         ClassDecl& k = prog_.classes[(std::size_t)e.object->type.id];
         bool method = false;
@@ -174,9 +300,22 @@ void Checker::CheckCall(Expr& e) {
             return;
         }
     }
-    for (auto& a : e.args) CheckExpr(*a);
+    for (auto& a : e.args) if (!a->outDecl) CheckExpr(*a);
     if (r < 0 || BadNullCond(e, r)) return;
     if (r == 3) { Error(e.loc, prog_.enums[(std::size_t)typeId].name + " has no method '" + e.name + "'"); return; }
+    if (r == 5 || r == 6) { Error(e.loc, prog_.classes[(std::size_t)typeId].name + " has no method '" + e.name + "'"); return; }
+    if (r == 1 && cs_ && api_.types[(std::size_t)typeId].name == "Okay.Timer" && (e.name == "After" || e.name == "Every") &&
+        (e.args.size() == 2 || e.args.size() == 3) &&
+        (e.args[1]->type.kind == TK::Lambda || e.args[1]->type.kind == TK::MethodGroup || e.args[1]->type.kind == TK::Func)) {
+        // C#: Okay.Timer.After(2f, () => ...) / Okay.Timer.Every(1f, Tick): the function itself goes to the scheduler
+        Expect(*e.args[0], Type::Of(TK::Float), "The seconds");
+        Expect(*e.args[1], prog_.FuncOf({}, Type::Of(TK::Void)), "What to run");
+        if (e.args.size() == 3) Expect(*e.args[2], Type::Obj(api_.gameObject), "The object it belongs to");
+        e.bind = Bind::TimerFn;
+        e.member = e.name == "Every" ? 1 : 0;
+        e.type = Type::Of(TK::Int);
+        return;
+    }
     if (r == 1) {
         const ApiType& t = api_.types[(std::size_t)typeId];
         const ApiMethod* m = PickOverload(t.staticMethods, t.name + ".", e);
@@ -191,6 +330,16 @@ void Checker::CheckCall(Expr& e) {
         }
         BindArgs(e, *m);
         e.bind = Bind::ApiStaticMethod; e.slot = typeId; e.member = (int)(m - t.staticMethods.data()); e.type = FromApi(m->ret);
+        if (cs_ && t.name.rfind("Okay.", 0) == 0 && m->ret.kind == TK::Any) {   // C#: a list of objects is a List<GameObject>
+            const auto& all = ScriptApis();
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (all[i].typedType == t.name && all[i].typedName == e.name && all[i].ret == ScriptApiType::List) {
+                    e.bind = Bind::ApiList;
+                    e.slot = (int)i;
+                    e.type = prog_.GenericOf(TK::List, Type::Obj(api_.gameObject));
+                    break;
+                }
+        }
         return;
     }
     const Type& ot = e.object->type;
@@ -407,6 +556,12 @@ void Checker::CheckNewCollection(Expr& e) {
 }
 
 void Checker::CheckNew(Expr& e) {
+    if (cs_ && ClassIndex(e.typeArg.name) >= 0 && e.typeArg.rank == 0) {   // new Box<int>(...), new Enemy(...): its constructor checks the values
+        if (e.hasInit) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "C# feature 'object initializers' (new " + e.typeArg.name + " { x = 1 }) isn't supported yet: set the fields after new " + e.typeArg.name + "()"); return; }
+        CheckNewObject(e, ClassIndex(e.typeArg.name));
+        return;
+    }
+    if (cs_ && TypeParamNamed(e.typeArg.name) >= 0) { for (auto& a : e.args) CheckExpr(*a); Error(e.loc, "C# feature 'new T()' isn't supported yet: pass a ready object, or a Func<T> that makes one"); return; }
     for (auto& a : e.args) CheckExpr(*a);
     if (cs_ && CheckCSharpNew(e)) return;
     if (!e.typeArg.args.empty() || e.typeArg.name == "List" || e.typeArg.name == "Dictionary") { CheckNewCollection(e); return; }
@@ -427,8 +582,42 @@ void Checker::CheckNew(Expr& e) {
 
 // new Node(...): the constructor whose parameters fit, or none (all fields at their starting values).
 void Checker::CheckNewObject(Expr& e, int ci) {
-    if (ci == prog_.component) { Error(e.loc, "Behaviour scripts are added to objects, not made with new"); return; }
+    if (ci == prog_.component) { for (auto& a : e.args) if (cs_) CheckExpr(*a); Error(e.loc, "Behaviour scripts are added to objects, not made with new"); return; }
     ClassDecl& k = prog_.classes[(std::size_t)ci];
+    if (cs_) {
+        auto fail = [&](const std::string& msg) { for (auto& a : e.args) if (a->type.kind == TK::Error && a->kind != EK::Lambda) CheckExpr(*a); Error(e.loc, msg); };
+        if (k.isInterface) { fail(k.name + " is an interface: make an object of a class that implements it"); return; }
+        if (k.isAbstract) { fail(k.name + " is abstract: make an object of a class derived from it"); return; }
+        if (k.isStatic) { fail(k.name + " is a static class: use its members through its name, " + k.name + ".Member"); return; }
+        Type t = Type{TK::Class, ci, -1};
+        if (!e.typeArg.args.empty() || !k.typeParams.empty()) { t = GenericClassType(e.typeArg, ci); if (t.kind == TK::Error) { for (auto& a : e.args) CheckExpr(*a); return; } }
+        int ctor = -1;
+        bool any = false;
+        std::size_t named = 0;
+        for (auto& a : e.args) if (!a->argName.empty()) ++named;
+        for (std::size_t i = 0; i < k.methods.size(); ++i) {
+            const MethodDecl& m = k.methods[i];
+            if (!m.isCtor) continue;
+            any = true;
+            std::size_t need = 0;
+            for (auto& p : m.params) if (!p.def && !p.isParams) ++need;
+            const bool takesRest = !m.params.empty() && m.params.back().isParams;
+            if (e.args.size() >= need && (e.args.size() <= m.params.size() || takesRest)) { ctor = (int)i; if (e.args.size() == m.params.size()) break; }
+        }
+        if (ctor < 0 && (any || !e.args.empty())) {
+            if (k.isStruct && e.args.empty()) { e.bind = Bind::NewObject; e.slot = ci; e.member = -1; e.type = t; return; }
+            fail(k.name + " has no constructor that takes " + Values(e.args.size()));
+            return;
+        }
+        if (ctor >= 0) {
+            MethodDecl& m = k.methods[(std::size_t)ctor];
+            if (!CanAccess(ci, m.isPublic, m.isProtected)) { fail(k.name + "'s constructor is " + (m.isProtected ? "protected" : "private") + ": make it public to use it here"); return; }
+            m.called = true;
+            if (!BindMethodArgs(e, m, ci, t)) return;
+        }
+        e.bind = Bind::NewObject; e.slot = ci; e.member = ctor; e.type = t; e.targs = t.args;
+        return;
+    }
     int ctor = -1;
     bool any = false;
     for (std::size_t i = 0; i < k.methods.size(); ++i)

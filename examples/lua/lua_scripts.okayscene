@@ -39,8 +39,8 @@ local Spinner = {
     speed = 90,   -- degrees per second
 }
 
-function Spinner:Update(dt)
-    self.transform:Rotate(0, self.speed * dt, 0)
+function Spinner:on_update(dt)
+    Okay.Transform.turn_by(Vector3(0, self.speed * dt, 0))
 end
 
 return Spinner
@@ -53,27 +53,31 @@ gameobject 4 "Player"
   transform 0 0.5 2 0 0 0 1 1 1 1
   mesh "Sphere" 0.27450982 0.5882353 0.8235294 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
-  script "lua" "-- Player: W A S D (or a controller stick) move the ball; Space jumps it up and down.
+  script "lua" "-- Player: W A S D move the ball; Space jumps it up and down.
 local Player = {
     speed = 6,
     jumpHeight = 2,
 }
 
-function Player:Start()
-    self.home = self.transform.position
+function Player:on_start()
+    self.home = Okay.Transform.position()
     self.hop = 0
-    Debug.Log(\"Lua player ready on \" .. self.gameObject.name)
+    Okay.log(\"Lua player ready on \" .. Okay.Objects.name())
 end
 
-function Player:Update(dt)
-    local move = Vector3.new(Input.GetAxis(\"Horizontal\"), 0, Input.GetAxis(\"Vertical\"))
-    self.transform:Translate(move * (self.speed * dt))
-    if Input.GetKeyDown(\"space\") and self.hop <= 0 then self.hop = 1 end
+function Player:on_update(dt)
+    local x, z = 0, 0
+    if Okay.Input.key_held(\"a\") then x = x - 1 end
+    if Okay.Input.key_held(\"d\") then x = x + 1 end
+    if Okay.Input.key_held(\"w\") then z = z + 1 end
+    if Okay.Input.key_held(\"s\") then z = z - 1 end
+    Okay.Transform.move_by(Vector3(x, 0, z) * (self.speed * dt))
+    if Okay.Input.key_pressed(\"space\") and self.hop <= 0 then self.hop = 1 end
     if self.hop > 0 then
         self.hop = math.max(0, self.hop - dt * 2)
-        local p = self.transform.position
-        p.y = self.home.y + math.sin(self.hop * math.pi) * self.jumpHeight
-        self.transform.position = p
+        local p = Okay.Transform.position()
+        p = Vector3(p.x, self.home.y + math.sin(self.hop * math.pi) * self.jumpHeight, p.z)
+        Okay.Transform.set_position(p)
     end
 end
 
@@ -97,24 +101,24 @@ local function wait(t)
     return waited
 end
 
-function Bobber:Start()
-    local start = self.transform.position
+function Bobber:on_start()
+    local start = Okay.Transform.position()
     self.job = coroutine.wrap(function()
         while true do
             local t = 0
             while t < self.seconds do
                 t = t + wait(0)
                 local k = math.min(t / self.seconds, 1)
-                self.transform.position = start + Vector3.up * (k * self.height)
+                Okay.Transform.set_position(start + Vector3(0, k * self.height, 0))
             end
             wait(0.5)
-            self.transform.position = start
+            Okay.Transform.set_position(start)
             wait(0.5)
         end
     end)
 end
 
-function Bobber:Update(dt)
+function Bobber:on_update(dt)
     self.job(dt)
 end
 
@@ -142,7 +146,7 @@ local Rules = {
     hardMode = false,
 }
 
-function Rules:Start()
+function Rules:on_start()
     print(string.format(\"%s: %d lives, start at %s, hard mode %s\",
         self.title, self.lives, tostring(self.startPosition), tostring(self.hardMode)))
 end

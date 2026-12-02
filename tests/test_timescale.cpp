@@ -32,7 +32,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Mgr");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_timescale(0.25); set_x(timescale()); }"));
+            "function on_start() { set_timescale(0.25); set_x(timescale()); }"));
         scene.Start();
         CHECK_NEAR(Time::TimeScale(), 0.25f, 1e-4f);
         CHECK_NEAR(go->transform->localPosition.x, 0.25f, 1e-4f);

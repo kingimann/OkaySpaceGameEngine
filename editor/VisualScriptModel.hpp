@@ -1471,8 +1471,19 @@ public:
         path = p; dirty = false;
         return true;
     }
-    /// Replace the graph with OkayVS text (keeps the path). Used by load, undo and paste.
+    /// Replace the graph with OkayVS text (keeps the path). Used by load, undo and paste. The same three steps the loading bar's
+    /// loader (VsGraphLoadJob, VisualScriptLoad.hpp) spreads over frames: beginText, textLine for each line, endText.
     void fromText(const std::string& text) {
+        beginText(text);
+        LoadState st;
+        std::istringstream f(text);
+        std::string line;
+        while (std::getline(f, line)) textLine(line, st);
+        endText(st);
+    }
+    /// What a load keeps between lines: the highest id, and each node's index by id (a lookup per line instead of a search).
+    struct LoadState { int maxId = 0; std::unordered_map<int, std::size_t> index; };
+    void beginText(const std::string& text) {
         std::string keepPath = path;
         clear(); path = keepPath;
         // The custom-node scripts it names: loaded (once; again when they changed) so their nodes have pins.
@@ -1480,13 +1491,22 @@ public:
             nodeLibs = okay::vs::CustomNodeLibsInGraphText(text);
             okay::vs::LoadCustomNodeLibs(text, path);
         }
-        std::istringstream f(text);
-        std::string line;
-        int maxId = 0;
-        while (std::getline(f, line)) {
+    }
+    /// True when an OkayVS line makes a node ("node <id> <type> ..."): the loader counts these as its "nodes".
+    static bool IsNodeLine(const std::string& line) {
+        const std::size_t a = line.find_first_not_of(" \t");
+        return a != std::string::npos && line.compare(a, 5, "node ") == 0;
+    }
+    void textLine(const std::string& line, LoadState& st) {
+        int& maxId = st.maxId;
+        auto find = [&](int id) -> VsEditNode* {
+            auto it = st.index.find(id);
+            return it == st.index.end() ? nullptr : &nodes[it->second];
+        };
+        {
             // A '#' starts a comment line; inside quotes it's text (Format "#{0}").
             if (!line.empty() && line.find_first_not_of(" \t") != std::string::npos &&
-                line[line.find_first_not_of(" \t")] == '#') continue;
+                line[line.find_first_not_of(" \t")] == '#') return;
             std::istringstream ls(line); std::string kind; ls >> kind;
             auto restOf = [&](std::istringstream& is) {   // the rest of the line, unquoted
                 std::string r; std::getline(is, r);
@@ -1500,8 +1520,9 @@ public:
             };
             if (kind == "node") {
                 VsEditNode n;
-                if (!(ls >> n.id >> n.type) || n.id < 0 || n.id == std::numeric_limits<int>::max()) continue;   // no id to give the next node
+                if (!(ls >> n.id >> n.type) || n.id < 0 || n.id == std::numeric_limits<int>::max()) return;   // no id to give the next node
                 n.arg = restOf(ls);
+                st.index.emplace(n.id, nodes.size());   // the first node with an id is the one found, as before
                 nodes.push_back(n); maxId = std::max(maxId, n.id);
             } else if (kind == "default") {
                 int id = 0, pin = 0; ls >> id >> pin;
@@ -1509,7 +1530,7 @@ public:
                 if (auto* n = find(id)) n->pinDefault[pin] = v;
             } else if (kind == "pos") {
                 int id = 0; float x = 0, y = 0;
-                if (!(ls >> id) || !VsReadCoord(ls, x) || !VsReadCoord(ls, y)) continue;
+                if (!(ls >> id) || !VsReadCoord(ls, x) || !VsReadCoord(ls, y)) return;
                 if (auto* n = find(id)) { n->x = x; n->y = y; }
             } else if (kind == "exec") {
                 VsExecLink l{};
@@ -1551,20 +1572,23 @@ public:
                 }
             } else if (kind == "comment") {
                 VsComment c;
-                if (!VsReadCoord(ls, c.x) || !VsReadCoord(ls, c.y) || !VsReadCoord(ls, c.w) || !VsReadCoord(ls, c.h)) continue;
+                if (!VsReadCoord(ls, c.x) || !VsReadCoord(ls, c.y) || !VsReadCoord(ls, c.w) || !VsReadCoord(ls, c.h)) return;
                 ls >> c.color; ls.clear();
                 c.text = restOf(ls);
                 comments.push_back(c);
             } else if (kind == "knot") {
                 VsKnot k; std::string what;
-                if (!(ls >> what >> k.a >> k.b >> k.c) || (what != "e" && what != "d") || !VsReadCoord(ls, k.x) || !VsReadCoord(ls, k.y)) continue;
+                if (!(ls >> what >> k.a >> k.b >> k.c) || (what != "e" && what != "d") || !VsReadCoord(ls, k.x) || !VsReadCoord(ls, k.y)) return;
                 k.exec = what == "e";
                 knots.push_back(k);
             }
         }
+    }
+    void endText(LoadState& st) {
+        const int maxId = st.maxId;
         // Wires to nodes that weren't loaded (skipped ids, or never there) would
         // make the next save fail to load: drop them.
-        auto has = [&](int id) { return find(id) != nullptr; };
+        auto has = [&](int id) { return st.index.count(id) != 0; };
         execLinks.erase(std::remove_if(execLinks.begin(), execLinks.end(),
                         [&](const VsExecLink& l) { return !has(l.from) || !has(l.to); }), execLinks.end());
         dataLinks.erase(std::remove_if(dataLinks.begin(), dataLinks.end(),
@@ -1949,7 +1973,7 @@ inline std::string VsDataExpr(const VsEditGraph& g, int nodeId, int outPin) {
     if (t == "MouseX")     return "mouse_x()";
     if (t == "MouseY")     return "mouse_y()";
     if (t == "Time")       return "time()";
-    if (t == "DeltaTime")  return "Time.deltaTime";
+    if (t == "DeltaTime")  return "Okay.Time.delta()";
     if (t == "VelX")       return "velocity_x()";
     if (t == "VelY")       return "velocity_y()";
     if (t == "VelZ")       return "velocity_z()";
@@ -2175,7 +2199,7 @@ inline std::string VsDataExpr(const VsEditGraph& g, int nodeId, int outPin) {
     }
     if (t == "Average")    return "((" + A() + " + " + B() + ") / 2)";
     if (t == "Distance2D") return "sqrt((" + C() + " - " + A() + ") * (" + C() + " - " + A() + ") + (" + In(3, "0") + " - " + B() + ") * (" + In(3, "0") + " - " + B() + "))";
-    if (t == "FindWithTag")    return "GameObject.FindWithTag(" + q(lit("Player")) + ")";
+    if (t == "FindWithTag")    return "Okay.Objects.find_tagged(" + q(lit("Player")) + ")";
     if (t == "CountWithTag")   return "count_with_tag(" + q(lit("Enemy")) + ")";
     if (t == "NearestWithTag") return "nearest_with_tag(" + q(lit("Enemy")) + ")";
     if (t == "Counter")        return "_cnt_" + std::to_string(nodeId);
@@ -2267,11 +2291,11 @@ inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
 
     if      (t=="SetVar")      out += ind + VsIdent(arg("x")) + " = " + in(0) + "\n";
     else if (t=="AddVar")      out += ind + VsIdent(arg("x")) + " += " + in(0) + "\n";
-    else if (t=="Print")       out += ind + "Debug.Log(" + (VsInputLinkedOrSet(g,nodeId,0) && VsInputLinkedOrSet(g,nodeId,1)
+    else if (t=="Print")       out += ind + "Okay.log(" + (VsInputLinkedOrSet(g,nodeId,0) && VsInputLinkedOrSet(g,nodeId,1)
                        ? "(" + in(0,"\"\"") + " + \": \" + " + in(1,"\"\"") + ")"
                        : VsInputLinkedOrSet(g,nodeId,1) ? in(1,"\"\"") : in(0,"\"\"")) + ")\n";
-    else if (t=="LogWarn")     out += ind + "Debug.LogWarning(" + in(0,"\"\"") + ")\n";
-    else if (t=="LogError")    out += ind + "Debug.LogError(" + in(0,"\"\"") + ")\n";
+    else if (t=="LogWarn")     out += ind + "Okay.warn(" + in(0,"\"\"") + ")\n";
+    else if (t=="LogError")    out += ind + "Okay.error(" + in(0,"\"\"") + ")\n";
     else if (t=="Translate")   out += ind + "move3(" + in(0)+", "+in(1)+", "+in(2)+")\n";
     else if (t=="SetPosition") out += ind + "set_pos3(" + in(0)+", "+in(1)+", "+in(2, "transform.localPosition.z")+")\n";
     else if (t=="Rotate")      out += ind + "rotate(" + in(0) + ")\n";
@@ -2545,7 +2569,7 @@ inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
             follow(ind);
         } else {
             const std::string acc = "_vs_timer_" + std::to_string(nodeId);
-            out += ind + acc + " += Time.deltaTime\n";
+            out += ind + acc + " += Okay.Time.delta()\n";
             out += ind + "if (" + acc + " >= " + seconds + ") {\n";
             out += ind + "    " + acc + " -= " + seconds + "\n";
             out += ind + "    if (" + acc + " > (" + seconds + " * 4)) " + acc + " = (" + seconds + " * 4)\n";
@@ -2589,8 +2613,8 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         ~ReportScope() { VsExportReportSink() = prev; }
     } reportScope(&report);
     VsExportFnScope latent;   // Wait / Delay callbacks collected while the chains are emitted
-    // The graph's events become Start / Update / OnCollisionEnter / OnTriggerEnter /
-    // OnMouseDown functions; its state becomes fields. A script's fields and
+    // The graph's events become the OkayEngine API hooks (on_start / on_update / on_hit_begin / on_overlap_begin /
+    // on_pointer_press ...); its state becomes fields. A script's fields and
     // functions are the component, so there's no class wrapper. (Built indented
     // one level, then dedented at the end.)
     std::string out = "    // Generated from the visual graph: edit it freely, or keep wiring nodes;\n"
@@ -2668,7 +2692,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     };
     // Start: every On Start.
     if (auto v = ofType("OnStart"); !v.empty()) {
-        open("void Start()");
+        open("void on_start()");
         for (auto* n : v) chain(n->id, "        ");
         out += "    }\n";
     }
@@ -2676,7 +2700,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     {
         auto upd = ofType("OnUpdate"), keys = ofType("OnKey"), keysUp = ofType("OnKeyUp"), timers = ofType("OnTimer");
         if (!upd.empty() || !keys.empty() || !keysUp.empty() || !timers.empty()) {
-            open("void Update()");
+            open("void on_update(float dt)");
             for (auto* n : upd) chain(n->id, "        ");
             for (auto* n : keys) {
                 out += "        if (key_pressed(" + VsStrLit(n->arg.empty() ? std::string("space") : n->arg) + ")) {\n";
@@ -2690,7 +2714,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
             }
             for (auto* n : timers) {
                 const std::string v = "_timer_" + std::to_string(n->id), per = VsNum(n->arg, "1");
-                out += "        " + v + " += Time.deltaTime\n";
+                out += "        " + v + " += dt\n";
                 out += "        if (" + v + " >= " + per + ") {\n";
                 out += "            " + v + " -= " + per + "\n";
                 chain(n->id, "            ");
@@ -2701,33 +2725,33 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // Collision / trigger / mouse events become the matching handlers.
     static const std::pair<const char*, const char*> kEvents[] = {
-        {"OnCollision",     "void OnCollisionEnter(string other)"},   // other = the other object's name
-        {"OnCollisionExit", "void OnCollisionExit(string other)"},
-        {"OnTrigger",       "void OnTriggerEnter(string other)"},
-        {"OnTriggerExit",   "void OnTriggerExit(string other)"},
-        {"OnClick",         "void OnMouseDown()"},
-        {"OnMouseEnter",    "void OnMouseEnter()"},
-        {"OnMouseExit",     "void OnMouseExit()"},
-        {"OnMouseDown",     "void OnMouseDown()"},
-        {"OnMouseUp",       "void OnMouseUp()"},
-        {"OnMouseOver",     "void OnMouseOver()"},
-        {"OnCollisionStay", "void OnCollisionStay(string other)"},
-        {"OnTriggerStay",   "void OnTriggerStay(string other)"},
-        {"OnLateUpdate",    "void LateUpdate()"},
-        {"OnFixedUpdate",   "void FixedUpdate()"},
-        {"OnEnable",        "void OnEnable()"},
-        {"OnDisable",       "void OnDisable()"},
-        {"OnDestroy",       "void OnDestroy()"},
-        {"OnObjectPlaced",  "void OnObjectPlaced(string name)"},    // name = the placed object's name
-        {"OnObjectRemoved", "void OnObjectRemoved(string name)"},
-        {"OnLogicSignal",   "void OnLogicSignal(string name)"},
+        {"OnCollision",     "void on_hit_begin(string other)"},   // other = the other object's name
+        {"OnCollisionExit", "void on_hit_end(string other)"},
+        {"OnTrigger",       "void on_overlap_begin(string other)"},
+        {"OnTriggerExit",   "void on_overlap_end(string other)"},
+        {"OnClick",         "void on_pointer_press()"},
+        {"OnMouseEnter",    "void on_pointer_enter()"},
+        {"OnMouseExit",     "void on_pointer_leave()"},
+        {"OnMouseDown",     "void on_pointer_press()"},
+        {"OnMouseUp",       "void on_pointer_release()"},
+        {"OnMouseOver",     "void on_pointer_over()"},
+        {"OnCollisionStay", "void on_hit_continue(string other)"},
+        {"OnTriggerStay",   "void on_overlap_continue(string other)"},
+        {"OnLateUpdate",    "void on_after_update()"},
+        {"OnFixedUpdate",   "void on_step()"},
+        {"OnEnable",        "void on_switch_on()"},
+        {"OnDisable",       "void on_switch_off()"},
+        {"OnDestroy",       "void on_remove()"},
+        {"OnObjectPlaced",  "void on_object_placed(string name)"},    // name = the placed object's name
+        {"OnObjectRemoved", "void on_object_removed(string name)"},
+        {"OnLogicSignal",   "void on_logic_signal(string name)"},
         // Inventory: the Event Name / Event Value nodes read these parameters.
-        {"OnItemAdded", "void OnItemAdded(string event_name, float value)"},
-        {"OnItemRemoved", "void OnItemRemoved(string event_name, float value)"},
-        {"OnInventoryFull", "void OnInventoryFull(string event_name, float value)"},
-        {"OnItemUsed", "void OnItemUsed(string event_name)"},
-        {"OnEquip", "void OnEquip(string event_name, string value)"},
-        {"OnCraft", "void OnCraft(string event_name)"},
+        {"OnItemAdded", "void on_item_added(string event_name, float value)"},
+        {"OnItemRemoved", "void on_item_removed(string event_name, float value)"},
+        {"OnInventoryFull", "void on_inventory_full(string event_name, float value)"},
+        {"OnItemUsed", "void on_item_used(string event_name)"},
+        {"OnEquip", "void on_equip(string event_name, string value)"},
+        {"OnCraft", "void on_craft(string event_name)"},
         // Dialogue and quests: Event Name is the event / quest id, Event Value the objective or count.
         {"OnDialogueEvent", "void OnDialogueEvent(string event_name)"},
         {"OnDialogueEnd", "void OnDialogueEnd(string event_name)"},
@@ -2816,9 +2840,9 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // The device's events as typed-language handlers (the engine calls them by these names, okay/Scene/SceneDeviceEvents.hpp).
     {
-        static const char* const kDevice[][2] = {{"OnApplicationPause", "void OnApplicationPause(bool paused)"}, {"OnLowMemory", "void OnLowMemory()"},
-            {"OnDeviceButton", "void OnDeviceButton(string event_name)"}, {"OnPermissionResult", "void OnPermissionResult(string event_name)"},
-            {"OnOrientationChanged", "void OnOrientationChanged(string event_name)"}, {"OnSafeAreaChanged", "void OnSafeAreaChanged()"}};
+        static const char* const kDevice[][2] = {{"OnApplicationPause", "void on_application_pause(bool paused)"}, {"OnLowMemory", "void on_low_memory()"},
+            {"OnDeviceButton", "void on_device_button(string event_name)"}, {"OnPermissionResult", "void on_permission_result(string event_name)"},
+            {"OnOrientationChanged", "void on_orientation_changed(string event_name)"}, {"OnSafeAreaChanged", "void on_safe_area_changed()"}};
         for (const auto& d : kDevice) {
             if (auto v = ofType(d[0]); !v.empty()) {
                 open(d[1]);
@@ -2829,7 +2853,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // A change of language: OnLanguageChanged(event_name), event_name = the new language's code.
     if (auto v = ofType("OnLanguageChanged"); !v.empty()) {
-        open("void OnLanguageChanged(string event_name)");
+        open("void on_language_changed(string event_name)");
         for (auto* n : v) chain(n->id, "        ");
         out += "    }\n";
     }
@@ -2838,7 +2862,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         bool opened = false;
         for (const auto& n : g.nodes) {
             if (n.type != "OnSequenceEvent") continue;
-            if (!opened) { open("void OnSequenceEvent(string event_name)"); opened = true; }
+            if (!opened) { open("void on_sequence_event(string event_name)"); opened = true; }
             if (n.arg.empty()) chain(n.id, "        ");
             else {
                 out += "        if (event_name == " + VsStrLit(n.arg) + ") {\n";

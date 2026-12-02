@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 13 headers, 716 names.
+Back to the [code index](../code_index.md). 13 headers, 718 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -247,120 +247,122 @@ Back to the [code index](../code_index.md). 13 headers, 716 names.
 - `Pinch` struct, line 1100: Two fingers on the screen: 'scale' is their distance now over their distance when the second one went down (1 = no pinch),
 - `GetPinch` function, line 1101
 - `IsTouchScrolling` function, line 1103: True while a finger scrolls a region or the region still glides after a flick.
-- `SetSafeArea` function, line 1110: The safe area: how far (points) the notch or camera cut-out, the rounded corners and the home bar reach into each side of the
-- `GetSafeRect` function, line 1112: The display (Input::displayW x displayH) minus the safe-area insets, for this frame.
-- `SetTextInputCallback` function, line 1119
-- `SetKeyboardInset` function, line 1123: How many points the keyboard covers at the bottom of the display (0 = none). While it is up, the scrolling region that holds
-- `GetKeyboardInset` function, line 1124
-- `SetDisplayScale` function, line 1131: The display scale: screen pixels per OkayUI point (2 or 3 on phones; 1 on a desktop at 100%). OkayUI keeps laying out in points;
-- `GetDisplayScale` function, line 1132
-- `SetClipboardText` function, line 1136: Copy text to the clipboard / read it back (up to kClipboardMax - 1 bytes, never cut inside a character). It is also mirrored to the
-- `GetClipboardText` function, line 1137
-- `GetFrameInput` function, line 1141: Hooks for widgets written in other files (OkayUICodeEdit.hpp): this frame's raw input, and the keyboard focus. SetKeyboardFocusId
-- `GetKeyboardFocusId` function, line 1142
-- `SetKeyboardFocusId` function, line 1143
-- `ResetState` function, line 1147: Forget all remembered state: window positions and collapsed flags, tree / header / combo
-- `Col` enum, line 1158
-- `GetColorU32` function, line 1160: A theme colour packed, with its alpha scaled by 'alphaMul' (0..1).
-- `ColorMulAlpha` function, line 1162: 'c' with its alpha scaled by 'alphaMul' (0..1).
-- `DrawFlags` enum, line 1171: Drawing into the current window's batch (GetWindowDrawList) or on top of everything (GetForegroundDrawList). Both
-- `ImVector` struct, line 1180: A growable array of plain values with the field names and calls ported code uses ('Size', 'Data', 'begin()', 'push_front', 'find_index',
-- `ImDrawVert` struct, line 1247
-- `ImTextureRect` struct, line 1248
-- `ImTextureStatus` enum, line 1249
-- `ImTextureData` struct, line 1250
-- `ImTextureRef` struct, line 1268
-- `ImDrawCmd` struct, line 1273
-- `DrawList` struct, line 1280
-- `GetFontTexUvWhitePixel` function, line 1380: The uv a flat-coloured vertex should carry (a white texel of the glyph atlas in the launcher look; (0, 0) in the classic look, which ignores uv).
-- `DrawListHandle` struct, line 1384: What GetWindowDrawList / GetForegroundDrawList return: a DrawList (so 'GetWindowDrawList().AddLine(...)' and 'const DrawList& dl = ...' work
-- `ImDrawData` struct, line 1394: What a Dear ImGui renderer reads per frame: one list (OkayUI has one batch), the display, and the textures. 'Textures' points at a list holding
-- `GetWindowDrawList` function, line 1401
-- `GetForegroundDrawList` function, line 1402
-- `CalcTextSize` function, line 1407: Width and height of one line of text in the current font and text scale (height is the line height).
-- `GetTextLineHeight` function, line 1408
-- `GetFontSize` function, line 1409
-- `GetFrameHeight` function, line 1410
-- `GetTextLineHeightWithSpacing` function, line 1411
-- `GetFrameHeightWithSpacing` function, line 1412
-- `GetCursorScreenPos` function, line 1414: Where the next item will be placed (screen pixels), honouring a pending SameLine. Zero outside a window.
-- `SetCursorScreenPos` function, line 1416: Place the NEXT item at this screen position (a one-shot; the layout continues below it afterwards).
-- `GetCursorPos` function, line 1418: The same relative to the window's (or child's) content origin.
-- `SetCursorPos` function, line 1419
-- `GetCursorPosX` function, line 1420
-- `GetCursorPosY` function, line 1421
-- `SetCursorPosX` function, line 1422
-- `SetCursorPosY` function, line 1423
-- `GetContentRegionAvail` function, line 1425: Width from the cursor to the right edge of the content, and height down to the bottom of the visible content area.
-- `InvisibleButton` function, line 1429: An item with no drawing, 'w'*'h' pixels (0 = full width / one row), that behaves like a button: use it as a hit area
-- `IsItemFocused` function, line 1434: Queries about the LAST item. They work after the widgets that register an id (button, checkbox, radio, switch,
-- `GetID` function, line 1436: The id a widget of this label would get in the current ID scope (what PushID changes).
-- `GetItemID` function, line 1438: An id for the last item (0 if it has none); two different widgets in the same ID scope get different ids.
-- `IsAnyItemActive` function, line 1440: True while any widget is held (pressed or being dragged).
-- `IsItemVisible` function, line 1442: True when the last item overlaps the current clip rectangle (false when it was scrolled out of a child).
-- `IsRectVisible` function, line 1443
-- `IsAnyMouseDown` function, line 1445
-- `IsItemActive` function, line 1446
-- `IsItemActivated` function, line 1447
-- `IsItemDeactivated` function, line 1448
-- `IsItemEdited` function, line 1451: True when the last value widget (checkbox, radio, switch, slider, drag, input, combo, list box, colour edit) changed its value
-- `IsItemDeactivatedAfterEdit` function, line 1455: True on the frame the last item stops being held (or, for a text field, loses the keyboard) if its value changed at any point
-- `CalcItemWidth` function, line 1458: The width the next full-width item would get (the room left on the line, or the SetNextItemWidth / PushItemWidth width when
-- `IsItemClicked` function, line 1459
-- `IsMouseDown` function, line 1460
-- `IsMouseClicked` function, line 1461
-- `IsMouseReleased` function, line 1462
-- `GetMousePos` function, line 1463
-- `GetMouseDelta` function, line 1464
-- `GetItemRectMin` function, line 1466: The last item's rectangle as corners / size (the same rectangle as GetItemRect()).
-- `GetItemRectMax` function, line 1467
-- `GetItemRectSize` function, line 1468
-- `GetTime` function, line 1470: Seconds since the start (Input::time when the host sets it, otherwise frames / 60) and the number of frames begun.
-- `GetFrameCount` function, line 1471
-- `IsMouseDoubleClicked` function, line 1473: The left button went down for the second time within 0.3 s and 6 px of the first press (this frame only).
-- `IsMouseDragging` function, line 1475: The left button is held and has moved more than 'threshold' pixels (default 4) since it went down.
-- `IsKeyDown` function, line 1479: Named key state from Input::keyDown. IsKeyPressed is true on the frame a key goes down and, with 'repeat', again every 0.05 s
-- `IsKeyPressed` function, line 1480
-- `IsKeyReleased` function, line 1481
-- `StyleVar` enum, line 1515: Temporarily change a style value until the matching PopStyleVar (they nest; up to 32 deep; an unbalanced push is undone at the
-- `PushStyleVar` function, line 1523
-- `LabelColumnWidth` function, line 1528: With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
-- `PopStyleVar` function, line 1529
-- `IsMouseHoveringRect` function, line 1530
-- `GetWindowPos` function, line 1534: About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
-- `GetWindowSize` function, line 1535
-- `GetWindowWidth` function, line 1536
-- `GetWindowHeight` function, line 1537
-- `IsWindowHovered` function, line 1538
-- `IsWindowFocused` function, line 1539
-- `IsWindowAppearing` function, line 1540
-- `SetWindowFocus` function, line 1541
-- `SetWindowFontScale` function, line 1543: Scale the text (and with it every row height) of the current window until its End; 1 = unchanged, kept between 0.25 and 8.
-- `MouseCursor` enum, line 1546: The mouse cursor shape the UI wants this frame; the host reads GetMouseCursor() after the frame and shows the matching system
-- `SetMouseCursor` function, line 1548
-- `GetMouseCursor` function, line 1549
-- `IO` struct, line 1553: Read-only facts about the frame, filled by BeginFrame: pointer, wheel, display size, modifier keys, the frame time, and whether
-- `Composition` struct, line 1598: ---- Input method (IME) support: API only, no operating-system code. See Input::composition and Input::commit. -----------
-- `GetComposition` function, line 1599
-- `ImeRect` struct, line 1603: Where the focused text input's caret is on screen (pixels), and the span of the preedit (zero width when not composing). A host puts
-- `GetImeRect` function, line 1604
-- `SetImeRect` function, line 1605
-- `SetNextWindowPos` function, line 1607: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
-- `SetNextWindowSize` function, line 1608
-- `BeginDisabled` function, line 1617: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
-- `EndDisabled` function, line 1618
-- `IsDisabled` function, line 1619
-- `Style` function, line 1622: The active theme (mutable — tweak colors/sizes in place).
-- `PushStyleColor` function, line 1653: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
-- `PopStyleColor` function, line 1657
-- `SetStyleColor` function, line 1659: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
-- `ResetStyleColor` function, line 1660
-- `GetStyleColorVec4` function, line 1663: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
-- `GetStyleColorName` function, line 1664
-- `ColorConvertU32ToFloat4` function, line 1666: Dear ImGui style colour conversions (all components 0..1; hue wraps).
-- `ColorConvertFloat4ToU32` function, line 1667
-- `ColorConvertRGBtoHSV` function, line 1668
-- `ColorConvertHSVtoRGB` function, line 1669
+- `TouchPull` struct, line 1109: Pull to refresh: a finger dragging a scrolling region down while the region is already at its top (the region stays there).
+- `GetTouchPull` function, line 1110
+- `SetSafeArea` function, line 1117: The safe area: how far (points) the notch or camera cut-out, the rounded corners and the home bar reach into each side of the
+- `GetSafeRect` function, line 1119: The display (Input::displayW x displayH) minus the safe-area insets, for this frame.
+- `SetTextInputCallback` function, line 1126
+- `SetKeyboardInset` function, line 1130: How many points the keyboard covers at the bottom of the display (0 = none). While it is up, the scrolling region that holds
+- `GetKeyboardInset` function, line 1131
+- `SetDisplayScale` function, line 1138: The display scale: screen pixels per OkayUI point (2 or 3 on phones; 1 on a desktop at 100%). OkayUI keeps laying out in points;
+- `GetDisplayScale` function, line 1139
+- `SetClipboardText` function, line 1143: Copy text to the clipboard / read it back (up to kClipboardMax - 1 bytes, never cut inside a character). It is also mirrored to the
+- `GetClipboardText` function, line 1144
+- `GetFrameInput` function, line 1148: Hooks for widgets written in other files (OkayUICodeEdit.hpp): this frame's raw input, and the keyboard focus. SetKeyboardFocusId
+- `GetKeyboardFocusId` function, line 1149
+- `SetKeyboardFocusId` function, line 1150
+- `ResetState` function, line 1154: Forget all remembered state: window positions and collapsed flags, tree / header / combo
+- `Col` enum, line 1165
+- `GetColorU32` function, line 1167: A theme colour packed, with its alpha scaled by 'alphaMul' (0..1).
+- `ColorMulAlpha` function, line 1169: 'c' with its alpha scaled by 'alphaMul' (0..1).
+- `DrawFlags` enum, line 1178: Drawing into the current window's batch (GetWindowDrawList) or on top of everything (GetForegroundDrawList). Both
+- `ImVector` struct, line 1187: A growable array of plain values with the field names and calls ported code uses ('Size', 'Data', 'begin()', 'push_front', 'find_index',
+- `ImDrawVert` struct, line 1254
+- `ImTextureRect` struct, line 1255
+- `ImTextureStatus` enum, line 1256
+- `ImTextureData` struct, line 1257
+- `ImTextureRef` struct, line 1275
+- `ImDrawCmd` struct, line 1280
+- `DrawList` struct, line 1287
+- `GetFontTexUvWhitePixel` function, line 1387: The uv a flat-coloured vertex should carry (a white texel of the glyph atlas in the launcher look; (0, 0) in the classic look, which ignores uv).
+- `DrawListHandle` struct, line 1391: What GetWindowDrawList / GetForegroundDrawList return: a DrawList (so 'GetWindowDrawList().AddLine(...)' and 'const DrawList& dl = ...' work
+- `ImDrawData` struct, line 1401: What a Dear ImGui renderer reads per frame: one list (OkayUI has one batch), the display, and the textures. 'Textures' points at a list holding
+- `GetWindowDrawList` function, line 1408
+- `GetForegroundDrawList` function, line 1409
+- `CalcTextSize` function, line 1414: Width and height of one line of text in the current font and text scale (height is the line height).
+- `GetTextLineHeight` function, line 1415
+- `GetFontSize` function, line 1416
+- `GetFrameHeight` function, line 1417
+- `GetTextLineHeightWithSpacing` function, line 1418
+- `GetFrameHeightWithSpacing` function, line 1419
+- `GetCursorScreenPos` function, line 1421: Where the next item will be placed (screen pixels), honouring a pending SameLine. Zero outside a window.
+- `SetCursorScreenPos` function, line 1423: Place the NEXT item at this screen position (a one-shot; the layout continues below it afterwards).
+- `GetCursorPos` function, line 1425: The same relative to the window's (or child's) content origin.
+- `SetCursorPos` function, line 1426
+- `GetCursorPosX` function, line 1427
+- `GetCursorPosY` function, line 1428
+- `SetCursorPosX` function, line 1429
+- `SetCursorPosY` function, line 1430
+- `GetContentRegionAvail` function, line 1432: Width from the cursor to the right edge of the content, and height down to the bottom of the visible content area.
+- `InvisibleButton` function, line 1436: An item with no drawing, 'w'*'h' pixels (0 = full width / one row), that behaves like a button: use it as a hit area
+- `IsItemFocused` function, line 1441: Queries about the LAST item. They work after the widgets that register an id (button, checkbox, radio, switch,
+- `GetID` function, line 1443: The id a widget of this label would get in the current ID scope (what PushID changes).
+- `GetItemID` function, line 1445: An id for the last item (0 if it has none); two different widgets in the same ID scope get different ids.
+- `IsAnyItemActive` function, line 1447: True while any widget is held (pressed or being dragged).
+- `IsItemVisible` function, line 1449: True when the last item overlaps the current clip rectangle (false when it was scrolled out of a child).
+- `IsRectVisible` function, line 1450
+- `IsAnyMouseDown` function, line 1452
+- `IsItemActive` function, line 1453
+- `IsItemActivated` function, line 1454
+- `IsItemDeactivated` function, line 1455
+- `IsItemEdited` function, line 1458: True when the last value widget (checkbox, radio, switch, slider, drag, input, combo, list box, colour edit) changed its value
+- `IsItemDeactivatedAfterEdit` function, line 1462: True on the frame the last item stops being held (or, for a text field, loses the keyboard) if its value changed at any point
+- `CalcItemWidth` function, line 1465: The width the next full-width item would get (the room left on the line, or the SetNextItemWidth / PushItemWidth width when
+- `IsItemClicked` function, line 1466
+- `IsMouseDown` function, line 1467
+- `IsMouseClicked` function, line 1468
+- `IsMouseReleased` function, line 1469
+- `GetMousePos` function, line 1470
+- `GetMouseDelta` function, line 1471
+- `GetItemRectMin` function, line 1473: The last item's rectangle as corners / size (the same rectangle as GetItemRect()).
+- `GetItemRectMax` function, line 1474
+- `GetItemRectSize` function, line 1475
+- `GetTime` function, line 1477: Seconds since the start (Input::time when the host sets it, otherwise frames / 60) and the number of frames begun.
+- `GetFrameCount` function, line 1478
+- `IsMouseDoubleClicked` function, line 1480: The left button went down for the second time within 0.3 s and 6 px of the first press (this frame only).
+- `IsMouseDragging` function, line 1482: The left button is held and has moved more than 'threshold' pixels (default 4) since it went down.
+- `IsKeyDown` function, line 1486: Named key state from Input::keyDown. IsKeyPressed is true on the frame a key goes down and, with 'repeat', again every 0.05 s
+- `IsKeyPressed` function, line 1487
+- `IsKeyReleased` function, line 1488
+- `StyleVar` enum, line 1522: Temporarily change a style value until the matching PopStyleVar (they nest; up to 32 deep; an unbalanced push is undone at the
+- `PushStyleVar` function, line 1530
+- `LabelColumnWidth` function, line 1535: With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
+- `PopStyleVar` function, line 1536
+- `IsMouseHoveringRect` function, line 1537
+- `GetWindowPos` function, line 1541: About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
+- `GetWindowSize` function, line 1542
+- `GetWindowWidth` function, line 1543
+- `GetWindowHeight` function, line 1544
+- `IsWindowHovered` function, line 1545
+- `IsWindowFocused` function, line 1546
+- `IsWindowAppearing` function, line 1547
+- `SetWindowFocus` function, line 1548
+- `SetWindowFontScale` function, line 1550: Scale the text (and with it every row height) of the current window until its End; 1 = unchanged, kept between 0.25 and 8.
+- `MouseCursor` enum, line 1553: The mouse cursor shape the UI wants this frame; the host reads GetMouseCursor() after the frame and shows the matching system
+- `SetMouseCursor` function, line 1555
+- `GetMouseCursor` function, line 1556
+- `IO` struct, line 1560: Read-only facts about the frame, filled by BeginFrame: pointer, wheel, display size, modifier keys, the frame time, and whether
+- `Composition` struct, line 1605: ---- Input method (IME) support: API only, no operating-system code. See Input::composition and Input::commit. -----------
+- `GetComposition` function, line 1606
+- `ImeRect` struct, line 1610: Where the focused text input's caret is on screen (pixels), and the span of the preedit (zero width when not composing). A host puts
+- `GetImeRect` function, line 1611
+- `SetImeRect` function, line 1612
+- `SetNextWindowPos` function, line 1614: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
+- `SetNextWindowSize` function, line 1615
+- `BeginDisabled` function, line 1624: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
+- `EndDisabled` function, line 1625
+- `IsDisabled` function, line 1626
+- `Style` function, line 1629: The active theme (mutable — tweak colors/sizes in place).
+- `PushStyleColor` function, line 1660: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
+- `PopStyleColor` function, line 1664
+- `SetStyleColor` function, line 1666: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
+- `ResetStyleColor` function, line 1667
+- `GetStyleColorVec4` function, line 1670: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
+- `GetStyleColorName` function, line 1671
+- `ColorConvertU32ToFloat4` function, line 1673: Dear ImGui style colour conversions (all components 0..1; hue wraps).
+- `ColorConvertFloat4ToU32` function, line 1674
+- `ColorConvertRGBtoHSV` function, line 1675
+- `ColorConvertHSVtoRGB` function, line 1676
 
 ## `okayui/include/okay/UI/OkayUICapture.hpp`
 

@@ -592,15 +592,7 @@ void selectFunction(Image& im, const Function& f) {
     ldp(im, X29, X30, Sp, 16, 2);
     ret(im);
     curHomes = nullptr;
-    Image::Pub p;
-    p.name = f.name;
-    p.off = start;
-    p.sec = 1;
-    p.size = static_cast<int>(im.bytes.size() - start);
-    p.func = true;
-    p.global = !f.localSym;
-    p.weak = f.weakSym;
-    im.pubs.push_back(p);
+    addFunctionSymbol(im, f, start);
 }
 
 }  // namespace arm64

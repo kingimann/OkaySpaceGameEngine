@@ -78,6 +78,12 @@ inline void u64(Image& im, std::uint64_t v) {
 
 inline void i32(Image& im, std::int32_t v) { u32(im, static_cast<std::uint32_t>(v)); }
 
+// The symbol of a function whose code was just appended to im.bytes, starting at `start`. (The
+// x86-64 selector writes the same fields out by hand at the end of selectFunction; it can call this.)
+inline void addFunctionSymbol(Image& im, const Function& f, std::size_t start) {
+    im.pubs.push_back(Image::Pub{f.name, start, 1, static_cast<int>(im.bytes.size() - start), true, !f.localSym, f.weakSym});
+}
+
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);
 

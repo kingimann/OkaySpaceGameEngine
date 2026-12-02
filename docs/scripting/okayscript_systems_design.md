@@ -1289,3 +1289,27 @@ to its source list, call `x64::peExecutable` (or `coffObject` and `linkPe`), com
 
 Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Format), the Intel SDM encodings (`test
 [rsp], rax`), the Win32 documentation of GetStdHandle, WriteFile, ExitProcess. IP: none found.
+
+## 18. ARM64 (stage 13 part A) report (2026-12-02)
+
+- **What exists:** `tools/okaycodegen/arm64/`: `encode` (A64 encoder: data processing, loads and stores, pairs,
+  exclusives, branches, ADR/ADRP, scalar floating point, SVC), `abi_aapcs64` (AAPCS64 behind `CallConv`: x0-x7,
+  v0-v7, a value that goes to the stack stops later arguments of its class using registers, large structs by
+  address, x8 for a struct result), `select` (every IR operation the x64 selector supports, the same plan: slots
+  below the frame pointer, `assignRegs` homes x19-x23 and x9-x14, calls, setjmp/longjmp, the `__okay_atomic_*`
+  helpers as exclusive loops, the `syscall` helper with x8) and `linux_elf` (`elfObject`, `elfExecutable`).
+  Shared code was extended, not copied: `Image::arch`, the AArch64 fix kinds, `dataAlign` and
+  `addFunctionSymbol` in `obj/image`, `resolveLocal`/`resolveAll`/the ELF writers take the machine in `obj/elf`
+  (EM_AARCH64 183, R_AARCH64 types 257, 275, 277, 278, 282-286), and `CallConv` got two defaulted virtuals.
+- **Tests (`bash tools/okaycodegen/build.sh --test`):** the old ones are unchanged (encode 40, objfile 20, abi 12,
+  ir 4, coff 1); new: `test_arm64_encode` 153, `test_arm64_abi` 20, `test_arm64_elf` 42, `test_arm64_programs` 11.
+  The programs test builds exit-42, sum-and-print and fib(20) plus a self-checking program (89 checks, one per IR
+  operation), writes them as AArch64 executables to a temp folder (`OKAY_ARM64_OUT`) and runs them in
+  `tests/arm64_sim.hpp`, a small interpreter of ours written from the manual.
+- **Unverified on hardware.** Nothing was run on an ARM64 CPU. The interpreter and the encoder came from the same
+  manual, so they can share a misreading; the stage 13 exit test is a GitHub ARM64 runner.
+- **Not done:** no front end targets it (the native OkayScript compiler is another change); a linker for AArch64
+  objects (`link/`) and a listing; homogeneous floating-point aggregates and 16-byte-aligned arguments; logical
+  (bitmask) immediates; `__okay_cpuid` and `__okay_xgetbv` are refused (x86 only); Apple and Windows ARM64 variants.
+- **Written from:** the Arm Architecture Reference Manual for A-profile (A64 encodings), AAPCS64, ELF for the Arm
+  64-bit Architecture, the Linux arm64 system call numbers (exit 93, write 64, rt_sigreturn 139). IP: none found.

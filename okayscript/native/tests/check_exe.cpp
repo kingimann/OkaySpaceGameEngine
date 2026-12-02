@@ -4,8 +4,9 @@
 // segment, no PT_INTERP (no program interpreter, so no dynamic loader) and no PT_DYNAMIC (no shared libraries), and
 // none of the names a C library or dynamic loader would leave in a file (libc.so, GLIBC_, ld-linux, __libc_). The map
 // (`okayscript build --map`) lists everything the executable was made from, one "kind name module" line each; every
-// module must be the program's own module, the prelude std.core, or OkayCodegen's start code.
+// module must be the program's own module, one it imports ("module NAME" lines), the prelude std.core, or OkayCodegen's start code.
 // Written from the System V ELF gABI (ELF header, program header table, segment types). Our own code.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -59,6 +60,7 @@ int main(int argc, char** argv) {
     std::string line;
     std::string program;
     int entries = 0;
+    std::vector<std::string> imported;  // "module NAME" lines: the files the program imports
     while (std::getline(mapFile, line)) {
         std::istringstream ls(line);
         std::string kind, name, module;
@@ -68,8 +70,13 @@ int main(int argc, char** argv) {
             continue;
         }
         if (kind.empty()) continue;
+        if (kind == "module") {
+            imported.push_back(name);
+            continue;
+        }
         ++entries;
-        if (module != program && module != "std.core" && module != "okaycodegen")
+        if (module != program && module != "std.core" && module != "okaycodegen" &&
+            std::find(imported.begin(), imported.end(), module) == imported.end())
             return fail("map: " + name + " comes from " + module);
     }
     if (program.empty() || entries == 0) return fail("map: empty or no program line");

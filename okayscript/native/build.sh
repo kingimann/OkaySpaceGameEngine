@@ -31,8 +31,9 @@ mkdir -p "$B/obj" "$B/gen"
   echo "namespace okayscript { namespace native {"
   echo "const std::vector<StdFile>& StdFiles() {"
   echo "    static const std::vector<StdFile> files = {"
-  for f in "$ROOT"/okayscript/std/*.okay; do
-    echo "        {\"$(basename "$f")\", R\"OKSTD($(cat "$f")"
+  for f in $(cd "$ROOT/okayscript/std" && find . -name '*.okay' | sort); do
+    f="${f#./}"
+    echo "        {\"$f\", R\"OKSTD($(cat "$ROOT/okayscript/std/$f")"
     echo ")OKSTD\"},"
   done
   echo "    };"

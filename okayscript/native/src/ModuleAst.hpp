@@ -69,6 +69,7 @@ struct Expr {
     int builtin = 0;         // Call: a Builtin (Check.hpp) instead of a function
     int fieldOffset = 0;     // Field: byte offset in the struct
     int global = -1;         // Name: the module-level variable's index in the program's globals
+    std::string qual;        // Name: the module it is looked up in (`lib.LIMIT` becomes Name LIMIT with qual "lib"); "" here
     bool isLength = false;   // Field: `.length` of an array (a constant) or a slice (its second word)
     bool toSlice = false;    // an array used where a slice is wanted: the value is a view of it
 };

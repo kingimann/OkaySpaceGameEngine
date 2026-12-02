@@ -604,9 +604,44 @@ private:
             const Type* ct = s.expr->ty;
             Operand coll = Value(*s.expr);
             Operand base = coll, len = I(ct->count);
-            if (ct->kind == Type::Kind::Slice) {
+            if (ct->kind == Type::Kind::Slice || ct->kind == Type::Kind::Str) {
                 base = R(Load(coll, 8, true));
                 len = R(Load(Plus(coll, 8), 8, true));
+            }
+            if (ct->kind == Type::Kind::Str) {
+                // The chars of a str: decode UTF-8 at each byte offset (std.core's Utf8Decode says how many bytes).
+                int idx = NewReg();
+                MovTo(idx, I(0));
+                int adv = NewReg();
+                int slot = Local(8);
+                std::size_t item = static_cast<std::size_t>(s.var);
+                AllocVar(item);
+                if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
+                std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
+                Jump(cond);
+                StartBlock(cond);
+                pos_ = SrcPos{F.file, s.line, s.col};
+                Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
+                StartBlock(body);
+                Inst call;
+                call.op = Op::Call;
+                call.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("Utf8Decode"))].symbol;
+                call.args.push_back(R(Bin(Op::Add, base, R(idx))));
+                call.args.push_back(R(Bin(Op::Sub, len, R(idx))));
+                call.args.push_back(R(slot));
+                call.dst = NewReg();
+                MovTo(adv, R(Emit(call).dst));
+                SetVar(item, R(Load(R(slot), 4, true)));
+                if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+                loops_.push_back(LoopLabels{end, step});
+                Statement(*s.loop);
+                loops_.pop_back();
+                Jump(step);
+                StartBlock(step);
+                MovTo(idx, R(Bin(Op::Add, R(idx), R(adv))));
+                Jump(cond);
+                StartBlock(end);
+                return;
             }
             int idx = NewReg();
             MovTo(idx, I(0));
@@ -916,7 +951,7 @@ private:
         const Type* bt = b.ty;
         Operand coll = Value(b);
         Operand ptr = coll, len = I(bt->count);
-        if (bt->kind == Type::Kind::Slice) {
+        if (bt->kind == Type::Kind::Slice || bt->kind == Type::Kind::Str) {
             ptr = R(Load(coll, 8, true));
             len = R(Load(Plus(coll, 8), 8, true));
         }
@@ -928,8 +963,24 @@ private:
             PanicIf(R(Bin(Op::Cgt, hi, len, true)), 2 | flags, "slice range out of bounds", lo, hi, len);
         if (e.kids[1] && !(IsImm(lo) && lo.imm == 0))
             PanicIf(R(Bin(Op::Cgt, lo, hi, true)), 2 | flags, "slice range out of bounds", lo, hi, len);
+        if (bt->kind == Type::Kind::Str) {
+            // A str is UTF-8: both ends must be on the start of a character (not in the middle of one).
+            for (int end = 0; end < 2; ++end) {
+                Operand at = end == 0 ? lo : hi;
+                if (IsImm(at) && at.imm == 0) continue;
+                if (end == 0 && !e.kids[1]) continue;
+                std::string inside = NewLabel(), done = NewLabel();
+                Branch(R(Bin(Op::Clt, at, len, true)), inside, done);
+                StartBlock(inside);
+                int byte = Load(R(Bin(Op::Add, ptr, at)), 1, true);
+                PanicIf(R(Bin(Op::Ceq, R(Bin(Op::And, R(byte), I(192))), I(128))), 2 | flags,
+                        "string slice not on a character boundary", lo, hi, len);
+                Jump(done);
+                StartBlock(done);
+            }
+        }
         int tmp = Local(16);
-        Store(R(tmp), R(Bin(Op::Add, ptr, Scaled(lo, bt->elem->size))), 8);
+        Store(R(tmp), R(Bin(Op::Add, ptr, bt->kind == Type::Kind::Str ? lo : Scaled(lo, bt->elem->size))), 8);
         Store(Plus(R(tmp), 8), R(Bin(Op::Sub, hi, lo)), 8);
         return R(tmp);
     }
@@ -957,7 +1008,7 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             if (bt->kind == Type::Kind::Array) {
                 BoundsCheck(i, I(bt->count), e.kids[1]->ty);
-            } else if (bt->kind == Type::Kind::Slice) {
+            } else if (bt->kind == Type::Kind::Slice || bt->kind == Type::Kind::Str) {
                 Operand len = R(Load(Plus(p, 8), 8, true));
                 p = R(Load(p, 8, true));
                 BoundsCheck(i, len, e.kids[1]->ty);
@@ -993,6 +1044,19 @@ private:
         static const std::map<std::string, Op> cmp = {{"==", Op::Ceq}, {"!=", Op::Cne}, {"<", Op::Clt},
                                                      {"<=", Op::Cle}, {">", Op::Cgt},  {">=", Op::Cge}};
         auto c = cmp.find(op);
+        if (e.builtin == kStrEq) {
+            Operand a = Value(l);
+            Operand b = Value(r);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("StrEq"))].symbol;
+            in.args.push_back(a);
+            in.args.push_back(b);
+            in.dst = NewReg();
+            int same = Emit(in).dst;
+            return op == "==" ? R(same) : R(Bin(Op::Xor, R(same), I(1)));
+        }
         if (c != cmp.end()) {
             Operand a = Value(l);
             Operand b = Value(r);
@@ -1028,6 +1092,19 @@ private:
             return R(Emit(in).dst);
         }
         if (e.builtin == kTraceTable) return R(SymAddr(okaycodegen::x64::kTraceGlobal));
+        if (e.builtin == kStrFind || e.builtin == kStrStarts || e.builtin == kStrEnds) {
+            Operand s = Value(*e.kids[0]->kids[0]);
+            Operand needle = Value(*e.kids[1]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            Inst in;
+            in.op = Op::Call;
+            const char* helper = e.builtin == kStrFind ? "StrFind" : e.builtin == kStrStarts ? "StrStarts" : "StrEnds";
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at(helper))].symbol;
+            in.args.push_back(s);
+            in.args.push_back(needle);
+            in.dst = NewReg();
+            return R(Emit(in).dst);
+        }
         if (e.builtin == kStrLength || e.builtin == kStrData) {
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));

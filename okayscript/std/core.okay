@@ -541,6 +541,127 @@ public void PrintChar(char ch) {
     }
 }
 
+// ---- str helpers the compiler calls: `a == b`, `s.find(t)`, `s.startsWith(t)`, `s.endsWith(t)` and `foreach (c in s)`. A
+// str is UTF-8 bytes; equality and searching are by bytes (which is right for UTF-8: a match of whole characters is a
+// match of bytes, and the other way round, because no character's bytes occur inside another's).
+public bool StrEq(str a, str b) {
+    u64 n = a.Length()
+    if (n != b.Length()) {
+        return false
+    }
+    unsafe {
+        ptr<u8> p = a.Data()
+        ptr<u8> q = b.Data()
+        u64 i = 0
+        while (i < n) {
+            if (p[i] != q[i]) {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+// Does the text `t` match `s` at byte `at`? (the caller made sure it fits)
+unsafe bool StrMatchesAt(ptr<u8> s, u64 at, ptr<u8> t, u64 n) {
+    u64 i = 0
+    while (i < n) {
+        if (s[at + i] != t[i]) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// The byte offset of the first `t` in `s`, or -1 (an empty `t` is found at 0).
+public i64 StrFind(str s, str t) {
+    u64 n = t.Length()
+    u64 len = s.Length()
+    if (n == 0) {
+        return 0
+    }
+    if (n > len) {
+        return -1
+    }
+    unsafe {
+        u64 last = len - n
+        u64 at = 0
+        while (at <= last) {
+            if (StrMatchesAt(s.Data(), at, t.Data(), n)) {
+                return at as i64
+            }
+            at = at + 1
+        }
+    }
+    return -1
+}
+
+public bool StrStarts(str s, str t) {
+    u64 n = t.Length()
+    if (n > s.Length()) {
+        return false
+    }
+    unsafe {
+        return StrMatchesAt(s.Data(), 0, t.Data(), n)
+    }
+}
+
+public bool StrEnds(str s, str t) {
+    u64 n = t.Length()
+    u64 len = s.Length()
+    if (n > len) {
+        return false
+    }
+    unsafe {
+        return StrMatchesAt(s.Data(), len - n, t.Data(), n)
+    }
+}
+
+// Is the byte the continuation byte of a UTF-8 sequence (10xxxxxx)?
+unsafe bool IsContinuation(ptr<u8> p, u64 i) {
+    return (p[i] & 192) == 128
+}
+
+// Decode the character at the start of `p` (`left` bytes are left): its code point into `out`, and how many bytes it
+// took. UTF-8 as RFC 3629 says: 1 to 4 bytes, no overlong forms, no surrogates, nothing above U+10FFFF. Bytes that are
+// not valid give U+FFFD and take 1 byte (a str made by the compiler is always valid; this only matters for bytes an
+// `unsafe` program put there).
+public u64 Utf8Decode(ptr<u8> p, u64 left, ptr<u32> out) {
+    unsafe {
+        u32 b0 = p[0] as u32
+        if (b0 < 128) {
+            out[0] = b0
+            return 1
+        }
+        if (b0 >= 194 && b0 <= 223 && left >= 2 && IsContinuation(p, 1)) {
+            out[0] = ((b0 & 31) << 6) | ((p[1] as u32) & 63)
+            return 2
+        }
+        if (b0 >= 224 && b0 <= 239 && left >= 3 && IsContinuation(p, 1) && IsContinuation(p, 2)) {
+            u32 b1 = p[1] as u32
+            bool overlong = b0 == 224 && b1 < 160
+            bool surrogate = b0 == 237 && b1 > 159
+            if (!overlong && !surrogate) {
+                out[0] = ((b0 & 15) << 12) | ((b1 & 63) << 6) | ((p[2] as u32) & 63)
+                return 3
+            }
+        }
+        if (b0 >= 240 && b0 <= 244 && left >= 4 && IsContinuation(p, 1) && IsContinuation(p, 2) && IsContinuation(p, 3)) {
+            u32 b1 = p[1] as u32
+            bool overlong = b0 == 240 && b1 < 144
+            bool tooBig = b0 == 244 && b1 > 143
+            if (!overlong && !tooBig) {
+                out[0] = ((b0 & 7) << 18) | ((b1 & 63) << 12) | (((p[2] as u32) & 63) << 6) | ((p[3] as u32) & 63)
+                return 4
+            }
+        }
+        out[0] = 65533
+        return 1
+    }
+}
+
 // ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only
 // data, written by the compiler: [0] message pointer, [1] message length, [2] file name pointer, [3] its length,
 // [4] line, [5] column, [6] the kind. The kind's low four bits say what follows the message: 0 nothing, 1 an index

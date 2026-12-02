@@ -61,7 +61,7 @@ public:
             im.col = Peek().column;
             Next();
             if (Peek().type == Tok::String)
-                Fail("OS2011", Peek().line, Peek().column, "importing a file is not in the language yet (stage 3)");
+                Fail("OS2011", Peek().line, Peek().column, "import a module by its name (`import util.text`), not by a file path");
             im.path = ExpectIdent("a module name");
             if (IsWord("as") && !AtLineStart()) {
                 Next();
@@ -333,7 +333,7 @@ private:
 
     // `Name name`, `ptr<T> name`, and with array types `T[3] name`, `T[] name`, `T[2][3] name`.
     bool StartsDeclaration() const {
-        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) return false;
+        if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
         int o = 1;
         while (Peek(o).type == Tok::LBracket && Peek(o).line == Peek().line) {
@@ -859,6 +859,10 @@ private:
             std::size_t dot = at.text.find('.');
             std::string head = at.text.substr(0, dot);
             if (dot == std::string::npos && structs_.count(head) && Is(Tok::LBrace) && Peek().line == at.line)
+                return StructLiteral(at);
+            // `lib.Point { x = 1 }`: a struct of another module (its name starts with a capital letter)
+            if (dot != std::string::npos && Is(Tok::LBrace) && Peek().line == at.line &&
+                std::isupper(static_cast<unsigned char>(at.text[at.text.rfind('.') + 1])))
                 return StructLiteral(at);
             ExprP e = NewExpr(ExprKind::Name, at.line, at.column);
             e->text = head;

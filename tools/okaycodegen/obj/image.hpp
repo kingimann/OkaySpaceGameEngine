@@ -84,6 +84,37 @@ inline void addFunctionSymbol(Image& im, const Function& f, std::size_t start) {
     im.pubs.push_back(Image::Pub{f.name, start, 1, static_cast<int>(im.bytes.size() - start), true, !f.localSym, f.weakSym});
 }
 
+// The label of block `block` of function `func`: every target names its blocks the same way.
+inline std::string blockLabel(const std::string& func, const std::string& block) { return func + "_" + block; }
+
+// Local, Lea, LeaSym, Load, Store, GLoad and GStore: the instructions a selector turns into memory accesses.
+inline bool isMemoryOp(Inst::Op op) {
+    return op == Inst::Op::Local || op == Inst::Op::Lea || op == Inst::Op::LeaSym || op == Inst::Op::Load ||
+           op == Inst::Op::Store || op == Inst::Op::GLoad || op == Inst::Op::GStore;
+}
+
+// The walk every target's instruction selection makes over a function's code: each block's label is set at its first
+// byte, then each instruction goes to `mem(in, localOffset)` if it is a memory instruction (a Local gets the next of
+// `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists.
+template <class Homes, class Mem, class Other>
+void selectBlocks(Image& im, const Function& f, const std::vector<int>& localOff, const Homes& homes, Mem mem, Other other) {
+    std::size_t localIndex = 0;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        const Block& b = f.blocks[bi];
+        im.labels[blockLabel(f.name, b.name)] = im.bytes.size();
+        for (std::size_t ii = 0; ii < b.code.size(); ++ii) {
+            const Inst& in = b.code[ii];
+            if (isMemoryOp(in.op)) {
+                int off = 0;
+                if (in.op == Inst::Op::Local) off = localOff[localIndex++];
+                mem(in, off);
+            } else {
+                other(in, homes.spill[bi][ii], homes.reload[bi][ii]);
+            }
+        }
+    }
+}
+
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);
 

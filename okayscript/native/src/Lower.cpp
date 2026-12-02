@@ -268,8 +268,10 @@ private:
         if (t->IsAggregate()) return addr;
         return R(Load(addr, Width(t), Unsigned(t)));
     }
-    // Up to 64 bytes are copied by straight-line code; more by a loop of 8-byte words.
-    void Copy(Operand dst, Operand src, int size) {
+    // Up to 64 bytes are handled by straight-line code; more by a loop of 8-byte words. Copy and ZeroFill share the
+    // walk: `word(offset)` runs once per 8-byte word inside an IR loop (offset is the byte offset as an operand), then
+    // `piece(offset, bytes)` once per 8, 4, 2 or 1-byte piece of what is left.
+    template <class Word, class Piece> void ByWords(int size, Word word, Piece piece) {
         int done = 0;
         if (size > 64) {
             int words = size / 8;
@@ -280,9 +282,7 @@ private:
             StartBlock(cond);
             Branch(R(Bin(Op::Clt, R(i), I(words), true)), body, end);
             StartBlock(body);
-            Operand off = R(Bin(Op::Mul, R(i), I(8)));
-            int v = Load(R(Bin(Op::Add, src, off)), 8, true);
-            Store(R(Bin(Op::Add, dst, off)), R(v), 8);
+            word(R(Bin(Op::Mul, R(i), I(8))));
             MovTo(i, R(Bin(Op::Add, R(i), I(1))));
             Jump(cond);
             StartBlock(end);
@@ -290,33 +290,24 @@ private:
         }
         for (int off = done; off < size;) {
             int chunk = size - off >= 8 ? 8 : size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
-            int r = Load(Plus(src, off), chunk, true);
-            Store(Plus(dst, off), R(r), chunk);
+            piece(off, chunk);
             off += chunk;
         }
     }
+    void Copy(Operand dst, Operand src, int size) {
+        ByWords(size,
+                [&](Operand off) {
+                    int v = Load(R(Bin(Op::Add, src, off)), 8, true);
+                    Store(R(Bin(Op::Add, dst, off)), R(v), 8);
+                },
+                [&](int off, int chunk) {
+                    int r = Load(Plus(src, off), chunk, true);
+                    Store(Plus(dst, off), R(r), chunk);
+                });
+    }
     void ZeroFill(Operand dst, int size) {
-        int done = 0;
-        if (size > 64) {
-            int words = size / 8;
-            int i = NewReg();
-            MovTo(i, I(0));
-            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
-            Jump(cond);
-            StartBlock(cond);
-            Branch(R(Bin(Op::Clt, R(i), I(words), true)), body, end);
-            StartBlock(body);
-            Store(R(Bin(Op::Add, dst, R(Bin(Op::Mul, R(i), I(8))))), I(0), 8);
-            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
-            Jump(cond);
-            StartBlock(end);
-            done = words * 8;
-        }
-        for (int off = done; off < size;) {
-            int chunk = size - off >= 8 ? 8 : size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
-            Store(Plus(dst, off), I(0), chunk);
-            off += chunk;
-        }
+        ByWords(size, [&](Operand off) { Store(R(Bin(Op::Add, dst, off)), I(0), 8); },
+                [&](int off, int chunk) { Store(Plus(dst, off), I(0), chunk); });
     }
     void StoreValue(Operand addr, Operand v, const Type* t) {
         if (t->IsAggregate()) Copy(addr, v, t->size);

@@ -129,7 +129,6 @@ void loadRcx(Image& im, const Operand& o) {
     else movRcxSlot(im, o.reg);
 }
 
-std::string blockName(const std::string& func, const std::string& block) { return func + "_" + block; }
 
 int slotCount(const Function& f) {
     int n = f.params;
@@ -384,13 +383,13 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         movSlotRax(im, in.dst);
         break;
     case Inst::Op::Jmp:
-        jmpRel(im, blockName(f.name, in.label));
+        jmpRel(im, blockLabel(f.name, in.label));
         break;
     case Inst::Op::Br:
         loadRax(im, in.a);
         aluReg(im, 0x85, Rax, Rax);
-        jneRel(im, blockName(f.name, in.label));
-        jmpRel(im, blockName(f.name, in.label2));
+        jneRel(im, blockLabel(f.name, in.label));
+        jmpRel(im, blockLabel(f.name, in.label2));
         break;
     case Inst::Op::LeaFrame:
         leaRaxRbp(im, static_cast<std::int32_t>(in.a.imm));
@@ -713,25 +712,8 @@ void selectFunction(Image& im, const Function& f, Target target) {
         int w = i < f.fpParamWidths.size() ? f.fpParamWidths[i] : 8;
         xmmMem(im, static_cast<int>(i), slotDisp(f.fpParams[i]), w, true);
     }
-    int localIndex = 0;
-    for (int bi = 0; bi < static_cast<int>(f.blocks.size()); ++bi) {
-        const Block& b = f.blocks[static_cast<std::size_t>(bi)];
-        im.labels[blockName(f.name, b.name)] = im.bytes.size();
-        for (int ii = 0; ii < static_cast<int>(b.code.size()); ++ii) {
-            const Inst& in = b.code[static_cast<std::size_t>(ii)];
-            bool mem = in.op == Inst::Op::Local || in.op == Inst::Op::Lea || in.op == Inst::Op::LeaSym ||
-                       in.op == Inst::Op::Load || in.op == Inst::Op::Store || in.op == Inst::Op::GLoad ||
-                       in.op == Inst::Op::GStore;
-            if (mem) {
-                int off = 0;
-                if (in.op == Inst::Op::Local) off = localOff[static_cast<std::size_t>(localIndex++)];
-                emitMem(im, in, off);
-            } else {
-                emitInst(im, f, in, homes.spill[static_cast<std::size_t>(bi)][static_cast<std::size_t>(ii)],
-                         homes.reload[static_cast<std::size_t>(bi)][static_cast<std::size_t>(ii)]);
-            }
-        }
-    }
+    selectBlocks(im, f, localOff, homes, [&](const Inst& in, int off) { emitMem(im, in, off); },
+                 [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
     im.labels[f.name + "_epilogue"] = im.bytes.size();
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], false);

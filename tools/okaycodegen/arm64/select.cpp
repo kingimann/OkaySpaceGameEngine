@@ -38,7 +38,6 @@ bool listed(int v, const std::vector<int>& xs) {
     return false;
 }
 
-std::string blockLabel(const std::string& func, const std::string& block) { return func + "_" + block; }
 
 // A load or store of rt at [x29 + disp]: the instruction's own offset when it fits, else the
 // offset goes through x17.
@@ -508,11 +507,6 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
     }
 }
 
-bool isMemoryOp(Inst::Op op) {
-    return op == Inst::Op::Local || op == Inst::Op::Lea || op == Inst::Op::LeaSym || op == Inst::Op::Load ||
-           op == Inst::Op::Store || op == Inst::Op::GLoad || op == Inst::Op::GStore;
-}
-
 }  // namespace
 
 void selectFunction(Image& im, const Function& f) {
@@ -569,22 +563,8 @@ void selectFunction(Image& im, const Function& f) {
         int w = i < f.fpParamWidths.size() ? f.fpParamWidths[i] : 8;
         storeFp(im, static_cast<int>(i), f.fpParams[i], w);
     }
-    int localIndex = 0;
-    for (int bi = 0; bi < static_cast<int>(f.blocks.size()); ++bi) {
-        const Block& blk = f.blocks[static_cast<std::size_t>(bi)];
-        im.labels[blockLabel(f.name, blk.name)] = im.bytes.size();
-        for (int ii = 0; ii < static_cast<int>(blk.code.size()); ++ii) {
-            const Inst& in = blk.code[static_cast<std::size_t>(ii)];
-            if (isMemoryOp(in.op)) {
-                int off = 0;
-                if (in.op == Inst::Op::Local) off = localOff[static_cast<std::size_t>(localIndex++)];
-                emitMemory(im, in, off);
-            } else {
-                emitInst(im, f, in, homes.spill[static_cast<std::size_t>(bi)][static_cast<std::size_t>(ii)],
-                         homes.reload[static_cast<std::size_t>(bi)][static_cast<std::size_t>(ii)]);
-            }
-        }
-    }
+    selectBlocks(im, f, localOff, homes, [&](const Inst& in, int off) { emitMemory(im, in, off); },
+                 [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
     im.labels[f.name + "_epilogue"] = im.bytes.size();
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         frameMem(im, false, kPhys[homes.saved[i]], saveDisp[i], 8);

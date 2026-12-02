@@ -614,6 +614,7 @@ RegHomes assignRegs(const Function& f) {
                     markMem(x.reg);  // a float register argument is read from its stack slot (x64 loadXmm)
                 }
             if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) markMem(in.a.reg);
+            if (in.fpB && in.b.kind == Operand::Kind::Reg) markMem(in.b.reg);  // goes to or from an xmm register
             if (in.fp) {
                 if (in.a.kind == Operand::Kind::Reg && in.extra != 0) markMem(in.a.reg);
                 if (in.b.kind == Operand::Kind::Reg) markMem(in.b.reg);

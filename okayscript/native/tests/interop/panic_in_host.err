@@ -1,0 +1,2 @@
+panic: index out of bounds (index 7, length 4)
+  at interop/panic_in_host.okay:8:18

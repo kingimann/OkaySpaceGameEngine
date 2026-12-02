@@ -128,7 +128,11 @@ struct FuncDecl {
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
     std::vector<Param> params;
-    std::unique_ptr<Stmt> body;
+    std::unique_ptr<Stmt> body;  // null for an `extern "C"` declaration
+    // C interop (design note 6.7, section 21): `export "C"` makes the function callable from C under its own name with
+    // the platform's C calling convention; `extern "C"` declares a C function defined elsewhere (no body).
+    bool cExport = false;
+    bool cExtern = false;
 };
 
 struct FieldDecl {

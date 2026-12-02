@@ -20,6 +20,8 @@ namespace native {
 //   OS2014 no or wrong `main`                             OS2015 constant division by zero or shift past the width
 //   OS2016 conversion not allowed                         OS2017 return value where none is allowed, or missing
 //   OS2018 a struct contains itself                       OS2019 not assignable
+//   C interop (section 21): OS2040 `extern`/`export` used wrongly (not "C", not a function, a body on an extern)
+//   OS2041 a type that cannot cross the C boundary        OS2042 a C symbol name defined twice
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

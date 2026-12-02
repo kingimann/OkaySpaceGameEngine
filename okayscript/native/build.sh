@@ -5,6 +5,7 @@
 #   okayscript/native/build.sh           build build/okayscript (VM runner + `build`/`check`/`run`) and the test tools
 #                                        (check_exe, check_dwarf, check_pe, arm64_run)
 #   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one)
+#                                        and tests/run_interop.sh (C interop, linux-x64 only)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 # The `okayscript` built here is the same VM command-line runner (okayscript/cli/main.cpp, compiled unchanged with its
 # main renamed) plus the native subcommands; the CMake-built okayscript is not changed.
@@ -94,5 +95,6 @@ if [[ "${1:-}" == "--test" ]]; then
     OKAYSCRIPT_TARGET="$t" bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe" "$HERE/$B/check_dwarf" \
       "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
   done
+  bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
   exit "$status"
 fi

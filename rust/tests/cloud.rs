@@ -406,6 +406,7 @@ fn phone_pictures() {
         ("cloud_conflict", "sheet=conflicts:2"),
         ("cloud_join_code", "sheet=join"),
         ("cloud_backup_sheet", "sheet=project:0"),
+        ("cloud_project_menu", "menu:2"),
     ];
     for (name, steps) in shots {
         let srv = Rc::new(RefCell::new(Server::default()));

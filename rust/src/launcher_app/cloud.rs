@@ -501,7 +501,7 @@ impl App {
     }
 
     /// OKAY_APP_CLOUD: steps for screenshots and tries on a desktop, done once ("sheet=project:0", "sheet=conflicts:0",
-    /// "sheet=share:0", "sheet=join", "sheet=shared:0"; the number is the project or shared game in its list; "share=1" makes
+    /// "sheet=share:0", "sheet=join", "sheet=shared:0", "menu:0" (a project's ... menu); the number is the project or shared game in its list; "share=1" makes
     /// a share of project 0 first). Joined by ';'.
     fn cloud_steps(&mut self) {
         if self.cloud.steps_done {
@@ -537,6 +537,14 @@ impl App {
                     self.read_cloud();
                     self.cloud.share = self.cloud.shares.iter().filter(|s| !s.mine).nth(n).cloned();
                     self.open_cloud(CloudSheet::Shared);
+                }
+                "menu" => {
+                    // a project's ... menu on the Create page, with its cloud actions
+                    if let Some(p) = projects.get(n) {
+                        self.editor.project_menu =
+                            Some(super::editor::ProjectMenu { index: n, name: p.name.clone(), dir: p.dir.clone(), ..Default::default() });
+                        self.open_sheet(Sheet::EditorMore);
+                    }
                 }
                 "backup" => {
                     self.cloud.project = pick(n);

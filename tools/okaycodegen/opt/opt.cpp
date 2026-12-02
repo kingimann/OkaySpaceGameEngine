@@ -81,8 +81,14 @@ bool understood(const Function& f) {
     std::set<std::string> names;
     for (const Block& b : f.blocks) {
         if (!names.insert(b.name).second) return false;  // two blocks with one name: jumps are ambiguous
-        for (const Inst& in : b.code)
+        for (const Inst& in : b.code) {
             if (!knownOp(in.op)) return false;
+            // A function that can be entered twice from one call (setjmp) has values that live in registers across
+            // the second entry: the optimizer leaves it alone.
+            if (in.op == Inst::Op::Call && (in.func == "__okay_setjmp" || in.func == "setjmp" || in.func == "_setjmp" ||
+                                            in.func == "sigsetjmp" || in.func == "__sigsetjmp"))
+                return false;
+        }
     }
     return !f.blocks.empty();
 }

@@ -779,6 +779,13 @@ void levelTests() {
 }
 
 void unknownTests() {
+    {  // a function that calls setjmp is not touched at all
+        Module m = one(func("f", 0, {block("entry", {call("__okay_setjmp", 0, {n(0)}), op(Op::Add, 1, n(2), n(3)),
+                                                     op(Op::Add, 2, v(1), n(0)), ret(v(2))})}));
+        std::string before = text(m);
+        optimizeModule(m);
+        check("setjmp function left alone", text(m) == before, text(m));
+    }
     // A function that refuses to be understood keeps its code: every opcode here is known, so this checks the
     // floating-point flag instead: an fp add of two constants is not folded as an integer add.
     Inst fadd = op(Op::Add, 0, n(1), n(2));

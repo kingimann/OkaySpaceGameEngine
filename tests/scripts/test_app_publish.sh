@@ -17,11 +17,8 @@ bad() { echo "FAIL: $*"; fail=1; }
 cleanup() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
-python3 -I "$REPO/tests/scripts/fake_storage.py" --root "$T/store" --log "$T/requests.log" --key "$KEY" --port-file "$T/port" &
-SERVER_PID=$!
-for _ in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.1; done
-[ -s "$T/port" ] || { echo "FAIL: the fake storage server did not start"; exit 1; }
-export SUPABASE_URL="http://127.0.0.1:$(cat "$T/port")"
+. "$REPO/tests/scripts/fake_storage_lib.sh"
+start_fake_storage "$T" "$KEY"
 mkdir -p "$T/store/releases"
 echo "launcher list" > "$T/store/releases/versions.json"   # the launcher's own list: never touched
 

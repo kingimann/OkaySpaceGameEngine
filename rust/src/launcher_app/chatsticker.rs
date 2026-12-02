@@ -4,6 +4,7 @@
 //! curve is the usual closed form x = 16 sin^3 t; a star is five points on two circles).
 
 use super::chatkinds::Sticker;
+use super::editor::glyph::fill_poly;
 use crate::{Frame, Rgba};
 use std::f32::consts::PI;
 
@@ -27,36 +28,6 @@ const BLUE: Rgba = Rgba::rgb(70, 140, 255);
 const GREEN: Rgba = Rgba::rgb(52, 190, 100);
 const WHITE: Rgba = Rgba::rgb(255, 255, 255);
 const GOLD: Rgba = Rgba::rgb(255, 190, 30);
-
-/// The rows that fill a closed outline: for each of `n` horizontal lines through it, the stretches inside (even-odd rule), as
-/// (y, x from, x to). Pure, so the fill is tested; the drawing draws each row as a thick line.
-pub fn poly_rows(pts: &[(f32, f32)], n: usize) -> Vec<(f32, f32, f32)> {
-    let mut out = Vec::new();
-    if pts.len() < 3 || n == 0 {
-        return out;
-    }
-    let (lo, hi) = pts.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.1), h.max(p.1)));
-    if hi <= lo {
-        return out;
-    }
-    for i in 0..n {
-        let y = lo + (hi - lo) * (i as f32 + 0.5) / n as f32;
-        let mut xs: Vec<f32> = Vec::new();
-        for k in 0..pts.len() {
-            let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
-            if (a.1 <= y && b.1 > y) || (b.1 <= y && a.1 > y) {
-                xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0));
-            }
-        }
-        xs.sort_by(|p, q| p.partial_cmp(q).unwrap_or(std::cmp::Ordering::Equal));
-        for pair in xs.chunks(2) {
-            if pair.len() == 2 {
-                out.push((y, pair[0], pair[1]));
-            }
-        }
-    }
-    out
-}
 
 /// A heart centred on (cx, cy), `size` wide.
 fn heart(cx: f32, cy: f32, size: f32, c: Rgba) -> Shape {
@@ -279,15 +250,9 @@ pub fn draw(f: &mut Frame, s: Sticker, x: f32, y: f32, size: f32) {
             }
             Shape::Block { x: bx, y: by, w, h, r, c } => f.fill_rect(x + bx * size, y + by * size, w * size, h * size, c, r * size),
             Shape::Poly { pts, c } => {
-                // rows one point apart, each drawn a point taller than its pitch from the top down: the next row covers the
-                // soft edge of the one above, so no stripes show
-                let n = size.clamp(16.0, 140.0) as usize;
-                let rows = poly_rows(&pts, n);
-                let (lo, hi) = pts.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.1), h.max(p.1)));
-                let pitch = (hi - lo) * size / n as f32;
-                for (ry, xa, xb) in rows {
-                    f.fill_rect(x + xa * size, y + ry * size - pitch * 0.5, (xb - xa) * size, pitch + 1.0, c, 0.0);
-                }
+                // the filled outline is the editor's own (editor/glyph.rs fill_poly: thin rows), one copy for the app
+                let screen: Vec<(f32, f32)> = pts.iter().map(|p| (x + p.0 * size, y + p.1 * size)).collect();
+                fill_poly(f, &screen, c);
             }
         }
     }
@@ -298,37 +263,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_square_fills_to_its_own_edges_and_a_dent_is_left_empty() {
-        let sq = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-        let rows = poly_rows(&sq, 10);
-        assert_eq!(rows.len(), 10);
-        assert!(rows.iter().all(|r| r.1 == 0.0 && r.2 == 1.0));
-        // a "U": the middle rows have two stretches
-        let u = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.7, 1.0), (0.7, 0.3), (0.3, 0.3), (0.3, 1.0), (0.0, 1.0)];
-        let rows = poly_rows(&u, 10);
-        assert_eq!(rows.iter().filter(|r| r.0 > 0.5).count(), 2 * rows.iter().filter(|r| r.0 > 0.5 && r.1 < 0.1).count());
-        assert!(rows.iter().filter(|r| r.0 > 0.5).all(|r| r.2 - r.1 < 0.4));
-        assert!(poly_rows(&sq[..2], 10).is_empty() && poly_rows(&sq, 0).is_empty());
-    }
-
-    #[test]
-    fn a_heart_is_even_and_wider_at_the_top_than_the_point() {
+    fn a_heart_is_even_and_a_star_has_ten_corners() {
         let Shape::Poly { pts, .. } = heart(0.5, 0.5, 0.8, RED) else { panic!() };
-        let rows = poly_rows(&pts, 40);
-        // symmetric about x = 0.5: every stretch has its mirror on the same row
-        for r in &rows {
-            assert!(rows.iter().any(|q| (q.0 - r.0).abs() < 1e-6 && (q.1 - (1.0 - r.2)).abs() < 0.02 && (q.2 - (1.0 - r.1)).abs() < 0.02));
+        // symmetric about x = 0.5: every point has its mirror at the same height
+        for p in &pts {
+            assert!(pts.iter().any(|q| (q.1 - p.1).abs() < 1e-4 && (q.0 - (1.0 - p.0)).abs() < 1e-4), "{:?}", p);
         }
-        let width = |lo: f32, hi: f32| rows.iter().filter(|r| r.0 > lo && r.0 < hi).map(|r| r.2 - r.1).sum::<f32>();
-        assert!(width(0.2, 0.5) > width(0.6, 0.9)); // broad over the lobes, narrow toward the point
-    }
-
-    #[test]
-    fn a_star_has_ten_corners_and_a_filled_middle() {
+        let top = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+        let bottom = pts.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        let width_at = |y: f32| pts.iter().filter(|p| (p.1 - y).abs() < 0.04).map(|p| p.0).fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+        let (l1, h1) = width_at(top + (bottom - top) * 0.25);
+        let (l2, h2) = width_at(bottom - 0.02);
+        assert!(h1 - l1 > h2 - l2); // broad over the lobes, narrow at the point
         let Shape::Poly { pts, .. } = star(0.5, 0.5, 0.4, 0.17, GOLD) else { panic!() };
         assert_eq!(pts.len(), 10);
-        let rows = poly_rows(&pts, 30);
-        assert!(rows.iter().any(|r| r.1 < 0.5 && r.2 > 0.5 && r.0 > 0.45 && r.0 < 0.55));
+        assert!(pts[0].1 < pts[1].1 && (pts[0].0 - 0.5).abs() < 1e-4); // one point up
     }
 
     #[test]

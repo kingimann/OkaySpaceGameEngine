@@ -334,6 +334,8 @@ pub struct Chats {
     pub compose: TextBox,
     /// Scroll the conversation to its newest message for this many more frames.
     pub to_end: u8,
+    /// The keyboard's height (points) the conversation last saw: it opening or growing keeps the newest message in view.
+    pub keyboard_seen: f32,
     /// New group: its name and the friends picked (friendship rows).
     pub group_name: TextBox,
     pub picked: Vec<i64>,
@@ -402,6 +404,7 @@ impl Default for Chats {
             open_fresh: false,
             compose: TextBox::new(2000),
             to_end: 0,
+            keyboard_seen: 0.0,
             group_name: TextBox::new(64),
             picked: Vec::new(),
             message: String::new(),

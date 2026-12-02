@@ -249,6 +249,12 @@ impl App {
                 self.chats.tick(a, self.now);
             }
         }
+        // the keyboard came up (or grew, e.g. a word bar) over the conversation: keep the newest message in view above it,
+        // as phone messaging apps do; going down leaves the place alone
+        if keyboard_rose(self.chats.keyboard_seen, self.keyboard) {
+            self.chats.to_end = 3;
+        }
+        self.chats.keyboard_seen = self.keyboard;
         if self.chats.live.jump.is_some() {
             self.chats.to_end = 0; // going to a message, not to the end
         }
@@ -1405,9 +1411,23 @@ impl App {
     }
 }
 
+/// The on-screen keyboard opened or grew since the last frame (points; a change under 1 point is not a change).
+fn keyboard_rose(before: f32, now: f32) -> bool {
+    now > before + 1.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_opening_keeps_the_newest_message_in_view() {
+        assert!(keyboard_rose(0.0, 336.0)); // it opens
+        assert!(keyboard_rose(291.0, 336.0)); // a word bar appears on top of it
+        assert!(!keyboard_rose(336.0, 336.0)); // it stays
+        assert!(!keyboard_rose(336.0, 0.0)); // it closes: the place is kept
+        assert!(!keyboard_rose(300.0, 300.5)); // a rounding change
+    }
 
     #[test]
     fn receipts_in_words() {

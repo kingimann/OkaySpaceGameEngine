@@ -185,6 +185,9 @@ impl App {
             if steps.split(';').any(|s| s.trim() == "thumb") {
                 self.editor_save_thumbnail();
             }
+            if self.editor.choice.is_some() {
+                self.open_sheet(Sheet::EditorChoice);
+            }
         }
     }
 

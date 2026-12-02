@@ -820,7 +820,7 @@ impl EditorView {
     /// Steps run once a project opens, for screenshots and tries on a desktop (the OKAY_APP_EDITOR variable, steps joined by
     /// ';'): `select:NAME` (an object by name or path), `panel:objects` / `panel:settings`, `tool:move|rotate|size`,
     /// `focus`, `orbit:YAW,PITCH`, `play`, `add:KIND` (an Add item by id or label), `delete`, `tips:N` (that tip card; any
-    /// other value hides them), `more` (Object Settings' More settings open), `view` (the view menu open), `thumb` (the Projects page's picture written now). A step that does
+    /// other value hides them), `more` (Object Settings' More settings open), `view` (the view menu open), `thumb` (the Projects page's picture written now), `choice:PART.PROPERTY` (its picker list open). A step that does
     /// not apply says why in [`EditorView::message`].
     pub fn try_steps(&mut self, steps: &str) {
         for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -877,6 +877,28 @@ impl EditorView {
                 "more" => self.more_settings = arg != "off",
                 "view" => self.view_menu = true,
                 "thumb" => {} // the app keeps the project's picture (App::open_in_editor)
+                "choice" => {
+                    // the picker list of a choice property of the selection ("Light.type"); the app opens it
+                    let found = self.inspected.as_ref().and_then(|o| {
+                        o.parts.iter().find_map(|part| {
+                            part.props.iter().find_map(|p| match (&p.schema.kind, &p.value) {
+                                (fields::Kind::Choice(opts), fields::Value::Text(now)) if part.path(&p.schema.name) == arg => {
+                                    Some(Choice {
+                                        path: arg.to_string(),
+                                        label: p.schema.label.clone(),
+                                        options: opts.clone(),
+                                        now: now.clone(),
+                                    })
+                                }
+                                _ => None,
+                            })
+                        })
+                    });
+                    match found {
+                        Some(c) => self.choice = Some(c),
+                        None => self.message = format!("OKAY_APP_EDITOR: no choice called {}", arg),
+                    }
+                }
                 _ => self.message = format!("OKAY_APP_EDITOR: unknown step {}", what),
             }
         }

@@ -27,11 +27,12 @@ impl Chats {
     /// come back through `take_answer` on a later frame.
     pub fn poll_status(&mut self, account: &mut Account, now: f64) {
         self.take_answer();
-        if self.live.status_wait || now - self.live.status_at < STATUS_SECS {
+        // (a time of 0 means not asked yet: the first ask is at once)
+        if self.live.status_wait || (self.live.status_at != 0.0 && now - self.live.status_at < STATUS_SECS) {
             return;
         }
         let worker = self.worker_ready(account);
-        self.live.status_at = now;
+        self.live.status_at = now.max(f64::MIN_POSITIVE);
         let asks: Vec<StatusAsk> = chatkinds::ordered(&self.list, |c| !c.archived && !c.group && !c.peer.is_empty())
             .into_iter()
             .take(STATUS_MAX)

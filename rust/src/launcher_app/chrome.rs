@@ -314,7 +314,7 @@ impl App {
     }
 
     /// The pointer: OkayUI's, or a scripted drag on runs that take pictures of a gesture half way (--drag).
-    fn pointer(&self, f: &Frame) -> (f32, f32, bool) {
+    pub(super) fn pointer(&self, f: &Frame) -> (f32, f32, bool) {
         if let Some(d) = self.drag_script {
             let n = self.frames as f32 + 1.0; // this frame's number
             let [x0, y0, x1, y1, f0, f1] = d.0;

@@ -64,7 +64,7 @@ fn quote_line(m: &ChatMessage) -> String {
     match m.kind {
         MessageKind::Image => "Photo".into(),
         MessageKind::File => format!("File: {}", m.file_name),
-        _ => m.body.replace('\n', " "),
+        _ => chatkinds::list_line(&m.body.replace('\n', " ")),
     }
 }
 
@@ -228,7 +228,7 @@ impl App {
                 let rows: Vec<Row> = g
                     .hits
                     .iter()
-                    .map(|h| Row::new(format!("{}: {}", h.sender, h.body.replace('\n', " "))).sub(ago_of(h.when)).chevron())
+                    .map(|h| Row::new(format!("{}: {}", h.sender, chatkinds::list_line(&h.body).replace('\n', " "))).sub(ago_of(h.when)).chevron())
                     .collect();
                 if let Some(i) = k.group(f, &format!("##hits{}", gi), &rows) {
                     open_hit = Some((g.key.clone(), g.hits[i].id));
@@ -412,7 +412,7 @@ impl App {
                 }
             } else if self.held(f, m.id, hit.held) {
                 menu = Some(m.clone());
-            } else if self.swiped(f, m.id, hit.held) {
+            } else if self.swiped(f, m.id, (bx, top, bw, bh), hit.held) {
                 swipe_reply = Some(m.clone());
             } else if hit.pressed && !self.chats.hold.used(m.id) && !self.chats.swipe.used(m.id) {
                 if m.kind == MessageKind::Image && !m.media_path.is_empty() {
@@ -587,11 +587,15 @@ impl App {
         false
     }
 
-    /// A bubble dragged to the right this frame (`down`: the finger is on it): true once, when the finger lets go far
-    /// enough across (the reply starts). While a finger is down on one bubble the others are told "up" so their drag ends.
-    fn swiped(&mut self, f: &Frame, id: i64, down: bool) -> bool {
-        let (px, py, _) = f.pointer();
+    /// A bubble dragged to the right this frame: true once, when the finger lets go far enough across (the reply starts). `rect`
+    /// is the bubble (x, y, w, h) and `held` whether the bubble is held down. A press that goes down on the bubble is followed
+    /// wherever the finger goes (it soon leaves the bubble sideways), also a scripted finger (--drag).
+    fn swiped(&mut self, f: &Frame, id: i64, rect: (f32, f32, f32, f32), held: bool) -> bool {
+        let (px, py, pointer_down) = self.pointer(f);
         let fresh = !self.prev_down;
+        let (x, y, w, h) = rect;
+        let on_it = px >= x && px <= x + w && py >= y && py <= y + h;
+        let down = if self.chats.swipe.tracking(id) { pointer_down } else { held || (fresh && pointer_down && on_it) };
         self.chats.swipe.step(id, down, fresh, (px, py, f.scroll_y()))
     }
 
@@ -1512,7 +1516,7 @@ impl App {
             .iter()
             .map(|s| {
                 let title = if s.sender == s.chat { s.sender.clone() } else { format!("{} in {}", s.sender, s.chat) };
-                Row::new(title).sub(s.body.clone()).value(ago_of(s.when)).chevron()
+                Row::new(title).sub(chatkinds::list_line(&s.body)).value(ago_of(s.when)).chevron()
             })
             .collect();
         if let Some(i) = k.group(f, "##saved", &rows) {

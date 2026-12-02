@@ -279,12 +279,14 @@ pub fn draw(f: &mut Frame, s: Sticker, x: f32, y: f32, size: f32) {
             }
             Shape::Block { x: bx, y: by, w, h, r, c } => f.fill_rect(x + bx * size, y + by * size, w * size, h * size, c, r * size),
             Shape::Poly { pts, c } => {
-                let n = (size / 1.5).clamp(12.0, 90.0) as usize;
+                // rows one point apart, each drawn a point taller than its pitch from the top down: the next row covers the
+                // soft edge of the one above, so no stripes show
+                let n = size.clamp(16.0, 140.0) as usize;
                 let rows = poly_rows(&pts, n);
                 let (lo, hi) = pts.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.1), h.max(p.1)));
-                let thick = (hi - lo) * size / n as f32 * 1.5;
+                let pitch = (hi - lo) * size / n as f32;
                 for (ry, xa, xb) in rows {
-                    f.line(x + xa * size, y + ry * size, x + xb * size, y + ry * size, c, thick.max(1.0));
+                    f.fill_rect(x + xa * size, y + ry * size - pitch * 0.5, (xb - xa) * size, pitch + 1.0, c, 0.0);
                 }
             }
         }

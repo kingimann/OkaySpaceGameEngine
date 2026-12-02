@@ -207,7 +207,7 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some(if get { (200, "[]".into()) } else { (204, String::new()) });
     }
     if u.contains("/rest/v1/typing_state") {
-        if get && s.sam_typing {
+        if get && s.sam_typing && u.contains(SAM) {
             return Some((200, format!(r#"[{{"at":"{}"}}]"#, iso(now()))));
         }
         return Some(if get { (200, "[]".into()) } else { (201, String::new()) });
@@ -979,6 +979,60 @@ fn phone_pictures() {
         let shot = dir.join(format!("{}.png", name));
         let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
         common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
+    }
+}
+
+/// Pictures of Messages' later features (OKAY_SHOT_DIR; nothing without it): the list with a pinned chat, "typing..." and an
+/// Archived row, the sticker grid, a conversation with a sticker and a voice message, Send later, the waiting messages, the
+/// @mention bar and the Saved page.
+#[test]
+fn messages_more_pictures() {
+    let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
+    let _t = turn();
+    let dir = PathBuf::from(dir);
+    fs::create_dir_all(&dir).unwrap();
+    let shots: &[(&str, &str, &[&str], u32)] = &[
+        ("msg2_list", "messages", &[], 14),
+        ("msg2_stickers", "chat", &["--chat", "stickers"], 14),
+        ("msg2_chat", "chat", &[], 14),
+        ("msg2_later", "chat", &["--chat", "later"], 14),
+        ("msg2_waiting", "chat", &["--chat", "waiting"], 14),
+        ("msg2_mention", "chat", &["--chat", "mention"], 14),
+        ("msg2_saved", "saved", &[], 14),
+        // a finger dragging "Server's up" to the right: part way (the arrow shows), and let go past the line (a reply starts)
+        ("msg2_swipe_half", "chat", &["--drag-hold", "40,292,110,292,8,14"], 16),
+        ("msg2_swipe_reply", "chat", &["--drag", "40,292,140,292,8,14"], 24),
+    ];
+    for (name, page, extra, frames) in shots {
+        let fx = fixture(&format!("shot_{}", name));
+        {
+            let t = now();
+            let mut srv = fx.server.borrow_mut();
+            srv.dms.push((40, SAM.to_string(), ME.to_string(), format!("[Voice] 0:12 {}", VOICE_URL), t - 120));
+            srv.dms.push((41, ME.to_string(), SAM.to_string(), "[Sticker] okay:heart".into(), t - 100));
+            srv.dms.push((42, SAM.to_string(), ME.to_string(), "[Sticker] okay:thumbs up".into(), t - 90));
+            if *name == "msg2_list" {
+                srv.dms.push((43, ME.to_string(), LEE.to_string(), "Sent you the level, tell me what you think".into(), t - 20));
+            }
+            srv.sam_read = 41;
+            srv.sam_typing = *name == "msg2_list";
+        }
+        let mut a = fx.signed_in();
+        {
+            let mut c = Chats::default();
+            c.refresh(&mut a);
+            if *name == "msg2_list" {
+                c.set_mark(&mut a, &format!("d:{}", LEE), ChatMark::Pinned, true);
+            }
+            c.set_mark(&mut a, "g:9", ChatMark::Archived, true);
+            if let Some(sam) = c.list.iter().find(|x| x.title == "Sam").cloned() {
+                c.choose(&sam);
+                c.load_open(&mut a);
+                c.star(&mut a, 3, true);
+                c.star(&mut a, 42, true);
+            }
+        }
+        common::phone_shot(a, &fx.data, &fx.config, &dir.join(format!("{}.png", name)), *frames, &["--page", page].iter().chain(extra.iter()).copied().collect::<Vec<_>>());
     }
 }
 

@@ -437,6 +437,11 @@ impl SwipeReply {
             _ => 0.0,
         }
     }
+    /// A press that started on `id` is still being followed (not let go yet): the caller then keeps telling it "down" while the
+    /// finger is down anywhere, since a finger dragged sideways soon leaves the bubble it started on.
+    pub fn tracking(&self, id: i64) -> bool {
+        self.drag.is_some_and(|d| d.id == id && !d.done)
+    }
     /// The press on `id` is (or was) a swipe: letting go must not tap the bubble too.
     pub fn used(&self, id: i64) -> bool {
         self.drag.is_some_and(|d| d.id == id && d.axis == Axis::Across)
@@ -464,6 +469,18 @@ mod tests {
         assert!(!s.step(5, false, false, (170.0, 305.0, 0.0)));
         assert_eq!(s.shift(5), 0.0); // the bubble springs back
         assert!(s.used(5)); // the tap on letting go is not taken
+    }
+
+    #[test]
+    fn a_press_is_followed_until_the_finger_lets_go() {
+        let mut s = SwipeReply::default();
+        assert!(!s.tracking(1));
+        s.step(1, true, true, (10.0, 10.0, 0.0));
+        assert!(s.tracking(1) && !s.tracking(2));
+        s.step(1, true, false, (90.0, 12.0, 0.0));
+        assert!(s.tracking(1));
+        assert!(s.step(1, false, false, (90.0, 12.0, 0.0)));
+        assert!(!s.tracking(1)); // let go
     }
 
     #[test]

@@ -115,6 +115,10 @@ int okay_voice_play(const char* path) {
     return Guard([&] {
         if (!path || !*path) return Fail(OKAY_ERR_ARGUMENT, "no clip");
         VoicePlayer& p = Player();
+        // a file that is not a sound is refused before the audio part is touched
+        okay::wav::PlaybackClip clip;
+        std::string err;
+        if (!okay::wav::LoadForPlayback(path, clip, &err)) return Fail(OKAY_ERR, "Could not play this voice message.");
         okay::platform::Backend* backend = okay::platform::Default();
         if (!backend) return Fail(OKAY_ERR, "Audio isn't available here.");
         if (p.audioState == 0) {
@@ -123,9 +127,6 @@ int okay_voice_play(const char* path) {
             p.audioState = backend->Init(f) ? 1 : -1;   // starts the audio part on top of what is already running
         }
         if (p.audioState != 1) return Fail(OKAY_ERR, "Audio isn't available here.");
-        okay::wav::PlaybackClip clip;
-        std::string err;
-        if (!okay::wav::LoadForPlayback(path, clip, &err)) return Fail(OKAY_ERR, "Could not play this voice message.");
         p.Stop();
         okay::platform::AudioSpec want;
         want.freq = clip.sampleRate;

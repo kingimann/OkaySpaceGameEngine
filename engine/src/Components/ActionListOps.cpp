@@ -250,7 +250,11 @@ int ActionList::RunMoreOps(const Item& it, const std::string& op, Scene* scene, 
                 ps->Emit(it.args.empty() ? 8 : (int)Num(it, 0));
         }
         else if (op == "play_anim") {
-            if (gameObject) if (auto* an = gameObject->GetComponent<SpriteAnimator>()) an->Restart();
+            // with a clip's name (play_anim run) the sprite plays that clip, else the animation begins again
+            if (gameObject) if (auto* an = gameObject->GetComponent<SpriteAnimator>()) {
+                const std::string clip = it.args.empty() ? std::string() : Str(it, 0);
+                if (clip.empty() || !an->Play(clip)) an->Restart();
+            }
         }
         // ---- Character animation (visual scripting / flow-graph nodes) ----
         else if (op == "set_anim" || op == "play_clip" || op == "stop_clip" ||

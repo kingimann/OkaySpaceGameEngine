@@ -30,6 +30,10 @@
 #include "okay/Scene/EnsureCamera.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstdio>
+#include <set>
+#include <sstream>
 #include <climits>
 #include <cmath>
 #include <filesystem>
@@ -134,6 +138,7 @@ struct Look {
     const okay::Image* img = nullptr;
     float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
     bool pixel = false;
+    int turn = 0;   // a tile's turn (Tilemap::kTileFlipH | kTileFlipV | kTileTranspose)
     okay::Color tint = okay::Color::White;
 };
 
@@ -171,7 +176,13 @@ void DrawQuad(std::vector<std::uint32_t>& px, int w, int h, const float q[8], co
             unsigned c[4] = {255, 255, 255, 255};
             if (data) {
                 // s runs left to right (u0 to u1), t bottom to top (v0 is the picture's top row)
-                const double u = look.u0 + s * (look.u1 - look.u0), v = look.v1 + t * (look.v0 - look.v1);
+                double u = look.u0 + s * (look.u1 - look.u0), v = look.v1 + t * (look.v0 - look.v1);
+                if (look.turn) {   // the tile turned: the point reads the tile's picture where Tilemap::TileSourcePoint says
+                    float lx = (float)s - 0.5f, ly = 0.5f - (float)t;
+                    okay::Tilemap::TileSourcePoint(look.turn, lx, ly);
+                    u = look.u0 + (lx + 0.5) * (look.u1 - look.u0);
+                    v = look.v0 + (ly + 0.5) * (look.v1 - look.v0);
+                }
                 const double fx = u * iw - 0.5, fy = v * ih - 0.5;
                 if (look.pixel) {
                     texel((int)std::floor(fx + 0.5), (int)std::floor(fy + 0.5), c);
@@ -294,6 +305,15 @@ okay::Tilemap* MapOf(okay::capi::Editor2D& x, const char* ref, int& code) {
     return tm;
 }
 
+/// Grow (or shrink) a tile map on each side and move its object so every tile stays where it was in the world.
+void ReframeMap(okay::Tilemap& tm, int left, int down, int right, int up) {
+    tm.Reframe(left, down, right, up);
+    if (tm.transform && (left || down)) {
+        const okay::Vec3 p = tm.transform->Position();
+        tm.transform->SetPosition({p.x - (float)left * tm.tileSize, p.y - (float)down * tm.tileSize, p.z});
+    }
+}
+
 /// One undo step around `body` (the Automation host's, as a command makes; a body that changes nothing records nothing).
 template <class F>
 int Step(okay::capi::Editor2D& x, const char* name, F body) {
@@ -357,6 +377,7 @@ void DrawFlat(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, std:
             GameObject* go = up.get();
             auto* tm = go ? go->GetComponent<okay::Tilemap>() : nullptr;
             if (!tm || !tm->enabled || !go->active || !go->transform) continue;
+            if (hideOk && v.hiddenMaps.count(go->Guid())) continue;
             Look look;
             look.img = PictureOf(v, ed, tm->tileset);
             look.pixel = true;
@@ -367,6 +388,7 @@ void DrawFlat(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, std:
                     float q[8];
                     if (!CellsScreen(*tm, f, x, y, x, y, q)) continue;
                     Look cell = look;
+                    cell.turn = tm->GetTileFlags(x, y);
                     if (!cell.img || !tm->TileUv(id, cell.u0, cell.v0, cell.u1, cell.v1)) {
                         unsigned char c[3];
                         okay::Tilemap::TileColor(id, c);
@@ -425,7 +447,7 @@ GameObject* PickFlat(okay::editor::EditorState& ed, View2D& v, const sv::Frame& 
     for (auto it = scene.Objects().rbegin(); it != scene.Objects().rend(); ++it) {
         GameObject* go = it->get();
         auto* tm = go ? go->GetComponent<okay::Tilemap>() : nullptr;
-        if (!tm || !go->active || !go->transform) continue;
+        if (!tm || !go->active || !go->transform || v.hiddenMaps.count(go->Guid())) continue;
         float wx, wy;
         int cx, cy;
         if (!OnPlane(f, x, y, go->transform->Position().z, wx, wy)) continue;
@@ -725,7 +747,8 @@ int okay_tilemap_tiles(okay_engine* e, const char* object, int* out, int cap) {
         if (!tm) return code;
         const std::vector<int>& t = tm->Tiles();
         n = (int)t.size();
-        if (out && cap > 0) std::copy(t.begin(), t.begin() + std::min(n, cap), out);
+        if (out && cap > 0)
+            for (int i = 0; i < std::min(n, cap); ++i) out[i] = (t[(std::size_t)i] & OKAY_TILE_ID_MASK) | (tm->TileFlags()[(std::size_t)i] << OKAY_TILE_TURN_SHIFT);
         return (int)OKAY_OK;
     });
     return r == OKAY_OK ? n : -1;
@@ -771,6 +794,8 @@ int okay_tilemap_paint_begin(okay_engine* e, const char* object) {
         x.v2d->painting = true;
         x.v2d->paintObject = tm->gameObject->Guid();
         x.v2d->paintBefore = tm->Tiles();
+        x.v2d->paintBeforeFlags = tm->TileFlags();
+        for (int& g : x.v2d->paintGrown) g = 0;
         x.host->BeginEdit("Paint Tiles");   // the whole stroke is one step
         return (int)OKAY_OK;
     });
@@ -789,9 +814,10 @@ int okay_tilemap_paint(okay_engine* e, const int* cells, int count) {
         if (!tm) return Fail(OKAY_ERR_NOT_FOUND, "the tile map is gone");
         changed = 0;
         for (int i = 0; i < count; ++i) {
-            const int cx = cells[i * 3], cy = cells[i * 3 + 1], id = std::max(0, cells[i * 3 + 2]);
-            if (!tm->InBounds(cx, cy) || tm->GetTile(cx, cy) == id) continue;
-            tm->SetTile(cx, cy, id);
+            const int cx = cells[i * 3], cy = cells[i * 3 + 1], raw = std::max(0, cells[i * 3 + 2]);
+            const int id = raw & OKAY_TILE_ID_MASK, turn = id ? (raw >> OKAY_TILE_TURN_SHIFT) & okay::Tilemap::kTileFlagMask : 0;
+            if (!tm->InBounds(cx, cy) || (tm->GetTile(cx, cy) == id && tm->GetTileFlags(cx, cy) == turn)) continue;
+            tm->SetTileTurned(cx, cy, id, turn);
             ++changed;
         }
         return (int)OKAY_OK;
@@ -805,14 +831,20 @@ int okay_tilemap_paint_end(okay_engine* e, int keep) {
         if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
         if (!x.v2d->painting) return Fail(OKAY_ERR_ARGUMENT, "no stroke");
         x.v2d->painting = false;
-        if (!keep) {   // the cells go back as they were, so the step records nothing
+        if (!keep) {   // the map goes back as it was (its size too), so the step records nothing
             okay::automation::Error err;
             GameObject* go = okay::automation::FindObject(x.ed->scene(), x.v2d->paintObject, err);
-            if (okay::Tilemap* tm = go ? go->GetComponent<okay::Tilemap>() : nullptr)
+            if (okay::Tilemap* tm = go ? go->GetComponent<okay::Tilemap>() : nullptr) {
+                const int* g = x.v2d->paintGrown;
+                if (g[0] || g[1] || g[2] || g[3]) ReframeMap(*tm, -g[0], -g[1], -g[2], -g[3]);
                 if (x.v2d->paintBefore.size() == tm->Tiles().size())
-                    for (int i = 0; i < (int)x.v2d->paintBefore.size(); ++i) tm->SetTile(i % tm->Width(), i / tm->Width(), x.v2d->paintBefore[(std::size_t)i]);
+                    for (int i = 0; i < (int)x.v2d->paintBefore.size(); ++i)
+                        tm->SetTileTurned(i % tm->Width(), i / tm->Width(), x.v2d->paintBefore[(std::size_t)i],
+                                          i < (int)x.v2d->paintBeforeFlags.size() ? x.v2d->paintBeforeFlags[(std::size_t)i] : 0);
+            }
         }
         x.v2d->paintBefore.clear();
+        x.v2d->paintBeforeFlags.clear();
         x.host->EndEdit(true);
         return (int)OKAY_OK;
     });
@@ -829,6 +861,179 @@ int okay_tilemap_resize(okay_engine* e, const char* object, int width, int heigh
         if (tm->Width() == width && tm->Height() == height) return (int)OKAY_OK;
         return Step(x, "Resize Tile Map", [&] {
             tm->ResizeKeep(width, height);
+            return (int)OKAY_OK;
+        });
+    });
+}
+
+int okay_tilemap_grow(okay_engine* e, const char* object, int left, int down, int right, int up) {
+    return Guard([&] {
+        okay::capi::Editor2D x;
+        if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
+        int code = OKAY_OK;
+        okay::Tilemap* tm = MapOf(x, object, code);
+        if (!tm) return code;
+        if (left < 0 || down < 0 || right < 0 || up < 0) return Fail(OKAY_ERR_ARGUMENT, "grow by 0 or more tiles on each side");
+        if (!left && !down && !right && !up) return (int)OKAY_OK;
+        if ((long long)tm->Width() + left + right > 1024 || (long long)tm->Height() + down + up > 1024)
+            return Fail(OKAY_ERR_REFUSED, "a tile map is 1 to 1024 tiles each way");
+        if (x.v2d->painting) {   // inside a stroke: part of the stroke's one undo step
+            if (tm->gameObject->Guid() != x.v2d->paintObject) return Fail(OKAY_ERR_REFUSED, "a stroke is going on another tile map");
+            ReframeMap(*tm, left, down, right, up);
+            x.v2d->paintGrown[0] += left; x.v2d->paintGrown[1] += down; x.v2d->paintGrown[2] += right; x.v2d->paintGrown[3] += up;
+            return (int)OKAY_OK;
+        }
+        return Step(x, "Grow Tile Map", [&] {
+            ReframeMap(*tm, left, down, right, up);
+            return (int)OKAY_OK;
+        });
+    });
+}
+
+int okay_tilemap_list(okay_engine* e, char* out, int cap) {
+    int n = -1;
+    const int r = Guard([&] {
+        okay::capi::Editor2D x;
+        if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
+        std::string text;
+        for (const auto& up : x.ed->scene().Objects()) {   // the drawing order: the first is drawn first, so it is at the back
+            if (!up || up->IsDestroyed() || !up->GetComponent<okay::Tilemap>()) continue;
+            text += up->Guid() + "\t" + up->name + "\t" + (x.v2d->hiddenMaps.count(up->Guid()) ? "1" : "0") + "\n";
+        }
+        n = (int)text.size();
+        if (out && cap > 0) std::snprintf(out, (std::size_t)cap, "%s", text.c_str());
+        return (int)OKAY_OK;
+    });
+    return r == OKAY_OK ? n : -1;
+}
+
+int okay_tilemap_order(okay_engine* e, const char* object, int dir) {
+    return Guard([&] {
+        okay::capi::Editor2D x;
+        if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
+        if (dir != -1 && dir != 1) return Fail(OKAY_ERR_ARGUMENT, "dir is -1 (back) or 1 (front)");
+        int code = OKAY_OK;
+        okay::Tilemap* tm = MapOf(x, object, code);
+        if (!tm) return code;
+        GameObject* me = tm->gameObject;
+        GameObject* next = nullptr;
+        const auto& all = x.ed->scene().Objects();
+        int at = -1;
+        for (int i = 0; i < (int)all.size(); ++i) if (all[(std::size_t)i].get() == me) at = i;
+        for (int i = at + dir; at >= 0 && i >= 0 && i < (int)all.size() && !next; i += dir)
+            if (all[(std::size_t)i]->GetComponent<okay::Tilemap>() && !all[(std::size_t)i]->IsDestroyed()) next = all[(std::size_t)i].get();
+        if (!next) return Fail(OKAY_ERR_REFUSED, dir < 0 ? "it is already the furthest back" : "it is already the furthest front");
+        if ((me->transform ? me->transform->Parent() : nullptr) != (next->transform ? next->transform->Parent() : nullptr))
+            return Fail(OKAY_ERR_REFUSED, "the two tile maps are in different groups");
+        return Step(x, dir < 0 ? "Move Tile Map Back" : "Move Tile Map Forward", [&] {
+            x.ed->scene().ReorderSibling(me, next, dir > 0);
+            return (int)OKAY_OK;
+        });
+    });
+}
+
+int okay_tilemap_hidden(okay_engine* e, const char* object, int hidden) {
+    int result = -1;
+    Guard([&] {
+        okay::capi::Editor2D x;
+        if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
+        int code = OKAY_OK;
+        okay::Tilemap* tm = MapOf(x, object, code);
+        if (!tm) return code;
+        const std::string id = tm->gameObject->Guid();
+        if (hidden >= 0) {
+            if (hidden) x.v2d->hiddenMaps.insert(id); else x.v2d->hiddenMaps.erase(id);
+            if (hidden && x.ed->selected() == tm->gameObject) x.ed->Select(nullptr);   // it cannot be tapped, so it cannot stay selected
+        }
+        result = x.v2d->hiddenMaps.count(id) ? 1 : 0;
+        return (int)OKAY_OK;
+    });
+    return result;
+}
+
+// ---- animation clips -----------------------------------------------------------------------------------------------------------
+
+namespace {
+/// The text a sprite's clips are read and set as: the clip that plays at the start (may be empty) on the first line, then one
+/// line a clip: name, row, first frame, how many frames (0 = to the end of the row), frames a second, loop (0 or 1), tab apart.
+std::string ClipsText(const okay::SpriteAnimator& an) {
+    std::string t = an.startClip + "\n";
+    for (const okay::SpriteClip& c : an.clips) {
+        char nums[96];
+        std::snprintf(nums, sizeof nums, "\t%d\t%d\t%d\t%g\t%d\n", c.row, c.firstFrame, c.frameCount, (double)c.fps, c.loop ? 1 : 0);
+        t += c.name + nums;
+    }
+    return t;
+}
+}  // namespace
+
+int okay_sprite_clips(okay_engine* e, const char* object, char* out, int cap) {
+    int n = -1;
+    const int r = Guard([&] {
+        okay::capi::Editor2D x;
+        if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
+        GameObject* go = ObjectOf(x, object);
+        if (!go) return (int)OKAY_ERR_NOT_FOUND;
+        auto* an = go->GetComponent<okay::SpriteAnimator>();
+        const std::string t = an ? ClipsText(*an) : std::string("\n");
+        n = (int)t.size();
+        if (out && cap > 0) std::snprintf(out, (std::size_t)cap, "%s", t.c_str());
+        return (int)OKAY_OK;
+    });
+    return r == OKAY_OK ? n : -1;
+}
+
+int okay_sprite_set_clips(okay_engine* e, const char* object, const char* text) {
+    return Guard([&] {
+        okay::capi::Editor2D x;
+        if (!okay::capi::Editor2DOf(e, x)) return (int)OKAY_ERR_ARGUMENT;
+        if (!text) return Fail(OKAY_ERR_ARGUMENT, "null text");
+        GameObject* go = ObjectOf(x, object);
+        if (!go) return (int)OKAY_ERR_NOT_FOUND;
+        auto* an = go->GetComponent<okay::SpriteAnimator>();
+        if (!an || an->atlasColumns <= 0) return Fail(OKAY_ERR_REFUSED, "animate the sprite sheet first (okay_sprite_animate)");
+        std::string start;
+        std::vector<okay::SpriteClip> clips;
+        std::istringstream in(text);
+        std::string line;
+        bool first = true;
+        while (std::getline(in, line)) {
+            if (first) { first = false; start = line; continue; }
+            if (line.empty()) continue;
+            std::vector<std::string> f;
+            std::size_t from = 0;
+            for (;;) {
+                const std::size_t tab = line.find('\t', from);
+                f.push_back(line.substr(from, tab == std::string::npos ? std::string::npos : tab - from));
+                if (tab == std::string::npos) break;
+                from = tab + 1;
+            }
+            if (f.size() != 6) return Fail(OKAY_ERR_ARGUMENT, "a clip line is: name, row, first frame, frames, speed, loop (tab apart)");
+            okay::SpriteClip c;
+            c.name = f[0];
+            if (c.name.empty() || c.name.size() > 40 || c.name.find_first_of("\t\n\r\"") != std::string::npos)
+                return Fail(OKAY_ERR_ARGUMENT, "a clip's name is 1 to 40 characters with no quotes or tabs");
+            for (const okay::SpriteClip& o : clips)
+                if (o.name == c.name) return Fail(OKAY_ERR_ARGUMENT, "two clips are called " + c.name);
+            c.row = std::atoi(f[1].c_str());
+            c.firstFrame = std::atoi(f[2].c_str());
+            c.frameCount = std::atoi(f[3].c_str());
+            c.fps = (float)std::atof(f[4].c_str());
+            c.loop = std::atoi(f[5].c_str()) != 0;
+            if (c.row < 0 || c.row >= std::max(1, an->atlasRows) || c.firstFrame < 0 || c.firstFrame >= an->atlasColumns || c.frameCount < 0 ||
+                !(c.fps >= 0.0f && c.fps <= 120.0f))
+                return Fail(OKAY_ERR_ARGUMENT, "a clip's row and first frame must be on the sheet, its speed 0 to 120");
+            clips.push_back(std::move(c));
+            if (clips.size() > 64) return Fail(OKAY_ERR_ARGUMENT, "at most 64 clips");
+        }
+        if (!start.empty()) {
+            bool known = false;
+            for (const okay::SpriteClip& c : clips) known = known || c.name == start;
+            if (!known) return Fail(OKAY_ERR_ARGUMENT, "the clip that plays at the start is not in the list");
+        }
+        return Step(x, "Edit Animation Clips", [&] {
+            an->clips = std::move(clips);
+            an->startClip = start;
             return (int)OKAY_OK;
         });
     });

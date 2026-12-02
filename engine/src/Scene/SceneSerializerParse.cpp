@@ -3560,8 +3560,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                             in >> c.row >> c.fps >> cl >> nf;
                             c.loop = (cl != 0);
                             for (int j = 0; j < nf && in; ++j) c.frames.push_back(ReadQuoted(in));
+                            in >> std::ws;   // optional (newest): the first frame and how many of the row it plays
+                            if (std::isdigit(in.peek())) in >> c.firstFrame >> c.frameCount;
                             if (in) an->clips.push_back(std::move(c));
                         }
+                        in >> std::ws;   // optional (newest): the clip that plays at the start
+                        if (in.peek() == '"') an->startClip = ReadQuoted(in);
                     }
                 } else if (field == "audio") {
                     std::string cp = ReadQuoted(in);
@@ -3648,12 +3652,19 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     tm->tileSize = ts; tm->Resize(tw, th);
                     for (int y = 0; y < th && in; ++y)
                         for (int x = 0; x < tw && in; ++x) { int id = 0; in >> id; tm->SetTile(x, y, id); }
-                    in >> std::ws;   // optional (newest): the tile set picture and its columns and rows
+                    while (in.peek() == ' ' || in.peek() == '\t') in.get();   // optional (newest): the tile set picture and its columns and rows
                     if (in.peek() == '"') {
                         tm->tileset = ReadQuoted(in);
                         in >> tm->tileColumns >> tm->tileRows;
                         tm->tileColumns = std::max(1, std::min(tm->tileColumns, 4096));
                         tm->tileRows = std::max(1, std::min(tm->tileRows, 4096));
+                    }
+                    while (in.peek() == ' ' || in.peek() == '\t') in.get();   // optional (newest): each tile's turn, "turns" and one number a cell
+                    if (in.peek() == 't') {
+                        std::string word; in >> word;
+                        if (word == "turns")
+                            for (int y = 0; y < th && in; ++y)
+                                for (int x = 0; x < tw && in; ++x) { int fl = 0; in >> fl; tm->SetTileFlags(x, y, fl); }
                     }
                 } else if (field == "tilemapcollider") {
                     go->AddComponent<TilemapCollider2D>();

@@ -147,9 +147,10 @@ void OkayScriptVM::Impl::RegisterSpriteEffectBuiltins(BuiltinCtx& c) {
             return Value{0.0f};
         };
         // Sprite animation control on a sibling SpriteAnimator.
-        b["play_anim"] = [go](std::vector<Value>&) {    // restart from frame 0
-            if (GameObject* g = go()) if (auto* an = g->GetComponent<SpriteAnimator>())
-                an->Restart();
+        b["play_anim"] = [go](std::vector<Value>& a) {    // restart from frame 0, or play the named clip (play_anim("run"))
+            if (GameObject* g = go()) if (auto* an = g->GetComponent<SpriteAnimator>()) {
+                if (a.empty() || a[0].AsString().empty() || !an->Play(a[0].AsString())) an->Restart();
+            }
             return Value{};
         };
         b["stop_anim"] = [go](std::vector<Value>&) {

@@ -195,7 +195,16 @@ int okay_view_layer(okay_engine* e, int layer, int flags);
 int okay_tilemap_add(okay_engine* e, const char* tileset, int columns, int rows, int width, int height);
 /* out: width, height, the tile set's columns and rows; *tile_size (may be NULL) one tile's size in the world. */
 int okay_tilemap_info(okay_engine* e, const char* object, int out[4], float* tile_size);
-/* The tiles (0 = empty), row 0 at the bottom, into `out` (up to `cap`); returns how many there are (-1 on an error). */
+/* A tile as the editor reads and paints it: the tile set cell (0 = empty) in the low 28 bits, how the tile is turned in the
+ * three bits above (OKAY_TILE_FLIP_H, OKAY_TILE_FLIP_V, OKAY_TILE_TRANSPOSE; a quarter turn to the right is TRANSPOSE |
+ * FLIP_V, to the left TRANSPOSE | FLIP_H). Kept in the scene file with the tile map. */
+#define OKAY_TILE_ID_MASK 0x0FFFFFFF
+#define OKAY_TILE_TURN_SHIFT 28
+#define OKAY_TILE_FLIP_H (1 << 28)
+#define OKAY_TILE_FLIP_V (1 << 29)
+#define OKAY_TILE_TRANSPOSE (1 << 30)
+/* The tiles (0 = empty, each with its turn above), row 0 at the bottom, into `out` (up to `cap`); returns how many there are
+ * (-1 on an error). */
 int okay_tilemap_tiles(okay_engine* e, const char* object, int* out, int cap);
 /* The cell under picture point (x, y) of the last okay_view_render (it may be outside the map); and the screen quad of the
  * cells from (x0, y0) to (x1, y1): its bottom-left, bottom-right, top-right and top-left corners as x, y pairs. */
@@ -208,6 +217,27 @@ int okay_tilemap_paint(okay_engine* e, const int* cells, int count);
 int okay_tilemap_paint_end(okay_engine* e, int keep);
 /* A new size in tiles; the tiles stay where they are (those off the new edge go). */
 int okay_tilemap_resize(okay_engine* e, const char* object, int width, int height);
+/* Grow a tile map by `left`, `down`, `right` and `up` tiles (0 or more, up to 1024 in all each way): every tile stays where it is
+ * in the world (the object moves when it grows left or down; cell numbers shift by `left` and `down`). Inside a stroke it is
+ * part of the stroke's one undo step (and a cancelled stroke shrinks it back); on its own it is one step. */
+int okay_tilemap_grow(okay_engine* e, const char* object, int left, int down, int right, int up);
+/* The scene's tile maps in drawing order (the first is drawn first, at the back) as text, a line each: the object's id, its
+ * name and 1 if the editor hides it, tab apart. Writes up to `cap` bytes (with the end 0); returns the full length (-1 on an
+ * error). */
+int okay_tilemap_list(okay_engine* e, char* out, int cap);
+/* Draw a tile map one place further back (dir -1) or front (dir 1) among the tile maps; one undo step. Refused when it is
+ * already last that way. */
+int okay_tilemap_order(okay_engine* e, const char* object, int dir);
+/* Hide (1) or show (0) one tile map in the editor, or only read (< 0); not saved, the game draws every tile map. Returns 1 when it
+ * is hidden, 0 when shown, -1 on an error. A hidden map cannot be tapped. */
+int okay_tilemap_hidden(okay_engine* e, const char* object, int hidden);
+/* A sprite's named animation clips (on its sprite sheet, set up by okay_sprite_animate), as text: the first line is the clip
+ * that plays when the game starts (empty: none), then a line for each clip: name, row of the sheet, first frame in the row,
+ * how many frames (0 = to the end of the row), frames a second and loop (0 or 1), tab apart. okay_sprite_clips writes up to
+ * `cap` bytes and returns the full length (-1 on an error); okay_sprite_set_clips replaces them as one undo step (names are
+ * 1 to 40 characters, not repeated). Scripts and Logic play one by name. */
+int okay_sprite_clips(okay_engine* e, const char* object, char* out, int cap);
+int okay_sprite_set_clips(okay_engine* e, const char* object, const char* text);
 /* The game camera keeps its picture inside the level (every tile map and every sprite that does not move by physics), or
  * goes free again (on 0). A camera with no Camera Follow gets one that follows the Player. */
 int okay_camera2d_bounds(okay_engine* e, int on);

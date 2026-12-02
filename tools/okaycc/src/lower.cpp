@@ -2469,6 +2469,36 @@ private:
         return Operand::vreg(dst);
     }
 
+    // va_arg, both va_list layouts: whether the argument is a float (`__va_argp` on a pointer to a float type) and, for
+    // an integer-class argument, its slot step (a size over 8 rounds up to whole 8-byte slots).
+    bool vaArgClass(Expr& e, const std::string& fname, int& step) {
+        if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
+            e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
+            isFp(*e.kids[2]->checked->inner))
+            return true;
+        if (e.kids.size() >= 3 && e.kids[2]) {
+            Operand sz = lowerExpr(*e.kids[2]).op;
+            if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
+        }
+        return false;
+    }
+
+    // va_arg, both layouts: the argument is on the stack at the overflow pointer, which moves on by `bump`; then the
+    // join block, whose value is `result`.
+    Val vaFromStack(Operand ap, const okaycodegen::CallConv::VarArgs& va, int result, int bump, const std::string& endL) {
+        Operand ov = loadBits(addAddr(ap, va.overflowField), 8);
+        emitMov(result, ov);
+        int ov2 = fresh();
+        emitBin(Inst::Op::Add, ov2, ov, Operand::number(bump));
+        storeBits(addAddr(ap, va.overflowField), Operand::vreg(ov2), 8);
+        emitJmp(endL);
+        startBlock(endL);
+        Val out;
+        out.op = Operand::vreg(result);
+        out.step = 1;
+        return out;
+    }
+
     // va_start and va_arg for AAPCS64's va_list (CallConv::VarArgs::negativeOffsets; AAPCS64 8.1.1 and B.4):
     // { stack, gr_top, vr_top, gr_offs, vr_offs }. gr_offs and vr_offs are 32-bit and count up from minus the
     // bytes of their save area that no named argument used, to 0 when the registers are used up; a register
@@ -2487,15 +2517,7 @@ private:
             return {};
         }
         int step = va.intSlot;
-        bool fpArg = false;
-        if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
-            e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
-            isFp(*e.kids[2]->checked->inner))
-            fpArg = true;
-        if (!fpArg && e.kids.size() >= 3 && e.kids[2]) {
-            Operand sz = lowerExpr(*e.kids[2]).op;
-            if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
-        }
+        const bool fpArg = vaArgClass(e, fname, step);
         int offAt = fpArg ? va.fpOffsetField : va.gpOffsetField;
         int topAt = fpArg ? va.vrTopField : va.saveAreaField;
         int bump = fpArg ? va.fpSlot : step;
@@ -2520,17 +2542,7 @@ private:
         emitJmp(endL);
         startBlock(stkL);
         storeBits(addAddr(ap, offAt), Operand::number(0), 4);  // later arguments of this class come from the stack too
-        Operand ov = loadBits(addAddr(ap, va.overflowField), 8);
-        emitMov(result, ov);
-        int ov2 = fresh();
-        emitBin(Inst::Op::Add, ov2, ov, Operand::number(stackBump));
-        storeBits(addAddr(ap, va.overflowField), Operand::vreg(ov2), 8);
-        emitJmp(endL);
-        startBlock(endL);
-        Val out;
-        out.op = Operand::vreg(result);
-        out.step = 1;
-        return out;
+        return vaFromStack(ap, va, result, stackBump, endL);
     }
 
     Val lowerVa(Expr& e, const std::string& fname) {
@@ -2547,15 +2559,7 @@ private:
             return {};
         }
         int step = va.intSlot;
-        bool fpArg = false;
-        if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
-            e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
-            isFp(*e.kids[2]->checked->inner))
-            fpArg = true;
-        if (!fpArg && e.kids.size() >= 3 && e.kids[2]) {
-            Operand sz = lowerExpr(*e.kids[2]).op;
-            if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
-        }
+        const bool fpArg = vaArgClass(e, fname, step);
         int offAt = fpArg ? va.fpOffsetField : va.gpOffsetField;
         int limit = fpArg ? va.fpLimit : va.gpLimit;
         int bump = fpArg ? va.fpSlot : step;
@@ -2579,17 +2583,7 @@ private:
         emitMov(result, Operand::vreg(ptr));
         emitJmp(endL);
         startBlock(stkL);
-        Operand ov = loadBits(addAddr(ap, va.overflowField), 8);
-        emitMov(result, ov);
-        int ov2 = fresh();
-        emitBin(Inst::Op::Add, ov2, ov, Operand::number(stackBump));
-        storeBits(addAddr(ap, va.overflowField), Operand::vreg(ov2), 8);
-        emitJmp(endL);
-        startBlock(endL);
-        Val out;
-        out.op = Operand::vreg(result);
-        out.step = 1;
-        return out;
+        return vaFromStack(ap, va, result, stackBump, endL);
     }
 
     Val lowerCall(Expr& e, const Operand* retSlotIn = nullptr) {

@@ -1277,6 +1277,13 @@ Tests (`bash tools/okaycodegen/build.sh`): the old five suites (77 checks) plus 
 can call and be called with the Microsoft convention (`ms_abi`), so fib(20), five-parameter calls, a six-argument call
 out (stack alignment), rsi/rdi preservation and the three programs (exit 42, `5050`, `6765`) are run with only
 `WriteFile` replaced. The PE files themselves have been checked only for structure (and by `okay-pedump`), not run.
+**Run on Windows (2026-12-02).** The `okaycodegen-run` workflow runs the three programs on a GitHub Windows runner. The
+first run found a real bug: Windows refused every program ("not a valid Win32 application") because the COFF object
+always had `.rdata` and `.data`, empty or not, and okay-link made image sections of size 0 from them, which leaves a gap
+in the section addresses. `writeCoffObject` now leaves out a section with no bytes, relocations or symbols, and
+`test_win64_pe` checks the loader's layout rules (no empty section, sections back to back, SizeOfImage at the end; it
+failed for all three programs before the fix). After the fix, on Windows: `exit42.exe` exits 42, `sum100.exe` prints
+`5050\n`, `fib20.exe` prints `6765\n`.
 
 Not done, and what the hook needs: (1) the IR does not carry argument positions, so a call or function that mixes integer
 and float arguments is refused with a reason (`im.bad`), as are variadic functions and the System V built-ins
@@ -1306,8 +1313,10 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   The programs test builds exit-42, sum-and-print and fib(20) plus a self-checking program (89 checks, one per IR
   operation), writes them as AArch64 executables to a temp folder (`OKAY_ARM64_OUT`) and runs them in
   `tests/arm64_sim.hpp`, a small interpreter of ours written from the manual.
-- **Unverified on hardware.** Nothing was run on an ARM64 CPU. The interpreter and the encoder came from the same
-  manual, so they can share a misreading; the stage 13 exit test is a GitHub ARM64 runner.
+- **Run on hardware (2026-12-02).** The `okaycodegen-run` workflow (`.github/workflows/okaycodegen-run.yml`) runs the
+  four programs on a GitHub ARM64 Linux runner (`uname -m`: aarch64): exit-42 exits 42, sum-and-print prints `5050`,
+  fib(20) exits 109 (6765 & 255), the 89-check program prints `PASS` and exits 0. The same results as the
+  interpreter, so the encoder and the interpreter do not share a misreading on what these programs use.
 - **Not done:** no front end targets it (the native OkayScript compiler is another change); a linker for AArch64
   objects (`link/`) and a listing; homogeneous floating-point aggregates and 16-byte-aligned arguments; logical
   (bitmask) immediates; `__okay_cpuid` and `__okay_xgetbv` are refused (x86 only); Apple and Windows ARM64 variants.

@@ -1,0 +1,1 @@
+bad/extern_not_c.okay:3:8: error OS2040: `extern "Rust"` is not supported: only "C" (the platform's C calling convention)

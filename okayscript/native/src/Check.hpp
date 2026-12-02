@@ -126,6 +126,10 @@ struct FuncInfo {
     std::map<std::string, const Type*> tbind;
     std::shared_ptr<FuncDecl> ownDecl;
     std::string usedAt;            // an instance: "file:line:col" of the first use (for messages)
+    // C interop (section 21): cAbi functions use the System V C calling convention and layout (export "C" and extern
+    // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
+    bool cAbi = false;
+    bool isExtern = false;
 };
 
 // A module-level `const` (its value is known while compiling) or variable.
@@ -178,7 +182,9 @@ enum Builtin {
     kHash = 25,         // Hash(x): a u64 from an integer, bool, char or str (std.core's HashU64 / HashStr)
     kPanic = 26,        // panic("message"): the message must be a literal
     kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
-    kWrapAdd = 30, kWrapSub = 31, kWrapMul = 32,  // x.WrappingAdd(y) ...: two's complement, never a panic
+    // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
+    // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
+    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34
 };
 
 struct Program {
@@ -193,6 +199,8 @@ struct Program {
     int mainFunc = -1;
     int panicFn = -1;  // std.core's PanicSite, which every failed run-time check calls
     std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
+    // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
+    bool objectMode = false;
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
@@ -200,7 +208,8 @@ struct Program {
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
 // `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
-                                      Target target = Target::LinuxX64);
+                                      Target target = Target::LinuxX64, bool objectMode = false);
+// objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 }  // namespace native
 }  // namespace okayscript

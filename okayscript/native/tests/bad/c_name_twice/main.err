@@ -1,0 +1,1 @@
+bad/c_name_twice/lib.okay:3:16: error OS2042: the C name `okay_value` is already used (main line 4)

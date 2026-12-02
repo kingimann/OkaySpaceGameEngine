@@ -1,0 +1,1 @@
+bad/hex_bad_digit.okay:4:11: error OS1001: `0x12G4` is not a number: 'G' is not a base-16 digit

@@ -1,0 +1,5 @@
+module export_str_param
+
+export "C" u64 count(str s) { return s.length }
+
+void main() {}

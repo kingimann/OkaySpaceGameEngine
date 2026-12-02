@@ -54,6 +54,11 @@ struct Inst {
     bool uns = false;  // zero-extend, or unsigned compare
     bool fp = false;   // floating-point op; extra is 4 (float) or 8 (double)
     bool arith = false;  // Shr of a signed value: an arithmetic shift (SAR)
+    // Call and Ret with a second result in `b` (a struct of two eightbytes, System V AMD64 ABI 3.2.3): b is a float
+    // class (SSE) eightbyte. The registers follow the ABI's order: the first integer eightbyte of a and b goes in rax,
+    // the second in rdx; the first SSE one in xmm0, the second in xmm1. So with fp (a in xmm0) and fpB, b is xmm1;
+    // with fp and not fpB, b is rax; without fp and with fpB, b is xmm0; with neither, b is rdx.
+    bool fpB = false;
     Operand a;
     Operand b;
     std::string label;

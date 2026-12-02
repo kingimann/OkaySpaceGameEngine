@@ -1,0 +1,1 @@
+bad/export_on_struct.okay:3:12: error OS2040: `extern "C"` and `export "C"` go with functions

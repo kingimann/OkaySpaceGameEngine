@@ -268,7 +268,9 @@ public:
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
         // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
         for (std::size_t i = 0; i < P.funcs.size(); ++i)
-            if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { InInstance(P.funcs[i], [&] { Body(P.funcs[i]); }); });
+            if (!P.funcs[i].isGeneric && !P.funcs[i].isExtern)
+                InFile(P.funcs[i].file, [&] { InInstance(P.funcs[i], [&] { Body(P.funcs[i]); }); });
+        if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
         if (it == mods[0].funcs.end()) Fail("OS2014", prog.line, prog.col, "no `main` function");
@@ -304,6 +306,7 @@ private:
     std::set<std::string> symbols;
     // The type parameters of the generic instance being worked on (its struct's, enum's or function's), or null.
     const std::map<std::string, const Type*>* bind = nullptr;
+    std::map<std::string, std::string> cSymbols;  // C names of export "C" / extern "C" functions: where each is
 
     // The function being checked.
     FuncInfo* fn = nullptr;
@@ -494,9 +497,9 @@ private:
                 sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].decl->typeParams : P.enums[static_cast<std::size_t>(eid)].decl->typeParams;
             const std::string& shown = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].name : P.enums[static_cast<std::size_t>(eid)].name;
             if (!generic && !r.args.empty())
-                Fail("OS2041", r.line, r.col, "`" + shown + "` takes no type arguments");
+                Fail("OS2056", r.line, r.col, "`" + shown + "` takes no type arguments");
             if (generic && r.args.size() != tps.size())
-                Fail("OS2041", r.line, r.col,
+                Fail("OS2056", r.line, r.col,
                      "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
                          ">), got " + std::to_string(r.args.size()));
             if (!generic) {
@@ -737,7 +740,27 @@ private:
             fi.decl = &fd;
             fi.isUnsafe = fd.isUnsafe;
             fi.isGeneric = !fd.typeParams.empty();
-            fi.symbol = (ms.file == 0 && fd.name == "main") ? "main" : ms.name + "." + fd.name;
+            fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
+            if (fd.cExtern && !P.objectMode)
+                Fail("OS2040", fd.line, fd.col,
+                     "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
+            if ((fd.cExport || fd.cExtern) && target != Target::LinuxX64)
+                Fail("OS2040", fd.line, fd.col,
+                     "`export \"C\"` and `extern \"C\"` are linux-x64 only so far (section 21: the System V convention)");
+            if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
+                Fail("OS2040", fd.line, fd.col,
+                     "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");
+            if (fd.cExport || fd.cExtern) {
+                // The C name is the function's own name; two C functions of that name would be one symbol.
+                auto prev = cSymbols.find(fd.name);
+                if (prev != cSymbols.end())
+                    Fail("OS2042", fd.line, fd.col,
+                         "the C name `" + fd.name + "` is already used (" + prev->second + ")");
+                cSymbols[fd.name] = ms.name + " line " + std::to_string(fd.line);
+                fi.symbol = fd.name;
+                fi.cAbi = true;
+                fi.isExtern = fd.cExtern;
+            }
             symbols.insert(fi.symbol);
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());
             P.funcs.push_back(std::move(fi));
@@ -1233,6 +1256,37 @@ private:
         for (std::size_t i = 0; i < en.variants.size(); ++i) out += (i ? ", " : "") + en.variants[i].name;
         return out;
     }
+    // A type that can cross the C boundary (section 21): numbers, bool, pointers, and structs of those (arrays of them
+    // inside a struct too). Their layout is C's: fields in order at natural alignment (the compiler never reorders).
+    static bool CLayout(const Type* t, bool inStruct) {
+        switch (t->kind) {
+        case Type::Kind::Int: case Type::Kind::Float: case Type::Kind::Bool: case Type::Kind::Ptr: return true;
+        case Type::Kind::Array: return inStruct && CLayout(t->elem, true);
+        default: return false;
+        }
+    }
+    void NeedCType(const Type* t, int line, int col) {
+        bool ok = CLayout(t, false);
+        if (t->kind == Type::Kind::Struct) {
+            Layout(t->structId);
+            ok = true;
+            std::vector<const Type*> todo{t};
+            while (!todo.empty()) {
+                const Type* s = todo.back();
+                todo.pop_back();
+                for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(s->structId)].fields) {
+                    const Type* ft = fi.type;
+                    while (ft->kind == Type::Kind::Array) ft = ft->elem;
+                    if (ft->kind == Type::Kind::Struct) todo.push_back(ft);
+                    else if (!CLayout(ft, true)) ok = false;
+                }
+            }
+        }
+        if (!ok)
+            Fail("OS2041", line, col,
+                 t->name + " cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a str is ptr<u8> "
+                 "and a length; a char is a u32)");
+    }
 
     void Signature(FuncInfo& f) {
         const ModScope& ms = ScopeOf(f.module);
@@ -1262,6 +1316,7 @@ private:
             f.vars.push_back(v);
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
         if (ContainsSlice(f.result))
             Fail("OS2011", f.decl->result->line, f.decl->result->col,
                  "returning a slice is not in the language yet (stage 5: borrows)");
@@ -1278,6 +1333,7 @@ private:
                                                           P.structs[static_cast<std::size_t>(f.methodOf)].name);
             }
             const Type* t = Resolve(*p.type, ms);
+            if (f.cAbi) NeedCType(t, p.type->line, p.type->col);
             f.params.push_back(t);
             f.modes.push_back(p.mode);
             VarInfo v;
@@ -2629,6 +2685,9 @@ private:
             const std::string path = mod->imports.at(base.text);
             ModScope& t = ScopeOf(path);
             auto fi = t.funcs.find(member);
+            if (fi == t.funcs.end() && path == "std.math") {
+                if (const Type* r = MathIntrinsic(e, member, callee)) return r;
+            }
             if (fi == t.funcs.end()) {
                 if (t.structs.count(member))
                     Fail("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is a type, not a function");
@@ -2929,7 +2988,7 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         if (name == "SizeOf" || name == "NeedsCleanup") {
             if (callee.typeArgs.size() != 1)
-                Fail("OS2041", callee.line, callee.col, "`" + name + "` takes one type argument: " + name + "<T>()");
+                Fail("OS2056", callee.line, callee.col, "`" + name + "` takes one type argument: " + name + "<T>()");
             if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`" + name + "<T>()` takes no arguments");
             const Type* t = Resolve(*callee.typeArgs[0], *mod);
             e.made = t;
@@ -3026,6 +3085,39 @@ private:
         }
     }
 
+    // std.math's intrinsics (section 21), or null when `member` is not one. The compiler lowers them itself (the
+    // square root is one SSE instruction; Floor and the wrapping operations are a few IR operations).
+    const Type* MathIntrinsic(Expr& e, const std::string& member, const Expr& callee) {
+        std::size_t nargs = e.kids.size() - 1;
+        const std::string full = "math." + member;
+        if (member == "Sqrt" || member == "Floor") {
+            if (nargs != 1) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 1 argument, got " + std::to_string(nargs));
+            const Type* t = Check(*e.kids[1], nullptr);
+            if (!t->IsFloat()) FailAt("OS2002", *e.kids[1], "`" + full + "` takes f32 or f64, found " + t->name);
+            e.builtin = member == "Sqrt" ? kMathSqrt : kMathFloor;
+            return t;
+        }
+        if (member == "WrappingAdd" || member == "WrappingSub" || member == "WrappingMul") {
+            if (nargs != 2) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 2 arguments, got " + std::to_string(nargs));
+            Expr& l = *e.kids[1];
+            Expr& r = *e.kids[2];
+            const Type *a = nullptr, *b = nullptr;
+            if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
+                b = Check(r, nullptr);
+                a = Check(l, b->IsInt() ? b : nullptr);
+            } else {
+                a = Check(l, nullptr);
+                b = Check(r, a->IsInt() ? a : nullptr);
+            }
+            if (!a->IsInt()) FailAt("OS2002", l, "`" + full + "` takes integers, found " + a->name);
+            if (!b->IsInt()) FailAt("OS2002", r, "`" + full + "` takes integers, found " + b->name);
+            if (a != b) Fail("OS2012", callee.line, callee.col, "`" + full + "` takes two values of one type, found " + a->name + " and " + b->name);
+            e.builtin = member == "WrappingAdd" ? kWrapAdd : member == "WrappingSub" ? kWrapSub : kWrapMul;
+            return a;
+        }
+        return nullptr;
+    }
+
     // A call of the function with index `idx` in the program: unsafe, argument count and argument types.
     std::string Where(const Expr& e) const {
         int file = fn ? fn->file : mod->file;
@@ -3044,7 +3136,7 @@ private:
         std::vector<const Type*> targs;
         if (!callee.typeArgs.empty()) {
             if (callee.typeArgs.size() != tps.size())
-                Fail("OS2041", callee.line, callee.col,
+                Fail("OS2056", callee.line, callee.col,
                      "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
                          ">), got " + std::to_string(callee.typeArgs.size()));
             for (const auto& ta : callee.typeArgs) targs.push_back(Resolve(*ta, *mod));
@@ -3085,7 +3177,7 @@ private:
                 TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
             idx = InstFunc(idx, targs, Where(callee));
         } else if (!callee.typeArgs.empty()) {
-            Fail("OS2041", callee.line, callee.col, "`" + name + "` takes no type arguments");
+            Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
         }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
         if (g.isUnsafe && unsafeDepth == 0)
@@ -3173,9 +3265,10 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target) {
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target, bool objectMode) {
     auto p = std::make_unique<Program>();
     p->files = std::move(files);
+    p->objectMode = objectMode;
     Checker c(*p, target);
     c.Run();
     return p;

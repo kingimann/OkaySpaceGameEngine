@@ -20,10 +20,10 @@ mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
 pub use engine::{json_string, Answer, Engine};
-pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
+pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use market::{market_kinds, Creator, MarketItem, MarketKind, Person, Review, MARKET_SORTS, SHOWCASE_VIEWS};
 pub use social::{report_reasons, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, ReportKind};
-pub use ui::{write_app_icon_png, DesignColor, Frame, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
+pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
 
 use std::ffi::{CStr, CString};
 use std::fmt;

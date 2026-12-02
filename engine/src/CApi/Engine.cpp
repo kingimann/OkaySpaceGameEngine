@@ -121,6 +121,8 @@ void PumpWindow(okay_engine* e) {
 
 }  // namespace
 
+okay::capi::SceneSource* okay::capi::SourceOf(okay_engine* e) { return e ? e->source.get() : nullptr; }
+
 okay_engine* okay::capi::EngineOver(std::unique_ptr<SceneSource> source, const okay_engine_desc* desc) {
     RegisterEditorCommandsOnce();
     std::unique_ptr<okay_engine> e(new okay_engine());

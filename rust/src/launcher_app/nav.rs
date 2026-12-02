@@ -55,10 +55,18 @@ pub enum Page {
     NewThread,
     /// The sign-in page (and making an account, and a forgotten password), opened over whatever needed an account.
     SignIn,
+    /// The Marketplace: games, 3D models, textures, art, audio, scripts and templates people share (marketplace.rs).
+    Marketplace,
+    /// One listing (which one: the app's open listing).
+    MarketItem,
+    /// The Community showcase: games and levels people made, and the top creators (community_hub.rs).
+    Community,
+    /// A person's public page (which one: the app's open person).
+    Person,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 16] = [
+const PAGES: [(Page, &str); 20] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -75,6 +83,10 @@ const PAGES: [(Page, &str); 16] = [
     (Page::ForumThread, "thread"),
     (Page::NewThread, "newpost"),
     (Page::SignIn, "signin"),
+    (Page::Marketplace, "marketplace"),
+    (Page::MarketItem, "item"),
+    (Page::Community, "community"),
+    (Page::Person, "person"),
 ];
 
 impl Section {
@@ -110,6 +122,10 @@ impl Page {
             Page::ForumThread => "Post",
             Page::NewThread => "New post",
             Page::SignIn => "Sign in",
+            Page::Marketplace => "Marketplace",
+            Page::MarketItem => "Listing",
+            Page::Community => "Community",
+            Page::Person => "Profile",
         }
     }
     /// The page needs a signed-in account.
@@ -124,6 +140,10 @@ impl Page {
                 | Page::Chat
                 | Page::NewGroup
                 | Page::NewThread
+                | Page::Marketplace
+                | Page::MarketItem
+                | Page::Community
+                | Page::Person
         )
     }
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
@@ -131,7 +151,15 @@ impl Page {
     fn kept(self) -> bool {
         !matches!(
             self,
-            Page::Delete | Page::Chat | Page::NewGroup | Page::ForumSection | Page::ForumThread | Page::NewThread | Page::SignIn
+            Page::Delete
+                | Page::Chat
+                | Page::NewGroup
+                | Page::ForumSection
+                | Page::ForumThread
+                | Page::NewThread
+                | Page::SignIn
+                | Page::MarketItem
+                | Page::Person
         )
     }
 }
@@ -147,12 +175,14 @@ pub enum Dest {
 
 /// The side menu's places in order (the PC's sidebar lists the same): the five sections, then the pages people go to often.
 /// One list for both, so the phone and the PC never disagree.
-pub const DESTINATIONS: [Dest; 12] = [
+pub const DESTINATIONS: [Dest; 14] = [
     Dest::Section(Section::Home),
     Dest::Section(Section::Games),
     Dest::Section(Section::Projects),
     Dest::Section(Section::Editor),
     Dest::Section(Section::Profile),
+    Dest::Page(Page::Community),
+    Dest::Page(Page::Marketplace),
     Dest::Page(Page::Messages),
     Dest::Page(Page::Friends),
     Dest::Page(Page::Forums),
@@ -183,8 +213,8 @@ impl Page {
             Page::Messages | Page::Chat | Page::NewGroup | Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => {
                 Section::Home
             }
-            Page::Notifications => Section::Home,
-            Page::Servers => Section::Games,
+            Page::Notifications | Page::Community | Page::Person => Section::Home,
+            Page::Servers | Page::Marketplace | Page::MarketItem => Section::Games,
             _ => Section::Profile,
         }
     }
@@ -658,6 +688,8 @@ mod tests {
                 "Projects",
                 "Editor",
                 "Profile",
+                "Community",
+                "Marketplace",
                 "Messages",
                 "Friends",
                 "Forums",

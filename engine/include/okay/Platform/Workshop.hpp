@@ -27,6 +27,22 @@
 
 namespace okay {
 
+/// The listing kinds (workshop_items.kind) in the Marketplace's order, with their words: one table for the launcher (which adds
+/// each kind's colour: launcher/LauncherShared.hpp kMktKinds) and the phone app (engine/src/CApi/Marketplace.cpp).
+struct WorkshopKind { const char* key; const char* label; const char* plural; const char* desc; };
+inline constexpr WorkshopKind kWorkshopKinds[] = {
+    {"game",     "Full game", "Games",     "A finished, playable game (File > Build Game)."},
+    {"template", "Template",  "Templates", "A starter project others build on."},
+    {"model",    "3D model",  "3D models", "Meshes and characters (.obj, .gltf, .fbx ...)."},
+    {"texture",  "Texture",   "Textures",  "Materials, PBR sets, skyboxes."},
+    {"sprite",   "2D art",    "2D art",    "Sprites, tilesets, UI packs."},
+    {"audio",    "Audio",     "Audio",     "Music, sound effects, voice."},
+    {"script",   "Script",    "Scripts",   "OkayScript code, behaviours, visual graphs."},
+    {"tool",     "Tool",      "Tools",     "Editor tools, plugins and utilities."},
+    {"scene",    "Scene",     "Scenes",    "A single scene or level."},
+};
+inline constexpr int kWorkshopKindN = (int)(sizeof(kWorkshopKinds) / sizeof(kWorkshopKinds[0]));
+
 struct WorkshopItem {
     long        id = 0;
     std::string title;

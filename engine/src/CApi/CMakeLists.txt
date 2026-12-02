@@ -22,6 +22,7 @@ add_library(okay_c STATIC
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
     Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
     Social.cpp      # messages, forums, the game server list, reports and blocks (the launcher's social code)
+    Marketplace.cpp # the Marketplace, the Community showcase and public profiles (okay::Workshop, okay::Profiles)
     # The editor's ImGui-free state and Automation commands, as the okay command line builds them for `okay mcp --headless`:
     ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp

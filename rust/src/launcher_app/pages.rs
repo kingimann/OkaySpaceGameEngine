@@ -59,6 +59,11 @@ impl App {
             f.reserve(self.k.col, space::XXL);
             return;
         }
+        if self.market_page(f) {
+            // the Marketplace, a listing, the Community showcase, a person's page (marketplace.rs, community_hub.rs)
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         if self.nav.page() == Page::SignIn {
             self.sign_in_page(f);
             f.reserve(self.k.col, space::XXL);
@@ -142,6 +147,7 @@ impl App {
         self.quick_actions(f);
         self.continue_playing(f);
         self.community_rows(f);
+        self.market_home_rows(f); // the Community showcase and the Marketplace (marketplace.rs)
         k.section(f, "What's new", None);
         let news = self.launcher.news();
         if news.is_empty() {
@@ -333,9 +339,12 @@ impl App {
 
     pub(super) fn games(&mut self, f: &mut Frame) {
         let k = self.k;
+        let market = Row::new("Marketplace").icon(Icon::Cube, k.l.accent).sub("Games and assets people share, free").chevron();
         let servers = Row::new("Servers").icon(Icon::Server, k.l.success).sub("Join a game someone is hosting").chevron();
-        if k.group(f, "##servers", &[servers]).is_some() {
-            self.open(Page::Servers);
+        match k.group(f, "##servers", &[market, servers]) {
+            Some(0) => self.open(Page::Marketplace),
+            Some(_) => self.open(Page::Servers),
+            None => {}
         }
         let games = self.launcher.games();
         if games.is_empty() {

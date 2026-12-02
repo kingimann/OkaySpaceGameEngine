@@ -555,7 +555,7 @@ int okay_account_chat_start(okay_account* a, int64_t friend_row);
 int okay_account_group_create(okay_account* a, const char* title, const int64_t* friend_rows, int count);
 
 /* Report something to the moderators (the reports table): `kind` "user" (an account id), "message", "group_message",
- * "forum_thread", "forum_post" or "server" (a number); `reason` one of okay_report_reason_key. okay_account_message says what
+ * "forum_thread", "forum_post", "server" or "market_item" (a number); `reason` one of okay_report_reason_key. okay_account_message says what
  * happened, honestly ("Report sent ..." only when the server took it). */
 int okay_report_reason_count(void);
 const char* okay_report_reason_key(int index);
@@ -624,6 +624,112 @@ typedef struct okay_game_server_info {
 int okay_account_servers_refresh(okay_account* a, const char* game);
 int okay_account_server_count(okay_account* a);
 int okay_account_server(okay_account* a, int index, okay_game_server_info* out);
+
+/* ---- the Marketplace and the Community showcase (engine/src/CApi/Marketplace.cpp) ------------------------------------ */
+
+/* The launcher's Marketplace and Community showcase: okay::Workshop (the workshop_items and workshop_reviews tables, the
+ * 'workshop' file bucket), the launcher's own filter, sort and showcase rules (launcher/PageLayout.hpp MarketMatches,
+ * MarketSort, ShowcaseOrder, TopCreators), its saved items (launcher.cfg's wish= lines), okay::Profiles for a person's public
+ * page and follows, and okay::Friends for a friend request. Browsing needs no account; Get, Save to the server, reviews,
+ * reports and publishing need one. Listings by people you blocked are left out. Everything is free (the launcher sells
+ * nothing). Strings belong to the account until its next call of this family. */
+int okay_market_kind_count(void);
+const char* okay_market_kind_key(int index);    /* "game", "template", "model", "texture", "sprite", "audio", "script", "tool", "scene" */
+const char* okay_market_kind_label(int index);  /* one: "Full game", "3D model" */
+const char* okay_market_kind_plural(int index); /* the category's name: "Games", "3D models" */
+typedef struct okay_market_item_info {
+    int64_t id;
+    const char* title;
+    const char* author;      /* the seller's name */
+    const char* author_id;   /* their account id ("" when the server did not say): message, profile, block */
+    const char* description;
+    const char* kind;        /* a kind key; kind_index is its okay_market_kind_* index */
+    int kind_index;
+    const char* file_name;   /* the file Get downloads ("" = no file) */
+    const char* status;      /* "approved", "pending" (in review), "rejected" */
+    const char* review_note; /* why it was not approved */
+    int64_t downloads;
+    int64_t created;         /* unix seconds */
+    float rating;            /* the average, 0 with no ratings */
+    int rating_count;
+    int featured;
+    int mine;
+    int saved;               /* in Saved (launcher.cfg) */
+    int got;                 /* already downloaded into <data>/downloads */
+    int can_get;             /* Get works on this device */
+    const char* get_note;    /* why it does not, in plain words ("" when it does) */
+} okay_market_item_info;
+/* Read the listings and the ratings. OKAY_ERR when the server could not be reached (the last list is kept). */
+int okay_account_market_refresh(okay_account* a);
+/* 1 = a list has been read at least once. */
+int okay_account_market_loaded(okay_account* a);
+/* Which device Get is checked for: "windows" (a computer), "android", "ios" or "web"; NULL = this one. Tests and screenshots. */
+int okay_account_market_set_platform(okay_account* a, const char* platform);
+/* Pick listings for okay_account_market_item: `view` 0 Browse, 1 Your listings, 2 Saved; `kind` -1 every kind or an index;
+ * `min_rating` 0 for any; `search` (title, description and seller; NULL or "" for none); `sort` 0 newest, 1 popular, 2 top
+ * rated. Returns how many. */
+int okay_account_market_query(okay_account* a, int view, int kind, float min_rating, const char* search, int sort);
+/* The Community showcase: `view` 0 Featured, 1 New, 2 Popular, 3 Following (your friends' creations), 4 Your creations.
+ * Returns how many, for okay_account_market_item. */
+int okay_account_market_showcase(okay_account* a, int view);
+/* One person's listings (by account id, else by name), for their profile. Returns how many. */
+int okay_account_market_by(okay_account* a, const char* author_id, const char* author);
+int okay_account_market_item(okay_account* a, int index, okay_market_item_info* out);
+/* One listing by id (the item page). OKAY_ERR_NOT_FOUND when it is not listed (or not for you to see). */
+int okay_account_market_find(okay_account* a, int64_t id, okay_market_item_info* out);
+/* How many listings of a kind (-1: all) this person may see: the category chips' counts. */
+int okay_account_market_kind_total(okay_account* a, int kind);
+/* Save for later / take out of Saved (launcher.cfg's wish= lines, the launcher's list). */
+int okay_account_market_save(okay_account* a, int64_t id, int on);
+/* Get: download the listing's file into <data>/downloads (with the .okayasset note the editor's Files list reads) and count
+ * the download. Blocks until the file is in. Refused in words when this device cannot use it. */
+int okay_account_market_get(okay_account* a, int64_t id);
+/* Where okay_account_market_get put the file ("" before one). */
+const char* okay_account_market_got_path(okay_account* a);
+/* Take one of your own listings off the Marketplace. */
+int okay_account_market_remove(okay_account* a, int64_t id);
+/* List something: upload `file` to OkaySpace and add the listing (`kind` a kind key). It goes live once a moderator approves it
+ * on a server with reviews (okay_account_message says which). */
+int okay_account_market_publish(okay_account* a, const char* title, const char* description, const char* kind, const char* file);
+/* Top creators: everyone who listed something, by downloads, at most `max`. */
+typedef struct okay_creator_info { const char* name; int64_t downloads; int creations; } okay_creator_info;
+int okay_account_market_creators(okay_account* a, int max);
+int okay_account_market_creator(okay_account* a, int index, okay_creator_info* out);
+/* Reviews of one listing (newest first), and writing or deleting yours (1 to 5 stars). */
+typedef struct okay_market_review_info { const char* reviewer; int rating; const char* body; int64_t when; int mine; } okay_market_review_info;
+int okay_account_market_reviews_refresh(okay_account* a, int64_t id);
+int okay_account_market_review_count(okay_account* a);
+int okay_account_market_review(okay_account* a, int index, okay_market_review_info* out);
+int okay_account_market_review_send(okay_account* a, int64_t id, int stars, const char* body);
+int okay_account_market_review_delete(okay_account* a, int64_t id);
+
+/* A person's public page (okay::Profiles::Load): by account id, or by name when `by_name` is 1. */
+typedef struct okay_person_info {
+    const char* id;
+    const char* username;
+    const char* display_name;
+    const char* bio;
+    const char* status;     /* the line they set */
+    const char* location;
+    const char* playing;    /* what they play now ("" for nothing) */
+    int online;
+    int verified;
+    int is_me;
+    int friends;            /* -1 = not known */
+    int followers;          /* -1 = not known (no follows on the server) */
+    int following;
+    int i_follow;
+    int follows_me;
+    const char* friend_status; /* "" none, "pending", "accepted" */
+    int incoming;              /* a pending request they sent me */
+    int64_t friend_row;
+    int64_t member_since;      /* unix seconds */
+} okay_person_info;
+int okay_account_person_open(okay_account* a, const char* who, int by_name);
+int okay_account_person(okay_account* a, okay_person_info* out);
+int okay_account_person_follow(okay_account* a, int on);
+/* Send them a friend request (the page is read again). */
+int okay_account_person_add_friend(okay_account* a);
 
 /* Where the account's requests go. By default the network (the HTTP seam, okay::http::Send; in the browser, the page's own
  * fetch). With `fn` set, every request goes to it instead: tests answer as a fake server, and a platform whose HTTP is its own

@@ -15,11 +15,13 @@
 
 mod chrome;
 mod community;
+mod community_hub;
 pub mod editor;
 pub mod forms;
 pub mod gesture;
 pub mod kit;
 mod login;
+mod marketplace;
 pub mod nav;
 mod pages;
 pub mod style;
@@ -59,6 +61,10 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
         "newpost" => (Section::Home, Some(Page::NewThread)),
         "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
+        "marketplace" | "market" => (Section::Games, Some(Page::Marketplace)),
+        "item" | "listing" => (Section::Games, Some(Page::MarketItem)),
+        "community" => (Section::Home, Some(Page::Community)),
+        "person" => (Section::Home, Some(Page::Person)),
         _ => return None,
     })
 }
@@ -100,7 +106,8 @@ pub fn usage() -> &'static str {
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
-     \x20      signin, newscene, add (a sheet over its page).\n\
+     \x20      signin, marketplace, item, community, person (item and person: the first one),\n\
+     \x20      newscene, add (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --frame-time MS  --go PAGE  --shots N,N,...\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
@@ -270,6 +277,8 @@ pub struct App {
     chats: Chats,
     forums: Forums,
     servers: Servers,
+    /// The Marketplace, the Community showcase and a person's page (marketplace.rs, community_hub.rs).
+    market: marketplace::Market,
     /// The Options sheet's choices (a message, a post, a server or a person tapped) and what they are about.
     actions: Vec<Act>,
     actions_about: String,
@@ -363,6 +372,7 @@ impl App {
             chats: Chats::default(),
             forums: Forums::default(),
             servers: Servers::default(),
+            market: marketplace::Market::default(),
             actions: Vec::new(),
             actions_about: String::new(),
             report: None,
@@ -472,6 +482,9 @@ impl App {
             Page::Friends | Page::Notifications => self.social.fresh = false,
             Page::Messages => self.chats.fresh = false,
             Page::Servers => self.servers.fresh = false,
+            Page::Marketplace | Page::Community => self.market.fresh = false,
+            Page::MarketItem => self.market.reviews_for = -1,
+            Page::Person => self.market.person_fresh = false,
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,

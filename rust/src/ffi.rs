@@ -429,3 +429,114 @@ extern "C" {
     pub fn okay_account_server(a: *mut okay_account, index: c_int, out: *mut okay_game_server_info) -> c_int;
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
 }
+
+// ---- the Marketplace, the Community showcase and a person's page (okay.h okay_market_*, okay_account_market_*,
+// okay_account_person_*) ----
+
+#[repr(C)]
+pub struct okay_market_item_info {
+    pub id: i64,
+    pub title: *const c_char,
+    pub author: *const c_char,
+    pub author_id: *const c_char,
+    pub description: *const c_char,
+    pub kind: *const c_char,
+    pub kind_index: c_int,
+    pub file_name: *const c_char,
+    pub status: *const c_char,
+    pub review_note: *const c_char,
+    pub downloads: i64,
+    pub created: i64,
+    pub rating: c_float,
+    pub rating_count: c_int,
+    pub featured: c_int,
+    pub mine: c_int,
+    pub saved: c_int,
+    pub got: c_int,
+    pub can_get: c_int,
+    pub get_note: *const c_char,
+}
+
+#[repr(C)]
+pub struct okay_creator_info {
+    pub name: *const c_char,
+    pub downloads: i64,
+    pub creations: c_int,
+}
+
+#[repr(C)]
+pub struct okay_market_review_info {
+    pub reviewer: *const c_char,
+    pub rating: c_int,
+    pub body: *const c_char,
+    pub when: i64,
+    pub mine: c_int,
+}
+
+#[repr(C)]
+pub struct okay_person_info {
+    pub id: *const c_char,
+    pub username: *const c_char,
+    pub display_name: *const c_char,
+    pub bio: *const c_char,
+    pub status: *const c_char,
+    pub location: *const c_char,
+    pub playing: *const c_char,
+    pub online: c_int,
+    pub verified: c_int,
+    pub is_me: c_int,
+    pub friends: c_int,
+    pub followers: c_int,
+    pub following: c_int,
+    pub i_follow: c_int,
+    pub follows_me: c_int,
+    pub friend_status: *const c_char,
+    pub incoming: c_int,
+    pub friend_row: i64,
+    pub member_since: i64,
+}
+
+extern "C" {
+    pub fn okay_market_kind_count() -> c_int;
+    pub fn okay_market_kind_key(index: c_int) -> *const c_char;
+    pub fn okay_market_kind_label(index: c_int) -> *const c_char;
+    pub fn okay_market_kind_plural(index: c_int) -> *const c_char;
+    pub fn okay_account_market_refresh(a: *mut okay_account) -> c_int;
+    pub fn okay_account_market_loaded(a: *mut okay_account) -> c_int;
+    pub fn okay_account_market_set_platform(a: *mut okay_account, platform: *const c_char) -> c_int;
+    pub fn okay_account_market_query(
+        a: *mut okay_account,
+        view: c_int,
+        kind: c_int,
+        min_rating: c_float,
+        search: *const c_char,
+        sort: c_int,
+    ) -> c_int;
+    pub fn okay_account_market_showcase(a: *mut okay_account, view: c_int) -> c_int;
+    pub fn okay_account_market_by(a: *mut okay_account, author_id: *const c_char, author: *const c_char) -> c_int;
+    pub fn okay_account_market_item(a: *mut okay_account, index: c_int, out: *mut okay_market_item_info) -> c_int;
+    pub fn okay_account_market_find(a: *mut okay_account, id: i64, out: *mut okay_market_item_info) -> c_int;
+    pub fn okay_account_market_kind_total(a: *mut okay_account, kind: c_int) -> c_int;
+    pub fn okay_account_market_save(a: *mut okay_account, id: i64, on: c_int) -> c_int;
+    pub fn okay_account_market_get(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_market_got_path(a: *mut okay_account) -> *const c_char;
+    pub fn okay_account_market_remove(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_market_publish(
+        a: *mut okay_account,
+        title: *const c_char,
+        description: *const c_char,
+        kind: *const c_char,
+        file: *const c_char,
+    ) -> c_int;
+    pub fn okay_account_market_creators(a: *mut okay_account, max: c_int) -> c_int;
+    pub fn okay_account_market_creator(a: *mut okay_account, index: c_int, out: *mut okay_creator_info) -> c_int;
+    pub fn okay_account_market_reviews_refresh(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_market_review_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_market_review(a: *mut okay_account, index: c_int, out: *mut okay_market_review_info) -> c_int;
+    pub fn okay_account_market_review_send(a: *mut okay_account, id: i64, stars: c_int, body: *const c_char) -> c_int;
+    pub fn okay_account_market_review_delete(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_person_open(a: *mut okay_account, who: *const c_char, by_name: c_int) -> c_int;
+    pub fn okay_account_person(a: *mut okay_account, out: *mut okay_person_info) -> c_int;
+    pub fn okay_account_person_follow(a: *mut okay_account, on: c_int) -> c_int;
+    pub fn okay_account_person_add_friend(a: *mut okay_account) -> c_int;
+}

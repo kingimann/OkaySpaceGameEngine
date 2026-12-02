@@ -107,6 +107,8 @@ pub enum ReportKind {
     GroupMessage,
     ForumThread,
     ForumPost,
+    /// A Marketplace listing (its id).
+    MarketItem,
 }
 
 impl ReportKind {
@@ -117,6 +119,7 @@ impl ReportKind {
             ReportKind::GroupMessage => "group_message",
             ReportKind::ForumThread => "forum_thread",
             ReportKind::ForumPost => "forum_post",
+            ReportKind::MarketItem => "market_item",
         }
     }
 }

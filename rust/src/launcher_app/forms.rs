@@ -730,6 +730,7 @@ impl Act {
                 ReportKind::Message | ReportKind::GroupMessage => "Report this message".into(),
                 ReportKind::ForumThread => "Report this post".into(),
                 ReportKind::ForumPost => "Report this reply".into(),
+                ReportKind::MarketItem => "Report this listing".into(),
             },
             Act::Block { shown, .. } => format!("Block {}", shown),
             Act::Join(_) => "Join this server".into(),

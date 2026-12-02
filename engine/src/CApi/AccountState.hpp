@@ -37,6 +37,17 @@ struct ServerRow {
     int players = 0, maxPlayers = 0, password = 0, dedicated = 0;
 };
 
+/// The Marketplace's lists (Marketplace.cpp; kept there, behind a pointer, so this file stays the social parts' own).
+struct MarketState;
+
+}  // namespace okay::capi
+
+struct okay_account;
+namespace okay::capi {
+/// Social.cpp's block list and my id, for Marketplace.cpp.
+void ReadBlocksOf(okay_account* a);
+bool BlockedNameOf(const okay_account* a, const std::string& name);
+const std::string& MyIdOf(okay_account* a);
 }  // namespace okay::capi
 
 struct okay_account {
@@ -64,6 +75,7 @@ struct okay_account {
     long long openThread = 0;
     std::vector<okay::ForumPost> forumPosts;
     std::vector<okay::capi::ServerRow> servers;
+    std::shared_ptr<okay::capi::MarketState> market;     // Marketplace.cpp: the listings, the picked ones, a person's page
 
     std::filesystem::path SessionFile() const { return config / "session.txt"; }
     std::filesystem::path FeedFile() const { return dir / "notifications.cfg"; }

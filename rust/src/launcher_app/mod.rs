@@ -667,12 +667,12 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     }
     if let Some(dir) = args.project.as_deref() {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Err(e) = app.editor.open(Some((&name, dir))) {
-            app.editor.message = e.message;
+        let page = app.nav.section;
+        app.open_in_editor(Some((name, dir.to_path_buf()))); // with autosave, and OKAY_APP_EDITOR's steps (editor/screen.rs)
+        if args.page.0 != Section::Home {
+            app.go(page);
         }
-        if args.page.0 == Section::Home {
-            app.go(Section::Editor);
-        }
+        app.motion = None;
     }
     Ok(Some(Running { app, ui, frames: 0, max_frames: args.frames, screenshot: args.screenshot, shots: args.shots, go: args.go, code: 0 }))
 }

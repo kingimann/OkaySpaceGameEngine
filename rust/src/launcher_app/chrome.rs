@@ -284,6 +284,12 @@ impl App {
                 f.fill_rect(dx, 0.0, w, lay.page_h, self.k.l.page, 0.0);
                 let col = w - 2.0 * MARGIN;
                 self.k.col = col;
+                if self.editor_takes_page() {
+                    // the touch editor fills the page (editor/screen.rs), ending on the keyboard while one is up so the box
+                    // being typed in (Object Settings) stays above it
+                    self.editor_screen(f, dx, 0.0, w, lay.body_bottom, lay.top);
+                    return;
+                }
                 let head = self.header(f, dx + MARGIN, lay.top, col);
                 // the scrolling column (its own inner margin taken back, 8 points on the right for the slim scroll bar), ending
                 // above the keyboard, the box pinned under a conversation, or the tab bar
@@ -328,6 +334,10 @@ impl App {
             let col = (w - side - 2.0 * 32.0).min(760.0);
             f.panel("##page", side + dx, 0.0, w - side, h, false, |f| {
                 self.k.col = col;
+                if self.editor_takes_page() {
+                    self.editor_screen(f, side + dx, 0.0, w - side, h, 8.0);
+                    return;
+                }
                 let x = side + dx + 32.0;
                 let head = self.header(f, x, 16.0, col);
                 let pad = self.child_pad;
@@ -367,12 +377,13 @@ impl App {
     }
 
     /// The swipes from the left edge on a phone: on a page that has Back it goes back; on a section's first page it pulls the side
-    /// menu out (and a drag on the open menu pushes it back).
+    /// menu out (and a drag on the open menu pushes it back). None while the touch editor fills the page.
     fn gestures(&mut self, f: &mut Frame, w: f32) {
         let (px, _py, down) = f.pointer();
         self.prev_down = self.was_down;
         let pressed_now = down && !self.was_down;
-        let free = self.phone && self.active_sheet().is_none();
+        // no edge swipe inside the touch editor: its Scene view owns the fingers (it has its own Back)
+        let free = self.phone && self.active_sheet().is_none() && (self.drawer.open || !self.editor_takes_page());
         if free && pressed_now && self.swipe.is_none() && self.drawer_swipe.is_none() {
             if self.drawer.open && !self.drawer.busy(self.now) {
                 self.drawer_swipe = Some((px, self.now, true));
@@ -914,7 +925,7 @@ pub fn section_icon(s: Section) -> Icon {
 
 pub fn sheet_title(s: Sheet) -> &'static str {
     match s {
-        Sheet::NewScene => "Start something new",
+        Sheet::NewScene => "New project",
         Sheet::AddObject => "Add an object",
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",

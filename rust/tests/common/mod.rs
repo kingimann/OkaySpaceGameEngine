@@ -50,3 +50,50 @@ pub fn sign_in(a: &mut okay::Account) {
     form.password.set("pw-123");
     assert_eq!(form.submit(a), &okay::launcher_app::forms::SignInState::Done);
 }
+
+/// Now in unix seconds.
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// Unix seconds as the server writes them ("2026-12-01T10:00:00Z"): whole years, then whole months, then the day.
+pub fn iso(t: i64) -> String {
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let (mut days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
+    let mut y = 1970;
+    while days >= if leap(y) { 366 } else { 365 } {
+        days -= if leap(y) { 366 } else { 365 };
+        y += 1;
+    }
+    let lengths = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut m = 0;
+    while days >= lengths[m] {
+        days -= lengths[m];
+        m += 1;
+    }
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m + 1, days + 1, secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+/// The fake server's answer to maya's sign-in (her token, a refresh token, her username).
+pub fn signed_in_answer() -> (i32, String) {
+    (200, format!(r#"{{"access_token":"{}","refresh_token":"r1","user":{{"user_metadata":{{"username":"maya"}}}}}}"#, TOKEN))
+}
+
+/// A number value in a request's JSON body.
+pub fn number(body: &str, key: &str) -> Option<i64> {
+    let k = format!("\"{}\":", key);
+    let at = body.find(&k)? + k.len();
+    body[at..].split([',', '}']).next()?.trim().parse().ok()
+}
+
+/// The app's arguments for a picture at iPhone size (390 x 844 points, a notch and a home bar) of `page` after `frames`.
+pub fn phone_shot_args(data: &std::path::Path, config: &std::path::Path, page: &str, frames: &str, shot: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> =
+        ["--data", &data.to_string_lossy(), "--config", &config.to_string_lossy(), "--page", page].iter().map(|s| s.to_string()).collect();
+    for x in ["--size", "390x844", "--safe-area", "0,47,0,34", "--frame-time", "16", "--frames", frames] {
+        v.push(x.to_string());
+    }
+    v.push("--screenshot".into());
+    v.push(shot.to_string_lossy().into_owned());
+    v
+}

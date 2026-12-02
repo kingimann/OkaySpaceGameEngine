@@ -5,7 +5,7 @@
 //! playing, favourites and servers played before in servers.cfg. With OKAY_SHOT_DIR set, `forum_and_server_pictures` draws the
 //! new pages at iPhone size into that folder (never the repository).
 mod common;
-use common::{field, turn, TOKEN};
+use common::{field, iso, now, number, phone_shot_args, signed_in_answer, turn};
 use okay::launcher_app::forums::{sort_threads, Forums, ThreadSort, Writing};
 use okay::launcher_app::servers::{ServerFilter, Servers};
 use okay::{Account, FriendState, HttpRequest, Ping};
@@ -20,28 +20,6 @@ use std::time::Duration;
 const ME: &str = "11111111-1111-4111-8111-111111111111";
 const SAM: &str = "22222222-2222-4222-8222-222222222222";
 const LEE: &str = "33333333-3333-4333-8333-333333333333";
-
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
-}
-
-/// Unix seconds as the server writes them.
-fn iso(t: i64) -> String {
-    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let (mut days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
-    let mut y = 1970;
-    while days >= if leap(y) { 366 } else { 365 } {
-        days -= if leap(y) { 366 } else { 365 };
-        y += 1;
-    }
-    let lengths = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut m = 0;
-    while days >= lengths[m] {
-        days -= lengths[m];
-        m += 1;
-    }
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m + 1, days + 1, secs / 3600, secs % 3600 / 60, secs % 60)
-}
 
 struct Thread {
     id: i64,
@@ -157,20 +135,14 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
     let m = r.method.as_str();
     let rows = r.headers.iter().any(|h| h.contains("return=representation"));
     let id_in = |key: &str| u.split(key).nth(1).and_then(|x| x.split('&').next()).and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
-    if u.contains("/auth/v1/token?grant_type=password") {
-        return Some((
-            200,
-            format!(r#"{{"access_token":"{}","refresh_token":"r1","user":{{"user_metadata":{{"username":"maya"}}}}}}"#, TOKEN),
-        ));
+    if u.contains("grant_type=password") {
+        return Some(signed_in_answer());
     }
     if u.contains("/rest/v1/profiles") {
         if u.contains("select=id&") {
-            for (name, id) in [("maya", ME), ("sam", SAM), ("lee", LEE)] {
-                if u.contains(&format!("username=eq.{}", name)) {
-                    return Some((200, format!(r#"[{{"id":"{}"}}]"#, id)));
-                }
-            }
-            return Some((200, "[]".into()));
+            let people = [("maya", ME), ("sam", SAM), ("lee", LEE)];
+            let found = people.iter().find(|(name, _)| u.contains(&format!("username=eq.{}", name)));
+            return Some((200, found.map(|(_, id)| format!(r#"[{{"id":"{}"}}]"#, id)).unwrap_or_else(|| "[]".into())));
         }
         if u.contains(LEE) {
             return Some((
@@ -235,8 +207,8 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
             return Some((204, String::new()));
         }
         if m == "POST" {
-            let id: i64 = r.body.split("\"target_id\":").nth(1).and_then(|x| x.split(',').next()).and_then(|x| x.parse().ok()).unwrap_or(0);
-            let value: i32 = r.body.split("\"value\":").nth(1).and_then(|x| x.split('}').next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+            let id = number(&r.body, "target_id").unwrap_or(0);
+            let value = number(&r.body, "value").unwrap_or(0) as i32;
             s.votes.push((format!("{}:{}", kind, id), ME.into(), value));
             return Some((201, String::new()));
         }
@@ -323,7 +295,7 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
     if u.contains("/rest/v1/forum_posts") {
         if m == "POST" {
             s.next += 1;
-            let thread = r.body.split("\"thread_id\":").nth(1).and_then(|x| x.split(',').next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+            let thread = number(&r.body, "thread_id").unwrap_or(0);
             let body = field(&r.body, "body").unwrap_or_default().replace("\\n", "\n");
             s.posts.push(Post { id: s.next, thread, author: ("maya", ME), body, when: now() });
             return Some((201, String::new()));
@@ -674,27 +646,7 @@ fn forum_and_server_pictures() {
         }
         let a = fx.signed_in();
         let shot = dir.join(format!("{}.png", name));
-        let mut args: Vec<String> = [
-            "--data",
-            &fx.data.to_string_lossy(),
-            "--config",
-            &fx.config.to_string_lossy(),
-            "--page",
-            page,
-            "--size",
-            "390x844",
-            "--safe-area",
-            "0,47,0,34",
-            "--frame-time",
-            "16",
-            "--frames",
-            frames,
-            "--screenshot",
-            &shot.to_string_lossy(),
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        let mut args = phone_shot_args(&fx.data, &fx.config, page, frames, &shot);
         if *name == "player" {
             args.extend(["--player".to_string(), "lee".to_string()]);
         }

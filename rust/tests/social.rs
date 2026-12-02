@@ -4,7 +4,7 @@
 //! post, the server list and its search, a report and a block (the blocked person's messages, posts and servers leave every
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
-use common::{field, turn, TOKEN};
+use common::{field, iso, now, turn, TOKEN};
 use okay::launcher_app::forms::Chats;
 use okay::launcher_app::forums::Forums;
 use okay::launcher_app::servers::Servers;
@@ -18,28 +18,6 @@ const ME: &str = "11111111-1111-4111-8111-111111111111";
 const SAM: &str = "22222222-2222-4222-8222-222222222222";
 const LEE: &str = "33333333-3333-4333-8333-333333333333";
 const TROLL: &str = "44444444-4444-4444-8444-444444444444";
-
-/// Unix seconds as the server writes them ("2026-12-01T10:00:00Z"): whole years, then whole months, then the day.
-fn iso(t: i64) -> String {
-    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let (mut days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
-    let mut y = 1970;
-    while days >= if leap(y) { 366 } else { 365 } {
-        days -= if leap(y) { 366 } else { 365 };
-        y += 1;
-    }
-    let lengths = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut m = 0;
-    while days >= lengths[m] {
-        days -= lengths[m];
-        m += 1;
-    }
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m + 1, days + 1, secs / 3600, secs % 3600 / 60, secs % 60)
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
-}
 
 /// A forum thread: (id, section, title, author, body, when, pinned, locked).
 type ThreadRow = (i64, i64, String, String, String, i64, bool, bool);

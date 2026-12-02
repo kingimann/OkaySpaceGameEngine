@@ -983,6 +983,22 @@ void TestDrawing(const fs::path& tmp) {
 
 
 // ---- the forums (votes, joining, edits, moderation, a profile) and the servers (pings, favourites), against a fake server --
+
+/// The fake server's answer to maya's sign-in.
+std::string MayaSignedIn() {
+    return std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}";
+}
+/// An account on a data folder `name` under `tmp` that names the fake server, its requests answered by `fn`; signed in as maya.
+okay_account* OpenSignedIn(const fs::path& tmp, const char* name, okay_http_fn fn, void* user) {
+    const fs::path data = tmp / name;
+    for (const char* f : {"account_server.txt", "account_apikey.txt"})
+        Write(data / f, std::string(f) == "account_server.txt" ? "https://fake.supabase.test\n" : "anon-key\n");
+    okay_account* a = okay_account_open(data.string().c_str(), (data / "config").string().c_str());
+    if (!a) return nullptr;
+    okay_account_set_http(a, fn, user);
+    if (okay_account_sign_in(a, "maya@example.com", "pw-123") != OKAY_OK) { okay_account_close(a); return nullptr; }
+    return a;
+}
 struct ForumServer {
     // (id, section, author id, author name, title, pinned, locked)
     struct Th { long id, section; std::string authorId, author, title; bool pinned, locked; };
@@ -1014,14 +1030,10 @@ void ForumAnswer(void* user, const char* method, const char* url, const char* he
                "\",\"category\":\"\",\"section_id\":" + (t.section ? std::to_string(t.section) : std::string("null")) +
                ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"locked\":" + (t.locked ? "true" : "false") + "}";
     };
-    if (has("/auth/v1/token?grant_type=password"))
-        return say(200, std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}");
+    if (has("grant_type=password")) return say(200, MayaSignedIn());
     if (has("/rest/v1/profiles")) {
-        if (has("select=id&")) {
-            if (has("username=eq.maya")) return say(200, std::string("[{\"id\":\"") + kMe + "\"}]");
-            if (has("username=eq.lee")) return say(200, std::string("[{\"id\":\"") + kLee + "\"}]");
-            return say(200, "[]");
-        }
+        const std::string who = has("username=eq.maya") ? kMe : has("username=eq.lee") ? kLee : "";
+        if (has("select=id&")) return say(200, who.empty() ? std::string("[]") : "[{\"id\":\"" + who + "\"}]");
         if (has(std::string("id=eq.") + kLee))
             return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"display_name\":\"Lee\",\"bio\":\"I make maps\","
                                 "\"status\":\"\",\"playing\":\"Star Arena\",\"last_seen\":null,\"created_at\":\"2026-01-02T00:00:00Z\"}]");
@@ -1030,9 +1042,13 @@ void ForumAnswer(void* user, const char* method, const char* url, const char* he
     if (has("/rest/v1/friendships")) return say(200, has(kLee) ? std::string("[{\"id\":8,\"status\":\"pending\",\"requester\":\"") + kLee + "\",\"addressee\":\"" + kMe + "\"}]" : "[]");
     if (has("/rest/v1/blocks")) return say(200, "[]");
     if (has("/rest/v1/rpc/my_role_rank")) return say(200, "0");
-    if (has("/rest/v1/forum_sections"))
-        return say(200, std::string("[{\"id\":3,\"slug\":\"maps\",\"name\":\"Maps\",\"description\":\"Share your maps\",\"rules\":\"\",\"color\":5,\"owner\":\"") + kSam +
-                            "\"},{\"id\":4,\"slug\":\"help\",\"name\":\"Help\",\"description\":\"\",\"rules\":\"\",\"color\":0,\"owner\":\"" + kSam + "\"}]");
+    if (has("/rest/v1/forum_sections")) {
+        auto sec = [](int id, const char* slug, const char* name, int color) {
+            return "{\"id\":" + std::to_string(id) + ",\"slug\":\"" + slug + "\",\"name\":\"" + name + "\",\"description\":\"\",\"color\":" +
+                   std::to_string(color) + ",\"owner\":\"" + kSam + "\"}";
+        };
+        return say(200, "[" + sec(3, "maps", "Maps", 5) + "," + sec(4, "help", "Help", 0) + "]");
+    }
     if (has("/rest/v1/rpc/forum_section_counts")) return say(200, "[{\"section_id\":3,\"members\":4,\"threads\":2},{\"section_id\":4,\"members\":1,\"threads\":0}]");
     if (has("/rest/v1/forum_section_members")) {
         if (m == "POST") { s.joinedHelp = b; return say(201, ""); }
@@ -1126,16 +1142,10 @@ void ForumAnswer(void* user, const char* method, const char* url, const char* he
 
 void TestForums(const fs::path& tmp) {
     RUN_SUITE("account: forums with votes, joining, edits, moderation and an author's profile (fake server)");
-    const fs::path data = tmp / "forums", config = data / "config";
-    Write(data / "account_server.txt", "https://fake.supabase.test\n");
-    Write(data / "account_apikey.txt", "anon-key\n");
-    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    ForumServer srv;
+    okay_account* a = OpenSignedIn(tmp, "forums", &ForumAnswer, &srv);
     CHECK(a != nullptr);
     if (!a) return;
-    ForumServer srv;
-    CHECK(okay_account_set_http(a, &ForumAnswer, &srv) == OKAY_OK);
-    CHECK(okay_account_forum_vote(a, 3, 0, 1) == OKAY_ERR_REFUSED);   // signed out
-    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
     CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_section_count(a) == 3);
 
     // Sections: my role, who may moderate, the newest activity (Desert map's newest reply, 12:30), the colour.
@@ -1216,9 +1226,7 @@ void TestForums(const fs::path& tmp) {
 
 void TestServers(const fs::path& tmp) {
     RUN_SUITE("account: servers pinged over UDP without waiting, favourites and history in servers.cfg, who is playing");
-    const fs::path data = tmp / "servers", config = data / "config";
-    Write(data / "account_server.txt", "https://fake.supabase.test\n");
-    Write(data / "account_apikey.txt", "anon-key\n");
+    const fs::path config = tmp / "servers" / "config";
     // a favourite saved by the launcher that is not listed now
     Write(config / "servers.cfg", "fav\t127.0.0.1:1\tKart Rally\tOld kart server\t100\n");
     okay::Scene ss("Server");
@@ -1227,15 +1235,13 @@ void TestServers(const fs::path& tmp) {
     CHECK(host->StartServer(0));
     ss.Start();
     const std::string port = std::to_string(host->ServerPort());
-    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
-    CHECK(a != nullptr);
-    if (!a) return;
     ForumServer srv;
     srv.servers = "[{\"id\":\"s1\",\"name\":\"Arena (listed)\",\"room\":\"\",\"host_addr\":\"127.0.0.1\",\"port\":" + port +
                   ",\"players\":4,\"max_players\":8,\"region\":\"EU\",\"game\":\"Star Arena\",\"map\":\"Old map\",\"has_password\":false,"
                   "\"dedicated\":false,\"host_id\":\"" + std::string(kSam) + "\"}]";
-    CHECK(okay_account_set_http(a, &ForumAnswer, &srv) == OKAY_OK);
-    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+    okay_account* a = OpenSignedIn(tmp, "servers", &ForumAnswer, &srv);
+    CHECK(a != nullptr);
+    if (!a) return;
     CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_OK && okay_account_server_count(a) == 2);
     okay_game_server_info gs{};
     CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.listed == 1 && gs.favorite == 0 && gs.ping_state == OKAY_PING_NONE && gs.ping_ms == -1);

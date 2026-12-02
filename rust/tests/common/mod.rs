@@ -51,6 +51,56 @@ pub fn sign_in(a: &mut okay::Account) {
     assert_eq!(form.submit(a), &okay::launcher_app::forms::SignInState::Done);
 }
 
+/// The requests in `log` with this method whose address holds `part`.
+pub fn sent(log: &[okay::HttpRequest], method: &str, part: &str) -> Vec<okay::HttpRequest> {
+    log.iter().filter(|r| r.method == method && r.url.contains(part)).cloned().collect()
+}
+
+/// A test's folder, removed when the test ends.
+pub struct RemoveOnDrop(pub PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Draw the app at iPhone size (390 x 844 points, a notch and a home bar) for `frames` frames with `account` and the `extra`
+/// arguments, and save the picture to `shot`.
+pub fn phone_shot(
+    account: okay::Account,
+    data: &std::path::Path,
+    config: &std::path::Path,
+    shot: &std::path::Path,
+    frames: u32,
+    extra: &[&str],
+) {
+    let frames = frames.to_string();
+    let mut args: Vec<String> = [
+        "--data",
+        &data.to_string_lossy(),
+        "--config",
+        &config.to_string_lossy(),
+        "--size",
+        "390x844",
+        "--safe-area",
+        "0,47,0,34",
+        "--frame-time",
+        "16",
+        "--frames",
+        &frames,
+        "--screenshot",
+        &shot.to_string_lossy(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let mut r = okay::launcher_app::start_with_account(args, account).expect("start").expect("a window");
+    while r.frame() {}
+    assert_eq!(r.code, 0);
+    assert!(shot.exists(), "{}", shot.display());
+}
+
 /// The people of the fake servers (tests/social.rs, tests/market.rs): my account id and three others'.
 pub const ME: &str = "11111111-1111-4111-8111-111111111111";
 pub const SAM: &str = "22222222-2222-4222-8222-222222222222";
@@ -120,42 +170,4 @@ impl<S> Drop for Fixture<S> {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.data);
     }
-}
-
-/// Draw the app at iPhone size (390 x 844 points, a notch and a home bar) on `page` with `account` for 14 frames, and save the
-/// picture as `shot` (pictures go to OKAY_SHOT_DIR, never the repository).
-pub fn phone_shot(
-    data: &std::path::Path,
-    config: &std::path::Path,
-    page: &str,
-    extra: &[&str],
-    shot: &std::path::Path,
-    account: okay::Account,
-) {
-    let mut args: Vec<String> = [
-        "--data",
-        &data.to_string_lossy(),
-        "--config",
-        &config.to_string_lossy(),
-        "--page",
-        page,
-        "--size",
-        "390x844",
-        "--safe-area",
-        "0,47,0,34",
-        "--frame-time",
-        "16",
-        "--frames",
-        "14",
-        "--screenshot",
-        &shot.to_string_lossy(),
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    args.extend(extra.iter().map(|s| s.to_string()));
-    let mut r = okay::launcher_app::start_with_account(args, account).expect("start").expect("a window");
-    while r.frame() {}
-    assert_eq!(r.code, 0);
-    assert!(shot.exists(), "{}", shot.display());
 }

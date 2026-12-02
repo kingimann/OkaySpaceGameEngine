@@ -1,10 +1,10 @@
-// Engine C interface, the Marketplace and the Community showcase (okay/CApi/okay.h okay_market_*, okay_account_market_*,
-// okay_account_person_*), for another front end (the Rust app in rust/: its Marketplace and Community pages). Every call goes
+// Engine C interface, the Marketplace and the Community showcase (okay/CApi/okay.h okay_market_*, okay_account_market_*),
+// for another front end (the Rust app in rust/: its Marketplace and Community pages). Every call goes
 // to the code the launcher already uses: okay::Workshop (workshop_items, workshop_reviews, the 'workshop' file bucket),
 // okay::kWorkshopKinds (the listing kinds' words), the launcher's own filter, sort and showcase rules (launcher/PageLayout.hpp:
 // MarketListingVisible, MarketMatches, MarketSort, ShowcaseOrder, TopCreators), its saved list (launcher.cfg's wish= lines,
-// written under the file's lock shared with the launcher: shared/FileLock.hpp), okay::Profiles (a person's public page,
-// follows) and the block list Social.cpp reads. Nothing here is a second copy of them. What is new is where Get puts a file
+// written under the file's lock shared with the launcher: shared/FileLock.hpp) and the block
+// list Social.cpp reads (a person's public page is Profile.cpp's okay_account_person_*). Nothing here is a second copy of them. What is new is where Get puts a file
 // on a device without the download queue (a phone, a browser): it is fetched through the account's own transport into
 // <data>/downloads with the same ".okayasset" note the queue writes, so the editor's Files list reads it the same way.
 // Our own code, written from okay.h and the code it calls.
@@ -13,7 +13,6 @@
 #include "FileLock.hpp"     // shared/: launcher.cfg is rewritten under the launcher's lock
 #include "PageLayout.hpp"   // launcher/: the Marketplace's and the showcase's rules
 #include "okay/Core/StringUtil.hpp"   // okay::str::LowerAscii
-#include "okay/Platform/Profiles.hpp"
 #include "okay/Platform/Workshop.hpp"
 
 #include <algorithm>
@@ -36,7 +35,7 @@ namespace PL = okay::launcherlayout;
 namespace okay::capi {
 
 /// What the Marketplace calls keep between calls: the listings and ratings last read, the ones picked for okay_account_market_item,
-/// the creators, one listing's reviews and a person's page.
+/// the creators and one listing's reviews.
 struct MarketState {
     std::vector<okay::WorkshopItem> items;
     std::map<long, std::pair<long, long>> ratings;   // id -> (sum of stars, count)
@@ -45,8 +44,6 @@ struct MarketState {
     std::vector<std::size_t> picked;                 // indexes into items
     std::vector<PL::CreatorStat> creators;
     std::vector<okay::WorkshopReview> reviews;
-    okay::ProfileBundle person;
-    bool personOpen = false;
     std::string gotPath;
     // the strings one okay_market_item_info points at (valid until the next call)
     std::string fileName, note;
@@ -488,82 +485,6 @@ int okay_account_market_review_delete(okay_account* a, int64_t id) {
         Market(a).ratings = ws.Ratings();
         okay_account_market_reviews_refresh(a, id);
         return a->Say(OKAY_OK, "Your review was deleted");
-    });
-}
-
-int okay_account_person_open(okay_account* a, const char* who, int by_name) {
-    return Guard([&] {
-        if (!a || !who || !*who) return Fail(OKAY_ERR_ARGUMENT, "null account or no one named");
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to see people's pages.");
-        MarketState& m = Market(a);
-        m.person = okay::Profiles(*a->svc).Load(who, by_name != 0);
-        m.personOpen = m.person.found;
-        if (!m.person.found)
-            return a->Say(m.person.reached && !m.person.failed ? OKAY_ERR_NOT_FOUND : OKAY_ERR,
-                          m.person.reached && !m.person.failed ? "That player could not be found." : "Couldn't load their page. Try again.");
-        okay::capi::ReadBlocksOf(a);
-        if (a->blocked.count(m.person.p.id)) { m.personOpen = false; return a->Say(OKAY_ERR_REFUSED, "You blocked this player."); }
-        return a->Say(OKAY_OK, "");
-    });
-}
-
-int okay_account_person(okay_account* a, okay_person_info* out) {
-    return Guard([&] {
-        if (!a || !out) return Fail(OKAY_ERR_ARGUMENT, "null account or out");
-        MarketState& m = Market(a);
-        if (!m.personOpen) return Fail(OKAY_ERR_NOT_FOUND, "no person's page is open");
-        const okay::ProfileBundle& b = m.person;
-        *out = okay_person_info{};
-        out->id = b.p.id.c_str();
-        out->username = b.p.username.c_str();
-        out->display_name = b.p.display.c_str();
-        out->bio = b.p.bio.c_str();
-        out->status = b.p.customStatus.c_str();
-        out->location = b.p.location.c_str();
-        out->playing = b.p.playing.c_str();
-        out->online = b.p.online ? 1 : 0;
-        out->verified = b.p.verified ? 1 : 0;
-        out->is_me = b.isMe ? 1 : 0;
-        out->friends = b.friends;
-        out->followers = b.followSupported ? b.followers : -1;
-        out->following = b.followSupported ? b.following : -1;
-        out->i_follow = b.iFollow ? 1 : 0;
-        out->follows_me = b.followsMe ? 1 : 0;
-        out->friend_status = b.friendStatus.c_str();
-        out->incoming = b.incoming ? 1 : 0;
-        out->friend_row = b.friendRow;
-        out->member_since = b.p.memberSince;
-        return (int)OKAY_OK;
-    });
-}
-
-int okay_account_person_follow(okay_account* a, int on) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        MarketState& m = Market(a);
-        if (!m.personOpen || m.person.isMe) return a->Say(OKAY_ERR_ARGUMENT, "Open someone else's page first.");
-        okay::Profiles pr(*a->svc);
-        const std::string uid = m.person.p.id, name = m.person.p.username;
-        if (!(on ? pr.Follow(uid) : pr.Unfollow(uid))) return a->Say(OKAY_ERR, on ? "Couldn't follow them." : "Couldn't unfollow them.");
-        m.person = pr.Load(uid, false);
-        m.personOpen = m.person.found;
-        return a->Say(OKAY_OK, on ? "Following " + name : "Unfollowed " + name);
-    });
-}
-
-int okay_account_person_add_friend(okay_account* a) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        MarketState& m = Market(a);
-        if (!m.personOpen || m.person.isMe) return a->Say(OKAY_ERR_ARGUMENT, "Open someone else's page first.");
-        if (!m.person.friendStatus.empty())
-            return a->Say(OKAY_ERR_ARGUMENT, m.person.friendStatus == "accepted" ? "You're already friends." : "A friend request is already waiting.");
-        okay::Profiles pr(*a->svc);
-        const std::string uid = m.person.p.id, name = m.person.p.username;
-        if (!pr.AddFriend(uid)) return a->Say(OKAY_ERR, "Couldn't send the friend request.");
-        m.person = pr.Load(uid, false);
-        m.personOpen = m.person.found;
-        return a->Say(OKAY_OK, "Friend request sent to " + name);
     });
 }
 

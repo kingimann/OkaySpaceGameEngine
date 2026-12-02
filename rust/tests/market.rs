@@ -1,7 +1,7 @@
 //! The Marketplace and the Community showcase through the engine's account (the launcher's own Workshop code and rules),
 //! against a fake Supabase server (Account::set_http: no request leaves the process): browsing with categories, search, sorts
 //! and the rating floor; Saved in launcher.cfg; a listing's page; Get on a computer and the phone rules; reviews; the
-//! showcase views and top creators; a person's page with Follow and Add friend; report and block (the blocked seller's
+//! showcase views and top creators; a creator's listings; report and block (the blocked seller's
 //! listings leave every list). With OKAY_SHOT_DIR set, `phone_pictures` also draws the new pages at iPhone size there.
 mod common;
 use common::{field, turn, LEE, ME, SAM, TROLL};
@@ -271,7 +271,7 @@ fn listing_page_get_and_reviews() {
 }
 
 #[test]
-fn showcase_creators_and_a_person() {
+fn showcase_and_creators() {
     let _t = turn();
     let fx = fixture("community");
     let mut a = fx.signed_in();
@@ -288,21 +288,10 @@ fn showcase_creators_and_a_person() {
     let top = a.top_creators(5);
     assert_eq!(top[0].name, "sam");
     assert_eq!((top[0].creations, top[0].downloads), (3, 9220));
-    // a person's page: Follow and back; Add friend
-    let sam = a.open_person("sam", true).unwrap();
-    assert_eq!((sam.display_name.as_str(), sam.verified, sam.followers, sam.friends), ("Sam Rivers", true, 12, 7));
-    assert_eq!(sam.friend_status, "accepted");
-    a.follow(true).unwrap();
-    let sam = a.person().unwrap();
-    assert!(sam.i_follow && sam.followers == 13);
-    a.follow(false).unwrap();
-    assert_eq!(a.listings_by(&sam.id, &sam.username).len(), 3);
-    let lee = a.open_person(LEE, false).unwrap();
-    assert_eq!(lee.friend_status, "");
-    a.add_person_as_friend().unwrap();
-    assert_eq!(a.person().unwrap().friend_status, "pending");
-    assert!(a.add_person_as_friend().is_err());
-    assert!(a.open_person("nobody", true).is_err());
+    // a creator's listings (their profile's Creations; the profile itself is profile.rs's, tested in tests/profile.rs)
+    assert_eq!(a.listings_by(SAM, "sam").len(), 3);
+    assert_eq!(a.listings_by("", "lee").len(), 3);
+    assert!(a.listings_by(TROLL, "troll").is_empty()); // blocked
 }
 
 /// The app at iPhone size (390 x 844 points, a notch and a home bar) with the sample data above, into OKAY_SHOT_DIR (never the
@@ -317,7 +306,7 @@ fn phone_pictures() {
         ("market_home", "marketplace", &[]),
         ("market_item", "item", &[]),
         ("community", "community", &[]),
-        ("person", "person", &[]),
+        ("person", "person", &["--person", "sam"]),
         ("menu", "home", &["--menu"]),
         ("games", "games", &[]),
     ];
@@ -326,6 +315,7 @@ fn phone_pictures() {
         let mut a = fx.signed_in();
         a.set_market_platform("ios").unwrap(); // the rules of an iPhone
         let shot = dir.join(format!("{}.png", name));
-        common::phone_shot(&fx.data, &fx.config, page, extra, &shot, a);
+        let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
+        common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
     }
 }

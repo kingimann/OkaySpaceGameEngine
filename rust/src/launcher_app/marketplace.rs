@@ -103,13 +103,6 @@ pub struct Market {
     pub review: TextBox,
     /// The Community showcase's view ([`crate::SHOWCASE_VIEWS`]).
     pub showcase: i32,
-    /// The person whose page is open: an account id, or a name; "" = the first top creator (for `--page person`).
-    pub person_who: String,
-    pub person_by_name: bool,
-    pub person: Option<crate::Person>,
-    pub person_items: Vec<MarketItem>,
-    pub person_fresh: bool,
-    pub person_failed: String,
 }
 
 impl Default for Market {
@@ -133,12 +126,6 @@ impl Default for Market {
             stars: 5,
             review: TextBox::new(400),
             showcase: 0,
-            person_who: String::new(),
-            person_by_name: false,
-            person: None,
-            person_items: Vec::new(),
-            person_fresh: false,
-            person_failed: String::new(),
         }
     }
 }
@@ -179,10 +166,10 @@ impl App {
         true
     }
 
-    /// Draw the Marketplace, a listing, the Community showcase or a person's page when one is shown; false for any other page.
+    /// Draw the Marketplace, a listing or the Community showcase when one is shown; false for any other page.
     pub(super) fn market_page(&mut self, f: &mut Frame) -> bool {
         let p = self.nav.page();
-        if !matches!(p, Page::Marketplace | Page::MarketItem | Page::Community | Page::Person) {
+        if !matches!(p, Page::Marketplace | Page::MarketItem | Page::Community) {
             return false;
         }
         if !self.signed_in() {
@@ -192,8 +179,7 @@ impl App {
         match p {
             Page::Marketplace => self.marketplace_page(f),
             Page::MarketItem => self.market_item_page(f),
-            Page::Community => self.community_hub_page(f),
-            _ => self.person_page(f),
+            _ => self.community_hub_page(f),
         }
         true
     }
@@ -226,17 +212,36 @@ impl App {
         self.open(Page::MarketItem);
     }
 
-    /// Open a person's page (by account id, or by name when that is all there is).
+    /// Open a seller's or creator's profile (the one person page, profile.rs): by account id, or by name when that is all
+    /// there is.
     pub(super) fn open_person_page(&mut self, id: &str, name: &str) {
         if id.is_empty() {
-            self.market.person_who = name.to_string();
-            self.market.person_by_name = true;
+            self.open_person(name, true);
         } else {
-            self.market.person_who = id.to_string();
-            self.market.person_by_name = false;
+            self.open_person(id, false);
         }
-        self.market.person_fresh = false;
-        self.open(Page::Person);
+    }
+
+    /// A profile's "Creations" section (profile.rs's person page calls it): their listings on the Marketplace as tiles; a tap
+    /// opens the listing. The listings are read once if no Marketplace page has read them yet.
+    pub(super) fn creations_of(&mut self, f: &mut Frame, id: &str, username: &str) {
+        let k = self.k;
+        let Some(a) = self.account.as_mut() else { return };
+        if !a.market_loaded() && !self.market.fresh {
+            self.market.failed = match a.refresh_market() {
+                Ok(()) => String::new(),
+                Err(e) => e.message,
+            };
+            self.market.fresh = true;
+        }
+        let items = a.listings_by(id, username);
+        k.section(f, &format!("Creations ({})", items.len()), None);
+        if items.is_empty() {
+            k.para(f, "Nothing on the Marketplace yet.", text::BODY, k.l.dim, 0.0);
+            f.reserve(k.col, space::S);
+        } else {
+            self.listing_grid(f, "##pcre", &items);
+        }
     }
 
     /// Report a listing (the Report sheet's reasons), or take it down when it is yours.

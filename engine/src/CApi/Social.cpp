@@ -537,7 +537,6 @@ int okay_account_server(okay_account* a, int index, okay_game_server_info* out) 
 
 }  // extern "C"
 
-// Shared with Marketplace.cpp (AccountState.hpp): the block list and my id, read the same way for the Marketplace's lists.
+// Shared with Marketplace.cpp (AccountState.hpp): the block list, read the same way for the Marketplace's lists.
 void okay::capi::ReadBlocksOf(okay_account* a) { ReadBlocks(a); }
 bool okay::capi::BlockedNameOf(const okay_account* a, const std::string& name) { return BlockedName(a, name); }
-const std::string& okay::capi::MyIdOf(okay_account* a) { return MyId(a); }

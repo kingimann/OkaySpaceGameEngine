@@ -1,6 +1,6 @@
-//! The Marketplace, the Community showcase and a person's public page through the engine (okay.h's okay_market_*,
-//! okay_account_market_*, okay_account_person_*). Every call is the launcher's own C++ code (engine/src/CApi/Marketplace.cpp:
-//! okay::Workshop, the launcher's filter, sort and showcase rules in launcher/PageLayout.hpp, okay::Profiles); this file only
+//! The Marketplace and the Community showcase through the engine (okay.h's okay_market_*, okay_account_market_*;
+//! a seller's page is profile.rs's [`Account::open_person`]). Every call is the launcher's own C++ code (engine/src/CApi/Marketplace.cpp:
+//! okay::Workshop, the launcher's filter, sort and showcase rules in launcher/PageLayout.hpp); this file only
 //! carries values across, as social.rs does. [`Account::set_http`] answers these requests too (tests answer as a fake server).
 
 use crate::launcher::{list, zeroed_default};
@@ -86,35 +86,7 @@ pub struct Creator {
     pub creations: i32,
 }
 
-/// A person's public page.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Person {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-    pub bio: String,
-    pub status: String,
-    pub location: String,
-    pub playing: String,
-    pub online: bool,
-    pub verified: bool,
-    pub is_me: bool,
-    /// -1 = not known.
-    pub friends: i32,
-    /// -1 = not known (no follows on the server).
-    pub followers: i32,
-    pub following: i32,
-    pub i_follow: bool,
-    pub follows_me: bool,
-    /// "" none, "pending", "accepted".
-    pub friend_status: String,
-    /// A pending request they sent me.
-    pub incoming: bool,
-    pub friend_row: i64,
-    pub member_since: i64,
-}
-
-zeroed_default!(ffi::okay_market_item_info, ffi::okay_creator_info, ffi::okay_market_review_info, ffi::okay_person_info);
+zeroed_default!(ffi::okay_market_item_info, ffi::okay_creator_info, ffi::okay_market_review_info);
 
 fn item_of(i: &ffi::okay_market_item_info) -> MarketItem {
     MarketItem {
@@ -242,45 +214,4 @@ impl Account {
         check(unsafe { ffi::okay_account_market_review_delete(self.ptr, id) })
     }
 
-    /// Open a person's page: by account id, or by name.
-    pub fn open_person(&mut self, who: &str, by_name: bool) -> Result<Person> {
-        let w = cstr(who);
-        check(unsafe { ffi::okay_account_person_open(self.ptr, w.as_ptr(), by_name as c_int) })?;
-        self.person().ok_or_else(|| crate::Error::last(ffi::OKAY_ERR_NOT_FOUND))
-    }
-    /// The page [`Account::open_person`] opened.
-    pub fn person(&self) -> Option<Person> {
-        let mut o = ffi::okay_person_info::default();
-        if unsafe { ffi::okay_account_person(self.ptr, &mut o) } != ffi::OKAY_OK {
-            return None;
-        }
-        Some(Person {
-            id: text(o.id),
-            username: text(o.username),
-            display_name: text(o.display_name),
-            bio: text(o.bio),
-            status: text(o.status),
-            location: text(o.location),
-            playing: text(o.playing),
-            online: o.online != 0,
-            verified: o.verified != 0,
-            is_me: o.is_me != 0,
-            friends: o.friends,
-            followers: o.followers,
-            following: o.following,
-            i_follow: o.i_follow != 0,
-            follows_me: o.follows_me != 0,
-            friend_status: text(o.friend_status),
-            incoming: o.incoming != 0,
-            friend_row: o.friend_row,
-            member_since: o.member_since,
-        })
-    }
-    pub fn follow(&mut self, on: bool) -> Result<()> {
-        check(unsafe { ffi::okay_account_person_follow(self.ptr, on as c_int) })
-    }
-    /// Send the open person a friend request.
-    pub fn add_person_as_friend(&mut self) -> Result<()> {
-        check(unsafe { ffi::okay_account_person_add_friend(self.ptr) })
-    }
 }

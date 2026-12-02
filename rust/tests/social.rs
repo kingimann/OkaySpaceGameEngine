@@ -503,6 +503,7 @@ fn phone_pictures() {
         }
         let a = if *signed_in { fx.signed_in() } else { fx.account() };
         let shot = dir.join(format!("{}.png", name));
-        common::phone_shot(&fx.data, &fx.config, page, extra, &shot, a);
+        let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
+        common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
     }
 }

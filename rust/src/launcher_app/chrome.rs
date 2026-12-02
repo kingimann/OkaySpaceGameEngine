@@ -165,6 +165,7 @@ pub fn dest_icon(d: Dest) -> Icon {
         Dest::Page(Page::Marketplace) => Icon::Cube,
         Dest::Page(Page::Notifications) => Icon::Bell,
         Dest::Page(Page::Settings) => Icon::Gear,
+        Dest::Page(Page::Achievements) => Icon::Sparkle,
         Dest::Page(_) => Icon::Info,
     }
 }

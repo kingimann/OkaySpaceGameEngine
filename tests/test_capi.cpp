@@ -28,6 +28,7 @@
 #include <vector>
 
 extern "C" int okay_capi_c_check(void);
+void TestProfileSettings(const std::filesystem::path& tmp);   // test_capi_profile.cpp
 
 namespace fs = std::filesystem;
 
@@ -539,7 +540,10 @@ void TestAccount(const fs::path& tmp) {
 
     CHECK(okay_account_profile(a, &p) == OKAY_OK);
     CHECK(std::string(p.display_name) == "Maya" && std::string(p.bio) == "Hi" && std::string(p.friend_code) == "MAYA42");
-    CHECK(okay_account_set_profile(a, nullptr, "Builds moss games", nullptr) == OKAY_OK);
+    okay_profile_info change{};
+    change.bio = "Builds moss games";
+    change.accent = -1;
+    CHECK(okay_account_set_profile(a, &change) == OKAY_OK);
     CHECK(srv.lastPatch.find("\"bio\":\"Builds moss games\"") != std::string::npos && srv.lastPatch.find("display_name") == std::string::npos);
 
     CHECK(okay_account_friends_refresh(a) == OKAY_OK);
@@ -1152,12 +1156,12 @@ void TestDrawing(const fs::path& tmp) {
     CHECK(okay_ui_write_app_icon_png(png.c_str(), 390, 844, 0) == OKAY_OK);
 }
 
-// ---- the Marketplace, the Community showcase and a person's page, against a fake server ---------------------------------
+// ---- the Marketplace and the Community showcase, against a fake server -----------------------------------------------
 struct MarketServer {
     SocialServer social;   // sign-in, blocks, friends and reports answer as in TestSocial
-    std::string lastPatch, lastReview, lastListing, lastFollow, lastFriendPost, lastReport;
+    std::string lastPatch, lastReview, lastListing, lastReport;
     int fileGets = 0;
-    bool samFollowed = false, leeAsked = false, reviewed = false;
+    bool reviewed = false;
 };
 std::string Listing(long id, const char* title, const char* author, const char* authorId, const char* kind, long downloads,
                     const char* created, const char* status, bool featured, const std::string& file, const char* extra = "") {
@@ -1197,33 +1201,17 @@ void MarketAnswer(void* user, const char* method, const char* url, const char* h
         return say(200, o + "]");
     }
     if (has("/storage/v1/object/public/workshop/")) { ++s.fileGets; return say(200, std::string("PK\x03\x04 fake zip", 14)); }
-    if (has("/rest/v1/profiles_visible")) {
+    if (has("/rest/v1/profiles_visible")) {   // the friends list's names (Following)
         if (has(kMe)) return say(200, std::string("[{\"id\":\"") + kMe + "\",\"username\":\"maya\",\"display_name\":\"Maya\"}]");
-        if (has(kSam))   // id=eq. (a person's page) or id=in. (the friends list's names)
-            return say(200, std::string("[{\"id\":\"") + kSam + "\",\"username\":\"sam\",\"display_name\":\"Sam Rivers\",\"bio\":\"I make racing games\","
-                            "\"status\":\"Building\",\"location\":\"Somewhere\",\"playing\":\"Neon Drift\",\"created_at\":\"2026-01-02T00:00:00Z\"}]");
-        if (has(std::string("id=eq.") + kLee)) return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"bio\":\"\"}]");
-        return say(200, "[]");   // nobody else has a page here
+        if (has(kSam)) return say(200, std::string("[{\"id\":\"") + kSam + "\",\"username\":\"sam\",\"display_name\":\"Sam Rivers\"}]");
+        return say(200, "[]");
     }
-    if (has("/rest/v1/profiles") && has("select=id&") && has("username=eq.sam")) return say(200, std::string("[{\"id\":\"") + kSam + "\"}]");
-    if (has("/rest/v1/profiles") && has("select=id&") && has("username=eq.nobody")) return say(200, "[]");
-    if (has("/rest/v1/rpc/follow_counts")) return say(200, std::string("[{\"followers\":") + (s.samFollowed ? "4" : "3") + ",\"following\":1}]");
-    if (has("/rest/v1/follows")) {
-        if (m == "POST") { s.lastFollow = b; s.samFollowed = true; return say(201, ""); }
-        if (m == "DELETE") { s.samFollowed = false; return say(204, ""); }
-        return say(200, s.samFollowed ? std::string("[{\"follower\":\"") + kMe + "\",\"followee\":\"" + kSam + "\"}]" : std::string("[]"));
-    }
-    if (has("/rest/v1/friendships") && has(kLee)) {
-        if (m == "POST") { s.lastFriendPost = b; s.leeAsked = true; return say(201, ""); }
-        return say(200, s.leeAsked ? std::string("[{\"id\":8,\"requester\":\"") + kMe + "\",\"addressee\":\"" + kLee + "\",\"status\":\"pending\"}]" : std::string("[]"));
-    }
-    if (has("/rest/v1/friendships") && m == "POST") { s.lastFriendPost = b; s.leeAsked = true; return say(201, ""); }
     if (has("/rest/v1/reports")) { s.lastReport = b; return say(201, ""); }
     SocialAnswer(&s.social, method, url, headers, body, reply);
 }
 
 void TestMarketplace(const fs::path& tmp) {
-    RUN_SUITE("account: the Marketplace, the Community showcase, Get, Saved, reviews and a person's page (fake server)");
+    RUN_SUITE("account: the Marketplace, the Community showcase, Get, Saved and reviews (fake server)");
     const fs::path data = tmp / "market", config = data / "config";
     Write(data / "account_server.txt", "https://fake.supabase.test\n");
     Write(data / "account_apikey.txt", "anon-key\n");
@@ -1310,19 +1298,6 @@ void TestMarketplace(const fs::path& tmp) {
     CHECK(okay_account_market_publish(a, "Pack", "", "model", (data / "nothing.zip").string().c_str()) == OKAY_ERR_ARGUMENT);
     CHECK(srv.social.nextId == calls && srv.lastListing.empty());
 
-    // A person's page: by name, follow and unfollow; someone else gets a friend request; nobody is not found.
-    CHECK(okay_account_person_open(a, "sam", 1) == OKAY_OK);
-    okay_person_info pi{};
-    CHECK(okay_account_person(a, &pi) == OKAY_OK && std::string(pi.display_name) == "Sam Rivers" && std::string(pi.bio) == "I make racing games");
-    CHECK(std::string(pi.playing) == "Neon Drift" && pi.followers == 3 && pi.i_follow == 0 && pi.is_me == 0 && pi.member_since > 0);
-    CHECK(okay_account_person_follow(a, 1) == OKAY_OK && srv.lastFollow.find(kSam) != std::string::npos);
-    CHECK(okay_account_person(a, &pi) == OKAY_OK && pi.i_follow == 1 && pi.followers == 4);
-    CHECK(okay_account_person_follow(a, 0) == OKAY_OK && okay_account_person(a, &pi) == OKAY_OK && pi.i_follow == 0);
-    CHECK(okay_account_person_open(a, kLee, 0) == OKAY_OK && okay_account_person(a, &pi) == OKAY_OK && std::string(pi.friend_status).empty());
-    CHECK(okay_account_person_add_friend(a) == OKAY_OK && srv.lastFriendPost.find(kLee) != std::string::npos);
-    CHECK(okay_account_person(a, &pi) == OKAY_OK && std::string(pi.friend_status) == "pending");
-    CHECK(okay_account_person_add_friend(a) == OKAY_ERR_ARGUMENT);
-    CHECK(okay_account_person_open(a, "nobody", 1) == OKAY_ERR_NOT_FOUND && okay_account_person(a, &pi) == OKAY_ERR_NOT_FOUND);
     CHECK(okay_account_market_item(nullptr, 0, &it) == OKAY_ERR_ARGUMENT && okay_account_market_query(nullptr, 0, -1, 0, "", 0) == OKAY_ERR_ARGUMENT);
     okay_account_close(a);
 }
@@ -1348,6 +1323,7 @@ int main() {
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);
+    TestProfileSettings(tmp);
     TestMarketplace(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();

@@ -100,6 +100,10 @@ pub struct okay_profile_info {
     pub bio: *const c_char,
     pub avatar_url: *const c_char,
     pub friend_code: *const c_char,
+    pub status: *const c_char,
+    pub favorite_game: *const c_char,
+    pub location: *const c_char,
+    pub accent: c_int,
 }
 
 #[repr(C)]
@@ -426,12 +430,7 @@ extern "C" {
     ) -> c_int;
     pub fn okay_account_keep_alive(a: *mut okay_account) -> c_int;
     pub fn okay_account_profile(a: *mut okay_account, out: *mut okay_profile_info) -> c_int;
-    pub fn okay_account_set_profile(
-        a: *mut okay_account,
-        display_name: *const c_char,
-        bio: *const c_char,
-        avatar_url: *const c_char,
-    ) -> c_int;
+    pub fn okay_account_set_profile(a: *mut okay_account, changes: *const okay_profile_info) -> c_int;
     pub fn okay_account_friends_refresh(a: *mut okay_account) -> c_int;
     pub fn okay_account_friend_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_friend(a: *mut okay_account, index: c_int, out: *mut okay_friend_info) -> c_int;
@@ -492,8 +491,7 @@ extern "C" {
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
 }
 
-// ---- the Marketplace, the Community showcase and a person's page (okay.h okay_market_*, okay_account_market_*,
-// okay_account_person_*) ----
+// ---- the Marketplace and the Community showcase (okay.h okay_market_*, okay_account_market_*) ----
 
 #[repr(C)]
 pub struct okay_market_item_info {
@@ -535,29 +533,6 @@ pub struct okay_market_review_info {
     pub mine: c_int,
 }
 
-#[repr(C)]
-pub struct okay_person_info {
-    pub id: *const c_char,
-    pub username: *const c_char,
-    pub display_name: *const c_char,
-    pub bio: *const c_char,
-    pub status: *const c_char,
-    pub location: *const c_char,
-    pub playing: *const c_char,
-    pub online: c_int,
-    pub verified: c_int,
-    pub is_me: c_int,
-    pub friends: c_int,
-    pub followers: c_int,
-    pub following: c_int,
-    pub i_follow: c_int,
-    pub follows_me: c_int,
-    pub friend_status: *const c_char,
-    pub incoming: c_int,
-    pub friend_row: i64,
-    pub member_since: i64,
-}
-
 extern "C" {
     pub fn okay_market_kind_count() -> c_int;
     pub fn okay_market_kind_key(index: c_int) -> *const c_char;
@@ -597,8 +572,4 @@ extern "C" {
     pub fn okay_account_market_review(a: *mut okay_account, index: c_int, out: *mut okay_market_review_info) -> c_int;
     pub fn okay_account_market_review_send(a: *mut okay_account, id: i64, stars: c_int, body: *const c_char) -> c_int;
     pub fn okay_account_market_review_delete(a: *mut okay_account, id: i64) -> c_int;
-    pub fn okay_account_person_open(a: *mut okay_account, who: *const c_char, by_name: c_int) -> c_int;
-    pub fn okay_account_person(a: *mut okay_account, out: *mut okay_person_info) -> c_int;
-    pub fn okay_account_person_follow(a: *mut okay_account, on: c_int) -> c_int;
-    pub fn okay_account_person_add_friend(a: *mut okay_account) -> c_int;
 }

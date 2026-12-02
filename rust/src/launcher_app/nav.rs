@@ -55,18 +55,32 @@ pub enum Page {
     NewThread,
     /// The sign-in page (and making an account, and a forgotten password), opened over whatever needed an account.
     SignIn,
+    /// Somebody's public profile (which one: the app's open person; profile.rs).
+    Person,
+    /// Your achievements, points and level (achievements.rs).
+    Achievements,
+    /// Settings > Account and security: username, email, password, Download my data, Delete account (settings.rs).
+    Security,
+    /// Settings > Privacy and safety: your status, who can reach you, what others see, blocked people.
+    Privacy,
+    /// Settings > Notifications: which kinds, Do not disturb, and the phone's permission.
+    Alerts,
+    /// Settings > Appearance: the design, light or dark, text size, reduce motion.
+    Appearance,
+    /// Settings > Storage: the data folder and what is in it.
+    Storage,
+    /// About > Licences: the fonts and other assets the app ships, with their licences.
+    Notices,
     /// The Marketplace: games, 3D models, textures, art, audio, scripts and templates people share (marketplace.rs).
     Marketplace,
     /// One listing (which one: the app's open listing).
     MarketItem,
     /// The Community showcase: games and levels people made, and the top creators (community_hub.rs).
     Community,
-    /// A person's public page (which one: the app's open person).
-    Person,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 20] = [
+const PAGES: [(Page, &str); 27] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -83,10 +97,17 @@ const PAGES: [(Page, &str); 20] = [
     (Page::ForumThread, "thread"),
     (Page::NewThread, "newpost"),
     (Page::SignIn, "signin"),
+    (Page::Person, "person"),
+    (Page::Achievements, "achievements"),
+    (Page::Security, "security"),
+    (Page::Privacy, "privacy"),
+    (Page::Alerts, "alerts"),
+    (Page::Appearance, "appearance"),
+    (Page::Storage, "storage"),
+    (Page::Notices, "licences"),
     (Page::Marketplace, "marketplace"),
     (Page::MarketItem, "item"),
     (Page::Community, "community"),
-    (Page::Person, "person"),
 ];
 
 impl Section {
@@ -122,10 +143,17 @@ impl Page {
             Page::ForumThread => "Post",
             Page::NewThread => "New post",
             Page::SignIn => "Sign in",
+            Page::Person => "Profile",
+            Page::Achievements => "Achievements",
+            Page::Security => "Account and security",
+            Page::Privacy => "Privacy and safety",
+            Page::Alerts => "Notification settings",
+            Page::Appearance => "Appearance",
+            Page::Storage => "Storage",
+            Page::Notices => "Licences",
             Page::Marketplace => "Marketplace",
             Page::MarketItem => "Listing",
             Page::Community => "Community",
-            Page::Person => "Profile",
         }
     }
     /// The page needs a signed-in account.
@@ -144,6 +172,7 @@ impl Page {
                 | Page::MarketItem
                 | Page::Community
                 | Page::Person
+                | Page::Security
         )
     }
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
@@ -175,7 +204,7 @@ pub enum Dest {
 
 /// The side menu's places in order (the PC's sidebar lists the same): the five sections, then the pages people go to often.
 /// One list for both, so the phone and the PC never disagree.
-pub const DESTINATIONS: [Dest; 14] = [
+pub const DESTINATIONS: [Dest; 15] = [
     Dest::Section(Section::Home),
     Dest::Section(Section::Games),
     Dest::Section(Section::Projects),
@@ -188,6 +217,7 @@ pub const DESTINATIONS: [Dest; 14] = [
     Dest::Page(Page::Forums),
     Dest::Page(Page::Servers),
     Dest::Page(Page::Notifications),
+    Dest::Page(Page::Achievements),
     Dest::Page(Page::Settings),
     Dest::Page(Page::About),
 ];
@@ -213,7 +243,7 @@ impl Page {
             Page::Messages | Page::Chat | Page::NewGroup | Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => {
                 Section::Home
             }
-            Page::Notifications | Page::Community | Page::Person => Section::Home,
+            Page::Notifications | Page::Community => Section::Home,
             Page::Servers | Page::Marketplace | Page::MarketItem => Section::Games,
             _ => Section::Profile,
         }
@@ -252,9 +282,11 @@ impl Device {
     }
 }
 
-/// The Settings page's rows on `device`.
+/// The Settings page's rows on `device`, in the launcher's groups: your account, then this app. Settings that only mean something
+/// on a PC (the tray, start-up and updates, other editor versions, anti-cheat, game library folders, the loading screen, voice,
+/// crash reports, controllers) are left out on a phone and in a browser; This device (editor versions, Verify files) is a PC's.
 pub fn settings_rows(device: Device) -> Vec<Page> {
-    let mut rows = Vec::new();
+    let mut rows = vec![Page::Security, Page::Privacy, Page::Alerts, Page::Appearance, Page::Storage];
     if device.has_installs() {
         rows.push(Page::Device);
     }
@@ -695,6 +727,7 @@ mod tests {
                 "Forums",
                 "Servers",
                 "Notifications",
+                "Achievements",
                 "Settings",
                 "About"
             ]
@@ -721,10 +754,39 @@ mod tests {
     }
 
     #[test]
+    fn profile_and_settings_pages() {
+        // Profile > a friend's profile: never kept (it is about one person), needs an account; Achievements does not
+        let mut n = Nav::default();
+        n.go(Section::Profile);
+        n.open(Page::Person);
+        assert_eq!((n.title(), n.parent_title(), n.place()), ("Profile", "Profile", "profile".to_string()));
+        assert!(Nav::from_place("profile/person").is_none());
+        n.back();
+        n.open(Page::Achievements);
+        assert_eq!(n.place(), "profile/achievements");
+        assert!(Page::Person.needs_account() && Page::Security.needs_account() && !Page::Achievements.needs_account());
+        assert!(!Page::Privacy.needs_account() && !Page::Appearance.needs_account());
+        // Settings' sub-pages stack over Settings and are kept
+        n.open(Page::Settings);
+        n.open(Page::Privacy);
+        assert_eq!((n.parent_title(), n.place()), ("Settings", "profile/achievements/settings/privacy".to_string()));
+        let back = Nav::from_place("profile/settings/appearance").unwrap();
+        assert_eq!((back.page(), back.title()), (Page::Appearance, "Appearance"));
+        n.signed_out();
+        assert_eq!(n.page(), Page::Privacy); // still there signed out (it says what needs an account)
+        n.open(Page::Security);
+        n.signed_out();
+        assert_eq!(n.page(), Page::Privacy);
+        assert!(n.go_to(Dest::Page(Page::Achievements)));
+        assert_eq!((n.section, n.depth(), n.current_dest()), (Section::Profile, 2, Some(Dest::Page(Page::Achievements))));
+    }
+
+    #[test]
     fn this_device_only_on_a_pc() {
-        assert_eq!(settings_rows(Device::Desktop), [Page::Device, Page::About]);
-        assert_eq!(settings_rows(Device::Phone), [Page::About]);
-        assert_eq!(settings_rows(Device::Web), [Page::About]);
+        let common = [Page::Security, Page::Privacy, Page::Alerts, Page::Appearance, Page::Storage];
+        assert_eq!(settings_rows(Device::Desktop), [&common[..], &[Page::Device, Page::About]].concat());
+        assert_eq!(settings_rows(Device::Phone), [&common[..], &[Page::About]].concat());
+        assert_eq!(settings_rows(Device::Web), settings_rows(Device::Phone));
         assert!(!Device::Web.starts_programs());
         if cfg!(target_os = "linux") {
             assert_eq!(Device::current(), Device::Desktop);

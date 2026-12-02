@@ -1,9 +1,9 @@
 //! The Community on a phone: the launcher's Community showcase (launcher/main.cpp DrawCommunityShowcase) and its public
 //! profile page (launcher/PublicProfilePage.cpp) in the app's own widgets ([`super::kit`]). The same features: Featured, New,
 //! Popular, Following (your friends' creations) and Your creations, shown as big cards that open the listing's page; the top
-//! creators; the friends playing now; and a person's page (their name, line, bio, friends and followers, Follow, Add friend,
-//! Message, their creations, Report and Block). Every list and action is the launcher's own code through the engine
-//! ([`crate::Account::showcase`], [`crate::Account::open_person`] and the rest: engine/src/CApi/Marketplace.cpp).
+//! creators and a creation's maker open their profile (the one person page: profile.rs, which lists their creations through
+//! [`App::creations_of`]); the friends playing now. Every list and action is the launcher's own code through the engine
+//! ([`crate::Account::showcase`] and the rest: engine/src/CApi/Marketplace.cpp).
 
 use super::chrome::Sheet;
 use super::forms::{Act, ReportTarget};
@@ -21,21 +21,6 @@ pub fn showcase_empty(view: i32) -> (&'static str, &'static str) {
         4 => ("You haven't shared anything yet", "Things you list from the OkaySpace launcher on a computer show here."),
         _ => ("Be the first to showcase a game", "When people share games and levels, they show here."),
     }
-}
-
-/// "Member since 2026" from unix seconds ("" for none).
-pub fn member_since(t: i64) -> String {
-    if t <= 0 {
-        return String::new();
-    }
-    // whole years from 1970 (a year is 365 or 366 days)
-    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let (mut days, mut y) = (t / 86400, 1970);
-    while days >= if leap(y) { 366 } else { 365 } {
-        days -= if leap(y) { 366 } else { 365 };
-        y += 1;
-    }
-    format!("Member since {}", y)
 }
 
 /// The friends playing now: (name, what), from the friends list's lines.
@@ -176,199 +161,6 @@ impl App {
             self.open_listing(it.id);
         }
     }
-
-    // ---- a person's page -----------------------------------------------------------------------------------------------
-
-    pub(super) fn person_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if !self.market_ready() {
-            k.skeleton_rows(f, 3);
-            return;
-        }
-        if !self.market.person_fresh {
-            if !self.read_now() {
-                k.skeleton_rows(f, 3);
-                return;
-            }
-            if self.market.person_who.is_empty() {
-                // `--page person`: the first top creator
-                let first = self.account.as_mut().and_then(|a| a.top_creators(1).into_iter().next());
-                self.market.person_who = first.map(|c| c.name).unwrap_or_default();
-                self.market.person_by_name = true;
-            }
-            let (who, by_name) = (self.market.person_who.clone(), self.market.person_by_name);
-            if let Some(a) = self.account.as_mut() {
-                match a.open_person(&who, by_name) {
-                    Ok(p) => {
-                        self.market.person_items = a.listings_by(&p.id, &p.username);
-                        self.market.person = Some(p);
-                        self.market.person_failed.clear();
-                    }
-                    Err(e) => {
-                        self.market.person = None;
-                        self.market.person_failed = e.message;
-                    }
-                }
-            }
-            self.market.person_fresh = true;
-        }
-        let Some(p) = self.market.person.clone() else {
-            let why = self.market.person_failed.clone();
-            if k.empty(f, "##nobody", Icon::Person, "Can't show this page", &why, Some(("Try again", Icon::Refresh)), None) == Some(0) {
-                self.market.person_fresh = false;
-            }
-            return;
-        };
-        // the top: the avatar, the name, @username, what they do now
-        let (x, y) = f.cursor();
-        let name = if p.display_name.is_empty() { p.username.clone() } else { p.display_name.clone() };
-        k.avatar(f, x + k.col * 0.5, y + 44.0, 44.0, &name);
-        if p.online {
-            f.fill_circle(x + k.col * 0.5 + 32.0, y + 76.0, 9.0, k.l.page);
-            f.fill_circle(x + k.col * 0.5 + 32.0, y + 76.0, 6.5, k.l.success);
-        }
-        let nf = style::fit(&name, k.col - 40.0, |s| f.measure(s, text::TITLE).0);
-        let nw = k.width(f, &nf, text::TITLE);
-        k.strong(f, x + (k.col - nw) * 0.5, y + 100.0, &nf, k.l.text, text::TITLE);
-        let mut sub = format!("@{}", p.username);
-        if p.verified {
-            sub += "  \u{b7}  Verified";
-        }
-        let sw = k.width(f, &sub, text::CAPTION + 1.0);
-        f.draw_text(x + (k.col - sw) * 0.5, y + 132.0, &sub, k.l.dim, text::CAPTION + 1.0);
-        f.reserve(k.col, 160.0);
-        let line = if !p.playing.is_empty() { format!("Playing {}", p.playing) } else { p.status.clone() };
-        if !line.is_empty() {
-            let lw = k.width(f, &line, text::BODY);
-            let (lx, ly) = f.cursor();
-            f.draw_text(
-                lx + ((k.col - lw) * 0.5).max(0.0),
-                ly,
-                &style::fit(&line, k.col, |s| f.measure(s, text::BODY).0),
-                k.l.accent,
-                text::BODY,
-            );
-            f.reserve(k.col, 26.0);
-        }
-        // the numbers: friends, followers, following (only the ones the server knows)
-        let mut stats = Vec::new();
-        if p.friends >= 0 {
-            stats.push((p.friends, "Friends"));
-        }
-        if p.followers >= 0 {
-            stats.push((p.followers, "Followers"));
-            stats.push((p.following, "Following"));
-        }
-        if !stats.is_empty() {
-            let (sx, sy) = f.cursor();
-            let cw = k.col / stats.len() as f32;
-            for (i, (n, label)) in stats.iter().enumerate() {
-                let mid = sx + cw * (i as f32 + 0.5);
-                let ns = n.to_string();
-                let w1 = k.width(f, &ns, text::HEADLINE);
-                k.strong(f, mid - w1 * 0.5, sy + 6.0, &ns, k.l.text, text::HEADLINE);
-                let w2 = k.width(f, label, text::CAPTION);
-                f.draw_text(mid - w2 * 0.5, sy + 30.0, label, k.l.dim, text::CAPTION);
-            }
-            f.reserve(k.col, 56.0);
-        }
-        // Follow, Add friend, Message (not on my own page)
-        if !p.is_me {
-            let follow =
-                if p.i_follow { ("Following", Some(Icon::Check), Variant::Tonal) } else { ("Follow", Some(Icon::Plus), Variant::Primary) };
-            let friend = match p.friend_status.as_str() {
-                "accepted" => ("Message", Some(Icon::Chat), Variant::Secondary),
-                "pending" if p.incoming => ("Answer request", Some(Icon::Friends), Variant::Secondary),
-                "pending" => ("Request sent", Some(Icon::Check), Variant::Secondary),
-                _ => ("Add friend", Some(Icon::Friends), Variant::Secondary),
-            };
-            let tapped = if p.followers >= 0 {
-                k.button_pair(f, "##personacts", follow, friend).map(|i| i + 10)
-            } else if k.button(f, "##personfriend", friend.0, friend.1, friend.2) {
-                Some(11)
-            } else {
-                None
-            };
-            match tapped {
-                Some(10) => {
-                    if let Some(a) = self.account.as_mut() {
-                        self.status = match a.follow(!p.i_follow) {
-                            Ok(()) => a.message(),
-                            Err(e) => e.message,
-                        };
-                        self.market.person = a.person();
-                    }
-                }
-                Some(_) => match p.friend_status.as_str() {
-                    "accepted" => {
-                        let fr = Friend {
-                            name: name.clone(),
-                            username: p.username.clone(),
-                            line: String::new(),
-                            row: p.friend_row,
-                            pending: false,
-                            incoming: false,
-                            online: p.online,
-                        };
-                        self.message_friend(&fr);
-                    }
-                    "pending" if p.incoming => self.open(Page::Friends),
-                    "pending" => {}
-                    _ => {
-                        if let Some(a) = self.account.as_mut() {
-                            self.status = match a.add_person_as_friend() {
-                                Ok(()) => a.message(),
-                                Err(e) => e.message,
-                            };
-                            self.market.person = a.person();
-                        }
-                        self.social.fresh = false;
-                    }
-                },
-                None => {}
-            }
-        }
-        // about them
-        let mut about = Vec::new();
-        if !p.bio.is_empty() {
-            about.push(p.bio.clone());
-        }
-        let mut facts = Vec::new();
-        if !p.location.is_empty() {
-            facts.push(p.location.clone());
-        }
-        let since = member_since(p.member_since);
-        if !since.is_empty() {
-            facts.push(since);
-        }
-        if !about.is_empty() || !facts.is_empty() {
-            k.section(f, "About", None);
-            for a in &about {
-                k.para(f, a, text::BODY, k.l.text, 0.0);
-                f.reserve(k.col, space::XS);
-            }
-            if !facts.is_empty() {
-                k.para(f, &facts.join("  \u{b7}  "), text::CAPTION + 0.5, k.l.dim, 0.0);
-                f.reserve(k.col, space::S);
-            }
-        }
-        // their creations
-        let items = self.market.person_items.clone();
-        k.section(f, &format!("Creations ({})", items.len()), None);
-        if items.is_empty() {
-            k.para(f, "Nothing on the Marketplace yet.", text::BODY, k.l.dim, 0.0);
-            f.reserve(k.col, space::S);
-        } else {
-            self.listing_grid(f, "##pcre", &items);
-        }
-        // report and block (App Store guideline 1.2), not on my own page
-        if !p.is_me && k.button(f, "##personmore", "Report or block", Some(Icon::Flag), Variant::Plain) {
-            let target = ReportTarget { kind: ReportKind::Player, id: p.id.clone(), what: name.clone() };
-            self.actions = vec![Act::Report(target), Act::Block { id: p.id.clone(), name: p.username.clone(), shown: name.clone() }];
-            self.actions_about = name.clone();
-            self.open_sheet(Sheet::Actions);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -388,13 +180,6 @@ mod tests {
             friend("Kai", "Wants to be your friend", true, true),
         ];
         assert_eq!(playing_now(&v), [("Sam".to_string(), "Playing Orbit Hopper".to_string())]);
-    }
-
-    #[test]
-    fn member_since_years() {
-        assert_eq!(member_since(0), "");
-        assert_eq!(member_since(1_767_312_000), "Member since 2026"); // 2026-01-02
-        assert_eq!(member_since(951_782_400), "Member since 2000"); // 2000-02-29
     }
 
     #[test]

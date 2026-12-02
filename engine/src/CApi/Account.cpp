@@ -119,6 +119,36 @@ int okay_account_sign_in(okay_account* a, const char* email, const char* passwor
     });
 }
 
+int okay_account_sign_up(okay_account* a, const char* email, const char* password, const char* username) {
+    return Guard([&] {
+        if (!a || !email || !password) return Fail(OKAY_ERR_ARGUMENT, "null account, email or password");
+        const okay::account::Result r = a->svc->Register(email, password, username ? username : "");
+        a->Changed();
+        if (!r.ok) return a->Say(OKAY_ERR, r.error);
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR, "Check your email to confirm your account, then sign in.");
+        okay::Friends(*a->svc).EnsureProfile();   // the profile row and friend code, as on sign-in
+        return a->Say(OKAY_OK, "Account made. Signed in as " + a->username + ".");
+    });
+}
+
+int okay_account_request_password_reset(okay_account* a, const char* email) {
+    return Guard([&] {
+        if (!a || !email) return Fail(OKAY_ERR_ARGUMENT, "null account or email");
+        const okay::account::Result r = a->svc->RequestPasswordReset(email);
+        if (!r.ok) return a->Say(OKAY_ERR, r.error);
+        return a->Say(OKAY_OK, "Check your email for a reset code.");
+    });
+}
+
+int okay_account_reset_password(okay_account* a, const char* email, const char* code, const char* new_password) {
+    return Guard([&] {
+        if (!a || !email || !code || !new_password) return Fail(OKAY_ERR_ARGUMENT, "null account, email, code or password");
+        const okay::account::Result r = a->svc->ResetPasswordWithCode(email, code, new_password);
+        if (!r.ok) return a->Say(OKAY_ERR, r.error);
+        return a->Say(OKAY_OK, "Password changed. Sign in with your new password.");
+    });
+}
+
 int okay_account_sign_out(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");

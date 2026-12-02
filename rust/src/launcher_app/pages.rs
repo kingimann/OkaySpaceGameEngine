@@ -4,10 +4,9 @@
 
 use super::chrome::{split, Sheet, ToastKind};
 use super::editor::ADD_KINDS;
-use super::forms::SignInState;
 use super::kit::{Row, Variant};
 use super::nav::{settings_rows, Device, Page, Section};
-use super::style::{self, radius, space, text, NewsKind, BUTTON_H};
+use super::style::{self, radius, space, text, NewsKind};
 use super::{break_path, play_line, App};
 use crate::{Frame, Icon, Rgba};
 use std::path::PathBuf;
@@ -60,6 +59,11 @@ impl App {
             f.reserve(self.k.col, space::XXL);
             return;
         }
+        if self.nav.page() == Page::SignIn {
+            self.sign_in_page(f);
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         if self.nav.page() != Page::Main {
             // a page the section opened (Profile's pages; Home opens Notifications and Friends in its own stack too)
             self.profile_page(f);
@@ -82,11 +86,9 @@ impl App {
         if self.social.fresh || !self.signed_in() {
             return true;
         }
-        if !self.loading_shown {
-            self.loading_shown = true;
+        if !self.read_now() {
             return false;
         }
-        self.loading_shown = false;
         if let Some(a) = self.account.as_mut() {
             self.social.refresh(a);
             self.chats.refresh(a); // the unread count on Home's Messages button, Profile and the tab
@@ -111,6 +113,7 @@ impl App {
     pub(super) fn home(&mut self, f: &mut Frame) {
         let k = self.k;
         self.test_version_card(f);
+        self.hero(f);
         if self.signed_in() {
             if !self.social_ready() {
                 k.skeleton_rows(f, 1);
@@ -135,27 +138,14 @@ impl App {
                     }
                 }
             }
-        } else {
-            self.welcome(f);
         }
-        self.community_rows(f);
+        self.quick_actions(f);
         self.continue_playing(f);
-        k.section(f, "Make something", None);
-        match self.shortcut_pair(
-            f,
-            (Icon::Plus, "New scene", "An empty scene for ideas"),
-            (Icon::Folder, "Projects", "Open one in the Editor"),
-        ) {
-            Some(0) => self.open_sheet(Sheet::NewScene),
-            Some(_) => self.go(Section::Projects),
-            None => {}
-        }
+        self.community_rows(f);
         k.section(f, "What's new", None);
         let news = self.launcher.news();
         if news.is_empty() {
-            let row = Row::new("No release notes yet")
-                .icon(Icon::Sparkle, k.l.accent)
-                .sub("They show here once the launcher has checked for updates.");
+            let row = Row::new("No release notes yet").icon(Icon::Sparkle, k.l.accent).sub("They show here after the next update.");
             k.group(f, "##nonews", &[row]);
         } else {
             let rows: Vec<Row> = news
@@ -171,49 +161,97 @@ impl App {
         }
     }
 
-    /// Signed out: the welcome card with the app's mark and the main button.
-    fn welcome(&mut self, f: &mut Frame) {
+    /// Home's top: a card with some depth (the accent fading into the card) and the app's planet at its right. Signed out it
+    /// welcomes and has Sign in (the sign-in page); signed in it greets the person and says what is waiting.
+    fn hero(&mut self, f: &mut Frame) {
         let k = self.k;
         let (x, y) = f.cursor();
         let w = k.col;
-        let pad = 20.0;
-        let line = "Sign in to see your friends, invites and notifications, and to keep your games with you.";
-        let lh = k.para_height(f, line, text::BODY, w - 2.0 * pad);
-        let h = pad + 64.0 + space::L + 30.0 + lh + space::L + BUTTON_H + pad;
-        k.card(f, x, y, w, h, false);
-        f.mark(x + pad + 32.0, y + pad + 32.0, 64.0);
-        let mut cy = y + pad + 64.0 + space::L;
-        k.strong(f, x + pad, cy, "Welcome to OkaySpace", k.l.text, text::TITLE);
-        cy += 30.0;
-        k.para_at(f, x + pad, cy, line, text::BODY, k.l.dim, w - 2.0 * pad, false);
-        cy += lh + space::L;
-        if k.button_at(f, "##welcomesignin", x + pad, cy, w - 2.0 * pad, BUTTON_H, "Sign in", Some(Icon::Person), Variant::Primary, true) {
-            self.open_sheet(Sheet::SignIn);
-        }
-        f.reserve(w, h + space::S);
-    }
-
-    /// Two shortcut tiles side by side: which was tapped.
-    fn shortcut_pair(&mut self, f: &mut Frame, a: (Icon, &str, &str), b: (Icon, &str, &str)) -> Option<usize> {
-        let k = self.k;
-        let (x, y) = f.cursor();
-        let tw = split(k.col, 2);
-        let h = 112.0;
-        let mut r = None;
-        for (i, (icon, title, line)) in [a, b].into_iter().enumerate() {
-            let tx = x + i as f32 * (tw + space::S);
-            let hit = k.hit(f, &format!("##short{}", i), tx, y, tw, h);
-            k.card(f, tx, y, tw, h, hit.held);
-            k.tile(f, tx + 14.0, y + 14.0, 36.0, icon, if i == 0 { k.l.accent } else { k.l.info });
-            k.strong(f, tx + 14.0, y + 62.0, title, k.l.text, text::HEADLINE - 1.0);
-            let line = style::fit(line, tw - 28.0, |t| f.measure(t, text::CAPTION).0);
-            f.draw_text(tx + 14.0, y + 86.0, &line, k.l.dim, text::CAPTION);
-            if hit.pressed {
-                r = Some(i);
+        let signed_in = self.signed_in();
+        let pad = space::L;
+        let art = 76.0;
+        let text_w = w - 2.0 * pad - art - space::M;
+        let (title, line) = if signed_in {
+            let name = self.display_name();
+            let first = name.split_whitespace().next().unwrap_or("").to_string();
+            let waiting = if self.social.fresh { self.social.incoming().len() + self.social.invites.len() } else { 0 };
+            (
+                if first.is_empty() { "Welcome back".to_string() } else { format!("Hi, {}", first) },
+                if waiting > 0 {
+                    format!("{} thing{} waiting for you.", waiting, if waiting == 1 { " is" } else { "s are" })
+                } else {
+                    "Play something, or make something new.".to_string()
+                },
+            )
+        } else {
+            ("Welcome to OkaySpace".to_string(), "Sign in to see your friends, messages and games anywhere.".to_string())
+        };
+        let title = style::fit(&title, text_w, |t| f.measure(t, text::TITLE).0);
+        let lh = k.para_height(f, &line, text::BODY - 1.0, text_w);
+        let button = if signed_in { 0.0 } else { space::M + 40.0 };
+        let h = (pad + 30.0 + lh + button + pad).max(art + 2.0 * pad);
+        // the surface: rounded caps in the two colours and the fade between them
+        let top = k.l.accent.mix(k.l.card, 0.62);
+        let bottom = k.l.card;
+        let r = radius::LARGE;
+        f.fill_rect(x, y, w, 2.0 * r, top, r);
+        f.fill_rect(x, y + h - 2.0 * r, w, 2.0 * r, bottom, r);
+        f.gradient(x, y + r, w, h - 2.0 * r, top, bottom);
+        f.stroke_rect(x, y, w, h, k.l.line, r, 1.0);
+        f.mark(x + w - pad - art * 0.5, y + h * 0.5, art);
+        k.strong(f, x + pad, y + pad, &title, k.l.text, text::TITLE);
+        k.para_at(f, x + pad, y + pad + 30.0, &line, text::BODY - 1.0, k.l.dim, text_w, false);
+        if !signed_in {
+            let by = y + pad + 30.0 + lh + space::M;
+            if k.button_at(f, "##herosignin", x + pad, by, 132.0, 40.0, "Sign in", Some(Icon::Person), Variant::Primary, true) {
+                self.open(Page::SignIn);
             }
         }
-        f.reserve(k.col, h + space::S);
-        r
+        f.reserve(w, h + space::M);
+    }
+
+    /// Home's quick actions: four tiles across (a new scene, the last project, the games, Messages), each a coloured icon over
+    /// its name.
+    fn quick_actions(&mut self, f: &mut Frame) {
+        let k = self.k;
+        let projects = self.launcher.projects();
+        let last = projects.first().cloned();
+        let tiles: [(Icon, &str, Rgba); 4] = [
+            (Icon::Plus, "New scene", k.l.accent),
+            (Icon::Folder, if last.is_some() { "Last project" } else { "Projects" }, k.l.info),
+            (Icon::Gamepad, "Games", k.l.success),
+            (Icon::Chat, "Messages", k.l.warning),
+        ];
+        let (x, y) = f.cursor();
+        let tw = split(k.col, tiles.len());
+        let th = 84.0;
+        let mut tapped = None;
+        for (i, (icon, label, c)) in tiles.iter().enumerate() {
+            let tx = x + i as f32 * (tw + space::S);
+            let hit = k.hit(f, &format!("##quick{}", i), tx, y, tw, th);
+            k.card(f, tx, y, tw, th, hit.held);
+            let mid = tx + tw * 0.5;
+            f.fill_circle(mid, y + 30.0, 20.0, c.alpha(0.2));
+            f.icon(*icon, mid, y + 30.0, 20.0, *c);
+            let t = style::fit(label, tw - 8.0, |s| f.measure(s, text::CAPTION).0);
+            let lw = k.width(f, &t, text::CAPTION);
+            f.draw_text(mid - lw * 0.5, y + 58.0, &t, k.l.text, text::CAPTION);
+            if hit.pressed {
+                tapped = Some(i);
+            }
+        }
+        f.reserve(k.col, th + space::S);
+        match tapped {
+            Some(0) => self.open_sheet(Sheet::NewScene),
+            Some(1) => match last {
+                Some(p) => self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir)))),
+                None => self.go(Section::Projects),
+            },
+            Some(2) => self.go(Section::Games),
+            Some(_) if self.signed_in() => self.open(Page::Messages),
+            Some(_) => self.open(Page::SignIn),
+            None => {}
+        }
     }
 
     /// The games played last, as a row of covers that scrolls sideways with a finger.
@@ -610,7 +648,7 @@ impl App {
             "No account server is set up, so accounts are kept on this device only."
         };
         if k.empty(f, "##signedout", Icon::Person, "You're not signed in", line, Some(("Sign in", Icon::Person)), None) == Some(0) {
-            self.open_sheet(Sheet::SignIn);
+            self.open(Page::SignIn);
         }
         if k.group(f, "##outsettings", &[Row::new("Settings").icon(Icon::Gear, GREY).chevron()]).is_some() {
             self.open(Page::Settings);
@@ -959,7 +997,7 @@ impl App {
                 _ => {}
             }
         } else if k.group(f, "##signinrow", &[Row::new("Sign in").icon(Icon::Person, k.l.accent).chevron()]).is_some() {
-            self.open_sheet(Sheet::SignIn);
+            self.open(Page::SignIn);
         }
         k.section(f, "This app", None);
         let pages = settings_rows(self.device);
@@ -1051,51 +1089,12 @@ impl App {
     /// A sheet's content (at the cursor, the sheet's column wide). True when it should close.
     pub(super) fn sheet_body(&mut self, f: &mut Frame, s: Sheet) -> bool {
         match s {
-            Sheet::SignIn => self.sign_in_sheet(f),
             Sheet::NewScene => self.new_scene_sheet(f),
             Sheet::AddObject => self.add_object_sheet(f),
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
         }
-    }
-
-    fn sign_in_sheet(&mut self, f: &mut Frame) -> bool {
-        let k = self.k;
-        if self.signed_in() {
-            return true;
-        }
-        let online = self.account.as_ref().is_some_and(|a| a.online());
-        let line = if online {
-            "Use your OkaySpace account's email and password."
-        } else {
-            "No account server is set up, so accounts are kept on this device only."
-        };
-        k.para(f, line, text::BODY, k.l.dim, 0.0);
-        f.reserve(k.col, space::M);
-        k.label(f, "Email");
-        f.next_width(k.col);
-        f.input_email("##email", "you@example.com", &mut self.signin.email);
-        f.reserve(k.col, space::M);
-        k.label(f, "Password");
-        f.next_width(k.col);
-        f.input("##password", "Password", &mut self.signin.password, true);
-        f.reserve(k.col, space::L);
-        if let SignInState::Failed(why) = &self.signin.state {
-            let why = why.clone();
-            k.note(f, Icon::Info, k.l.danger, &why);
-        }
-        let mut close = false;
-        if k.button(f, "##dosignin", "Sign in", Some(Icon::Person), Variant::Primary) {
-            if let Some(a) = self.account.as_mut() {
-                if self.signin.submit(a) == &SignInState::Done {
-                    self.social.fresh = false;
-                    self.status = a.message();
-                    close = true;
-                }
-            }
-        }
-        close
     }
 
     fn new_scene_sheet(&mut self, f: &mut Frame) -> bool {

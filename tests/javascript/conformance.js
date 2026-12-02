@@ -741,6 +741,84 @@ throws("quantified lookbehind", () => new RegExp("(?<=a)*b"), SyntaxError);
 eq("json-ish", /^\s*\{.*\}\s*$/.test(' {"a":1} '), true);
 eq("email-ish", /^[\w.+-]+@[\w-]+\.[\w.]+$/.test("a.b+c@d-e.fg"), true);
 
+// ---- 15.7.10 computed class field names: each key is evaluated once, when the class is defined, in member order
+{
+    const order = [];
+    const key = (k) => { order.push(k); return k; };
+    let made = 0;
+    class C {
+        [key("a")] = ++made;
+        m() { return 1; }
+        static [key("s")] = "st";
+        [key("b")];
+        [Symbol.for("sym")] = "sv";
+        ["f" + "n"] = function () {};
+        [key("c")] = () => this.a;
+    }
+    eq("computed field keys evaluated in order once", order.join(), "a,s,b,c");
+    const c1 = new C(), c2 = new C();
+    eq("computed field values per instance", c1.a + "," + c2.a, "1,2");
+    eq("computed static field", C.s, "st");
+    eq("computed field without value", "b" in c1 && c1.b === undefined, true);
+    eq("computed symbol field", c1[Symbol.for("sym")], "sv");
+    eq("computed field function name", c1.fn.name, "fn");
+    eq("computed field arrow this", c2.c(), 2);
+    eq("computed keys evaluated once", order.length, 4);
+    eq("computed fields are own enumerable", Object.keys(c1).join(), "a,b,fn,c");
+}
+
+// ---- 14.7.5.7 / 7.4.11: a throw out of a for-of body closes the iterator; an error from return() is dropped
+{
+    let closed = 0;
+    const iterable = { [Symbol.iterator]() { let i = 0; return { next() { return { value: i++, done: i > 5 }; },
+                                                               return() { closed++; return {}; } }; } };
+    let caught = "";
+    try { for (const x of iterable) { if (x === 2) throw new Error("stop"); } } catch (e) { caught = e.message; }
+    eq("for-of throw closes the iterator", closed + ":" + caught, "1:stop");
+    const noisy = { [Symbol.iterator]() { return { next() { return { value: 1, done: false }; },
+                                                   return() { throw new Error("from return"); } }; } };
+    try { for (const x of noisy) throw new Error("first"); } catch (e) { caught = e.message; }
+    eq("for-of keeps the first throw", caught, "first");
+    closed = 0;
+    for (const x of iterable) { if (x === 1) continue; if (x === 3) break; }
+    eq("for-of break closes once", closed, 1);
+    closed = 0;
+    for (const x of iterable) {}
+    eq("for-of to the end does not close", closed, 0);
+    function* gen() { try { yield 1; yield 2; } finally { closed = 10; } }
+    try { for (const v of gen()) throw 0; } catch (e) {}
+    eq("for-of throw runs a generator's finally", closed, 10);
+    let n = 0;
+    outer: for (const a of [1, 2]) { for (const b of iterable) { n++; if (b === 1) continue outer; } }
+    eq("labelled continue through a closing loop", n, 4);
+}
+
+// ---- yield* hands throw() to the inner iterator (27.5: the delegating yield)
+{
+    function* inner() { try { yield 1; yield 2; } catch (e) { yield "inner caught " + e; return "inner done"; } }
+    function* outer() { const r = yield* inner(); yield "outer got " + r; }
+    const g = outer();
+    eq("yield* first", g.next().value, 1);
+    eq("yield* throw reaches the inner generator", g.throw("x").value, "inner caught x");
+    eq("yield* result after a throw", g.next().value, "outer got inner done");
+    eq("yield* finished", g.next().done, true);
+    let closed = false;
+    const plain = { [Symbol.iterator]() { return this; }, next() { return { value: 7, done: false }; },
+                    return() { closed = true; return {}; } };
+    function* over() { yield* plain; }
+    const h = over();
+    h.next();
+    throws("yield* throw without inner throw()", () => h.throw(new Error("no")), TypeError);
+    eq("yield* closes an inner iterator without throw()", closed, true);
+    function* arr() { yield* [1, 2]; }
+    const a = arr();
+    a.next();
+    throws("yield* throw into an array iterator", () => a.throw(1), TypeError);
+    const r = (function* () { yield* inner(); })();
+    r.next();
+    eq("yield* return still closes", JSON.stringify(r.return(5)), '{"value":5,"done":true}');
+}
+
 // ---- eval and Function are not available (sandbox)
 throws("no eval", () => eval("1"), EvalError);
 throws("no Function", () => Function("return 1"), EvalError);

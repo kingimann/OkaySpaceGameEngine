@@ -1,2 +1,2 @@
 panic: index out of bounds (index 5, length 3)
-  at panic/index_high.okay:7:12
+  at main (panic/index_high.okay:7:12)

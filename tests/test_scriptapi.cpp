@@ -18,12 +18,12 @@ int main() {
         bool ok = sc->LoadSource(
             "var who = \"\";\n"
             "var tg = false;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "    set_velocity3(0, 0, 4);\n"
             "    who = name();\n"
             "    tg = has_tag(\"player\");\n"
             "}\n"
-            "function update(dt) {\n"
+            "function on_update(dt) {\n"
             "    if (pos_z() > 1) { jump(2); }\n"
             "}\n", &err);
         CHECK(ok);

@@ -1,0 +1,5 @@
+module b12
+
+void main() {
+    char c = '\u{D800}'
+}

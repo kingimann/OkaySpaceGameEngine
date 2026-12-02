@@ -108,7 +108,7 @@ private:
         if (v != 0 && v != 1) return FailAt(pc, std::string(what) + " must be 0 or 1");
         return true;
     }
-    static bool TokOk(Tok t) { return (int)t >= 0 && (int)t <= (int)Tok::Arrow; }
+    static bool TokOk(Tok t) { return (int)t >= 0 && (int)t <= (int)Tok::Is; }
 
     // ---- Abstract states ----
     static bool IsText(const AbsState& s, int pos) { return std::binary_search(s.text.begin(), s.text.end(), pos); }

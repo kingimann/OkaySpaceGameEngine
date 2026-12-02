@@ -26,6 +26,8 @@ namespace {
 
 constexpr std::uint64_t kBase = 0x400000;
 constexpr std::uint64_t kLoad = 64 + 56;
+constexpr std::uint16_t kEmX64 = 62;       // e_machine of an x86-64 file
+constexpr std::uint16_t kEmAarch64 = 183;  // e_machine of an AArch64 file (ELF for the Arm 64-bit Architecture)
 
 std::uint64_t rd(const std::vector<unsigned char>& b, std::size_t at, int n) {
     std::uint64_t v = 0;
@@ -55,6 +57,7 @@ struct Rela {
 };
 
 struct Obj {
+    std::uint16_t machine = 0;
     std::vector<unsigned char> text, ro, data;
     std::vector<Sym> syms;
     std::vector<Rela> relas;
@@ -77,8 +80,9 @@ bool parseObj(const std::vector<unsigned char>& b, Obj& o, std::string& error) {
         error = "not an ELF64 object";
         return false;
     }
-    if (rd(b, 16, 2) != 1 || rd(b, 18, 2) != 62) {
-        error = "not a relocatable x86-64 object";
+    o.machine = static_cast<std::uint16_t>(rd(b, 18, 2));
+    if (rd(b, 16, 2) != 1 || (o.machine != kEmX64 && o.machine != kEmAarch64)) {
+        error = "not a relocatable x86-64 or AArch64 object";
         return false;
     }
     std::uint64_t shoff = rd(b, 40, 8);
@@ -182,6 +186,103 @@ void poke(std::vector<unsigned char>& b, std::size_t at, std::uint64_t v, int n)
     for (int i = 0; i < n; ++i) b[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xffu);
 }
 
+// Apply one AArch64 relocation (ELF for the Arm 64-bit Architecture, "Relocation operations": S the symbol's
+// address, A the addend, P the place; the immediates are those of the A64 encodings in the Arm Architecture
+// Reference Manual). `at` is where the field is in `image`. Returns "" or why it does not fit.
+std::string applyAarch64(std::vector<unsigned char>& image, std::size_t at, std::uint32_t type, std::uint64_t P,
+                         std::uint64_t S, std::int64_t A) {
+    const std::uint64_t V = S + static_cast<std::uint64_t>(A);
+    const auto rel = static_cast<std::int64_t>(V - P);
+    if (type == 257) {  // R_AARCH64_ABS64
+        wr(image, at, V, 8);
+        return "";
+    }
+    if (type == 261) {  // R_AARCH64_PREL32
+        if (rel < -2147483648LL || rel > 2147483647LL) return "32-bit relative value does not fit";
+        wr(image, at, static_cast<std::uint64_t>(rel), 4);
+        return "";
+    }
+    auto w = static_cast<std::uint32_t>(rd(image, at, 4));
+    switch (type) {
+    case 282:    // JUMP26: B
+    case 283: {  // CALL26: BL; imm26 words, +-128 MiB
+        if (rel % 4 != 0) return "branch target is not aligned";
+        std::int64_t words = rel / 4;
+        if (words < -(1 << 25) || words >= (1 << 25)) return "branch is too far";
+        w |= static_cast<std::uint32_t>(words) & 0x3FFFFFFu;
+        break;
+    }
+    case 280: {  // CONDBR19: B.cond, CBZ, CBNZ; imm19 words at bit 5
+        if (rel % 4 != 0) return "branch target is not aligned";
+        std::int64_t words = rel / 4;
+        if (words < -(1 << 18) || words >= (1 << 18)) return "conditional branch is too far";
+        w |= (static_cast<std::uint32_t>(words) & 0x7FFFFu) << 5;
+        break;
+    }
+    case 275: {  // ADR_PREL_PG_HI21: ADRP; the distance in 4 KiB pages, immlo at bit 29 and immhi at bit 5
+        std::int64_t pages = static_cast<std::int64_t>(V >> 12) - static_cast<std::int64_t>(P >> 12);
+        if (pages < -(1 << 20) || pages >= (1 << 20)) return "adrp target is too far";
+        auto p = static_cast<std::uint32_t>(pages);
+        w |= (p & 3u) << 29 | ((p >> 2) & 0x7FFFFu) << 5;
+        break;
+    }
+    case 277:  // ADD_ABS_LO12_NC: ADD with the low 12 bits of the address
+        w |= static_cast<std::uint32_t>(V & 0xFFFu) << 10;
+        break;
+    case 278:    // LDST8_ABS_LO12_NC
+    case 284:    // LDST16
+    case 285:    // LDST32
+    case 286:    // LDST64
+    case 299: {  // LDST128: the low 12 bits, scaled by the access size
+        unsigned shift = type == 278 ? 0 : type == 284 ? 1 : type == 285 ? 2 : type == 286 ? 3 : 4;
+        std::uint64_t lo = V & 0xFFFu;
+        if (lo & ((1u << shift) - 1)) return "load or store target is not aligned for its size";
+        w |= static_cast<std::uint32_t>(lo >> shift) << 10;
+        break;
+    }
+    default:
+        return "unsupported AArch64 relocation " + std::to_string(type);
+    }
+    wr(image, at, w, 4);
+    return "";
+}
+
+// The start code of an AArch64 program: the same job as x86-64's below (the process starts with sp at argc,
+// then argv, a null, envp). The words are A64 encodings written out here (Arm Architecture Reference Manual:
+// ORR (shifted register) for MOV, LDR (immediate), ADD (immediate and shifted register), BL, MOVZ, SVC), so the
+// linker needs none of the code generator's other files. `calls` gets the offset of each BL and its target's name.
+std::vector<unsigned char> aarch64Start(const std::vector<std::string>& inits, const std::vector<std::string>& finis,
+                                        std::vector<std::pair<std::size_t, std::string>>& calls) {
+    std::vector<unsigned char> code;
+    auto emit = [&](std::uint32_t w) {
+        for (int i = 0; i < 4; ++i) code.push_back(static_cast<unsigned char>((w >> (8 * i)) & 0xffu));
+    };
+    auto mov = [&](unsigned d, unsigned m) { emit(0xAA0003E0u | m << 16 | d); };  // ORR xd, xzr, xm
+    auto addImm = [&](unsigned d, unsigned n, unsigned imm) { emit(0x91000000u | imm << 10 | n << 5 | d); };
+    auto bl = [&](const std::string& name) {
+        calls.emplace_back(code.size(), name);
+        emit(0x94000000u);
+    };
+    // x19 = argc, x20 = argv, x21 = envp (all callee-saved, so the constructors called first keep them); x29 = 0
+    // ends the frame chain.
+    mov(29, 31);
+    emit(0xF94003E0u | 19);  // ldr x19, [sp]
+    addImm(20, 31, 8);       // add x20, sp, #8
+    emit(0x8B000000u | 19u << 16 | 3u << 10 | 20u << 5 | 21u);  // add x21, x20, x19, lsl #3
+    addImm(21, 21, 8);
+    for (const std::string& n : inits) bl(n);
+    mov(0, 19);
+    mov(1, 20);
+    mov(2, 21);
+    bl("main");
+    mov(19, 0);  // main's result, kept across the fini calls
+    for (const std::string& n : finis) bl(n);
+    mov(0, 19);
+    emit(0xD2800000u | 93u << 5 | 8u);  // movz x8, #93 (exit)
+    emit(0xD4000001u);                   // svc #0
+    return code;
+}
+
 }  // namespace
 
 std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned char>>& files, std::string& error) {
@@ -191,6 +292,13 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
         if (!parseObj(f, o, error)) return {};
         objs.push_back(std::move(o));
     }
+    // One output machine: every object must be for the same one.
+    const bool arm = !objs.empty() && objs[0].machine == kEmAarch64;
+    for (const Obj& o : objs)
+        if ((o.machine == kEmAarch64) != arm) {
+            error = "objects for different machines (x86-64 and AArch64) cannot be linked together";
+            return {};
+        }
     std::uint64_t va = kBase + kLoad;
     for (Obj& o : objs) {
         if (!o.text.empty()) {
@@ -214,7 +322,10 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
             if (s.name.compare(0, 12, "__okay_init_") == 0) inits.push_back(s.name);
             if (s.name.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), s.name);
         }
-    const int kStart = 21 + 22 + 5 * static_cast<int>(inits.size() + finis.size());
+    std::vector<std::pair<std::size_t, std::string>> armCalls;
+    std::vector<unsigned char> armStart;
+    if (arm) armStart = aarch64Start(inits, finis, armCalls);
+    const int kStart = arm ? static_cast<int>(armStart.size()) : 21 + 22 + 5 * static_cast<int>(inits.size() + finis.size());
     if (needStart) {
         startVa = va;
         va = align16(va + kStart);
@@ -315,7 +426,13 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
             if (!resolve(o, r.sym, S)) return {};
             std::uint64_t P = secVa(o, r.sec) + r.offset;
             std::size_t at = static_cast<std::size_t>(P - (kBase + kLoad));
-            if (r.type == 1) {
+            if (arm) {
+                std::string why = applyAarch64(image, at, r.type, P, S, r.addend);
+                if (!why.empty()) {
+                    error = why;
+                    return {};
+                }
+            } else if (r.type == 1) {
                 wr(image, at, S + static_cast<std::uint64_t>(r.addend), 8);
             } else if (r.type == 2 || r.type == 4) {
                 auto rel = static_cast<std::int64_t>(S) + r.addend - static_cast<std::int64_t>(P);
@@ -326,7 +443,17 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
             }
         }
     }
-    if (needStart) {
+    if (needStart && arm) {
+        std::size_t at = static_cast<std::size_t>(startVa - (kBase + kLoad));
+        for (std::size_t i = 0; i < armStart.size(); ++i) image[at + i] = armStart[i];
+        for (const auto& c : armCalls) {
+            std::string why = applyAarch64(image, at + c.first, 283, startVa + c.first, global[c.second], 0);
+            if (!why.empty()) {
+                error = why;
+                return {};
+            }
+        }
+    } else if (needStart) {
         std::size_t at = static_cast<std::size_t>(startVa - (kBase + kLoad));
         std::uint64_t pc = startVa;
         auto emit = [&](unsigned char byte) { image[at++] = byte; ++pc; };
@@ -374,7 +501,7 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
     out[5] = 1;
     out[6] = 1;
     poke(out, 16, 2, 2);
-    poke(out, 18, 62, 2);
+    poke(out, 18, arm ? kEmAarch64 : kEmX64, 2);
     poke(out, 20, 1, 4);
     poke(out, 24, entry, 8);
     poke(out, 32, 64, 8);
@@ -387,7 +514,7 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
     poke(out, 88, kBase, 8);
     poke(out, 96, filesz, 8);
     poke(out, 104, filesz, 8);
-    poke(out, 112, 0x1000, 8);
+    poke(out, 112, arm ? 0x10000 : 0x1000, 8);  // p_align: AArch64's largest page size
     for (std::size_t i = 0; i < image.size(); ++i) out[kLoad + i] = image[i];
     return out;
 }

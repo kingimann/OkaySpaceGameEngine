@@ -130,7 +130,9 @@ struct ScriptIdeApp::Impl {
     bool quit = false;
 
     // the bottom panel
-    enum Panel { P_None, P_Find, P_Problems, P_History, P_Refs };
+    enum Panel { P_None, P_Find, P_Problems, P_History, P_Refs, P_Debug };
+    char watchBuf[160] = "";
+    void drawDebugPanel(float X, float Y, float W, float H, bool modal);   // ScriptIdeAppWork.cpp
     int panel = P_None;
     char findBuf[256] = "";
     FindOptions findOpt;
@@ -282,6 +284,32 @@ struct ScriptIdeApp::Impl {
     // and End of the caller's window (named `id`).
     bool beginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by);
 
+    // ---- loading bars: work spread over frames or a worker, with real counts (ScriptIdeAppWork.cpp) ----
+    SymbolIndexBuilder indexBuilder;    // the project's scripts read and parsed on a worker ("n of N files")
+    SymbolIndex projectIndex;           // the last finished build (files on disk); open documents go over it
+    bool projectIndexReady = false;
+    std::chrono::steady_clock::time_point indexStarted{};   // its bar shows once it has run a quarter second (a small project never flashes one)
+    std::vector<std::string> indexedScripts;   // the script list the index was built from
+    struct OpenWork {                   // a large file: read in 1 KB pieces, then its colouring worked out line by line
+        std::string path, key;
+        int line = 0;
+        std::ifstream in;
+        std::string text;
+        std::unique_ptr<SlicedJob> read, warm;
+    };
+    std::unique_ptr<OpenWork> opening;
+    std::unique_ptr<SlicedJob> checkAll;                          // Check All Scripts: one file per item
+    std::map<std::string, std::vector<Diagnostic>> projectProblems;   // its results, by file
+    std::vector<std::string> checkList;
+    bool startIndex();
+    bool startOpenLarge(const std::string& path, int line);
+    bool startCheckAll();
+    void cancelWork(const std::string& title);
+    void pumpWork(double budgetMs);
+    std::vector<WorkProgress> work() const;
+    float workHeight() const { return work().empty() ? 0.0f : 28.0f * (float)work().size(); }
+    void drawWork(float X, float Y, float W, float H);
+
     explicit Impl(Config c) : cfg(std::move(c)) {
         if (!cfg.settingsPath.empty()) {
             bool ok = false;
@@ -325,6 +353,7 @@ struct ScriptIdeApp::Impl {
         folder = Normal(path);
         history.SetProject(folder);
         scan();
+        startIndex();
         settings.NoteFolder(folder);
         saveSettings();
         notice = "Opened " + folder + " (" + std::to_string(scripts.size()) + " scripts)";
@@ -350,6 +379,12 @@ struct ScriptIdeApp::Impl {
     bool openFile(const std::string& rawPath, int line) {
         const std::string path = Normal(rawPath);
         if (showKey(path, line)) return true;
+        if (opening && opening->path == path) { opening->line = line; return true; }   // already on its way in
+        {   // a large file comes in over several frames, with a loading bar (ScriptIdeAppWork.cpp)
+            std::error_code ec;
+            const auto size = fs::file_size(fs::u8path(path), ec);
+            if (!ec && cfg.largeFileBytes > 0 && size >= cfg.largeFileBytes && size <= (8u << 20)) return startOpenLarge(path, line);
+        }
         bool ok = false;
         std::string why;
         const std::string text = FileText(path, ok, &why);
@@ -469,6 +504,7 @@ struct ScriptIdeApp::Impl {
         d.conflict = false;
         if (!d.path.empty()) { history.Record(d.path, text, now(), "Saved"); noteDiskTime(d); }
         check(d);
+        if (!d.path.empty()) indexedScripts.clear();   // the project index goes stale: built again when the worker is free
         notice = "Saved " + (d.path.empty() ? d.label : relative(d.path));
         if (cfg.saved) cfg.saved(d.path.empty() ? d.key : d.path, text);
         if (panel == P_History && activeDoc() == &d) loadVersions();

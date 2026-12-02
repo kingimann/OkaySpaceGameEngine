@@ -1,2 +1,2 @@
 panic: slice range out of bounds (range 4..2, length 6)
-  at panic/range_backwards.okay:7:16
+  at main (panic/range_backwards.okay:7:16)

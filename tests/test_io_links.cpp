@@ -224,7 +224,7 @@ int main() {
         Receiver(s2, "A", "Ping");
         l2->ioLinks.push_back(Link("Done", "A", "Ping"));
         auto* sc = g->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("var fired = 0;\nfunction update() { if (fired == 0) { fired = 1; fire_output(\"Done\"); } }\n"));
+        CHECK(sc->LoadSource("var fired = 0;\nfunction on_update() { if (fired == 0) { fired = 1; fire_output(\"Done\"); } }\n"));
         s2.Start(); Run(s2, 4);
         CHECK(Hits("A") == 1);
     }

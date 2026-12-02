@@ -154,7 +154,7 @@ int main() {
         std::string b = bytes;
         PutU16(b, 12, okayscript::kBytecodeLanguageVersion + 1);
         FixChecksum(b);
-        CHECK(Has(RefusalOf(b), "compiled for OkayScript language version 2"));
+        CHECK(Has(RefusalOf(b), "compiled for OkayScript language version 3"));
     }
     TEST("a newer minor version still loads");
     {

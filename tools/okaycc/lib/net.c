@@ -1,3 +1,4 @@
+#include <__okay_sysnum.h>
 /* Sockets for okay-cc programs (POSIX <sys/socket.h>, <arpa/inet.h>, <netdb.h>, <sys/select.h>),
  * written from the Linux man pages socket(2), bind(2), connect(2), sendmsg(2), recvmsg(2),
  * setsockopt(2), select(2), inet_pton(3), getaddrinfo(3) and hosts(5), on the x86-64 system calls.
@@ -39,16 +40,16 @@ struct __okay_msghdr {
     int flags;
 };
 
-int socket(int domain, int type, int protocol) { return (int)__okay_net_fail(syscall(41, domain, type, protocol, 0, 0)); }
+int socket(int domain, int type, int protocol) { return (int)__okay_net_fail(syscall(__NR_socket, domain, type, protocol, 0, 0)); }
 int bind(int fd, const struct sockaddr *addr, socklen_t len) {
-    return (int)__okay_net_fail(syscall(49, fd, (long)addr, len, 0, 0));
+    return (int)__okay_net_fail(syscall(__NR_bind, fd, (long)addr, len, 0, 0));
 }
 int connect(int fd, const struct sockaddr *addr, socklen_t len) {
-    return (int)__okay_net_fail(syscall(42, fd, (long)addr, len, 0, 0));
+    return (int)__okay_net_fail(syscall(__NR_connect, fd, (long)addr, len, 0, 0));
 }
-int listen(int fd, int backlog) { return (int)__okay_net_fail(syscall(50, fd, backlog, 0, 0, 0)); }
+int listen(int fd, int backlog) { return (int)__okay_net_fail(syscall(__NR_listen, fd, backlog, 0, 0, 0)); }
 int accept(int fd, struct sockaddr *addr, socklen_t *len) {
-    return (int)__okay_net_fail(syscall(43, fd, (long)addr, (long)len, 0, 0));
+    return (int)__okay_net_fail(syscall(__NR_accept, fd, (long)addr, (long)len, 0, 0));
 }
 ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *to, socklen_t len) {
     struct __okay_iov v;
@@ -62,7 +63,7 @@ ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockad
     m.control = 0;
     m.controllen = 0;
     m.flags = 0;
-    return __okay_net_fail(syscall(46, fd, (long)&m, flags, 0, 0));
+    return __okay_net_fail(syscall(__NR_sendmsg, fd, (long)&m, flags, 0, 0));
 }
 ssize_t recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *from, socklen_t *len) {
     struct __okay_iov v;
@@ -77,32 +78,32 @@ ssize_t recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *from, 
     m.control = 0;
     m.controllen = 0;
     m.flags = 0;
-    r = __okay_net_fail(syscall(47, fd, (long)&m, flags, 0, 0));
+    r = __okay_net_fail(syscall(__NR_recvmsg, fd, (long)&m, flags, 0, 0));
     if (r >= 0 && from && len) *len = m.namelen;
     return r;
 }
 ssize_t send(int fd, const void *buf, size_t n, int flags) { return sendto(fd, buf, n, flags, 0, 0); }
 ssize_t recv(int fd, void *buf, size_t n, int flags) { return recvfrom(fd, buf, n, flags, 0, 0); }
 int setsockopt(int fd, int level, int name, const void *value, socklen_t len) {
-    return (int)__okay_net_fail(syscall(54, fd, level, name, (long)value, len));
+    return (int)__okay_net_fail(syscall(__NR_setsockopt, fd, level, name, (long)value, len));
 }
 int getsockopt(int fd, int level, int name, void *value, socklen_t *len) {
-    return (int)__okay_net_fail(syscall(55, fd, level, name, (long)value, (long)len));
+    return (int)__okay_net_fail(syscall(__NR_getsockopt, fd, level, name, (long)value, (long)len));
 }
 int getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
-    return (int)__okay_net_fail(syscall(51, fd, (long)addr, (long)len, 0, 0));
+    return (int)__okay_net_fail(syscall(__NR_getsockname, fd, (long)addr, (long)len, 0, 0));
 }
 int getpeername(int fd, struct sockaddr *addr, socklen_t *len) {
-    return (int)__okay_net_fail(syscall(52, fd, (long)addr, (long)len, 0, 0));
+    return (int)__okay_net_fail(syscall(__NR_getpeername, fd, (long)addr, (long)len, 0, 0));
 }
-int shutdown(int fd, int how) { return (int)__okay_net_fail(syscall(48, fd, how, 0, 0, 0)); }
+int shutdown(int fd, int how) { return (int)__okay_net_fail(syscall(__NR_shutdown, fd, how, 0, 0, 0)); }
 
 void __okay_fd_zero(fd_set *s) {
     int i;
     for (i = 0; i < 16; ++i) s->fds_bits[i] = 0;
 }
 int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *timeout) {
-    return (int)__okay_net_fail(syscall(23, n, (long)r, (long)w, (long)e, (long)timeout));
+    return (int)__okay_net_fail(syscall(__NR_select, n, (long)r, (long)w, (long)e, (long)timeout));
 }
 
 /* Byte order: the network's is big-endian, x86-64's little-endian. */

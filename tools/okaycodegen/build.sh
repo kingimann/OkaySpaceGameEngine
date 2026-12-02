@@ -36,7 +36,7 @@ if [[ "${1:-}" == "--lib" ]]; then
 fi
 
 TESTS=(test_encode test_objfile test_abi test_ir test_coff test_win64_abi test_arm64_encode test_arm64_abi test_arm64_elf
-       test_arm64_programs test_opt)
+       test_arm64_programs test_arm64_link test_opt)
 WIN_TESTS=(test_win64_pe test_win64_programs test_win64_exec)
 for t in "${TESTS[@]}"; do
   "$CXX" "${FLAGS[@]}" -o "build/$t" "tests/$t.cpp" "${objs[@]}"

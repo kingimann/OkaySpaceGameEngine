@@ -5,7 +5,7 @@
 > follow it.
 >
 > **Status:** internal record. Stage 0 (inspection and design), stage 1 (OkayCodegen taken out of okay-cc) and stage 2
-> (first native programs), 2026-12-02; the stage 1 report is section 14, the stage 2 report section 15. Stage 3a (control flow, arrays, panics) is section 16; stage 3b (floats, `char`, `str` methods, `import`) is next.
+> (first native programs), 2026-12-02; the stage 1 report is section 14, the stage 2 report section 15. Stage 3a (control flow, arrays, panics) is section 16; stage 3b (floats, `char`, `str` methods, `import`) is section 19.
 > Every fact in section A was read from the code on `claude/dreamy-newton-5vql42` (2026-12-02) and from open PR #1517.
 
 The owner's goal, in short: OkayScript becomes a full language of its own, as capable as C++ and Rust, with static
@@ -648,7 +648,7 @@ and okay-cc gets them too:
 | Folder | Holds | Comes from |
 |---|---|---|
 | `ir/` | IR types, printer, register allocation | okay-cc `ir.hpp`, `ir.cpp` (moved, not copied) |
-| `opt/` | the optimizer: block clean-up, constant and copy propagation that follows only the branches that can be taken, algebra, dead code from liveness, inlining, loop-invariant code motion (`optimizeModule` in `ir/` calls it; stage 11 part A, section 19) | okay-cc's folding and propagation (moved here and extended), new passes from textbooks and papers |
+| `opt/` | the optimizer: block clean-up, constant and copy propagation that follows only the branches that can be taken, algebra, dead code from liveness, inlining, loop-invariant code motion (`optimizeModule` in `ir/` calls it; stage 11 part A, section 25) | okay-cc's folding and propagation (moved here and extended), new passes from textbooks and papers |
 | `x64/` | encoder (REX, ModRM, SIB, SSE), instruction selection per IR op, System V and Windows x64 ABI | okay-cc `elf.cpp` (split into encoder and selection) |
 | `arm64/` | encoder, selection, AAPCS64 ABI | new (stage 13), from the Arm Architecture Reference Manual |
 | `obj/` | ELF64 object and executable writers; COFF writer; archive writer; Mach-O later | okay-cc `elf.cpp` (writer half), `coff.cpp`; okay-ms `coff.cpp`, `archive.cpp` when its claim allows |
@@ -825,7 +825,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | 0 | Inspection and design | This note | Note reviewed; feature map row; `branch_lint`, `gen_feature_map --validate` clean |
 | 1 | **OkayCodegen extracted** | `tools/okaycodegen/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src`  **Done 2026-12-02** (section 14): every okay-cc suite as before (cppdiff's 2 known failures, no new one); 1,112 object, executable and link SHA-256 values identical; `dup_lint` clean. |
 | 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayCodegen | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged  **Done 2026-12-02** (section 15): 42 programs and 25 bad programs pass (also without the optimizer and under ASan/UBSan); every executable is a static ELF with no interpreter, no dynamic section and only our own code in its map; the 9 `okayscript_lang_*` programs and the 40 CLI cases unchanged. Code in `okayscript/native/` and `okayscript/std/core.okay`, outside `okayscript/src` until #1517 merges (15.2). |
-| 3 (3a done, section 16; 3b open) | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
+| 3 (3a done, section 16; 3b done, section 19) | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
 | 4 | Generics, interfaces, enums | generic functions and structs (monomorphized), interfaces with static and dynamic dispatch, `extend`, enums with data, `match` with coverage check, `T?` with `??`/`?.`/`is` | 40 programs, including one generic used with 5 types; 20 bad programs (missing case, unmet constraint, wrong dispatch) with exact diagnostics |
 | 5 | Ownership and the heap | moves and use-after-move errors, `own`/`ref` parameters, exclusive change, `foreach` borrow, `Cleanup`, `Box<T>`, allocator through `extern "C"` to okay-cc's `alloc.c`, `List<T>`, `Map<K, V>`, `String` in `std` | 40 programs end with zero live blocks (debug allocator report); 30 bad programs, one per safety rule (escape, double borrow, use after move...), rejected with the right code |
 | 6 | Errors | `throws`, `throw`, `try` expression, `try`/`catch` blocks, `catch` default; two-result calls in the IR | 25 programs including errors passed up 5 calls with `Cleanup` on every level (zero live blocks); unhandled-error programs rejected |
@@ -833,7 +833,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | 8 | Windows x64 | Windows x64 ABI in `x64/`, COFF from OkayCodegen, PE through OkayLink, `std.os` on `kernel32` | the whole native test set runs on Windows CI with the same outputs |
 | 9 | C interop and libraries | `extern "C"`, `export "C"`, `@c_layout`, static archives, `.so`/`.dll` | an OkayScript program calls okay-cc-compiled C; a C program calls an OkayScript static library and a shared one; struct layouts match okay-cc's on 20 cases |
 | 10 | Threads | `spawn`, `Join`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, Transferable/Shareable checks, atomic IR ops | 15 programs (counters, pipelines) give exact results over 1,000 runs; 15 bad programs (sharing a `class`, sending a borrow) rejected |
-| 11 | Optimizer | SSA, constant propagation, inlining, loop-invariant code motion, bounds-check removal, float registers | all tests give identical output at `-O0` and `-O2`; 10 benchmarks recorded against the VM and against g++ `-O2` (g++ is already on the machine)  **Part A (the integer optimizer) done 2026-12-02** (section 19); bounds-check removal, float registers and the benchmark set are not. |
+| 11 | Optimizer | SSA, constant propagation, inlining, loop-invariant code motion, bounds-check removal, float registers | all tests give identical output at `-O0` and `-O2`; 10 benchmarks recorded against the VM and against g++ `-O2` (g++ is already on the machine)  **Part A (the integer optimizer) done 2026-12-02** (section 25); bounds-check removal, float registers and the benchmark set are not. |
 | 12 | Debug and tools | DWARF types and variables, `okayscript debug`, `profile`, `lsp`, `fmt`, `migrate` | debugger tests (break, step, print locals) on 10 programs; LSP request/response tests; `migrate` turns 10 old scripts into module files that compile and print the same |
 | 13 | ARM64 | `arm64/` encoder (from the Arm Architecture Reference Manual, encodings checked against its tables), AAPCS64, ELF AArch64 relocations, `std.arch.linux_arm64` | the whole native test set on a GitHub ARM64 Linux runner with the same outputs |
 | 14 | Async and networking | `async`/`await` state machines, executor, `epoll` and IOCP, `std.net` TCP/UDP | an echo server and client in OkayScript pass 1,000 round trips; timers fire in order |
@@ -1059,7 +1059,8 @@ changed none of `okayscript/src`, `okayscript/include` or `okayscript/cli` and p
   most negative `i64` divided by -1, ends the process with SIGFPE and no message, and a shift count of the width or
   more uses the CPU's count (taken mod 64).
 - **Refused with the stage that brings them** (OS2011; `for`, `foreach`, `break`, `continue`, `switch`, `const`,
-  globals and arrays came in stage 3a, section 16): floats, `char`, arrays, imports of files or other modules, methods, generics, enums, `match`, `ref`/`own`,
+  globals and arrays came in stage 3a, section 16; floats, `char`, `str` methods and imports of other files came in
+  stage 3b, section 19): methods, generics, enums, `match`, `ref`/`own`,
   `String`, `throws`, `class`, `extern`.
 
 Three of the test programs:
@@ -1183,8 +1184,8 @@ note. Everything else is our own code. OkayScript's lexer is called, not copied.
 
 ## 16. Stage 3a report (2026-12-02): control flow, arrays, panics
 
-Stage 3 was split: 3a is this section; 3b (floats, `char`, `str` methods, multi-file modules and `import`) is not
-started and is still refused with OS2011. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not changed.
+Stage 3 was split: 3a is this section; 3b (floats, `char`, `str` methods, multi-file modules and `import`) is
+section 19. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not changed.
 
 ### 16.1 What works
 - **Loops:** `for (init; cond; step)` with every part optional (`for (;;)`), `break`, `continue`. `break` leaves the
@@ -1242,8 +1243,8 @@ interfaces, this note's language rules (sections 1 to 3), and general compiler i
 checks). No code from other compilers. **IP:** none found.
 
 ### 16.6 Unverified and not done
-Unverified: Windows, CMake/CI, panics on any machine but this Linux x86-64 one. Not done: the multi-frame trace and
-DWARF, a jump table for `switch`, floats, `char`, `str` methods, `import` (3b), `do`-`while`, slices in structs or as
+Unverified: Windows, CMake/CI, panics on any machine but this Linux x86-64 one. Not done: a jump table for `switch`,
+`do`-`while`, slices in structs or as
 results (stage 5).
 
 ## 17. Windows x64 (stage 8 part A) report (2026-12-02)
@@ -1323,8 +1324,315 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   (bitmask) immediates; `__okay_cpuid` and `__okay_xgetbv` are refused (x86 only); Apple and Windows ARM64 variants.
 - **Written from:** the Arm Architecture Reference Manual for A-profile (A64 encodings), AAPCS64, ELF for the Arm
   64-bit Architecture, the Linux arm64 system call numbers (exit 93, write 64, rt_sigreturn 139). IP: none found.
+---
 
-## 19. Stage 11 part A report (2026-12-02): the optimizer
+### 18.1 okay-cc on ARM64 (2026-12-02)
+
+- **What exists now:** `okay-cc --target arm64 --obj|--elf out file.c` (`--target x86-64` is the default and writes the
+  same bytes as before). One switch, `okaycc::setTarget` (`tools/okaycc/src/target.hpp`), is read by three places: the
+  preprocessor (defines `__aarch64__` and `__AARCH64EL__` instead of `__x86_64__`), the lowering (`cc_` is
+  `arm64::aapcs64()` instead of `x64::sysv()`; the `va_list` of AAPCS64 is lowered by `lowerVaNegative`: `gr_top`, `vr_top`
+  and the negative `gr_offs`/`vr_offs`) and `compile.cpp` (`arm64::elfObject` / `elfExecutable`). `include/stdarg.h` has the
+  32-byte AAPCS64 `va_list` under `#ifdef __aarch64__`. `--asm` has no AArch64 listing yet and says so.
+- **The C library** (`tools/okaycc/lib/*.c`): the system call numbers are names from `include/__okay_sysnum.h` (x86-64
+  numbers on x86-64, the numbers of the kernel's generic system call table on AArch64: read 63, write 64, brk 214,
+  mmap 222, clock_gettime 113, ...). The generated x86-64 code is unchanged. setjmp, longjmp, the atomics and the
+  `syscall` helper are intrinsics of the back end, so they needed no library code. Calls the generic table has no number
+  for (open, stat, pipe, poll, fork, unlink, mkdir, rename, readlink, access, chmod, select, pause) are `-1` on AArch64:
+  the kernel answers ENOSYS and the function fails with errno ENOSYS. `getenv` reads `/proc/self/environ` with `openat`.
+  `fstat` and the `struct stat` of `include/sys/stat.h` (x86-64 layout) and the `struct sigaction` of `lib/signal.c`
+  (it has a restorer field the AArch64 kernel structure lacks) are not ported.
+- **The linker** (`link/link.cpp`, the one linker): objects of either machine (not mixed); on AArch64 the relocations
+  `ABS64`, `PREL32`, `CONDBR19`, `JUMP26`, `CALL26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `LDST8/16/32/64/128_ABS_LO12_NC`
+  (range and alignment checked), a start stub written with the AArch64 encoder (argc, argv, envp, `__okay_init_*`,
+  `main`, `__okay_fini_*`, exit 93), `EM_AARCH64` and a 64 KiB `p_align`.
+- **Bugs found and fixed on the way:** (1) exceptions: the try record (`parser.cpp`, `ehRecordDecl`) held 8 longs for the
+  saved registers, enough for x86-64's setjmp but not AArch64's 14: a `try` overwrote the stack above it. It is 20 longs
+  on AArch64. (2) the lowering sent a struct result's address in x0 and counted no register for it, so the first
+  argument also went to x0; AAPCS64 says x8, which the IR cannot carry, so the address is x0 on AArch64 (counted as one
+  register, like System V): only a call into code not made by okay-cc would notice.
+- **Tests:** `tools/okaycc/tests/test_arm64.cpp` (in `build.sh`) builds and links the programs of `tests/progs` (the ones
+  `test_diff` runs), the multi-file sets of `test_link`, `libc/use.c` and `var/main.c` for AArch64, runs each in
+  OkayCodegen's AArch64 interpreter and compares exit code and output with the same program built for x86-64 and run
+  natively. `OKAY_ARM64_CPP=1` adds the C++ programs of `test_cppdiff`. `tools/okaycodegen/tests/test_arm64_link.cpp`
+  tests the linker alone. The interpreter learnt brk, mmap, mprotect, munmap, getpid, read, close and openat (no files).
+- **Hardware:** `okaycodegen-run` writes these executables on the Linux job (`OKAYCC_ONLY=arm64 bash tools/okaycc/build.sh`
+  with `OKAY_ARM64_CC_OUT`) and the ARM64 job runs each, one line per program and a total. Unverified until that run.
+- **Differences from the ABI, because okay-cc has no other callers:** `char` is signed (AArch64 Linux's is unsigned),
+  structs over 16 bytes travel in the stack argument area instead of by address, homogeneous floating-point aggregates
+  go in integer registers.
+- **Written from:** the Arm Architecture Reference Manual (A64), AAPCS64, ELF for the Arm 64-bit Architecture (relocation
+  operations), the Linux generic system call table, the C standard. IP: none found.
+
+## 19. Stage 3b report (2026-12-02): every frame, DWARF lines, floats, `char`, `str`, imports
+
+Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive changes only (`ir`, `x64`, `obj`).
+
+### 17.1 What works
+- **Panics show every frame.** `panic: message`, then `  at function (file:line:col)` for each caller, innermost
+  first, at most 20, then `  ... N more frames`; exit 70. The panic routine walks the frame pointers and looks each
+  return address up in a trace table the linker writes into the program (little-endian: the `_start` address, `OKTR`,
+  a version, counts, then functions `{start,end,name}`, line rows `{address,file,line,col}` and file names). The names
+  are the program's own; the table is read by our own checker too.
+- **DWARF 5 `.debug_line`** (section 6.2 of the DWARF 5 standard) is written into every executable. Our own reader
+  `tests/check_dwarf.cpp` decodes it and compares it with the trace table and with the source rows the compiler
+  reports (`.rows`), for every test program. No other program (gdb, objdump, readelf) was run.
+- **`f32` and `f64`:** literals (`1.5`, `2e3`; the type comes from the context, default `f64`), `+ - * /`, unary `-`,
+  comparisons, `as` to and from integers and between the two floats. An integer becomes a float only with `as`; an
+  `f32` widens to `f64` by itself. Float to integer truncates toward zero, saturates, and gives 0 for NaN. Division by
+  zero gives infinity or NaN and does not panic. SSE2 scalar instructions; System V passes floats in xmm0..7.
+  Printing is the shortest text that reads back to the same value (Burger and Dybvig 1996, on small bignums written in
+  `std.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
+- **`char`:** a 32-bit Unicode scalar value. `'a'`, `'\n'`, `'\u{1F600}'`, and multi-byte literals. `u32 as char` is
+  checked (a surrogate or a value above 0x10FFFF panics with `invalid character value`; a constant is refused with
+  OS2003); `u8 as char` and `char as u32` always work; other `char` conversions are OS2016. `print` writes UTF-8.
+- **`str`:** `s.length` (bytes), `s[i]` (a `u8`, bounds checked), `s[a..b]` (bounds checked and must not cut a
+  character: panic `string slice not on a character boundary`), `==`, `!=`, `startsWith`, `endsWith`, `find` (byte
+  index or -1), and `foreach (char c in s)` with UTF-8 decoding (RFC 3629; the loop index is the byte offset).
+- **Imports.** `import lib` reads `lib.okay` beside the importing file (then beside the main file, then the standard
+  library embedded in the compiler: `std.x` is `okayscript/std/x.okay`); `import a.b as c`; a name is used as `lib.name`
+  for functions, structs (types and `lib.Point { ... }` literals), constants and variables, also in array sizes and
+  `case` labels. Only `public` names can be used from another file. A file's `module` line must equal the name it is
+  imported by. A file imported twice is read once; every file becomes one executable, and the map file gets a
+  `module NAME` line for each imported file.
+
+### 17.2 New error codes
+OS2027 module not found (names the file looked for), OS2028 import cycle (the chain, reported in the file that
+closes it, at the import line), OS2029 module name does not match the import, OS2030 name is private to its module.
+A second import with the same alias is OS2004. Three old messages changed wording because `char` and `str` join the
+list of allowed types: `switch_on_bool`, `foreach_over_integer`, `index_not_an_array`.
+
+### 17.3 Tests
+`bash okayscript/native/build.sh --test`: 104 run programs (73 old, 31 new), 26 panic programs (18 old, 8 new), 81 bad
+programs (50 old, 31 new; the float and string "not yet" ones were replaced). Before the work, with the stage 3a
+compiler, the new test set gave 0 of 104 run, 0 of 26 panic and 52 of 81 bad. The run also passes with `--no-opt`.
+`bash tools/okaycodegen/build.sh --test` is green.
+
+### 17.4 Written from, and IP
+Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), our own code.
+UTF-8: RFC 3629. Line table: DWARF 5 section 6.2. SSE2 encodings: Intel SDM (instruction set reference). No code,
+tables or tests were taken from another project. IP conflicts: none found.
+
+### 17.5 Unverified and not done
+Unverified: Windows, CMake/CI, any machine but this Linux x86-64 one, and the DWARF section with any debugger (only our
+own reader checked it). The shared lexer was not changed, so literals are re-read from the source text inside the
+native parser (`FixLiterals`). Not done: floats in `switch`, `str` concatenation and `String` (stage 5), DWARF types and
+variables (stage 12), package folders and search paths beyond the three places above, `import` of a name list.
+
+## 20. Targets (2026-12-02): `okayscript build --target linux-x64 | linux-arm64 | windows-x64`
+
+Still outside CMake, CI and releases (rule 24a). `--target` is new on `build` and `check`; without it nothing changes
+(linux-x64, the same bytes as before). `run` runs linux-x64 programs only and says so for the others. A windows-x64
+program's default name ends in `.exe`.
+
+### 20.1 The design
+- **One operating system interface.** The standard library keeps talking to the operating system through
+  `std.arch.linux_x64` (`sys.Syscall3(sys.WRITE, ...)`, Linux x86-64 numbers). `okayscript/native/src/Target.{hpp,cpp}`
+  holds the one table (`OsCalls`): each call's name, its x86-64 number, its arm64 number and the compiler function that
+  does it on Windows. The checker's `std.arch.linux_x64` constants are read from it (no second list). On linux-x64 a call
+  is the `syscall` instruction with the number as written. On the other targets the number must be known while compiling
+  and be in the table, and the compiler turns it into the target's own call; anything else is error **OS2031**, which
+  names the target and the call (`system call OPEN does not exist on target linux-arm64 (arm64 has only openat)`,
+  `system call CLOSE is not done yet on target windows-x64 ...`, a number worked out at run time). The same programs,
+  user ones that make system calls included, therefore build for every target.
+- **linux-arm64:** the lowering puts the arm64 number (READ 63, WRITE 64, CLOSE 57, WRITEV 66, GETPID 172, EXIT 93,
+  EXIT_GROUP 94; the kernel's generic table) in the call; OkayCodegen's arm64 selector already emits `svc #0` with x8.
+  `arm64::elfExecutable(module, error, ExecutableOptions)` is new: it fills the trace table and writes DWARF
+  `.debug_line` as the x86-64 writer does. The frame record at x29 is `{caller's x29, return address}`, the same chain
+  the panic routine in `std.core` walks on x86-64, so stack traces need no change.
+- **windows-x64: System V inside, kernel32 at the edge.** Windows has no system calls, and OkayCodegen's Microsoft x64
+  selection refuses a call that mixes integer and float arguments (the IR has no argument positions, section 17), which
+  almost every OkayScript program has. So the program's own functions stay System V code
+  (`x64::Target::SysVOnWindows`: the same code, plus the page-by-page stack touch Windows needs for a frame of 4 KiB or
+  more), and only the calls into Windows cross conventions: `x64::peExecutable(module, error, PeOptions)` with
+  `systemVInside` adds one adapter `__okay_win_<Name>` per imported function (System V arguments in rdi, rsi, rdx, rcx,
+  r8, r9 moved to rcx, rdx, r8, r9 and the stack above 32 bytes of shadow space, stack 16-aligned at the call). This is
+  safe both ways: Windows keeps every register System V asks a callee to keep (and more). The compiler's operating
+  system layer (`okayscript/native/src/WindowsOs.cpp`, IR) does READ, WRITE, WRITEV, GETPID, EXIT and EXIT_GROUP with
+  GetStdHandle, ReadFile, WriteFile, GetLastError, GetCurrentProcessId and ExitProcess: file descriptors 0, 1, 2 are
+  the standard handles (others give -EBADF, a failed WriteFile -EIO, a read whose pipe writer is gone 0). The start code
+  sets rbp to 0, calls `main` and gives its result to ExitProcess. The trace table is filled in for Windows too, so a
+  panic on Windows prints the same trace with source lines as on Linux. The .exe imports only `kernel32.dll`, has the
+  console subsystem and an 8 MiB stack (as Linux gives; `linkPe` got a stack size). No `.debug_line` on Windows (it is an
+  ELF section; the trace does not need it).
+- **Shared code moved, not copied:** the trace table builder left `x64/linux_elf.cpp` for `obj/image.{hpp,cpp}`
+  (`kTraceGlobal`, `withTraceTable`), used by all three writers; `ExecutableOptions` moved to `obj/elf.hpp`;
+  `writeElfExecutable` with extra sections takes the machine. `okayscript/native/build.sh` now reads OkayCodegen's
+  source lists (`SOURCES`, `WIN_SOURCES`, `OKAYMS_SOURCES`) from `tools/okaycodegen/build.sh`, as `tools/okaybuild/build.sh`
+  does, so there is one list.
+
+### 20.2 Tests
+- `bash okayscript/native/build.sh --test` runs the exit test once per target (`TARGETS=` picks fewer):
+  linux-x64 natively; **linux-arm64** in OkayCodegen's AArch64 simulator (`tests/arm64_run.cpp`; the simulator got
+  separate standard output and error, writev, getpid and a stack size), with `check_exe --machine arm64` and
+  `check_dwarf`; **windows-x64** twice per program: built with `--windows-stand-ins` (OkayCodegen `x64::standInElf`:
+  the same code, adapters, operating system layer, start code and trace table, written as a Linux ELF whose kernel32
+  functions are stand-ins that check the Microsoft x64 promises: rsp 8 mod 16 on entry, the shadow space, WriteFile's
+  fifth argument on the stack; a broken promise is `ud2`) and run here, and built as the real `.exe` and checked by
+  `tests/check_pe.cpp` (PE32+, AMD64, console, entry in an executable section, 8 MiB stack, only `kernel32.dll` with
+  exactly the imports the map lists, no C runtime). Results on 2026-12-02: every target 105 run programs, 26 panic
+  programs and 85 bad programs pass (with and without `--no-opt`); new tests: `run/os_calls` (writev, a write to a
+  bad file, getpid on every target) and four OS2031 programs (`bad/target_*`, with `.flags`). Changing the adapter's
+  56-byte frame to 48 made the windows-x64 run fail (SIGILL from the stand-ins' alignment check), so the stand-ins do
+  catch a convention mistake.
+- `bash tools/okaycodegen/build.sh`: 13 suites green; `test_win64_programs` now builds `sysv_mixed.exe` (main calls
+  `f(40, 2.0)`, which the Microsoft x64 selection refuses) with `systemVInside` and runs its stand-in build here (exit 42).
+- `okaycodegen-run` (`.github/workflows/okaycodegen-run.yml`, now also on pushes to `okayscript/native/**` and
+  `okayscript/std/**`) builds the compiler, writes 15 OkayScript programs for each of windows-x64 and linux-arm64
+  (`okayscript/native/tests/target_programs.sh`: hello, float printing, exit codes 42, 3 and 7, a raw write, imports,
+  long output, deep recursion, panics with traces, also across files) and runs them on a real Windows runner and a real
+  ARM64 runner, comparing the exit code, standard output and standard error byte for byte with the exit test's files.
+  **Run on real machines, 2026-12-02** (`okaycodegen-run` run 46990979790, commit d3be49986): the 15 programs of
+  `tests/target_programs.sh` (hello, float printing, exit codes 42, 3 and 7, a raw write, imports, long output, deep
+  recursion, four panics with traces, one across files) gave the expected exit code, standard output and standard
+  error byte for byte on a GitHub Windows runner and on a GitHub ARM64 Linux runner (`uname -m`: aarch64), and
+  `sysv_mixed.exe` exited 42 on Windows. The other 90 run programs have run on real machines only on Linux x86-64.
+
+### 20.3 Not done
+CLOSE and OPEN on Windows (file descriptors are not handles yet; a file system API is stage 6 `std.os`), OPEN on
+arm64 (openat), command-line arguments and the environment on Windows (`main` gets none there), `.pdata` unwind data,
+Windows ARM64 and macOS targets, the console code page (WriteFile writes the UTF-8 bytes as they are; a console set to
+another code page shows them wrongly, a pipe or file gets them exactly).
+
+### 20.4 Written from, and IP
+Linux system call numbers: the kernel's documented ABI tables (x86-64 `syscall_64.tbl`, generic `asm-generic/unistd.h`
+used by arm64). Windows: Microsoft Learn's x64 calling convention and stack usage pages, the PE Format document and the
+Win32 reference pages of GetStdHandle, ReadFile, WriteFile, GetLastError, GetCurrentProcessId and ExitProcess.
+Encodings: Intel SDM vol. 2. Our own code; no code, tables or tests were taken from another project. IP conflicts:
+none found (the kernel32 function names and the system call numbers are interface facts, needed to talk to the
+operating systems).
+## 23. Engine migration audit (2026-12-02)
+
+The owner asked (2026-12-02) for a review of the whole engine against compiled OkayScript, to move the engine from
+C++ to OkayScript step by step "without sacrificing functionality, performance, stability or platform
+compatibility", first building the language parts the engine needs and proving each one against the C++ code it
+would replace. No engine rewrite starts before that. Temporary C interop is allowed during the move; a permanent C++
+wrapper standing in for a missing OkayScript feature is not. The end goal is that OkayScript builds the engine, its own
+compiler and the tools. Three read-only reviews covered every area of the feature map; their full notes (with
+file:line for every claim) were working files, summed up here. Line counts are `wc -l` and include comments.
+
+### 23.1 Classes
+
+READY: can be written in compiled OkayScript today. PARTIAL: needs only stages already planned in section 11.
+UNSUPPORTED: needs language features no stage had planned (now planned in 23.4). PLATFORM: needs OS, GPU or vendor
+APIs, so it moves only with C interop (stage 9) and the OS layer, and keeps calling those APIs through it.
+
+| Area | System | Lines | Class | Blocking it most |
+|---|---|---|---|---|
+| 01 | Scenes and Objects, Scene Files, Property Registry | 39,400 | UNSUPPORTED | interfaces with dynamic dispatch, downcasts (63 `dynamic_cast`), closures, heap, `List`/`Map`/`String` |
+| 01 | Core (loop, time, assets, saves, utilities) | 50,200 | UNSUPPORTED | heap, `String`, closures, errors, `std.fs` |
+| 36 | Math | 3,300 | PARTIAL | methods, `std.math` (sqrt, sin...), operator overloading (73 lines), wrapping arithmetic |
+| - | Memory (OkayMemory) | 1,500 | UNSUPPORTED | generics, heap, `thread_local` |
+| - | Jobs (OkayJobs) | 1,500 | UNSUPPORTED | threads, atomics, closures, `thread_local` |
+| 37 | Platform Layer, windowing | 23,300 | PLATFORM | C interop, callbacks (WndProc), dynamic library loading |
+| 08 | Input | 13,900 | UNSUPPORTED | classes, `String`, containers (OS parts PLATFORM) |
+| 17 | Launcher | 42,500 | PLATFORM | everything above plus sockets and processes |
+| 16 | Networking | 18,100 | PLATFORM | sockets through C interop, threads |
+| 39 | OkayGuard | 9,000 | PLATFORM | OS APIs |
+| 39 | okay::crypto | 2,400 | not moved | rule 18: libsodium stays the default |
+| 18 | Export, installer, live updates | 25,200 | PLATFORM | processes, `std.fs`, C interop |
+| 02 | Rendering (world) | 27,700 | UNSUPPORTED | methods, heap, containers, `std.math`, interfaces |
+| 38 | Render backends (GL, D3D11, D3D12, software) | 17,200 | PLATFORM | GL function tables, COM calls, threads, SIMD (software rasterizer) |
+| 03 | Modeling and import (37,000 of it file readers) | 52,600 | UNSUPPORTED | heap, containers, errors, `std.fs`; CRC32/Adler32 inside it are READY |
+| 04 | Characters and cameras | 11,700 | UNSUPPORTED | methods, interfaces, `std.math` |
+| 05 | Animation and IK | 12,100 | UNSUPPORTED | `std.math`, containers; easing and IK maths PARTIAL |
+| 06 | Physics (and ragdolls) | 13,900 | UNSUPPORTED | containers, operator overloading, threads; AABB and ray tests PARTIAL |
+| 07 | Audio | 7,200 | PLATFORM | WASAPI COM, ALSA through `dlopen`, threads; WAV/PCM decoding PARTIAL |
+| 09 | AI and navigation | 7,300 | UNSUPPORTED | generics, heap, closures; grid A* PARTIAL |
+| 10 | Story and cinematics | 4,800 | UNSUPPORTED | `dynamic` values, containers |
+| 11 | Gameplay systems | 9,300 | UNSUPPORTED | methods, containers, interfaces |
+| 15 | Editor | 126,000 | PLATFORM | everything, plus processes, files and OkayUI |
+| 12 | Game UI | 7,900 | PLATFORM | the painter interface and renderer; layout and focus maths PARTIAL |
+| 40 | OkayUI | 62,100 | PLATFORM | GPU back ends; `okayui/soft/` and the layout core PARTIAL |
+| 13 | OkayScript language library (VM, parser) | 5,500 | PARTIAL | heap, enums, `Map`, errors |
+| 13 | Script hosts and the OkayEngine API (VM bindings, C#, Lua, JavaScript) | 61,800 | PLATFORM | the engine API itself, the .NET host |
+| 14 | Visual Scripting | 21,500 | PLATFORM | the engine, `dynamic` values |
+| 41 | okay-build | 9,500 | PARTIAL | processes, directories, threads |
+| 41 | okay-cc | 56,800 | PARTIAL | heap, enums, `Map`, operator overloading (101 lines) |
+| 41 | OkayCodegen | 9,100 | PARTIAL | heap, interfaces (`CallConv`), closures |
+| 41 | okay-ms | 79,600 | PARTIAL | as okay-cc (not checked in depth) |
+| 19 | Test harness | 41 (+ 335,000 lines of tests) | PARTIAL | an assert intrinsic with expression text and position; tests move with the code they test |
+| 13 | The native OkayScript compiler itself | 5,400 + 826 std | PARTIAL | heap, enums, `Map`, `String`, errors, `std.fs`/`std.os`, C interop to the C++ back end until it is ported |
+
+No system is READY as a whole. Small READY or PARTIAL pieces inside them are the first ports (23.3).
+
+### 23.2 What compiled OkayScript lacks, in the order it is built
+
+Merged from the three reviews: priority is how many systems it blocks, then how early it can be built. "Who" is
+the work in progress on 2026-12-02 (agents report into sections 20 to 22).
+
+| # | Capability | Stage | Needed by | Who / state |
+|---|---|---|---|---|
+| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
+| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
+| 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | sqrt with section 21; the rest next |
+| 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
+| 5 | Methods on structs, and field starting values | 4 | all | being built (section 22) |
+| 6 | Enums, enums with data, `match` with coverage check | 4 | all | being built (section 22) |
+| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | being built (section 22) |
+| 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | being built (section 22) |
+| 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | being built (section 22) |
+| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | next |
+| 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
+| 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | after 8 |
+| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
+| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | after 13 |
+| 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
+| 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | after 14 |
+| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
+| 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | after 7 |
+| 19 | Default argument values | new (23.4) | most engine APIs | with 5 |
+| 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | with 2 |
+| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
+| 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
+| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | with 9 |
+| 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
+| 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
+
+### 23.3 First comparative ports
+
+Each is real engine code with an existing C++ test. A port is linked into one test program with the C++ original and
+both are run on the same inputs: same results (bit for bit for integers; for floats bit for bit when the order of
+operations is the same), and the time of each is reported. The engine keeps its C++ copy until the port has matched
+it and the switch is made in the same change that deletes the C++ copy (rules 17, 19c).
+
+| Order | Code | Lines | Needs | C++ test |
+|---|---|---|---|---|
+| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) or PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp` |
+| 2 | CRC32 and Adler32 (`Core/Inflate.hpp:525-556`) | 32 | C interop | `tests/test_brotli.cpp:50-68` |
+| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp` |
+| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208` |
+| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp` |
+| 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp` |
+
+### 23.4 Decisions taken (defaults; the owner can change them)
+
+Features no stage had planned. Picked by rule 1 (safe default, said, carried on):
+
+- **Operator overloading: yes, limited.** Only on value structs, only arithmetic, comparison and indexing operators,
+  each declared as a method with a fixed name; no overloading of `&&`, `||`, `=` or calls. Without it the Math API
+  would change shape (`a.Add(b)`) in 73 engine lines and every caller.
+- **Function overloading: no.** Different names instead, so a call always has one meaning. **Default argument values:
+  yes**, which covers most of today's overloads.
+- **Compile-time choices: `when` blocks on build constants** (`when os == windows { ... }`), checked and evaluated by
+  the compiler; no text preprocessor.
+- **Downcasts:** `x is T` and `x as T` (giving `T?`) on interface values.
+- **Thread-local storage:** a `threadlocal` global, with threads (stage 10).
+- **SIMD:** built-in vector types (`f32x4`, `i32x4`...) with element-wise operators, lowered to SSE2 and NEON, after
+  threads. No copies of C intrinsic names.
+- **Compile-time tables:** functions the compiler can run at compile time, after the optimizer; until then a table is
+  filled once at start.
+
+### 23.5 Side findings
+
+- CRC32 is written at least four times in C++ (`Core/Inflate.hpp:538`, `ImageWrite.cpp:220`,
+  `tests/test_image_hostile.cpp:111`, `shared/OkfDecode.hpp`): a duplicate to merge (rule 19c) before or with its port.
+- UTF-8 decoding exists in `core.okay` (`Utf8Decode`) and in the engine (`utf8::Next`): the port must leave one.
+- In debug builds an unsigned `+ - *` that wraps panics; code that wraps on purpose needs the operations of 23.2 item 4.
+- `BehaviorTree.cpp:1073` uses `std::mutex` in a `.cpp` (rule 21a is about headers; not checked on the Windows build).
+- There is no Vulkan backend (the feature map should not suggest one).
+
+## 25. Stage 11 part A report (2026-12-02): the optimizer
 
 **What changed (all in `tools/okaycodegen/`).** `optimizeModule` (ir/) now calls `opt/`, which has one file per pass and
 an optimization level (0 nothing, 1 the scalar passes, 2 adds inlining and loop-invariant code motion; the one-argument

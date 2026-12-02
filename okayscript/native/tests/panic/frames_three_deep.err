@@ -1,0 +1,5 @@
+panic: index out of bounds (index 7, length 3)
+  at pf1.inner (panic/frames_three_deep.okay:4:13)
+  at pf1.middle (panic/frames_three_deep.okay:8:12)
+  at pf1.outer (panic/frames_three_deep.okay:13:12)
+  at main (panic/frames_three_deep.okay:18:11)

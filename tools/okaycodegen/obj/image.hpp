@@ -63,6 +63,16 @@ struct Image {
     // recorded and the bytes are the same either way.
     bool listing = false;
     std::vector<std::pair<std::size_t, std::string>> notes;
+    // The source position of the code from `addr` on (where `addr` is an offset into `bytes`), one row each time the
+    // position of the IR instruction being selected changes. The selector fills it from Inst::pos (line 0 = unknown, no
+    // row). It does not change the bytes. A front end that wants a trace table or a line table reads it (obj/elf.hpp).
+    struct LineRow {
+        std::size_t addr = 0;
+        int file = -1;
+        int line = 0;
+        int col = 0;
+    };
+    std::vector<LineRow> lines;
 };
 
 // Bytes, little-endian.
@@ -97,14 +107,26 @@ inline bool isMemoryOp(Inst::Op op) {
 // byte, then each instruction goes to `mem(in, localOffset)` if it is a memory instruction (a Local gets the next of
 // `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists. Ends by
 // setting the label "<function>_epilogue" where the target then writes its return sequence.
+// Each instruction with a source position that differs from the last row (or the first one of this function, which
+// starts at byte `start`) adds a row to im.lines: the address-to-line table of panic traces and DWARF .debug_line.
 template <class Homes, class Mem, class Other>
-void selectBlocks(Image& im, const Function& f, const std::vector<int>& localOff, const Homes& homes, Mem mem, Other other) {
+void selectBlocks(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const Homes& homes,
+                  Mem mem, Other other) {
     std::size_t localIndex = 0;
     for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
         const Block& b = f.blocks[bi];
         im.labels[blockLabel(f.name, b.name)] = im.bytes.size();
         for (std::size_t ii = 0; ii < b.code.size(); ++ii) {
             const Inst& in = b.code[ii];
+            if (in.pos.line > 0 && (im.lines.empty() || im.lines.back().addr < start || im.lines.back().file != in.pos.file ||
+                                    im.lines.back().line != in.pos.line || im.lines.back().col != in.pos.col)) {
+                Image::LineRow row;
+                row.addr = im.bytes.size();
+                row.file = in.pos.file;
+                row.line = in.pos.line;
+                row.col = in.pos.col;
+                im.lines.push_back(row);
+            }
             if (isMemoryOp(in.op)) {
                 int off = 0;
                 if (in.op == Inst::Op::Local) off = localOff[localIndex++];
@@ -119,5 +141,29 @@ void selectBlocks(Image& im, const Function& f, const std::vector<int>& localOff
 
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);
+
+// The first step of every executable's start code: false, with "missing main" in `error`, when the code has no main;
+// else the label "_start" at the end of the code so far (its offset in `entry`), the __okay_init_* functions to call
+// before main (in name order) and the __okay_fini_* functions to call after it (in the reverse order).
+bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
+                std::vector<std::string>& finis);
+
+// ---- The trace table (a stack trace with function names and source lines while a program runs; every target)
+// A module global named kTraceGlobal ("__okay_trace": read-only data, 8-byte aligned, with an 8-byte relocation at
+// offset 0 to the symbol "_start") is filled in with the trace table once the code is laid out: the function ranges, the
+// source rows (Image::lines) and the file names, as offsets into the code image, so a program can find the function and
+// the line of a return address. Layout (docs/scripting/okayscript_systems_design.md section 17), all numbers
+// little-endian u32 unless said, all offsets from the start of the table:
+//   0  u64  address of `_start` (the loader's relocation fills it in)
+//   8  "OKTR", 12 u32 version 1, 16 u32 offset of `_start` in the image, 20 u32 function count, 24 u32 row count,
+//   28 u32 file count, 32 u32 functions offset, 36 u32 rows offset, 40 u32 files offset, 44 u32 end of the code
+//   functions: { start, end, name offset, name length } in the order of Image::pubs
+//   rows:      { address, file, line, column } sorted by address
+//   files:     { name offset, name length }, then the bytes of the names
+extern const char* const kTraceGlobal;
+
+// The module's globals with the trace table global (if the module has one) filled in from the code already in `im`:
+// `startOff` is where `_start` is, `codeEnd` where the code ends. Call it after the code and before layoutData.
+Module withTraceTable(const Image& im, const Module& m, std::size_t startOff, std::size_t codeEnd);
 
 }  // namespace okaycodegen

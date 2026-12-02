@@ -369,4 +369,173 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     return o;
 }
 
+// ---- debug information (see elf.hpp)
+
+std::uint64_t executablePayloadAddress() { return kBase + kLoadOff; }
+
+std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
+                                              const std::vector<ElfExtraSection>& extras, Arch arch) {
+    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, arch);
+    if (extras.empty()) return o;
+    StrTab names;
+    std::vector<std::uint32_t> nameAt;
+    for (const ElfExtraSection& e : extras) nameAt.push_back(names.add(e.name));
+    std::uint32_t shstrName = names.add(".shstrtab");
+    std::vector<std::uint64_t> offsets;
+    for (const ElfExtraSection& e : extras) {
+        offsets.push_back(o.size());
+        o.insert(o.end(), e.bytes.begin(), e.bytes.end());
+    }
+    std::uint64_t strOff = o.size();
+    o.insert(o.end(), names.bytes.begin(), names.bytes.end());
+    while (o.size() % 8) o.push_back(0);
+    std::uint64_t shoff = o.size();
+    std::vector<unsigned char> headers;
+    shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    for (std::size_t i = 0; i < extras.size(); ++i)
+        shdr(headers, nameAt[i], 1, 0, offsets[i], extras[i].bytes.size(), 0, 0, 1, 0);  // SHT_PROGBITS, not allocated
+    shdr(headers, shstrName, 3, 0, strOff, names.bytes.size(), 0, 0, 1, 0);              // SHT_STRTAB
+    o.insert(o.end(), headers.begin(), headers.end());
+    put(o, 40, shoff, 8);                // e_shoff
+    put(o, 58, 64, 2);                   // e_shentsize
+    put(o, 60, extras.size() + 2, 2);    // e_shnum
+    put(o, 62, extras.size() + 1, 2);    // e_shstrndx
+    return o;
+}
+
+std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
+                                              const std::vector<std::string>& files, const ExecutableOptions& options) {
+    std::vector<ElfExtraSection> extras;
+    if (options.debugLine && !im.lines.empty()) {
+        ElfExtraSection s;
+        s.name = ".debug_line";
+        s.bytes = writeDebugLine(im.lines, files, codeEnd, executablePayloadAddress());
+        extras.push_back(std::move(s));
+    }
+    return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+}
+
+namespace {
+
+void uleb(std::vector<unsigned char>& o, std::uint64_t v) {
+    do {
+        unsigned char c = v & 0x7f;
+        v >>= 7;
+        if (v) c |= 0x80;
+        o.push_back(c);
+    } while (v);
+}
+
+void sleb(std::vector<unsigned char>& o, std::int64_t v) {
+    bool more = true;
+    while (more) {
+        unsigned char c = v & 0x7f;
+        v >>= 7;  // arithmetic shift
+        if ((v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40))) more = false;
+        else c |= 0x80;
+        o.push_back(c);
+    }
+}
+
+void put32(std::vector<unsigned char>& o, std::size_t at, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) o[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xff);
+}
+
+}  // namespace
+
+std::vector<unsigned char> writeDebugLine(const std::vector<Image::LineRow>& rows, const std::vector<std::string>& files,
+                                          std::size_t codeEnd, std::uint64_t payloadAddress) {
+    std::vector<unsigned char> o;
+    for (int i = 0; i < 4; ++i) o.push_back(0);  // unit_length, filled in at the end
+    o.push_back(5);                              // version
+    o.push_back(0);
+    o.push_back(8);                              // address_size
+    o.push_back(0);                              // segment_selector_size
+    std::size_t headerLengthAt = o.size();
+    for (int i = 0; i < 4; ++i) o.push_back(0);  // header_length, filled in below
+    std::size_t afterHeaderLength = o.size();
+    o.push_back(1);                              // minimum_instruction_length
+    o.push_back(1);                              // maximum_operations_per_instruction
+    o.push_back(1);                              // default_is_stmt
+    const int lineBase = -5, lineRange = 14, opcodeBase = 13;
+    o.push_back(static_cast<unsigned char>(lineBase));
+    o.push_back(static_cast<unsigned char>(lineRange));
+    o.push_back(static_cast<unsigned char>(opcodeBase));
+    // standard_opcode_lengths for opcodes 1..12: copy 0, advance_pc 1, advance_line 1, set_file 1, set_column 1,
+    // negate_stmt 0, set_basic_block 0, const_add_pc 0, fixed_advance_pc 1, prologue_end 0, epilogue_begin 0, set_isa 1
+    static const unsigned char lengths[12] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
+    for (unsigned char n : lengths) o.push_back(n);
+    // directory table: one format (DW_LNCT_path 1, DW_FORM_string 0x08), one directory "."
+    o.push_back(1);
+    uleb(o, 1);
+    uleb(o, 0x08);
+    uleb(o, 1);
+    o.push_back('.');
+    o.push_back(0);
+    // file table: formats (DW_LNCT_path, DW_FORM_string), (DW_LNCT_directory_index 2, DW_FORM_udata 0x0f)
+    o.push_back(2);
+    uleb(o, 1);
+    uleb(o, 0x08);
+    uleb(o, 2);
+    uleb(o, 0x0f);
+    uleb(o, files.size());
+    for (const std::string& f : files) {
+        for (char ch : f) o.push_back(static_cast<unsigned char>(ch));
+        o.push_back(0);
+        uleb(o, 0);
+    }
+    put32(o, headerLengthAt, static_cast<std::uint32_t>(o.size() - afterHeaderLength));
+    // the program
+    std::uint64_t address = 0;
+    std::int64_t line = 1;
+    std::uint64_t file = 1, column = 0;
+    bool first = true;
+    for (const Image::LineRow& r : rows) {
+        std::uint64_t at = payloadAddress + r.addr;
+        if (first) {
+            o.push_back(0);  // DW_LNE_set_address
+            uleb(o, 9);
+            o.push_back(2);
+            for (int i = 0; i < 8; ++i) o.push_back(static_cast<unsigned char>((at >> (8 * i)) & 0xff));
+            address = at;
+            first = false;
+        } else if (at != address) {
+            o.push_back(2);  // DW_LNS_advance_pc
+            uleb(o, at - address);
+            address = at;
+        }
+        if (static_cast<std::uint64_t>(r.file) != file) {
+            o.push_back(4);  // DW_LNS_set_file
+            uleb(o, static_cast<std::uint64_t>(r.file));
+            file = static_cast<std::uint64_t>(r.file);
+        }
+        if (r.line != line) {
+            o.push_back(3);  // DW_LNS_advance_line
+            sleb(o, static_cast<std::int64_t>(r.line) - line);
+            line = r.line;
+        }
+        if (static_cast<std::uint64_t>(r.col) != column) {
+            o.push_back(5);  // DW_LNS_set_column
+            uleb(o, static_cast<std::uint64_t>(r.col));
+            column = static_cast<std::uint64_t>(r.col);
+        }
+        o.push_back(1);  // DW_LNS_copy: append a row
+    }
+    std::uint64_t end = payloadAddress + codeEnd;
+    if (first) {
+        o.push_back(0);
+        uleb(o, 9);
+        o.push_back(2);
+        for (int i = 0; i < 8; ++i) o.push_back(static_cast<unsigned char>((end >> (8 * i)) & 0xff));
+    } else if (end != address) {
+        o.push_back(2);
+        uleb(o, end - address);
+    }
+    o.push_back(0);  // DW_LNE_end_sequence
+    uleb(o, 1);
+    o.push_back(1);
+    put32(o, 0, static_cast<std::uint32_t>(o.size() - 4));
+    return o;
+}
+
 }  // namespace okaycodegen

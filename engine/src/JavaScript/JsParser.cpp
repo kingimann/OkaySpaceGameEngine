@@ -1955,13 +1955,30 @@ struct Parser {
             }
             // a field
             if (accessor || isAsync || isGen) Unexpected("'('");
-            if (m->flags & NF_Computed) FailAt(kt, "computed class field names are not supported yet");
+            // A computed key ([expr] = value) is evaluated once, when the class is defined, in order with the other
+            // members (15.7.10 ClassFieldDefinitionEvaluation step 1); a hidden binding of the class scope keeps it for
+            // the field initializer. The member list gets a marker (op 3) where the key is evaluated.
+            std::u16string keyHidden;
+            if (m->flags & NF_Computed) {
+                keyHidden = u" key" + Utf8To16(std::to_string(ci->fieldKeys.size()));
+                ci->fieldKeys.push_back(keyHidden);
+                m->op = 3;
+                n->list.push_back(m);
+            }
             if (isCtorName) FailAt(kt, "a class field can not be named 'constructor'");
             if (isStatic && Eq(m->str, "prototype")) FailAt(kt, "a class can not have a static member named 'prototype'");
             if (isStatic) StaticInit(ci, kt);
             FuncInfo* init = FieldInit(isStatic ? ci->staticFields : ci->instFields, kt);
             Node* f = ast.NewNode(NK::ClassField, kt.line, kt.col);
             f->str = m->str;
+            if (!keyHidden.empty()) {
+                f->flags |= NF_Computed;
+                f->c = ast.NewNode(NK::Ident, kt.line, kt.col);
+                f->c->str = keyHidden;
+                PushFunc(init);
+                Ref(keyHidden);
+                PopFunc();
+            }
             if (m->flags & NF_Private) {
                 f->flags |= NF_Private;
                 DeclarePrivate(ci, f->str, PK_Field | (isStatic ? PK_Static : 0), kt);
@@ -1977,7 +1994,7 @@ struct Parser {
                 CheckCover();
                 cover.swap(savedCover);
                 PopFunc();
-                if (f->a->k == NK::Func || f->a->k == NK::Class) NameAnon(f->a, f->str);
+                if (keyHidden.empty() && (f->a->k == NK::Func || f->a->k == NK::Class)) NameAnon(f->a, f->str);
             }
             init->body->list.push_back(f);
             Semicolon();

@@ -1,0 +1,33 @@
+module lib
+
+public struct Vec {
+    f32 x
+    f32 y
+}
+
+public str first(str s) {
+    return s[0..s.find(" ") as u64]
+}
+
+public char upper(char c) {
+    if (c >= 'a' && c <= 'z') {
+        return ((c as u32) - 32) as char
+    }
+    return c
+}
+
+public f32 avg(f32 a, f32 b) {
+    return (a + b) / 2.0
+}
+
+public Vec make(f32 x, f32 y) {
+    return Vec { x = x, y = y }
+}
+
+public u64 length_of(str s) {
+    return s.length
+}
+
+public bool starts_with_h(str s) {
+    return s.startsWith("h")
+}

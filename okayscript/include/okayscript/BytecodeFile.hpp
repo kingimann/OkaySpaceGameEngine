@@ -26,7 +26,7 @@ constexpr std::uint16_t kBytecodeFormatMajor = 1;
 constexpr std::uint16_t kBytecodeFormatMinor = 0;
 /// The language the chunks were compiled for (instruction meanings, operand rules). A different one is refused: the
 /// file must be compiled again from its source.
-constexpr std::uint16_t kBytecodeLanguageVersion = 1;
+constexpr std::uint16_t kBytecodeLanguageVersion = 2;   // 2: ~ << >> and `is` (2026-11-30)
 constexpr std::size_t kBytecodeHeaderSize = 32;
 
 /// A bytecode file could not be read: damaged, cut short, from another version, or refused by the verifier.

@@ -39,7 +39,7 @@ fs::path MakeProject(const std::string& name, bool failingScript) {
     if (failingScript) {
         okay::GameObject* go = ed.CreateEmpty("Broken Script");
         auto* sc = go->AddComponent<okay::ScriptComponent>("okayscript");
-        sc->LoadSource("var n = 0\nfunction update(dt) {\n  n = n + 1\n  no_such_function(n)\n}\n");
+        sc->LoadSource("var n = 0\nfunction on_update(dt) {\n  n = n + 1\n  no_such_function(n)\n}\n");
         CHECK(ed.Save(made.scene));
     }
     return fs::path(made.root);

@@ -1,6 +1,6 @@
 export default class E {
     n = 0;
-    Update(dt) {
+    onUpdate(dt) {
         this.n++;
         if (this.n === 2) {
             const missing = undefined;

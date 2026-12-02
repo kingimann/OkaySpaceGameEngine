@@ -1,0 +1,18 @@
+module float_basic
+
+void main() {
+    f64 a = 1.5
+    f64 b = 2.25
+    print(a + b)
+    print(a - b)
+    print(a * b)
+    print(b / a)
+    print(-a)
+    f32 c = 0.5
+    print(c)
+    print(c + c)
+    var d = 10.0
+    print(d)
+    var e = 7
+    print(e)
+}

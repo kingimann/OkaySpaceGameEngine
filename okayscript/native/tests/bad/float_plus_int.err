@@ -1,0 +1,1 @@
+bad/float_plus_int.okay:6:13: error OS2012: `+` mixes f64 and i32: convert one side with `as`

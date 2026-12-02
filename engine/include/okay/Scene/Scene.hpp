@@ -400,6 +400,9 @@ public:
     /// Time-based callbacks (Invoke / InvokeRepeating / Tween), ticked each
     /// frame during Update.
     Scheduler& scheduler() { return m_scheduler; }
+    /// The script API's key-value store for this scene (Okay.Store, okay/Scripting/OkayApi.hpp). Opaque here; it dies
+    /// with the scene.
+    std::shared_ptr<void>& ScriptStoreSlot() { return m_scriptStore; }
     /// Running tweens (DOTween-style animations), ticked each frame during Update
     /// and killed with the objects they animate.
     TweenManager& tweens() { return m_tweens; }
@@ -717,6 +720,7 @@ private:
 
     std::string m_name;
     Scheduler   m_scheduler;
+    std::shared_ptr<void> m_scriptStore;   // Okay.Store (see ScriptStoreSlot)
     TweenManager m_tweens;
     Physics2D   m_physics;
     Physics3D   m_physics3d;

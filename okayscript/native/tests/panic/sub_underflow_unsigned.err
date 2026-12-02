@@ -1,2 +1,2 @@
 panic: integer overflow in u8 subtraction
-  at panic/sub_underflow_unsigned.okay:6:13
+  at main (panic/sub_underflow_unsigned.okay:6:13)

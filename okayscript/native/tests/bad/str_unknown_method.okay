@@ -1,0 +1,6 @@
+module b20
+
+void main() {
+    str s = "abc"
+    print(s.size())
+}

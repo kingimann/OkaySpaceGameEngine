@@ -157,7 +157,7 @@ int main() {
         std::string err;
         CHECK(sc->LoadSource(R"(
             var bad = 0; var good = 0;
-            function start() { bad = save_game("../../pwned"); good = save_game("slot_a"); }
+            function on_start() { bad = save_game("../../pwned"); good = save_game("slot_a"); }
         )", &err));
         scene.Start();
         scene.Update(0.016f);
@@ -175,7 +175,7 @@ int main() {
             Scene sc("L");
             auto* c = sc.CreateGameObject("o")->AddComponent<ScriptComponent>("okayscript");
             std::string e;
-            if (!c->LoadSource("function start() { " + call + "; }", &e)) return true;   // treat as a failure
+            if (!c->LoadSource("function on_start() { " + call + "; }", &e)) return true;   // treat as a failure
             sc.Start();
             for (int i = 0; i < 4; ++i) sc.Update(1.0f / 60.0f);
             return sc.Find("OUTSIDE") != nullptr;
@@ -184,7 +184,7 @@ int main() {
         CHECK(!loads(R"(load_scene("../outside.okayscene"))"));
         CHECK(!loads(R"(load_scene_name("../outside.okayscene"))"));
         CHECK(!loads("load_scene_name(\"" + abs + "\")"));
-        CHECK(!loads(R"(SceneManager.LoadScene("../outside.okayscene"))"));
+        CHECK(!loads(R"(Okay.Scenes.load("../outside.okayscene"))"));
         CHECK(!loads(R"(load_scene_additive("../outside.okayscene"))"));
         // A scene inside the game still loads by path.
         SceneSerializer::SaveToFile(m, (root / "game" / "inside.okayscene").string());

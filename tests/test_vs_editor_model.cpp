@@ -642,7 +642,7 @@ int main() {
             const bool gated = std::strtod(seconds, nullptr) > 0.0;
             if (gated) {
                 CHECK(code.find("_vs_timer_") != std::string::npos);
-                CHECK(code.find("Time.deltaTime") != std::string::npos);
+                CHECK(code.find("Okay.Time.delta()") != std::string::npos);
                 CHECK(code.find("* 4") != std::string::npos);
             } else {
                 CHECK(code.find("if (_vs_timer_") == std::string::npos);

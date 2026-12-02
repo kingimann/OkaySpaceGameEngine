@@ -1,0 +1,1 @@
+bad/char_surrogate_literal.okay:4:14: error OS1001: `\u{D800}` is not a valid character

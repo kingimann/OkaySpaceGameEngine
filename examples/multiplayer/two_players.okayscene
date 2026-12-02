@@ -55,7 +55,7 @@ gameobject 5 "Ball"
   material 0 0 0 0 16 0 "" 1 1
   netsync 0 1 1 ""
   script "okayscript" "var t = 0;
-function update(dt) {
+function on_update(dt) {
   if (net.is_host()) { t = t + dt; set_pos3(cos(t) * 4, 0, sin(t) * 4); }
 }
 " "" 0
@@ -67,11 +67,11 @@ gameobject 6 "Game"
   transform 0 0 0 0 0 0 1 1 1 1
   script "okayscript" "// Press Play in two copies of the game on one PC: the first hosts, the second joins.
 // Move with WASD; press Space to wave to everyone.
-function start() { net.on(\"wave\", \"on_wave\"); }
+function on_start() { net.on(\"wave\", \"on_wave\"); }
 function on_player_joined(id, name) { print(name + \" joined: \" + net.player_count() + \" players\"); }
 function on_player_left(id) { print(\"player \" + id + \" left\"); }
 function on_wave(data, from) { print(\"player \" + from + \" waved\"); }
-function update(dt) {
+function on_update(dt) {
   if (key_down(\"space\")) { net.send(\"wave\", \"\"); }
   if (net.error() != \"\" && timer(\"err\", 5)) { print(net.error()); }
 }

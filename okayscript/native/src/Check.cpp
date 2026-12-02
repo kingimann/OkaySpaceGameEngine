@@ -5,6 +5,11 @@
 
 #include "Diag.hpp"
 
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <set>
 #include <utility>
 
@@ -52,14 +57,17 @@ void StartPos(const Expr& e, int& line, int& col) {
     Fail(code, line, col, msg);
 }
 
-// Linux x86-64 system call numbers std.arch.linux_x64 names (the kernel's documented x86-64 system call table).
+// Linux x86-64 system call numbers std.arch.linux_x64 names (Target.cpp, OsCalls: the one table, with the other
+// targets' calls beside them).
 const std::map<std::string, int>& SyscallNumbers() {
-    static const std::map<std::string, int> n = {{"READ", 0},    {"WRITE", 1},   {"OPEN", 2},       {"CLOSE", 3},
-                                                 {"WRITEV", 20},  {"GETPID", 39}, {"EXIT", 60},     {"EXIT_GROUP", 231}};
+    static const std::map<std::string, int> n = [] {
+        std::map<std::string, int> m;
+        for (const OsCall& c : OsCalls()) m[c.name] = c.x64;
+        return m;
+    }();
     return n;
 }
 
-const char* kArchModule = "std.arch.linux_x64";
 
 struct ModScope {
     std::string name;
@@ -76,7 +84,7 @@ constexpr long long kMaxArrayBytes = 1 << 20;
 
 class Checker {
 public:
-    explicit Checker(Program& p) : P(p) {
+    Checker(Program& p, native::Target t) : P(p), target(t) {
         i8 = Int("i8", 1, true);
         i16 = Int("i16", 2, true);
         i32 = Int("i32", 4, true);
@@ -88,6 +96,9 @@ public:
         boolT = Make(Type::Kind::Bool, "bool", 1, 1);
         strT = Make(Type::Kind::Str, "str", 16, 8);
         voidT = Make(Type::Kind::Void, "void", 0, 1);
+        f32T = Make(Type::Kind::Float, "f32", 4, 4);
+        f64T = Make(Type::Kind::Float, "f64", 8, 8);
+        charT = Make(Type::Kind::Char, "char", 4, 4);
     }
 
     void Run() {
@@ -103,13 +114,19 @@ public:
             InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
         // The prelude's print helpers and the panic function.
-        ModScope& core = mods.back();
-        for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite"}) {
+        ModScope& core = mods[1];
+        for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
+                              "PrintF32", "PrintChar"}) {
             auto it = core.funcs.find(n);
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
             printFn[n] = it->second;
         }
         P.panicFn = printFn["PanicSite"];
+        for (const char* n : {"StrEq", "StrFind", "StrStarts", "StrEnds", "Utf8Decode"}) {
+            auto it = core.funcs.find(n);
+            if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
+            P.preludeFn[n] = it->second;
+        }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
         for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Body(P.funcs[i]); });
@@ -137,7 +154,8 @@ private:
     }
 
     Program& P;
-    const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT;
+    native::Target target;  // the machine the program is for (Target.hpp)
+    const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT, *f32T, *f64T, *charT;
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
@@ -248,6 +266,9 @@ private:
             }
             FailAt("OS2020", e, "`" + e.text + "` is not a constant: an array size is known while compiling");
         }
+        case ExprKind::Field:
+            if (const ConstInfo* q = QualConst(e, true)) return q->value;
+            break;
         case ExprKind::Unary:
             if (e.op == "-") return -SizeConst(*e.kids[0], ms);
             break;
@@ -296,7 +317,8 @@ private:
         }
         static const std::map<std::string, std::string> alias = {
             {"isize", "i64"}, {"usize", "u64"}, {"int", "i32"},    {"long", "i64"},  {"short", "i16"},
-            {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"}};
+            {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"},
+            {"float", "f32"}, {"double", "f64"}};
         std::string n = r.name;
         auto a = alias.find(n);
         if (a != alias.end()) n = a->second;
@@ -310,25 +332,30 @@ private:
         if (n == "u64") return u64;
         if (n == "bool") return boolT;
         if (n == "str") return strT;
-        if (n == "f32" || n == "f64" || n == "float" || n == "double" || n == "char")
-            Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 3)");
+        if (n == "f32") return f32T;
+        if (n == "f64") return f64T;
+        if (n == "char") return charT;
         if (n == "String" || n == "string")
             Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 5)");
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
-        auto s = ms.structs.find(n);
-        if (s != ms.structs.end()) return P.structs[static_cast<std::size_t>(s->second)].type;
+        if (const StructInfo* si = FindStruct(n, ms, r.line, r.col)) return si->type;
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
     }
 
     // ---- declarations
     void Declare(ModScope& ms, const ModuleFile& file) {
         for (const ImportDecl& im : file.imports) {
-            if (im.path != kArchModule)
-                Fail("OS2011", im.line, im.col,
-                     "importing `" + im.path + "` is not in the language yet (stage 3); stage 2 has " + kArchModule);
             std::string alias = im.alias;
             if (alias.empty()) alias = im.path.substr(im.path.rfind('.') + 1);
+            if (ms.imports.count(alias))
+                Fail("OS2004", im.line, im.col, "the name `" + alias + "` is already used by another import");
+            if (im.path != kArchModule) {
+                bool known = false;
+                for (const ModScope& other : mods)
+                    if (other.name == im.path) known = true;
+                if (!known) Fail("OS2027", im.line, im.col, "cannot find module `" + im.path + "`");
+            }
             ms.imports[alias] = im.path;
         }
         for (const StructDecl& sd : file.structs) {
@@ -450,8 +477,8 @@ private:
     void ComputeConst(ConstInfo& c, const TypeRef* declType, Expr& init) {
         if (declType) {
             const Type* t = Resolve(*declType, *mod);
-            if (!t->IsInt() && t != boolT)
-                Fail("OS2002", declType->line, declType->col, "a constant is a whole number or a bool, not " + t->name);
+            if (!IsConstType(t))
+                Fail("OS2002", declType->line, declType->col, "a constant is a number, a bool or a char, not " + t->name);
             Require(init, Check(init, t), t);
             c.type = t;
         } else if (IsLiteralConst(init)) {
@@ -459,13 +486,22 @@ private:
             c.value = Eval(init, i64);
             c.type = i32;
             return;
+        } else if (IsFloatLiteralConst(init)) {
+            c.untyped = true;
+            c.isFloat = true;
+            c.fvalue = EvalFloat(init, f64T);
+            c.value = init.value;
+            c.type = f64T;
+            return;
         } else {
             c.type = Check(init, nullptr);
-            if (!c.type->IsInt() && c.type != boolT)
-                FailAt("OS2002", init, "a constant is a whole number or a bool, not " + c.type->name);
+            if (!IsConstType(c.type))
+                FailAt("OS2002", init, "a constant is a number, a bool or a char, not " + c.type->name);
         }
         if (!init.isConst) FailAt("OS2020", init, "`" + c.name + "` needs a value known while compiling");
         c.value = init.value;
+        c.fvalue = init.fvalue;
+        c.isFloat = c.type->IsFloat();
     }
 
     void EnsureGlobal(int idx) {
@@ -502,7 +538,7 @@ private:
 
     // A module variable's starting value as bytes: numbers, bools, strs, and structs and arrays of them.
     void Flatten(Expr& e, const Type* t, int off, std::vector<InitItem>& out) {
-        if (t->IsInt() || t == boolT) {
+        if (t->IsInt() || t == boolT || t->IsFloat() || t->IsChar()) {
             if (!e.isConst) FailAt("OS2020", e, "a module variable starts with a value known while compiling");
             out.push_back(InitItem{off, t->size, e.value, false, ""});
             return;
@@ -524,6 +560,83 @@ private:
             return;
         }
         FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, or a struct or array of them");
+    }
+
+    // ---- names of other modules (`lib.add`, `lib.Point`, `lib.LIMIT`): an import's name, a dot, and a public name
+    bool IsModuleAlias(const Expr& base) const {
+        return base.kind == ExprKind::Name && IsImportAlias(base.text) && mod->imports.at(base.text) != kArchModule;
+    }
+    static void NeedPublic(bool isPublic, const std::string& name, const ModScope& owner, int line, int col) {
+        if (!isPublic)
+            Fail("OS2030", line, col,
+                 "`" + name + "` is private to module `" + owner.name + "`: add `public` to use it from another module");
+    }
+    // The constant `alias.name` names, or null when it is not one.
+    const ConstInfo* QualConst(const Expr& e, bool checkPublic) {
+        if (e.kind != ExprKind::Field || e.kids.empty() || !IsModuleAlias(*e.kids[0])) return nullptr;
+        ModScope& t = ScopeOf(mod->imports.at(e.kids[0]->text));
+        auto it = t.consts.find(e.text);
+        if (it == t.consts.end()) return nullptr;
+        if (checkPublic) NeedPublic(P.consts[static_cast<std::size_t>(it->second)].decl->isPublic, e.text, t, e.line, e.col);
+        EnsureConst(it->second);
+        return &P.consts[static_cast<std::size_t>(it->second)];
+    }
+    // `alias.name` as a value: a constant or a variable of the module `alias` names. The node becomes a Name that is
+    // looked up there (e.qual).
+    void ResolveQualified(Expr& e) {
+        const std::string alias = e.kids[0]->text;
+        const std::string path = mod->imports.at(alias);
+        ModScope& t = ScopeOf(path);
+        const std::string& n = e.text;
+        auto c = t.consts.find(n);
+        auto g = t.globals.find(n);
+        if (c != t.consts.end()) {
+            NeedPublic(P.consts[static_cast<std::size_t>(c->second)].decl->isPublic, n, t, e.line, e.col);
+        } else if (g != t.globals.end()) {
+            NeedPublic(P.globals[static_cast<std::size_t>(g->second)].decl->isPublic, n, t, e.line, e.col);
+        } else if (t.funcs.count(n)) {
+            Fail("OS2011", e.line, e.col, "function values are not in the language yet (stage 4)");
+        } else if (t.structs.count(n)) {
+            Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is a type, not a value");
+        } else {
+            Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is not in " + path);
+        }
+        e.kind = ExprKind::Name;
+        e.qual = t.name;
+        e.kids.clear();
+    }
+    const Type* QualifiedName(Expr& e) {
+        ModScope& t = ScopeOf(e.qual);
+        auto c = t.consts.find(e.text);
+        if (c != t.consts.end()) {
+            EnsureConst(c->second);
+            const ConstInfo& ci = P.consts[static_cast<std::size_t>(c->second)];
+            e.isConst = true;
+            e.value = ci.value;
+            e.fvalue = ci.fvalue;
+            return ci.type;
+        }
+        auto g = t.globals.find(e.text);
+        EnsureGlobal(g->second);
+        e.global = g->second;
+        return P.globals[static_cast<std::size_t>(g->second)].type;
+    }
+    // The struct a (maybe qualified) type name stands for, or null.
+    const StructInfo* FindStruct(const std::string& name, const ModScope& ms, int line, int col) {
+        std::size_t dot = name.rfind('.');
+        const ModScope* owner = &ms;
+        std::string plain = name;
+        if (dot != std::string::npos) {
+            auto imp = ms.imports.find(name.substr(0, dot));
+            if (imp == ms.imports.end() || imp->second == kArchModule) return nullptr;
+            owner = &ScopeOf(imp->second);
+            plain = name.substr(dot + 1);
+        }
+        auto s = owner->structs.find(plain);
+        if (s == owner->structs.end()) return nullptr;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(s->second)];
+        if (owner != &ms) NeedPublic(si.decl->isPublic, plain, *owner, line, col);
+        return &si;
     }
 
     ModScope& ScopeOf(const std::string& module) {
@@ -717,9 +830,10 @@ private:
                     const Type* rt = Check(*s.expr, nullptr);
                     if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
                 } else {
-                    if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
+                    bool floatOk = t->IsFloat() && op != "%" && op != "&" && op != "|" && op != "^";
+                    if (!t->IsInt() && !floatOk) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
                     Require(*s.expr, Check(*s.expr, t), t);
-                    if ((op == "/" || op == "%") && s.expr->isConst && s.expr->value == 0)
+                    if ((op == "/" || op == "%") && t->IsInt() && s.expr->isConst && s.expr->value == 0)
                         FailAt("OS2015", *s.expr, "division by zero");
                 }
             }
@@ -774,8 +888,8 @@ private:
         }
         case StmtKind::ForEach: {
             const Type* ct = Check(*s.expr, nullptr);
-            if (ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array or a slice, found " + ct->name);
+            if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a str, found " + ct->name);
             scopes.emplace_back();
             if (!s.idxName.empty()) {
                 CheckNewName(s.idxName, s.idxLine, s.idxCol);
@@ -786,7 +900,7 @@ private:
             if (s.name == s.idxName)
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
-            s.var = NewVar(s.name, ct->elem, s.nameLine, true);
+            s.var = NewVar(s.name, ct == strT ? charT : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
             MarkSet(s.var);
             Flow before = flow;
             loops.emplace_back();
@@ -817,7 +931,8 @@ private:
         }
         case StmtKind::Switch: {
             const Type* st = Check(*s.expr, nullptr);
-            if (!st->IsInt()) FailAt("OS2012", *s.expr, "`switch` needs an integer, found " + st->name);
+            if (!st->IsInt() && !st->IsChar())
+                FailAt("OS2012", *s.expr, "`switch` needs an integer or a char, found " + st->name);
             Flow before = flow;
             std::vector<Flow> ends;
             std::map<std::string, int> seen;
@@ -877,6 +992,12 @@ private:
     // The left side of an assignment: a variable (not a parameter, a `foreach` item or a constant), a field or an array
     // element of one, *p, p[i], or an element of a slice.
     const Type* Target(Expr& e, bool plain) {
+        if (e.kind == ExprKind::Field && IsModuleAlias(*e.kids[0])) ResolveQualified(e);
+        if (e.kind == ExprKind::Name && !e.qual.empty()) {
+            if (ScopeOf(e.qual).consts.count(e.text))
+                FailAt("OS2022", e, "`" + e.text + "` is a constant: it cannot be changed");
+            return Check(e, nullptr);
+        }
         if (e.kind == ExprKind::Name) {
             int raw = Lookup(e.text);
             if (raw <= -2 || (raw == -1 && mod->consts.count(e.text)))
@@ -894,6 +1015,7 @@ private:
         if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*")))
             FailAt("OS2019", e, "this cannot be assigned to");
         const Type* t = Check(e, nullptr);
+        if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a str cannot be changed: it is read-only");
         const Expr* root = &e;
         for (;;) {
             if (root->kind == ExprKind::Field) {
@@ -922,11 +1044,44 @@ private:
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
         if (from->IsInt() && to->IsInt() && from->isSigned == to->isSigned && from->size <= to->size) return;
+        if (from == f32T && to == f64T) {  // f32 widens to f64 (exactly); an integer never turns into a float without `as`
+            if (e.isConst) {
+                e.ty = f64T;
+                e.value = static_cast<__int128>(BitsOf(e.fvalue, f64T));
+            } else {
+                e.convTo = f64T;
+            }
+            return;
+        }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
             e.toSlice = true;
             return;
         }
         FailAt("OS2002", e, "expected " + to->name + ", found " + from->name);
+    }
+
+    // On linux-arm64 and windows-x64 a system call is turned into the target's own (Target.hpp): its number must be
+    // known while compiling and the call must exist there.
+    void TargetSyscall(const Expr& number, const std::string& callee) {
+        const std::string tn = TargetName(target);
+        if (!number.isConst)
+            FailAt("OS2031", number,
+                   "on target " + tn + " the system call number of `" + callee +
+                       "` must be known while compiling (a constant of " + kArchModule +
+                       "): the compiler turns it into the target's own call");
+        const OsCall* c = FindOsCall(static_cast<long long>(number.value));
+        if (!c)
+            FailAt("OS2031", number,
+                   "system call " + Dec(number.value) + " is not one of the calls " + kArchModule +
+                       " names, so target " + tn + " has no call to turn it into");
+        if (target == native::Target::LinuxArm64 && c->arm64 < 0)
+            FailAt("OS2031", number,
+                   "system call " + std::string(c->name) + " does not exist on target " + tn + " (" + c->noArm64 + ")");
+        if (target == native::Target::WindowsX64 && !c->windows)
+            FailAt("OS2031", number,
+                   "system call " + std::string(c->name) + " is not done yet on target " + tn +
+                       " (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT and " +
+                       "EXIT_GROUP through kernel32)");
     }
 
     // ---- constants
@@ -937,7 +1092,11 @@ private:
     // Whole-number literal arithmetic: typed as a whole by the context (design note 2.4).
     // A `const` written without a type is a whole number like a literal (its use gives it a type).
     const ConstInfo* UntypedConst(const Expr& e) {
-        if (e.kind != ExprKind::Name) return nullptr;
+        if (e.kind == ExprKind::Field) {
+            const ConstInfo* q = QualConst(e, false);
+            return q && q->untyped ? q : nullptr;
+        }
+        if (e.kind != ExprKind::Name || !e.qual.empty()) return nullptr;
         int raw = Lookup(e.text);
         if (raw <= -2) {
             const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - raw)];
@@ -950,17 +1109,141 @@ private:
         const ConstInfo& c = P.consts[static_cast<std::size_t>(it->second)];
         return c.untyped ? &c : nullptr;
     }
+    // `const N = 0.5`: an untyped constant that is a float
+    const ConstInfo* UntypedFloatConst(const Expr& e) {
+        const ConstInfo* c = UntypedConst(e);
+        return c && c->isFloat ? c : nullptr;
+    }
     bool IsLiteralConst(const Expr& e) {
         switch (e.kind) {
         case ExprKind::Int: return true;
-        case ExprKind::Name: return UntypedConst(e) != nullptr;
+        case ExprKind::Name:
+        case ExprKind::Field: {
+            const ConstInfo* c = UntypedConst(e);
+            if (e.kind == ExprKind::Field && !c) return IsArchConstant(e);
+            return c && !c->isFloat;
+        }
         case ExprKind::Unary: return e.op == "-" && IsLiteralConst(*e.kids[0]);
         case ExprKind::Binary:
             return e.op != "&&" && e.op != "||" && e.op != "==" && e.op != "!=" && e.op != "<" && e.op != "<=" &&
                    e.op != ">" && e.op != ">=" && IsLiteralConst(*e.kids[0]) && IsLiteralConst(*e.kids[1]);
-        case ExprKind::Field: return IsArchConstant(e);
         default: return false;
         }
+    }
+    // A float literal, an untyped float constant, or arithmetic on those and whole-number literals (`-1.0 / 0.0`): its
+    // type comes from where it is used, f64 when nothing says (design note 17).
+    bool IsFloatLiteralConst(const Expr& e) {
+        switch (e.kind) {
+        case ExprKind::Float: return true;
+        case ExprKind::Name:
+        case ExprKind::Field: return UntypedFloatConst(e) != nullptr;
+        case ExprKind::Unary: return e.op == "-" && IsFloatLiteralConst(*e.kids[0]);
+        case ExprKind::Binary: {
+            if (e.op != "+" && e.op != "-" && e.op != "*" && e.op != "/") return false;
+            const Expr& l = *e.kids[0];
+            const Expr& r = *e.kids[1];
+            bool lf = IsFloatLiteralConst(l), rf = IsFloatLiteralConst(r);
+            return (lf || rf) && (lf || IsLiteralConst(l)) && (rf || IsLiteralConst(r));
+        }
+        default: return false;
+        }
+    }
+    bool IsAnyLiteral(const Expr& e) { return IsLiteralConst(e) || IsFloatLiteralConst(e); }
+    bool IsConstType(const Type* t) const { return t->IsInt() || t == boolT || t->IsFloat() || t->IsChar(); }
+
+    // ---- float constants. A float is held as its IEEE 754 bits; arithmetic on constants is done at the type's own
+    // precision (f32 results are rounded to f32 after each step), and an overflow gives inf like the hardware does.
+    static std::uint64_t BitsOf(double v, const Type* t) {
+        if (t->size == 4) {
+            float f = ToF32(v);
+            std::uint32_t b = 0;
+            std::memcpy(&b, &f, 4);
+            return b;
+        }
+        std::uint64_t b = 0;
+        std::memcpy(&b, &v, 8);
+        return b;
+    }
+    // Round a double to f32 the way the CPU does (values past the largest f32 and its half step become inf).
+    static float ToF32(double d) {
+        if (std::isnan(d)) return std::nanf("");
+        double a = std::fabs(d);
+        if (a >= 3.4028235677973366e38) return d < 0 ? -HUGE_VALF : HUGE_VALF;
+        return static_cast<float>(d);
+    }
+    static double RoundTo(double v, const Type* t) { return t->size == 4 ? static_cast<double>(ToF32(v)) : v; }
+    static double FloatOp(const std::string& op, double a, double b, const Type* t) {
+        if (t->size == 4) {
+            float x = ToF32(a), y = ToF32(b);
+            float r = op == "+" ? x + y : op == "-" ? x - y : op == "*" ? x * y : x / y;
+            return static_cast<double>(r);
+        }
+        return op == "+" ? a + b : op == "-" ? a - b : op == "*" ? a * b : a / b;
+    }
+    // `float as integer`: toward zero, clamped to the integer's range, nan gives 0 (design note 17).
+    static i128 FloatToInt(double d, const Type* t) {
+        if (std::isnan(d)) return 0;
+        int bits = t->size * 8;
+        i128 lo = t->isSigned ? -(static_cast<i128>(1) << (bits - 1)) : 0;
+        i128 hi = t->isSigned ? (static_cast<i128>(1) << (bits - 1)) - 1 : (static_cast<i128>(1) << bits) - 1;
+        if (d <= static_cast<double>(lo)) return lo;
+        if (d >= static_cast<double>(hi)) return hi;
+        return static_cast<i128>(d);
+    }
+    static double IntToFloat(i128 v, const Type* t) {
+        if (t->size == 4) return static_cast<double>(static_cast<float>(v));
+        return static_cast<double>(v);
+    }
+    static bool ValidChar(i128 v) { return v >= 0 && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF); }
+
+    void SetFloat(Expr& e, const Type* t, double v) {
+        e.ty = t;
+        e.isConst = true;
+        e.fvalue = v;
+        e.value = static_cast<i128>(BitsOf(v, t));
+    }
+    double ParseFloat(const Expr& e, const Type* t) {
+        double v;
+        if (t->size == 4) {
+            float f = std::strtof(e.text.c_str(), nullptr);
+            if (std::isinf(f)) FailAt("OS2003", e, e.text + " does not fit in f32");
+            v = f;
+        } else {
+            v = std::strtod(e.text.c_str(), nullptr);
+            if (std::isinf(v)) FailAt("OS2003", e, e.text + " does not fit in f64");
+        }
+        return v;
+    }
+    // The value of a float-literal expression as type `t`; marks every node of it as a constant of that type.
+    double EvalFloat(Expr& e, const Type* t) {
+        double v = 0;
+        if (IsLiteralConst(e)) {
+            i128 iv = Eval(e, i64);
+            v = IntToFloat(iv, t);
+            if (static_cast<i128>(v) != iv)
+                FailAt("OS2003", e, Dec(iv) + " cannot be held exactly by " + t->name);
+            SetFloat(e, t, v);
+            return v;
+        }
+        switch (e.kind) {
+        case ExprKind::Float: v = ParseFloat(e, t); break;
+        case ExprKind::Name: v = RoundTo(UntypedConst(e)->fvalue, t); break;
+        case ExprKind::Field: v = RoundTo(QualConst(e, true)->fvalue, t); break;
+        case ExprKind::Unary: v = -EvalFloat(*e.kids[0], t); break;
+        case ExprKind::Binary: {
+            double a = EvalFloat(*e.kids[0], t);
+            double b = EvalFloat(*e.kids[1], t);
+            v = FloatOp(e.op, a, b, t);
+            break;
+        }
+        default: break;
+        }
+        SetFloat(e, t, v);
+        return v;
+    }
+    const Type* FloatConstAt(Expr& e, const Type* t) {
+        EvalFloat(e, t);
+        return t;
     }
     static bool Fits(i128 v, const Type* t) {
         int bits = t->size * 8;
@@ -983,7 +1266,7 @@ private:
             }
             break;
         }
-        case ExprKind::Field: v = SyscallNumbers().at(e.text); break;
+        case ExprKind::Field: v = IsArchConstant(e) ? SyscallNumbers().at(e.text) : QualConst(e, true)->value; break;
         case ExprKind::Name: v = UntypedConst(e)->value; break;
         case ExprKind::Unary: v = -Eval(*e.kids[0], t); break;
         case ExprKind::Binary: {
@@ -1018,7 +1301,11 @@ private:
 
     // ---- expressions
     const Type* Check(Expr& e, const Type* want) {
-        if (IsLiteralConst(e)) return ConstAt(e, want && want->IsInt() ? want : i32);
+        if (IsLiteralConst(e)) {
+            if (want && want->IsFloat()) return FloatConstAt(e, want);
+            return ConstAt(e, want && want->IsInt() ? want : i32);
+        }
+        if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
         const Type* t = CheckInner(e, want);
         e.ty = t;
         Fold(e);
@@ -1038,16 +1325,17 @@ private:
     // A result that does not fit its type is a mistake now, not a wrap at run time.
     void Fold(Expr& e) {
         if (e.isConst) return;
+        if (FoldFloat(e)) return;
         if (e.kind == ExprKind::Unary && (e.op == "-" || e.op == "!") && e.kids[0]->isConst) {
             i128 v = e.op == "-" ? -e.kids[0]->value : (e.kids[0]->value ? 0 : 1);
             if (e.op == "-" && !Fits(v, e.ty)) FailAt("OS2003", e, Dec(v) + " does not fit in " + e.ty->name);
             e.isConst = true;
             e.value = v;
-        } else if (e.kind == ExprKind::Cast && e.kids[0]->isConst && e.ty->IsInt()) {
+        } else if (e.kind == ExprKind::Cast && e.kids[0]->isConst && e.ty->IsInt() && !e.kids[0]->ty->IsFloat()) {
             e.isConst = true;
             e.value = Wrap(e.kids[0]->value, e.ty);
         } else if (e.kind == ExprKind::Binary && e.kids[0]->isConst && e.kids[1]->isConst &&
-                   (e.ty->IsInt() || e.ty == boolT)) {
+                   (e.ty->IsInt() || e.ty == boolT) && !e.kids[0]->ty->IsFloat() && !e.kids[0]->ty->IsChar()) {
             i128 a = e.kids[0]->value, b = e.kids[1]->value, v = 0;
             const std::string& op = e.op;
             bool over = false;
@@ -1078,7 +1366,76 @@ private:
         }
     }
 
-    const Type* Unify(const Expr& e, const Type* a, const Type* b) {
+    // Constants made of constants: floats, a cast to or from a float, chars, and comparisons of those.
+    bool FoldFloat(Expr& e) {
+        if (e.kind == ExprKind::Unary && e.op == "-" && e.ty && e.ty->IsFloat() && e.kids[0]->isConst) {
+            SetFloat(e, e.ty, -e.kids[0]->fvalue);
+            return true;
+        }
+        if (e.kind == ExprKind::Cast && e.kids[0]->isConst) {
+            const Type* from = e.kids[0]->ty;
+            const Type* to = e.ty;
+            if (to->IsFloat()) {
+                double v = from->IsFloat() ? RoundTo(e.kids[0]->fvalue, to) : IntToFloat(e.kids[0]->value, to);
+                SetFloat(e, to, v);
+                return true;
+            }
+            if (to->IsInt() && from->IsFloat()) {
+                e.isConst = true;
+                e.value = FloatToInt(e.kids[0]->fvalue, to);
+                return true;
+            }
+            if (to->IsChar()) {
+                if (!ValidChar(e.kids[0]->value)) FailAt("OS2003", e, Dec(e.kids[0]->value) + " is not a valid character");
+                e.isConst = true;
+                e.value = e.kids[0]->value;
+                return true;
+            }
+            if (to->IsInt() && from->IsChar()) {
+                e.isConst = true;
+                e.value = Wrap(e.kids[0]->value, to);
+                return true;
+            }
+            return false;
+        }
+        if (e.kind == ExprKind::Binary && e.kids[0]->isConst && e.kids[1]->isConst) {
+            const Type* kt = e.kids[0]->ty;
+            if (kt->IsChar()) {  // only comparisons of two chars
+                i128 a = e.kids[0]->value, b = e.kids[1]->value;
+                const std::string& op = e.op;
+                bool r = op == "==" ? a == b : op == "!=" ? a != b : op == "<" ? a < b : op == "<=" ? a <= b : op == ">" ? a > b : a >= b;
+                e.isConst = true;
+                e.value = r;
+                return true;
+            }
+            if (!kt->IsFloat()) return false;
+            double a = e.kids[0]->fvalue, b = e.kids[1]->fvalue;
+            const std::string& op = e.op;
+            if (e.ty->IsFloat()) {
+                SetFloat(e, e.ty, FloatOp(op, a, b, e.ty));
+                return true;
+            }
+            bool r = op == "==" ? a == b : op == "!=" ? a != b : op == "<" ? a < b : op == "<=" ? a <= b : op == ">" ? a > b : a >= b;
+            e.isConst = true;
+            e.value = r;
+            return true;
+        }
+        return false;
+    }
+
+    const Type* Unify(Expr& e, const Type* a, const Type* b) {
+        if (a->IsFloat() || b->IsFloat()) {
+            if (!(a->IsFloat() && b->IsFloat())) {
+                const Type* other = a->IsFloat() ? b : a;
+                if (!other->IsInt()) Fail("OS2012", e.line, e.col, "`" + e.op + "` needs numbers, found " + other->name);
+                Fail("OS2012", e.line, e.col,
+                     "`" + e.op + "` mixes " + a->name + " and " + b->name + ": convert one side with `as`");
+            }
+            if (a == b) return a;
+            Expr& narrow = a == f32T ? *e.kids[0] : *e.kids[1];
+            Require(narrow, f32T, f64T);
+            return f64T;
+        }
         if (!a->IsInt() || !b->IsInt())
             Fail("OS2012", e.line, e.col, "`" + e.op + "` needs integers, found " + (a->IsInt() ? b : a)->name);
         if (a == b) return a;
@@ -1091,17 +1448,23 @@ private:
     const Type* CheckInner(Expr& e, const Type* want) {
         switch (e.kind) {
         case ExprKind::Int: return ConstAt(e, i32);  // not reached: literals are constants
+        case ExprKind::Float: return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
+        case ExprKind::Char:
+            e.isConst = true;
+            return charT;
         case ExprKind::Bool:
             e.isConst = true;
             e.value = e.boolValue ? 1 : 0;
             return boolT;
         case ExprKind::Str: return strT;
         case ExprKind::Name: {
+            if (!e.qual.empty()) return QualifiedName(e);
             int v = Lookup(e.text);
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
                 e.isConst = true;
                 e.value = c.value;
+                e.fvalue = c.fvalue;
                 return c.type;
             }
             auto ci = mod->consts.find(e.text);
@@ -1110,6 +1473,7 @@ private:
                 const ConstInfo& c = P.consts[static_cast<std::size_t>(ci->second)];
                 e.isConst = true;
                 e.value = c.value;
+                e.fvalue = c.fvalue;
                 return c.type;
             }
             auto gi = mod->globals.find(e.text);
@@ -1134,6 +1498,10 @@ private:
         case ExprKind::Call: return Call(e);
         case ExprKind::Field: {
             Expr& base = *e.kids[0];
+            if (IsModuleAlias(base)) {
+                ResolveQualified(e);
+                return CheckInner(e, want);
+            }
             if (base.kind == ExprKind::Name && IsImportAlias(base.text))
                 Fail("OS2001", e.line, e.col,
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
@@ -1144,6 +1512,10 @@ private:
                     e.isConst = true;
                     e.value = bt->count;
                 }
+                return u64;
+            }
+            if (bt == strT && e.text == "length") {  // the number of bytes
+                e.isLength = true;
                 return u64;
             }
             if (bt->kind == Type::Kind::Struct) {
@@ -1159,7 +1531,7 @@ private:
             if (bt->kind == Type::Kind::Ptr)
                 Fail("OS2010", e.line, e.col, "a pointer has no fields: write (*p)." + e.text);
             if (bt->kind == Type::Kind::Str)
-                Fail("OS2010", e.line, e.col, "str has no fields: use Length() and Data()");
+                Fail("OS2010", e.line, e.col, "str has no field `" + e.text + "`: it has `length`, `Length()` and `Data()`");
             Fail("OS2010", e.line, e.col, bt->name + " has no field `" + e.text + "`");
         }
         case ExprKind::Index: {
@@ -1171,8 +1543,14 @@ private:
                 if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
                 return bt->elem;
             }
-            if (bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
-                Fail("OS2012", e.line, e.col, "`[ ]` needs an array, a slice or a pointer, found " + bt->name);
+            if (bt != strT && bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
+                Fail("OS2012", e.line, e.col, "`[ ]` needs an array, a slice, a str or a pointer, found " + bt->name);
+            if (bt == strT) {  // the byte at an index: a u8 (the index is checked against the length while running)
+                const Type* sit = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
+                if (!sit->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + sit->name);
+                if (ix.isConst && ix.value < 0) FailAt("OS2023", ix, "the index " + Dec(ix.value) + " is out of range");
+                return u8;
+            }
             const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
             if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
             if (ix.isConst) {
@@ -1184,8 +1562,8 @@ private:
         }
         case ExprKind::Slice: {
             const Type* bt = Check(*e.kids[0], nullptr);
-            if (bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
-                Fail("OS2012", e.line, e.col, "`[a..b]` needs an array or a slice, found " + bt->name);
+            if (bt != strT && bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
+                Fail("OS2012", e.line, e.col, "`[a..b]` needs an array, a slice or a str, found " + bt->name);
             i128 lo = 0, hi = 0;
             bool haveLo = false, haveHi = false;
             for (int k = 1; k <= 2; ++k) {
@@ -1205,7 +1583,7 @@ private:
             }
             if (haveLo && haveHi && lo > hi)
                 FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
-            return SliceOf(bt->elem);
+            return bt == strT ? strT : SliceOf(bt->elem);
         }
         case ExprKind::ArrayLit: {
             const Type* elemWant = want && (want->kind == Type::Kind::Array || want->kind == Type::Kind::Slice) ? want->elem : nullptr;
@@ -1237,7 +1615,9 @@ private:
         Expr& k = *e.kids[0];
         if (e.op == "-") {
             const Type* t = Check(k, want);
-            if (!t->IsInt() || !t->isSigned) Fail("OS2012", e.line, e.col, "`-` needs a signed integer, found " + t->name);
+            if (t->IsFloat()) return t;
+            if (!t->IsInt() || !t->isSigned)
+                Fail("OS2012", e.line, e.col, "`-` needs a signed integer or a float, found " + t->name);
             return t;
         }
         if (e.op == "!") {
@@ -1285,17 +1665,25 @@ private:
         bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
         if (cmp) {
             const Type *a = nullptr, *b = nullptr;
-            if (IsLiteralConst(l) && !IsLiteralConst(r)) {
+            if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
                 b = Check(r, nullptr);
-                a = Check(l, b->IsInt() ? b : nullptr);
+                a = Check(l, b->IsInt() || b->IsFloat() ? b : nullptr);
             } else {
                 a = Check(l, nullptr);
-                b = Check(r, a->IsInt() ? a : nullptr);
+                b = Check(r, a->IsInt() || a->IsFloat() ? a : nullptr);
             }
-            if (a->IsInt() || b->IsInt()) {
+            if (a->IsChar() || b->IsChar()) {
+                if (a != b) Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
+            } else if (a->IsFloat() || b->IsFloat()) {
+                if (!(a->IsFloat() && b->IsFloat()))
+                    Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
+                Unify(e, a, b);
+            } else if (a->IsInt() || b->IsInt()) {
                 Unify(e, a, b);
             } else if (a != b) {
                 Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
+            } else if (a == strT && (op == "==" || op == "!=")) {
+                e.builtin = kStrEq;
             } else if (a->kind == Type::Kind::Bool) {
                 if (op != "==" && op != "!=") Fail("OS2012", e.line, e.col, "`" + op + "` does not order bool values");
             } else if (a->kind != Type::Kind::Ptr) {
@@ -1314,9 +1702,9 @@ private:
         }
         // + - * / % & | ^
         const Type* t = nullptr;
-        if (IsLiteralConst(l)) {
+        if (IsAnyLiteral(l)) {
             const Type* b = Check(r, want);
-            if (!b->IsInt()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + b->name);
+            if (!b->IsInt() && !b->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + b->name);
             Check(l, b);
             t = b;
         } else {
@@ -1327,15 +1715,17 @@ private:
                 if (!b->IsInt()) FailAt("OS2002", r, "expected an integer, found " + b->name);
                 return a;
             }
-            if (IsLiteralConst(r)) {
-                if (!a->IsInt()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + a->name);
+            if (IsAnyLiteral(r)) {
+                if (!a->IsInt() && !a->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + a->name);
                 Check(r, a);
                 t = a;
             } else {
                 t = Unify(e, a, Check(r, want));
             }
         }
-        if ((op == "/" || op == "%") && r.isConst && r.value == 0) FailAt("OS2015", r, "division by zero");
+        if (t->IsFloat() && (op == "%" || op == "&" || op == "|" || op == "^"))
+            Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + t->name);
+        if ((op == "/" || op == "%") && t->IsInt() && r.isConst && r.value == 0) FailAt("OS2015", r, "division by zero");
         return t;
     }
 
@@ -1354,27 +1744,32 @@ private:
                 }
                 const Type* t = Check(*e.kids[1], nullptr);
                 if (t->IsInt()) e.callee = printFn[t->isSigned ? "PrintI64" : "PrintU64"];
+                else if (t->IsFloat()) e.callee = printFn[t == f32T ? "PrintF32" : "PrintF64"];
+                else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
-                else FailAt("OS2002", *e.kids[1], "`print` takes an integer, a bool or a str, found " + t->name);
+                else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a str, found " + t->name);
                 return voidT;
             }
             auto it = mod->funcs.find(name);
             if (it == mod->funcs.end()) Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
-            const FuncInfo& g = P.funcs[static_cast<std::size_t>(it->second)];
-            if (g.isUnsafe && unsafeDepth == 0)
-                Fail("OS2009", callee.line, callee.col,
-                     "calling the unsafe function `" + name + "` needs an `unsafe` block");
-            if (nargs != g.params.size())
-                Fail("OS2005", callee.line, callee.col,
-                     "`" + name + "` takes " + Plural(g.params.size(), "argument") + ", got " + std::to_string(nargs));
-            for (std::size_t i = 0; i < nargs; ++i) Require(*e.kids[i + 1], Check(*e.kids[i + 1], g.params[i]), g.params[i]);
-            e.callee = it->second;
-            return g.result;
+            return CallFunction(e, it->second, callee, name);
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
         Expr& base = *callee.kids[0];
         const std::string& member = callee.text;
+        if (IsModuleAlias(base)) {  // a function of another module: it must be public
+            const std::string path = mod->imports.at(base.text);
+            ModScope& t = ScopeOf(path);
+            auto fi = t.funcs.find(member);
+            if (fi == t.funcs.end()) {
+                if (t.structs.count(member))
+                    Fail("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is a type, not a function");
+                Fail("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is not in " + path);
+            }
+            NeedPublic(P.funcs[static_cast<std::size_t>(fi->second)].decl->isPublic, member, t, callee.line, callee.col);
+            return CallFunction(e, fi->second, callee, member);
+        }
         if (base.kind == ExprKind::Name && IsImportAlias(base.text)) {
             std::string full = base.text + "." + member;
             if (member.size() == 8 && member.compare(0, 7, "Syscall") == 0 && member[7] >= '0' && member[7] <= '6') {
@@ -1386,12 +1781,31 @@ private:
                          "`" + full + "` takes " + Plural(static_cast<std::size_t>(n + 1), "argument") + ", got " +
                              std::to_string(nargs));
                 for (std::size_t i = 0; i < nargs; ++i) Require(*e.kids[i + 1], Check(*e.kids[i + 1], i64), i64);
+                if (target != native::Target::LinuxX64) TargetSyscall(*e.kids[1], full);
                 e.builtin = kSyscall0 + n;
                 return i64;
+            }
+            if ((member == "FramePointer" || member == "TraceTable") && mod->imports.at(base.text) == kArchModule) {
+                // FramePointer: the frame pointer (rbp) of the function that calls it, the head of the chain the panic
+                // routine walks. TraceTable: the function and line table the compiler writes into the executable
+                // (design note 17).
+                if (unsafeDepth == 0)
+                    Fail("OS2009", callee.line, base.col, "calling `" + full + "` needs an `unsafe` block");
+                if (nargs != 0)
+                    Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
+                e.builtin = member == "FramePointer" ? kFramePointer : kTraceTable;
+                return PtrTo(u64);
             }
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));
         }
         const Type* bt = Check(base, nullptr);
+        if (bt == strT && (member == "find" || member == "startsWith" || member == "endsWith")) {
+            if (nargs != 1)
+                Fail("OS2005", callee.line, callee.col, "`" + member + "` takes 1 argument, got " + std::to_string(nargs));
+            Require(*e.kids[1], Check(*e.kids[1], strT), strT);
+            e.builtin = member == "find" ? kStrFind : member == "startsWith" ? kStrStarts : kStrEnds;
+            return member == "find" ? i64 : boolT;
+        }
         if (bt == strT && (member == "Length" || member == "Data")) {
             if (nargs != 0)
                 Fail("OS2005", callee.line, callee.col, "`" + member + "` takes no arguments, got " + std::to_string(nargs));
@@ -1403,6 +1817,20 @@ private:
         Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
     }
 
+    // A call of the function with index `idx` in the program: unsafe, argument count and argument types.
+    const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
+        std::size_t nargs = e.kids.size() - 1;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
+        if (g.isUnsafe && unsafeDepth == 0)
+            Fail("OS2009", callee.line, callee.col, "calling the unsafe function `" + name + "` needs an `unsafe` block");
+        if (nargs != g.params.size())
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + name + "` takes " + Plural(g.params.size(), "argument") + ", got " + std::to_string(nargs));
+        for (std::size_t i = 0; i < nargs; ++i) Require(*e.kids[i + 1], Check(*e.kids[i + 1], g.params[i]), g.params[i]);
+        e.callee = idx;
+        return g.result;
+    }
+
     const Type* Cast(Expr& e) {
         const Type* to = Resolve(*e.type, *mod);
         Expr& k = *e.kids[0];
@@ -1410,7 +1838,12 @@ private:
         if (IsLiteralConst(k)) {
             // A literal converted with `as` takes the target type when it fits, else the widest that holds it.
             i128 v = Eval(k, i64);
-            from = to->IsInt() && Fits(v, to) ? to : Fits(v, i64) ? i64 : u64;
+            if (to->IsChar()) {
+                if (!ValidChar(v)) FailAt("OS2003", k, Dec(v) + " is not a valid character");
+                from = u32;
+            } else {
+                from = to->IsInt() && Fits(v, to) ? to : Fits(v, i64) ? i64 : u64;
+            }
             ConstAt(k, from);
         } else {
             from = Check(k, nullptr);
@@ -1418,6 +1851,13 @@ private:
         if (from == to) return to;
         bool fromInt = from->IsInt() || from == boolT;
         if (to->IsInt() && fromInt) return to;
+        if (to->IsInt() && from->IsFloat()) return to;
+        if (to->IsFloat() && (from->IsInt() || from->IsFloat())) return to;
+        if (to->IsChar() && (from == u32 || from == u8)) return to;
+        if (to == u32 && from->IsChar()) return to;
+        if ((to->IsChar() && from->IsInt()) || (from->IsChar() && to->IsInt()))
+            Fail("OS2016", e.line, e.col,
+                 "cannot convert " + from->name + " to " + to->name + " with `as`: go through u32 first");
         bool ptrInt = (to->kind == Type::Kind::Ptr && (from->IsInt() || from->kind == Type::Kind::Ptr)) ||
                       (to->IsInt() && from->kind == Type::Kind::Ptr);
         if (ptrInt) {
@@ -1429,9 +1869,9 @@ private:
     }
 
     const Type* StructLit(Expr& e) {
-        auto it = mod->structs.find(e.text);
-        if (it == mod->structs.end()) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
-        const StructInfo& si = P.structs[static_cast<std::size_t>(it->second)];
+        const StructInfo* found = FindStruct(e.text, *mod, e.line, e.col);
+        if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
+        const StructInfo& si = *found;
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
             const std::string& n = e.fieldNames[i];
@@ -1451,11 +1891,10 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Program> CheckProgram(std::unique_ptr<ModuleFile> program, std::unique_ptr<ModuleFile> core) {
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target) {
     auto p = std::make_unique<Program>();
-    p->files.push_back(std::move(program));
-    p->files.push_back(std::move(core));
-    Checker c(*p);
+    p->files = std::move(files);
+    Checker c(*p, target);
     c.Run();
     return p;
 }

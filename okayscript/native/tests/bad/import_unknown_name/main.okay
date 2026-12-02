@@ -1,0 +1,6 @@
+module bu1
+import lib
+
+void main() {
+    print(lib.nothing())
+}

@@ -57,7 +57,7 @@ gameobject 5 "Dummy"
 // P powered on / off (always physical, following the animation with its muscles).
 var shots = 0
 var powered = 0
-function update(dt) {
+function on_update(dt) {
   if (key_down(\"j\")) { active_ragdoll_push(-30, 0, 0) }
   if (key_down(\"l\")) { active_ragdoll_push(30, 0, 0) }
   if (key_down(\"u\")) { active_ragdoll_push(-110, 0, 0) }

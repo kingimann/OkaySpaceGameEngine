@@ -1,0 +1,1 @@
+bad/target_unknown_number.okay:7:22: error OS2031: system call 40 is not one of the calls std.arch.linux_x64 names, so target windows-x64 has no call to turn it into

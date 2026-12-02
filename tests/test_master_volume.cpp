@@ -45,7 +45,7 @@ int main() {
         s.physicsEnabled = false;
         auto* sc = s.CreateGameObject("Logic")->AddComponent<ScriptComponent>("okayscript");
         sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  set_volume(5);\n"
             "  steam_cloud_write(\"v_high\", volume());\n"
             "  set_volume(0 - 1);\n"

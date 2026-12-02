@@ -1,0 +1,9 @@
+module lib
+
+i32 hidden() {
+    return 1
+}
+
+public i32 shown() {
+    return 2
+}

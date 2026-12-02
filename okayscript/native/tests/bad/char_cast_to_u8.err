@@ -1,0 +1,1 @@
+bad/char_cast_to_u8.okay:5:13: error OS2016: cannot convert char to u8 with `as`: go through u32 first

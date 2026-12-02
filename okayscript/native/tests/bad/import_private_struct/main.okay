@@ -1,0 +1,6 @@
+module bp2
+import lib
+
+void main() {
+    lib.Secret s = lib.make()
+}

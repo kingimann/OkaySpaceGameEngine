@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ir/ir.hpp"
+#include "obj/elf.hpp"
 
 #include <string>
 #include <vector>
@@ -16,6 +17,10 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error);
 // __okay_init_* functions, calls main(argc, argv, envp), runs the __okay_fini_* functions and
 // exits with main's result. Empty with the reason in `error` (no main, a name not defined).
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error);
+
+// What an executable carries beyond its code (obj/elf.hpp ExecutableOptions: the trace table and DWARF .debug_line);
+// elfExecutable(m, error) is the same as all options off.
+std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options);
 
 }  // namespace x64
 }  // namespace okaycodegen

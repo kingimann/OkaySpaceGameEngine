@@ -48,6 +48,10 @@ template <class V> struct BasicEnvironment {
     /// "__up" entry is the box of the code the running lambda was made in, and so on outwards. Not a map: none.
     V env;
     const std::vector<std::string>* boxed = nullptr;   ///< the names this scope declares into `env`
+    /// For the debugger (call stack): the function this scope is a call of ("Update", "Enemy.Hit", "lambda"; null:
+    /// not a call), and the line and column of the statement that called it.
+    const std::string* fnName = nullptr;
+    int callerLine = 0, callerCol = 0;
     /// The slot named n, or -1.
     int SlotOf(const std::string& n) const {
         if (!chunk) return -1;
@@ -82,6 +86,26 @@ public:
     virtual bool YieldValue(BasicRuntime<V>&, const V& /*value*/) { return false; }
 };
 
+/// A source-line debugger's view of a running program (breakpoints, stepping and error stops are the host's: the engine
+/// adapts this to its ScriptDebugger, the CLI's `--debug` to a prompt). Set BasicRuntime::debug. Before each statement
+/// the machine asks Active() (cheap); when it says yes it calls AtLine, which may stop there (look at the stack and the
+/// locals through the runtime's Debug* functions) before the statement runs. An error that no try will catch goes to
+/// AtError first, while the frames it happened in are still there.
+template <class V> class BasicDebugHook {
+public:
+    virtual ~BasicDebugHook() = default;
+    virtual bool Active() const = 0;
+    /// A statement at `line` is about to run, `depth` calls deep (1: the function the host called, or top-level code).
+    virtual void AtLine(BasicRuntime<V>& rt, int line, int depth) = 0;
+    virtual bool ErrorsActive() const { return false; }
+    virtual void AtError(BasicRuntime<V>& /*rt*/, int /*line*/, const std::string& /*message*/) {}
+};
+/// One frame of the running program's call stack, innermost first (BasicRuntime::DebugStack).
+struct DebugFrame {
+    std::string function;   ///< "Update", "Enemy.Hit", "lambda", "(top level)"
+    int line = 0, column = 0;   ///< where it is: the statement running (frame 0) or the call it made
+    int scope = 0;          ///< its index in BasicRuntime::scopes (0: top-level code)
+};
 /// Safety limits (the engine's values by default). Going over one is a LimitError (Error.hpp).
 struct Limits {
     int maxCallDepth = 200;                    ///< deeper script recursion is a runtime error, not a crash
@@ -310,6 +334,9 @@ public:
     bool ClassOperator(Tok op, const V& a, const V& b, V& out);
     /// A binary operator off the number fast path: class operators, then the language's rules (detail::Arith).
     V BinarySlow(Tok op, const V& a, const V& b);
+    /// `v is type`: a class v's class is or extends, or a kind of value (number, int, string, bool, list, map,
+    /// function, event, vector, generator, null, object).
+    bool IsType(const V& v, const std::string& type);
     /// v as text: a class object with a ToString() method prints what it returns.
     std::string Text(const V& v);
     /// super(args) / super.Method(args) inside a method or constructor.
@@ -385,7 +412,10 @@ public:
     void CountIteration(long long& n, const char* what) const;
 
     /// Run top-level code (compiled into `code` the first time).
-    Flow RunBody(const StmtList& body, ChunkPtr& code) { return RunChunk(CodeFor(body, code)); }
+    Flow RunBody(const StmtList& body, ChunkPtr& code) {
+        struct Top { int& n; explicit Top(int& r) : n(r) { ++n; } ~Top() { --n; } } top(topRuns);
+        return RunChunk(CodeFor(body, code));
+    }
     /// Run compiled code. A function's or lambda's code gets its frame's slots and their states. A generator's body
     /// runs with its GenRun: it starts or goes on where it stopped, and ends with Flow::Yield at a `yield value`.
     Flow RunChunk(const Chunk& c, V* slots = nullptr, unsigned char* slotState = nullptr, GenRun<V>* gen = nullptr);
@@ -442,12 +472,34 @@ public:
     V Subscribe(const std::string& event, bool remove, const V& fn);
     bool SubscribeByName(const std::string& event, const std::string& fnName, bool remove, V& out);
     V CompoundCurrent(const std::string& name);
+    // ---- Debugging (BasicDebugHook) ----
+    BasicDebugHook<V>* debug = nullptr;
+    int topRuns = 0;           ///< top-level code running now (RunBody), so the stack ends in "(top level)"
+    int openTries = 0;         ///< try handlers open in every running chunk: 0 means an error will leave the program
+    std::exception_ptr debugReported;   ///< the error AtError was last called for (not again while it unwinds)
+    /// How many calls deep the running statement is (1: the outermost function, or top-level code).
+    int DebugDepth() const {
+        const int calls = (int)scopes.size() - 1 + (topRuns > 0 ? 1 : 0);
+        return calls > 1 ? calls : 1;
+    }
+    std::vector<DebugFrame> DebugStack() const;
+    /// The variables of frame `frame` (0 = innermost) that are declared so far: parameters, locals, the variables its
+    /// lambdas share; sorted by name. For top-level code: none (its variables are the globals).
+    std::vector<std::pair<std::string, V>> DebugLocals(int frame) const;
+    /// The program's globals, sorted by name (functions and the host's names are not variables).
+    std::vector<std::pair<std::string, V>> DebugGlobals() const;
+    /// Work out `expression` as code in frame `frame` would (its locals, then outwards, then the globals). False with
+    /// `error` set when it does not parse or fails. Calls in it run normally (the hook is off while it runs).
+    bool DebugEvaluate(const std::string& expression, int frame, V& out, std::string& error);
     /// The line of the statement running now, and the value a `return` is carrying.
     int curLine = 0;
+    int curCol = 0;   ///< the column the running statement starts at (0 = not known)
     V retVal;
-    /// Give `e` the line of the statement that was running when it was raised, when it has none (and lines are on).
+    /// Give `e` the line of the statement that was running when it was raised, when it has none (and lines are on),
+    /// and that statement's column when the error is on its line and has none.
     void Stamp(ScriptError& e) const {
         if (e.line == 0) e.line = Ln(curLine);
+        if (e.column == 0 && e.line != 0 && e.line == curLine) e.column = curCol;
         if (e.file.empty()) e.file = currentFile;
     }
 

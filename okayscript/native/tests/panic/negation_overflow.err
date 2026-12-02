@@ -1,2 +1,2 @@
 panic: integer overflow in i64 negation
-  at panic/negation_overflow.okay:5:11
+  at main (panic/negation_overflow.okay:5:11)

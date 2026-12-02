@@ -33,7 +33,9 @@ using ScriptApiFn = std::function<vs::VsValue(GameObject* self, std::vector<vs::
 /// What a shared function reports to the script that called it (wrong object, unknown name, ...).
 struct ScriptApiError : std::runtime_error { using std::runtime_error::runtime_error; };
 
-enum class ScriptApiType : std::uint8_t { Void, Bool, Int, Float, String, Vector3 };
+/// Object: an object reference (vs::VsValue::Object) or an object's name; an empty value = the call's default object.
+/// List: a vs::VsValue array. Any: whatever value the script passed (a message payload, a stored value).
+enum class ScriptApiType : std::uint8_t { Void, Bool, Int, Float, String, Vector3, Object, List, Any };
 
 enum class ScriptApiKind : std::uint8_t {
     Function,        ///< typed: a static call, Input.GetKey("w"); self = the script's object
@@ -56,7 +58,7 @@ inline ScriptApiParam ApiOptParam(const char* name, ScriptApiType type, vs::VsVa
 }
 
 struct ScriptApiEntry {
-    std::string name;                     ///< the OkayScript name (snake_case)
+    std::string name;                     ///< the OkayScript name (snake_case; an OkayEngine API entry: "Okay.Transform.move_by")
     std::vector<std::string> aliases;     ///< more OkayScript names for the same function
     std::string typedType;                ///< the typed language's type ("SaveGame"); "" = OkayScript only
     std::string typedName;                ///< the member name there ("Save")
@@ -77,6 +79,12 @@ struct ScriptApiEntry {
     /// Typed language only: a compile-time check of a literal argument ("" = fine). Same shape as
     /// script::ApiMethod::checkLiteral.
     std::function<std::string(int argIndex, const std::string& literal)> checkLiteral;
+    /// OkayEngine API entries (scripts/okay_api.json, docs/scripting/okay_api.md): the area ("Transform"; "Okay" for
+    /// Okay.log) and the snake_case name in it ("move_by"). Empty for the older entries. A language binds an entry
+    /// with an area as Okay.<area>.<name cased by its rule> (OkayApiName in okay/Scripting/OkayApi.hpp).
+    std::string area;
+    std::string apiName;
+    std::string engineCall;               ///< the engine code it runs, for the reference page ("Transform::SetPosition")
 };
 
 /// Add an OkayScript-only function (the form engine modules use).

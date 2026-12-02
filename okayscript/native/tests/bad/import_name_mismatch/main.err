@@ -1,0 +1,1 @@
+bad/import_name_mismatch/lib.okay:1:1: error OS2029: this file is imported as `lib` but says `module wrong`

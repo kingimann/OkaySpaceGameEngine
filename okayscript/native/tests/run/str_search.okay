@@ -1,0 +1,25 @@
+module str_search
+
+void main() {
+    str s = "hello world"
+    print(s.find("o w"))
+    print(s.find("zzz"))
+    print(s.find(""))
+    print(s.find("o"))
+    print(s.find("d"))
+    print(s.find("world!"))
+    print(s.startsWith("he"))
+    print(s.startsWith("hello world"))
+    print(s.startsWith("hello world!"))
+    print(s.startsWith(""))
+    print(s.startsWith("el"))
+    print(s.endsWith("rld"))
+    print(s.endsWith("hello"))
+    print(s.endsWith(""))
+    print("".find("a"))
+    print("aaab".find("ab"))
+    print("é!".find("!"))
+    str t = s[6..]
+    print(t.startsWith("wor"))
+    print(t.endsWith("world"))
+}

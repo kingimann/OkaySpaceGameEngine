@@ -513,11 +513,11 @@ int main() {
         GameObject* co = cs.CreateGameObject("Logic");
         ho->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var code = \"\"; var relay = \"\";\n"
-            "function start() { relay = net.relay(" + relay + "); code = net.host_online(\"okay42\"); }\n");
+            "function on_start() { relay = net.relay(" + relay + "); code = net.host_online(\"okay42\"); }\n");
         co->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var ok = 0; var path = \"\"; var room = \"\";\n"
-            "function start() { net.relay(" + relay + "); if (net.join_code(\"OKAY42\")) { ok = 1; } }\n"
-            "function update(dt) { if (net.connected()) { path = net.path(); room = net.room_code(); } }\n");
+            "function on_start() { net.relay(" + relay + "); if (net.join_code(\"OKAY42\")) { ok = 1; } }\n"
+            "function on_update(dt) { if (net.connected()) { path = net.path(); room = net.room_code(); } }\n");
         hs.Start();
         cs.Start();
         NetworkManager* hn = hs.FindObjectOfType<NetworkManager>();

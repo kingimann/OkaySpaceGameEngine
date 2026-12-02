@@ -1,0 +1,5 @@
+module wrong
+
+public i32 something() {
+    return 1
+}

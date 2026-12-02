@@ -407,7 +407,7 @@ int main() {
         auto* sprite = go->AddComponent<SpriteRenderer>();
         sprite->color = Color{1, 1, 1, 1};
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  tween_prop(\"Light.intensity\", 5, 1.0, \"linear\");\n"
             "  tween_prop(\"Transform.scale.y\", 3, 1.0, \"linear\");\n"
             "  tween_prop(\"GameObject.layer\", 7, 1.0, \"linear\");\n"
@@ -434,7 +434,7 @@ int main() {
         Scene s("ts"); s.physicsEnabled = false;
         GameObject* go = s.CreateGameObject("Box");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  var t = tween_move(4, 0, 1.0, \"steps(4)\");\n"
             "  tween_set_id(t, \"mv\");\n"
             "  tween_clock(t, \"ui\");\n"

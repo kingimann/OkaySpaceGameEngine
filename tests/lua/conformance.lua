@@ -236,7 +236,16 @@ math.randomseed(42); local r1 = math.random(1, 100); math.randomseed(42); check(
 for q = 1, 100 do local r = math.random(3, 5); if r < 3 or r > 5 then check("random range", false) end end
 check("random float", math.random() < 1)
 check("os", type(os.time()) == "number" and type(os.clock()) == "number" and os.date("!%Y", 0) == "1970")
-check("no io", io == nil and require == nil and dofile == nil and debug == nil and os.execute == nil)
+check("no io", io == nil and require == nil and dofile == nil and os.execute == nil)
+do -- the debug library has traceback only (the rest reaches other functions' locals)
+  local n = 0 for _ in pairs(debug) do n = n + 1 end
+  check("debug is traceback only", n == 1 and type(debug.traceback) == "function")
+  local function inner() return debug.traceback("msg") end
+  local tb = inner()
+  check("debug.traceback text", tb:find("^msg\nstack traceback:") ~= nil and tb:find("in function 'inner'") ~= nil)
+  check("debug.traceback keeps a table", type(debug.traceback({})) == "table")
+  check("warn exists", type(warn) == "function")
+end
 -- more metamethods (manual 2.4): every arithmetic and bitwise event
 local M = setmetatable({}, {
   __sub = function() return "sub" end, __mul = function() return "mul" end, __div = function() return "div" end,

@@ -1,4 +1,4 @@
 export default {
-    Start() { this.keep = GameObject.Find("Victim"); },
-    Update(dt) { if (this.keep) { const n = this.keep.name; } },
+    onStart() { this.keep = Okay.Objects.find("Victim"); },
+    onUpdate(dt) { if (this.keep) { const n = Okay.Objects.name(this.keep); } },
 };

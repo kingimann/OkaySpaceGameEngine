@@ -1,0 +1,3 @@
+panic: invalid character value (value 55296)
+  at pc1.make (panic/char_invalid_value.okay:4:17)
+  at main (panic/char_invalid_value.okay:10:11)

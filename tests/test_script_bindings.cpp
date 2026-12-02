@@ -82,16 +82,16 @@ int main() {
 
     // ---- Properties through the registry ----
     {
-        Rig r("function t_setRead() { var l = GetComponent(\"Light\"); l.intensity = 2.5; return l.intensity; }\n"
-              "function t_direct() { GetComponent(\"Light\").intensity = 4; return GetComponent(\"Light\").intensity; }\n"
+        Rig r("function t_setRead() { var l = Okay.Objects.component(\"Light\"); l.intensity = 2.5; return l.intensity; }\n"
+              "function t_direct() { Okay.Objects.component(\"Light\").intensity = 4; return Okay.Objects.component(\"Light\").intensity; }\n"
               "var held = null;\n"
-              "function t_grab() { held = GetComponent(\"Light\"); return held != null; }\n"
+              "function t_grab() { held = Okay.Objects.component(\"Light\"); return held != null; }\n"
               "function t_viaGlobal() { held.range = 12; return held.range; }\n"
-              "function t_enumSet() { var l = GetComponent(\"Light\"); l.type = \"Spot\"; return l.type; }\n"
-              "function t_camFov() { var c = GetComponent(\"Camera\"); c.fieldOfView = 50; return c.fieldOfView; }\n"
-              "function t_clamped() { var c = GetComponent(\"Camera\"); c.fieldOfView = 500; return c.fieldOfView; }\n"
-              "function t_enabledFlag() { var l = GetComponent(\"Light\"); l.enabled = false; return l.enabled; }\n"
-              "function t_ownerName() { return GetComponent(\"Light\").gameObject.name; }\n");
+              "function t_enumSet() { var l = Okay.Objects.component(\"Light\"); l.type = \"Spot\"; return l.type; }\n"
+              "function t_camFov() { var c = Okay.Objects.component(\"Camera\"); c.fieldOfView = 50; return c.fieldOfView; }\n"
+              "function t_clamped() { var c = Okay.Objects.component(\"Camera\"); c.fieldOfView = 500; return c.fieldOfView; }\n"
+              "function t_enabledFlag() { var l = Okay.Objects.component(\"Light\"); l.enabled = false; return l.enabled; }\n"
+              "function t_ownerName() { return Okay.Objects.component(\"Light\").gameObject.name; }\n");
         CHECK(r.loaded);
         CHECK_NEAR(r.Run("t_setRead").AsFloat(), 2.5f, 1e-5f);
         CHECK_NEAR(r.light->intensity, 2.5f, 1e-5f);
@@ -112,12 +112,12 @@ int main() {
 
     // ---- Generated methods ----
     {
-        Rig r("function t_shake() { var c = GetComponent(\"Camera\"); c.Shake(0.8); return c.IsShaking(); }\n"
-              "function t_trauma() { return GetComponent(\"Camera\").ShakeTrauma(); }\n"
-              "function t_defaults() { var c = GetComponent(\"Camera\"); c.Shake(); return c.ShakeTrauma(); }\n"
-              "function t_invMass() { var rb = GetComponent(\"Rigidbody\"); rb.mass = 4; return rb.InvMass(); }\n"
-              "function t_otherLight() { return GameObject.Find(\"Other\").GetComponent(\"Light\").intensity; }\n"
-              "function t_rbProp() { var rb = GetComponent(\"Rigidbody\"); rb.continuousCollision = true; return rb.continuousCollision; }\n");
+        Rig r("function t_shake() { var c = Okay.Objects.component(\"Camera\"); c.Shake(0.8); return c.IsShaking(); }\n"
+              "function t_trauma() { return Okay.Objects.component(\"Camera\").ShakeTrauma(); }\n"
+              "function t_defaults() { var c = Okay.Objects.component(\"Camera\"); c.Shake(); return c.ShakeTrauma(); }\n"
+              "function t_invMass() { var rb = Okay.Objects.component(\"Rigidbody\"); rb.mass = 4; return rb.InvMass(); }\n"
+              "function t_otherLight() { return Okay.Objects.component(\"Light\", \"Other\").intensity; }\n"
+              "function t_rbProp() { var rb = Okay.Objects.component(\"Rigidbody\"); rb.continuousCollision = true; return rb.continuousCollision; }\n");
         CHECK(r.loaded);
         CHECK_NEAR(r.Run("t_defaults").AsFloat(), 0.5f, 1e-5f);   // Shake(strength = 0.5): the C++ default filled in
         CHECK(r.Run("t_shake").AsBool());
@@ -131,15 +131,15 @@ int main() {
 
     // ---- Clear errors ----
     {
-        Rig r("function t_badType() { GetComponent(\"Light\").intensity = \"bright\"; }\n"
-              "function t_badArg() { GetComponent(\"Camera\").KickFov(\"lots\"); }\n"
-              "function t_badCount() { GetComponent(\"Camera\").ZoomTo(); }\n"
-              "function t_noMethod() { GetComponent(\"Camera\").Fly(); }\n"
-              "function t_noProp() { return GetComponent(\"Light\").brightness; }\n"
-              "function t_noSetProp() { var l = GetComponent(\"Light\"); l.brightness = 1; }\n"
-              "function t_missing() { return GetComponent(\"NavMeshAgent\") == null; }\n"
-              "function t_missingCall() { var a = GetComponent(\"NavMeshAgent\"); a.Stop(); }\n"
-              "function t_badOption() { GetComponent(\"Light\").type = \"Laser\"; }\n");
+        Rig r("function t_badType() { Okay.Objects.component(\"Light\").intensity = \"bright\"; }\n"
+              "function t_badArg() { Okay.Objects.component(\"Camera\").KickFov(\"lots\"); }\n"
+              "function t_badCount() { Okay.Objects.component(\"Camera\").ZoomTo(); }\n"
+              "function t_noMethod() { Okay.Objects.component(\"Camera\").Fly(); }\n"
+              "function t_noProp() { return Okay.Objects.component(\"Light\").brightness; }\n"
+              "function t_noSetProp() { var l = Okay.Objects.component(\"Light\"); l.brightness = 1; }\n"
+              "function t_missing() { return Okay.Objects.component(\"NavMeshAgent\") == null; }\n"
+              "function t_missingCall() { var a = Okay.Objects.component(\"NavMeshAgent\"); a.Stop(); }\n"
+              "function t_badOption() { Okay.Objects.component(\"Light\").type = \"Laser\"; }\n");
         CHECK(r.loaded);
         std::string e;
         r.Run("t_badType", &e);
@@ -167,13 +167,13 @@ int main() {
     // ---- Destroyed objects and removed components read as null ----
     {
         Rig r("var h = null;\n"
-              "function t_grab() { h = GameObject.Find(\"Other\").GetComponent(\"Light\"); return h.intensity; }\n"
+              "function t_grab() { h = Okay.Objects.component(\"Light\", \"Other\"); return h.intensity; }\n"
               "function t_isNull() { return h == null; }\n"
               "function t_truthy() { if (h) { return 1; } return 0; }\n"
               "function t_useIt() { return h.intensity; }\n"
               "function t_callIt() { h.EffectiveColor(); }\n"
               "var c = null;\n"
-              "function t_grabCam() { c = GetComponent(\"Camera\"); return c != null; }\n"
+              "function t_grabCam() { c = Okay.Objects.component(\"Camera\"); return c != null; }\n"
               "function t_camNull() { return c == null; }\n");
         CHECK(r.loaded);
         CHECK_NEAR(r.Run("t_grab").AsFloat(), 7.0f, 1e-5f);
@@ -218,9 +218,9 @@ int main() {
 
     // ---- Review B2: enum arguments in their range, counts and indexes capped (no gigabyte allocations) ----
     {
-        Rig r("function t_count() { var l = GetComponent(\"LineRenderer\"); l.SetPositionCount(2000000000); }\n"
-              "function t_index() { var l = GetComponent(\"LineRenderer\"); l.SetPosition(2000000000, vec3(0, 0, 0)); }\n"
-              "function t_fine() { var l = GetComponent(\"LineRenderer\"); l.SetPositionCount(3); return 1; }\n");
+        Rig r("function t_count() { var l = Okay.Objects.component(\"LineRenderer\"); l.SetPositionCount(2000000000); }\n"
+              "function t_index() { var l = Okay.Objects.component(\"LineRenderer\"); l.SetPosition(2000000000, vec3(0, 0, 0)); }\n"
+              "function t_fine() { var l = Okay.Objects.component(\"LineRenderer\"); l.SetPositionCount(3); return 1; }\n");
         CHECK(r.loaded);
         r.lamp->AddComponent<LineRenderer>();
         std::string e;

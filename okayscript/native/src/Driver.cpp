@@ -1,10 +1,14 @@
-// The `okayscript` command with the native compiler (design note 6.6 and 10):
-//   okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]
-//   okayscript check <file.okay>
+// The `okayscript` command with the native compiler (design note 6.6, 10 and 20):
+//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--no-opt] [--release]
+//   okayscript check <file.okay> [--target <t>]
 //   okayscript run <file.okay> [args...]
 // Anything else goes to the VM command line (okayscript/cli/main.cpp, unchanged), so `okayscript file.okay` runs a
-// script exactly as before. A module file (first line `module name`) becomes a static x86-64 Linux executable made by
-// OkayCodegen; nothing from a C library or the engine is in it.
+// script exactly as before. A module file (first line `module name`) becomes an executable made by OkayCodegen for the
+// target (Target.hpp): a static x86-64 Linux ELF (linux-x64, the default), a static AArch64 Linux ELF (linux-arm64) or
+// a Windows x64 console program (windows-x64, a PE .exe importing only kernel32.dll); nothing from a C library or the
+// engine is in it. `--windows-stand-ins` (for the tests, with --target windows-x64) writes the Windows program's code as
+// a Linux ELF in which each kernel32 function is a stand-in (OkayCodegen x64/windows_pe.hpp, standInElf), so the
+// Windows code path runs here.
 // Exit codes, as the VM command line's: 0 done, 2 the source has a mistake, 64 usage, 66 the file can't be read,
 // 73 the executable can't be written; `run` ends with the program's own exit code.
 // Our own code.
@@ -13,9 +17,13 @@
 #include "Lower.hpp"
 #include "ModuleParser.hpp"
 #include "StdFiles.hpp"
+#include "Target.hpp"
+#include "WindowsOs.hpp"
 
+#include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
 #include "x64/linux_elf.hpp"
+#include "x64/windows_pe.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -43,14 +51,18 @@ struct Options {
     bool printIr = false;
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
+    Target target = Target::LinuxX64;
+    bool standIns = false;  // --windows-stand-ins
     std::vector<std::string> runArgs;
 };
 
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
-    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]\n"
-                 "       okayscript check <file.okay>\n"
-                 "       okayscript run <file.okay> [args...]\n";
+    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--no-opt]"
+                 " [--release]\n"
+                 "       okayscript check <file.okay> [--target <t>]\n"
+                 "       okayscript run <file.okay> [args...]\n"
+                 "targets: " << TargetNames() << " (default linux-x64)\n";
     return 64;
 }
 
@@ -77,8 +89,99 @@ void Report(const std::string& path, const std::string& source, const CompileErr
     }
 }
 
+// One source file of the program being built.
+struct SourceFile {
+    std::string path;    // for messages
+    std::string source;
+    std::unique_ptr<ModuleFile> tree;
+};
+
+std::string DirectoryOf(const std::string& path) {
+    std::size_t slash = path.rfind('/');
+    return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+}
+
+std::string RelativePath(std::string module) {
+    for (char& c : module)
+        if (c == '.') c = '/';
+    return module + ".okay";
+}
+
+// `a.b` is the file a/b.okay: beside the importing file, then beside the program, then in the standard library.
+bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir, std::string& path,
+                std::string& text) {
+    const std::string rel = RelativePath(module);
+    for (const std::string& dir : {DirectoryOf(importer), rootDir}) {
+        path = dir + rel;
+        if (ReadFile(path, text)) return true;
+    }
+    if (module.compare(0, 4, "std.") == 0) {
+        std::string stdRel = rel.substr(4);
+        for (const StdFile& f : StdFiles())
+            if (stdRel == f.name) {
+                path = "std/" + stdRel;
+                text = f.text;
+                return true;
+            }
+    }
+    return false;
+}
+
+struct LoadFailure {
+    int index;  // the file the mistake is in
+    CompileError error;
+};
+
+// Read every file `files[index]` imports, and what those import, once each. `chain` is the modules being read.
+void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::string& rootDir,
+                 std::vector<std::string>& chain) {
+    chain.push_back(files[index].tree->name);
+    for (std::size_t k = 0; k < files[index].tree->imports.size(); ++k) {
+        const ImportDecl im = files[index].tree->imports[k];
+        if (im.path == kArchModule) continue;
+        bool cycle = false;
+        for (const std::string& c : chain)
+            if (c == im.path) cycle = true;
+        if (cycle) {
+            std::string text;
+            for (const std::string& c : chain) text += c + " -> ";
+            // the chain starts at the first file of the cycle
+            std::size_t from = 0;
+            while (chain[from] != im.path) ++from;
+            text.clear();
+            for (std::size_t i = from; i < chain.size(); ++i) text += chain[i] + " -> ";
+            throw LoadFailure{static_cast<int>(index), CompileError("OS2028", im.line, im.col, "import cycle: " + text + im.path)};
+        }
+        bool have = false;
+        for (const SourceFile& f : files)
+            if (f.tree->name == im.path) have = true;
+        if (have) continue;
+        SourceFile f;
+        if (!FindModule(im.path, files[index].path, rootDir, f.path, f.source))
+            throw LoadFailure{static_cast<int>(index),
+                              CompileError("OS2027", im.line, im.col,
+                                           "cannot find module `" + im.path + "` (looked for " +
+                                               RelativePath(im.path) + " beside this file)")};
+        files.push_back(std::move(f));
+        const int self = static_cast<int>(files.size()) - 1;
+        try {
+            files[static_cast<std::size_t>(self)].tree = std::make_unique<ModuleFile>(
+                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path));
+        } catch (const CompileError& e) {
+            throw LoadFailure{self, e};
+        }
+        if (files[static_cast<std::size_t>(self)].tree->name != im.path)
+            throw LoadFailure{self, CompileError("OS2029", 1, 1,
+                                                 "this file is imported as `" + im.path + "` but says `module " +
+                                                     files[static_cast<std::size_t>(self)].tree->name + "`")};
+        LoadImports(files, static_cast<std::size_t>(self), rootDir, chain);
+    }
+    chain.pop_back();
+}
+
 // Compile one module file to executable bytes; 0, or the exit code after reporting a mistake.
-int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName, std::vector<MapEntry>& map) {
+int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
+            std::vector<std::string>& moduleNames, std::vector<MapEntry>& map) {
     std::string source;
     if (!ReadFile(o.input, source)) {
         std::cerr << "okayscript: can't read " << o.input << "\n";
@@ -91,39 +194,66 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         std::cerr << "okayscript: the prelude std/core.okay is missing from this build\n";
         return 70;
     }
-    const std::string corePath = "std/core.okay";
-    const std::string coreText = core->text;
-    std::unique_ptr<ModuleFile> prog;
-    std::unique_ptr<ModuleFile> prelude;
+    std::vector<SourceFile> files(2);
+    files[0].path = o.input;
+    files[0].source = source;
+    files[1].path = "std/core.okay";
+    files[1].source = core->text;
+    for (std::size_t i = 0; i < 2; ++i) {
+        try {
+            files[i].tree = std::make_unique<ModuleFile>(ParseModule(files[i].source, files[i].path));
+        } catch (const CompileError& e) {
+            Report(files[i].path, files[i].source, e);
+            return 2;
+        }
+    }
+    moduleName = files[0].tree->name;
+    moduleNames.clear();
     try {
-        prog = std::make_unique<ModuleFile>(ParseModule(source, o.input));
-    } catch (const CompileError& e) {
-        Report(o.input, source, e);
+        std::vector<std::string> chain;
+        LoadImports(files, 0, DirectoryOf(o.input), chain);
+        chain.clear();
+        LoadImports(files, 1, DirectoryOf(o.input), chain);
+    } catch (const LoadFailure& f) {
+        const SourceFile& sf = files[static_cast<std::size_t>(f.index)];
+        Report(sf.path, sf.source, f.error);
         return 2;
     }
-    try {
-        prelude = std::make_unique<ModuleFile>(ParseModule(coreText, corePath));
-    } catch (const CompileError& e) {
-        Report(corePath, coreText, e);
-        return 2;
+    std::vector<std::unique_ptr<ModuleFile>> trees;
+    for (SourceFile& f : files) {
+        moduleNames.push_back(f.tree->name);
+        trees.push_back(std::move(f.tree));
     }
-    moduleName = prog->name;
     std::unique_ptr<Program> p;
     try {
-        p = CheckProgram(std::move(prog), std::move(prelude));
+        p = CheckProgram(std::move(trees), o.target);
     } catch (const CompileError& e) {
-        if (e.file == 1) Report(corePath, coreText, e);
-        else Report(o.input, source, e);
+        std::size_t at = e.file >= 0 ? static_cast<std::size_t>(e.file) : 0;
+        Report(files[at].path, files[at].source, e);
         return 2;
     }
     if (o.command == "check") return 0;
     LowerOptions lower;
     lower.overflowChecks = !o.release;
+    lower.target = o.target;
     okaycodegen::Module m = LowerProgram(*p, map, lower);
     if (o.optimize) okaycodegen::optimizeModule(m);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     std::string error;
-    exe = okaycodegen::x64::elfExecutable(m, error);
+    okaycodegen::ExecutableOptions xo;
+    xo.debugLine = true;
+    if (o.target == Target::LinuxArm64) {
+        exe = okaycodegen::arm64::elfExecutable(m, error, xo);
+    } else if (o.target == Target::WindowsX64) {
+        // System V inside, kernel32 through adapters (windows_pe.hpp); an 8 MiB stack as Linux gives by default.
+        okaycodegen::x64::PeOptions po;
+        po.systemVInside = true;
+        po.imports = WindowsImports();
+        po.stackReserve = 8u << 20;
+        exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po);
+    } else {
+        exe = okaycodegen::x64::elfExecutable(m, error, xo);
+    }
     if (exe.empty()) {
         std::cerr << "okayscript: OkayCodegen could not write the executable: " << error << "\n";
         return 70;
@@ -141,10 +271,11 @@ bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& 
     return chmod(path.c_str(), 0755) == 0;
 }
 
-std::string DefaultOutput(const std::string& input) {
+std::string DefaultOutput(const std::string& input, Target target) {
     std::string out = input;
     if (out.size() > 5 && out.compare(out.size() - 5, 5, ".okay") == 0) out.resize(out.size() - 5);
-    else out += ".out";
+    else if (target != Target::WindowsX64) out += ".out";
+    if (target == Target::WindowsX64) out += ".exe";
     return out;
 }
 
@@ -167,22 +298,33 @@ int NativeMain(int argc, char** argv) {
             o.optimize = false;
         } else if (a == "--release" && o.command != "check") {
             o.release = true;
+        } else if (a == "--target") {
+            if (i + 1 >= argc) return Usage("--target needs a target (" + TargetNames() + ")");
+            if (!ParseTarget(argv[++i], o.target))
+                return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
+        } else if (a == "--windows-stand-ins" && o.command == "build") {
+            o.standIns = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else if (o.input.empty()) {
             o.input = a;
         } else {
-            return Usage("one source file at a time (stage 2 has no imports of other files)");
+            return Usage("one source file at a time (the others are found through `import`)");
         }
     }
     if (o.input.empty()) return Usage("no source file");
+    if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
+    if (o.command == "run" && o.target != Target::LinuxX64)
+        return Usage(std::string("`run` runs linux-x64 programs on this machine; build a ") + TargetName(o.target) +
+                     " program with `okayscript build --target " + TargetName(o.target) + "` and run it there");
     std::vector<unsigned char> exe;
     std::string moduleName;
+    std::vector<std::string> moduleNames;
     std::vector<MapEntry> map;
-    int rc = Compile(o, exe, moduleName, map);
+    int rc = Compile(o, exe, moduleName, moduleNames, map);
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
-        if (o.output.empty()) o.output = DefaultOutput(o.input);
+        if (o.output.empty()) o.output = DefaultOutput(o.input, o.target);
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
@@ -190,8 +332,11 @@ int NativeMain(int argc, char** argv) {
         if (!o.mapPath.empty()) {
             std::ofstream mf(o.mapPath);
             mf << "program " << moduleName << "\n";
+            for (std::size_t i = 2; i < moduleNames.size(); ++i) mf << "module " << moduleNames[i] << "\n";
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
             mf << "start _start okaycodegen\n";
+            if (o.target == Target::WindowsX64)
+                for (const std::string& n : WindowsImports()) mf << "import " << n << " kernel32.dll\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;

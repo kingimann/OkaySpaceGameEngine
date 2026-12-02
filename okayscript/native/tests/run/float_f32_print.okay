@@ -1,0 +1,28 @@
+module float_f32_print
+
+// print(f32) writes the fewest digits that read back as the same f32.
+void main() {
+    f32 a = 0.1
+    print(a)
+    f32 one = 1.0
+    f32 three = 3.0
+    print(one / three)
+    f32 pi = 3.14159274
+    print(pi)
+    print(16777216.0 as f32)
+    f32 big = 3.4028235e38
+    print(big)
+    f32 tiny = 1e-45
+    print(tiny)
+    f32 least = 1.17549435e-38
+    print(least)
+    f32 x = 0.1
+    f32 y = 0.2
+    print(x + y)
+    f32 h = 2.5
+    print(h * 2.0)
+    print(1e10 as f32)
+    f32 w = 0.1
+    f64 wide = w
+    print(wide)
+}

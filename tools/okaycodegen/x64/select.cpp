@@ -661,7 +661,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
         saveDisp.push_back(-(saveBase + 8 * (static_cast<int>(i) + 1)));
     pushReg(im, Rbp);
     movReg(im, Rbp, Rsp);
-    if (win && used >= 4096) {
+    if ((win || target == Target::SysVOnWindows) && used >= 4096) {
         // Windows grows the stack one guard page at a time: touch each page in turn (the job of __chkstk).
         int left = used;
         for (; left >= 4096; left -= 4096) {
@@ -713,7 +713,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
         xmmMem(im, static_cast<int>(i), slotDisp(f.fpParams[i]), w, true);
     }
     // the code, block by block; then the return sequence at "<function>_epilogue"
-    selectBlocks(im, f, localOff, homes, [&](const Inst& in, int off) { emitMem(im, in, off); },
+    selectBlocks(im, f, start, localOff, homes, [&](const Inst& in, int off) { emitMem(im, in, off); },
                  [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], false);

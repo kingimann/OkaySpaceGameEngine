@@ -29,6 +29,8 @@ struct TypeRef {
 
 enum class ExprKind {
     Int,        // text: the digits
+    Float,      // text: the number as written ("1.5", "2e10", "1.5e-7"); fvalue is set by the checker
+    Char,       // value: the code point of a character literal ('a', '\n', '\u{1F600}')
     Bool,       // boolValue
     Str,        // text: the bytes
     Name,       // text
@@ -59,12 +61,15 @@ struct Expr {
     // Filled by the checker.
     const Type* ty = nullptr;
     bool isConst = false;    // a number known at compile time (literal arithmetic)
-    __int128 value = 0;      // its value when isConst
+    __int128 value = 0;      // its value when isConst (a float: its bits, 32 or 64)
+    double fvalue = 0;       // a float constant's value
+    const Type* convTo = nullptr;  // a float that widens to this type where it is used (f32 to f64)
     int var = -1;            // Name: the local variable's index in its function
     int callee = -1;         // Call: index into the program's functions
     int builtin = 0;         // Call: a Builtin (Check.hpp) instead of a function
     int fieldOffset = 0;     // Field: byte offset in the struct
     int global = -1;         // Name: the module-level variable's index in the program's globals
+    std::string qual;        // Name: the module it is looked up in (`lib.LIMIT` becomes Name LIMIT with qual "lib"); "" here
     bool isLength = false;   // Field: `.length` of an array (a constant) or a slice (its second word)
     bool toSlice = false;    // an array used where a slice is wanted: the value is a view of it
 };

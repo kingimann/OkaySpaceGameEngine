@@ -24,22 +24,19 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error) {
 }
 
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
+    return elfExecutable(m, error, ExecutableOptions());
+}
+
+std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {
     Image im;
     for (const Function& f : m.funcs) selectFunction(im, f);
-    if (!im.labels.count("main")) {
-        error = "missing main";
-        return {};
-    }
-    std::size_t entry = im.bytes.size();
-    im.labels["_start"] = entry;
+    std::size_t entry = 0;
+    std::vector<std::string> inits, finis;
+    if (!beginStart(im, error, entry, inits, finis)) return {};
     // main(argc, argv, envp), as linkObjects's start code passes them (link.hpp).
     for (unsigned char b : kStartArgs) u8(im, b);
     // Global objects: __okay_init_* before main, __okay_fini_* after it.
-    std::vector<std::string> finis;
-    for (const auto& kv : im.labels) {
-        if (kv.first.compare(0, 12, "__okay_init_") == 0) callRel(im, kv.first);
-        if (kv.first.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), kv.first);
-    }
+    for (const std::string& n : inits) callRel(im, n);
     for (unsigned char b : kMainArgs) u8(im, b);
     callRel(im, "main");
     u8(im, 0x50);  // push rax twice: keeps the stack aligned
@@ -51,12 +48,17 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
     movImm(im, Rax, 60);
     u8(im, 0x0F);
     u8(im, 0x05);
-    layoutData(im, m);
+    std::size_t codeEnd = im.bytes.size();
+    while (im.bytes.size() % 8) u8(im, 0);  // the data starts 8-aligned (the trace table is read as 64-bit words)
+    // The trace table global gets its contents now that every address in the code is known (data follows the code, so
+    // the code does not move).
+    Module data = withTraceTable(im, m, entry, codeEnd);
+    layoutData(im, data);
     if (!resolveAll(im)) {
         error = im.why;
         return {};
     }
-    return writeElfExecutable(im.bytes, entry);
+    return writeElfExecutable(im, entry, codeEnd, m.files, options);
 }
 
 }  // namespace x64

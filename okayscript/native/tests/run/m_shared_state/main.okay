@@ -1,0 +1,11 @@
+module m_shared_state
+import tally
+import other
+
+void main() {
+    tally.bump()
+    tally.bump()
+    other.bump_twice()
+    print(tally.count)
+    print(other.read())
+}

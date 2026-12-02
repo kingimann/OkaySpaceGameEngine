@@ -1,2 +1,2 @@
 panic: shift past the width of i32 (count 40)
-  at panic/shift_past_width.okay:5:13
+  at main (panic/shift_past_width.okay:5:13)

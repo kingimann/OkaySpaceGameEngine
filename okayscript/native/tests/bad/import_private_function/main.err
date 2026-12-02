@@ -1,0 +1,1 @@
+bad/import_private_function/main.okay:6:15: error OS2030: `hidden` is private to module `lib`: add `public` to use it from another module

@@ -1,1 +1,1 @@
-bad/switch_on_bool.okay:5:13: error OS2012: `switch` needs an integer, found bool
+bad/switch_on_bool.okay:5:13: error OS2012: `switch` needs an integer or a char, found bool

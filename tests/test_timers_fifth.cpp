@@ -466,7 +466,7 @@ int main(int argc, char** argv) {
         GameObject* go = s.CreateGameObject("Box");
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var e1 = 5; var e2 = 5; var e3 = 5; var e4 = 5; var e5 = 5; var e6 = 5; var e7 = 5;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  var nan = sqrt(0 - 1);\n"
             "  var a = tween_move(4, 0, 1.0, \"linear\"); tween_set_id(a, \"nan\");        tween_loops(a, nan, \"yoyo\");\n"
             "  var b = tween_move(4, 0, 1.0, \"linear\"); tween_set_id(b, \"huge\");       tween_loops(b, 1000000000000);\n"

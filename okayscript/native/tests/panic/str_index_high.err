@@ -1,0 +1,2 @@
+panic: index out of bounds (index 3, length 3)
+  at main (panic/str_index_high.okay:7:12)

@@ -1,0 +1,2 @@
+panic: string slice not on a character boundary (range 0..2, length 3)
+  at main (panic/str_slice_boundary.okay:7:12)

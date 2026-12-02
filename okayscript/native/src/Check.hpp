@@ -8,6 +8,7 @@
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
 #include "ModuleAst.hpp"
+#include "Target.hpp"
 
 #include <map>
 #include <memory>
@@ -17,8 +18,12 @@
 namespace okayscript {
 namespace native {
 
+// The one module with no file: the Linux x86-64 system call numbers and `syscall` (on the other targets the compiler
+// turns each call into the target's own, Target.hpp).
+inline const char* const kArchModule = "std.arch.linux_x64";
+
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -28,6 +33,8 @@ struct Type {
     std::string name;            // as messages print it: i32, ptr<u8>, Vec2
 
     bool IsInt() const { return kind == Kind::Int; }
+    bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
+    bool IsChar() const { return kind == Kind::Char; }    // a Unicode scalar value in 32 bits
     // Kept in memory and handled by address (copied as bytes): structs, arrays, and str and slices (a pointer and a
     // length, 16 bytes).
     bool IsAggregate() const {
@@ -80,7 +87,9 @@ struct ConstInfo {
     const Type* type = nullptr;
     int line = 0;
     bool untyped = false;  // `const N = 4`: like a literal, it takes the type its use needs
-    __int128 value = 0;
+    bool isFloat = false;  // a float constant (an untyped one is `const N = 0.5`); fvalue is its value
+    double fvalue = 0;
+    __int128 value = 0;     // a float's bits
     int state = 0;  // 0 not worked out, 1 in progress, 2 done
 };
 
@@ -105,10 +114,15 @@ struct GlobalInfo {
 };
 
 // Calls that are not calls of a function in the program.
-enum Builtin { kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kSyscall0 = 10 };  // kSyscall0 + n: SyscallN
+enum Builtin {
+    kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
+    kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): std.core helpers
+    kStrEq = 8,                                  // a == b and a != b on strs (std.core's StrEq)
+    kSyscall0 = 10
+};  // kSyscall0 + n: SyscallN  // kSyscall0 + n: SyscallN
 
 struct Program {
-    std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, then the standard library files
+    std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, [1] the prelude std.core, then imported modules
     std::vector<std::unique_ptr<Type>> typeStore;
     std::vector<StructInfo> structs;
     std::vector<FuncInfo> funcs;
@@ -116,11 +130,15 @@ struct Program {
     std::vector<GlobalInfo> globals;
     int mainFunc = -1;
     int panicFn = -1;  // std.core's PanicSite, which every failed run-time check calls
+    std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
 };
 
-// Check `program` (the file being built) together with the prelude std.core (`core`, from okayscript/std/core.okay).
-// Both trees are moved into the returned Program.
-std::unique_ptr<Program> CheckProgram(std::unique_ptr<ModuleFile> program, std::unique_ptr<ModuleFile> core);
+// Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
+// modules it imports. The trees are moved into the returned Program.
+// `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
+// `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
+                                      Target target = Target::LinuxX64);
 
 }  // namespace native
 }  // namespace okayscript

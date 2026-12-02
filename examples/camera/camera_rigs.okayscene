@@ -93,7 +93,7 @@ gameobject 9 "Hero"
   mesh "Capsule" 0.2 0.5 0.95 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
   script "okayscript" "// Walk with W A S D (or the arrow keys).
-function update(dt) {
+function on_update(dt) {
   var s = 6 * dt
   if (key(\"w\")) { set_z(pos_z() + s) }
   if (key(\"s\")) { set_z(pos_z() - s) }
@@ -110,7 +110,7 @@ gameobject 10 "Buddy"
   mesh "Sphere" 0.95 0.55 0.2 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
   script "okayscript" "// Buddy walks in a big circle so the Group shot has something to frame.
-function update(dt) {
+function on_update(dt) {
   var t = time() * 0.35
   set_x(9 * cos(t))
   set_z(9 * sin(t))
@@ -165,7 +165,7 @@ gameobject 16 "Camera Director"
   script "okayscript" "// Keys: 1 Follow, 2 Orbit (hold the right mouse button and drag), 3 Look At, 4 Group, 5 See-Through, 0 back to automatic.
 // Effects: Z impact, X explosion, C footstep, V field of view kick, B hit flash, H handheld on or off.
 var handheld = 0
-function update(dt) {
+function on_update(dt) {
   if (key_down(\"1\")) { Camera.BlendTo(\"Shot Follow\", 0.8) }
   if (key_down(\"2\")) { Camera.BlendTo(\"Shot Orbit\", 0.8) }
   if (key_down(\"3\")) { Camera.BlendTo(\"Shot Look At\", 0.8) }

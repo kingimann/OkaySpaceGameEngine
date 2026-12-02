@@ -211,6 +211,12 @@ physics_toys
 physics_materials
 physics2d
 player
+scripting/csharp
+scripting/javascript
+scripting/lua
+scripting/mixed
+scripting/okayscript
+scripting/visual
 security_paths
 shaders
 spatial_audio

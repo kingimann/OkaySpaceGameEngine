@@ -1,2 +1,2 @@
 panic: integer overflow in u64 multiplication
-  at panic/mul_overflow_unsigned.okay:6:13
+  at main (panic/mul_overflow_unsigned.okay:6:13)

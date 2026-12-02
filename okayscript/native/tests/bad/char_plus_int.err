@@ -1,0 +1,1 @@
+bad/char_plus_int.okay:5:13: error OS2012: `+` needs integers, found char

@@ -1,0 +1,11 @@
+module semis
+
+i32 add(i32 a, i32 b) { return a + b; }
+
+void main() { i32 x = 1; i32 y = 2; print(add(x, y)); x = x
+    + 10
+    print(x)
+    print(add(
+        3,
+        4))
+}

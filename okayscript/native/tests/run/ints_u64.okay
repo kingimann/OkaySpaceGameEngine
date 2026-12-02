@@ -1,0 +1,15 @@
+module u64test
+
+void main() {
+    u64 m = 18446744073709551615
+    print(m)
+    print(m / 10)
+    print(m % 10)
+    print(m >> 63)
+    m += 1
+    print(m)
+    u64 a = 10000000000000000000
+    print(a / 3)
+    print(a % 3)
+    print(a > 9223372036854775807)
+}

@@ -4,8 +4,8 @@
 > own native compiler, runtime and standard library, and for making it compile itself later. The stages in section 11
 > follow it.
 >
-> **Status:** internal record. Stage 0 (inspection and design) and stage 1 (OkayCodegen taken out of okay-cc), 2026-12-02;
-> the stage 1 report is section 14. Stage 2 is next.
+> **Status:** internal record. Stage 0 (inspection and design), stage 1 (OkayCodegen taken out of okay-cc) and stage 2
+> (first native programs), 2026-12-02; the stage 1 report is section 14, the stage 2 report section 15. Stage 3 is next.
 > Every fact in section A was read from the code on `claude/dreamy-newton-5vql42` (2026-12-02) and from open PR #1517.
 
 The owner's goal, in short: OkayScript becomes a full language of its own, as capable as C++ and Rust, with static
@@ -823,7 +823,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 |---|---|---|---|
 | 0 | Inspection and design | This note | Note reviewed; feature map row; `branch_lint`, `gen_feature_map --validate` clean |
 | 1 | **OkayCodegen extracted** | `tools/okaycodegen/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src`  **Done 2026-12-02** (section 14): every okay-cc suite as before (cppdiff's 2 known failures, no new one); 1,112 object, executable and link SHA-256 values identical; `dup_lint` clean. |
-| 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayCodegen | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged |
+| 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayCodegen | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged  **Done 2026-12-02** (section 15): 42 programs and 25 bad programs pass (also without the optimizer and under ASan/UBSan); every executable is a static ELF with no interpreter, no dynamic section and only our own code in its map; the 9 `okayscript_lang_*` programs and the 40 CLI cases unchanged. Code in `okayscript/native/` and `okayscript/std/core.okay`, outside `okayscript/src` until #1517 merges (15.2). |
 | 3 | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
 | 4 | Generics, interfaces, enums | generic functions and structs (monomorphized), interfaces with static and dynamic dispatch, `extend`, enums with data, `match` with coverage check, `T?` with `??`/`?.`/`is` | 40 programs, including one generic used with 5 types; 20 bad programs (missing case, unmet constraint, wrong dispatch) with exact diagnostics |
 | 5 | Ownership and the heap | moves and use-after-move errors, `own`/`ref` parameters, exclusive change, `foreach` borrow, `Cleanup`, `Box<T>`, allocator through `extern "C"` to okay-cc's `alloc.c`, `List<T>`, `Map<K, V>`, `String` in `std` | 40 programs end with zero live blocks (debug allocator report); 30 bad programs, one per safety rule (escape, double borrow, use after move...), rejected with the right code |
@@ -850,7 +850,7 @@ real test program (the lexer port after stage 7, the parser after stage 7 too).
 | Risk | What we do |
 |---|---|
 | The size of the work (a language, a compiler, a library) | Small stages, each with a hard exit test; no stage is "done" untested |
-| Collisions with PR #1517 in `okayscript/` | Stage 1 stays in `tools/`; stage 2 starts after #1517 is merged |
+| Collisions with PR #1517 in `okayscript/` | Stage 1 stays in `tools/`; stage 2 stays in new files under `okayscript/native/` and `okayscript/std/` and moves into `okayscript/src` after #1517 is merged (15.2) |
 | Type-first syntax with generics is harder to parse | The parser tries a type and backs up; tests cover `a < b > c` and `List<List<i32>>` |
 | okay-cc's IR has x86-64 System V details in it | Stage 1 moves them behind an ABI interface with a same-bytes test |
 | okay-ms is claimed; Windows needs OkayLink | Stage 8 waits for or coordinates with that claim on #422 |
@@ -980,4 +980,202 @@ same for the 99 programs of `tests/progs` and `tests/progs_cpp`.
 **Written from:** the Intel SDM vol. 2 (encodings and the listing's mnemonics), the System V AMD64 psABI 3.2.3 and
 3.5.7, the System V ELF gABI, the Microsoft PE/COFF specification; the code itself is okay-cc's, moved. **IP:** none
 found.
+
+---
+
+## 15. Stage 2 report (2026-12-02): first native programs
+
+### 15.1 What was built
+
+All of it is outside CMake, CI and releases (rule 24a), built by `okayscript/native/build.sh` together with OkayCodegen.
+OkayCodegen itself was not changed: the lowering uses only what stage 1 offers.
+
+| File | Job |
+|---|---|
+| `okayscript/native/src/ModuleAst.hpp` | The syntax tree of module files (types, expressions, statements, structs, functions) |
+| `okayscript/native/src/ModuleParser.*` | The module grammar (1.4, the stage 2 part) over the tokens of OkayScript's own lexer, which it calls unchanged (`okayscript/src/Lexer.cpp`) |
+| `okayscript/native/src/Check.*` | The checker: names, types, literal typing and widening (2.4), struct layout, read-only parameters (3.1 rule 3), what needs `unsafe` (3.1 rule 7), "used before set", missing `return`, constant division by zero and shifts past the width |
+| `okayscript/native/src/Lower.*` | The checked tree into OkayCodegen's IR (6.2), then `optimizeModule` and `x64::elfExecutable` |
+| `okayscript/native/src/Driver.cpp` | `okayscript build`, `check`, `run`; every other command line goes to the VM's `main` (`okayscript/cli/main.cpp`, compiled unchanged with its `main` renamed), so script files run exactly as before |
+| `okayscript/native/src/Diag.hpp` | The error codes (15.4) |
+| `okayscript/native/src/StdFiles.hpp` | The standard library files inside the compiler (build.sh writes their text into `build/gen/StdFiles.cpp`) |
+| `okayscript/std/core.okay` | The prelude, written in OkayScript: `print` for integers, `bool` and `str` over the `write` and `writev` system calls (6.5) |
+| `okayscript/native/tests/` | `run/` (42 programs with `.out` and `.code`), `bad/` (25 programs with `.err`), `run_tests.sh`, `check_exe.cpp` (the static-ELF and map check, without readelf) |
+
+A program's executable is made from one OkayCodegen `Module`: the program's functions, the prelude's, their string
+literals, and OkayCodegen's start code (`_start` calls `main`, then the `exit` system call with its result). There is
+no other linker input, so nothing from a C library or the engine can be in it; `--map` lists each function and data
+item with the module it came from, and `check_exe` refuses anything else. `hello` is 2,917 bytes.
+
+### 15.2 Where the code lives, and what moves after #1517
+
+6.1 and 6.6 put the module grammar inside `okayscript/src/Parser.cpp`, the module nodes in `Ast.hpp`, the checker in
+`okayscript/src/Check*.cpp` (in `okayscript_lang`, so the editor gets the diagnostics) and the subcommands in
+`okayscript/cli/main.cpp`. Open PR #1517 rewrites `Lexer.cpp`, `Parser.cpp`, `Ast.hpp` and `cli/main.cpp`, so stage 2
+changed none of `okayscript/src`, `okayscript/include` or `okayscript/cli` and put the new front end in
+`okayscript/native/src/`. After #1517 merges, in one change:
+
+1. `ModuleAst.hpp`'s nodes go into `Ast.hpp` beside the script nodes.
+2. `ModuleParser.cpp` becomes the module grammar inside `Parser.cpp` (one parser; the copy here is deleted). It is a
+   known duplicate until then (`dup-allow` in the file, row in `docs/engine/shared_code.md`). #1517's shift tokens
+   replace the joining of two adjacent `<` or `>` tokens, and its `~` token brings bitwise not.
+3. `Check.*` moves to `okayscript/src/Check.cpp` in `okayscript_lang` (built by CMake; it has no back-end code).
+4. `build`, `check`, `run` move into `cli/main.cpp`; `check` can then ship in the CMake-built `okayscript`, while `build`
+   and `run` stay in the native build until the owner allows OkayCodegen in CMake. The `-Dmain=` rename in build.sh
+   goes away.
+
+### 15.3 The language stage 2 accepts
+
+- **File:** `module a.b` first (anything else is not a module file, OS1003); `import std.arch.linux_x64 [as name]` (the
+  only import of stage 2); then `struct`s and functions in any order (a function may call one written below it).
+  Statements end at a newline or `;`; an expression goes on over a line break inside brackets, or when the next line
+  starts with a binary operator other than `*`.
+- **Types:** `i8 i16 i32 i64 u8 u16 u32 u64` (`isize`, `usize` are `i64`, `u64` on x86-64), `bool`, `str`, structs,
+  `ptr<T>`. The old words `int long short sbyte byte uint ulong ushort` are aliases (2.1).
+- **Literals:** whole decimal numbers take the type the context needs (`i32` when nothing decides) and must fit it
+  (OS2003); with `as`, a literal takes the target type when it fits, else `i64`. `true`, `false`. String literals are
+  `str`, with `s.Length()` (`u64`) and `s.Data()` (`ptr<u8>`).
+- **Functions:** `T name(T a, ...) { }`, `void name(...)`, `unsafe` functions, `public` (accepted, no meaning until
+  modules span files), recursion, more than six arguments, struct arguments and results. Parameters can be read, not
+  changed (3.1 rule 3: the no-word mode is a borrow to read).
+- **Statements:** `var x = e`, `T x = e`, `T x` (then "used before set" is checked on every path), `=`, `+= -= *= /=
+  %=`, `++`, `--`, `if`/`else`, `while`, `return`, `{ }`, `unsafe { }`, calls. A statement that does nothing (`x + 1`)
+  is an error.
+- **Expressions:** `+ - * / %`, `& | ^`, `<< >>`, `== != < <= > >=`, `&& || !` (short-circuit), unary `-`, `e as T`,
+  `(T)e` for the primitive words, calls, fields (`a.b.c`, `f().x`), struct literals `Vec2 { x = 1, y = 2 }` (every field
+  set once). Two integer operands of one signedness widen to the wider type; mixing signed and unsigned needs `as`
+  (2.4). Precedence as C.
+- **Structs:** values: copied on assignment and when passed or returned; fields of any stage 2 type, structs inside
+  structs; laid out in order at natural alignment; a struct that contains itself is refused (OS2018).
+- **`unsafe`:** `&x` (variables, fields, `*p`, `p[i]`), `*p`, `p[i]`, `p + n`, `p - n` (in elements), `as` between
+  pointers and integers or two pointer types, calls of `unsafe` functions, `sys.Syscall0` .. `Syscall6` (`i64`
+  arguments and result) and the constants `sys.READ`, `WRITE`, `OPEN`, `CLOSE`, `WRITEV`, `GETPID`, `EXIT`,
+  `EXIT_GROUP` (Linux x86-64 system call numbers). Holding or copying a pointer needs no `unsafe`.
+- **`print(x)`** writes an integer, `true`/`false` or a `str`, then a newline (`print()` only the newline). `main`
+  takes nothing and returns `i32` (the exit code) or nothing (exit code 0).
+- **At run time** integers wrap (two's complement), the release rule of 3.2. The debug overflow panic and the panics
+  for division by zero and shifts past the width are stage 3 (its row): until then a run-time division by zero, or the
+  most negative `i64` divided by -1, ends the process with SIGFPE and no message, and a shift count of the width or
+  more uses the CPU's count (taken mod 64).
+- **Refused with the stage that brings them** (OS2011): `for`, `foreach`, `break`, `continue`, `switch`, `const`,
+  globals, floats, `char`, arrays, imports of files or other modules, methods, generics, enums, `match`, `ref`/`own`,
+  `String`, `throws`, `class`, `extern`.
+
+Three of the test programs:
+
+```
+module passreturn
+
+struct Vec2 { i32 x; i32 y }
+
+Vec2 add(Vec2 a, Vec2 b) {
+    return Vec2 { x = a.x + b.x, y = a.y + b.y }
+}
+
+void main() {
+    var r = add(Vec2 { x = 1, y = 2 }, Vec2 { x = 10, y = 20 })
+    print(r.x)          // 11
+    print(r.y)          // 22
+}
+```
+
+```
+module ptrarith
+
+struct Four { i32 a; i32 b; i32 c; i32 d }
+
+void main() {
+    var f = Four { a = 0, b = 0, c = 0, d = 0 }
+    unsafe {
+        ptr<i32> p = &f as ptr<i32>
+        i32 i = 0
+        while (i < 4) {
+            p[i] = (i + 1) * 10
+            i++
+        }
+        print(f.c)      // 30
+        u32 v = 16909060
+        ptr<u8> bytes = &v as ptr<u8>
+        print(bytes[0]) // 4: little-endian
+    }
+}
+```
+
+```
+module rawsys
+import std.arch.linux_x64 as sys
+
+void main() {
+    str msg = "raw write\n"
+    unsafe {
+        i64 n = sys.Syscall3(sys.WRITE, 1, msg.Data() as i64, msg.Length() as i64)
+        print(n)                     // 10
+        sys.Syscall1(sys.EXIT, 7)    // the process ends with 7
+    }
+}
+```
+
+### 15.4 Diagnostics
+
+`file:line:col: error CODE: message`, then the source line and a caret (4.3). The first mistake stops the compile;
+`okayscript build` and `check` then end with exit code 2.
+
+| Code | Mistake | Code | Mistake |
+|---|---|---|---|
+| OS1001 | the lexer refused a character or string | OS2010 | a struct field unknown or not set |
+| OS1002 | syntax: expected one thing, found another | OS2011 | not in the language yet (names the stage) |
+| OS1003 | not a module file | OS2012 | operator not allowed for these types, or mixed signedness |
+| OS2001 | unknown name or type | OS2013 | a statement that does nothing |
+| OS2002 | wrong type | OS2014 | no `main`, or a wrong one |
+| OS2003 | a literal does not fit its type | OS2015 | constant division by zero, or a shift past the width |
+| OS2004 | defined twice | OS2016 | conversion not allowed with `as` |
+| OS2005 | wrong number of arguments | OS2017 | a `return` value where none is allowed, or none where one is needed |
+| OS2006 | a parameter changed | OS2018 | a struct contains itself |
+| OS2007 | used before set | OS2019 | not assignable, or has no address |
+| OS2008 | a function can end without `return` | | |
+| OS2009 | needs `unsafe` | | |
+
+### 15.5 How it is lowered
+
+Integers, `bool` and pointers are one 64-bit virtual register, kept sign-extended (signed types) or zero-extended
+(unsigned, `bool`, pointers) from their width, so OkayCodegen's 64-bit compare, divide and shift give the narrow
+type's answer; after `+ - * / <<` the result is cut back to the width with a narrowing `Mov`. Structs and `str` live in
+stack memory (`Local`) and travel by address: an argument is the address of a copy the caller made, a result is
+written through a hidden first argument. A local whose address is taken lives in memory. `&&` and `||` branch.
+`sys.SyscallN` is OkayCodegen's existing `syscall` call. These are OkayScript's own conventions between its own
+functions; C's layout and calling convention are stage 9.
+
+### 15.6 Tests, as run (Linux x86-64, g++ for the compiler itself)
+
+- **Failing first.** The test programs, the expected files, `run_tests.sh` and `check_exe.cpp` were written before any
+  compiler source. `bash okayscript/native/tests/run_tests.sh` then printed `FAIL: no compiler at ../build/okayscript`
+  and exited 1. The first complete build passed every case (41 programs, 25 bad ones), so there was no partial-failure
+  step to show; to prove the harness can fail, three expectations were broken in a scratch copy and it reported
+  `native programs: 39 passed, 2 failed`, `bad programs: 24 passed, 1 failed`. Probing with more programs then found
+  one bug, `if (c) print(1) else print(2)` on one line refused with `OS1002: expected the end of the statement, found
+  'else'`; it was fixed and the probe became test program 42 (`structs_and_pressure`).
+- `okayscript/native/build.sh --test`: `native programs: 42 passed, 0 failed`, `bad programs: 25 passed, 0 failed`.
+  The same with `OKAYSCRIPT_BUILD_FLAGS=--no-opt` (no optimizer) and with `SAN=1` (the compiler under ASan and UBSan;
+  0 sanitizer reports while compiling all 67 programs).
+- The existing tests, built by hand with g++ from the same sources (CMake not run): `okayscript_lang_lexer` 50,
+  `parser` 65, `interpreter` 105, `native` 41, `errors` 35, `classes` 23, `vm` 503, `bytecode` 88, `fuzz` 220 checks,
+  0 failures each; the 40 `tests/okayscript_cli` cases (plain and from `.okbc`) through `run_cli_case.cmake` against
+  the new `okayscript`: 40 passed; `check_no_engine.cmake`'s include check over `okayscript/`: 55 files, no engine
+  includes.
+- okay-cc (`tools/okaycc/build.sh`), which shares OkayCodegen: OKAYCC_RESULT.
+- Not run: the CMake build and CI, any Windows build (stage 8), `same_bytes.sh` (OkayCodegen did not change).
+
+### 15.7 Measurements (Linux x86-64, 4 cores, the machine busy with other builds: load about 4.5)
+
+- Compiling the 42 test programs (each with the prelude, optimizer on): 190 ms in all, about 4.5 ms each, process
+  start included. Refusing the 25 bad programs: 53 ms.
+- `fib(30)` (the same recursive function, prints 832040): native 9 ms (best of 5, the same with and without the
+  optimizer); today's VM (`okayscript fib.okay`, a script file) 375 ms with the VM built at `-O2` and 411 ms at `-O1`
+  (best of 3). About 40 times faster; both include starting the process.
+
+### 15.8 Written from, and IP
+
+The x86-64 Linux system call numbers and the `write`/`writev`/`exit` interfaces from the Linux man pages and the
+kernel's documented x86-64 system call table; the ELF checks from the System V ELF gABI; the language rules from this
+note. Everything else is our own code. OkayScript's lexer is called, not copied. **IP:** none found.
 

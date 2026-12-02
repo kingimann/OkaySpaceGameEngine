@@ -1,0 +1,6 @@
+module needsunsafe
+
+void main() {
+    i32 x = 1
+    ptr<i32> p = &x
+}

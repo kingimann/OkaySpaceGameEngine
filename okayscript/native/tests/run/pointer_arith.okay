@@ -1,0 +1,29 @@
+module ptrarith
+
+struct Four { i32 a; i32 b; i32 c; i32 d }
+
+void main() {
+    var f = Four { a = 0, b = 0, c = 0, d = 0 }
+    unsafe {
+        ptr<i32> p = &f as ptr<i32>
+        i32 i = 0
+        while (i < 4) {
+            p[i] = (i + 1) * 10
+            i++
+        }
+        print(f.c)
+        i64 sum = 0
+        ptr<i32> q = p + 3
+        while (q as u64 >= p as u64) {
+            sum += *q
+            q = q - 1
+        }
+        print(sum)
+        u32 v = 16909060
+        ptr<u8> bytes = &v as ptr<u8>
+        print(bytes[0])
+        print(bytes[3])
+        bytes[3] = 255
+        print(v)
+    }
+}

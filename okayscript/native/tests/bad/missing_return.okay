@@ -1,0 +1,9 @@
+module noreturn
+
+i32 f(i32 a) {
+    if (a > 0) {
+        return 1
+    }
+}
+
+void main() { print(f(1)) }

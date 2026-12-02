@@ -1,0 +1,12 @@
+module rawsys
+import std.arch.linux_x64 as sys
+
+void main() {
+    str msg = "raw write\n"
+    unsafe {
+        i64 n = sys.Syscall3(sys.WRITE, 1, msg.Data() as i64, msg.Length() as i64)
+        print(n)
+        sys.Syscall1(sys.EXIT, 7)
+    }
+    print("not reached")
+}

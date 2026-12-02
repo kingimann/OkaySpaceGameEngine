@@ -1,0 +1,1 @@
+bad/no_module_line.okay:2:1: error OS1003: a module file starts with `module name`

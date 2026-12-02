@@ -1,0 +1,27 @@
+module layout
+
+struct Mixed {
+    u8 a
+    i64 b
+    bool c
+    i16 d
+    u32 e
+}
+
+void main() {
+    var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
+    print(m.a)
+    print(m.b)
+    print(m.c)
+    print(m.d)
+    print(m.e)
+    unsafe {
+        ptr<Mixed> p = &m
+        u64 base = p as u64
+        print((&m.b as u64) - base)
+        print((&m.c as u64) - base)
+        print((&m.d as u64) - base)
+        print((&m.e as u64) - base)
+        print(((p + 1) as u64) - base)
+    }
+}

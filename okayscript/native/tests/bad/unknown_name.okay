@@ -1,0 +1,6 @@
+module unknown
+
+void main() {
+    i32 x = 1
+    print(y)
+}

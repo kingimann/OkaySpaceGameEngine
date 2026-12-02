@@ -1101,6 +1101,13 @@ struct Pinch { bool active = false; float scale = 1.0f, delta = 1.0f, centerX = 
 Pinch GetPinch();
 /// True while a finger scrolls a region or the region still glides after a flick.
 bool IsTouchScrolling();
+/// Pull to refresh: a finger dragging a scrolling region down while the region is already at its top (the region stays there).
+/// `distance` is how far (points) the finger has gone past the top, `held` while the finger is still down, and `released` on the
+/// one frame the finger lifts after a pull (`distance` is then how far it had gone; a cancelled touch reports no release). Going
+/// back up takes the pull back before the region scrolls again, and the lift after a pull does not glide. A region with nothing
+/// to scroll does not pull this way: its drag stays a pointer drag (IsMouseDown and GetMousePos follow the finger).
+struct TouchPull { float distance = 0.0f; bool held = false; bool released = false; };
+TouchPull GetTouchPull();
 
 /// The safe area: how far (points) the notch or camera cut-out, the rounded corners and the home bar reach into each side of the
 /// display (okay::mobile::SafeArea's insets). A window that reaches into an inset keeps its background there but lays its content

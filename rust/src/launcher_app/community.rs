@@ -29,6 +29,9 @@ fn ago_of(when: i64) -> String {
 /// A run of messages is broken by a time line when this many seconds passed since the one before.
 pub const TIME_GAP: i64 = 15 * 60;
 
+/// The height of the message box pinned under a conversation (its field, 8 points above and below).
+pub const COMPOSER_H: f32 = 62.0;
+
 /// Where a time line goes in a conversation: before the first message and after every gap of [`TIME_GAP`] or more.
 pub fn time_breaks(times: &[i64]) -> Vec<bool> {
     times.iter().enumerate().map(|(i, t)| i == 0 || t - times[i - 1] >= TIME_GAP).collect()
@@ -65,7 +68,7 @@ impl App {
                     if self.signed_in() {
                         self.open(Page::NewThread);
                     } else {
-                        self.open_sheet(Sheet::SignIn);
+                        self.open(Page::SignIn);
                     }
                 }
             }
@@ -108,8 +111,13 @@ impl App {
         self.open_sheet(Sheet::Actions);
     }
 
-    /// Wait one frame so the page's placeholders show before a read that waits for the server: true when it is time to read.
-    fn read_now(&mut self) -> bool {
+    /// Wait so the page's placeholders show, and the page has finished sliding in, before a read that waits for the server
+    /// (the read holds the frame until the server answers: started half way through the slide, the page stayed half way in
+    /// until then): true when it is time to read.
+    pub(super) fn read_now(&mut self) -> bool {
+        if self.motion.is_some() {
+            return false;
+        }
         if !self.loading_shown {
             self.loading_shown = true;
             false
@@ -156,15 +164,14 @@ impl App {
     pub(super) fn community_rows(&mut self, f: &mut Frame) {
         let k = self.k;
         k.section(f, "Community", None);
-        let mut m = Row::new("Messages").icon(Icon::Chat, k.l.info).sub("Chat with friends and groups").chevron();
-        if self.signed_in() && self.chats.unread > 0 {
-            m = m.badge(format!("{} new", self.chats.unread), k.l.danger);
-        }
         let forums = Row::new("Forums").icon(Icon::Forum, k.l.accent).sub("Talk about games and making them").chevron();
-        match k.group(f, "##community", &[m, forums]) {
-            Some(0) if self.signed_in() => self.open(Page::Messages),
-            Some(0) => self.open_sheet(Sheet::SignIn),
-            Some(_) => self.open(Page::Forums),
+        let servers = Row::new("Servers").icon(Icon::Server, k.l.success).sub("Join a game someone is hosting").chevron();
+        match k.group(f, "##community", &[forums, servers]) {
+            Some(0) => self.open(Page::Forums),
+            Some(_) => {
+                self.go(super::nav::Section::Games);
+                self.open(Page::Servers);
+            }
             None => {}
         }
     }
@@ -305,14 +312,28 @@ impl App {
                 f.draw_text(x + pad, top, &m.sender, k.l.dim, text::CAPTION);
                 top += 18.0;
             }
-            let body = if m.edited { format!("{} (edited)", m.body) } else { m.body.clone() };
-            let one_line = f.measure(&body, text::BODY).0;
             let inner = maxw - 2.0 * pad;
-            let (bw, bh) = if one_line <= inner {
-                (one_line + 2.0 * pad, (text::BODY * 1.36).round() + 2.0 * 9.0)
-            } else {
-                (maxw, k.para_height(f, &body, text::BODY, inner) + 2.0 * 9.0)
-            };
+            if m.party_invite {
+                // a party invite from the launcher: a card saying who invited, never the party's id
+                let (bw, bh) = (maxw, 64.0);
+                let bx = if m.mine { x + k.col - bw } else { x };
+                k.card(f, bx, top, bw, bh, false);
+                k.tile(f, bx + 12.0, top + 12.0, 40.0, Icon::Friends, k.l.accent);
+                let from = if !m.invite_from.is_empty() { m.invite_from.clone() } else { m.sender.clone() };
+                let title = if m.mine { "You sent a party invite".to_string() } else { format!("Party invite from {}", from) };
+                let t = style::fit(&title, bw - 76.0, |s| f.measure(s, text::BODY).0);
+                k.strong(f, bx + 64.0, top + 13.0, &t, k.l.text, text::BODY);
+                let line =
+                    if m.mine { "Parties are joined in the launcher on a computer" } else { "Join it from the launcher on a computer" };
+                let l = style::fit(line, bw - 76.0, |s| f.measure(s, text::CAPTION).0);
+                f.draw_text(bx + 64.0, top + 36.0, &l, k.l.dim, text::CAPTION);
+                f.reserve(k.col, top - y + bh + space::XS);
+                continue;
+            }
+            let body = if m.edited { format!("{} (edited)", m.body) } else { m.body.clone() };
+            // the bubble is sized from the same wrap that draws its text, so long and multi-line messages always fit inside
+            let (tw, th) = k.para_size(f, &body, text::BODY, inner);
+            let (bw, bh) = (tw.max(12.0) + 2.0 * pad, th + 2.0 * 9.0);
             let bx = if m.mine { x + k.col - bw } else { x };
             let hit = if m.mine { Default::default() } else { k.hit(f, &format!("##msg{}", m.id), bx, top, bw, bh) };
             let fill = if m.mine {
@@ -324,23 +345,35 @@ impl App {
             };
             f.fill_rect(bx, top, bw, bh, fill, radius::LARGE);
             let tc = if m.mine { k.l.on_accent } else { k.l.text };
-            k.para_at(f, bx + pad, top + 9.0, &body, text::BODY, tc, bw - 2.0 * pad + 1.0, false);
+            k.para_at(f, bx + pad, top + 9.0, &body, text::BODY, tc, inner, false);
             f.reserve(k.col, top - y + bh + space::XS);
             if hit.pressed {
                 tapped = Some(m.clone());
             }
         }
-        f.reserve(k.col, space::M);
-        // the box to write in, and Send
-        let (x, y) = f.cursor();
-        f.next_width(k.col - 56.0);
+        f.reserve(k.col, space::S);
+        if let Some(m) = tapped {
+            let kind = if group { ReportKind::GroupMessage } else { ReportKind::Message };
+            let target = ReportTarget { kind, id: m.id.to_string(), what: format!("{}\u{2019}s message", m.sender) };
+            let about = format!("{}: \u{201c}{}\u{201d}", m.sender, style::fit(&m.body, k.col - 80.0, |t| f.measure(t, text::BODY).0));
+            let acts = self.acts_for(target, &m.sender_id, &m.sender);
+            self.open_actions(&about, acts);
+        }
+    }
+
+    /// The box to write in and Send, pinned under a conversation (above the home bar, or above the keyboard while it is up):
+    /// `x`, `y` its top left, `w` wide. Its height is [`COMPOSER_H`].
+    pub(super) fn chat_composer(&mut self, f: &mut Frame, x: f32, y: f32, w: f32) {
+        let k = self.k;
+        f.set_cursor(x, y + 8.0);
+        f.next_width(w - 56.0);
         f.input("##compose", "Message", &mut self.chats.compose, false);
         let ready = !self.chats.compose.text().trim().is_empty();
         if k.icon_button(
             f,
             "##send",
-            x + k.col - 22.0,
-            y + 22.0,
+            x + w - 22.0,
+            y + 8.0 + 23.0,
             44.0,
             Icon::ArrowUp,
             k.l.on_accent,
@@ -354,14 +387,6 @@ impl App {
                     self.status = self.chats.message.clone();
                 }
             }
-        }
-        f.reserve(k.col, space::S);
-        if let Some(m) = tapped {
-            let kind = if group { ReportKind::GroupMessage } else { ReportKind::Message };
-            let target = ReportTarget { kind, id: m.id.to_string(), what: format!("{}\u{2019}s message", m.sender) };
-            let about = format!("{}: \u{201c}{}\u{201d}", m.sender, style::fit(&m.body, k.col - 80.0, |t| f.measure(t, text::BODY).0));
-            let acts = self.acts_for(target, &m.sender_id, &m.sender);
-            self.open_actions(&about, acts);
         }
     }
 
@@ -430,7 +455,7 @@ impl App {
                 None,
             ) == Some(0)
             {
-                self.open_sheet(Sheet::SignIn);
+                self.open(Page::SignIn);
             }
             return;
         }
@@ -606,7 +631,7 @@ impl App {
                 if self.signed_in() {
                     self.open(Page::NewThread);
                 } else {
-                    self.open_sheet(Sheet::SignIn);
+                    self.open(Page::SignIn);
                 }
             }
             return;
@@ -702,7 +727,7 @@ impl App {
         let banned = self.forums.section.as_ref().is_some_and(|s| s.banned);
         if !self.signed_in() {
             if k.button(f, "##replysignin", "Sign in to reply", Some(Icon::Person), Variant::Secondary) {
-                self.open_sheet(Sheet::SignIn);
+                self.open(Page::SignIn);
             }
         } else if t.locked {
             k.note(f, Icon::Info, k.l.info, "This post is locked: its section's moderators closed it to new replies.");

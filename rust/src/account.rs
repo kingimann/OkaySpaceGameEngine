@@ -114,6 +114,21 @@ impl Account {
         let (e, p) = (cstr(email), cstr(password));
         check(unsafe { ffi::okay_account_sign_in(self.ptr, e.as_ptr(), p.as_ptr()) })
     }
+    /// Make a new account (signed in when the server allows it at once; else an error that says to confirm the email first).
+    pub fn sign_up(&mut self, email: &str, password: &str, username: &str) -> Result<()> {
+        let (e, p, u) = (cstr(email), cstr(password), cstr(username));
+        check(unsafe { ffi::okay_account_sign_up(self.ptr, e.as_ptr(), p.as_ptr(), u.as_ptr()) })
+    }
+    /// Forgot password: email a reset code to `email`.
+    pub fn request_password_reset(&mut self, email: &str) -> Result<()> {
+        let e = cstr(email);
+        check(unsafe { ffi::okay_account_request_password_reset(self.ptr, e.as_ptr()) })
+    }
+    /// Set a new password with the code from the reset email.
+    pub fn reset_password(&mut self, email: &str, code: &str, new_password: &str) -> Result<()> {
+        let (e, c, p) = (cstr(email), cstr(code), cstr(new_password));
+        check(unsafe { ffi::okay_account_reset_password(self.ptr, e.as_ptr(), c.as_ptr(), p.as_ptr()) })
+    }
     pub fn sign_out(&mut self) -> Result<()> {
         check(unsafe { ffi::okay_account_sign_out(self.ptr) })
     }

@@ -52,6 +52,8 @@ struct TouchState {
     int    target = 0;
     float  pending = 0.0f;           // how far the target scrolls this frame (points, + = content moves up)
     float  velocity = 0.0f;          // points per second, in scroll terms
+    float  pull = 0.0f;              // pull to refresh: how far the finger has dragged the target past its top (GetTouchPull)
+    float  pullDone = 0.0f;          // > 0 on the frame the finger lifted after a pull: how far it had gone
     // gestures
     okay::GestureRecognizer rec;
     bool   longNow = false;
@@ -134,6 +136,7 @@ const Input& ui_core::touchFrameStart(const Input& raw, Input& out) {
     t.candPrev = t.candCur; t.candCur = 0; t.candArea = 0.0f;
     t.pending = 0.0f;
     t.revealHandled = false;
+    t.pullDone = 0.0f;
 
     // The host's mouse moved or clicked while no finger is down: the mouse has the pointer again.
     const bool fingers = raw.touchCount > 0;
@@ -224,6 +227,11 @@ const Input& ui_core::touchFrameStart(const Input& raw, Input& out) {
         if (ended) {
             t.hasPrimary = false;
             if (cancelled) t.velocity = 0.0f;
+            if (t.pull > 0.0f) {   // the lift after a pull: reported once (not after a cancel), and the region does not glide
+                if (!cancelled) t.pullDone = t.pull;
+                t.pull = 0.0f;
+                t.velocity = 0.0f;
+            }
             t.mode = std::fabs(t.velocity) > okay::kFlingStopSpeed ? Mode_Fling : Mode_Idle;
         }
         break;
@@ -290,8 +298,13 @@ float ui_core::touchScroll(int id, float x, float y, float w, float h, float scr
         if (t.candCur == 0 || area < t.candArea) { t.candCur = id; t.candArea = area; }
     }
     if ((t.mode == Mode_Scrolling || t.mode == Mode_Fling) && t.target == id && t.pending != 0.0f) {
-        scroll += t.pending;
+        float move = t.pending;
         t.pending = 0.0f;
+        if (t.mode == Mode_Scrolling && t.hasPrimary) {
+            if (t.pull > 0.0f && move > 0.0f) { const float back = std::min(move, t.pull); t.pull -= back; move -= back; }   // back up: the pull first
+            if (scroll + move < 0.0f) { t.pull += -(scroll + move); move = -scroll; }   // down past the top: a pull, the region stays
+        }
+        scroll += move;
         if (scroll <= 0.0f) { scroll = 0.0f; if (t.mode == Mode_Fling) { t.velocity = 0.0f; t.mode = Mode_Idle; } }
         if (scroll >= maxScroll) { scroll = maxScroll > 0.0f ? maxScroll : 0.0f; if (t.mode == Mode_Fling) { t.velocity = 0.0f; t.mode = Mode_Idle; } }
     }
@@ -356,6 +369,13 @@ bool IsLongPressed(float* x, float* y) {
 }
 Pinch GetPinch() { return g_touch.pinch; }
 bool IsTouchScrolling() { return g_touch.mode == Mode_Scrolling || g_touch.mode == Mode_Fling; }
+TouchPull GetTouchPull() {
+    TouchPull p;
+    const TouchState& t = g_touch;
+    if (t.pullDone > 0.0f) { p.distance = t.pullDone; p.released = true; }
+    else if (t.mode == Mode_Scrolling && t.hasPrimary && t.pull > 0.0f) { p.distance = t.pull; p.held = true; }
+    return p;
+}
 
 void SetSafeArea(float left, float top, float right, float bottom) {
     g_touch.safeL = sane(left, 0.0f, 1.0e5f, 0.0f); g_touch.safeT = sane(top, 0.0f, 1.0e5f, 0.0f);

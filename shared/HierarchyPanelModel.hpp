@@ -48,7 +48,7 @@ enum HierIcon : int {
     HierIconBell, HierIconSearch, HierIconChevronLeft, HierIconChevronRight, HierIconUndo, HierIconRedo, HierIconTrash, HierIconSave,
     HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose, HierIconSparkle, HierIconArrowUp, HierIconSphere,
     HierIconEmpty, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum, HierIconFlag,
-    HierIconBlock,
+    HierIconBlock, HierIconMenu, HierIconEye, HierIconEyeOff,
     HierIconCount
 };
 
@@ -499,6 +499,17 @@ void HierDrawAppIcon(Pen& p, int icon, float cx, float cy, float sz, std::uint32
     case HierIconBlock:   // a circle with a slash across it (block)
         p.circle(cx, cy, 0.85f * r, ic, 24, t);
         p.line(cx - 0.6f * r, cy + 0.6f * r, cx + 0.6f * r, cy - 0.6f * r, ic, t);
+        break;
+    case HierIconMenu:   // three lines (the side menu)
+        for (int i = -1; i <= 1; ++i) p.line(cx - 0.8f * r, cy + 0.6f * r * (float)i, cx + 0.8f * r, cy + 0.6f * r * (float)i, ic, t);
+        break;
+    case HierIconEye:      // an eye: two arcs meeting at the corners, and the pupil (show the password)
+    case HierIconEyeOff:   // the same, struck through (hide it)
+        // each lid is an arc of a circle through both corners (+-0.95 r) and the lid's top (0.55 r from the middle)
+        p.arc(cx, cy + 0.545f * r, 1.095f * r, -2.62f, -0.52f, 12, ic, t);
+        p.arc(cx, cy - 0.545f * r, 1.095f * r, 0.52f, 2.62f, 12, ic, t);
+        p.circleFilled(cx, cy, 0.32f * r, ic, 12);
+        if (icon == HierIconEyeOff) p.line(cx - 0.8f * r, cy + 0.8f * r, cx + 0.8f * r, cy - 0.8f * r, ic, t);
         break;
     default:
         p.circleFilled(cx, cy, r * 0.3f, ic, 8);

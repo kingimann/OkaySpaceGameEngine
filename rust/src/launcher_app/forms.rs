@@ -10,48 +10,166 @@ use crate::{
 /// Where the sign-in form is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInState {
-    /// Waiting for an email and a password.
+    /// Waiting for the boxes to be filled in.
     Form,
     /// The last try failed, with the reason in words (the form stays filled in, but for the password).
     Failed(String),
+    /// Something worked that is not signing in yet, in words ("Check your email for a reset code.", "Password changed. ...").
+    Said(String),
     /// Signed in.
     Done,
+}
+
+/// What the sign-in page is for: signing in, making an account, asking for a reset code, or choosing a new password with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthMode {
+    SignIn,
+    SignUp,
+    Forgot,
+    Reset,
+}
+
+/// A box of the sign-in page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthField {
+    Email,
+    Username,
+    Password,
+    Code,
+}
+
+/// What Return (a phone keyboard's Next or Go) does in a box: the next box takes the keyboard, or the form is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReturnKey {
+    Next(AuthField),
+    Submit,
 }
 
 pub struct SignInForm {
     pub email: TextBox,
     pub password: TextBox,
+    /// Making an account: the name others see.
+    pub username: TextBox,
+    /// Choosing a new password: the code from the reset email.
+    pub code: TextBox,
+    /// The password is shown as typed (the eye button), not as dots.
+    pub show_password: bool,
+    pub mode: AuthMode,
     pub state: SignInState,
 }
 
 impl Default for SignInForm {
     fn default() -> Self {
-        SignInForm { email: TextBox::new(256), password: TextBox::new(256), state: SignInState::Form }
+        SignInForm {
+            email: TextBox::new(256),
+            password: TextBox::new(256),
+            username: TextBox::new(64),
+            code: TextBox::new(16),
+            show_password: false,
+            mode: AuthMode::SignIn,
+            state: SignInState::Form,
+        }
     }
 }
 
 impl SignInForm {
-    /// "Sign in" can be pressed: an email (or username) and a password are there.
-    pub fn can_submit(&self) -> bool {
-        !self.email.text().trim().is_empty() && !self.password.is_empty()
+    /// The boxes of the form in order (Return moves down them).
+    pub fn fields(&self) -> &'static [AuthField] {
+        match self.mode {
+            AuthMode::SignIn => &[AuthField::Email, AuthField::Password],
+            AuthMode::SignUp => &[AuthField::Email, AuthField::Username, AuthField::Password],
+            AuthMode::Forgot => &[AuthField::Email],
+            AuthMode::Reset => &[AuthField::Code, AuthField::Password],
+        }
     }
-    /// Sign in. The password box is emptied whatever happens (it is never kept).
+    /// What Return does in box `f`: the next box, or after the last one, send the form.
+    pub fn after_return(&self, f: AuthField) -> ReturnKey {
+        let fields = self.fields();
+        match fields.iter().position(|x| *x == f) {
+            Some(i) if i + 1 < fields.len() => ReturnKey::Next(fields[i + 1]),
+            _ => ReturnKey::Submit,
+        }
+    }
+    /// Another mode: what the last try said is cleared, the email is kept (the password and the code are not).
+    pub fn set_mode(&mut self, m: AuthMode) {
+        self.mode = m;
+        self.password.clear();
+        if m != AuthMode::Reset {
+            self.code.clear();
+        }
+        self.state = SignInState::Form;
+    }
+    /// The page's heading and the main button's words.
+    pub fn title(&self) -> &'static str {
+        match self.mode {
+            AuthMode::SignIn => "Sign in",
+            AuthMode::SignUp => "Create account",
+            AuthMode::Forgot => "Reset password",
+            AuthMode::Reset => "Choose a new password",
+        }
+    }
+    pub fn button(&self) -> &'static str {
+        match self.mode {
+            AuthMode::SignIn => "Sign in",
+            AuthMode::SignUp => "Create account",
+            AuthMode::Forgot => "Send reset code",
+            AuthMode::Reset => "Change password",
+        }
+    }
+    /// The main button can be pressed: every box it needs is filled in.
+    pub fn can_submit(&self) -> bool {
+        self.fields().iter().all(|f| match f {
+            AuthField::Email => !self.email.text().trim().is_empty(),
+            AuthField::Username => !self.username.text().trim().is_empty(),
+            AuthField::Password => !self.password.is_empty(),
+            AuthField::Code => !self.code.text().trim().is_empty(),
+        })
+    }
+    /// Send the form: sign in, make the account, ask for the reset code (then the form asks for it), or set the new password
+    /// (then back to signing in). The password box is emptied whatever happens (it is never kept).
     pub fn submit(&mut self, account: &mut Account) -> &SignInState {
         if !self.can_submit() {
-            self.state = SignInState::Failed("Enter your email and password.".into());
+            self.state = SignInState::Failed(
+                match self.mode {
+                    AuthMode::SignIn => "Enter your email and password.",
+                    AuthMode::SignUp => "Enter your email, a username and a password.",
+                    AuthMode::Forgot => "Enter your email.",
+                    AuthMode::Reset => "Enter the code from the email and a new password.",
+                }
+                .into(),
+            );
             return &self.state;
         }
-        let r = account.sign_in(self.email.text().trim(), &self.password.text());
+        let email = self.email.text().trim().to_string();
+        let password = self.password.text();
+        let r = match self.mode {
+            AuthMode::SignIn => account.sign_in(&email, &password),
+            AuthMode::SignUp => account.sign_up(&email, &password, self.username.text().trim()),
+            AuthMode::Forgot => account.request_password_reset(&email),
+            AuthMode::Reset => account.reset_password(&email, self.code.text().trim(), &password),
+        };
         self.password.clear();
-        self.state = match r {
-            Ok(()) => SignInState::Done,
-            Err(e) => SignInState::Failed(if e.message.is_empty() { "Sign-in failed.".into() } else { e.message }),
+        self.state = match (r, self.mode) {
+            (Ok(()), AuthMode::SignIn | AuthMode::SignUp) => SignInState::Done,
+            (Ok(()), AuthMode::Forgot) => {
+                self.mode = AuthMode::Reset;
+                SignInState::Said(account.message())
+            }
+            (Ok(()), AuthMode::Reset) => {
+                self.mode = AuthMode::SignIn;
+                self.code.clear();
+                SignInState::Said(account.message())
+            }
+            (Err(e), _) => SignInState::Failed(if e.message.is_empty() { "That didn't work. Try again.".into() } else { e.message }),
         };
         &self.state
     }
-    /// After signing out: an empty form again (the email is kept, as a sign-in page does).
+    /// After signing out: an empty form again, signing in (the email is kept, as a sign-in page does).
     pub fn reset(&mut self) {
         self.password.clear();
+        self.code.clear();
+        self.show_password = false;
+        self.mode = AuthMode::SignIn;
         self.state = SignInState::Form;
     }
 }
@@ -616,5 +734,56 @@ impl Act {
             Act::Block { shown, .. } => format!("Block {}", shown),
             Act::Join(_) => "Join this server".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_moves_down_the_form_then_sends_it() {
+        let mut f = SignInForm::default();
+        assert_eq!(f.fields(), [AuthField::Email, AuthField::Password]);
+        assert_eq!(f.after_return(AuthField::Email), ReturnKey::Next(AuthField::Password));
+        assert_eq!(f.after_return(AuthField::Password), ReturnKey::Submit);
+        f.set_mode(AuthMode::SignUp);
+        assert_eq!(f.after_return(AuthField::Email), ReturnKey::Next(AuthField::Username));
+        assert_eq!(f.after_return(AuthField::Username), ReturnKey::Next(AuthField::Password));
+        assert_eq!(f.after_return(AuthField::Password), ReturnKey::Submit);
+        f.set_mode(AuthMode::Forgot);
+        assert_eq!(f.after_return(AuthField::Email), ReturnKey::Submit);
+        f.set_mode(AuthMode::Reset);
+        assert_eq!(f.after_return(AuthField::Code), ReturnKey::Next(AuthField::Password));
+    }
+
+    #[test]
+    fn modes_keep_the_email_and_need_their_boxes() {
+        let mut f = SignInForm::default();
+        assert!(!f.can_submit());
+        f.email.set("maya@example.com");
+        f.password.set("pw-123");
+        assert!(f.can_submit());
+        assert_eq!((f.title(), f.button()), ("Sign in", "Sign in"));
+        f.state = SignInState::Failed("no".into());
+        f.set_mode(AuthMode::SignUp);
+        assert_eq!(f.state, SignInState::Form);
+        assert!(f.password.is_empty() && f.email.text() == "maya@example.com");
+        f.password.set("pw-123");
+        assert!(!f.can_submit()); // a username is needed too
+        f.username.set("maya");
+        assert!(f.can_submit());
+        assert_eq!(f.button(), "Create account");
+        f.set_mode(AuthMode::Forgot);
+        assert!(f.can_submit()); // the email alone
+        assert_eq!(f.button(), "Send reset code");
+        f.set_mode(AuthMode::Reset);
+        assert!(!f.can_submit());
+        f.code.set("123456");
+        f.password.set("new-pw");
+        assert!(f.can_submit());
+        f.show_password = true;
+        f.reset();
+        assert_eq!((f.mode, f.show_password, f.code.is_empty()), (AuthMode::SignIn, false, true));
     }
 }

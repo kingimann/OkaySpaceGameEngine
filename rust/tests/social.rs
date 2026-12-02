@@ -493,19 +493,66 @@ fn server_lines() {
     assert!(server_matches(&s, "") && server_matches(&s, "ARENA") && !server_matches(&s, "kart"));
 }
 
-/// The new pages at iPhone size (390 x 844 points, a notch and a home bar) with the sample data above, into OKAY_SHOT_DIR
-/// (never the repository). Skipped without it.
+/// The app at iPhone size (390 x 844 points, a notch and a home bar) with the sample data above, into OKAY_SHOT_DIR (never the
+/// repository): every main page signed in and signed out, the sign-in page with and without the keyboard up (336 points, an
+/// iPhone's), the side menu open, a sheet over the keyboard, and a conversation with a long message of mine and a party invite.
+/// Skipped without it.
 #[test]
 fn phone_pictures() {
     let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
     let _t = turn();
     let dir = PathBuf::from(dir);
     fs::create_dir_all(&dir).unwrap();
-    for page in ["home", "messages", "chat", "newgroup", "games", "servers", "forums", "section", "post", "newpost", "profile"] {
-        let fx = Fixture::new(&format!("shot_{}", page));
-        let a = fx.signed_in();
-        let shot = dir.join(format!("{}.png", page));
-        let args: Vec<String> = [
+    // (picture, --page, signed in, extra arguments)
+    let shots: &[(&str, &str, bool, &[&str])] = &[
+        ("home", "home", true, &[]),
+        ("home_out", "home", false, &[]),
+        ("menu", "home", true, &["--menu"]),
+        ("menu_out", "home", false, &["--menu"]),
+        ("signin", "signin", false, &[]),
+        ("signin_keyboard", "signin", false, &["--keyboard", "336"]),
+        ("messages", "messages", true, &[]),
+        ("chat", "chat", true, &[]),
+        ("chat_keyboard", "chat", true, &["--keyboard", "336"]),
+        ("newgroup", "newgroup", true, &[]),
+        ("games", "games", true, &[]),
+        ("servers", "servers", true, &[]),
+        ("forums", "forums", true, &[]),
+        ("section", "section", true, &[]),
+        ("post", "post", true, &[]),
+        ("newpost", "newpost", true, &[]),
+        ("projects", "projects", true, &[]),
+        ("editor", "editor", true, &[]),
+        ("profile", "profile", true, &[]),
+        ("profile_out", "profile", false, &[]),
+        ("friends", "friends", true, &[]),
+        ("notifications", "notifications", true, &[]),
+        ("settings", "settings", true, &[]),
+        ("newscene_keyboard", "newscene", true, &["--keyboard", "336"]),
+    ];
+    for (name, page, signed_in, extra) in shots {
+        let fx = Fixture::new(&format!("shot_{}", name));
+        {
+            // a long message of mine (it wraps inside its bubble) and a party invite from the launcher (a card, never its id)
+            let t = now();
+            let mut srv = fx.server.borrow_mut();
+            srv.dms.push((
+                7,
+                ME.to_string(),
+                SAM.to_string(),
+                "Bringing Lee and the new desert map, and I fixed the spawn points so nobody starts inside a rock this time".into(),
+                t - 200,
+            ));
+            srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
+        }
+        let a = if *signed_in {
+            fx.signed_in()
+        } else {
+            let s = fx.server.clone();
+            common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
+        };
+        let shot = dir.join(format!("{}.png", name));
+        let mut args: Vec<String> = [
             "--data",
             &fx.data.to_string_lossy(),
             "--config",
@@ -519,13 +566,14 @@ fn phone_pictures() {
             "--frame-time",
             "16",
             "--frames",
-            "12",
+            "14",
             "--screenshot",
             &shot.to_string_lossy(),
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
+        args.extend(extra.iter().map(|s| s.to_string()));
         let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
         while r.frame() {}
         assert_eq!(r.code, 0);

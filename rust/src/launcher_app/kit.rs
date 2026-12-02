@@ -158,20 +158,28 @@ impl Kit {
         lines.len() as f32 * lh
     }
 
+    /// The size `s` takes wrapped to `w`: its widest line and its height (the same wrap [`Kit::para_at`] draws, so a box sized
+    /// with it always holds the text: a chat bubble, a card).
+    pub fn para_size(&self, f: &Frame, s: &str, size: f32, w: f32) -> (f32, f32) {
+        if s.is_empty() {
+            return (0.0, 0.0);
+        }
+        let lines = style::wrap(s, w, |t| f.measure(t, size).0);
+        let widest = lines.iter().map(|l| f.measure(l, size).0).fold(0.0f32, f32::max);
+        (widest.min(w), lines.len() as f32 * (size * 1.36).round())
+    }
+
     /// The height `s` takes wrapped to `w`.
     pub fn para_height(&self, f: &Frame, s: &str, size: f32, w: f32) -> f32 {
-        if s.is_empty() {
-            return 0.0;
-        }
-        style::wrap(s, w, |t| f.measure(t, size).0).len() as f32 * (size * 1.36).round()
+        self.para_size(f, s, size, w).1
     }
 
     /// A section's heading with an optional action at its right ("See all"): true when the action was tapped.
     pub fn section(&self, f: &mut Frame, title: &str, action: Option<&str>) -> bool {
         let (x, y) = f.cursor();
         let w = self.col;
-        let top = y + space::XL;
-        self.strong(f, x + 2.0, top, title, self.l.text, 19.0);
+        let top = y + space::L + space::XS;
+        self.strong(f, x + 2.0, top, title, self.l.text, text::HEADLINE);
         let mut tapped = false;
         if let Some(a) = action {
             let aw = self.width(f, a, text::BODY);
@@ -180,7 +188,7 @@ impl Kit {
             f.draw_text(x + w - aw, top + 2.0, a, c, text::BODY);
             tapped = hit.pressed;
         }
-        f.reserve(w, space::XL + 19.0 * 1.3 + space::M);
+        f.reserve(w, space::L + space::XS + text::HEADLINE * 1.3 + space::S);
         tapped
     }
 

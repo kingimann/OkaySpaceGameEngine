@@ -105,6 +105,9 @@ pub enum Icon {
     Forum,
     Flag,
     Block,
+    Menu,
+    Eye,
+    EyeOff,
 }
 
 /// What a hit area saw this frame (okay_ui_hit).
@@ -120,6 +123,22 @@ pub struct Hit {
 /// A window with OkayUI over it. Dropping it closes the window.
 pub struct Ui {
     ptr: *mut ffi::okay_ui,
+}
+
+/// What a text box holds, for the keyboard a phone shows and how it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    Text,
+    Email,
+    Password,
+}
+
+/// A finger pulling a scrolling area down past its top: how far (points), still down, or let go this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TouchPull {
+    pub distance: f32,
+    pub held: bool,
+    pub released: bool,
 }
 
 /// A text box's text, kept between frames: a fixed-size buffer OkayUI edits in place (okay_ui_input).
@@ -220,6 +239,10 @@ impl Ui {
         unsafe { ffi::okay_ui_set_safe_area(insets[0], insets[1], insets[2], insets[3]) }
     }
 
+    /// Lay the window out as if the on-screen keyboard covered `bottom` points (a phone's keyboard tried on a desktop).
+    pub fn set_keyboard_inset(&mut self, bottom: f32) {
+        unsafe { ffi::okay_ui_set_keyboard_inset(bottom) }
+    }
     pub fn set_title(&mut self, title: &str) {
         let t = cstr(title);
         unsafe { ffi::okay_ui_set_title(self.ptr, t.as_ptr()) }
@@ -372,6 +395,24 @@ impl Frame {
                 ffi::OKAY_UI_INPUT_EMAIL,
             ) == 1
         }
+    }
+    /// A text box of a form (`kind`: plain, an email address or a password) whose Return key (a phone keyboard's Next or Go)
+    /// is reported: true on the frame it was pressed in this box.
+    pub fn input_submit(&mut self, id: &str, hint: &str, b: &mut TextBox, kind: InputKind) -> bool {
+        let (i, h) = (cstr(id), cstr(hint));
+        let flags = ffi::OKAY_UI_INPUT_SUBMIT
+            | match kind {
+                InputKind::Text => 0,
+                InputKind::Email => ffi::OKAY_UI_INPUT_EMAIL,
+                InputKind::Password => ffi::OKAY_UI_INPUT_PASSWORD,
+            };
+        unsafe {
+            ffi::okay_ui_input(i.as_ptr(), h.as_ptr(), b.buf.as_mut_ptr() as *mut std::os::raw::c_char, b.buf.len() as c_int, flags) == 2
+        }
+    }
+    /// The next text box drawn takes the keyboard (Return in one box moves on to the next).
+    pub fn focus_next_input(&mut self) {
+        unsafe { ffi::okay_ui_focus_next_input() }
     }
     /// A row that can be selected, the column's width and `h` high, its text moved `indent` right. True when pressed.
     pub fn row(&mut self, label: &str, selected: bool, indent: f32, h: f32) -> bool {
@@ -532,6 +573,20 @@ impl Frame {
     pub fn back_pressed(&self) -> bool {
         unsafe { ffi::okay_ui_back_pressed() == 1 }
     }
+    /// How many points the on-screen keyboard covers at the bottom (0 while it is down).
+    pub fn keyboard_inset(&self) -> f32 {
+        unsafe { ffi::okay_ui_keyboard_inset() }
+    }
+    /// A finger pulling a scrolling area down past its top (pull to refresh).
+    pub fn touch_pull(&self) -> TouchPull {
+        let (mut d, mut held, mut rel) = (0.0f32, 0, 0);
+        unsafe { ffi::okay_ui_touch_pull(&mut d, &mut held, &mut rel) };
+        TouchPull { distance: d, held: held == 1, released: rel == 1 }
+    }
+    /// Phones' scroll bars (none at rest, a thin one while a finger scrolls) for the scrolling areas from now on, or the slim bar.
+    pub fn set_phone_scroll_bars(&mut self, on: bool) {
+        unsafe { ffi::okay_ui_set_scroll_bars(if on { ffi::OKAY_UI_SCROLL_BARS_PHONE } else { ffi::OKAY_UI_SCROLL_BARS_SLIM }) }
+    }
     /// The safe area's insets (left, top, right, bottom) in points.
     pub fn safe_area(&self) -> [f32; 4] {
         let mut v = [0.0f32; 4];
@@ -564,6 +619,7 @@ mod tests {
         // OKAY_UI_ICON_EXTERNAL is 34, OKAY_UI_ICON_BLOCK 39 and OKAY_UI_ICON_COUNT 40 in okay.h
         assert_eq!(Icon::External as i32, 34);
         assert_eq!(Icon::Block as i32, 39);
+        assert_eq!((Icon::Menu as i32, Icon::Eye as i32, Icon::EyeOff as i32), (40, 41, 42));
         assert_eq!(Icon::Cube as i32, 24);
         assert_eq!(DesignColor::Ink as i32, 19);
     }

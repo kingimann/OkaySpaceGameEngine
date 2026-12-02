@@ -473,7 +473,7 @@ void TestLauncher(const fs::path& tmp) {
 // ---- the account, against a fake server (okay_account_set_http: no request leaves the process) ----------------------
 struct FakeServer {
     int calls = 0;
-    std::string lastPatch, lastDeleteBody, deleteAnswer = "404";
+    std::string lastPatch, lastDeleteBody, deleteAnswer = "404", lastRecover, lastSignUp, lastNewPassword;
     bool accepted = false;
 };
 const char* const kToken = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1LW1lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.sig";   // sub u-me, expires in 2100
@@ -488,6 +488,15 @@ void Answer(void* user, const char* method, const char* url, const char* headers
         if (b.find("\"password\":\"pw-123\"") == std::string::npos) return say(400, "{\"error_description\":\"Invalid login credentials\"}");
         return say(200, std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}");
     }
+    if (u.find("/auth/v1/signup") != std::string::npos) {
+        s.lastSignUp = b;
+        if (b.find("taken@example.com") != std::string::npos) return say(422, "{\"msg\":\"User already registered\"}");
+        return say(200, std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r2\",\"user\":{\"user_metadata\":{\"username\":\"newbie\"}}}");
+    }
+    if (u.find("/auth/v1/recover") != std::string::npos) { s.lastRecover = b; return say(200, "{}"); }
+    if (u.find("/auth/v1/verify") != std::string::npos)
+        return b.find("\"123456\"") != std::string::npos ? say(200, "{\"access_token\":\"short-lived\"}") : say(403, "{\"msg\":\"Token has expired or is invalid\"}");
+    if (u.find("/auth/v1/user") != std::string::npos && m == "PUT") { s.lastNewPassword = b; return say(200, "{}"); }
     if (u.find("/functions/v1/delete-account") != std::string::npos) {
         s.lastDeleteBody = b;
         return s.deleteAnswer == "ok" ? say(200, "{\"ok\":true}") : say(404, "{}");
@@ -561,6 +570,30 @@ void TestAccount(const fs::path& tmp) {
     srv.deleteAnswer = "ok";
     CHECK(okay_account_delete(a, "maya", "pw-123", 1) == OKAY_OK);
     CHECK(okay_account_signed_in(a) == 0 && !fs::exists(config / "session.txt"));
+
+    // Forgot password: the reset email is asked for (an email that is not one is refused before any request), then the code
+    // from it sets a new password; the person signs in with it afterwards (no session is kept from the reset).
+    int calls = srv.calls;
+    CHECK(okay_account_request_password_reset(a, "not an email") == OKAY_ERR && srv.calls == calls);
+    CHECK(!std::string(okay_account_message(a)).empty());
+    CHECK(okay_account_request_password_reset(a, "maya@example.com") == OKAY_OK);
+    CHECK(srv.lastRecover.find("maya@example.com") != std::string::npos && !std::string(okay_account_message(a)).empty());
+    calls = srv.calls;
+    CHECK(okay_account_reset_password(a, "maya@example.com", "12", "new-pw-1") == OKAY_ERR && srv.calls == calls);   // not a code
+    CHECK(okay_account_reset_password(a, "maya@example.com", "999999", "new-pw-1") == OKAY_ERR);
+    CHECK(std::string(okay_account_message(a)).find("wrong or has expired") != std::string::npos);
+    CHECK(okay_account_reset_password(a, "maya@example.com", "123456", "new-pw-1") == OKAY_OK);
+    CHECK(srv.lastNewPassword.find("new-pw-1") != std::string::npos && okay_account_signed_in(a) == 0);
+    CHECK(okay_account_request_password_reset(nullptr, "x@y.z") == OKAY_ERR_ARGUMENT && okay_account_reset_password(a, nullptr, "1", "2") == OKAY_ERR_ARGUMENT);
+    // Create an account: a short password is refused here; an email already used says so; a new one is signed in.
+    calls = srv.calls;
+    CHECK(okay_account_sign_up(a, "new@example.com", "pw", "newbie") == OKAY_ERR && srv.calls == calls);
+    CHECK(okay_account_sign_up(a, "taken@example.com", "pw-12345", "newbie") == OKAY_ERR && okay_account_signed_in(a) == 0);
+    CHECK(std::string(okay_account_message(a)).find("already registered") != std::string::npos);
+    CHECK(okay_account_sign_up(a, "new@example.com", "pw-12345", "newbie") == OKAY_OK);
+    CHECK(okay_account_signed_in(a) == 1 && std::string(okay_account_username(a)) == "newbie");
+    CHECK(srv.lastSignUp.find("new@example.com") != std::string::npos && srv.lastSignUp.find("newbie") != std::string::npos);
+    CHECK(okay_account_sign_up(nullptr, "a", "b", nullptr) == OKAY_ERR_ARGUMENT);
 
     // No function: the network again (nothing answers here, so a sign-in says it could not reach the server).
     CHECK(okay_account_set_http(a, nullptr, nullptr) == OKAY_OK);
@@ -742,6 +775,18 @@ void TestSocial(const fs::path& tmp) {
     CHECK(srv.lastMessagePost.find(std::string("\"recipient\":\"") + kSam + "\"") != std::string::npos);
     CHECK(srv.lastMessagePost.find("\"client_id\":") != std::string::npos);
     CHECK(okay_account_chat_message_count(a) == 4 && okay_account_chat_message(a, 3, &msg) == OKAY_OK && msg.mine == 1);
+    CHECK(msg.kind == OKAY_MESSAGE_TEXT && std::string(msg.invite_from).empty());
+    // A party invite (the launcher's "[Party] <party id>" + a line with the inviter): its kind and who sent it, never the raw id,
+    // and the list's last line says "Party invite".
+    srv.dms.push_back({srv.nextId++, kSam, kMe, "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nRiley", "2026-11-30T13:05:00Z"});
+    CHECK(okay_account_chat_open(a, sam.c_str()) == OKAY_OK && okay_account_chat_message_count(a) == 5);
+    CHECK(okay_account_chat_message(a, 4, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_PARTY_INVITE);
+    CHECK(std::string(msg.invite_from) == "Riley" && std::string(msg.body).find("0b5c9e1a") == std::string::npos);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    std::string samLine;
+    for (int i = 0; i < okay_account_chat_count(a); ++i)
+        if (okay_account_chat(a, i, &c) == OKAY_OK && std::string(c.title) == "Sam") samLine = c.line;
+    CHECK(samLine == "Party invite");
 
     // A group: the blocked person's message left out, read up to the newest.
     CHECK(okay_account_chat_open(a, "g:9") == OKAY_OK && okay_account_chat_message_count(a) == 2);
@@ -915,6 +960,74 @@ void TestInputKinds() {
     CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Email) == 0u);
 }
 
+void TestPhoneCalls() {
+    RUN_SUITE("okay_ui on a phone: the keyboard inset, Return in a field (submit, then the next field), pull to refresh, scroll bars");
+    okayuihost::platform::EventCollector c;
+    OkayUI::ResetState();
+    // the keyboard inset: what the platform (or okay_ui_set_keyboard_inset) says the keyboard covers, never negative
+    CHECK(okay_ui_keyboard_inset() == 0.0f);
+    okay_ui_set_keyboard_inset(336.0f);
+    CHECK(okay_ui_keyboard_inset() == 336.0f && OkayUI::GetKeyboardInset() == 336.0f);
+    okay_ui_set_keyboard_inset(-3.0f);
+    CHECK(okay_ui_keyboard_inset() == 0.0f);
+    OkayUI::SetKeyboardInset(291.0f);   // as the frame loop sets it from the platform
+    CHECK(okay_ui_keyboard_inset() == 291.0f);
+    okay_ui_set_keyboard_inset(0.0f);
+
+    // Return in a field with OKAY_UI_INPUT_SUBMIT: 2 on that frame; okay_ui_focus_next_input gives the keyboard to the next field
+    char email[64] = "", pass[64] = "";
+    int submitEmail = 0, submitPass = 0, changes = 0;
+    bool moveOn = false;
+    OkayUI::Rect emailRect;
+    auto ui = [&] {
+        OkayUI::BareNextWindow();
+        if (OkayUI::Begin("form", 0, 0, 400, 800)) {
+            const int r = okay_ui_input("##email", "you@example.com", email, (int)sizeof email, OKAY_UI_INPUT_EMAIL | OKAY_UI_INPUT_SUBMIT);
+            emailRect = OkayUI::GetItemRect();
+            if (r == 1) ++changes;
+            if (r == 2) { ++submitEmail; moveOn = true; }
+            if (moveOn) { okay_ui_focus_next_input(); moveOn = false; }
+            if (okay_ui_input("##password", "Password", pass, (int)sizeof pass, OKAY_UI_INPUT_PASSWORD | OKAY_UI_INPUT_SUBMIT) == 2) ++submitPass;
+        }
+        OkayUI::End();
+    };
+    auto frame = [&] { OkayUI::BeginFrame(c.Build(400.0f, 800.0f)); ui(); OkayUI::EndFrameData(); };
+    auto key = [&](okay::platform::Key k) {
+        okay::platform::Event e;
+        e.type = okay::platform::EventType::KeyDown; e.key = k; c.Feed(e); frame();
+        e.type = okay::platform::EventType::KeyUp; c.Feed(e); frame();
+    };
+    frame(); frame();
+    okay::platform::Event t;
+    t.type = okay::platform::EventType::FingerDown; t.fingerId = 1;
+    t.fx = (emailRect.x + emailRect.w * 0.5f) / 400.0f; t.fy = (emailRect.y + emailRect.h * 0.5f) / 800.0f;
+    c.Feed(t);
+    t.type = okay::platform::EventType::FingerUp; c.Feed(t);
+    frame(); frame();
+    CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Email) != 0u);
+    okay::platform::Event typed;
+    typed.type = okay::platform::EventType::TextInput; typed.text = "a@b.co"; c.Feed(typed); frame();
+    CHECK(std::string(email) == "a@b.co" && changes >= 1 && submitEmail == 0);   // typing still reports a change
+    key(okay::platform::Key::Return);
+    CHECK(submitEmail == 1 && submitPass == 0);   // one Return: the email's, not also the password's that took the keyboard
+    frame(); frame();
+    CHECK((OkayUI::FocusedTextFlags() & (unsigned)OkayUI::InputText_Password) != 0u);   // the keyboard moved to the password
+    key(okay::platform::Key::Return);
+    CHECK(submitPass == 1 && submitEmail == 1);
+
+    // pull to refresh: no finger, no pull
+    float dist = -1.0f; int held = -1, released = -1;
+    okay_ui_touch_pull(&dist, &held, &released);
+    CHECK(dist == 0.0f && held == 0 && released == 0);
+    okay_ui_touch_pull(nullptr, nullptr, nullptr);   // null outs are fine
+
+    // scroll bars: the phone style hides the bar unless a finger scrolls; any other value is the slim bar again
+    okay_ui_set_scroll_bars(OKAY_UI_SCROLL_BARS_PHONE);
+    CHECK(okay_ui_scroll_bars() == OKAY_UI_SCROLL_BARS_PHONE);
+    okay_ui_set_scroll_bars(7);
+    CHECK(okay_ui_scroll_bars() == OKAY_UI_SCROLL_BARS_SLIM);
+}
+
 void TestBackPressed() {
     RUN_SUITE("okay_ui_back_pressed: Escape (a phone's back button arrives as Escape) asks to go back once, but not while typing in a field");
     okayuihost::platform::EventCollector c;
@@ -1051,6 +1164,7 @@ int main() {
     TestDrawing(tmp);
     TestInputKinds();
     TestBackPressed();
+    TestPhoneCalls();
     TestJson();
     TestEngine(tmp);
     TestEditor(tmp);

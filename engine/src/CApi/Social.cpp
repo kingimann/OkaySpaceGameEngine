@@ -17,6 +17,7 @@
 #include "okay/Platform/BlockList.hpp"
 #include "okay/Platform/ChatDelivery.hpp"
 #include "okay/Platform/Messages.hpp"
+#include "okay/Platform/Parties.hpp"   // okay::Parties::ParseInvite: the launcher's "[Party] <id>" invites in chat
 #include "okay/Platform/Privacy.hpp"
 
 #include <algorithm>
@@ -88,8 +89,23 @@ void Total(okay_account* a) {
     for (const ChatRow& r : a->chats) a->chatUnread += r.unread;
 }
 
-/// The words for a chat's last line: "You: ..." when I sent it, "sam: ..." in a group.
-std::string LastLine(const std::string& who, const std::string& body) { return who.empty() ? body : who + ": " + body; }
+/// A message's kind and the words it shows: a party invite (okay::Parties::InviteBody) shows as "Party invite" with who sent it,
+/// never its raw party id; anything else is text as it was written.
+void Classify(MessageRow& r) {
+    std::string party, from;
+    if (okay::Parties::ParseInvite(r.body, party, from)) {
+        r.kind = OKAY_MESSAGE_PARTY_INVITE;
+        r.inviteFrom = from;
+        r.body = "Party invite";
+    }
+}
+
+/// The words for a chat's last line: "You: ..." when I sent it, "sam: ..." in a group (a party invite as "Party invite").
+std::string LastLine(const std::string& who, const std::string& body) {
+    std::string party, from;
+    const std::string shown = okay::Parties::ParseInvite(body, party, from) ? std::string("Party invite") : body;
+    return who.empty() ? shown : who + ": " + shown;
+}
 
 }  // namespace
 
@@ -202,6 +218,7 @@ int okay_account_chat_open(okay_account* a, const char* key) {
                 r.id = d.id; r.when = d.when; r.body = d.body; r.mine = d.mine; r.edited = d.edited;
                 r.sender = d.mine ? okay::account::PublicName(a->username) : title;
                 r.senderId = d.mine ? me : peer;
+                Classify(r);
                 a->chatMessages.push_back(r);
                 newest = std::max(newest, d.id);
             }
@@ -211,6 +228,7 @@ int okay_account_chat_open(okay_account* a, const char* key) {
                 MessageRow r;
                 r.id = g.id; r.when = g.when; r.body = g.body; r.mine = g.mine; r.edited = g.edited;
                 r.sender = g.senderName; r.senderId = g.sender;
+                Classify(r);
                 a->chatMessages.push_back(r);
                 newest = std::max(newest, g.id);
             }
@@ -235,6 +253,7 @@ int okay_account_chat_message(okay_account* a, int index, okay_message_info* out
     const MessageRow& r = a->chatMessages[(std::size_t)index];
     out->id = r.id; out->sender = r.sender.c_str(); out->sender_id = r.senderId.c_str(); out->body = r.body.c_str();
     out->when = r.when; out->mine = r.mine; out->edited = r.edited;
+    out->kind = r.kind; out->invite_from = r.inviteFrom.c_str();
     return OKAY_OK;
 }
 

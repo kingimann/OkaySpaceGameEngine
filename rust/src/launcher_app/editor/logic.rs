@@ -115,6 +115,8 @@ pub const SNAP: f32 = 56.0;
 /// A tap this close to a wire takes it.
 pub const WIRE_REACH: f32 = 16.0;
 pub const MIN_ZOOM: f32 = 0.3;
+/// Show all never goes below this (block text stays readable; the rest of a big graph is a slide away).
+pub const FIT_MIN_ZOOM: f32 = 0.6;
 pub const MAX_ZOOM: f32 = 2.2;
 
 impl Block {
@@ -185,6 +187,38 @@ impl Graph {
     }
 }
 
+/// Where a recipe's blocks go: under every block as drawn, lined up with the leftmost (None for an empty graph: the model's
+/// own corner).
+pub fn free_corner(g: &Graph) -> Option<(f32, f32)> {
+    let (x0, _, _, y1) = g.bounds()?;
+    Some((x0, y1 + 40.0))
+}
+
+/// Where a new block goes beside block `anchor`: to its right at the same height, lower down until it covers no block as
+/// drawn (a block `rows` plug rows tall; the model's own placing uses smaller estimated sizes), then one column further.
+pub fn place_beside(g: &Graph, anchor: i32, rows: usize) -> Option<(f32, f32)> {
+    let a = g.block(anchor)?;
+    let h = HEAD_H + rows.max(1) as f32 * ROW + 6.0;
+    let gap = 26.0;
+    let free = |x: f32, y: f32| {
+        g.blocks.iter().all(|b| {
+            let (bw, bh) = b.size();
+            x + BLOCK_W + gap <= b.x || b.x + bw + gap <= x || y + h + gap <= b.y || b.y + bh + gap <= y
+        })
+    };
+    for col in 0..6 {
+        let x = a.x + (BLOCK_W + 70.0) * (col + 1) as f32;
+        let mut y = a.y;
+        for _ in 0..40 {
+            if free(x, y) {
+                return Some((x, y));
+            }
+            y += 20.0;
+        }
+    }
+    Some((a.x + BLOCK_W + 70.0, a.y))
+}
+
 /// Where the graph is on the screen: the canvas's top-left corner, the pan and the zoom (points per graph unit).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -215,14 +249,14 @@ impl Camera {
         self.pan_x = cx - self.ox - wx * self.zoom;
         self.pan_y = cy - self.oy - wy * self.zoom;
     }
-    /// Show every block in a canvas `w` x `h` points (readable: not above 1.1, not below the least zoom).
+    /// Show every block in a canvas `w` x `h` points (readable: not above 1.1, not below [`FIT_MIN_ZOOM`]).
     pub fn fit(&mut self, g: &Graph, w: f32, h: f32) {
         let Some((x0, y0, x1, y1)) = g.bounds() else {
             *self = Camera { ox: self.ox, oy: self.oy, ..Default::default() };
             return;
         };
         let m = 24.0;
-        self.zoom = ((w - 2.0 * m) / (x1 - x0).max(1.0)).min((h - 2.0 * m) / (y1 - y0).max(1.0)).clamp(MIN_ZOOM, 1.1);
+        self.zoom = ((w - 2.0 * m) / (x1 - x0).max(1.0)).min((h - 2.0 * m) / (y1 - y0).max(1.0)).clamp(FIT_MIN_ZOOM, 1.1);
         self.pan_x = (w - (x1 - x0) * self.zoom) * 0.5 - x0 * self.zoom;
         self.pan_y = m.min((h - (y1 - y0) * self.zoom) * 0.5) - y0 * self.zoom;
     }
@@ -819,9 +853,11 @@ impl EditorView {
     /// Add a block from the list: joined to the selected block when a plug fits (placed beside it), else in the middle.
     pub fn logic_add_block(&mut self, kind: &str, title: &str) -> bool {
         let after = self.logic.as_ref().and_then(|l| l.selected);
-        let rest = match after {
-            Some(a) => format!("\"type\":{},\"after\":{}", json_string(kind), a),
-            None => {
+        let spot = after.and_then(|a| self.logic.as_ref().and_then(|l| place_beside(&l.graph, a, 3)));
+        let rest = match (after, spot) {
+            (Some(a), Some((x, y))) => format!("\"type\":{},\"after\":{},\"x\":{},\"y\":{}", json_string(kind), a, x.round(), y.round()),
+            (Some(a), None) => format!("\"type\":{},\"after\":{}", json_string(kind), a),
+            (None, _) => {
                 let (x, y) = self.logic_spot();
                 format!("\"type\":{},\"x\":{},\"y\":{}", json_string(kind), x.round(), y.round())
             }
@@ -836,11 +872,15 @@ impl EditorView {
         true
     }
 
-    /// Put recipe `index` on the graph; the object gets the parts it needs.
+    /// Put recipe `index` (of [`Logic::recipes`], which is in the phone's order) on the graph, by its name; the object gets the
+    /// parts it needs.
     pub fn logic_add_recipe(&mut self, index: usize) -> bool {
         let Some(l) = self.logic.as_ref() else { return false };
         let name = l.recipes.get(index).map(|r| r.name.clone()).unwrap_or_else(|| index.to_string());
-        let rest = format!("\"recipe\":{},\"object\":{}", json_string(&index.to_string()), json_string(&l.object));
+        let mut rest = format!("\"recipe\":{},\"object\":{}", json_string(&name), json_string(&l.object));
+        if let Some((x, y)) = free_corner(&l.graph) {
+            rest += &format!(",\"x\":{},\"y\":{}", x.round(), y.round());
+        }
         let ok = self.logic_edit("vs.add_recipe", &rest, &format!("Added the recipe {}. Press Play to try it.", name)).is_some();
         if let Some(l) = self.logic.as_mut() {
             l.refit = ok;
@@ -970,7 +1010,7 @@ impl EditorView {
     }
 
     /// The steps OKAY_APP_EDITOR runs for screenshots and tries ([`EditorView::try_steps`]): `logic` (the selected object's),
-    /// `recipe:NAME`, `add:TYPE`, `block:N` (select the Nth block), `palette` or `palette:WORDS`, `recipes`, `menu`, `wire`
+    /// `recipe:NAME`, `add:TYPE`, `block:N` (select the Nth block), `setting:TEXT` (the selected block's), `palette` or `palette:WORDS`, `recipes`, `menu`, `wire`
     /// (wire the first two blocks that fit). False for a step that is not one of these.
     pub fn logic_try_step(&mut self, what: &str, arg: &str) -> bool {
         match what {
@@ -1005,6 +1045,11 @@ impl EditorView {
                 self.logic_recipes();
                 if let Some(l) = self.logic.as_mut() {
                     l.sheet = LogicSheet::Recipes;
+                }
+            }
+            "setting" => {
+                if let Some(id) = self.logic.as_ref().and_then(|l| l.selected) {
+                    self.logic_set_setting(id, arg);
                 }
             }
             "menu" => {
@@ -1186,7 +1231,7 @@ impl App {
         // the buttons over the canvas (their presses are not touches on the graph)
         let add = R::new(v.x + v.w - 156.0, v.y + v.h - 60.0, 144.0, 48.0);
         let recipes = R::new(v.x + 12.0, v.y + v.h - 60.0, 128.0, 48.0);
-        let fit = R::new(v.x + v.w - 56.0, v.y + 12.0, 44.0, 44.0);
+        let fit = R::new(recipes.x + recipes.w + (add.x - recipes.x - recipes.w - 44.0) * 0.5, v.y + v.h - 58.0, 44.0, 44.0); // Show all, between them
         let (px, py, down) = f.pointer();
         let on_button = [add, recipes, fit].iter().any(|r| r.contains(px, py));
         let mut acts = Vec::new();
@@ -1648,14 +1693,12 @@ impl App {
     /// A block's menu (a long press on it).
     fn logic_menu_sheet(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, h: f32, id: i32) {
         let title = self.editor.logic.as_ref().and_then(|lg| lg.graph.block(id)).map(|b| b.title.clone()).unwrap_or_default();
-        let (r, closed) = self.logic_sheet_frame(f, "##lgmenu", x, y, w, h, 0.0);
-        let r = if r.h < 300.0 { R::new(r.x, y + h - 300.0, r.w, 300.0) } else { r };
+        let (r, closed) = self.logic_sheet_frame(f, "##lgmenu", x, y, w, h, (300.0 / h.max(1.0)).min(0.9));
         if closed {
             self.logic_close_sheet();
             return;
         }
         let l = self.k.l;
-        f.fill_rect(r.x, r.y, r.w, r.h + 20.0, l.elevated, radius::LARGE);
         let pad = 16.0;
         let k = self.k.with_col(r.w - 2.0 * pad);
         k.strong(f, r.x + pad, r.y + 20.0, &title, l.text, text::HEADLINE);
@@ -2027,10 +2070,13 @@ mod tests {
         // fit: every block inside the canvas
         let g = two();
         let mut c = Camera { ox: 0.0, oy: 0.0, ..Default::default() };
-        c.fit(&g, 390.0, 600.0);
+        c.fit(&g, 700.0, 600.0);
         let (x0, y0, x1, y1) = g.bounds().unwrap();
         let (a, b) = (c.to_screen(x0, y0), c.to_screen(x1, y1));
-        assert!(a.0 >= 0.0 && a.1 >= 0.0 && b.0 <= 390.0 && b.1 <= 600.0, "{:?} {:?}", a, b);
+        assert!(a.0 >= 0.0 && a.1 >= 0.0 && b.0 <= 700.0 && b.1 <= 600.0, "{:?} {:?}", a, b);
+        // a phone too narrow for it all: still readable, the rest a slide away
+        c.fit(&g, 300.0, 600.0);
+        assert_eq!(c.zoom, FIT_MIN_ZOOM);
     }
 
     fn at(x: f32, y: f32, down: bool, now: f64) -> TouchIn {
@@ -2095,6 +2141,31 @@ mod tests {
         assert!(t.step(&at(310.0, 300.0, true, 0.3), &g, &c).is_empty());
         assert!(t.step(&at(310.0, 300.0, false, 0.4), &g, &c).is_empty());
         assert!(!t.busy());
+    }
+
+    #[test]
+    fn a_new_block_goes_beside_and_covers_nothing() {
+        let g = two();
+        // beside On Start (at 0, 0): Print (at 400) covers the first column at that height, so it goes lower down
+        let (x, y) = place_beside(&g, 1, 3).unwrap();
+        assert_eq!(x, BLOCK_W + 70.0);
+        let h = HEAD_H + 3.0 * ROW + 6.0;
+        for b in &g.blocks {
+            let (bw, bh) = b.size();
+            assert!(x + BLOCK_W <= b.x || b.x + bw <= x || y + h <= b.y || b.y + bh <= y, "covers block {}", b.id);
+        }
+        assert!(y > 0.0, "moved down past Print");
+        assert_eq!(place_beside(&g, 99, 3), None);
+    }
+
+    #[test]
+    fn a_recipe_goes_under_everything() {
+        let g = two();
+        let (x, y) = free_corner(&g).unwrap();
+        let (x0, _, _, y1) = g.bounds().unwrap();
+        assert_eq!((x, y), (x0, y1 + 40.0));
+        assert!(g.blocks.iter().all(|b| b.y + b.size().1 < y));
+        assert_eq!(free_corner(&Graph::default()), None);
     }
 
     #[test]

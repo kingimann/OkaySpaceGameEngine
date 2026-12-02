@@ -454,7 +454,9 @@ void AddVsCommands(Registry& reg) {
               }));
     r.Add(EditorCommand("vs.add_recipe", "Put a recipe on a graph, beside what is there, wired and ready; with an object, that object also gets the parts the recipe needs (a physics body, a touch zone ...). One undo step.",
               {kGraph, okay::automation::Arg("recipe", ParamType::String, "The recipe's name or index (vs.recipes).", true),
-               okay::automation::Arg("object", ParamType::String, "The object that runs the graph: it gets the parts the recipe needs.")},
+               okay::automation::Arg("object", ParamType::String, "The object that runs the graph: it gets the parts the recipe needs."),
+               okay::automation::Arg("x", ParamType::Number, "Where its top-left goes (with y); without them it goes beside what is there."),
+               okay::automation::Arg("y", ParamType::Number, "Where its top-left goes (with x).")},
               "{nodes: [ids], graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
                   const std::string want = c.Str("recipe");
                   const vsed::VsRecipe* rc = nullptr;
@@ -469,7 +471,9 @@ void AddVsCommands(Registry& reg) {
                   }
                   Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
                       Value ids = Value::Arr();
-                      for (int id : vsed::VsInsertRecipe(g, rc->graph)) ids.Push(Value::Num(id));
+                      const std::set<int> made = c.Has("x") && c.Has("y") ? vsed::VsPasteText(g, rc->graph, (float)c.Num("x", 40.0), (float)c.Num("y", 40.0))
+                                                                         : vsed::VsInsertRecipe(g, rc->graph);
+                      for (int id : made) ids.Push(Value::Num(id));
                       return Result::Ok(Value::Obj().Set("nodes", std::move(ids)));
                   });
                   if (r.ok && go) vsed::VsAddTemplateComponents(go, rc->add);

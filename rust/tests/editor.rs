@@ -159,6 +159,18 @@ fn logic_on_an_object_like_a_finger_would() {
     let names: Vec<String> = v.logic.as_ref().unwrap().recipes.iter().map(|r| r.name.clone()).collect();
     assert_eq!(names[0], "Move with arrow keys");
     assert_eq!(names[3], "Restart when falling");
+    // the fourth in the phone's order is not the fourth of the model's list: it goes by name
+    assert!(v.logic_add_recipe(3), "{}", v.message);
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks.len(), 1);
+    assert_eq!(v.logic.as_ref().unwrap().graph.blocks[0].kind, "QbRule");
+    assert!(v.logic_undo());
+    assert!(v.logic.as_ref().unwrap().graph.blocks.is_empty());
+    assert!(v.logic_add_recipe(3), "{}", v.message);
+    assert!(v.logic_add_recipe(1), "{}", v.message);
+    let g = &v.logic.as_ref().unwrap().graph;
+    assert_eq!(g.blocks.len(), 2);
+    assert!(g.blocks[1].y >= g.blocks[0].y + g.blocks[0].size().1, "the second recipe goes under the first as drawn");
+    assert!(v.logic_undo() && v.logic_undo());
     assert!(v.logic_add_recipe(0), "{}", v.message);
     assert_eq!(v.logic.as_ref().unwrap().graph.blocks.len(), 1);
     let qb = &v.logic.as_ref().unwrap().graph.blocks[0];

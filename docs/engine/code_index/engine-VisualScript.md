@@ -583,25 +583,25 @@ Back to the [code index](../code_index.md). 33 headers, 659 names.
 - `QbRuleEntry` struct, line 53: ---- The Rule block: WHEN <event> [ONLY IF <condition>] DO <up to four actions>. Plain data, one generic runner.
 - `QbRuleEvents` function, line 54
 - `QbRuleConditions` function, line 67
-- `QbRuleActions` function, line 76
-- `QbRuleChoices` function, line 103: "Label~value/Label~value" for a dropdown (0 events, 1 conditions, 2 actions).
-- `QuickBlocks` function, line 111
-- `FindQuickBlock` function, line 421
-- `QbAllFields` function, line 617: Every field of a block as the editor shows it: the typed fields, then a Presets dropdown when the block has presets.
-- `QbChoices` function, line 629: "Label~value/Label~value" -> the pairs. A part without "=" is both label and value.
-- `QbApplyPreset` function, line 646: Fills 'values' (one per field) from the preset with this name. False when there is no such preset.
-- `QbValidate` function, line 660: True when 'value' is acceptable for the kind of field (the editor refuses to store anything else).
-- `QbNormalize` function, line 687: The tidy form of a typed value: numbers trimmed, keys and colours lower-case.
-- `QbNormalizeName` function, line 694: A saved value's name as typed: spaces and odd marks become "_", so it is one word the graph can keep.
-- `QbNameShared` function, line 703: A saved value is "only this object" by default; a leading * in its name means "everyone can see this" (every graph
-- `QbNameBare` function, line 704
-- `QbNameWithScope` function, line 705
-- `QbContext` struct, line 708: What the editor knows when it fills a new block in.
-- `QbSmartDefault` function, line 715: A starting value from context: the last key used for a key field; for an object field the default name when that
-- `QbAlias` struct, line 725: An old node that a Quick block now covers: which block, which field holds the choice, and its value.
-- `QuickBlockForOldNode` function, line 726
-- `QbUpgradeFields` function, line 738: Graphs saved by release 2.885.0 hold the first fields these blocks had. This turns such a set of typed values (pin ->
-- `ExpandQuickBlocks` function, line 806: Turns every quick block in a saved graph into the low-level nodes and wires it stands for. Graphs without a
+- `QbRuleActions` function, line 77
+- `QbRuleChoices` function, line 105: "Label~value/Label~value" for a dropdown (0 events, 1 conditions, 2 actions).
+- `QuickBlocks` function, line 113
+- `FindQuickBlock` function, line 423
+- `QbAllFields` function, line 619: Every field of a block as the editor shows it: the typed fields, then a Presets dropdown when the block has presets.
+- `QbChoices` function, line 631: "Label~value/Label~value" -> the pairs. A part without "=" is both label and value.
+- `QbApplyPreset` function, line 648: Fills 'values' (one per field) from the preset with this name. False when there is no such preset.
+- `QbValidate` function, line 662: True when 'value' is acceptable for the kind of field (the editor refuses to store anything else).
+- `QbNormalize` function, line 689: The tidy form of a typed value: numbers trimmed, keys and colours lower-case.
+- `QbNormalizeName` function, line 696: A saved value's name as typed: spaces and odd marks become "_", so it is one word the graph can keep.
+- `QbNameShared` function, line 705: A saved value is "only this object" by default; a leading * in its name means "everyone can see this" (every graph
+- `QbNameBare` function, line 706
+- `QbNameWithScope` function, line 707
+- `QbContext` struct, line 710: What the editor knows when it fills a new block in.
+- `QbSmartDefault` function, line 717: A starting value from context: the last key used for a key field; for an object field the default name when that
+- `QbAlias` struct, line 727: An old node that a Quick block now covers: which block, which field holds the choice, and its value.
+- `QuickBlockForOldNode` function, line 728
+- `QbUpgradeFields` function, line 740: Graphs saved by release 2.885.0 hold the first fields these blocks had. This turns such a set of typed values (pin ->
+- `ExpandQuickBlocks` function, line 808: Turns every quick block in a saved graph into the low-level nodes and wires it stands for. Graphs without a
 
 ## `engine/include/okay/VisualScript/VsApi.hpp`
 

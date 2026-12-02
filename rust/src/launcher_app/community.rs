@@ -10,7 +10,7 @@ use super::kit::{Row, Variant};
 use super::nav::Page;
 use super::style::{self, space, text};
 use super::App;
-use crate::{report_reasons, Frame, Friend, Icon, ReportKind};
+use crate::{report_reasons, Frame, Friend, Icon};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn now_secs() -> i64 {

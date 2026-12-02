@@ -78,7 +78,7 @@ pub enum Page {
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 25] = [
+const PAGES: [(Page, &str); 26] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),

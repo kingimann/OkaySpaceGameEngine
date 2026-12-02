@@ -2,10 +2,7 @@
 //! invites, and the account's deletion. Each action is one call of [`Account`] (the engine's account service); these types
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
-use crate::{
-    Account, Chat, ChatMark, ChatMessage, Friend, Invite, Member, MessageKind,
-    Notification, ReportKind, Starred, TextBox,
-};
+use crate::{Account, Chat, ChatMark, ChatMessage, Friend, Invite, Member, MessageKind, Notification, ReportKind, Starred, TextBox};
 use std::collections::HashMap;
 
 /// Which conversations the list shows (the chips over it).

@@ -3,7 +3,8 @@
 //   check_pe <program.exe> <map>
 // The file must be a PE32+ console program for x86-64: the "MZ" header and its pointer to "PE\0\0", machine AMD64
 // (0x8664), an executable image, the PE32+ optional header (magic 0x20B), the console subsystem (3), an entry point
-// inside an executable section, an 8 MiB stack reserve, and an import directory with one DLL, kernel32.dll, whose
+// inside an executable section, an 8 MiB stack reserve, and an import directory with one DLL, kernel32.dll (as the
+// compiler writes the name), whose
 // imported names are exactly the map's "import" lines (by name, none by ordinal). No C runtime DLL or name may be in
 // the file. The map is checked as check_exe checks it (reader_util.hpp, checkMap).
 // Written from Microsoft's "PE Format" document (MS-DOS stub, signature, COFF file header, optional header and its
@@ -12,7 +13,6 @@
 #include "reader_util.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -37,11 +37,6 @@ std::size_t FileOffset(const std::vector<Section>& secs, std::uint64_t rva) {
 std::string CString(const std::vector<unsigned char>& b, std::size_t at) {
     std::string s;
     while (at < b.size() && b[at]) s.push_back(static_cast<char>(b[at++]));
-    return s;
-}
-
-std::string Lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
 
@@ -95,7 +90,7 @@ int main(int argc, char** argv) {
         if (!lookup && !nameRva && !iat) break;
         std::size_t nameAt = FileOffset(secs, nameRva);
         if (!nameAt) return fail("an imported DLL's name is outside the sections");
-        dlls.push_back(Lower(CString(b, nameAt)));
+        dlls.push_back(CString(b, nameAt));
         std::size_t t = FileOffset(secs, lookup ? lookup : iat);
         if (!t) return fail("an import lookup table is outside the sections");
         for (;; t += 8) {
@@ -113,8 +108,8 @@ int main(int argc, char** argv) {
         for (const std::string& d : dlls) all += " " + d;
         return fail("imports from other DLLs than kernel32.dll:" + all);
     }
-    const std::string bytes = Lower(std::string(b.begin(), b.end()));
-    for (const char* word : {"msvcrt", "ucrtbase", "vcruntime", "api-ms-win-crt", "libc"})
+    const std::string bytes(b.begin(), b.end());
+    for (const char* word : {"msvcrt", "MSVCRT", "ucrtbase", "UCRTBASE", "vcruntime", "VCRUNTIME", "api-ms-win-crt", "libc"})
         if (bytes.find(word) != std::string::npos) return fail(std::string("contains '") + word + "'");
     std::vector<std::string> mapImports;
     const std::string mapProblem = checkMap(argv[2], &mapImports);

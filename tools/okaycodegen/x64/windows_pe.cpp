@@ -188,18 +188,15 @@ bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Imag
         aluImm(im, Rsp, 8, 5);
         jmpRel(im, "_start");
     }
-    std::size_t start = im.bytes.size();
-    im.labels["_start"] = start;
+    std::size_t start = 0;
+    std::vector<std::string> inits, finis;
+    if (!beginStart(im, error, start, inits, finis)) return false;
     entry = standIns ? preStart : start;
     note(im, [] { return std::string("xor ebp, ebp"); });
     u8(im, 0x31);
     u8(im, 0xED);
     aluImm(im, Rsp, 8, 5);
-    std::vector<std::string> finis;
-    for (const auto& kv : im.labels) {
-        if (kv.first.compare(0, 12, "__okay_init_") == 0) callRel(im, kv.first);
-        if (kv.first.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), kv.first);
-    }
+    for (const std::string& n : inits) callRel(im, n);
     callRel(im, "main");
     movReg(im, Rbx, Rax);  // main's result, kept across the fini calls (rbx is callee-saved)
     for (const std::string& n : finis) callRel(im, n);

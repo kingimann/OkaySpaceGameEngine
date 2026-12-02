@@ -51,6 +51,11 @@ struct ExecutableOptions {
     bool debugLine = false;
 };
 
+// The executable of an Image whose code and data are laid out and resolved (resolveAll), for its machine (im.arch),
+// starting at entryOff; with options.debugLine, plus a .debug_line section of im.lines for the code [0, codeEnd).
+std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
+                                              const std::vector<std::string>& files, const ExecutableOptions& options);
+
 // The DWARF 5 line number program (section 6.2 of the DWARF 5 standard) of the rows of Image::lines, as the bytes of a
 // .debug_line section: one sequence from the first row to `codeEnd` (an offset into Image::bytes), addresses
 // payloadAddress + offset. `files` are the paths of Image/Module file indexes (file entry i is files[i]; directory 0 is

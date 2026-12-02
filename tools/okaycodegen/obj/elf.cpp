@@ -403,6 +403,18 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     return o;
 }
 
+std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
+                                              const std::vector<std::string>& files, const ExecutableOptions& options) {
+    std::vector<ElfExtraSection> extras;
+    if (options.debugLine && !im.lines.empty()) {
+        ElfExtraSection s;
+        s.name = ".debug_line";
+        s.bytes = writeDebugLine(im.lines, files, codeEnd, executablePayloadAddress());
+        extras.push_back(std::move(s));
+    }
+    return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+}
+
 namespace {
 
 void uleb(std::vector<unsigned char>& o, std::uint64_t v) {

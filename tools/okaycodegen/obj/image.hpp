@@ -142,6 +142,12 @@ void selectBlocks(Image& im, const Function& f, std::size_t start, const std::ve
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);
 
+// The first step of every executable's start code: false, with "missing main" in `error`, when the code has no main;
+// else the label "_start" at the end of the code so far (its offset in `entry`), the __okay_init_* functions to call
+// before main (in name order) and the __okay_fini_* functions to call after it (in the reverse order).
+bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
+                std::vector<std::string>& finis);
+
 // ---- The trace table (a stack trace with function names and source lines while a program runs; every target)
 // A module global named kTraceGlobal ("__okay_trace": read-only data, 8-byte aligned, with an 8-byte relocation at
 // offset 0 to the symbol "_start") is filled in with the trace table once the code is laid out: the function ranges, the

@@ -37,19 +37,11 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error) {
     return writeElfObject(im);
 }
 
-std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
-    return elfExecutable(m, error, ExecutableOptions());
-}
-
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {
     Image im;
-    if (!selectAll(im, m, error)) return {};
-    if (!im.labels.count("main")) {
-        error = "missing main";
-        return {};
-    }
-    std::size_t entry = im.bytes.size();
-    im.labels["_start"] = entry;
+    std::size_t entry = 0;
+    std::vector<std::string> inits, finis;
+    if (!selectAll(im, m, error) || !beginStart(im, error, entry, inits, finis)) return {};
     // x19 = argc ([sp]), x20 = argv (sp + 8), x21 = envp (argv + (argc + 1) * 8); x29 = 0 ends the frame chain.
     movReg(im, X29, Zr);
     ldr(im, X19, Sp, 0, 8);
@@ -57,11 +49,7 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     addReg(im, X21, X20, X19, true, LSL, 3);
     addImm(im, X21, X21, 8);
     // Global objects: __okay_init_* before main, __okay_fini_* after it.
-    std::vector<std::string> finis;
-    for (const auto& kv : im.labels) {
-        if (kv.first.compare(0, 12, "__okay_init_") == 0) bl(im, kv.first);
-        if (kv.first.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), kv.first);
-    }
+    for (const std::string& n : inits) bl(im, n);
     movReg(im, X0, X19);
     movReg(im, X1, X20);
     movReg(im, X2, X21);
@@ -79,14 +67,7 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
         error = im.why;
         return {};
     }
-    std::vector<ElfExtraSection> extras;
-    if (options.debugLine && !im.lines.empty()) {
-        ElfExtraSection s;
-        s.name = ".debug_line";
-        s.bytes = writeDebugLine(im.lines, m.files, codeEnd, executablePayloadAddress());
-        extras.push_back(std::move(s));
-    }
-    return writeElfExecutable(im.bytes, entry, extras, Arch::Arm64);
+    return writeElfExecutable(im, entry, codeEnd, m.files, options);
 }
 
 }  // namespace arm64

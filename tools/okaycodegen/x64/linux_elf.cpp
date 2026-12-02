@@ -30,20 +30,13 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {
     Image im;
     for (const Function& f : m.funcs) selectFunction(im, f);
-    if (!im.labels.count("main")) {
-        error = "missing main";
-        return {};
-    }
-    std::size_t entry = im.bytes.size();
-    im.labels["_start"] = entry;
+    std::size_t entry = 0;
+    std::vector<std::string> inits, finis;
+    if (!beginStart(im, error, entry, inits, finis)) return {};
     // main(argc, argv, envp), as linkObjects's start code passes them (link.hpp).
     for (unsigned char b : kStartArgs) u8(im, b);
     // Global objects: __okay_init_* before main, __okay_fini_* after it.
-    std::vector<std::string> finis;
-    for (const auto& kv : im.labels) {
-        if (kv.first.compare(0, 12, "__okay_init_") == 0) callRel(im, kv.first);
-        if (kv.first.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), kv.first);
-    }
+    for (const std::string& n : inits) callRel(im, n);
     for (unsigned char b : kMainArgs) u8(im, b);
     callRel(im, "main");
     u8(im, 0x50);  // push rax twice: keeps the stack aligned
@@ -65,14 +58,7 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
         error = im.why;
         return {};
     }
-    std::vector<ElfExtraSection> extras;
-    if (options.debugLine && !im.lines.empty()) {
-        ElfExtraSection s;
-        s.name = ".debug_line";
-        s.bytes = writeDebugLine(im.lines, m.files, codeEnd, executablePayloadAddress());
-        extras.push_back(std::move(s));
-    }
-    return writeElfExecutable(im.bytes, entry, extras, Arch::X64);
+    return writeElfExecutable(im, entry, codeEnd, m.files, options);
 }
 
 }  // namespace x64

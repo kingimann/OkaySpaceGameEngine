@@ -84,6 +84,21 @@ void layoutData(Image& im, const Module& m) {
     }
 }
 
+bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
+                std::vector<std::string>& finis) {
+    if (!im.labels.count("main")) {
+        error = "missing main";
+        return false;
+    }
+    entry = im.bytes.size();
+    im.labels["_start"] = entry;
+    for (const auto& kv : im.labels) {
+        if (kv.first.compare(0, 12, "__okay_init_") == 0) inits.push_back(kv.first);
+        if (kv.first.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), kv.first);
+    }
+    return true;
+}
+
 const char* const kTraceGlobal = "__okay_trace";
 
 namespace {

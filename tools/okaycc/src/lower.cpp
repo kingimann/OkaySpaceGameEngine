@@ -2469,18 +2469,33 @@ private:
         return Operand::vreg(dst);
     }
 
-    // va_arg, both va_list layouts: whether the argument is a float (`__va_argp` on a pointer to a float type) and, for
-    // an integer-class argument, its slot step (a size over 8 rounds up to whole 8-byte slots).
-    bool vaArgClass(Expr& e, const std::string& fname, int& step) {
+    // va_arg, both va_list layouts: which class the argument is in (a float when `__va_argp` is on a pointer to a float
+    // type), the field holding that class's offset, how far the offset and the stack pointer move (an integer-class
+    // argument over 8 bytes takes whole 8-byte slots), and the three block labels.
+    struct VaPlan {
+        bool fp = false;
+        int offAt = 0, bump = 0, stackBump = 0;
+        std::string regL, stkL, endL;
+    };
+    VaPlan vaPlan(Expr& e, const std::string& fname, const okaycodegen::CallConv::VarArgs& va) {
+        VaPlan v;
+        int step = va.intSlot;
         if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
             e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
-            isFp(*e.kids[2]->checked->inner))
-            return true;
-        if (e.kids.size() >= 3 && e.kids[2]) {
+            isFp(*e.kids[2]->checked->inner)) {
+            v.fp = true;
+        } else if (e.kids.size() >= 3 && e.kids[2]) {
             Operand sz = lowerExpr(*e.kids[2]).op;
             if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
         }
-        return false;
+        v.offAt = v.fp ? va.fpOffsetField : va.gpOffsetField;
+        v.bump = v.fp ? va.fpSlot : step;
+        v.stackBump = v.fp ? va.memSlot : step;
+        std::string id = std::to_string(tmpN_++);
+        v.regL = "va" + id + "_reg";
+        v.stkL = "va" + id + "_stk";
+        v.endL = "va" + id + "_end";
+        return v;
     }
 
     // va_arg, both layouts: the argument is on the stack at the overflow pointer, which moves on by `bump`; then the
@@ -2516,16 +2531,11 @@ private:
             storeBits(addAddr(ap, va.vrTopField), addAddr(Operand::vreg(vaSave_), gpTotal + fpTotal), 8);
             return {};
         }
-        int step = va.intSlot;
-        const bool fpArg = vaArgClass(e, fname, step);
-        int offAt = fpArg ? va.fpOffsetField : va.gpOffsetField;
+        const VaPlan v = vaPlan(e, fname, va);
+        const bool fpArg = v.fp;
+        const int offAt = v.offAt, bump = v.bump, stackBump = v.stackBump;
+        const std::string &regL = v.regL, &stkL = v.stkL, &endL = v.endL;
         int topAt = fpArg ? va.vrTopField : va.saveAreaField;
-        int bump = fpArg ? va.fpSlot : step;
-        int stackBump = fpArg ? va.memSlot : step;
-        std::string id = std::to_string(tmpN_++);
-        std::string regL = "va" + id + "_reg";
-        std::string stkL = "va" + id + "_stk";
-        std::string endL = "va" + id + "_end";
         Operand offs = loadSigned32(addAddr(ap, offAt));
         int next = fresh();
         emitBin(Inst::Op::Add, next, offs, Operand::number(bump));
@@ -2558,16 +2568,11 @@ private:
             storeBits(addAddr(ap, va.saveAreaField), Operand::vreg(vaSave_), 8);
             return {};
         }
-        int step = va.intSlot;
-        const bool fpArg = vaArgClass(e, fname, step);
-        int offAt = fpArg ? va.fpOffsetField : va.gpOffsetField;
+        const VaPlan v = vaPlan(e, fname, va);
+        const bool fpArg = v.fp;
+        const int offAt = v.offAt, bump = v.bump, stackBump = v.stackBump;
+        const std::string &regL = v.regL, &stkL = v.stkL, &endL = v.endL;
         int limit = fpArg ? va.fpLimit : va.gpLimit;
-        int bump = fpArg ? va.fpSlot : step;
-        int stackBump = fpArg ? va.memSlot : step;
-        std::string id = std::to_string(tmpN_++);
-        std::string regL = "va" + id + "_reg";
-        std::string stkL = "va" + id + "_stk";
-        std::string endL = "va" + id + "_end";
         Operand gp = loadBits(addAddr(ap, offAt), 4);
         int cmp = fresh();
         emitBin(Inst::Op::Cge, cmp, gp, Operand::number(limit), true);

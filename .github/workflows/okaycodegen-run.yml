@@ -46,15 +46,19 @@ jobs:
         run: |
           $bad = 0
           function Check($exe, $code, $text) {
-            $o = & ".\out\win64\$exe"
-            $c = $LASTEXITCODE
-            $o = ($o -join "`n")
-            Write-Host "$exe -> exit $c, output '$o'"
-            if ($c -ne $code -or $o -ne $text) { Write-Host "FAIL $exe (want exit $code, output '$text')"; $script:bad++ }
+            # Start-Process: Windows' own error if it refuses the file; the output goes to a file, read as bytes
+            $out = Join-Path $env:RUNNER_TEMP "$exe.out"
+            try {
+              $p = Start-Process -FilePath (Resolve-Path ".\out\win64\$exe") -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out
+            } catch { Write-Host "FAIL $exe could not start: $($_.Exception.Message)"; $script:bad++; return }
+            $c = $p.ExitCode
+            $o = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($out))
+            Write-Host "$exe -> exit $c, output '$($o -replace "`n", '\n')'"
+            if ($c -ne $code -or $o -ne $text) { Write-Host "FAIL $exe (want exit $code, output '$($text -replace "`n", '\n')')"; $script:bad++ }
           }
           Check "exit42.exe" 42 ""
-          Check "sum100.exe" 0 "5050"
-          Check "fib20.exe" 0 "6765"
+          Check "sum100.exe" 0 "5050`n"
+          Check "fib20.exe" 0 "6765`n"
           if ($bad -ne 0) { exit 1 }
 
   arm64:

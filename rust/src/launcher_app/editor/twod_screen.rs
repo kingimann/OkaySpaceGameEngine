@@ -774,11 +774,9 @@ impl App {
 
     fn pictures_body(&mut self, f: &mut Frame, k: Kit, purpose: PictureFor, list: &[String]) -> bool {
         let l = k.l;
-        if purpose != PictureFor::NewTileMap {
-            if k.button(f, "##p2phone", "From my photos", Some(Icon::Camera), Variant::Tonal) {
-                self.editor.twod.want_photo = Some(purpose);
-                return true;
-            }
+        if purpose != PictureFor::NewTileMap && k.button(f, "##p2phone", "From my photos", Some(Icon::Camera), Variant::Tonal) {
+            self.editor.twod.want_photo = Some(purpose);
+            return true;
         }
         if list.is_empty() {
             k.note(
@@ -936,10 +934,10 @@ impl App {
             next.4 = on;
         }
         // a change is applied at once (one undo step), the preview shows it
-        if next != (cols, rows, count, fps, looped) || !has_part(&o, "SpriteAnimator") {
-            if self.editor.animate(next.0, next.1, next.2, next.3, next.4) {
-                self.editor.twod.panel = Some(Panel2D::Animate { cols: next.0, rows: next.1, count: next.2, fps: next.3, looped: next.4 });
-            }
+        if (next != (cols, rows, count, fps, looped) || !has_part(&o, "SpriteAnimator"))
+            && self.editor.animate(next.0, next.1, next.2, next.3, next.4)
+        {
+            self.editor.twod.panel = Some(Panel2D::Animate { cols: next.0, rows: next.1, count: next.2, fps: next.3, looped: next.4 });
         }
         f.reserve(k.col, space::S);
         if k.button(f, "##a2stop", "Stop animating", None, Variant::Secondary) {

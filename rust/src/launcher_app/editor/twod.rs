@@ -241,7 +241,8 @@ pub fn starter_hero() -> (u32, u32, Vec<u8>) {
                 let eye = (x == 9 || x == 11) && y == 5 + bob;
                 // feet: left and right step in turn
                 let step = [0, 2, 0, -2][f as usize];
-                let foot = y >= 13 && y <= 14 && ((x >= 3 + step / 2 && x <= 6 + step / 2) || (x >= 9 - step / 2 && x <= 12 - step / 2));
+                let foot =
+                    (13..=14).contains(&y) && ((x >= 3 + step / 2 && x <= 6 + step / 2) || (x >= 9 - step / 2 && x <= 12 - step / 2));
                 let c = if eye {
                     [20, 24, 40, 255]
                 } else if body {
@@ -687,10 +688,9 @@ impl EditorView {
                 p.info = info;
                 p.grid = Grid::new(info.width, info.height, t);
                 self.twod.paint = Some(p);
-                return;
             }
         }
-        // the tile map is gone (undone): painting ends
+        // else the tile map is gone (undone): painting ends
     }
     /// A new size for the selected tile map (tiles kept).
     pub fn tilemap_resize(&mut self, width: i32, height: i32) -> bool {

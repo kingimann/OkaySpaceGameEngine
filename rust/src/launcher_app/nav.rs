@@ -51,14 +51,18 @@ pub enum Page {
     ForumSection,
     /// A thread and its replies.
     ForumThread,
-    /// A section > New post.
+    /// A section > New post (and editing my own post or reply: the same page, filled in).
     NewThread,
+    /// Servers > a server: its details, ping, players, Join, favourite, copy and share the link.
+    ServerInfo,
+    /// A player's public profile (a forum author tapped).
+    Player,
     /// The sign-in page (and making an account, and a forgotten password), opened over whatever needed an account.
     SignIn,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 16] = [
+const PAGES: [(Page, &str); 18] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -74,6 +78,8 @@ const PAGES: [(Page, &str); 16] = [
     (Page::ForumSection, "section"),
     (Page::ForumThread, "thread"),
     (Page::NewThread, "newpost"),
+    (Page::ServerInfo, "server"),
+    (Page::Player, "player"),
     (Page::SignIn, "signin"),
 ];
 
@@ -109,6 +115,8 @@ impl Page {
             Page::ForumSection => "Section",
             Page::ForumThread => "Post",
             Page::NewThread => "New post",
+            Page::ServerInfo => "Server",
+            Page::Player => "Player",
             Page::SignIn => "Sign in",
         }
     }
@@ -124,6 +132,7 @@ impl Page {
                 | Page::Chat
                 | Page::NewGroup
                 | Page::NewThread
+                | Page::Player
         )
     }
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
@@ -131,7 +140,15 @@ impl Page {
     fn kept(self) -> bool {
         !matches!(
             self,
-            Page::Delete | Page::Chat | Page::NewGroup | Page::ForumSection | Page::ForumThread | Page::NewThread | Page::SignIn
+            Page::Delete
+                | Page::Chat
+                | Page::NewGroup
+                | Page::ForumSection
+                | Page::ForumThread
+                | Page::NewThread
+                | Page::ServerInfo
+                | Page::Player
+                | Page::SignIn
         )
     }
 }
@@ -180,11 +197,16 @@ impl Page {
     /// the account's pages on Profile).
     pub fn home(self) -> Section {
         match self {
-            Page::Messages | Page::Chat | Page::NewGroup | Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => {
-                Section::Home
-            }
+            Page::Messages
+            | Page::Chat
+            | Page::NewGroup
+            | Page::Forums
+            | Page::ForumSection
+            | Page::ForumThread
+            | Page::NewThread
+            | Page::Player => Section::Home,
             Page::Notifications => Section::Home,
-            Page::Servers => Section::Games,
+            Page::Servers | Page::ServerInfo => Section::Games,
             _ => Section::Profile,
         }
     }

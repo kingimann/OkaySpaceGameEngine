@@ -383,6 +383,37 @@ impl Kit {
         }
     }
 
+    /// A row of choices as pills across the column, wrapping onto more lines (the ones that are on: filled with the accent):
+    /// sort orders and filters. The one tapped.
+    pub fn chips(&self, f: &mut Frame, id: &str, items: &[(&str, bool)]) -> Option<usize> {
+        let (x0, y0) = f.cursor();
+        let h = 34.0;
+        let (mut x, mut y) = (x0, y0);
+        let mut tapped = None;
+        for (i, (label, on)) in items.iter().enumerate() {
+            let w = self.width(f, label, text::BODY - 1.0) + 28.0;
+            if x > x0 && x + w > x0 + self.col {
+                x = x0;
+                y += h + space::S;
+            }
+            let hit = self.hit(f, &format!("{}#{}", id, i), x, y - 5.0, w, h + 10.0);
+            let (fill, fg) = if *on {
+                (if hit.held { self.l.accent_pressed } else { self.l.accent }, self.l.on_accent)
+            } else {
+                (if hit.held { self.l.fill_pressed } else { self.l.fill }, self.l.text)
+            };
+            f.fill_rect(x, y, w, h, fill, radius::PILL);
+            let th = f.measure(label, text::BODY - 1.0).1;
+            f.draw_text(x + 14.0, y + (h - th) * 0.5, label, fg, text::BODY - 1.0);
+            if hit.pressed {
+                tapped = Some(i);
+            }
+            x += w + space::S;
+        }
+        f.reserve(self.col, y - y0 + h + space::M);
+        tapped
+    }
+
     /// A grouped list (one card, rows split by inset hairlines, as a phone's settings): which row was tapped.
     pub fn group(&self, f: &mut Frame, id: &str, rows: &[Row]) -> Option<usize> {
         if rows.is_empty() {

@@ -2,10 +2,7 @@
 //! invites, and the account's deletion. Each action is one call of [`Account`] (the engine's account service); these types
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
-use crate::{
-    Account, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, Friend, GameServer, Invite, Notification, Profile, ReportKind,
-    TextBox,
-};
+use crate::{Account, Chat, ChatMessage, Friend, Invite, Notification, Profile, ReportKind, TextBox};
 
 /// Where the sign-in form is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -529,174 +526,6 @@ impl Chats {
     }
 }
 
-/// The forums: the sections, the open section's threads, the open thread's replies and the boxes to write in.
-pub struct Forums {
-    pub sections: Vec<ForumSection>,
-    pub fresh: bool,
-    pub section: Option<ForumSection>,
-    pub threads: Vec<ForumThread>,
-    pub thread: Option<ForumThread>,
-    pub posts: Vec<ForumPost>,
-    pub posts_fresh: bool,
-    pub reply: TextBox,
-    pub new_title: TextBox,
-    pub new_body: TextBox,
-    pub message: String,
-}
-
-impl Default for Forums {
-    fn default() -> Self {
-        Forums {
-            sections: Vec::new(),
-            fresh: false,
-            section: None,
-            threads: Vec::new(),
-            thread: None,
-            posts: Vec::new(),
-            posts_fresh: false,
-            reply: TextBox::new(4000),
-            new_title: TextBox::new(200),
-            new_body: TextBox::new(4000),
-            message: String::new(),
-        }
-    }
-}
-
-impl Forums {
-    /// Read the sections and every thread (the open section's threads again too).
-    pub fn refresh(&mut self, account: &mut Account) {
-        self.message = match account.refresh_forums() {
-            Ok(()) => String::new(),
-            Err(e) => e.message,
-        };
-        self.sections = account.forum_sections();
-        if let Some(s) = self.section.as_ref() {
-            let id = s.id;
-            self.section = self.sections.iter().find(|x| x.id == id).cloned();
-            self.threads = account.forum_threads(id);
-        }
-        self.fresh = true;
-    }
-    pub fn open_section(&mut self, account: &mut Account, s: &ForumSection) {
-        self.section = Some(s.clone());
-        self.threads = account.forum_threads(s.id);
-    }
-    pub fn open_thread(&mut self, t: &ForumThread) {
-        if self.thread.as_ref().map(|x| x.id) != Some(t.id) {
-            self.reply.clear();
-        }
-        self.thread = Some(t.clone());
-        self.posts_fresh = false;
-    }
-    /// Read the open thread's replies.
-    pub fn load_posts(&mut self, account: &mut Account) {
-        let Some(t) = self.thread.as_ref() else { return };
-        self.message = match account.refresh_posts(t.id) {
-            Ok(()) => String::new(),
-            Err(e) => e.message,
-        };
-        self.posts = account.forum_posts();
-        self.posts_fresh = true;
-    }
-    /// Post the reply box's text in the open thread.
-    pub fn send_reply(&mut self, account: &mut Account) -> bool {
-        let Some(t) = self.thread.clone() else { return false };
-        match account.reply(t.id, &self.reply.text()) {
-            Ok(()) => {
-                self.reply.clear();
-                self.posts = account.forum_posts();
-                self.message = account.message();
-                if let Some(th) = self.thread.as_mut() {
-                    th.replies = self.posts.len() as i32;
-                }
-                true
-            }
-            Err(e) => {
-                self.message = e.message;
-                false
-            }
-        }
-    }
-    /// Post a new thread in the open section; the section's list is read again.
-    pub fn post_thread(&mut self, account: &mut Account) -> bool {
-        let Some(s) = self.section.clone() else { return false };
-        match account.start_thread(s.id, self.new_title.text().trim(), self.new_body.text().trim()) {
-            Ok(()) => {
-                self.new_title.clear();
-                self.new_body.clear();
-                self.message = account.message();
-                self.sections = account.forum_sections();
-                self.threads = account.forum_threads(s.id);
-                self.section = self.sections.iter().find(|x| x.id == s.id).cloned();
-                true
-            }
-            Err(e) => {
-                self.message = e.message;
-                false
-            }
-        }
-    }
-}
-
-/// The game server list and its search box.
-pub struct Servers {
-    pub list: Vec<GameServer>,
-    pub fresh: bool,
-    pub search: TextBox,
-    pub message: String,
-}
-
-impl Default for Servers {
-    fn default() -> Self {
-        Servers { list: Vec::new(), fresh: false, search: TextBox::new(64), message: String::new() }
-    }
-}
-
-impl Servers {
-    pub fn refresh(&mut self, account: &mut Account) {
-        self.message = match account.refresh_servers("") {
-            Ok(()) => String::new(),
-            Err(e) => e.message,
-        };
-        self.list = account.servers();
-        self.fresh = true;
-    }
-    /// The servers the search box lets through.
-    pub fn shown(&self) -> Vec<&GameServer> {
-        let q = self.search.text();
-        self.list.iter().filter(|s| server_matches(s, &q)).collect()
-    }
-}
-
-/// A server matches a search when its name, game, map or region has every word of it (any case).
-pub fn server_matches(s: &GameServer, query: &str) -> bool {
-    let hay = format!("{} {} {} {}", s.name, s.game, s.map, s.region).to_lowercase();
-    query.to_lowercase().split_whitespace().all(|w| hay.contains(w))
-}
-
-/// A server's details in a line: "3 of 8 players · Dunes · EU", with "Full" and "Password" when they apply.
-pub fn server_line(s: &GameServer) -> String {
-    let mut parts = Vec::new();
-    if s.max_players > 0 {
-        parts.push(if s.players >= s.max_players {
-            format!("Full ({} of {})", s.players, s.max_players)
-        } else {
-            format!("{} of {} players", s.players, s.max_players)
-        });
-    } else {
-        parts.push(format!("{} player{}", s.players, if s.players == 1 { "" } else { "s" }));
-    }
-    for x in [&s.map, &s.region] {
-        if !x.is_empty() {
-            parts.push(x.clone());
-        }
-    }
-    if s.password {
-        parts.push("Password".into());
-    }
-    parts.join(" \u{b7} ")
-}
-
 /// What a report is about, as the Report sheet shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReportTarget {
@@ -719,6 +548,8 @@ pub enum Act {
     },
     /// Join a game server by its link.
     Join(String),
+    /// A post's own choices: edit, remove, pin, lock, see the author (forums.rs).
+    Forum(super::forums::ForumAct),
 }
 
 impl Act {
@@ -733,6 +564,7 @@ impl Act {
             },
             Act::Block { shown, .. } => format!("Block {}", shown),
             Act::Join(_) => "Join this server".into(),
+            Act::Forum(a) => a.label(),
         }
     }
 }

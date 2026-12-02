@@ -21,7 +21,9 @@ add_library(okay_c STATIC
     Editor.cpp      # okay_editor_open: the editor's state and Automation host, no window
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
     Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
-    Social.cpp      # messages, forums, the game server list, reports and blocks (the launcher's social code)
+    Social.cpp      # messages, reports and blocks (the launcher's social code)
+    Forums.cpp      # the forums: sections, threads, replies, votes, joining, edits, moderation, a forum author's profile
+    Servers.cpp     # the game server list, favourites and history (servers.cfg), pings and who is playing
     # The editor's ImGui-free state and Automation commands, as the okay command line builds them for `okay mcp --headless`:
     ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp

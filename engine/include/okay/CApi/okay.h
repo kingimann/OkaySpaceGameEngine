@@ -263,7 +263,13 @@ float okay_ui_font_size(void);            /* the body text's size */
 #define OKAY_UI_ICON_MENU 40     /* three lines (the side menu) */
 #define OKAY_UI_ICON_EYE 41      /* an eye (show a password) */
 #define OKAY_UI_ICON_EYE_OFF 42  /* an eye struck through (hide it) */
-#define OKAY_UI_ICON_COUNT 43
+#define OKAY_UI_ICON_ARROW_DOWN 43 /* an arrow pointing down (a down vote) */
+#define OKAY_UI_ICON_STAR 44     /* a star outline (a favourite) */
+#define OKAY_UI_ICON_PIN 45      /* a push pin (pinned) */
+#define OKAY_UI_ICON_LOCK 46     /* a padlock (locked) */
+#define OKAY_UI_ICON_LINK 47     /* two chain links (copy a link) */
+#define OKAY_UI_ICON_SHARE 48    /* an arrow rising out of a box (share) */
+#define OKAY_UI_ICON_COUNT 49
 void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */

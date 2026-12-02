@@ -427,7 +427,8 @@ impl App {
             Page::Friends | Page::Notifications => social,
             Page::Messages => self.signed_in() && !self.chats.fresh,
             Page::Chat => !self.chats.open_fresh,
-            Page::Servers => !self.servers.fresh,
+            Page::Servers | Page::ServerInfo => !self.servers.fresh,
+            Page::Player => !self.forums.player_fresh,
             Page::Forums | Page::ForumSection => !self.forums.fresh,
             Page::ForumThread => !self.forums.posts_fresh,
             _ => false,
@@ -448,9 +449,11 @@ impl App {
             | Page::Notifications
             | Page::Messages
             | Page::Servers
+            | Page::ServerInfo
             | Page::Forums
             | Page::ForumSection
-            | Page::ForumThread => true,
+            | Page::ForumThread
+            | Page::Player => true,
             _ => false,
         };
         let (cx, cy) = f.cursor();
@@ -505,6 +508,8 @@ impl App {
         self.forums.fresh = false;
         self.forums.posts_fresh = false;
         self.servers.fresh = false;
+        self.servers.players_asked = false;
+        self.forums.player_fresh = false;
         self.profile.loaded = None;
         self.profile.message.clear();
         self.haptic(0);

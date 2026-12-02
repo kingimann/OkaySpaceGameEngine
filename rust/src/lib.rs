@@ -12,15 +12,19 @@ pub mod ffi;
 
 mod account;
 mod engine;
+mod forums;
 mod launcher;
 pub mod launcher_app;
+mod servers;
 mod social;
 mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
 pub use engine::{json_string, Answer, Engine};
+pub use forums::{ForumPost, ForumSection, ForumThread, FriendState, Player};
 pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
-pub use social::{report_reasons, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, ReportKind};
+pub use servers::{GameServer, Ping, ServerPlayer};
+pub use social::{report_reasons, Chat, ChatMessage, ReportKind};
 pub use ui::{write_app_icon_png, DesignColor, Frame, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
 
 use std::ffi::{CStr, CString};

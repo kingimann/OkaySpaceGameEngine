@@ -11,6 +11,8 @@
 #include "OkayUIHost.hpp"            // the touch feed the Rust launcher's window gets on a phone
 #include "AppIcon.hpp"               // okay::AppIconRgba / AppLaunchRgba: the app icon and the launch screen
 #include "okay/CApi/okay.h"
+#include <Okay.hpp>                  // a Scene with a NetworkManager: a real server in this process answers the pings
+#include <algorithm>
 
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
@@ -979,6 +981,297 @@ void TestDrawing(const fs::path& tmp) {
     CHECK(okay_ui_write_app_icon_png(png.c_str(), 390, 844, 0) == OKAY_OK);
 }
 
+
+// ---- the forums (votes, joining, edits, moderation, a profile) and the servers (pings, favourites), against a fake server --
+struct ForumServer {
+    // (id, section, author id, author name, title, pinned, locked)
+    struct Th { long id, section; std::string authorId, author, title; bool pinned, locked; };
+    std::vector<Th> threads = {{1, 0, kSam, "sam", "Welcome", true, false},
+                               {2, 3, kMe, "maya", "Snow map", false, false},
+                               {3, 3, kLee, "lee", "Desert map", false, false}};
+    // (id, thread, author id, author name, body, when)
+    struct Po { long id, thread; std::string authorId, author, body, at; };
+    std::vector<Po> posts = {{10, 3, kSam, "sam", "Nice dunes", "2026-11-30T12:00:00Z"},
+                             {11, 3, kMe, "maya", "Thanks @lee https://example.com/map", "2026-11-30T12:30:00Z"},
+                             {12, 2, kLee, "lee", "Love the snow", "2026-11-30T09:00:00Z"}};
+    std::vector<std::pair<std::string, long>> votes = {{"thread:3", 1}, {"thread:3", 1}, {"thread:2", -1}};   // others' votes
+    std::vector<std::pair<std::string, int>> mine;   // my votes (kind:id, value)
+    std::vector<long> edited;
+    std::string joinedHelp, servers;
+    int edits = 0;
+    bool editsAllowed = true;   // a server with docs/sql/forum_edits.sql
+};
+
+void ForumAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    ForumServer& s = *static_cast<ForumServer*>(user);
+    const std::string m = method, u = url, b = body ? body : "", h = headers ? headers : "";
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    auto has = [&](const std::string& x) { return u.find(x) != std::string::npos; };
+    auto idIn = [&](const std::string& key) { const std::size_t at = u.find(key); return at == std::string::npos ? -1L : std::atol(u.c_str() + at + key.size()); };
+    auto thJson = [&](const ForumServer::Th& t) {
+        return "{\"id\":" + std::to_string(t.id) + ",\"title\":\"" + t.title + "\",\"author\":\"" + t.authorId + "\",\"author_name\":\"" +
+               t.author + "\",\"created_at\":\"2026-11-30T0" + std::to_string(t.id) + ":00:00Z\",\"body\":\"text " + std::to_string(t.id) +
+               "\",\"category\":\"\",\"section_id\":" + (t.section ? std::to_string(t.section) : std::string("null")) +
+               ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"locked\":" + (t.locked ? "true" : "false") + "}";
+    };
+    if (has("/auth/v1/token?grant_type=password"))
+        return say(200, std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}");
+    if (has("/rest/v1/profiles")) {
+        if (has("select=id&")) {
+            if (has("username=eq.maya")) return say(200, std::string("[{\"id\":\"") + kMe + "\"}]");
+            if (has("username=eq.lee")) return say(200, std::string("[{\"id\":\"") + kLee + "\"}]");
+            return say(200, "[]");
+        }
+        if (has(std::string("id=eq.") + kLee))
+            return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"display_name\":\"Lee\",\"bio\":\"I make maps\","
+                                "\"status\":\"\",\"playing\":\"Star Arena\",\"last_seen\":null,\"created_at\":\"2026-01-02T00:00:00Z\"}]");
+        return say(200, "[]");
+    }
+    if (has("/rest/v1/friendships")) return say(200, has(kLee) ? std::string("[{\"id\":8,\"status\":\"pending\",\"requester\":\"") + kLee + "\",\"addressee\":\"" + kMe + "\"}]" : "[]");
+    if (has("/rest/v1/blocks")) return say(200, "[]");
+    if (has("/rest/v1/rpc/my_role_rank")) return say(200, "0");
+    if (has("/rest/v1/forum_sections"))
+        return say(200, std::string("[{\"id\":3,\"slug\":\"maps\",\"name\":\"Maps\",\"description\":\"Share your maps\",\"rules\":\"\",\"color\":5,\"owner\":\"") + kSam +
+                            "\"},{\"id\":4,\"slug\":\"help\",\"name\":\"Help\",\"description\":\"\",\"rules\":\"\",\"color\":0,\"owner\":\"" + kSam + "\"}]");
+    if (has("/rest/v1/rpc/forum_section_counts")) return say(200, "[{\"section_id\":3,\"members\":4,\"threads\":2},{\"section_id\":4,\"members\":1,\"threads\":0}]");
+    if (has("/rest/v1/forum_section_members")) {
+        if (m == "POST") { s.joinedHelp = b; return say(201, ""); }
+        if (m == "DELETE") { s.joinedHelp = "left " + u; return say(204, ""); }
+        return say(200, "[{\"section_id\":3,\"role\":\"moderator\"}]");
+    }
+    if (has("/rest/v1/forum_section_bans")) return say(200, "[]");
+    if (has("/rest/v1/forum_votes")) {
+        const std::string kind = has("target_kind=eq.post") || b.find("\"post\"") != std::string::npos ? "post" : "thread";
+        if (m == "DELETE") {
+            const std::string key = kind + ":" + std::to_string(idIn("target_id=eq."));
+            s.mine.erase(std::remove_if(s.mine.begin(), s.mine.end(), [&](const auto& v) { return v.first == key; }), s.mine.end());
+            return say(204, "");
+        }
+        if (m == "POST") {
+            const std::size_t at = b.find("\"target_id\":"), vt = b.find("\"value\":");
+            s.mine.push_back({kind + ":" + std::to_string(std::atol(b.c_str() + at + 12)), (int)std::atol(b.c_str() + vt + 8)});
+            return say(201, "");
+        }
+        std::string o = "[";
+        auto add = [&](const std::string& key, long v) {
+            if (key.rfind(kind + ":", 0) != 0) return;
+            o += (o.size() > 1 ? "," : "") + std::string("{\"target_id\":") + key.substr(kind.size() + 1) + ",\"value\":" + std::to_string(v) + "}";
+        };
+        if (!has("voter=eq.")) for (const auto& v : s.votes) add(v.first, v.second);
+        for (const auto& v : s.mine) add(v.first, v.second);
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/forum_threads")) {
+        const long id = idIn("id=eq.");
+        const bool rows = h.find("return=representation") != std::string::npos;
+        for (auto it = s.threads.begin(); it != s.threads.end(); ++it) {
+            if (it->id != id) continue;
+            const bool mod = it->section == 3, mineT = it->authorId == kMe;   // I moderate Maps; staff nowhere
+            if (m == "DELETE") {
+                if (!(mod || mineT)) return say(200, rows ? "[]" : "");
+                const std::string j = thJson(*it); s.threads.erase(it); return say(200, "[" + j + "]");
+            }
+            if (m == "PATCH") {
+                if (b.find("\"title\"") != std::string::npos) {   // an edit
+                    if (!mineT || !s.editsAllowed) return say(200, "[]");
+                    ++s.edits; s.edited.push_back(id);
+                    const std::size_t at = b.find("\"title\":\"") + 9; it->title = b.substr(at, b.find('"', at) - at);
+                    return say(200, "[" + thJson(*it) + "]");
+                }
+                if (!mod) return say(200, "[]");
+                if (b.find("pinned") != std::string::npos) it->pinned = b.find("true") != std::string::npos;
+                if (b.find("locked") != std::string::npos) it->locked = b.find("true") != std::string::npos;
+                return say(200, "[" + thJson(*it) + "]");
+            }
+        }
+        if (m != "GET") return say(200, "[]");
+        std::string o = "[";
+        if (has("edited_at=not.is.null")) {
+            for (long e : s.edited) o += (o.size() > 1 ? "," : "") + std::string("{\"id\":") + std::to_string(e) + "}";
+            return say(200, o + "]");
+        }
+        for (const auto& t : s.threads) o += (o.size() > 1 ? "," : "") + thJson(t);
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/forum_posts")) {
+        const long id = idIn("id=eq.");
+        if (m == "PATCH" || m == "DELETE") {
+            for (auto it = s.posts.begin(); it != s.posts.end(); ++it)
+                if (it->id == id) {
+                    const bool mineP = it->authorId == kMe;
+                    if (m == "PATCH") {
+                        if (!mineP || !s.editsAllowed) return say(200, "[]");
+                        const std::size_t at = b.find("\"body\":\"") + 8; it->body = b.substr(at, b.find('"', at) - at);
+                        return say(200, "[{\"id\":" + std::to_string(id) + "}]");
+                    }
+                    const bool mod = it->thread == 3 || it->thread == 2;   // both in Maps
+                    if (!(mineP || mod)) return say(200, "[]");
+                    s.posts.erase(it);
+                    return say(200, "[{\"id\":" + std::to_string(id) + "}]");
+                }
+            return say(200, "[]");
+        }
+        if (has("edited_at=not.is.null")) return say(400, "{\"message\":\"column forum_posts.edited_at does not exist\"}");   // before forum_edits.sql
+        std::string o = "[";
+        for (const auto& p : s.posts) {
+            const std::string j = "{\"id\":" + std::to_string(p.id) + ",\"thread_id\":" + std::to_string(p.thread) + ",\"author\":\"" + p.authorId +
+                                  "\",\"author_name\":\"" + p.author + "\",\"body\":\"" + p.body + "\",\"created_at\":\"" + p.at + "\"}";
+            if (has("select=thread_id") || has("thread_id=eq." + std::to_string(p.thread))) o += (o.size() > 1 ? "," : "") + j;
+        }
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/game_sessions")) return say(200, s.servers);
+    // anything else: no answer
+}
+
+void TestForums(const fs::path& tmp) {
+    RUN_SUITE("account: forums with votes, joining, edits, moderation and an author's profile (fake server)");
+    const fs::path data = tmp / "forums", config = data / "config";
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    CHECK(a != nullptr);
+    if (!a) return;
+    ForumServer srv;
+    CHECK(okay_account_set_http(a, &ForumAnswer, &srv) == OKAY_OK);
+    CHECK(okay_account_forum_vote(a, 3, 0, 1) == OKAY_ERR_REFUSED);   // signed out
+    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+    CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_section_count(a) == 3);
+
+    // Sections: my role, who may moderate, the newest activity (Desert map's newest reply, 12:30), the colour.
+    okay_forum_section_info sec{};
+    CHECK(okay_account_forum_section(a, 0, &sec) == OKAY_OK && sec.id == 0 && sec.can_moderate == 0);
+    CHECK(okay_account_forum_section(a, 1, &sec) == OKAY_OK && sec.id == 3 && sec.role == OKAY_FORUM_ROLE_MODERATOR &&
+          sec.can_moderate == 1 && sec.joined == 1 && sec.color == 5 && sec.threads == 2);
+    CHECK(sec.latest == 1796041800);   // 2026-11-30T12:30:00Z
+    CHECK(okay_account_forum_section(a, 2, &sec) == OKAY_OK && sec.id == 4 && sec.role == OKAY_FORUM_ROLE_NONE && sec.can_moderate == 0);
+
+    // Threads: scores, my vote, mine, the newest reply, every section at once.
+    CHECK(okay_account_forum_threads_in(a, OKAY_FORUM_ALL_SECTIONS) == 3);
+    CHECK(okay_account_forum_threads_in(a, 3) == 2);
+    okay_forum_thread_info th{};
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 2 && th.my_vote == 0 && th.replies == 2 && th.mine == 0 &&
+          th.can_moderate == 1 && std::string(th.author_id) == kLee && th.latest == 1796041800);
+    CHECK(okay_account_forum_thread_get(a, 2, &th) == OKAY_OK && th.score == -1 && th.mine == 1 && th.edited == 0);
+    CHECK(okay_account_forum_thread_get(a, 1, &th) == OKAY_OK && th.can_moderate == 0 && th.pinned == 1);
+    CHECK(okay_account_forum_thread_get(a, 99, &th) == OKAY_ERR_NOT_FOUND);
+
+    // Votes: up, then taken back; the score follows, and the server has one vote of mine at most.
+    CHECK(okay_account_forum_vote(a, 3, 0, 1) == OKAY_OK);
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 3 && th.my_vote == 1 && srv.mine.size() == 1);
+    CHECK(okay_account_forum_vote(a, 3, 0, -1) == OKAY_OK);
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 1 && th.my_vote == -1 && srv.mine.size() == 1);
+    CHECK(okay_account_forum_vote(a, 3, 0, 0) == OKAY_OK);
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 2 && th.my_vote == 0 && srv.mine.empty());
+    CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 2);
+
+    // Replies: votes on a reply, mine, who may remove (I moderate Maps), and "edited" read where the server has it.
+    CHECK(okay_account_forum_posts_refresh(a, 3) == OKAY_OK && okay_account_forum_post_count(a) == 2);
+    okay_forum_post_info po{};
+    CHECK(okay_account_forum_post(a, 1, &po) == OKAY_OK && po.id == 11 && po.mine == 1 && po.can_remove == 1 && po.edited == 0);
+    CHECK(okay_account_forum_post(a, 0, &po) == OKAY_OK && po.mine == 0 && po.can_remove == 1);
+    CHECK(okay_account_forum_vote(a, 3, 10, 1) == OKAY_OK && okay_account_forum_post(a, 0, &po) == OKAY_OK && po.score == 1 && po.my_vote == 1);
+    CHECK(srv.mine.size() == 1 && srv.mine[0].first == "post:10");
+
+    // Edits: mine only; a server without the forum update says so in words.
+    CHECK(okay_account_forum_edit_post(a, 11, "Thanks @lee!") == OKAY_OK && okay_account_forum_post(a, 1, &po) == OKAY_OK &&
+          std::string(po.body) == "Thanks @lee!" && po.edited == 1);
+    CHECK(okay_account_forum_edit_post(a, 10, "not mine") == OKAY_ERR_REFUSED);
+    CHECK(okay_account_forum_edit_post(a, 11, "") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_forum_edit_thread(a, 2, "Snow map v2", "Now with trees") == OKAY_OK && srv.edits == 1);
+    CHECK(okay_account_forum_thread_get(a, 2, &th) == OKAY_OK && std::string(th.title) == "Snow map v2" && th.edited == 1);
+    srv.editsAllowed = false;
+    CHECK(okay_account_forum_edit_thread(a, 2, "Snow map v3", "") == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("forum update") != std::string::npos);
+    CHECK(okay_account_forum_edit_thread(a, 3, "Mine now", "") == OKAY_ERR_REFUSED);
+
+    // Moderation: pin and lock in Maps (a moderator there); the general board says no (not staff).
+    CHECK(okay_account_forum_pin(a, 3, 1) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.pinned == 1);
+    CHECK(okay_account_forum_lock(a, 3, 1) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.locked == 1);
+    CHECK(okay_account_forum_lock(a, 3, 0) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.locked == 0);
+    CHECK(okay_account_forum_pin(a, 1, 0) == OKAY_ERR_REFUSED && okay_account_forum_thread_get(a, 1, &th) == OKAY_OK && th.pinned == 1);
+    CHECK(okay_account_forum_threads_in(a, 3) == 2 && okay_account_forum_thread(a, 0, &th) == OKAY_OK && th.id == 3);   // pinned first
+
+    // Removing: a reply as a moderator, my own post, and someone's post where I am not a moderator.
+    CHECK(okay_account_forum_remove_post(a, 10) == OKAY_OK && okay_account_forum_post_count(a) == 1);
+    CHECK(okay_account_forum_remove_thread(a, 1) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_forum_remove_thread(a, 2) == OKAY_OK && okay_account_forum_thread_get(a, 2, &th) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_account_forum_section(a, 1, &sec) == OKAY_OK && sec.threads == 1);
+
+    // Joining and leaving a section.
+    CHECK(okay_account_forum_join(a, 4, 1) == OKAY_OK && srv.joinedHelp.find("\"section_id\":4") != std::string::npos);
+    CHECK(okay_account_forum_section(a, 2, &sec) == OKAY_OK && sec.joined == 1 && sec.role == OKAY_FORUM_ROLE_MEMBER && sec.members == 2);
+    CHECK(okay_account_forum_join(a, 4, 0) == OKAY_OK && okay_account_forum_section(a, 2, &sec) == OKAY_OK && sec.joined == 0);
+    CHECK(okay_account_forum_join(a, 0, 1) == OKAY_ERR_ARGUMENT);
+
+    // A forum author's profile, by name: what they wrote about themselves, and their friend request waiting for me.
+    CHECK(okay_account_player_open(a, nullptr, "lee") == OKAY_OK);
+    okay_player_info pl{};
+    CHECK(okay_account_player(a, &pl) == OKAY_OK && std::string(pl.id) == kLee && std::string(pl.display_name) == "Lee" &&
+          std::string(pl.bio) == "I make maps" && std::string(pl.playing) == "Star Arena" && pl.is_me == 0);
+    CHECK(pl.friend_state == OKAY_PLAYER_REQUEST_GOT && pl.friend_row == 8);
+    CHECK(okay_account_player_open(a, nullptr, "nobody") == OKAY_ERR_NOT_FOUND && okay_account_player(a, &pl) == OKAY_ERR_NOT_FOUND);
+    okay_account_close(a);
+}
+
+void TestServers(const fs::path& tmp) {
+    RUN_SUITE("account: servers pinged over UDP without waiting, favourites and history in servers.cfg, who is playing");
+    const fs::path data = tmp / "servers", config = data / "config";
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    // a favourite saved by the launcher that is not listed now
+    Write(config / "servers.cfg", "fav\t127.0.0.1:1\tKart Rally\tOld kart server\t100\n");
+    okay::Scene ss("Server");
+    auto* host = ss.CreateGameObject("Net")->AddComponent<okay::NetworkManager>();
+    host->serverName = "Live arena"; host->gameId = "Star Arena"; host->mapName = "Docks"; host->maxPlayers = 6;
+    CHECK(host->StartServer(0));
+    ss.Start();
+    const std::string port = std::to_string(host->ServerPort());
+    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    CHECK(a != nullptr);
+    if (!a) return;
+    ForumServer srv;
+    srv.servers = "[{\"id\":\"s1\",\"name\":\"Arena (listed)\",\"room\":\"\",\"host_addr\":\"127.0.0.1\",\"port\":" + port +
+                  ",\"players\":4,\"max_players\":8,\"region\":\"EU\",\"game\":\"Star Arena\",\"map\":\"Old map\",\"has_password\":false,"
+                  "\"dedicated\":false,\"host_id\":\"" + std::string(kSam) + "\"}]";
+    CHECK(okay_account_set_http(a, &ForumAnswer, &srv) == OKAY_OK);
+    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+    CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_OK && okay_account_server_count(a) == 2);
+    okay_game_server_info gs{};
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.listed == 1 && gs.favorite == 0 && gs.ping_state == OKAY_PING_NONE && gs.ping_ms == -1);
+    CHECK(okay_account_server(a, 1, &gs) == OKAY_OK && gs.listed == 0 && gs.favorite == 1 && std::string(gs.name) == "Old kart server" &&
+          std::string(gs.join_link).rfind("okay://join?", 0) == 0);
+
+    // The ping: started, then polled while the server runs (one thread, as the app does it); the live answer replaces the
+    // listing's player count and map; nobody answers at port 1.
+    CHECK(okay_account_servers_ping(a) == OKAY_OK);
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_WAITING);
+    int polls = 0;
+    while (okay_account_servers_ping_poll(a) && polls < 2000) { ss.Update(0.01f); okay::platform::DelayMs(1); ++polls; }
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_ANSWERED && gs.ping_ms >= 0 && gs.ping_ms < 1000);
+    CHECK(gs.players == 0 && gs.max_players == 6 && std::string(gs.map) == "Docks");
+    CHECK(okay_account_server(a, 1, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_NO_ANSWER && gs.ping_ms == -1);
+    CHECK(okay_account_servers_ping_poll(a) == 0);
+
+    // Who is playing (nobody yet): asked and answered without waiting.
+    CHECK(okay_account_server_players(a, 0) == OKAY_OK && okay_account_server_players_state(a) == OKAY_PING_WAITING);
+    polls = 0;
+    while (okay_account_server_players_poll(a) && polls < 2000) { ss.Update(0.01f); okay::platform::DelayMs(1); ++polls; }
+    CHECK(okay_account_server_players_state(a) == OKAY_PING_ANSWERED && okay_account_server_player_count(a) == 0);
+
+    // Favourites and history: written to servers.cfg, the launcher's file, and read back by the next refresh.
+    CHECK(okay_account_server_favorite(a, 0, 1) == OKAY_OK && okay_account_server_remember(a, 0) == OKAY_OK);
+    CHECK(okay_account_server_favorite(a, 1, 0) == OKAY_OK);
+    std::ifstream f(config / "servers.cfg");
+    const std::string cfg((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    CHECK(cfg.find("fav\t127.0.0.1:" + port + "\tStar Arena") != std::string::npos && cfg.find("hist\t127.0.0.1:" + port) != std::string::npos);
+    CHECK(cfg.find("Old kart server") == std::string::npos);
+    CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_OK && okay_account_server_count(a) == 1);
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.favorite == 1 && gs.last_played > 0);
+    CHECK(okay_account_server_favorite(a, 5, 1) == OKAY_ERR_ARGUMENT);
+    okay_account_close(a);
+}
+
 }  // namespace
 
 int main() {
@@ -998,6 +1291,8 @@ int main() {
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);
+    TestForums(tmp);
+    TestServers(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

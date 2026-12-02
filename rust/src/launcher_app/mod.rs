@@ -17,19 +17,23 @@ mod chrome;
 mod community;
 pub mod editor;
 pub mod forms;
+pub mod forums;
 pub mod gesture;
 pub mod kit;
 mod login;
 pub mod nav;
 mod pages;
+pub mod servers;
 pub mod style;
 
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
-use forms::{Act, Chats, DeleteForm, Forums, ProfileForm, ReportTarget, Servers, SignInForm, Social};
+use forms::{Act, Chats, DeleteForm, ProfileForm, ReportTarget, SignInForm, Social};
+use forums::Forums;
 use kit::Kit;
 use nav::{BackKey, Device, Nav, Page, Section, Tap, SECTIONS};
+use servers::Servers;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -58,6 +62,8 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "section" => (Section::Home, Some(Page::ForumSection)),
         "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
         "newpost" => (Section::Home, Some(Page::NewThread)),
+        "server" => (Section::Games, Some(Page::ServerInfo)),
+        "player" => (Section::Home, Some(Page::Player)),
         "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
         _ => return None,
     })
@@ -475,6 +481,7 @@ impl App {
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,
+            Page::ServerInfo => self.servers.players_asked = false,
             Page::Edit => self.profile.loaded = None,
             Page::Delete => self.delete = DeleteForm::default(),
             Page::SignIn => {

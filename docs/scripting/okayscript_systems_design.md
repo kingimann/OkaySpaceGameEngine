@@ -647,7 +647,8 @@ and okay-cc gets them too:
 
 | Folder | Holds | Comes from |
 |---|---|---|
-| `ir/` | IR types, printer, optimizer, register allocation | okay-cc `ir.hpp`, `ir.cpp` (moved, not copied) |
+| `ir/` | IR types, printer, register allocation | okay-cc `ir.hpp`, `ir.cpp` (moved, not copied) |
+| `opt/` | the optimizer: block clean-up, constant and copy propagation that follows only the branches that can be taken, algebra, dead code from liveness, inlining, loop-invariant code motion (`optimizeModule` in `ir/` calls it; stage 11 part A, section 19) | okay-cc's folding and propagation (moved here and extended), new passes from textbooks and papers |
 | `x64/` | encoder (REX, ModRM, SIB, SSE), instruction selection per IR op, System V and Windows x64 ABI | okay-cc `elf.cpp` (split into encoder and selection) |
 | `arm64/` | encoder, selection, AAPCS64 ABI | new (stage 13), from the Arm Architecture Reference Manual |
 | `obj/` | ELF64 object and executable writers; COFF writer; archive writer; Mach-O later | okay-cc `elf.cpp` (writer half), `coff.cpp`; okay-ms `coff.cpp`, `archive.cpp` when its claim allows |

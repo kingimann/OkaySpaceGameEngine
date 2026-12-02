@@ -71,8 +71,7 @@ struct Outcome {
         return trap == o.trap && timeout == o.timeout && (trap || timeout || value == o.value);
     }
 };
-
-std::int64_t fit(std::int64_t v, int width, bool uns) {
+std::int64_t fit(std::int64_t v, int width, bool uns) {  // dup-allow: the interpreter is an independent oracle, it must not share the optimizer helper
     if (width >= 8 || width <= 0) return v;
     std::uint64_t mask = width >= 4 ? 0xffffffffull : width == 2 ? 0xffffull : 0xffull;
     std::uint64_t bits = static_cast<std::uint64_t>(v) & mask;
@@ -214,7 +213,7 @@ Outcome runFunction(const Module& m, const std::string& name, const std::vector<
 struct Rng {
     std::uint64_t s;
     std::uint64_t next() {
-        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        s = s * 6364136223846793005ull + 1442695040888963407ull;  // dup-allow: OkayCodegen is standalone (rule 24a), no engine code; a fixed generator keeps the tests repeatable
         return s >> 33;
     }
     int below(int n) { return static_cast<int>(next() % static_cast<std::uint64_t>(n)); }

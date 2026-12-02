@@ -20,9 +20,14 @@ namespace opt {
 namespace {
 
 constexpr int kMaxCalleeInsts = 40;
+// The cost of a callee is its instruction count, with each call inside it counted as kCallCost (a call is several
+// instructions once its arguments are placed, and a copy of one in every caller is what makes code grow).
+constexpr int kCallCost = 8;
+constexpr int kAlwaysInline = 14;     // a callee this cheap costs about what the call does
+constexpr int kInlineConstArg = 26;   // a dearer one only where an argument is a constant, so the copy shrinks
 constexpr int kMaxCalleeBlocks = 14;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
-constexpr int kMaxGrowthPerCaller = 1500;  // instructions added to one caller in one pass
+constexpr int kMaxGrowthPerCaller = 400;  // instructions added to one caller in one pass
 
 bool refusedName(const std::string& n) {
     static const char* const names[] = {"setjmp", "_setjmp", "sigsetjmp", "__okay_setjmp", "__okay_longjmp", "longjmp",
@@ -173,7 +178,11 @@ void inlineCalls(Module& m) {
                 auto it = body.find(in.func);
                 if (it == body.end() || !callable(in, it->second, caller)) continue;
                 int size = 0;
-                for (const Block& cb : it->second.blocks) size += static_cast<int>(cb.code.size());
+                for (const Block& cb : it->second.blocks)
+                    for (const Inst& ci : cb.code) size += ci.op == Inst::Op::Call ? kCallCost : 1;
+                bool constArg = false;
+                for (const Operand& o : in.args) constArg = constArg || o.kind == Operand::Kind::Imm;
+                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg)) continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;
                 splice(caller, bi, k, it->second, nextReg, serial, names);

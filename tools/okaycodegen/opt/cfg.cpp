@@ -140,7 +140,7 @@ int firstTerminator(const Block& b) {
 }
 
 // Instructions after a block's first jump, branch or return can never run.
-void trimAfterTerminators(Function& f) {
+void dropDeadTail(Function& f) {
     for (Block& b : f.blocks) {
         int t = firstTerminator(b);
         if (t >= 0 && static_cast<std::size_t>(t) + 1 < b.code.size()) b.code.resize(static_cast<std::size_t>(t) + 1);
@@ -261,7 +261,7 @@ void simplifyCfg(Function& f) {
         std::size_t blocks = f.blocks.size();
         std::size_t insts = 0;
         for (const Block& b : f.blocks) insts += b.code.size();
-        trimAfterTerminators(f);
+        dropDeadTail(f);
         foldBranches(f);
         threadJumps(f);
         removeUnreachable(f);

@@ -1350,10 +1350,10 @@ propagation treated one as a constant, a bug found by the new tests), a function
 a division, a call and a store never move or vanish.
 
 **Inlining is refused when** the callee is bigger than the limit, calls itself, has a stack local, takes an address
-(Lea, LeaFrame), has float code, is variadic, calls setjmp, longjmp or alloca, or the call passes memory or float
+(Lea, LeaFrame), has float code, is variadic, calls setjmp, longjmp or alloca, is an inline (weak) function that reaches file-local data such as the static local of an inline function (okay-cc's `link41` test found this: the linker keeps one copy of such a function, and inlining it elsewhere made a second object), or the call passes memory or float
 arguments or takes a second result. The callee stays defined.
 
-**Tests.** `tools/okaycodegen/tests/test_opt.cpp` (70 checks: each pass, every must-not-fold case, and 600 random
+**Tests.** `tools/okaycodegen/tests/test_opt.cpp` (72 checks: each pass, every must-not-fold case, and 600 random
 programs run by a small interpreter before and after at level 1 and 2, `OPT_FUZZ=N` for more; 20,000 were run clean).
 OkayCodegen: 14 suites pass. Native OkayScript: 73 run, 18 panic and 50 bad programs pass with the optimizer, with
 `--no-opt` and under ASan and UBSan. okay-cc: see the numbers in the change's report. Breaking a pass on purpose (LICM

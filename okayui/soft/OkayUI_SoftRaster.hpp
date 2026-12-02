@@ -30,9 +30,24 @@ inline int Clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 inline bool SameColor(const DrawVertex& a, const DrawVertex& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
 
 /// Write one source pixel (already clamped to 0..255). `blend`: source-over; else replace, alpha included.
+/// The blend below with two channels in each 32-bit word (see BlendRow): the same bytes.
+inline void PutBlendPacked(std::uint8_t* d, std::uint32_t r, std::uint32_t g, std::uint32_t b, std::uint32_t a) {
+    const std::uint32_t ia = 255 - a;
+    std::uint32_t p; std::memcpy(&p, d, 4);
+    std::uint32_t rb = r * a + ((b * a) << 16) + 0x007F007Fu + (p & 0x00FF00FFu) * ia;
+    std::uint32_t ga = g * a + 0x007F007Fu + ((p >> 8) & 0x00FF00FFu) * ia;
+    rb = ((rb + 0x00010001u + ((rb >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+    ga = (((ga + 0x00010001u + ((ga >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu) + (a << 16);
+    p = rb | (ga << 8);
+    std::memcpy(d, &p, 4);
+}
+inline bool LittleEndian() { const std::uint32_t one = 1; std::uint8_t b0; std::memcpy(&b0, &one, 1); return b0 == 1; }
+
 inline void Put(std::uint8_t* d, int r, int g, int b, int a, bool blend) {
     if (!blend || a == 255) { d[0] = (std::uint8_t)r; d[1] = (std::uint8_t)g; d[2] = (std::uint8_t)b; d[3] = (std::uint8_t)a; return; }
     if (a == 0) return;
+    static const bool little = LittleEndian();
+    if (little) { PutBlendPacked(d, (std::uint32_t)r, (std::uint32_t)g, (std::uint32_t)b, (std::uint32_t)a); return; }
     d[0] = (std::uint8_t)Div255(r * a + d[0] * (255 - a));
     d[1] = (std::uint8_t)Div255(g * a + d[1] * (255 - a));
     d[2] = (std::uint8_t)Div255(b * a + d[2] * (255 - a));
@@ -126,26 +141,60 @@ inline void EdgeSpan(const Edge& e, double py, std::int64_t& xs, std::int64_t& x
     }
 }
 
+/// Fill `n` pixels from `d` with one colour (4 bytes), as whole 32-bit words.
+inline void FillPixels(std::uint8_t* d, std::int64_t n, const std::uint8_t c[4]) {
+    std::uint32_t w; std::memcpy(&w, c, 4);
+    for (std::int64_t i = 0; i < n; ++i) std::memcpy(d + i * 4, &w, 4);
+}
+
+/// Source-over of one colour `c` (alpha 1..254) on `n` pixels from `d`: Put's blend case, exactly, with the red and blue channels in
+/// one 32-bit word and green and alpha in another (two 16-bit lanes each; no lane can carry into the next, the largest lane value
+/// being 255 * 255 + 127). Division by 255 rounded down as (x + 1 + (x >> 8)) >> 8, which equals x / 255 for every x below 65535
+/// (checked over the whole range). Little-endian byte order only (R, G, B, A in the low to high bytes of the word).
+inline void BlendRow(std::uint8_t* d, std::int64_t n, const std::uint8_t c[4]) {
+    const std::uint32_t a = c[3], ia = 255 - a;
+    const std::uint32_t sRB = (std::uint32_t)c[0] * a + (((std::uint32_t)c[2] * a) << 16) + 0x007F007Fu;
+    const std::uint32_t sGA = (std::uint32_t)c[1] * a + 0x007F007Fu;   // the alpha lane: a + (da * ia + 127) / 255, a added after
+    for (std::int64_t i = 0; i < n; ++i) {
+        std::uint32_t p; std::memcpy(&p, d + i * 4, 4);
+        std::uint32_t rb = sRB + (p & 0x00FF00FFu) * ia;
+        std::uint32_t ga = sGA + ((p >> 8) & 0x00FF00FFu) * ia;
+        rb = ((rb + 0x00010001u + ((rb >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+        ga = ((ga + 0x00010001u + ((ga >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+        ga += a << 16;   // never past 255: (da * ia + 127) / 255 <= ia
+        p = rb | (ga << 8);
+        std::memcpy(d + i * 4, &p, 4);
+    }
+}
+
+/// The pixel box [x0, x1) x [y0, y1) a triangle can write inside `clip` on a w x h surface (pixel centres at +0.5), and its signed
+/// doubled area. False when it writes nothing: a non-finite or absurd coordinate (it must never reach a float to int conversion), no
+/// area, or a box outside the clip. Triangle draws inside it; the software painter bins triangles into bands of rows with it.
+inline bool PixelBox(const Clip& clip, int w, int h, const DrawVertex& v0, const DrawVertex& v1, const DrawVertex& v2, double& area, std::int64_t box[4]) {
+    if (!Ok(v0.x) || !Ok(v0.y) || !Ok(v1.x) || !Ok(v1.y) || !Ok(v2.x) || !Ok(v2.y)) return false;
+    area = ((double)v1.x - v0.x) * ((double)v2.y - v0.y) - ((double)v2.x - v0.x) * ((double)v1.y - v0.y);
+    if (area == 0) return false;
+    const float fx0 = std::min({v0.x, v1.x, v2.x}), fx1 = std::max({v0.x, v1.x, v2.x});
+    const float fy0 = std::min({v0.y, v1.y, v2.y}), fy1 = std::max({v0.y, v1.y, v2.y});
+    box[0] = std::max<std::int64_t>((std::int64_t)std::floor(fx0 - 0.5f), std::max<std::int64_t>(clip.x0, 0));
+    box[1] = std::max<std::int64_t>((std::int64_t)std::floor(fy0 - 0.5f), std::max<std::int64_t>(clip.y0, 0));
+    box[2] = std::min<std::int64_t>((std::int64_t)std::ceil(fx1 + 0.5f), std::min<std::int64_t>(clip.x1, w));
+    box[3] = std::min<std::int64_t>((std::int64_t)std::ceil(fy1 + 0.5f), std::min<std::int64_t>(clip.y1, h));
+    return box[0] < box[2] && box[1] < box[3];
+}
+
 /// Fill one triangle. `tex` null = flat / vertex colour only. `blend` false = replace (SDL_BLENDMODE_NONE).
 /// The vertex colour multiplies the texel, then the texture's colour / alpha modulation.
 inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
                      const DrawVertex& v0, const DrawVertex& v1, const DrawVertex& v2) {
-    // Bug fix 1 (kept from the fuzz test of the first rasteriser): a non-finite or absurd coordinate
-    // must never reach the float to int conversions below.
-    if (!Ok(v0.x) || !Ok(v0.y) || !Ok(v1.x) || !Ok(v1.y) || !Ok(v2.x) || !Ok(v2.y)) return;
-    const double area = ((double)v1.x - v0.x) * ((double)v2.y - v0.y) - ((double)v2.x - v0.x) * ((double)v1.y - v0.y);
-    if (area == 0) return;
+    // Bug fix 1 (kept from the fuzz test of the first rasteriser): a non-finite or absurd coordinate never reaches an int conversion
+    // (PixelBox refuses it). The box is intersected with the scissor and the bitmap.
+    double area = 0; std::int64_t box[4];
+    if (!PixelBox(clip, bm.w, bm.h, v0, v1, v2, area, box)) return;
     const DrawVertex* a = &v0; const DrawVertex* b = &v1; const DrawVertex* c = &v2;
     if (area < 0) std::swap(b, c);                    // make the winding consistent
     const double ar = std::fabs(area);
-    const float fx0 = std::min({a->x, b->x, c->x}), fx1 = std::max({a->x, b->x, c->x});
-    const float fy0 = std::min({a->y, b->y, c->y}), fy1 = std::max({a->y, b->y, c->y});
-    // Pixel bounding box (pixel centres at +0.5), intersected with the scissor and the bitmap.
-    std::int64_t x0 = (std::int64_t)std::floor(fx0 - 0.5f), y0 = (std::int64_t)std::floor(fy0 - 0.5f);
-    std::int64_t x1 = (std::int64_t)std::ceil(fx1 + 0.5f), y1 = (std::int64_t)std::ceil(fy1 + 0.5f);
-    x0 = std::max<std::int64_t>(x0, std::max<std::int64_t>(clip.x0, 0)); y0 = std::max<std::int64_t>(y0, std::max<std::int64_t>(clip.y0, 0));
-    x1 = std::min<std::int64_t>(x1, std::min<std::int64_t>(clip.x1, bm.w)); y1 = std::min<std::int64_t>(y1, std::min<std::int64_t>(clip.y1, bm.h));
-    if (x0 >= x1 || y0 >= y1) return;
+    const std::int64_t x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3];
     const Edge e0 = MakeEdge(*b, *c), e1 = MakeEdge(*c, *a), e2 = MakeEdge(*a, *b);
     const bool flat = SameColor(*a, *b) && SameColor(*b, *c);
     const bool modded = tex && (tex->modR != 255 || tex->modG != 255 || tex->modB != 255 || tex->modA != 255);
@@ -163,24 +212,50 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
     const double invAr = 1.0 / ar;
     const double uvMax = textured ? std::max({std::fabs((double)a->u), std::fabs((double)b->u), std::fabs((double)c->u),
                                               std::fabs((double)a->v), std::fabs((double)b->v), std::fabs((double)c->v)}) : 0.0;
+    // The texture's coordinates are an affine function of the pixel centre over the triangle. When it maps one pixel to one texel,
+    // straight (text baked at its pixel size and drawn on whole pixels: the common glyph), each pixel's sample is one texel found by
+    // adding a fixed offset: bilinear filtering at a texel's centre gives that texel (the neighbours' weights are within 1e-4 of 0,
+    // which moves the result by under 0.03 of a level, so the rounding gives the same byte), nearest sampling the same texel too.
+    bool direct = false; std::int64_t offX = 0, offY = 0;
+    if (textured && !uni.on && flat && tex->rgba) {
+        const double dudx = (e0.a * a->u + e1.a * b->u + e2.a * c->u) * invAr * tex->w, dudy = (e0.b * a->u + e1.b * b->u + e2.b * c->u) * invAr * tex->w;
+        const double dvdx = (e0.a * a->v + e1.a * b->v + e2.a * c->v) * invAr * tex->h, dvdy = (e0.b * a->v + e1.b * b->v + e2.b * c->v) * invAr * tex->h;
+        // how far the coordinate can drift from "texel = pixel + offset" across the triangle's box: kept under 1e-5 of a texel
+        const double ex = (double)(x1 - x0), ey = (double)(y1 - y0);
+        if (std::fabs(dudx - 1.0) * ex + std::fabs(dudy) * ey < 1e-5 && std::fabs(dvdy - 1.0) * ey + std::fabs(dvdx) * ex < 1e-5) {
+            // the texel coordinate at pixel (0, 0)'s centre, minus the sampling offset: texel = pixel + off
+            const double px = (double)x0 + 0.5, py = (double)y0 + 0.5;
+            const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
+            const double fu = (w0 * a->u + w1 * b->u + w2 * c->u) * invAr * tex->w - (tex->linear ? 0.5 : 0.0) - (double)x0;
+            const double fv = (w0 * a->v + w1 * b->v + w2 * c->v) * invAr * tex->h - (tex->linear ? 0.5 : 0.0) - (double)y0;
+            const double ru = tex->linear ? std::floor(fu + 0.5) : std::floor(fu), rv = tex->linear ? std::floor(fv + 0.5) : std::floor(fv);
+            // linear: within 1e-4 of a texel centre; nearest: at least 1e-4 away from a texel edge (the drift above stays inside it)
+            const bool ok = tex->linear ? (std::fabs(fu - ru) < 1e-4 && std::fabs(fv - rv) < 1e-4)
+                                        : (fu - ru > 1e-4 && fu - ru < 1.0 - 1e-4 && fv - rv > 1e-4 && fv - rv < 1.0 - 1e-4);
+            if (ok && std::fabs(ru) < 1e7 && std::fabs(rv) < 1e7) { direct = true; offX = (std::int64_t)ru; offY = (std::int64_t)rv; }
+        }
+    }
+    const bool little = LittleEndian();
     for (std::int64_t y = y0; y < y1; ++y) {
         const double py = (double)y + 0.5;
         // only the part of the row that can be inside all three edges is visited (the others fail the test below anyway)
         std::int64_t xs = x0, xe = x1;
         EdgeSpan(e0, py, xs, xe); EdgeSpan(e1, py, xs, xe); EdgeSpan(e2, py, xs, xe);
-        if (constCol && xs < xe) {
-            // Each computed edge value only grows (or only shrinks) along the row, since every rounding step is monotonic, so the
-            // pixels inside all three edges are one run: find its two ends with the exact test, then fill between them.
-            auto inside = [&](std::int64_t x) {
-                const double px = (double)x + 0.5;
-                const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
-                return (w0 > 0 || (w0 == 0 && e0.tl)) && (w1 > 0 || (w1 == 0 && e1.tl)) && (w2 > 0 || (w2 == 0 && e2.tl));
-            };
-            std::int64_t xa = xs;
-            while (xa < xe && !inside(xa)) ++xa;
-            if (xa >= xe) continue;
-            std::int64_t xb = xe - 1;
-            while (xb > xa && !inside(xb)) --xb;
+        if (xs >= xe) continue;
+        // Each computed edge value only grows (or only shrinks) along the row, since every rounding step is monotonic, so the pixels
+        // inside all three edges are one run: find its two ends with the exact test; every pixel between them is inside.
+        auto inside = [&](std::int64_t x) {
+            const double px = (double)x + 0.5;
+            const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
+            return (w0 > 0 || (w0 == 0 && e0.tl)) && (w1 > 0 || (w1 == 0 && e1.tl)) && (w2 > 0 || (w2 == 0 && e2.tl));
+        };
+        std::int64_t xa = xs;
+        while (xa < xe && !inside(xa)) ++xa;
+        if (xa >= xe) continue;
+        std::int64_t xb = xe - 1;
+        while (xb > xa && !inside(xb)) --xb;
+        std::uint8_t* const rowPx = &bm.px[((std::size_t)y * (std::size_t)bm.w) * 4];
+        if (constCol) {
             bool rowOne = true;
             if (textured) {
                 // the texture coordinate is linear along the row: when the estimates at both ends are inside the uniform box by
@@ -196,29 +271,34 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
             }
             if (rowOne) {
                 if (cc[3] == 0 && blend) continue;
-                std::uint8_t* d = &bm.px[((std::size_t)y * (std::size_t)bm.w + (std::size_t)xa) * 4];
-                const std::uint8_t* const end = d + (std::size_t)(xb - xa + 1) * 4;
-                if (!blend || cc[3] == 255) {                    // Put's replace case: the same four bytes in every pixel
-                    const std::uint8_t px4[4] = {(std::uint8_t)cc[0], (std::uint8_t)cc[1], (std::uint8_t)cc[2], (std::uint8_t)cc[3]};
-                    for (; d < end; d += 4) std::memcpy(d, px4, 4);
-                } else {                                         // Put's source-over case, written out with its terms worked out once
-                    const int ia = 255 - cc[3], sr = cc[0] * cc[3], sg = cc[1] * cc[3], sb = cc[2] * cc[3];
-                    for (; d < end; d += 4) {
-                        d[0] = (std::uint8_t)Div255(sr + d[0] * ia);
-                        d[1] = (std::uint8_t)Div255(sg + d[1] * ia);
-                        d[2] = (std::uint8_t)Div255(sb + d[2] * ia);
-                        d[3] = (std::uint8_t)std::min(255, cc[3] + Div255(d[3] * ia));
-                    }
-                }
+                const std::uint8_t px4[4] = {(std::uint8_t)cc[0], (std::uint8_t)cc[1], (std::uint8_t)cc[2], (std::uint8_t)cc[3]};
+                if (!blend || cc[3] == 255) FillPixels(rowPx + xa * 4, xb - xa + 1, px4);   // Put's replace case
+                else if (little) BlendRow(rowPx + xa * 4, xb - xa + 1, px4);            // Put's source-over case, two channels at a time
+                else for (std::int64_t x = xa; x <= xb; ++x) Put(rowPx + x * 4, cc[0], cc[1], cc[2], cc[3], blend);
                 continue;
             }
-            xs = xa; xe = xb + 1;                                // otherwise pixel by pixel, over the run only
         }
-        for (std::int64_t x = xs; x < xe; ++x) {
+        if (direct) {
+            // one texel per pixel (see above), clamped to the texture's edge as Sample clamps; the vertex colour times the texel, then
+            // the texture's modulation, as below
+            const std::int64_t ty = std::max<std::int64_t>(0, std::min<std::int64_t>(tex->h - 1, y + offY));
+            const std::uint8_t* trow = tex->rgba + (std::size_t)ty * (std::size_t)tex->w * 4;
+            const int vr = a->r, vg = a->g, vb = a->b, va = a->a;
+            const bool inRange = xa + offX >= 0 && xb + offX <= tex->w - 1;
+            for (std::int64_t x = xa; x <= xb; ++x) {
+                const std::int64_t tx = inRange ? x + offX : std::max<std::int64_t>(0, std::min<std::int64_t>(tex->w - 1, x + offX));
+                const std::uint8_t* t = trow + tx * 4;
+                if (t[3] == 0 && blend) continue;               // (an alpha of 0 stays 0 through the products below)
+                int r = Div255(vr * t[0]), g = Div255(vg * t[1]), bl = Div255(vb * t[2]), al = Div255(va * t[3]);
+                if (modded) { r = Div255(r * tex->modR); g = Div255(g * tex->modG); bl = Div255(bl * tex->modB); al = Div255(al * tex->modA); }
+                if (al == 0 && blend) continue;
+                Put(rowPx + x * 4, r, g, bl, al, blend);
+            }
+            continue;
+        }
+        for (std::int64_t x = xa; x <= xb; ++x) {
             const double px = (double)x + 0.5;
             const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
-            // inside when every weight is positive, or zero on a top/left edge
-            if (!(w0 > 0 || (w0 == 0 && e0.tl)) || !(w1 > 0 || (w1 == 0 && e1.tl)) || !(w2 > 0 || (w2 == 0 && e2.tl))) continue;
             if (constCol) {
                 // With a texture, the pixel takes the one colour only when its coordinate is surely inside the uniform box: a cheaper
                 // estimate of it, kept a rounding bound `d` away from the box's edges (the exact one differs by far less than d).
@@ -231,7 +311,7 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
                 }
                 if (one) {
                     if (cc[3] == 0 && blend) continue;
-                    Put(&bm.px[((std::size_t)y * (std::size_t)bm.w + (std::size_t)x) * 4], cc[0], cc[1], cc[2], cc[3], blend);
+                    Put(rowPx + x * 4, cc[0], cc[1], cc[2], cc[3], blend);
                     continue;
                 }
             }
@@ -254,7 +334,7 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
             }
             r = Clamp255(r); g = Clamp255(g); bl = Clamp255(bl); al = Clamp255(al);
             if (al == 0 && blend) continue;
-            Put(&bm.px[((std::size_t)y * (std::size_t)bm.w + (std::size_t)x) * 4], r, g, bl, al, blend);
+            Put(rowPx + x * 4, r, g, bl, al, blend);
         }
     }
 }

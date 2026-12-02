@@ -1873,7 +1873,7 @@ registers, inlining) is what closes it; the comparison should be re-run then.
 ### 24.3 Tests
 - `bash okayscript/native/build.sh --test` now also runs the short comparison on every target: 20,000 records per
   function on linux-x64 and windows-x64, 5,000 in the arm64 simulator; all 56 functions pass on all three, with the
-  exit test (now 106 run programs: `run/std_math.okay` prints 27 results of std.math) and the interop test green.
+  exit test (now 107 run, 26 panic and 95 bad programs per target; `run/std_math.okay` prints 27 results of std.math) and the interop test green.
 - Full runs, 2026-12-02: linux-x64 1,000,000 records for each of the 56 functions, table above (`--bench`); windows-x64
   1,000,000 for each of the 56 (the stand-in build; the real .exe of each built and passed `check_pe`); linux-arm64
   100,000 for Sin, Cos, Tan, Asin, Acos, Atan, Exp, Exp2, Log, Log2, Log10, Fmod, Atan2, Pow, Hypot and SinF32, CosF32,

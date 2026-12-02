@@ -345,9 +345,206 @@ impl LongPress {
     }
 }
 
+/// How far (points) a bubble must be dragged sideways before letting go starts a reply.
+pub const SWIPE_REPLY_PT: f32 = 60.0;
+/// How far the finger moves before the press is told apart as a sideways drag or a scroll (points).
+pub const SWIPE_SLOP: f32 = 10.0;
+/// The most a bubble is drawn aside (points); a finger further than that does not drag it further.
+pub const SWIPE_MAX: f32 = 84.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Axis {
+    /// Not moved far enough yet.
+    Undecided,
+    /// Mostly sideways to the right: a swipe to reply.
+    Across,
+    /// Mostly up or down (or the page scrolled, or the wrong way): the page's scroll, never a swipe for this press.
+    Scroll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    id: i64,
+    x0: f32,
+    y0: f32,
+    scroll0: f32,
+    axis: Axis,
+    dx: f32,
+    /// The finger let go (the reply, if any, was told).
+    done: bool,
+}
+
+/// A bubble dragged to the right to answer it. Kept pure (positions come in) so it is tested as is. The rule: the press
+/// is a swipe only when the first movement past [`SWIPE_SLOP`] is mostly sideways (more than twice as far across as up or
+/// down), to the right, and the page has not scrolled; from then on the bubble follows the finger (up to [`SWIPE_MAX`]) and
+/// letting go past [`SWIPE_REPLY_PT`] starts the reply. Anything else is left to scrolling and to the long press, so
+/// vertical scrolling always wins. One direction for every message (right), as the phone messaging apps do.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SwipeReply {
+    drag: Option<Drag>,
+}
+
+impl SwipeReply {
+    /// Call each frame for each bubble, with `down` true while the finger that went down on it is still down. `fresh` is true
+    /// on the frame the finger went down; `at` is the finger's x and y and the page's scroll. True once, on the frame the
+    /// finger lets go of `id` far enough across.
+    pub fn step(&mut self, id: i64, down: bool, fresh: bool, at: (f32, f32, f32)) -> bool {
+        let (x, y, scroll_y) = at;
+        if down {
+            match self.drag {
+                Some(d) if d.id == id && !fresh => {
+                    let mut d = d;
+                    if d.axis == Axis::Undecided {
+                        let (ax, ay) = (x - d.x0, (y - d.y0).abs());
+                        if ax.abs().max(ay) > SWIPE_SLOP || (scroll_y - d.scroll0).abs() > SWIPE_SLOP {
+                            let scrolled = (scroll_y - d.scroll0).abs() > LONG_PRESS_SLOP;
+                            d.axis = if !scrolled && ax > 0.0 && ax > 2.0 * ay { Axis::Across } else { Axis::Scroll };
+                        }
+                    }
+                    if d.axis == Axis::Across {
+                        d.dx = (x - d.x0).max(0.0);
+                    }
+                    self.drag = Some(d);
+                }
+                _ => {
+                    self.drag = Some(Drag { id, x0: x, y0: y, scroll0: scroll_y, axis: Axis::Undecided, dx: 0.0, done: false });
+                }
+            }
+            return false;
+        }
+        match self.drag {
+            Some(mut d) if d.id == id && d.axis == Axis::Across => {
+                let go = d.dx >= SWIPE_REPLY_PT && !d.done;
+                d.dx = 0.0;
+                d.done = true;
+                self.drag = Some(d);
+                go
+            }
+            _ => false,
+        }
+    }
+    /// How far the bubble is drawn aside now (0 when it is not being dragged).
+    pub fn shift(&self, id: i64) -> f32 {
+        match self.drag {
+            Some(d) if d.id == id && d.axis == Axis::Across => d.dx.clamp(0.0, SWIPE_MAX),
+            _ => 0.0,
+        }
+    }
+    /// 0 to 1: how close the drag is to the line that starts a reply (the arrow's strength).
+    pub fn reach(&self, id: i64) -> f32 {
+        match self.drag {
+            Some(d) if d.id == id && d.axis == Axis::Across => (d.dx / SWIPE_REPLY_PT).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
+    /// The press on `id` is (or was) a swipe: letting go must not tap the bubble too.
+    pub fn used(&self, id: i64) -> bool {
+        self.drag.is_some_and(|d| d.id == id && d.axis == Axis::Across)
+    }
+    /// Forget any drag (a page was left).
+    pub fn clear(&mut self) {
+        self.drag = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sideways_drag_past_the_line_replies_on_letting_go() {
+        let mut s = SwipeReply::default();
+        assert!(!s.step(5, true, true, (100.0, 300.0, 0.0)));
+        assert!(!s.step(5, true, false, (130.0, 303.0, 0.0)));
+        assert!(s.used(5) && !s.used(6));
+        assert!((s.shift(5) - 30.0).abs() < 1e-3 && (s.reach(5) - 0.5).abs() < 1e-3);
+        assert!(!s.step(5, true, false, (170.0, 305.0, 0.0)));
+        assert_eq!(s.reach(5), 1.0);
+        assert!(s.step(5, false, false, (170.0, 305.0, 0.0))); // let go: reply, once
+        assert!(!s.step(5, false, false, (170.0, 305.0, 0.0)));
+        assert_eq!(s.shift(5), 0.0); // the bubble springs back
+        assert!(s.used(5)); // the tap on letting go is not taken
+    }
+
+    #[test]
+    fn a_short_drag_does_not_reply_but_is_still_not_a_tap() {
+        let mut s = SwipeReply::default();
+        s.step(1, true, true, (100.0, 100.0, 0.0));
+        s.step(1, true, false, (140.0, 100.0, 0.0));
+        assert!(!s.step(1, false, false, (140.0, 100.0, 0.0)));
+        assert!(s.used(1));
+    }
+
+    #[test]
+    fn mostly_vertical_movement_is_a_scroll_and_never_a_swipe() {
+        let mut s = SwipeReply::default();
+        s.step(2, true, true, (100.0, 300.0, 0.0));
+        s.step(2, true, false, (112.0, 330.0, 0.0)); // down 30, across 12: a scroll
+        // even if the finger then wanders far across, this press stays a scroll
+        s.step(2, true, false, (260.0, 335.0, 0.0));
+        assert!(!s.used(2) && s.shift(2) == 0.0 && s.reach(2) == 0.0);
+        assert!(!s.step(2, false, false, (260.0, 335.0, 0.0)));
+    }
+
+    #[test]
+    fn a_page_that_scrolled_under_the_finger_is_a_scroll() {
+        let mut s = SwipeReply::default();
+        s.step(3, true, true, (100.0, 300.0, 400.0));
+        s.step(3, true, false, (150.0, 300.0, 440.0));
+        assert!(!s.used(3) && s.shift(3) == 0.0);
+        assert!(!s.step(3, false, false, (150.0, 300.0, 440.0)));
+    }
+
+    #[test]
+    fn dragging_left_does_nothing() {
+        let mut s = SwipeReply::default();
+        s.step(4, true, true, (200.0, 300.0, 0.0));
+        s.step(4, true, false, (100.0, 300.0, 0.0));
+        assert!(!s.used(4) && s.shift(4) == 0.0);
+        assert!(!s.step(4, false, false, (100.0, 300.0, 0.0)));
+    }
+
+    #[test]
+    fn the_bubble_stops_following_at_the_most_and_a_back_drag_cancels() {
+        let mut s = SwipeReply::default();
+        s.step(6, true, true, (0.0, 0.0, 0.0));
+        s.step(6, true, false, (300.0, 0.0, 0.0));
+        assert_eq!(s.shift(6), SWIPE_MAX);
+        // the finger comes back under the line before letting go: no reply
+        s.step(6, true, false, (20.0, 0.0, 0.0));
+        assert!(!s.step(6, false, false, (20.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_new_press_or_another_bubble_starts_over() {
+        let mut s = SwipeReply::default();
+        s.step(7, true, true, (0.0, 0.0, 0.0));
+        s.step(7, true, false, (80.0, 0.0, 0.0));
+        assert!(s.step(7, false, false, (80.0, 0.0, 0.0)));
+        s.step(7, true, true, (0.0, 0.0, 0.0)); // pressed again
+        assert!(!s.used(7) && s.shift(7) == 0.0);
+        s.step(8, true, true, (0.0, 0.0, 0.0)); // another bubble
+        assert!(!s.used(7));
+        s.clear();
+        assert!(!s.used(8));
+    }
+
+    #[test]
+    fn a_swipe_and_a_long_press_do_not_both_fire() {
+        // the long press cancels itself when the finger moves across, and a still finger never swipes
+        let mut lp = LongPress::default();
+        let mut s = SwipeReply::default();
+        lp.step(9, true, true, (50.0, 50.0, 0.0), 0.0);
+        s.step(9, true, true, (50.0, 50.0, 0.0));
+        lp.step(9, true, false, (110.0, 52.0, 0.0), 0.2);
+        s.step(9, true, false, (110.0, 52.0, 0.0));
+        assert!(lp.used(9) && s.used(9));
+        assert!(!lp.step(9, true, false, (110.0, 52.0, 0.0), 1.0)); // never fires later
+        let mut still = SwipeReply::default();
+        still.step(9, true, true, (50.0, 50.0, 0.0));
+        still.step(9, true, false, (52.0, 51.0, 0.0));
+        assert!(!still.step(9, false, false, (52.0, 51.0, 0.0)) && !still.used(9));
+    }
 
     #[test]
     fn long_press_fires_once_after_half_a_second() {

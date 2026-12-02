@@ -3,7 +3,7 @@
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
 use crate::{Account, Chat, ChatMark, ChatMessage, Friend, Invite, Member, MessageKind, Notification, ReportKind, Starred, TextBox};
-use super::gesture::LongPress;
+use super::gesture::{LongPress, SwipeReply};
 use super::chatlive::{group_hits, merge_page, worth_searching, Answer, ChatLive, ChatWorker, Done, SEARCH_WAIT};
 use std::collections::HashMap;
 
@@ -363,6 +363,8 @@ pub struct Chats {
     pub file_path: TextBox,
     /// A bubble held down (gesture.rs's long press): which message, and whether its menu already opened.
     pub hold: LongPress,
+    /// A bubble dragged sideways to answer it (gesture.rs's swipe).
+    pub swipe: SwipeReply,
     /// The conversation's height last frame, and its height before an older page was added (to keep the same message
     /// under the reader); the top was left since the last older page (reaching it again reads the next one).
     pub chat_h: f32,
@@ -420,6 +422,7 @@ impl Default for Chats {
             rename: TextBox::new(64),
             file_path: TextBox::new(1024),
             hold: LongPress::default(),
+            swipe: SwipeReply::default(),
             chat_h: 0.0,
             older_from: None,
             older_armed: false,

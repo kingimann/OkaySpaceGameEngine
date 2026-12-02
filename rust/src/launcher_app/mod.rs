@@ -15,6 +15,7 @@
 
 pub mod achievements;
 mod chat;
+pub mod chatkinds;
 pub mod chatlive;
 pub mod chattext;
 mod chrome;

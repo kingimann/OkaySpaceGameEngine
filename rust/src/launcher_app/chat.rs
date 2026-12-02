@@ -328,6 +328,7 @@ impl App {
         let mut view = None;
         let mut details: Option<ChatMessage> = None;
         let mut toggle: Option<(i64, String)> = None;
+        let mut swipe_reply: Option<ChatMessage> = None;
         for (i, m) in msgs.iter().enumerate() {
             let (x, y) = f.cursor();
             let mut top = y;
@@ -342,7 +343,14 @@ impl App {
                 f.draw_text(x + 12.0, top, &m.sender, k.l.dim, text::CAPTION);
                 top += 18.0;
             }
-            let (bx, bw, bh) = self.draw_message(f, x, top, m);
+            let aside = self.chats.swipe.shift(m.id);
+            let (bx, bw, bh) = self.draw_message(f, x + aside, top, m);
+            if aside > 0.0 {
+                // the arrow shows from the left edge as the bubble moves over, firmer as it nears the line
+                let r = self.chats.swipe.reach(m.id);
+                f.fill_circle(x + 18.0, top + bh * 0.5, 14.0, k.l.fill.mix(k.l.accent, r * 0.35));
+                f.icon(Icon::Undo, x + 18.0, top + bh * 0.5, 16.0, if r >= 1.0 { k.l.accent } else { k.l.dim });
+            }
             self.chats.live.places.push((m.id, y - start));
             if let Some((fid, t0)) = self.chats.live.flash {
                 if fid == m.id && self.now - t0 < FLASH_SECS {
@@ -369,7 +377,9 @@ impl App {
                 }
             } else if self.held(f, m.id, hit.held) {
                 menu = Some(m.clone());
-            } else if hit.pressed && !self.chats.hold.used(m.id) {
+            } else if self.swiped(f, m.id, hit.held) {
+                swipe_reply = Some(m.clone());
+            } else if hit.pressed && !self.chats.hold.used(m.id) && !self.chats.swipe.used(m.id) {
                 if m.kind == MessageKind::Image && !m.media_path.is_empty() {
                     view = Some(m.media_path.clone());
                 } else {
@@ -467,6 +477,10 @@ impl App {
         if let Some(p) = view {
             self.chats.viewer = Some(p);
         }
+        if let Some(m) = swipe_reply {
+            self.chats.start_reply(&m);
+            self.haptic(0);
+        }
         if let Some(m) = details {
             self.open_details(&m);
         } else if let Some(m) = menu {
@@ -529,6 +543,14 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// A bubble dragged to the right this frame (`down`: the finger is on it): true once, when the finger lets go far
+    /// enough across (the reply starts). While a finger is down on one bubble the others are told "up" so their drag ends.
+    fn swiped(&mut self, f: &Frame, id: i64, down: bool) -> bool {
+        let (px, py, _) = f.pointer();
+        let fresh = !self.prev_down;
+        self.chats.swipe.step(id, down, fresh, (px, py, f.scroll_y()))
     }
 
     /// Draw one message at (x, top): the bubble (or a photo, a file card, a party invite, big emoji). Returns its left edge,

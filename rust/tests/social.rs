@@ -576,7 +576,7 @@ fn motion_pictures() {
         ("chat_push", "messages", &["--go", "chat"], 24, &[3, 6, 9, 12]),
         ("menu_half", "home", &["--drag-hold", "6,420,150,420,3,9"], 12, &[]),
         ("menu_open", "home", &["--drag", "6,420,200,420,3,6"], 26, &[8, 10, 13]),
-        ("sheet_drag", "newscene", &["--drag-hold", "195,505,195,640,3,9"], 12, &[]),
+        ("sheet_drag", "newscene", &["--drag-hold", "195,182,195,330,3,9"], 12, &[]),
         ("title_0", "home", &["--scroll", "0"], 6, &[]),
         ("title_25", "home", &["--scroll", "25"], 6, &[]),
         ("title_40", "home", &["--scroll", "40"], 6, &[]),

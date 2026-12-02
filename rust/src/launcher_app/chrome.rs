@@ -1157,13 +1157,11 @@ impl App {
             f.line(x0 + 24.0, y, x0 + dw - 24.0, y, l.line, 1.0);
             // the search box: typing narrows the list to the places that match
             let sy = y + 10.0;
-            f.fill_rect(x0 + 12.0, sy, dw - 24.0, 40.0, l.fill, radius::MEDIUM);
-            f.icon(Icon::Search, x0 + 32.0, sy + 20.0, 17.0, l.dim);
-            f.set_cursor(x0 + 44.0, sy + 4.0);
-            f.next_width(dw - 24.0 - 40.0);
+            f.set_cursor(x0 + 12.0, sy);
+            f.next_width(dw - 24.0);
             f.input("##menusearch", "Search pages", &mut self.menu_search, false);
             let list = super::nav::search(&self.menu_search.text());
-            let ly = sy + 40.0 + 6.0;
+            let ly = f.cursor().1.max(sy + 40.0) + 4.0;
             let room = h - ly - 12.0 - sb.max(8.0) - 9.0;
             let row = (room / DESTINATIONS.len() as f32).clamp(40.0, 50.0);
             if list.is_empty() {

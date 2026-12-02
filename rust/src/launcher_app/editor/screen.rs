@@ -333,7 +333,8 @@ impl App {
         let _ = k.hit(f, "##sceneview", v.x, v.y, v.w, v.h);
         {
             let (pixels, version) = self.editor.picture(pw, ph);
-            f.image("##sceneview", pixels, pw, ph, version, v.x, v.y, v.w, v.h);
+            let pic = crate::Picture::Pixels { key: "##sceneview", rgba: pixels, width: pw, height: ph, version };
+            f.image(pic, v.x, v.y, v.w, v.h, 0.0);
         }
         let overlay = std::mem::take(&mut self.editor.overlay);
         f.clipped(v.x, v.y, v.w, v.h, |f| draw_overlay(f, &overlay, v, sx, sy, self.editor.tool));

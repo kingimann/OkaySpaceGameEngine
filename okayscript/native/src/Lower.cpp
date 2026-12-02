@@ -391,6 +391,14 @@ private:
         if (t->IsAggregate()) return addr;
         return R(Load(addr, Width(t), Unsigned(t)));
     }
+    // The body of a loop whose `break` goes to `end` and `continue` to `step`; ends by starting the `step` block.
+    void LoopBody(const Stmt& body, const std::string& end, const std::string& step) {
+        loops_.push_back(LoopLabels{end, step});
+        Statement(body);
+        loops_.pop_back();
+        Jump(step);
+        StartBlock(step);
+    }
     // Up to 64 bytes are handled by straight-line code; more by a loop of 8-byte words. Copy and ZeroFill share the
     // walk: `word(offset)` runs once per 8-byte word inside an IR loop (offset is the byte offset as an operand), then
     // `piece(offset, bytes)` once per 8, 4, 2 or 1-byte piece of what is left.
@@ -633,11 +641,7 @@ private:
                 MovTo(adv, R(Emit(call).dst));
                 SetVar(item, R(Load(R(slot), 4, true)));
                 if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-                loops_.push_back(LoopLabels{end, step});
-                Statement(*s.loop);
-                loops_.pop_back();
-                Jump(step);
-                StartBlock(step);
+                LoopBody(*s.loop, end, step);
                 MovTo(idx, R(Bin(Op::Add, R(idx), R(adv))));
                 Jump(cond);
                 StartBlock(end);
@@ -657,11 +661,7 @@ private:
             Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
             SetVar(item, LoadOrAddress(at, ct->elem));
             if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-            loops_.push_back(LoopLabels{end, step});
-            Statement(*s.loop);
-            loops_.pop_back();
-            Jump(step);
-            StartBlock(step);
+            LoopBody(*s.loop, end, step);
             MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
             Jump(cond);
             StartBlock(end);

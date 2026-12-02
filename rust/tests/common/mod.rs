@@ -100,3 +100,74 @@ pub fn phone_shot(
     assert_eq!(r.code, 0);
     assert!(shot.exists(), "{}", shot.display());
 }
+
+/// The people of the fake servers (tests/social.rs, tests/market.rs): my account id and three others'.
+pub const ME: &str = "11111111-1111-4111-8111-111111111111";
+pub const SAM: &str = "22222222-2222-4222-8222-222222222222";
+pub const LEE: &str = "33333333-3333-4333-8333-333333333333";
+pub const TROLL: &str = "44444444-4444-4444-8444-444444444444";
+
+/// A fake server's answer to the password sign-in (maya, with [`TOKEN`]); None for any other request.
+pub fn sign_in_reply(url: &str) -> Option<(i32, String)> {
+    url.contains("/auth/v1/token?grant_type=password")
+        .then(|| (200, format!(r#"{{"access_token":"{}","refresh_token":"r1","user":{{"user_metadata":{{"username":"maya"}}}}}}"#, TOKEN)))
+}
+
+/// A fake server's answer to "the id of username X" (profiles?select=id&username=eq.X): maya, sam, lee and troll are known.
+/// None when the request is not that one.
+pub fn id_by_name_reply(url: &str) -> Option<(i32, String)> {
+    if !url.contains("/rest/v1/profiles") || !url.contains("select=id&") {
+        return None;
+    }
+    for (name, id) in [("maya", ME), ("sam", SAM), ("lee", LEE), ("troll", TROLL)] {
+        if url.contains(&format!("username=eq.{}", name)) {
+            return Some((200, format!(r#"[{{"id":"{}"}}]"#, id)));
+        }
+    }
+    Some((200, "[]".into()))
+}
+
+/// A fake server's blocks table: a POST adds to `blocked` (id, name), a GET lists it.
+pub fn blocks_reply(blocked: &mut Vec<(String, String)>, r: &okay::HttpRequest) -> (i32, String) {
+    if r.method == "POST" {
+        let id = field(&r.body, "blocked").unwrap_or_default();
+        let name = field(&r.body, "blocked_name").unwrap_or_default();
+        blocked.push((id, name));
+        return (201, String::new());
+    }
+    let rows: Vec<String> = blocked.iter().map(|(id, n)| format!(r#"{{"blocked":"{}","blocked_name":"{}"}}"#, id, n)).collect();
+    (200, format!("[{}]", rows.join(",")))
+}
+
+/// A data folder, its config folder and a fake server `S` that `answer` answers for; the folder goes when it is dropped.
+pub struct Fixture<S: 'static> {
+    pub data: PathBuf,
+    pub config: PathBuf,
+    pub server: std::rc::Rc<std::cell::RefCell<S>>,
+    answer: fn(&mut S, &okay::HttpRequest) -> Option<(i32, String)>,
+}
+
+impl<S: 'static> Fixture<S> {
+    pub fn new(kind: &str, tag: &str, server: S, answer: fn(&mut S, &okay::HttpRequest) -> Option<(i32, String)>) -> Fixture<S> {
+        let data = data_folder(kind, tag);
+        let config = data.join("config");
+        Fixture { data, config, server: std::rc::Rc::new(std::cell::RefCell::new(server)), answer }
+    }
+    /// The account, its requests answered by the fake server, not signed in.
+    pub fn account(&self) -> okay::Account {
+        let (s, answer) = (self.server.clone(), self.answer);
+        open_account(&self.data, &self.config, move |r: &okay::HttpRequest| answer(&mut s.borrow_mut(), r))
+    }
+    /// The account, signed in as maya.
+    pub fn signed_in(&self) -> okay::Account {
+        let mut a = self.account();
+        sign_in(&mut a);
+        a
+    }
+}
+
+impl<S> Drop for Fixture<S> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.data);
+    }
+}

@@ -504,6 +504,27 @@ int main() {
             q.Open(42); CHECK(q.detail == 42); q.Back(); CHECK(q.detail == 0); CHECK(q.view == 2);   // Back keeps the view and filters
             CHECK(L::ShortCount(980) == "980"); CHECK(L::ShortCount(1530) == "1.5k"); CHECK(L::ShortCount(42100) == "42k"); CHECK(L::ShortCount(1200000) == "1.2M");
         }
+        // The Marketplace's sort, the Community showcase's views and its top creators (one rule for the launcher and the app).
+        {
+            std::vector<L::MarketEntry> e(4);
+            e[0].author = "maya"; e[0].created = 10; e[0].downloads = 5;  e[0].avg = 4.0f;
+            e[1].author = "jo";   e[1].created = 30; e[1].downloads = 50; e[1].avg = 3.0f; e[1].featured = true;
+            e[2].author = "maya"; e[2].created = 20; e[2].downloads = 9;  e[2].avg = 5.0f; e[2].status = "pending";
+            e[3].author = "lee";  e[3].created = 40; e[3].downloads = 1;  e[3].avg = 4.5f;
+            std::vector<std::size_t> o{0, 1, 2, 3};
+            L::MarketSort(o, e, 1); CHECK((o == std::vector<std::size_t>{1, 2, 0, 3}));
+            L::MarketSort(o, e, 2); CHECK((o == std::vector<std::size_t>{2, 3, 0, 1}));
+            auto none = [](const std::string&) { return false; };
+            auto maya = [](const std::string& n) { return n == "maya"; };
+            CHECK((L::ShowcaseOrder(e, 0, none, "") == std::vector<std::size_t>{1, 3, 0}));   // featured, then rating; the pending one left out
+            CHECK((L::ShowcaseOrder(e, 1, none, "") == std::vector<std::size_t>{3, 1, 0}));
+            CHECK((L::ShowcaseOrder(e, 2, none, "") == std::vector<std::size_t>{1, 0, 3}));
+            CHECK((L::ShowcaseOrder(e, 3, maya, "") == std::vector<std::size_t>{0}));
+            CHECK((L::ShowcaseOrder(e, 4, none, "maya") == std::vector<std::size_t>{0, 2}));   // your own, in review too
+            CHECK(L::ShowcaseOrder(e, 4, none, "").empty());
+            const std::vector<L::CreatorStat> top = L::TopCreators(e, 2);
+            CHECK(top.size() == 2 && top[0].name == "jo" && top[0].downloads == 50 && top[1].name == "maya" && top[1].creations == 2 && top[1].downloads == 14);
+        }
         // The Play page's library: shelves, search and the four persisted sorts.
         {
             std::vector<L::PlayGame> gs(5);

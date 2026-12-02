@@ -764,6 +764,7 @@ impl App {
                 .collect();
             k.group(f, "##pplay", &rows);
         }
+        self.creations_of(f, &p.id, &p.username); // their listings on the Marketplace (marketplace.rs)
         if !p.activity.is_empty() {
             k.section(f, "Recent activity", None);
             let rows: Vec<Row> = p

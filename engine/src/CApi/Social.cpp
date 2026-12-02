@@ -985,7 +985,8 @@ int okay_account_report(okay_account* a, const char* kind, const char* id, const
         if (!a || !kind || !id || !reason) return Fail(OKAY_ERR_ARGUMENT, "null account, kind, id or reason");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, okayrep::Message(okayrep::Outcome::SignedOut));
         static const okayrep::Target kinds[] = {okayrep::Target::User, okayrep::Target::Message, okayrep::Target::GroupMessage,
-                                                okayrep::Target::ForumThread, okayrep::Target::ForumPost, okayrep::Target::Server};
+                                                okayrep::Target::ForumThread, okayrep::Target::ForumPost, okayrep::Target::Server,
+                                                okayrep::Target::MarketItem};
         const okayrep::Target* t = nullptr;
         for (const okayrep::Target& k : kinds)
             if (std::string(okayrep::TargetKey(k)) == kind) t = &k;
@@ -1192,3 +1193,7 @@ int okay_account_server(okay_account* a, int index, okay_game_server_info* out) 
 }
 
 }  // extern "C"
+
+// Shared with Marketplace.cpp (AccountState.hpp): the block list, read the same way for the Marketplace's lists.
+void okay::capi::ReadBlocksOf(okay_account* a) { ReadBlocks(a); }
+bool okay::capi::BlockedNameOf(const okay_account* a, const std::string& name) { return BlockedName(a, name); }

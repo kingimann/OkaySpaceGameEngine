@@ -17,7 +17,7 @@
 using namespace okaycodegen;
 using okaycodegen_test::check;
 
-static std::uint64_t rd(const std::vector<unsigned char>& b, std::size_t at, int n) {
+static std::uint64_t rd(const std::vector<unsigned char>& b, std::size_t at, int n) {  // dup-allow: the test reads ELF fields by itself, apart from the writer and linker it checks
     std::uint64_t v = 0;
     for (int i = 0; i < n; ++i) v |= static_cast<std::uint64_t>(b[at + static_cast<std::size_t>(i)]) << (8 * i);
     return v;
@@ -50,7 +50,7 @@ static Module answerModule() {
 }
 
 // Writes the bytes to a temporary file, runs it, gives its exit code (-1 if it did not exit).
-static int runExit(const std::vector<unsigned char>& exe) {
+static int runFile(const std::vector<unsigned char>& exe) {
     char tmpl[] = "/tmp/okaycodegenXXXXXX";
     int fd = mkstemp(tmpl);
     if (fd < 0) return -1;
@@ -112,7 +112,7 @@ int main() {
                                                rd(exe, 96, 8) == exe.size());
         std::uint64_t entry = rd(exe, 24, 8);
         check("executable entry inside the image", entry > 0x400000 + 120 && entry < 0x400000 + exe.size());
-        check("executable runs, exit 42", runExit(exe) == 42);
+        check("executable runs, exit 42", runFile(exe) == 42);
     }
     std::vector<unsigned char> missing = x64::elfExecutable(Module{}, error);
     check("executable needs main", missing.empty() && error == "missing main", error);
@@ -121,6 +121,6 @@ int main() {
     std::string linkError;
     std::vector<unsigned char> linked = linkObjects({obj}, linkError);
     check("linked", !linked.empty(), linkError);
-    if (!linked.empty()) check("linked runs, exit 42", runExit(linked) == 42);
+    if (!linked.empty()) check("linked runs, exit 42", runFile(linked) == 42);
     return okaycodegen_test::finish("objfile");
 }

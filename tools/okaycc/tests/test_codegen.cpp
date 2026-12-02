@@ -15,7 +15,7 @@
 static int gOk = 0;
 
 // The program's exit code (run as our own executable), and its listing in *listingOut.
-static int runExit(const std::string& src, std::string* listingOut) {
+static int runWithListing(const std::string& src, std::string* listingOut) {
     if (listingOut) {
         okaycc::Diagnostics d;
         *listingOut = okaycc::compileToListing(src, d);
@@ -26,7 +26,7 @@ static int runExit(const std::string& src, std::string* listingOut) {
 
 static void expectExit(const char* name, const std::string& src, int want) {
     std::string listing;
-    int got = runExit(src, &listing);
+    int got = runWithListing(src, &listing);
     if (got != want) {
         std::fprintf(stderr, "FAIL %s exit %d want %d\n%s\n", name, got, want, listing.c_str());
         ++okaycc_test::gFail;
@@ -59,7 +59,7 @@ int main() {
 
     {
         std::string as;
-        int got = runExit("int add(int a, int b){return a+b;} int main(){return add(20, 22);}\n", &as);
+        int got = runWithListing("int add(int a, int b){return a+b;} int main(){return add(20, 22);}\n", &as);
         // A value the allocator homed in a register is moved there from rax.
         bool reg = false;
         for (const char* r : {"rbx", "r12", "r13", "r14", "r15", "r8", "r9", "r10", "r11"})
@@ -109,7 +109,7 @@ int main() {
         std::string on = okaycc::compileToListing(src, onD);
         int offN = stackIn(off);
         int onN = stackIn(on);
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (!offD.ok() || !onD.ok() || offN < 0 || onN < 0 || !(onN < offN) || got != 115) {
             std::fprintf(stderr, "FAIL hot loop stack %d -> %d exit %d\n", offN, onN, got);
             ++okaycc_test::gFail;
@@ -125,7 +125,7 @@ int main() {
             "}\n"
             "int main() { N::x = 3; return N::add(4); }\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         if (got != 7 || as.find("_ZN1N3addEi") == std::string::npos || as.find("_ZN1N1xE") == std::string::npos) {
             std::fprintf(stderr, "FAIL namespace exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -142,7 +142,7 @@ int main() {
             "  r = 4;\n"
             "  return x;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 4) {
             std::fprintf(stderr, "FAIL reference exit %d\n", got);
             ++okaycc_test::gFail;
@@ -165,7 +165,7 @@ int main() {
             "  return 0;\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         if (got != 0 || as.find("_ZN1S3getEv") == std::string::npos || as.find("_ZN1S3addEi") == std::string::npos) {
             std::fprintf(stderr, "FAIL method exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -190,7 +190,7 @@ int main() {
             "  return total;\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         if (got != 6 || as.find("_ZN3FooC1Ei") == std::string::npos || as.find("_ZN3FooD1Ev") == std::string::npos) {
             std::fprintf(stderr, "FAIL class ctor/dtor exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -217,7 +217,7 @@ int main() {
             "  return ask(&d);\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         // The vtable is _ZTV<class>: offset-to-top, type info (we write 0), then the slots in order.
         bool table = as.find("_ZTV3Dog:") != std::string::npos && as.find("_ZTV6Animal:") != std::string::npos &&
                      as.find(".quad _ZN3Dog4legsEv") != std::string::npos &&
@@ -243,7 +243,7 @@ int main() {
             "  return twice(b.get()) + twice<int>(1) + (int)c.get();\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         // Itanium names: Box<int, 3> is 3BoxIiLi3EE, a function template instance is _Z5twiceIiEi.
         bool names = as.find("_ZN3BoxIiLi3EE3getEv") != std::string::npos &&
                      as.find("_ZN3BoxIlLi5EEC1El") != std::string::npos &&
@@ -266,7 +266,7 @@ int main() {
             "  if (p) return 2;\n"
             "  return 0;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 0) {
             std::fprintf(stderr, "FAIL bool exit %d\n", got);
             ++okaycc_test::gFail;
@@ -299,7 +299,7 @@ int main() {
             "  if ((bool)p != 1) return 6;\n"
             "  return 0;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 0) {
             std::fprintf(stderr, "FAIL bool norm exit %d\n", got);
             ++okaycc_test::gFail;
@@ -320,7 +320,7 @@ int main() {
             "  delete p;\n"
             "  return v;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 5) {
             std::fprintf(stderr, "FAIL new exit %d\n", got);
             ++okaycc_test::gFail;

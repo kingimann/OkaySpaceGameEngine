@@ -798,7 +798,7 @@ fn phone_pictures() {
 fn phone_timing() {
     let Ok(extra) = std::env::var("OKAY_PERF_ARGS") else { return };
     let _t = turn();
-    let fx = Fixture::new("timing");
+    let fx = fixture("timing");
     let a = fx.signed_in();
     let mut args: Vec<String> =
         ["--data", &fx.data.to_string_lossy(), "--config", &fx.config.to_string_lossy(), "--size", "390x844", "--safe-area", "0,47,0,34"]

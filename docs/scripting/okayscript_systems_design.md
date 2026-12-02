@@ -5,7 +5,7 @@
 > follow it.
 >
 > **Status:** internal record. Stage 0 (inspection and design), stage 1 (OkayCodegen taken out of okay-cc) and stage 2
-> (first native programs), 2026-12-02; the stage 1 report is section 14, the stage 2 report section 15. Stage 3a (control flow, arrays, panics) is section 16; stage 3b (floats, `char`, `str` methods, `import`) is next.
+> (first native programs), 2026-12-02; the stage 1 report is section 14, the stage 2 report section 15. Stage 3a (control flow, arrays, panics) is section 16; stage 3b (floats, `char`, `str` methods, `import`) is section 19.
 > Every fact in section A was read from the code on `claude/dreamy-newton-5vql42` (2026-12-02) and from open PR #1517.
 
 The owner's goal, in short: OkayScript becomes a full language of its own, as capable as C++ and Rust, with static

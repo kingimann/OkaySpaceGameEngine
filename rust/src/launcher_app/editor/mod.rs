@@ -760,7 +760,7 @@ impl EditorView {
     /// Steps run once a project opens, for screenshots and tries on a desktop (the OKAY_APP_EDITOR variable, steps joined by
     /// ';'): `select:NAME` (an object by name or path), `panel:objects` / `panel:settings`, `tool:move|rotate|size`,
     /// `focus`, `orbit:YAW,PITCH`, `play`, `add:KIND` (an Add item by id or label), `delete`, `tips:N` (that tip card; any
-    /// other value hides them), `more` (Object Settings' More settings open), `view` (the view menu open). A step that does
+    /// other value hides them), `more` (Object Settings' More settings open), `view` (the view menu open), `thumb` (the Projects page's picture written now). A step that does
     /// not apply says why in [`EditorView::message`].
     pub fn try_steps(&mut self, steps: &str) {
         for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -816,6 +816,7 @@ impl EditorView {
                 "tips" => self.tips.card = arg.parse().ok().filter(|i: &usize| *i < guide::TIPS.len()),
                 "more" => self.more_settings = arg != "off",
                 "view" => self.view_menu = true,
+                "thumb" => {} // the app keeps the project's picture (App::open_in_editor)
                 _ => self.message = format!("OKAY_APP_EDITOR: unknown step {}", what),
             }
         }

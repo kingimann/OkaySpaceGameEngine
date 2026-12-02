@@ -182,6 +182,9 @@ impl App {
         self.editor.tips.on_open(seen.as_deref());
         if let Ok(steps) = std::env::var("OKAY_APP_EDITOR") {
             self.editor.try_steps(&steps);
+            if steps.split(';').any(|s| s.trim() == "thumb") {
+                self.editor_save_thumbnail();
+            }
         }
     }
 

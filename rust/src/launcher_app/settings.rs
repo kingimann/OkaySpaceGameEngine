@@ -32,21 +32,21 @@ const fn sw(key: &'static str, label: &'static str, sub: &'static str, default: 
 pub const PRIVACY_SWITCHES: [Switch; 5] = [
     sw("share_presence", "Share what I'm playing", "Friends see the game you're in.", true),
     sw("share_playtime", "Show my playtime", "Hours per game on your public profile.", true),
-    sw("read_receipts", "Read receipts", "People see when you've read their messages. Off: you don't see theirs either.", true),
+    sw("read_receipts", "Read receipts", "Off: no one sees you read, nor you them.", true),
     sw("typing_indicator", "Typing indicator", "People see when you're typing to them.", true),
-    sw("link_previews", "Show link previews", "A card with the page's title under links. Loading one contacts that website.", true),
+    sw("link_previews", "Show link previews", "A card under links (it contacts the site).", true),
 ];
 
 /// Notifications' switches (the launcher's Settings > Chat & Notifications).
 pub const ALERT_SWITCHES: [Switch; 8] = [
-    sw("notify_on", "Notifications", "Tell me when something happens while the app is closed or in the background.", true),
-    sw("notify_messages", "Messages", "A new direct message, unless you are reading that chat.", true),
+    sw("notify_on", "Notifications", "When the app is in the background.", true),
+    sw("notify_messages", "Messages", "A new direct message to you.", true),
     sw("notify_friend_requests", "Friend requests", "Someone wants to be your friend.", true),
     sw("notify_invites", "Invites", "A friend invites you to a game or a party.", true),
-    sw("notify_updates", "Updates", "A new version is ready, or an update finished or failed.", true),
+    sw("notify_updates", "Updates", "A new version, or an update done.", true),
     sw("notify_downloads", "Downloads", "A download finished or failed.", true),
-    sw("notify_dnd", "Do not disturb", "No notifications at all; they still collect on the Notifications page.", false),
-    sw("chat_sounds", "Message sound", "A soft chime when a message arrives while the app is open.", true),
+    sw("notify_dnd", "Do not disturb", "None at all; they still collect here.", false),
+    sw("chat_sounds", "Message sound", "A chime for a message while open.", true),
 ];
 
 /// The launcher.cfg key of your own status (0 Online, 1 Away, 2 Invisible, 3 Do not disturb).
@@ -340,7 +340,8 @@ impl App {
         let k = self.k;
         let (who, online) = self.account.as_ref().map(|a| (a.username(), a.online())).unwrap_or_default();
         k.section(f, "Username", None);
-        k.label(f, &format!("Your unique name (@{}). Friends add you with it.", who));
+        k.para(f, &format!("Your unique name (@{}). Friends add you with it.", who), text::BODY - 1.5, k.l.dim, 0.0);
+        f.reserve(k.col, space::S);
         f.next_width(k.col);
         f.input("##newuser", "New username", &mut self.settings.username, false);
         f.reserve(k.col, space::S);
@@ -355,7 +356,14 @@ impl App {
         }
         if online {
             k.section(f, "Email", None);
-            k.label(f, "Used to sign in and to get your account back. A link to confirm goes to the new address first.");
+            k.para(
+                f,
+                "Used to sign in and to get your account back. A link to confirm goes to the new address first.",
+                text::BODY - 1.5,
+                k.l.dim,
+                0.0,
+            );
+            f.reserve(k.col, space::S);
             f.next_width(k.col);
             f.input_email("##newemail", "New email address", &mut self.settings.email);
             f.reserve(k.col, space::S);
@@ -370,7 +378,8 @@ impl App {
             }
         }
         k.section(f, "Password", None);
-        k.label(f, "At least 8 characters. A mix of letters, numbers and symbols is stronger.");
+        k.para(f, "At least 8 characters. A mix of letters, numbers and symbols is stronger.", text::BODY - 1.5, k.l.dim, 0.0);
+        f.reserve(k.col, space::S);
         f.next_width(k.col);
         f.input("##newpw", "New password", &mut self.settings.password, true);
         f.reserve(k.col, space::S);

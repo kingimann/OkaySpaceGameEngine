@@ -338,7 +338,7 @@ impl App {
         let quote_h = if h.quote.is_empty() { 0.0 } else { 24.0 };
         let bio_h = if h.bio.is_empty() { 0.0 } else { k.para_height(f, &h.bio, text::BODY, w - 2.0 * pad) + space::S };
         let stats_h = if h.stats.is_empty() { 0.0 } else { 64.0 };
-        let total = banner + ar * 0.5 + 12.0 + 30.0 + 22.0 + quote_h + bio_h + space::M + stats_h + space::M;
+        let total = banner + ar + 10.0 + 30.0 + 22.0 + quote_h + bio_h + space::M + stats_h + space::M;
         k.card(f, x, y, w, total, false);
         // the banner in the profile colour, with a soft shade and two planets
         f.fill_rect(x, y, w, banner, h.color, radius::LARGE);
@@ -354,7 +354,7 @@ impl App {
         k.avatar(f, cx, cy, ar, if h.name.is_empty() { "?" } else { &h.name });
         f.fill_circle(cx + ar * 0.72, cy + ar * 0.72, 9.0, k.l.card);
         f.fill_circle(cx + ar * 0.72, cy + ar * 0.72, 6.5, if h.online { k.l.success } else { k.l.faint });
-        let mut ty = y + banner + ar * 0.5 + 12.0;
+        let mut ty = y + banner + ar + 10.0;
         let name = style::fit(&h.name, w - 2.0 * pad - 30.0, |s| f.measure(s, text::TITLE).0);
         k.strong(f, x + pad, ty, &name, k.l.text, text::TITLE);
         if h.verified {

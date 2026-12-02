@@ -242,6 +242,9 @@ impl App {
         if let Some(r) = lay.settings {
             self.editor_settings(f, r, lay.split);
         }
+        if !f.pointer().2 {
+            self.editor.scrub = None; // a number's drag ended (handled above while Object Settings shows)
+        }
         if !playing {
             self.editor_toolbar(f, lay.toolbar, lay.split);
         }
@@ -852,7 +855,6 @@ impl App {
         let l = k.l;
         let mut done = None;
         f.layer("##tipsdim", x, y, w, h, l.scrim, |f| {
-            let _ = f.hit("##tipsblock", x, y, w, h); // the taps stop here
             let cw = (w - 32.0).min(400.0);
             let pad = 22.0;
             let art_h = 150.0;

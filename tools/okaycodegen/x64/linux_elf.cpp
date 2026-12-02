@@ -12,7 +12,12 @@ namespace okaycodegen {
 namespace x64 {
 
 std::vector<unsigned char> elfObject(const Module& m, std::string& error) {
+    return elfObject(m, error, ObjectOptions());
+}
+
+std::vector<unsigned char> elfObject(const Module& m, std::string& error, const ObjectOptions& options) {
     Image im;
+    im.noteGnuStack = options.noteGnuStack;
     for (const Function& f : m.funcs) selectFunction(im, f);
     im.textEnd = im.bytes.size();
     layoutData(im, m);

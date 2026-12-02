@@ -1,0 +1,11 @@
+module std.math
+
+// Maths for module files (design note 8: `std.math`). `import std.math` and call these as `math.Name(...)`.
+// The first ones are compiler intrinsics (docs/scripting/okayscript_systems_design.md section 21): the compiler lowers
+// each call itself, so they take any width the language has, until generics come (stage 4):
+//   math.Sqrt(x)            f32 or f64: the square root, rounded as IEEE 754 requires (one SQRTSS / SQRTSD)
+//   math.Floor(x)           f32 or f64: the largest whole number not above x (-0.0, NaN and infinities stay)
+//   math.WrappingAdd(a, b)  two values of one integer type: a + b, a - b, a * b cut to the type's width (two's
+//   math.WrappingSub(a, b)  complement), also in debug builds, where + - * panic on overflow (design note 3.2).
+//   math.WrappingMul(a, b)  For hashes and random number generators, which want the wrapped value.
+// Functions written in OkayScript join this file as they are needed. Our own code.

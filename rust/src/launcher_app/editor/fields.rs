@@ -238,9 +238,165 @@ pub fn numbers_json(kind: &Kind, v: &[f64]) -> String {
     format!("{{{}}}", body.join(","))
 }
 
+/// How a number in the simple Object Settings changes: the + and − buttons move it one `step`, a finger dragged sideways
+/// across it moves it `per_point` for each point (rounded to `fine`), and it never goes under `min`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stepper {
+    pub step: f64,
+    pub per_point: f64,
+    pub fine: f64,
+    pub min: Option<f64>,
+}
+
+/// Position: half a unit a press, a fiftieth of a unit a point dragged.
+pub const POSITION_STEP: Stepper = Stepper { step: 0.5, per_point: 0.02, fine: 0.01, min: None };
+/// Size (one number for all three sides): a quarter a press, never flat.
+pub const SIZE_STEP: Stepper = Stepper { step: 0.25, per_point: 0.01, fine: 0.01, min: Some(0.05) };
+/// Turn: 15 degrees a press, a degree a point.
+pub const TURN_STEP: Stepper = Stepper { step: 15.0, per_point: 1.0, fine: 1.0, min: None };
+
+impl Stepper {
+    /// `v` after a press of + (`up`) or −: on the next step (1.3 + 0.5 -> 1.5, not 1.8), so presses land on round numbers.
+    pub fn press(&self, v: f64, up: bool) -> f64 {
+        let k = v / self.step;
+        let near = k.round();
+        let n = if (k - near).abs() < 1e-6 {
+            near + if up { 1.0 } else { -1.0 }
+        } else if up {
+            k.ceil()
+        } else {
+            k.floor()
+        };
+        self.clamp(n * self.step)
+    }
+    /// `start` after the finger moved `dx` points sideways.
+    pub fn drag(&self, start: f64, dx: f32) -> f64 {
+        let v = start + dx as f64 * self.per_point;
+        self.clamp(if self.fine > 0.0 { (v / self.fine).round() * self.fine } else { v })
+    }
+    fn clamp(&self, v: f64) -> f64 {
+        let v = if v.abs() < 1e-9 { 0.0 } else { v };
+        match self.min {
+            Some(m) => v.max(m),
+            None => v,
+        }
+    }
+}
+
+/// The one size of an object whose three sides are scaled the same (x = y = z), else None (shown as three numbers).
+pub fn uniform_size(size: &[f64; 3]) -> Option<f64> {
+    ((size[0] - size[1]).abs() < 1e-6 && (size[1] - size[2]).abs() < 1e-6).then_some(size[0])
+}
+
+/// The colour a beginner means by "its colour": the first Part that draws it (a mesh, a sprite, a light, a text) and its colour
+/// property: (the property's path for component.set, r, g, b, a).
+pub fn main_colour(o: &Inspected) -> Option<(String, [f64; 4])> {
+    for want in ["MeshRenderer", "SpriteRenderer", "Light", "Text"] {
+        for part in o.parts.iter().filter(|p| p.kind.contains(want)) {
+            let prop = part
+                .props
+                .iter()
+                .find(|p| p.schema.kind == Kind::Color && p.schema.name.eq_ignore_ascii_case("color"))
+                .or_else(|| part.props.iter().find(|p| p.schema.kind == Kind::Color));
+            if let Some(Prop { schema, value: Value::Numbers(n) }) = prop {
+                if n.len() >= 3 && !schema.read_only {
+                    return Some((part.path(&schema.name), [n[0], n[1], n[2], n.get(3).copied().unwrap_or(1.0)]));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The physics Part for this scene (a 2D one or a 3D one) and whether the object has one.
+pub fn physics(o: &Inspected, is_2d: bool) -> (&'static str, bool) {
+    let kind = if is_2d { "Rigidbody2D" } else { "Rigidbody3D" };
+    (kind, o.parts.iter().any(|p| p.kind == "Rigidbody2D" || p.kind == "Rigidbody3D"))
+}
+
+/// The colours offered as swatches (named for the screen reader and the tooltip), then the object's own when it is none of them.
+pub const SWATCHES: [(&str, [u8; 3]); 12] = [
+    ("White", [242, 242, 242]),
+    ("Grey", [150, 152, 158]),
+    ("Black", [38, 38, 42]),
+    ("Red", [226, 68, 68]),
+    ("Orange", [240, 140, 50]),
+    ("Yellow", [245, 205, 60]),
+    ("Green", [80, 190, 90]),
+    ("Teal", [40, 170, 160]),
+    ("Blue", [60, 120, 230]),
+    ("Purple", [140, 90, 220]),
+    ("Pink", [235, 120, 180]),
+    ("Brown", [140, 95, 60]),
+];
+
+/// A swatch's colour as component.set's {r, g, b, a} (keeping the object's alpha).
+pub fn swatch_json(rgb: [u8; 3], alpha: f64) -> String {
+    numbers_json(&Kind::Color, &[rgb[0] as f64 / 255.0, rgb[1] as f64 / 255.0, rgb[2] as f64 / 255.0, alpha])
+}
+
+/// Which swatch a colour is (to mark it), within a small difference.
+pub fn swatch_of(c: [f64; 4]) -> Option<usize> {
+    SWATCHES.iter().position(|(_, rgb)| (0..3).all(|i| (c[i] - rgb[i] as f64 / 255.0).abs() < 0.02))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steppers_land_on_round_numbers() {
+        assert_eq!(POSITION_STEP.press(1.0, true), 1.5);
+        assert_eq!(POSITION_STEP.press(1.3, true), 1.5);
+        assert_eq!(POSITION_STEP.press(1.3, false), 1.0);
+        assert_eq!(POSITION_STEP.press(0.5, false), 0.0);
+        assert_eq!(POSITION_STEP.press(0.0, false), -0.5);
+        assert_eq!(SIZE_STEP.press(0.25, false), 0.05); // never flat
+        assert_eq!(SIZE_STEP.press(1.0, true), 1.25);
+        assert_eq!(TURN_STEP.press(10.0, true), 15.0);
+        assert_eq!(POSITION_STEP.drag(1.0, 50.0), 2.0);
+        assert!((POSITION_STEP.drag(1.0, -12.0) - 0.76).abs() < 1e-9);
+        assert_eq!(SIZE_STEP.drag(0.2, -100.0), 0.05);
+        assert_eq!(TURN_STEP.drag(90.0, 2.6), 93.0);
+        assert_eq!(uniform_size(&[2.0, 2.0, 2.0]), Some(2.0));
+        assert_eq!(uniform_size(&[1.0, 2.0, 1.0]), None);
+    }
+
+    #[test]
+    fn the_main_colour_and_physics() {
+        let colour = |name: &str| Schema { name: name.into(), label: "Colour".into(), kind: Kind::Color, read_only: false, range: None };
+        let part = |kind: &str, props: Vec<Prop>| Part { kind: kind.into(), index: 0, props };
+        let mut o = Inspected::default();
+        assert!(main_colour(&o).is_none());
+        o.parts.push(part("Light", vec![Prop { schema: colour("color"), value: Value::Numbers(vec![1.0, 1.0, 0.5, 1.0]) }]));
+        o.parts.push(part(
+            "MeshRenderer",
+            vec![
+                Prop { schema: colour("emission"), value: Value::Numbers(vec![0.0, 0.0, 0.0, 1.0]) },
+                Prop { schema: colour("color"), value: Value::Numbers(vec![0.2, 0.4, 0.6]) },
+            ],
+        ));
+        // the mesh's colour first, its "color" property over another colour
+        assert_eq!(main_colour(&o), Some(("MeshRenderer.color".into(), [0.2, 0.4, 0.6, 1.0])));
+        o.parts.remove(1);
+        assert_eq!(main_colour(&o).unwrap().0, "Light.color");
+        assert_eq!(physics(&o, false), ("Rigidbody3D", false));
+        o.parts.push(part("Rigidbody3D", vec![]));
+        assert_eq!(physics(&o, false), ("Rigidbody3D", true));
+        assert_eq!(physics(&Inspected::default(), true), ("Rigidbody2D", false));
+    }
+
+    #[test]
+    fn swatches() {
+        assert_eq!(swatch_json([255, 0, 51], 1.0), r#"{"r":1,"g":0,"b":0.2,"a":1}"#);
+        assert_eq!(swatch_of([226.0 / 255.0, 68.0 / 255.0, 68.0 / 255.0, 1.0]), Some(3));
+        assert_eq!(swatch_of([0.5, 0.1, 0.9, 1.0]), None);
+        // every swatch is told apart from the others
+        for (i, (_, a)) in SWATCHES.iter().enumerate() {
+            let c = [a[0] as f64 / 255.0, a[1] as f64 / 255.0, a[2] as f64 / 255.0, 1.0];
+            assert_eq!(swatch_of(c), Some(i));
+        }
+    }
 
     #[test]
     fn names_as_words() {

@@ -310,6 +310,104 @@ void TestSceneView(const fs::path& tmp) {
     okay_engine_destroy(b);
 }
 
+void TestSceneViewEasy(const fs::path& tmp) {
+    RUN_SUITE("the touch editor's helpers: the camera read back, Object Templates placed where the camera looks, drop to ground, snapping, a thumbnail");
+    const fs::path proj = tmp / "EasyProj";
+    std::error_code ec;
+    fs::create_directories(proj / "Assets", ec);
+    Write(proj / "project.okayproj", "engine_version=2.900.0\n");
+    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (!ed) return;
+    const int W = 160, H = 120;
+    CHECK(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR) != nullptr);
+    // the camera: what it looks at, its angles and distance; orbit turns it by what was asked
+    float cam[6] = {0, 0, 0, 0, 0, 0};
+    CHECK(okay_view_camera(ed, cam) == OKAY_OK && cam[5] > 0.0f);
+    CHECK(okay_view_camera(ed, nullptr) == OKAY_ERR_ARGUMENT && okay_view_camera(nullptr, cam) == OKAY_ERR_ARGUMENT);
+    const float yaw0 = cam[3];
+    CHECK(okay_view_orbit(ed, 10, 0) == OKAY_OK && okay_view_camera(ed, cam) == OKAY_OK);
+    CHECK(std::fabs(std::fmod(cam[3] - yaw0 + 360.0f, 360.0f) - 10.0f) < 1e-3f);
+    CHECK(okay_view_pan(ed, 60, 0) == OKAY_OK && okay_view_camera(ed, cam) == OKAY_OK);
+    const float tx = cam[0], tz = cam[2];
+    CHECK(std::fabs(tx) + std::fabs(tz) > 0.1f);   // the camera looks somewhere else than the world's middle now
+    // an Object Template placed with no position goes where the camera looks too, as a new shape does (EditorState::SettleSpawn)
+    Write(proj / "Assets" / "Box.okayprefab",
+          "okayscene 3\ngameobject 0 \"Crate\"\n  active 1\n  parent -1\n  transform 0 0 0 0 0 0 1 1 1 1\n  mesh \"Cube\" 0.9 0.6 0.3 1 0 \"\" 0\nend\n");
+    const std::string placed = Run(ed, "prefab.instantiate", "{\"path\":\"Assets/Box.okayprefab\"}");
+    CHECK(Num(placed, "ok") == 1.0);
+    std::string t = Run(ed, "transform.get", "{\"object\":\"" + Take(okay_json_text(placed.c_str(), "data.id")) + "\"}");
+    CHECK_NEAR(Num(t, "data.position.x"), tx, 1e-3);
+    CHECK_NEAR(Num(t, "data.position.z"), tz, 1e-3);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);   // one step, as before
+    // a player (the desktop's GameObject > Player Controller) can be made too, and is listed for the Add menu
+    CHECK(Run(ed, "object.kinds", "{}").find("\"player:controller\"") != std::string::npos);
+    CHECK(Num(Run(ed, "object.create", "{\"kind\":\"player:controller\"}"), "ok") == 1.0);
+    CHECK(Run(ed, "scene.hierarchy", "{}").find("Player") != std::string::npos);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    // two cubes made there: the first where the camera looks, on the ground; the second beside it
+    const std::string a = Run(ed, "object.create", "{\"kind\":\"cube\",\"name\":\"A\"}");
+    const std::string idA = Take(okay_json_text(a.c_str(), "data.id"));
+    t = Run(ed, "transform.get", "{\"object\":\"" + idA + "\"}");
+    CHECK_NEAR(Num(t, "data.position.x"), tx, 1e-3);
+    CHECK_NEAR(Num(t, "data.position.y"), 0.5, 1e-3);
+    const std::string b = Run(ed, "object.create", "{\"kind\":\"cube\",\"name\":\"B\"}");
+    const std::string idB = Take(okay_json_text(b.c_str(), "data.id"));
+    // Drop to ground: from high up onto the cube under it; moved aside, onto the ground; one undo step each
+    Run(ed, "transform.set", "{\"object\":\"" + idB + "\",\"position\":[" + std::to_string(tx) + ",5," + std::to_string(tz) + "]}");
+    CHECK(okay_view_drop(ed) == OKAY_OK);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + idB + "\"}"), "data.position.y"), 1.5, 1e-3);
+    Run(ed, "transform.set", "{\"object\":\"" + idB + "\",\"position\":[" + std::to_string(tx + 3.0f) + ",5," + std::to_string(tz) + "]}");
+    CHECK(okay_view_drop(ed) == OKAY_OK);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + idB + "\"}"), "data.position.y"), 0.5, 1e-3);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + idB + "\"}"), "data.position.y"), 5.0, 1e-3);
+    // already resting: nothing to do, no step
+    CHECK(Num(Run(ed, "undo.redo", "{}"), "ok") == 1.0);
+    const std::string steps = Run(ed, "undo.history", "{}");
+    CHECK(okay_view_drop(ed) == OKAY_OK);
+    CHECK(Run(ed, "undo.history", "{}") == steps);
+    Run(ed, "editor.select", "{\"objects\":[]}");
+    CHECK(okay_view_drop(ed) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_view_drop(nullptr) == OKAY_ERR_ARGUMENT);
+    // snapping (editor.tools' snap, the desktop toolbar's switch): a moved handle lands on the grid
+    Run(ed, "editor.select", "{\"objects\":[\"" + idA + "\"]}");
+    CHECK(Num(Run(ed, "editor.tools", "{\"snap\":true,\"snapSize\":1}"), "ok") == 1.0);
+    CHECK(okay_view_frame_selected(ed) == OKAY_OK && okay_view_render(ed, W, H, OKAY_VIEW_EDITOR) != nullptr);
+    std::vector<float> ov(4000);
+    int n = okay_view_overlay(ed, OKAY_TOOL_MOVE, 40.0f, ov.data(), (int)ov.size());
+    float hx = 0, hy = 0, cx = 0, cy = 0;
+    for (int i = 0; i + OKAY_VIEW_RECORD <= n; i += OKAY_VIEW_RECORD) {
+        if ((int)ov[(std::size_t)i] == OKAY_VIEW_TIP_X) { hx = ov[(std::size_t)i + 1]; hy = ov[(std::size_t)i + 2]; }
+        if ((int)ov[(std::size_t)i] == OKAY_VIEW_CENTRE) { cx = ov[(std::size_t)i + 1]; cy = ov[(std::size_t)i + 2]; }
+    }
+    CHECK(okay_view_drag_begin(ed, OKAY_TOOL_MOVE, 0, hx, hy) == OKAY_OK);
+    CHECK(okay_view_drag_move(ed, hx + 37, hy) == OKAY_OK);
+    CHECK(okay_view_drag_end(ed, 1) == OKAY_OK);
+    const double sx = Num(Run(ed, "transform.get", "{\"object\":\"" + idA + "\"}"), "data.position.x");
+    CHECK(std::fabs(sx - std::round(sx)) < 1e-3 && std::fabs(sx - tx) > 0.5);
+    Run(ed, "editor.tools", "{\"snap\":false}");
+    // a thumbnail: a PNG of the view, and the view's own size is kept for the taps that follow
+    okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+    n = okay_view_overlay(ed, OKAY_TOOL_MOVE, 40.0f, ov.data(), (int)ov.size());
+    for (int i = 0; i + OKAY_VIEW_RECORD <= n; i += OKAY_VIEW_RECORD)
+        if ((int)ov[(std::size_t)i] == OKAY_VIEW_CENTRE) { cx = ov[(std::size_t)i + 1]; cy = ov[(std::size_t)i + 2]; }
+    const fs::path png = tmp / "thumb" / "view.png";
+    CHECK(okay_view_save_png(ed, png.string().c_str(), 64, 40) == OKAY_OK);
+    CHECK(Read(png).compare(0, 4, "\x89PNG") == 0);
+    n = okay_view_overlay(ed, OKAY_TOOL_MOVE, 40.0f, ov.data(), (int)ov.size());
+    for (int i = 0; i + OKAY_VIEW_RECORD <= n; i += OKAY_VIEW_RECORD)
+        if ((int)ov[(std::size_t)i] == OKAY_VIEW_CENTRE) { CHECK_NEAR(ov[(std::size_t)i + 1], cx, 1e-3); CHECK_NEAR(ov[(std::size_t)i + 2], cy, 1e-3); }
+    CHECK(okay_view_save_png(ed, nullptr, 64, 40) == OKAY_ERR_ARGUMENT && okay_view_save_png(ed, png.string().c_str(), 0, 40) == OKAY_ERR_ARGUMENT);
+    // while the game plays: no drop
+    Run(ed, "object.create", "{\"kind\":\"camera\",\"name\":\"Cam\",\"position\":[0,1,8]}");
+    Run(ed, "editor.select", "{\"objects\":[\"" + idA + "\"]}");
+    CHECK(Num(Run(ed, "play.start", "{}"), "ok") == 1.0);
+    CHECK(okay_view_drop(ed) == OKAY_ERR_REFUSED);
+    Run(ed, "play.stop", "{}");
+    okay_engine_destroy(ed);
+}
+
 void TestCreateProject(const fs::path& tmp) {
     RUN_SUITE("a new project from a template, in this program, in the projects folder");
     CHECK(okay_project_template_count() >= 3);
@@ -1169,6 +1267,7 @@ int main() {
     TestEngine(tmp);
     TestEditor(tmp);
     TestSceneView(tmp);
+    TestSceneViewEasy(tmp);
     TestCreateProject(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);

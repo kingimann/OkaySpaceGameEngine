@@ -27,6 +27,10 @@ pub enum Motion {
 pub enum Sheet {
     NewScene,
     AddObject,
+    /// The touch editor's More: the selected object's actions (also a long press on it) and the scene's less common jobs.
+    EditorMore,
+    /// The touch editor's picker list: a Part property's values.
+    EditorChoice,
     /// Profile > Settings > Delete account (the nav's Delete page, drawn as a sheet over Settings).
     Delete,
     /// What can be done with a message, a post, a server or a person (report, block, join).
@@ -927,6 +931,8 @@ pub fn sheet_title(s: Sheet) -> &'static str {
     match s {
         Sheet::NewScene => "New project",
         Sheet::AddObject => "Add an object",
+        Sheet::EditorMore => "More",
+        Sheet::EditorChoice => "Choose one",
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",
         Sheet::Report => "Report",

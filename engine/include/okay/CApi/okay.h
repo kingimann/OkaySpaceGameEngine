@@ -111,6 +111,21 @@ int okay_view_handle_at(okay_engine* e, int tool, float handle_px, float x, floa
 int okay_view_drag_begin(okay_engine* e, int tool, int axis, float x, float y);
 int okay_view_drag_move(okay_engine* e, float x, float y);
 int okay_view_drag_end(okay_engine* e, int keep);
+/* While editor.tools' snap is on (the desktop toolbar's Snap switch, one setting for both), a handle drag lands on steps: a
+ * move on the grid step (editor.tools' snapSize), a turn on 15 degrees, a size on quarters. */
+
+/* The touch editor's helpers (since version 3). A new object goes where the camera looks already: object.create and (with no
+ * position) prefab.instantiate put it on clear ground there (EditorState::SettleSpawn).
+ * okay_view_camera: the editor camera now: out[0..2] the point it looks at, out[3] its yaw and out[4] its pitch in degrees,
+ * out[5] its distance from that point.
+ * okay_view_drop: "Drop to ground": the selected object moves straight down (or up out of the ground) until its lowest point
+ * rests on the ground (y = 0) or on the highest object under it, as one undo step (none when it already rests there).
+ * OKAY_ERR_NOT_FOUND with nothing selected, OKAY_ERR_REFUSED in a 2D scene or while the game plays.
+ * okay_view_save_png: the editor's view drawn `width` x `height` into a PNG file (a project's thumbnail; folders are made);
+ * the other calls keep the size of the last okay_view_render. */
+int okay_view_camera(okay_engine* e, float out[6]);
+int okay_view_drop(okay_engine* e);
+int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
 
 /* Autosave and recovery, the desktop editor's (editor/AutosaveModel.hpp: rotating copies of the unsaved scene in `dir`, the
  * copies a crashed or closed-unsaved run left offered at the next start; since version 3). okay_editor_autosave_start returns

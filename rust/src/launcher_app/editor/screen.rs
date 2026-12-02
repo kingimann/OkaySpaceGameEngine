@@ -1,23 +1,28 @@
-//! The Editor section's drawing: the touch editor over the whole page while a project is open (the top bar, the Scene view
-//! with its handles, the tool picker and Focus, Objects and Object Settings as a phone's bottom panel or a tablet's side
-//! columns, Play with on-screen controls and the game's errors), the page with nothing open, the Add sheet and the New
-//! project sheet. Made of the app's own widgets ([`crate::launcher_app::kit`]); every button is one call of [`super::EditorView`].
-//! The owner's editor words (docs/design/editor_redesign.md): Objects, Object Settings, Part, Object Template, Position,
-//! Rotation & Size.
+//! The Editor section's drawing: the touch editor over the whole page while a project is open. At the top a plain bar (Back to
+//! the projects, the project's name and whether it is saved, Save when there is unsaved work, Play); the Scene view with the
+//! selected object's buttons floating above it (Duplicate, Delete, Settings, Focus, Drop), a view menu (look from the front,
+//! the side, the top, or at everything) and a few words when the scene is empty or nothing is picked; at the bottom, in a
+//! thumb's reach, the toolbar of big buttons with words (Add, Objects, Move, Rotate, Size, Undo, More); Objects and Object
+//! Settings as a phone's panel above it or a tablet's side columns; a note with Undo after an add or a delete; the first-time
+//! tips; Play with on-screen controls and a Stop in reach; the Add sheet as a grid of drawn pictures; the More sheet; the
+//! picker list. Made of the app's own widgets ([`crate::launcher_app::kit`]) and the editor's drawn pictures ([`super::glyph`]);
+//! every button is one call of [`super::EditorView`]. The owner's editor words (docs/design/editor_redesign.md): Object,
+//! Objects, Object Settings, Part, Object Template, Position, Rotation & Size.
 
-use super::fields::{self, Kind, Value};
+use super::glyph::{self, Glyph};
+use super::guide::{TipArt, TIPS, TIPS_SEEN_KEY};
 use super::layout::{self, Panel, R};
-use super::{AddItem, Tool};
+use super::{AddItem, Side, Tool};
 use crate::launcher_app::chrome::{split, Sheet};
-use crate::launcher_app::kit::{Kit, Row, Variant};
+use crate::launcher_app::kit::{Kit, Variant};
 use crate::launcher_app::nav::Section;
 use crate::launcher_app::style::{self, radius, space, text, BUTTON_H};
 use crate::launcher_app::App;
 use crate::{ffi, json_string, Frame, Icon, Rgba, TextBox};
 use std::path::PathBuf;
 
-/// An object kind's tile colour in Objects and the Add sheet.
-fn kind_color(i: Icon, l: &style::Look) -> Rgba {
+/// An object kind's colour in Objects and the Add sheet.
+pub(super) fn kind_color(i: Icon, l: &style::Look) -> Rgba {
     match i {
         Icon::Camera => l.info,
         Icon::Light => l.warning,
@@ -31,7 +36,7 @@ fn kind_color(i: Icon, l: &style::Look) -> Rgba {
 }
 
 /// The axes' colours (X red, Y green, Z blue, as the desktop editor's handles).
-fn axis_color(a: usize) -> Rgba {
+pub(super) fn axis_color(a: usize) -> Rgba {
     match a {
         0 => Rgba::rgb(235, 82, 82),
         1 => Rgba::rgb(110, 205, 90),
@@ -39,27 +44,109 @@ fn axis_color(a: usize) -> Rgba {
     }
 }
 
-/// The Add sheet's group order and icons (object.kinds' group names).
-fn group_icon(group: &str, label: &str) -> Icon {
-    match group {
-        "Lights" => Icon::Light,
-        "Camera" => Icon::Camera,
-        "Empty" => Icon::Empty,
-        "Sprites" => Icon::Sprite,
-        "Object Templates" => Icon::Sparkle,
-        "Nature" | "Props" | "Structures" => Icon::Cube,
-        _ if label.to_ascii_lowercase().contains("sphere") => Icon::Sphere,
-        _ => Icon::Cube,
-    }
-}
-const GROUP_ORDER: [&str; 10] =
-    ["Shapes", "Sprites", "Lights", "Camera", "Empty", "Object Templates", "More shapes", "Nature", "Props", "Structures"];
+/// The dark see-through fill of the buttons drawn over the Scene view, and their ink.
+const ON_VIEW: Rgba = Rgba::rgba(20, 22, 28, 200);
+const ON_VIEW_INK: Rgba = Rgba::rgb(240, 241, 245);
+
+/// The Add sheet's groups in order, with the titles a beginner reads (object.kinds' group names; "Character / Player" and the
+/// project's Object Templates go together as "Characters & Players").
+const GROUP_ORDER: [&str; 13] = [
+    "Shapes",
+    "Characters & Players",
+    "Sprites",
+    "Lights",
+    "Camera",
+    "Empty",
+    "More shapes",
+    "Nature",
+    "Props",
+    "Structures",
+    "Land and water",
+    "Audio",
+    "Effects",
+];
 /// How many rows of shapes show first; the rest are under "More shapes", after the lights and the camera.
 const FIRST_SHAPE_ROWS: usize = 2;
+
+/// The group an Add item shows under.
+fn add_group(item: &AddItem) -> &str {
+    match item.group.as_str() {
+        "Object Templates" | "Character / Player" | "Characters" => "Characters & Players",
+        g => g,
+    }
+}
 
 /// The keys an on-screen control holds while playing (both the letter and the arrow, as games read either).
 const CONTROLS: [(&str, [&str; 2]); 5] =
     [("Up", ["w", "up"]), ("Left", ["a", "left"]), ("Down", ["s", "down"]), ("Right", ["d", "right"]), ("Jump", ["space", "space"])];
+
+/// A toolbar button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bar {
+    Add,
+    Objects,
+    Tool(Tool),
+    Undo,
+    Redo,
+    More,
+}
+
+/// What a phone's toolbar holds (left to right; Add first, under the thumb), and a tablet's (Objects are always shown there,
+/// so Redo takes their place).
+fn toolbar_items(split: bool) -> [Bar; 7] {
+    let second = if split { Bar::Redo } else { Bar::Objects };
+    [Bar::Add, second, Bar::Tool(Tool::Move), Bar::Tool(Tool::Rotate), Bar::Tool(Tool::Size), Bar::Undo, Bar::More]
+}
+
+/// A button's symbol: one of the app's icons or one of the editor's drawn glyphs.
+#[derive(Clone, Copy)]
+enum Sym {
+    I(Icon),
+    G(Glyph),
+}
+
+fn draw_sym(f: &mut Frame, s: Sym, cx: f32, cy: f32, size: f32, c: Rgba) {
+    match s {
+        Sym::I(i) => f.icon(i, cx, cy, size, c),
+        Sym::G(g) => glyph::glyph(f, g, cx, cy, size * 0.92, c),
+    }
+}
+
+/// The selected object's floating buttons: what each does, its symbol and its word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ctx {
+    Duplicate,
+    Delete,
+    Settings,
+    Focus,
+    Drop,
+}
+
+fn ctx_items(split: bool, is_2d: bool) -> Vec<Ctx> {
+    let mut v = vec![Ctx::Duplicate, Ctx::Delete];
+    if !split {
+        v.push(Ctx::Settings); // a tablet shows Object Settings all the time
+    }
+    v.push(Ctx::Focus);
+    if !is_2d {
+        v.push(Ctx::Drop);
+    }
+    v
+}
+
+fn ctx_face(c: Ctx) -> (Sym, &'static str) {
+    match c {
+        Ctx::Duplicate => (Sym::G(Glyph::Duplicate), "Duplicate"),
+        Ctx::Delete => (Sym::I(Icon::Trash), "Delete"),
+        Ctx::Settings => (Sym::I(Icon::Gear), "Settings"),
+        Ctx::Focus => (Sym::G(Glyph::Focus), "Focus"),
+        Ctx::Drop => (Sym::G(Glyph::Drop), "Drop"),
+    }
+}
+
+/// Each floating button's size: a finger's width and room for its word.
+const CTX_W: f32 = 62.0;
+const CTX_H: f32 = 56.0;
 
 impl App {
     /// The editor fills the page: the Editor section's first page with a project open.
@@ -68,7 +155,7 @@ impl App {
     }
 
     /// What the editor said after an action, as a toast.
-    fn editor_said(&mut self) {
+    pub(super) fn editor_said(&mut self) {
         if !self.editor.message.is_empty() {
             self.status = std::mem::take(&mut self.editor.message);
         }
@@ -79,8 +166,10 @@ impl App {
         self.launcher.data_dir().join("Recovery")
     }
 
-    /// Open a project in the editor (None = an empty scene) and show the Editor.
+    /// Open a project in the editor (None = an empty scene) and show the Editor. The one open before is left (its picture kept
+    /// for the Projects page). The first time, the tips show.
     pub(in crate::launcher_app) fn open_in_editor(&mut self, project: Option<(String, PathBuf)>) {
+        self.editor_leave();
         let rec = self.recovery_dir();
         let r = self.editor.open_with(project.as_ref().map(|(n, d)| (n.as_str(), d.as_path())), project.as_ref().map(|_| rec.as_path()));
         self.go(Section::Editor);
@@ -89,16 +178,31 @@ impl App {
             self.editor.message = format!("Could not open it: {}", e.message);
             return;
         }
+        let seen = self.launcher.setting(TIPS_SEEN_KEY);
+        self.editor.tips.on_open(seen.as_deref());
         if let Ok(steps) = std::env::var("OKAY_APP_EDITOR") {
             self.editor.try_steps(&steps);
         }
+    }
+
+    /// Close the open project: a small picture of its scene is kept for the Projects page first.
+    pub(super) fn editor_leave(&mut self) {
+        if self.editor.is_open() {
+            self.editor_save_thumbnail();
+        }
+        self.editor.close();
+    }
+
+    /// The tips were seen (or skipped): remembered in launcher.cfg.
+    fn tips_done(&mut self) {
+        let _ = self.launcher.set_setting(TIPS_SEEN_KEY, "1");
     }
 
     /// The Editor section's page in the scrolling column: what shows while nothing is open.
     pub(in crate::launcher_app) fn editor_page(&mut self, f: &mut Frame) {
         let k = self.k;
         let line = if self.editor.message.is_empty() {
-            "Open one of your projects, or make a new one from a template to start building a game.".to_string()
+            "Open one of your projects, or make a new one from a game type to start building a game.".to_string()
         } else {
             self.editor.message.clone()
         };
@@ -112,30 +216,44 @@ impl App {
     /// The touch editor over the page at (x, y), `w` x `h`; `top` is how far the notch reaches in.
     pub(in crate::launcher_app) fn editor_screen(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, h: f32, top: f32) {
         let dt = (self.now - self.editor_last_now()).clamp(0.0, 0.1) as f32;
-        self.editor_set_now(self.now);
+        self.editor.last_now = self.now;
         self.editor.tick(dt);
-        let panel = if self.editor.play.is_some() { Panel::None } else { self.editor.panel };
+        let playing = self.editor.play.is_some();
+        let panel = if playing { Panel::None } else { self.editor.panel };
         let mut lay = layout::layout(x, y, w, h, top, panel);
-        if self.editor.play.is_some() {
+        if playing {
             // the game gets everything under the bar
             lay.view = R::new(x, lay.view.y, w, y + h - lay.view.y);
             lay.objects = None;
             lay.settings = None;
-            lay.strip = None;
+        }
+        // the tips lie over everything: what is under them takes no taps
+        let tips = self.editor.tips.showing().is_some() && !playing;
+        let was_blocked = self.k.blocked;
+        if tips {
+            self.k.blocked = true;
         }
         let l = self.k.l;
         f.fill_rect(x, y, w, h, l.page, 0.0);
-        self.editor_view(f, lay.view, dt);
+        self.editor_view(f, lay.view, dt, lay.split);
         if let Some(r) = lay.objects {
             self.editor_objects(f, r, lay.split);
         }
         if let Some(r) = lay.settings {
             self.editor_settings(f, r, lay.split);
         }
-        if let Some(r) = lay.strip {
-            self.editor_strip(f, r);
+        if !playing {
+            self.editor_toolbar(f, lay.toolbar, lay.split);
         }
-        self.editor_bar(f, lay.bar, lay.split);
+        self.editor_bar(f, lay.bar);
+        if !playing {
+            let above = lay.view.y + lay.view.h;
+            self.editor_snack(f, lay.view.x, above, lay.view.w);
+        }
+        self.k.blocked = was_blocked;
+        if tips {
+            self.editor_tips(f, x, y, w, h);
+        }
         self.editor_said();
     }
 
@@ -146,65 +264,53 @@ impl App {
             self.now
         }
     }
-    fn editor_set_now(&mut self, now: f64) {
-        self.editor.last_now = now;
-    }
 
     // ---- the top bar -------------------------------------------------------------------------------------------------------
 
-    fn editor_bar(&mut self, f: &mut Frame, r: R, split: bool) {
+    fn editor_bar(&mut self, f: &mut Frame, r: R) {
         let k = self.k;
         let l = k.l;
         f.fill_rect(r.x, r.y - 200.0, r.w, r.h + 200.0, l.page, 0.0); // also under the notch
         f.fill_rect(r.x, r.y + r.h - 1.0, r.w, 1.0, l.line, 0.0);
         let cy = r.y + r.h * 0.5;
         let playing = self.editor.play.is_some();
-        // Back: leave the project (asks first when there is unsaved work)
+        // Back to the projects (asks first when there is unsaved work)
         if k.icon_button(f, "##edback", r.x + 28.0, cy, 44.0, Icon::ChevronLeft, l.text, None, !playing) {
             if self.editor.unsaved {
                 self.editor.confirm_close = true;
             } else {
-                self.editor.close();
+                self.editor_leave();
+                self.go(Section::Projects);
             }
             return;
         }
-        // the buttons at the right, from the edge in
-        let mut bx = r.x + r.w - 30.0;
-        let mut pressed: Option<&str> = None;
-        // Play / Stop
+        // Play / Stop at the right edge
+        let bx = r.x + r.w - 30.0;
+        let mut right = bx - 28.0;
         if playing {
-            // Stop: a square on red
             let hit = k.hit(f, "##edplay", bx - 22.0, cy - 22.0, 44.0, 44.0);
             f.fill_circle(bx, cy, if hit.held { 21.0 } else { 22.0 }, l.danger);
             f.fill_rect(bx - 7.0, cy - 7.0, 14.0, 14.0, l.on_accent, 2.5);
             if hit.pressed {
-                pressed = Some("stop");
+                self.editor.play_stop();
+                self.haptic(0);
             }
-        } else if k.icon_button(f, "##edplay", bx, cy, 44.0, Icon::Play, l.on_accent, Some(l.success), true) {
-            pressed = Some("play");
+        } else if k.icon_button(f, "##edplay", bx, cy, 44.0, Icon::Play, l.on_accent, Some(l.success), true) && self.editor.play_start() {
+            self.editor.view_menu = false;
+            self.haptic(0);
         }
-        bx -= 48.0;
-        if !playing {
-            let tools: [(&str, Icon, bool); 4] = [
-                ("save", Icon::Save, self.editor.project.is_some()),
-                ("redo", Icon::Redo, self.editor.can_redo),
-                ("undo", Icon::Undo, self.editor.can_undo),
-                ("add", Icon::Plus, split),
-            ];
-            for (id, icon, on) in tools {
-                if id == "add" && !split {
-                    continue;
-                }
-                let c = if id == "save" && self.editor.unsaved { l.accent } else { l.text };
-                if k.icon_button(f, &format!("##ed{}", id), bx, cy, 44.0, icon, c, None, on) {
-                    pressed = Some(id);
-                }
-                bx -= 46.0;
+        // Save, only while there is something to save
+        if !playing && self.editor.unsaved && self.editor.project.is_some() {
+            let sw = k.width(f, "Save", text::BODY) + 28.0;
+            let sx = right - sw;
+            if k.button_at(f, "##edsave", sx, cy - 18.0, sw, 36.0, "Save", None, Variant::Tonal, true) {
+                self.editor_save();
             }
+            right = sx - 8.0;
         }
         // the project's name and whether it is saved
         let tx = r.x + 54.0;
-        let tw = (bx + 20.0 - tx).max(40.0);
+        let tw = (right - tx).max(40.0);
         let name = self.editor.project.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Empty scene".into());
         let title = style::fit(&name, tw, |s| f.measure(s, text::HEADLINE).0);
         k.strong(f, tx, cy - 17.0, &title, l.text, text::HEADLINE);
@@ -213,52 +319,40 @@ impl App {
         } else if self.editor.project.is_none() {
             ("Not in a project", l.dim)
         } else if self.editor.unsaved {
-            ("Not saved", l.warning)
+            ("Not saved yet", l.warning)
         } else {
             ("Saved", l.dim)
         };
         f.fill_circle(tx + 4.0, cy + 12.0, 3.5, sc);
         f.draw_text(tx + 12.0, cy + 4.0, state, l.dim, text::CAPTION);
-        match pressed {
-            Some("play") => {
-                if self.editor.play_start() {
-                    self.haptic(0);
-                }
-            }
-            Some("stop") => {
-                self.editor.play_stop();
-                self.haptic(0);
-            }
-            Some("save") => {
-                self.editor.save();
-            }
-            Some("undo") => {
-                self.editor.undo();
-            }
-            Some("redo") => {
-                self.editor.redo();
-            }
-            Some("add") => self.open_add_sheet(),
-            _ => {}
-        }
     }
 
-    fn open_add_sheet(&mut self) {
-        self.editor.read_add_items();
-        self.open_sheet(Sheet::AddObject);
+    /// Save, and keep a fresh picture of the scene for the Projects page.
+    pub(super) fn editor_save(&mut self) {
+        if self.editor.save() {
+            self.editor_save_thumbnail();
+        }
     }
 
     // ---- the Scene view ----------------------------------------------------------------------------------------------------
 
-    fn editor_view(&mut self, f: &mut Frame, v: R, dt: f32) {
+    fn editor_view(&mut self, f: &mut Frame, v: R, dt: f32, split: bool) {
         let k = self.k;
         let playing = self.editor.play.is_some();
-        // the controls drawn on the view (their presses are not taps on the scene)
-        let tools = R::new(v.x + 12.0, v.y + 12.0, 3.0 * 76.0, 38.0);
-        let focus = R::new(v.x + v.w - 104.0, v.y + v.h - 52.0, 92.0, 40.0);
+        // the controls drawn on the view (their presses are not taps on the scene): last frame's places of the floating ones
+        let view_btn = R::new(v.x + v.w - 56.0, v.y + 10.0, 46.0, 46.0);
         let pad = R::new(v.x + 12.0, v.y + v.h - 162.0, 150.0, 150.0);
         let jump = R::new(v.x + v.w - 100.0, v.y + v.h - 100.0, 88.0, 88.0);
-        let mut controls: Vec<R> = if playing { vec![pad, jump] } else { vec![tools, focus] };
+        let stop = R::new(v.x + (v.w - 104.0) * 0.5, v.y + v.h - 64.0, 104.0, 48.0);
+        let mut controls: Vec<R> = if playing { vec![pad, jump, stop] } else { vec![view_btn] };
+        if !playing && self.editor.snap {
+            controls.push(R::new(v.x, v.y, 150.0, 56.0)); // the Snap on chip
+        }
+        if !playing {
+            controls.extend(self.editor.ctx_rect);
+            controls.extend(self.editor.menu_rect);
+            controls.extend(self.editor.snack_rect);
+        }
         let banner_h = if self.editor.confirm_close || self.editor.recovered > 0 { 132.0 } else { 0.0 };
         if banner_h > 0.0 {
             controls.push(R::new(v.x, v.y, v.w, banner_h + 16.0));
@@ -285,7 +379,7 @@ impl App {
             let finger = (v.contains(px, py) && !on_control).then_some(((px - v.x) * sx, (py - v.y) * sy, down));
             self.editor.play_frame(dt.max(1.0 / 120.0), finger);
         } else if !blocked {
-            // the fingers: orbit, slide, pinch, tap, double tap, a handle's drag
+            // the fingers: orbit, slide, pinch, tap, double tap, long press, a handle's drag
             let g = f.gesture();
             let input = super::touch::TouchInput {
                 x: (px - v.x) * sx,
@@ -305,6 +399,9 @@ impl App {
             self.editor.touch = touch;
             for a in actions {
                 use super::touch::Action;
+                if !matches!(a, Action::Zoom(_) | Action::Pan(..)) {
+                    self.editor.view_menu = false;
+                }
                 match a {
                     Action::Orbit(yaw, pitch) if self.editor.is_2d => {
                         // a 2D scene is not turned: one finger slides it
@@ -318,6 +415,14 @@ impl App {
                     Action::DoubleTap(x, y) => {
                         self.editor.pick(x, y);
                         self.editor.frame_selected();
+                    }
+                    Action::LongPress(x, y) => {
+                        // pick it and open what can be done with it
+                        self.editor.pick(x, y);
+                        if self.editor.selected.is_some() {
+                            self.haptic(1);
+                            self.open_sheet(Sheet::EditorMore);
+                        }
                     }
                     Action::DragBegin(x, y) => {
                         if self.editor.drag_begin(x, y) {
@@ -337,11 +442,18 @@ impl App {
         }
         let overlay = std::mem::take(&mut self.editor.overlay);
         f.clipped(v.x, v.y, v.w, v.h, |f| draw_overlay(f, &overlay, v, sx, sy, self.editor.tool));
+        let sel = if self.editor.selected.is_some() && !playing {
+            layout::overlay_bounds(&overlay, ffi::OKAY_VIEW_RECORD, ffi::OKAY_VIEW_OUTLINE..=ffi::OKAY_VIEW_CENTRE, (v.x, v.y), sx, sy)
+        } else {
+            None
+        };
         self.editor.overlay = overlay;
         if playing {
-            self.editor_play_controls(f, v, pad, jump);
+            self.editor.ctx_rect = None;
+            self.editor.menu_rect = None;
+            self.editor_play_controls(f, v, pad, jump, stop);
         } else {
-            self.editor_view_controls(f, v, tools, focus);
+            self.editor_view_controls(f, v, view_btn, sel, split);
         }
         if self.editor.confirm_close {
             self.editor_close_question(f, v);
@@ -350,50 +462,148 @@ impl App {
         }
     }
 
-    fn editor_view_controls(&mut self, f: &mut Frame, v: R, tools: R, focus: R) {
+    fn editor_view_controls(&mut self, f: &mut Frame, v: R, view_btn: R, sel: Option<(f32, f32, f32, f32)>, split: bool) {
         let k = self.k;
         let l = k.l;
-        // Move / Rotate / Size
-        f.fill_rect(tools.x, tools.y, tools.w, tools.h, Rgba::rgba(20, 22, 28, 190), radius::PILL);
-        let sw = tools.w / 3.0;
-        for (i, t) in Tool::ALL.iter().enumerate() {
-            let sx = tools.x + sw * i as f32;
-            let on = self.editor.tool == *t;
-            let hit = k.hit(f, &format!("##tool{}", i), sx, tools.y, sw, tools.h);
-            if on {
-                f.fill_rect(sx + 3.0, tools.y + 3.0, sw - 6.0, tools.h - 6.0, l.accent, radius::PILL);
-            } else if hit.held {
-                f.fill_rect(sx + 3.0, tools.y + 3.0, sw - 6.0, tools.h - 6.0, Rgba::rgba(255, 255, 255, 40), radius::PILL);
-            }
-            let lw = k.width(f, t.label(), text::BODY - 1.0);
-            let c = if on { l.on_accent } else { Rgba::rgb(235, 236, 240) };
-            k.strong(f, sx + (sw - lw) * 0.5, tools.y + 10.0, t.label(), c, text::BODY - 1.0);
-            if hit.pressed && !on {
-                self.editor.tool = *t;
-                self.editor.stale();
-                self.haptic(0);
+        // Snap to grid, shown while it is on (a tap turns it off)
+        if self.editor.snap {
+            let label = "Snap on";
+            let cw = k.width(f, label, text::BODY - 1.0) + 50.0;
+            let hit = k.hit(f, "##snapchip", v.x + 10.0, v.y + 12.0, cw, 40.0);
+            f.fill_rect(v.x + 10.0, v.y + 12.0, cw, 40.0, if hit.held { l.accent_pressed } else { l.accent }, radius::PILL);
+            glyph::glyph(f, Glyph::Grid, v.x + 30.0, v.y + 32.0, 16.0, l.on_accent);
+            k.strong(f, v.x + 44.0, v.y + 22.0, label, l.on_accent, text::BODY - 1.0);
+            if hit.pressed {
+                self.editor.set_snap(false);
             }
         }
-        // Focus: look at the selected object (nothing selected: everything)
-        let label = if self.editor.selected.is_some() { "Focus" } else { "Show all" };
-        let hit = k.hit(f, "##focus", focus.x, focus.y, focus.w, focus.h);
-        f.fill_rect(focus.x, focus.y, focus.w, focus.h, Rgba::rgba(20, 22, 28, if hit.held { 230 } else { 190 }), radius::PILL);
-        let lw = k.width(f, label, text::BODY - 1.0);
-        k.strong(f, focus.x + (focus.w - lw) * 0.5, focus.y + 11.0, label, Rgba::rgb(235, 236, 240), text::BODY - 1.0);
+        // the view menu's button (top right)
+        let hit = k.hit(f, "##viewbtn", view_btn.x, view_btn.y, view_btn.w, view_btn.h);
+        let open = self.editor.view_menu;
+        let (cx, cy) = (view_btn.x + view_btn.w * 0.5, view_btn.y + view_btn.h * 0.5);
+        f.fill_circle(cx, cy, 22.0, if open || hit.held { l.accent } else { ON_VIEW });
+        glyph::glyph(f, Glyph::View, cx, cy, 20.0, ON_VIEW_INK);
         if hit.pressed {
-            self.editor.frame_selected();
+            self.editor.view_menu = !open;
+            self.haptic(0);
         }
+        // nothing in the scene: say where to start, pointing at Add
         if self.editor.rows.is_empty() {
-            let msg = "Your scene is empty. Press Add to put something in it.";
+            let title = "Your scene is empty";
+            let msg = "Tap Add at the bottom left to put something in it.";
             let pw = (v.w - 48.0).min(300.0);
             let ph = k.para_height(f, msg, text::BODY, pw);
-            let (bx, by) = (v.x + (v.w - pw) * 0.5, v.y + v.h * 0.45);
-            f.fill_rect(bx - 14.0, by - 12.0, pw + 28.0, ph + 24.0, Rgba::rgba(20, 22, 28, 170), radius::MEDIUM);
-            k.para_at(f, bx, by, msg, text::BODY, Rgba::rgb(240, 240, 244), pw, true);
+            let (bx, by) = (v.x + (v.w - pw) * 0.5, v.y + v.h * 0.4);
+            f.fill_rect(bx - 16.0, by - 14.0, pw + 32.0, ph + 54.0, ON_VIEW, radius::LARGE);
+            let tw = k.width(f, title, text::HEADLINE);
+            k.strong(f, bx + (pw - tw) * 0.5, by, title, ON_VIEW_INK, text::HEADLINE);
+            k.para_at(f, bx, by + 28.0, msg, text::BODY, ON_VIEW_INK, pw, true);
+        } else if self.editor.selected.is_none() && self.editor.snack.as_ref().is_none_or(|s| !s.live(self.now)) {
+            let msg = "Tap an object to pick it";
+            let mw = k.width(f, msg, text::BODY - 1.0) + 32.0;
+            f.fill_rect(v.x + (v.w - mw) * 0.5, v.y + v.h - 50.0, mw, 36.0, ON_VIEW, radius::PILL);
+            f.draw_text(v.x + (v.w - mw) * 0.5 + 16.0, v.y + v.h - 41.0, msg, ON_VIEW_INK, text::BODY - 1.0);
+        }
+        self.editor_context_bar(f, v, sel, split);
+        self.editor_view_menu(f, v, view_btn);
+    }
+
+    /// The selected object's buttons, floating above it (under it when there is no room).
+    fn editor_context_bar(&mut self, f: &mut Frame, v: R, sel: Option<(f32, f32, f32, f32)>, split: bool) {
+        let k = self.k;
+        let items = ctx_items(split, self.editor.is_2d);
+        let w = CTX_W * items.len() as f32 + 8.0;
+        let busy = self.editor.touch.dragging();
+        let Some(r) = layout::context_bar(sel, v, w, CTX_H + 8.0, 14.0).filter(|_| !busy) else {
+            self.editor.ctx_rect = None;
+            return;
+        };
+        self.editor.ctx_rect = Some(r);
+        f.fill_rect(r.x, r.y, r.w, r.h, ON_VIEW, radius::LARGE);
+        let mut chosen = None;
+        for (i, c) in items.iter().enumerate() {
+            let bx = r.x + 4.0 + CTX_W * i as f32;
+            let hit = k.hit(f, &format!("##ctx{}", i), bx, r.y + 4.0, CTX_W, CTX_H);
+            if hit.held {
+                f.fill_rect(bx + 2.0, r.y + 4.0, CTX_W - 4.0, CTX_H, Rgba::rgba(255, 255, 255, 40), radius::MEDIUM);
+            }
+            let (sym, word) = ctx_face(*c);
+            let ink = if *c == Ctx::Delete { Rgba::rgb(255, 130, 130) } else { ON_VIEW_INK };
+            draw_sym(f, sym, bx + CTX_W * 0.5, r.y + 23.0, 22.0, ink);
+            let ww = k.width(f, word, text::CAPTION);
+            f.draw_text(bx + (CTX_W - ww) * 0.5, r.y + 39.0, word, ink, text::CAPTION);
+            if hit.pressed {
+                chosen = Some(*c);
+            }
+        }
+        if let Some(c) = chosen {
+            self.haptic(0);
+            self.editor_object_action(c);
         }
     }
 
-    fn editor_play_controls(&mut self, f: &mut Frame, v: R, pad: R, jump: R) {
+    fn editor_object_action(&mut self, c: Ctx) {
+        match c {
+            Ctx::Duplicate => {
+                self.editor.duplicate_selected();
+            }
+            Ctx::Delete => {
+                self.editor.delete_selected();
+            }
+            Ctx::Settings => {
+                self.editor.panel = Panel::Settings;
+                self.editor.more_settings = false;
+            }
+            Ctx::Focus => self.editor.frame_selected(),
+            Ctx::Drop => {
+                self.editor.drop_selected();
+            }
+        }
+    }
+
+    /// The view menu under its button: look from a side, or at everything.
+    fn editor_view_menu(&mut self, f: &mut Frame, v: R, btn: R) {
+        if !self.editor.view_menu {
+            self.editor.menu_rect = None;
+            return;
+        }
+        let k = self.k;
+        let l = k.l;
+        let mut rows: Vec<(&str, Option<Side>)> = Vec::new();
+        if !self.editor.is_2d {
+            rows.push(("Look from the front", Some(Side::Front)));
+            rows.push(("Look from the side", Some(Side::Side)));
+            rows.push(("Look from the top", Some(Side::Top)));
+        }
+        rows.push(("Show everything", None));
+        let mw = 220.0f32.min(v.w - 20.0);
+        let r = R::new(btn.x + btn.w - mw, btn.y + btn.h + 8.0, mw, 48.0 * rows.len() as f32 + 8.0);
+        self.editor.menu_rect = Some(r);
+        f.fill_rect(r.x, r.y, r.w, r.h, l.elevated, radius::LARGE);
+        f.stroke_rect(r.x, r.y, r.w, r.h, l.line, radius::LARGE, 1.0);
+        let mut chosen = None;
+        for (i, (label, side)) in rows.iter().enumerate() {
+            let ry = r.y + 4.0 + 48.0 * i as f32;
+            let hit = k.hit(f, &format!("##vm{}", i), r.x + 4.0, ry, r.w - 8.0, 48.0);
+            if hit.held {
+                f.fill_rect(r.x + 4.0, ry, r.w - 8.0, 48.0, l.fill_pressed, radius::MEDIUM);
+            }
+            k.strong(f, r.x + 18.0, ry + 15.0, label, l.text, text::BODY);
+            if hit.pressed {
+                chosen = Some(*side);
+            }
+        }
+        if let Some(side) = chosen {
+            match side {
+                Some(s) => self.editor.look_from(s),
+                None => self.editor.show_everything(),
+            }
+            self.editor.view_menu = false;
+            self.haptic(0);
+        }
+    }
+
+    fn editor_play_controls(&mut self, f: &mut Frame, v: R, pad: R, jump: R, stop: R) {
         let k = self.k;
         let (px, py, down) = f.pointer();
         for (i, (label, _)) in CONTROLS.iter().enumerate() {
@@ -403,18 +613,35 @@ impl App {
             f.fill_circle(r.x + r.w * 0.5, r.y + r.h * 0.5, r.w * 0.5, Rgba::rgba(20, 22, 28, if held { 220 } else { 140 }));
             if i == 4 {
                 let lw = k.width(f, label, text::BODY);
-                k.strong(f, r.x + (r.w - lw) * 0.5, r.y + r.h * 0.5 - 9.0, label, Rgba::rgb(240, 240, 244), text::BODY);
+                k.strong(f, r.x + (r.w - lw) * 0.5, r.y + r.h * 0.5 - 9.0, label, ON_VIEW_INK, text::BODY);
             } else {
                 let icon = [Icon::ArrowUp, Icon::ChevronLeft, Icon::ArrowUp, Icon::ChevronRight][i];
                 let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
                 if i == 2 {
                     // down: the up arrow, turned by drawing a V
-                    f.line(cx - 8.0, cy - 4.0, cx, cy + 5.0, Rgba::rgb(240, 240, 244), 2.5);
-                    f.line(cx, cy + 5.0, cx + 8.0, cy - 4.0, Rgba::rgb(240, 240, 244), 2.5);
+                    f.line(cx - 8.0, cy - 4.0, cx, cy + 5.0, ON_VIEW_INK, 2.5);
+                    f.line(cx, cy + 5.0, cx + 8.0, cy - 4.0, ON_VIEW_INK, 2.5);
                 } else {
-                    f.icon(icon, cx, cy, 22.0, Rgba::rgb(240, 240, 244));
+                    f.icon(icon, cx, cy, 22.0, ON_VIEW_INK);
                 }
             }
+        }
+        // Stop, in a thumb's reach between the controls
+        let hit = k.hit(f, "##floatstop", stop.x, stop.y, stop.w, stop.h);
+        f.fill_rect(
+            stop.x,
+            stop.y,
+            stop.w,
+            stop.h,
+            if hit.held { k.l.danger.mix(Rgba::rgb(0, 0, 0), 0.2) } else { k.l.danger },
+            radius::PILL,
+        );
+        f.fill_rect(stop.x + 22.0, stop.y + stop.h * 0.5 - 7.0, 14.0, 14.0, ON_VIEW_INK, 2.5);
+        k.strong(f, stop.x + 46.0, stop.y + stop.h * 0.5 - 10.0, "Stop", ON_VIEW_INK, text::HEADLINE - 1.0);
+        if hit.pressed {
+            self.editor.play_stop();
+            self.haptic(0);
+            return;
         }
         // the game's errors (scripts, missing files), newest last
         let Some(p) = self.editor.play.as_ref() else { return };
@@ -463,10 +690,12 @@ impl App {
         if k.button_at(f, "##cq0", x0, y, bw, BUTTON_H, "Save", None, Variant::Primary, true) {
             self.editor.confirm_close = false;
             if self.editor.save() {
-                self.editor.close();
+                self.editor_leave();
+                self.go(Section::Projects);
             }
         } else if k.button_at(f, "##cq1", x0 + bw + space::S, y, bw, BUTTON_H, "Don't save", None, Variant::Destructive, true) {
-            self.editor.close();
+            self.editor_leave();
+            self.go(Section::Projects);
             self.status = "Closed. A recovery copy of the unsaved work was kept.".into();
         } else if k.button_at(f, "##cq2", x0 + 2.0 * (bw + space::S), y, bw, BUTTON_H, "Cancel", None, Variant::Secondary, true) {
             self.editor.confirm_close = false;
@@ -490,38 +719,385 @@ impl App {
         }
     }
 
-    // ---- the phone's strip -------------------------------------------------------------------------------------------------
+    // ---- the toolbar -------------------------------------------------------------------------------------------------------
 
-    fn editor_strip(&mut self, f: &mut Frame, r: R) {
+    fn editor_toolbar(&mut self, f: &mut Frame, r: R, split: bool) {
         let k = self.k;
         let l = k.l;
         f.fill_rect(r.x, r.y, r.w, r.h, l.elevated, 0.0);
         f.fill_rect(r.x, r.y, r.w, 1.0, l.line, 0.0);
-        let items: [(Icon, &str, Panel); 3] =
-            [(Icon::Cube, "Objects", Panel::Objects), (Icon::Gear, "Object Settings", Panel::Settings), (Icon::Plus, "Add", Panel::None)];
-        let bw = (r.w - 16.0) / 3.0;
-        for (i, (icon, label, panel)) in items.iter().enumerate() {
-            let bx = r.x + 8.0 + bw * i as f32;
-            let open = *panel != Panel::None && self.editor.panel == *panel;
-            let hit = k.hit(f, &format!("##strip{}", i), bx, r.y + 4.0, bw, r.h - 8.0);
-            if open || hit.held {
-                f.fill_rect(bx + 3.0, r.y + 6.0, bw - 6.0, r.h - 12.0, if open { l.tonal } else { l.fill_pressed }, radius::MEDIUM);
+        let items = toolbar_items(split);
+        let slots = layout::slots(R::new(r.x + 4.0, r.y, r.w - 8.0, r.h), items.len());
+        let mut pressed = None;
+        for (i, (item, s)) in items.iter().zip(slots).enumerate() {
+            let (sym, word, on, enabled) = match item {
+                Bar::Add => (Sym::I(Icon::Plus), "Add", false, true),
+                Bar::Objects => (Sym::G(Glyph::List), "Objects", self.editor.panel == Panel::Objects, true),
+                Bar::Tool(t) => {
+                    let g = match t {
+                        Tool::Move => Glyph::Move,
+                        Tool::Rotate => Glyph::Rotate,
+                        Tool::Size => Glyph::Size,
+                    };
+                    (Sym::G(g), t.label(), self.editor.tool == *t, true)
+                }
+                Bar::Undo => (Sym::I(Icon::Undo), "Undo", false, self.editor.can_undo),
+                Bar::Redo => (Sym::I(Icon::Redo), "Redo", false, self.editor.can_redo),
+                Bar::More => (Sym::I(Icon::More), "More", false, true),
+            };
+            let hit = if enabled { k.hit(f, &format!("##tb{}", i), s.x, s.y + 2.0, s.w, s.h - 4.0) } else { Default::default() };
+            let (bx, bw) = (s.x + 3.0, s.w - 6.0);
+            if *item == Bar::Add {
+                f.fill_rect(bx, s.y + 6.0, bw, s.h - 12.0, if hit.held { l.accent_pressed } else { l.accent }, radius::MEDIUM);
+            } else if on {
+                f.fill_rect(bx, s.y + 6.0, bw, s.h - 12.0, l.tonal, radius::MEDIUM);
+            } else if hit.held {
+                f.fill_rect(bx, s.y + 6.0, bw, s.h - 12.0, l.fill_pressed, radius::MEDIUM);
             }
-            let c = if open || i == 2 { l.accent } else { l.text };
-            let lw = k.width(f, label, text::BODY - 1.0);
-            let total = 20.0 + 6.0 + lw;
-            let cx = bx + (bw - total) * 0.5;
-            f.icon(*icon, cx + 10.0, r.y + r.h * 0.5, 18.0, c);
-            k.strong(f, cx + 26.0, r.y + r.h * 0.5 - 9.0, label, c, text::BODY - 1.0);
+            let ink = if *item == Bar::Add {
+                l.on_accent
+            } else if !enabled {
+                l.faint
+            } else if on {
+                l.accent.mix(l.text, 0.2)
+            } else {
+                l.text
+            };
+            draw_sym(f, sym, s.x + s.w * 0.5, s.y + 24.0, 22.0, ink);
+            let size = if s.w < 58.0 { text::CAPTION - 0.5 } else { text::CAPTION };
+            let ww = k.width(f, word, size);
+            f.draw_text(s.x + (s.w - ww) * 0.5, s.y + 39.0, word, ink, size);
             if hit.pressed {
+                pressed = Some(*item);
+            }
+        }
+        let Some(item) = pressed else { return };
+        self.haptic(0);
+        self.editor.view_menu = false;
+        match item {
+            Bar::Add => self.open_add_sheet(),
+            Bar::Objects => {
+                self.editor.panel = if self.editor.panel == Panel::Objects { Panel::None } else { Panel::Objects };
+            }
+            Bar::Tool(t) => {
+                self.editor.tool = t;
+                self.editor.stale();
+            }
+            Bar::Undo => {
+                self.editor.snack = None;
+                self.editor.undo();
+            }
+            Bar::Redo => {
+                self.editor.redo();
+            }
+            Bar::More => self.open_sheet(Sheet::EditorMore),
+        }
+    }
+
+    fn open_add_sheet(&mut self) {
+        self.editor.read_add_items();
+        self.open_sheet(Sheet::AddObject);
+    }
+
+    // ---- the note with Undo -----------------------------------------------------------------------------------------------
+
+    /// The note after an add, a copy or a delete, just over the bottom of the view, with Undo.
+    fn editor_snack(&mut self, f: &mut Frame, x: f32, bottom: f32, w: f32) {
+        let now = self.now;
+        let Some(s) = self.editor.snack.clone().filter(|s| s.live(now)) else {
+            self.editor.snack = None;
+            self.editor.snack_rect = None;
+            return;
+        };
+        let k = self.k;
+        let l = k.l;
+        let a = s.alpha(now);
+        let sw = (w - 24.0).min(440.0);
+        let undo_w = if s.undo { 76.0 } else { 0.0 };
+        let tw = sw - 32.0 - undo_w;
+        let th = k.para_height(f, &s.text, text::BODY - 0.5, tw);
+        let sh = (th + 24.0).max(52.0);
+        let r = R::new(x + (w - sw) * 0.5, bottom - sh - 12.0, sw, sh);
+        self.editor.snack_rect = Some(r);
+        f.fill_rect(r.x, r.y, r.w, r.h, Rgba::rgb(40, 42, 50).alpha(0.96 * a), radius::MEDIUM);
+        k.para_at(f, r.x + 16.0, r.y + (sh - th) * 0.5, &s.text, text::BODY - 0.5, ON_VIEW_INK.alpha(a), tw, false);
+        if s.undo {
+            let hit = k.hit(f, "##snackundo", r.x + r.w - undo_w - 6.0, r.y + 4.0, undo_w, sh - 8.0);
+            if hit.held {
+                f.fill_rect(r.x + r.w - undo_w - 6.0, r.y + 4.0, undo_w, sh - 8.0, Rgba::rgba(255, 255, 255, 30), radius::SMALL);
+            }
+            let uw = k.width(f, "Undo", text::BODY);
+            k.strong(
+                f,
+                r.x + r.w - undo_w - 6.0 + (undo_w - uw) * 0.5,
+                r.y + sh * 0.5 - 10.0,
+                "Undo",
+                l.accent.mix(ON_VIEW_INK, 0.35).alpha(a),
+                text::BODY,
+            );
+            if hit.pressed {
+                self.editor.undo_from_note();
+                self.editor.snack_rect = None;
                 self.haptic(0);
-                if *panel == Panel::None {
-                    self.open_add_sheet();
-                } else {
-                    self.editor.panel = if open { Panel::None } else { *panel };
+            }
+        }
+    }
+
+    // ---- the first-time tips -----------------------------------------------------------------------------------------------
+
+    fn editor_tips(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, h: f32) {
+        let Some(tip) = self.editor.tips.showing() else { return };
+        let i = self.editor.tips.card.unwrap_or(0);
+        let k = self.k;
+        let l = k.l;
+        let mut done = None;
+        f.layer("##tipsdim", x, y, w, h, l.scrim, |f| {
+            let _ = f.hit("##tipsblock", x, y, w, h); // the taps stop here
+            let cw = (w - 32.0).min(400.0);
+            let pad = 22.0;
+            let art_h = 150.0;
+            let tw = cw - 2.0 * pad;
+            let lh = k.para_height(f, tip.line, text::BODY, tw);
+            let ch = art_h + 26.0 + 30.0 + lh + 26.0 + 18.0 + BUTTON_H + pad;
+            let (cx, cy) = (x + (w - cw) * 0.5, y + h - ch - 40.0f32.max(h * 0.08));
+            f.fill_rect(cx, cy, cw, ch, l.elevated, 22.0);
+            f.clipped(cx, cy, cw, art_h, |f| {
+                f.fill_rect(cx, cy, cw, art_h + 22.0, l.accent.mix(l.page, 0.55), 22.0);
+                tip_art(f, tip.art, cx + cw * 0.5, cy + art_h * 0.5, l.accent);
+            });
+            let mut ty = cy + art_h + 22.0;
+            k.strong(f, cx + pad, ty, tip.title, l.text, text::TITLE);
+            ty += 34.0;
+            k.para_at(f, cx + pad, ty, tip.line, text::BODY, l.dim, tw, false);
+            ty += lh + 20.0;
+            // the dots: which card of how many
+            for d in 0..TIPS.len() {
+                let on = d == i;
+                f.fill_rect(
+                    cx + pad + d as f32 * 16.0,
+                    ty,
+                    if on { 20.0 } else { 8.0 },
+                    8.0,
+                    if on { l.accent } else { l.faint },
+                    radius::PILL,
+                );
+            }
+            ty += 22.0;
+            let bw = split(tw, 2);
+            if k.button_at(f, "##tipskip", cx + pad, ty, bw, BUTTON_H, "Skip", None, Variant::Secondary, true) {
+                done = Some(false);
+            } else if k.button_at(
+                f,
+                "##tipnext",
+                cx + pad + bw + space::S,
+                ty,
+                bw,
+                BUTTON_H,
+                self.editor.tips.next_label(),
+                None,
+                Variant::Primary,
+                true,
+            ) {
+                done = Some(true);
+            }
+        });
+        match done {
+            Some(true) => {
+                if self.editor.tips.advance() {
+                    self.tips_done();
+                }
+                self.haptic(0);
+            }
+            Some(false) if self.editor.tips.skip() => self.tips_done(),
+            _ => {}
+        }
+    }
+
+    // ---- the Add sheet -----------------------------------------------------------------------------------------------------
+
+    /// Sheet::AddObject's body: the shapes, characters and players, lights, the camera, sprites and the rest, as big tiles
+    /// with a picture of each, by group.
+    pub(in crate::launcher_app) fn editor_add_sheet(&mut self, f: &mut Frame) -> bool {
+        let k = self.k;
+        if !self.editor.is_open() {
+            k.note(f, Icon::Info, k.l.info, "Open a project first.");
+            return false;
+        }
+        if self.editor.add_items.is_empty() {
+            self.editor.read_add_items();
+        }
+        let cols = if k.col >= 520.0 {
+            5
+        } else if k.col >= 420.0 {
+            4
+        } else {
+            3
+        };
+        let first_shapes = cols * FIRST_SHAPE_ROWS;
+        let mut shapes = 0;
+        let all: Vec<(String, AddItem)> = self
+            .editor
+            .add_items
+            .iter()
+            .map(|i| {
+                let mut g = add_group(i).to_string();
+                if g == "Shapes" {
+                    shapes += 1;
+                    if shapes > first_shapes {
+                        g = "More shapes".into();
+                    }
+                }
+                (g, i.clone())
+            })
+            .collect();
+        f.draw_text(f.cursor().0 + 4.0, f.cursor().1, "It goes where you are looking, on the ground.", k.l.dim, text::BODY - 1.0);
+        f.reserve(k.col, text::BODY * 1.4);
+        let tw = split(k.col, cols);
+        let th = 104.0;
+        let mut chosen: Option<AddItem> = None;
+        let mut groups: Vec<String> = GROUP_ORDER.iter().filter(|g| all.iter().any(|(ig, _)| ig == *g)).map(|g| g.to_string()).collect();
+        for (g, _) in &all {
+            if !groups.contains(g) {
+                groups.push(g.clone());
+            }
+        }
+        for g in &groups {
+            k.section(f, g, None);
+            let items: Vec<&AddItem> = all.iter().filter(|(ig, _)| ig == g).map(|(_, i)| i).collect();
+            let (x, y) = f.cursor();
+            for (i, item) in items.iter().enumerate() {
+                let (cx, cy) = (x + (i % cols) as f32 * (tw + space::S), y + (i / cols) as f32 * (th + space::S));
+                let hit = k.hit(f, &format!("##add{}{}", g, i), cx, cy, tw, th);
+                k.card(f, cx, cy, tw, th, hit.held);
+                let pic = glyph::pic_of(&item.id, &item.label, item.template);
+                let c = match pic {
+                    glyph::Pic::Sun | glyph::Pic::Bulb | glyph::Pic::Spot => Rgba::rgb(250, 200, 70),
+                    glyph::Pic::Camera => Rgba::rgb(90, 150, 235),
+                    glyph::Pic::Person => Rgba::rgb(70, 120, 225),
+                    glyph::Pic::Sprite => k.l.success,
+                    _ => Rgba::rgb(140, 120, 240),
+                };
+                glyph::pic(f, pic, cx + tw * 0.5, cy + 38.0, 50.0, c);
+                let label = style::fit(&item.label, tw - 10.0, |s| f.measure(s, text::BODY - 1.5).0);
+                let lw = k.width(f, &label, text::BODY - 1.5);
+                k.strong(f, cx + (tw - lw) * 0.5, cy + 76.0, &label, k.l.text, text::BODY - 1.5);
+                if hit.pressed {
+                    chosen = Some((*item).clone());
+                }
+            }
+            f.reserve(k.col, items.len().div_ceil(cols) as f32 * (th + space::S));
+            if g == "Characters & Players" && !items.iter().any(|i| i.template) {
+                k.note(f, Icon::Info, k.l.info, "Object Templates you save in this project (characters, enemies, pickups) show here too.");
+            }
+        }
+        if let Some(item) = chosen {
+            if self.editor.add(&item) {
+                self.haptic(0);
+            }
+            self.editor_said();
+            return true;
+        }
+        false
+    }
+
+    // ---- the More sheet ----------------------------------------------------------------------------------------------------
+
+    /// Sheet::EditorMore's body: what can be done with the selected object (also what a long press opens), then the scene's
+    /// less common jobs (Redo, Save, Snap to grid, the tips again, Close).
+    pub(in crate::launcher_app) fn editor_more_sheet(&mut self, f: &mut Frame) -> bool {
+        let k = self.k;
+        if !self.editor.is_open() {
+            k.note(f, Icon::Info, k.l.info, "Open a project first.");
+            return false;
+        }
+        let mut close = false;
+        if let Some(name) = self.editor.selected_name() {
+            k.section(f, &name, None);
+            let mut acts: Vec<Ctx> = vec![Ctx::Settings, Ctx::Duplicate, Ctx::Focus];
+            if !self.editor.is_2d {
+                acts.push(Ctx::Drop);
+            }
+            acts.push(Ctx::Delete);
+            for a in acts {
+                let (sym, _) = ctx_face(a);
+                let label = match a {
+                    Ctx::Settings => "Object Settings",
+                    Ctx::Duplicate => "Duplicate",
+                    Ctx::Focus => "Focus on it",
+                    Ctx::Drop => "Drop to the ground",
+                    Ctx::Delete => "Delete",
+                };
+                if sheet_row(f, k, &format!("##mo{:?}", a), sym, label, None, a == Ctx::Delete, true) {
+                    self.editor_object_action(a);
+                    close = true;
                 }
             }
         }
+        k.section(f, "Scene", None);
+        if sheet_row(f, k, "##moredo", Sym::I(Icon::Redo), "Redo", None, false, self.editor.can_redo) {
+            self.editor.redo();
+            close = true;
+        }
+        let saved = if self.editor.unsaved { "Not saved yet" } else { "Saved" };
+        if sheet_row(f, k, "##mosave", Sym::I(Icon::Save), "Save now", Some(saved), false, self.editor.project.is_some()) {
+            self.editor_save();
+            close = true;
+        }
+        let snap = if self.editor.snap { "On" } else { "Off" };
+        if sheet_row(f, k, "##mosnap", Sym::G(Glyph::Grid), "Snap to grid", Some(snap), false, true) {
+            let on = !self.editor.snap;
+            self.editor.set_snap(on);
+            close = true;
+        }
+        if sheet_row(f, k, "##motips", Sym::I(Icon::Info), "Show the tips again", None, false, true) {
+            self.editor.tips.restart();
+            close = true;
+        }
+        if sheet_row(f, k, "##moclose", Sym::I(Icon::ChevronLeft), "Close the project", None, false, true) {
+            if self.editor.unsaved {
+                self.editor.confirm_close = true;
+            } else {
+                self.editor_leave();
+                self.go(Section::Projects);
+            }
+            close = true;
+        }
+        self.editor_said();
+        close
+    }
+
+    // ---- the picker list ---------------------------------------------------------------------------------------------------
+
+    /// Sheet::EditorChoice's body: every value of the property, the one it has ticked; a tap sets it.
+    pub(in crate::launcher_app) fn editor_choice_sheet(&mut self, f: &mut Frame) -> bool {
+        let k = self.k;
+        let Some(c) = self.editor.choice.clone() else {
+            k.note(f, Icon::Info, k.l.info, "Nothing to choose.");
+            return false;
+        };
+        k.label(f, &c.label);
+        let mut close = false;
+        for (i, o) in c.options.iter().enumerate() {
+            let on = *o == c.now;
+            let (x, y) = f.cursor();
+            let hit = k.hit(f, &format!("##pick{}", i), x, y, k.col, 52.0);
+            if on || hit.held {
+                f.fill_rect(x, y, k.col, 52.0, if hit.held { k.l.fill_pressed } else { k.l.tonal }, radius::MEDIUM);
+            }
+            k.strong(f, x + 16.0, y + 16.0, &super::fields::words(o), k.l.text, text::HEADLINE - 1.0);
+            if on {
+                f.icon(Icon::Check, x + k.col - 26.0, y + 26.0, 20.0, k.l.accent);
+            }
+            f.reserve(k.col, 56.0);
+            if hit.pressed {
+                self.editor.set_property(&c.path, &json_string(o));
+                self.editor.choice = None;
+                self.haptic(0);
+                close = true;
+            }
+        }
+        self.editor_said();
+        close
     }
 
     // ---- Objects -----------------------------------------------------------------------------------------------------------
@@ -542,424 +1118,120 @@ impl App {
         let n = self.editor.rows.len();
         k.strong(f, r.x + pad, r.y + 14.0, "Objects", l.text, text::HEADLINE);
         f.draw_text(r.x + pad + k.width(f, "Objects", text::HEADLINE) + 8.0, r.y + 16.0, &format!("{}", n), l.dim, text::BODY - 1.0);
-        let has_sel = self.editor.selected.is_some();
-        // Duplicate and Delete the selected object
-        let mut act = None;
-        if k.icon_button(f, "##objdel", r.x + r.w - pad - 20.0, r.y + 24.0, 40.0, Icon::Trash, l.danger, None, has_sel) {
-            act = Some(1);
+        if !split && k.icon_button(f, "##objclose", r.x + r.w - pad - 18.0, r.y + 24.0, 40.0, Icon::Close, l.dim, Some(l.fill), true) {
+            self.editor.panel = Panel::None;
         }
-        let dw = k.width(f, "Duplicate", text::BODY - 1.0) + 20.0;
-        if k.button_at(f, "##objdup", r.x + r.w - pad - 44.0 - dw, r.y + 8.0, dw, 34.0, "Duplicate", None, Variant::Plain, has_sel) {
-            act = Some(0);
-        }
+        // the search box (a long scene)
+        let search = self.editor.search.get_or_insert_with(|| TextBox::new(64));
+        f.set_cursor(r.x + pad, r.y + 46.0);
+        f.next_width(r.w - 2.0 * pad);
+        f.input("##objsearch", "Search objects", search, false);
+        let want = search.text().to_ascii_lowercase();
+        let (_, top) = f.cursor();
+        let top = top.max(r.y + 92.0);
         let mut tapped = None;
         let child_pad = self.child_pad;
-        f.set_cursor(r.x + pad - child_pad, r.y + 48.0);
-        f.scroll("##objects_list", k.col + 8.0 + 2.0 * child_pad, r.h - 52.0, |f| {
+        f.set_cursor(r.x + pad - child_pad, top + 4.0);
+        f.scroll("##objects_list", k.col + 8.0 + 2.0 * child_pad, r.y + r.h - top - 8.0, |f| {
             if n == 0 {
-                k.note(f, Icon::Info, l.info, "No objects yet. Press Add.");
+                k.note(f, Icon::Info, l.info, "No objects yet. Tap Add to put one in.");
                 return;
             }
-            let rows: Vec<Row> = self
-                .editor
-                .rows
+            let shown: Vec<usize> =
+                (0..n).filter(|i| want.is_empty() || self.editor.rows[*i].name.to_ascii_lowercase().contains(&want)).collect();
+            if shown.is_empty() {
+                k.note(f, Icon::Search, l.info, "No object has that name.");
+                return;
+            }
+            let rows: Vec<crate::launcher_app::kit::Row> = shown
                 .iter()
-                .map(|o| {
-                    let mut row = Row::new(o.name.clone()).icon(o.icon, kind_color(o.icon, &l));
-                    row.indent = 16.0 * o.depth.min(6) as f32;
+                .map(|i| {
+                    let o = &self.editor.rows[*i];
+                    let mut row = crate::launcher_app::kit::Row::new(o.name.clone()).icon(o.icon, kind_color(o.icon, &l));
+                    row.indent = if want.is_empty() { 16.0 * o.depth.min(6) as f32 } else { 0.0 };
                     row.compact = true;
                     row.selected = self.editor.selected.as_deref() == Some(o.id.as_str());
                     row
                 })
                 .collect();
-            tapped = k.group(f, "##objrows", &rows);
+            tapped = k.group(f, "##objrows", &rows).map(|i| shown[i]);
             f.reserve(k.col, space::L);
         });
-        match act {
-            Some(0) => {
-                self.editor.duplicate_selected();
-            }
-            Some(_) => {
-                self.editor.delete_selected();
-            }
-            None => {}
-        }
         if let Some(i) = tapped {
             if let Some(id) = self.editor.rows.get(i).map(|o| o.id.clone()) {
+                // pick it and look at it; a phone's list makes room for the view
                 self.editor.select(&id);
+                self.editor.frame_selected();
+                if !split {
+                    self.editor.panel = Panel::None;
+                }
                 self.haptic(0);
             }
         }
     }
+}
 
-    // ---- Object Settings ---------------------------------------------------------------------------------------------------
-
-    fn editor_settings(&mut self, f: &mut Frame, r: R, split: bool) {
-        let l = self.k.l;
-        f.fill_rect(r.x, r.y, r.w, r.h, if split { l.page.mix(l.card, 0.5) } else { l.elevated }, 0.0);
-        f.fill_rect(r.x, r.y, if split { 1.0 } else { r.w }, if split { r.h } else { 1.0 }, l.line, 0.0);
-        let pad = 12.0;
-        let k = self.k.with_col(r.w - 2.0 * pad - 8.0);
-        k.strong(f, r.x + pad, r.y + 14.0, "Object Settings", l.text, text::HEADLINE);
-        let child_pad = self.child_pad;
-        f.set_cursor(r.x + pad - child_pad, r.y + 44.0);
-        f.scroll("##settings_body", k.col + 8.0 + 2.0 * child_pad, r.h - 48.0, |f| {
-            if self.editor.inspected.is_none() {
-                k.note(f, Icon::Info, l.info, "Tap an object in the scene or in Objects to change it here.");
-                return;
-            }
-            self.settings_body(f, k);
-            f.reserve(k.col, space::XXL);
-        });
+/// A row of the More sheet: its symbol, its words, a value at the right; greyed out and inert when not `enabled`.
+#[allow(clippy::too_many_arguments)]
+fn sheet_row(f: &mut Frame, k: Kit, id: &str, sym: Sym, label: &str, value: Option<&str>, danger: bool, enabled: bool) -> bool {
+    let l = k.l;
+    let (x, y) = f.cursor();
+    let h = 54.0;
+    let hit = if enabled { k.hit(f, id, x, y, k.col, h) } else { Default::default() };
+    if hit.held {
+        f.fill_rect(x, y, k.col, h, l.fill_pressed, radius::MEDIUM);
     }
-
-    /// Object Settings' rows (inside its scrolling area).
-    fn settings_body(&mut self, f: &mut Frame, k: Kit) {
-        let l = k.l;
-        let Some(o) = self.editor.inspected.clone() else { return };
-        // the name and whether it is active
-        k.label(f, "Name");
-        let tb = self.editor.fields.entry("name".into()).or_insert_with(|| TextBox::with(128, &o.name));
-        f.next_width(k.col);
-        if f.input("##objname", "Name", tb, false) {
-            let t = tb.text();
-            self.editor.rename(&t);
-        }
-        f.reserve(k.col, space::S);
-        let mut active = o.active;
-        if f.checkbox("Active (shown and running in the game)", &mut active) {
-            self.editor.set_active(active);
-        }
-        // Position, Rotation & Size
-        k.section(f, "Position, Rotation & Size", None);
-        let rows = [("Position", o.position), ("Rotation", o.rotation), ("Size", o.size)];
-        for (i, (label, v)) in rows.iter().enumerate() {
-            if let Some(n) = self.number_row(f, k, &format!("t{}", i), label, v, &["X", "Y", "Z"]) {
-                self.editor.set_transform(i, [n[0], n[1], n[2]]);
-            }
-        }
-        // the Parts
-        for (pi, part) in o.parts.iter().enumerate() {
-            let (x, y) = f.cursor();
-            let title = fields::spaced(&part.kind);
-            k.section(f, &title, None);
-            if k.icon_button(f, &format!("##rmpart{}", pi), x + k.col - 20.0, y + space::XL + 10.0, 40.0, Icon::Trash, l.dim, None, true) {
-                self.editor.remove_part(&part.kind, part.index);
-                return;
-            }
-            if part.props.is_empty() {
-                k.label(f, "Nothing to change here.");
-            }
-            for prop in &part.props {
-                let key = format!("p{}.{}", pi, prop.schema.name);
-                let path = part.path(&prop.schema.name);
-                if prop.schema.read_only || matches!(prop.schema.kind, Kind::Shown) {
-                    let shown = match &prop.value {
-                        Value::Text(t) if !t.is_empty() => t.clone(),
-                        Value::Numbers(n) => n.iter().map(|v| fields::fmt_num(*v)).collect::<Vec<_>>().join(", "),
-                        Value::Bool(b) => if *b { "Yes" } else { "No" }.to_string(),
-                        _ => "None".to_string(),
-                    };
-                    k.label(f, &prop.schema.label);
-                    let (x, y) = f.cursor();
-                    let t = style::fit(&shown, k.col - 8.0, |s| f.measure(s, text::BODY).0);
-                    f.draw_text(x + 4.0, y, &t, l.dim, text::BODY);
-                    f.reserve(k.col, text::BODY * 1.5 + space::S);
-                    continue;
-                }
-                match (&prop.schema.kind, &prop.value) {
-                    (Kind::Bool, Value::Bool(b)) => {
-                        let mut on = *b;
-                        if f.checkbox(&prop.schema.label, &mut on) {
-                            self.editor.set_property(&path, if on { "true" } else { "false" });
-                        }
-                        f.reserve(k.col, space::XS);
-                    }
-                    (Kind::Choice(options), Value::Text(raw)) => {
-                        k.label(f, &prop.schema.label);
-                        let (x, y) = f.cursor();
-                        // the value is the option's name, or its number when the type has no names for its values
-                        let now = match raw.parse::<usize>() {
-                            Ok(n) if n < options.len() && !options.contains(raw) => &options[n],
-                            _ => raw,
-                        };
-                        let label = format!("{}  \u{203a}", now);
-                        if k.button_at(f, &format!("##ch{}", key), x, y, k.col, 44.0, &label, None, Variant::Secondary, true) {
-                            let i = options.iter().position(|o| o == now).map(|i| (i + 1) % options.len()).unwrap_or(0);
-                            self.editor.set_property(&path, &json_string(&options[i]));
-                        }
-                        f.reserve(k.col, 44.0 + space::S);
-                    }
-                    (Kind::Text, Value::Text(now)) => {
-                        k.label(f, &prop.schema.label);
-                        let tb = self.editor.fields.entry(key.clone()).or_insert_with(|| TextBox::with(256, now));
-                        f.next_width(k.col);
-                        if f.input(&format!("##tx{}", key), &prop.schema.label, tb, false) {
-                            let t = tb.text();
-                            self.editor.set_property(&path, &json_string(&t));
-                        }
-                        f.reserve(k.col, space::S);
-                    }
-                    (kind, Value::Numbers(n)) => {
-                        let names: &[&str] = match kind {
-                            Kind::Color => &["R", "G", "B", "A"],
-                            Kind::Vector(_) => &["X", "Y", "Z", "W"],
-                            _ => &[""],
-                        };
-                        let names = &names[..n.len().min(names.len())];
-                        if let Some(v) = self.number_row(f, k, &key, &prop.schema.label, n, names) {
-                            let v = match prop.schema.range {
-                                Some((lo, hi)) if n.len() == 1 => vec![v[0].clamp(lo, hi)],
-                                _ => v,
-                            };
-                            let value = fields::numbers_json(kind, &v);
-                            self.editor.set_property(&path, &value);
-                        }
-                        if *kind == Kind::Color && n.len() >= 3 {
-                            // a swatch of the colour under its fields
-                            let (x, y) = f.cursor();
-                            let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            f.fill_rect(x + 2.0, y - 4.0, k.col - 4.0, 10.0, Rgba::rgb(c(n[0]), c(n[1]), c(n[2])), radius::SMALL);
-                            f.reserve(k.col, 12.0);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Add Part
-        f.reserve(k.col, space::L);
-        let open = self.editor.adding_part;
-        if k.button(
-            f,
-            "##addpart",
-            if open { "Close the list" } else { "Add Part" },
-            if open { None } else { Some(Icon::Plus) },
-            Variant::Secondary,
-        ) {
-            self.editor.adding_part = !open;
-            if !open {
-                self.editor.read_part_types();
-                self.editor.part_search = Some(TextBox::new(64));
-            }
-        }
-        if self.editor.adding_part {
-            let search = self.editor.part_search.get_or_insert_with(|| TextBox::new(64));
-            f.next_width(k.col);
-            f.input("##partsearch", "Search Parts", search, false);
-            let want = search.text().to_ascii_lowercase();
-            f.reserve(k.col, space::S);
-            let shown: Vec<&super::PartType> = self
-                .editor
-                .part_types
-                .iter()
-                .filter(|t| {
-                    want.is_empty() || t.name.to_ascii_lowercase().contains(&want) || t.category.to_ascii_lowercase().contains(&want)
-                })
-                .take(60)
-                .collect();
-            let rows: Vec<Row> = shown
-                .iter()
-                .map(|t| {
-                    let mut r = Row::new(fields::spaced(&t.name));
-                    if !t.category.is_empty() {
-                        r = r.sub(t.category.clone());
-                    }
-                    r
-                })
-                .collect();
-            let names: Vec<String> = shown.iter().map(|t| t.name.clone()).collect();
-            if rows.is_empty() {
-                k.label(f, "No Part has that name.");
-            } else if let Some(i) = k.group(f, "##partrows", &rows) {
-                self.editor.add_part(&names[i]);
-            }
-        }
+    let ink = if !enabled {
+        l.faint
+    } else if danger {
+        l.danger
+    } else {
+        l.text
+    };
+    f.fill_rect(x + 8.0, y + 9.0, 36.0, 36.0, if danger { l.danger.alpha(0.15) } else { l.fill }, radius::SMALL + 2.0);
+    draw_sym(f, sym, x + 26.0, y + 27.0, 20.0, ink);
+    k.strong(f, x + 58.0, y + 17.0, label, ink, text::HEADLINE - 1.0);
+    if let Some(v) = value {
+        let vw = k.width(f, v, text::BODY);
+        f.draw_text(x + k.col - vw - 12.0, y + 18.0, v, l.dim, text::BODY);
     }
+    f.reserve(k.col, h + 2.0);
+    hit.pressed
+}
 
-    /// A row of number fields: `label` over them, each with its axis letter. The new numbers when one was typed and reads as
-    /// a number.
-    fn number_row(&mut self, f: &mut Frame, k: Kit, key: &str, label: &str, v: &[f64], names: &[&str]) -> Option<Vec<f64>> {
-        let l = k.l;
-        let n = names.len().max(1).min(v.len());
-        k.label(f, label);
-        let (x, y) = f.cursor();
-        let gap = 6.0;
-        let fw = ((k.col - gap * (n as f32 - 1.0)) / n as f32).floor();
-        let mut changed = None;
-        let mut bottom = y;
-        for i in 0..n {
-            let fx = x + (fw + gap) * i as f32;
-            let tag = names.get(i).copied().unwrap_or("");
-            let tag_w = if tag.is_empty() { 0.0 } else { 16.0 };
-            if !tag.is_empty() {
-                let c = if names.len() >= 3 && i < 3 && tag != "R" && tag != "G" && tag != "B" { axis_color(i) } else { l.dim };
-                f.draw_text(fx + 2.0, y + 13.0, tag, c, text::CAPTION + 0.5);
-            }
-            let fkey = format!("{}.{}", key, i);
-            let tb = self.editor.fields.entry(fkey.clone()).or_insert_with(|| TextBox::with(32, &fields::fmt_num(v[i])));
-            f.set_cursor(fx + tag_w, y);
-            f.next_width(fw - tag_w);
-            if f.input(&format!("##{}", fkey), "0", tb, false) {
-                if let Some(num) = fields::parse_num(&tb.text()) {
-                    let mut all = v.to_vec();
-                    all[i] = num;
-                    // the other fields as they are typed now (they may hold a change not sent yet)
-                    for (j, slot) in all.iter_mut().enumerate().take(n) {
-                        if j != i {
-                            if let Some(other) =
-                                self.editor.fields.get(&format!("{}.{}", key, j)).and_then(|t| fields::parse_num(&t.text()))
-                            {
-                                *slot = other;
-                            }
-                        }
-                    }
-                    changed = Some(all);
-                }
-            }
-            let (_, after) = f.cursor();
-            bottom = bottom.max(after);
+/// A tip card's picture centred on (cx, cy).
+fn tip_art(f: &mut Frame, art: TipArt, cx: f32, cy: f32, accent: Rgba) {
+    let ink = Rgba::rgb(250, 250, 252);
+    match art {
+        TipArt::Look => {
+            glyph::iso_cube(f, cx, cy + 8.0, 70.0, Rgba::rgb(220, 130, 80));
+            glyph::glyph(f, Glyph::Rotate, cx, cy + 4.0, 110.0, ink.alpha(0.9));
+            // a finger's dot
+            f.fill_circle(cx + 62.0, cy + 36.0, 12.0, ink.alpha(0.85));
+            f.stroke_circle(cx + 62.0, cy + 36.0, 18.0, ink.alpha(0.4), 2.0);
         }
-        f.set_cursor(x, bottom.max(y + 46.0) + space::S);
-        f.reserve(0.0, 0.0);
-        changed
-    }
-
-    // ---- the Add sheet -----------------------------------------------------------------------------------------------------
-
-    /// Sheet::AddObject's body: the shapes, lights, the camera, sprites and the project's Object Templates, as tiles by group.
-    pub(in crate::launcher_app) fn editor_add_sheet(&mut self, f: &mut Frame) -> bool {
-        let k = self.k;
-        if !self.editor.is_open() {
-            k.note(f, Icon::Info, k.l.info, "Open a project first.");
-            return false;
+        TipArt::Select => {
+            glyph::iso_cube(f, cx, cy + 22.0, 64.0, Rgba::rgb(110, 170, 240));
+            f.stroke_rect(cx - 34.0, cy - 12.0, 68.0, 70.0, Rgba::rgb(255, 170, 40), 2.0, 2.0);
+            f.fill_rect(cx - 70.0, cy - 58.0, 140.0, 36.0, Rgba::rgba(20, 22, 28, 210), radius::MEDIUM);
+            glyph::glyph(f, Glyph::Duplicate, cx - 44.0, cy - 40.0, 18.0, ink);
+            f.icon(Icon::Trash, cx - 14.0, cy - 40.0, 18.0, Rgba::rgb(255, 130, 130));
+            f.icon(Icon::Gear, cx + 16.0, cy - 40.0, 18.0, ink);
+            glyph::glyph(f, Glyph::Focus, cx + 46.0, cy - 40.0, 18.0, ink);
         }
-        if self.editor.add_items.is_empty() {
-            self.editor.read_add_items();
-        }
-        let cols = if k.col >= 420.0 { 4 } else { 3 };
-        let first_shapes = cols * FIRST_SHAPE_ROWS;
-        let mut shapes = 0;
-        let all: Vec<AddItem> = self
-            .editor
-            .add_items
-            .iter()
-            .map(|i| {
-                let mut i = i.clone();
-                if i.group == "Shapes" {
-                    shapes += 1;
-                    if shapes > first_shapes {
-                        i.group = "More shapes".into();
-                    }
-                }
-                i
-            })
-            .collect();
-        let tw = split(k.col, cols);
-        let th = 92.0;
-        let mut chosen: Option<AddItem> = None;
-        let mut groups: Vec<&str> = GROUP_ORDER.iter().copied().filter(|g| all.iter().any(|i| i.group == *g)).collect();
-        for i in &all {
-            if !groups.contains(&i.group.as_str()) {
-                groups.push(i.group.as_str());
+        TipArt::Tools => {
+            for (i, g) in [Glyph::Move, Glyph::Rotate, Glyph::Size].iter().enumerate() {
+                let x = cx - 76.0 + i as f32 * 76.0;
+                f.fill_rect(x - 30.0, cy - 30.0, 60.0, 60.0, if i == 0 { accent } else { Rgba::rgba(20, 22, 28, 160) }, radius::MEDIUM);
+                glyph::glyph(f, *g, x, cy, 30.0, ink);
             }
         }
-        let groups: Vec<String> = groups.into_iter().map(str::to_string).collect();
-        for g in &groups {
-            let title = if g == "Object Templates" { "Object Templates (from this project)" } else { g.as_str() };
-            k.section(f, title, None);
-            let items: Vec<&AddItem> = all.iter().filter(|i| &i.group == g).collect();
-            let (x, y) = f.cursor();
-            for (i, item) in items.iter().enumerate() {
-                let (cx, cy) = (x + (i % cols) as f32 * (tw + space::S), y + (i / cols) as f32 * (th + space::S));
-                let hit = k.hit(f, &format!("##add{}{}", g, i), cx, cy, tw, th);
-                k.card(f, cx, cy, tw, th, hit.held);
-                let icon = group_icon(&item.group, &item.label);
-                k.tile(f, cx + (tw - 38.0) * 0.5, cy + 12.0, 38.0, icon, kind_color(icon, &k.l));
-                let label = style::fit(&item.label, tw - 12.0, |s| f.measure(s, text::BODY - 1.0).0);
-                let lw = k.width(f, &label, text::BODY - 1.0);
-                k.strong(f, cx + (tw - lw) * 0.5, cy + 62.0, &label, k.l.text, text::BODY - 1.0);
-                if hit.pressed {
-                    chosen = Some((*item).clone());
-                }
-            }
-            f.reserve(k.col, items.len().div_ceil(cols) as f32 * (th + space::S));
+        TipArt::AddPlay => {
+            f.fill_rect(cx - 96.0, cy - 30.0, 80.0, 60.0, accent, radius::MEDIUM);
+            f.icon(Icon::Plus, cx - 56.0, cy, 30.0, ink);
+            f.fill_circle(cx + 56.0, cy, 32.0, Rgba::rgb(52, 199, 89));
+            f.icon(Icon::Play, cx + 58.0, cy, 28.0, ink);
         }
-        if !groups.iter().any(|g| g == "Object Templates") {
-            f.reserve(k.col, space::S);
-            k.note(f, Icon::Info, k.l.info, "Object Templates you save in this project show here too.");
-        }
-        if let Some(item) = chosen {
-            if self.editor.add(&item) {
-                self.haptic(0);
-            }
-            self.editor_said();
-            return true;
-        }
-        false
-    }
-
-    // ---- the New project sheet ---------------------------------------------------------------------------------------------
-
-    /// Sheet::NewScene's body: a name and a template, then the project is made on this device and opened.
-    pub(in crate::launcher_app) fn new_project_sheet(&mut self, f: &mut Frame) -> bool {
-        let k = self.k;
-        if self.editor.templates.is_empty() {
-            self.editor.templates = crate::templates();
-        }
-        k.label(f, "Name");
-        let name = self.editor.new_name.get_or_insert_with(|| TextBox::with(64, "My Game"));
-        f.next_width(k.col);
-        f.input("##newname", "My Game", name, false);
-        f.reserve(k.col, space::M);
-        k.label(f, "Start from");
-        let all = self.editor.all_templates;
-        let rows: Vec<(usize, Row)> = self
-            .editor
-            .templates
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| all || t.starter)
-            .map(|(i, t)| {
-                let icon = if t.title.contains("2D") {
-                    Icon::Sprite
-                } else if t.title == "Empty" {
-                    Icon::Empty
-                } else {
-                    Icon::Cube
-                };
-                let mut r = Row::new(t.title.clone()).icon(icon, kind_color(icon, &k.l)).sub(t.blurb.clone());
-                r.selected = self.editor.new_template == i;
-                if r.selected {
-                    r = r.badge("Chosen", k.l.accent);
-                }
-                (i, r)
-            })
-            .collect();
-        let only: Vec<Row> = rows.iter().map(|(_, r)| r.clone()).collect();
-        if let Some(i) = k.group(f, "##templates", &only) {
-            self.editor.new_template = rows[i].0;
-            self.haptic(0);
-        }
-        if !all && k.button(f, "##alltpl", "More templates", None, Variant::Plain) {
-            self.editor.all_templates = true;
-        }
-        f.reserve(k.col, space::S);
-        let title = self.editor.templates.get(self.editor.new_template).map(|t| t.title.clone());
-        let wanted = self.editor.new_name.as_ref().map(|t| t.text()).unwrap_or_default();
-        let ready = !wanted.trim().is_empty();
-        if k.button_ex(f, "##create", "Make the project", Some(Icon::Plus), Variant::Primary, ready) {
-            match self.launcher.create_project(wanted.trim(), title.as_deref()) {
-                Ok(dir) => {
-                    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| wanted.trim().to_string());
-                    self.open_in_editor(Some((name.clone(), dir)));
-                    self.status = format!("Made {}.", name);
-                    return true;
-                }
-                Err(e) => self.status = format!("Could not make it: {}", e.message),
-            }
-        }
-        k.button(f, "##cancelnew", "Cancel", None, Variant::Plain)
     }
 }
 
@@ -994,11 +1266,11 @@ fn draw_overlay(f: &mut Frame, rec: &[f32], v: R, sx: f32, sy: f32, tool: Tool) 
             k if (ffi::OKAY_VIEW_TIP_X..ffi::OKAY_VIEW_TIP_X + 3).contains(&k) => {
                 let c = axis_color((k - ffi::OKAY_VIEW_TIP_X) as usize);
                 if tool == Tool::Size {
-                    f.fill_rect(x0 - 9.0, y0 - 9.0, 18.0, 18.0, c, 3.0);
-                    f.stroke_rect(x0 - 9.0, y0 - 9.0, 18.0, 18.0, Rgba::rgb(255, 255, 255), 3.0, 2.0);
+                    f.fill_rect(x0 - 11.0, y0 - 11.0, 22.0, 22.0, c, 3.0);
+                    f.stroke_rect(x0 - 11.0, y0 - 11.0, 22.0, 22.0, Rgba::rgb(255, 255, 255), 3.0, 2.0);
                 } else {
-                    f.fill_circle(x0, y0, 11.0, c);
-                    f.stroke_circle(x0, y0, 11.0, Rgba::rgb(255, 255, 255), 2.0);
+                    f.fill_circle(x0, y0, 13.0, c);
+                    f.stroke_circle(x0, y0, 13.0, Rgba::rgb(255, 255, 255), 2.0);
                 }
             }
             ffi::OKAY_VIEW_CENTRE => {
@@ -1031,11 +1303,28 @@ mod tests {
     }
 
     #[test]
-    fn groups_and_icons() {
-        assert_eq!(group_icon("Lights", "Point Light"), Icon::Light);
-        assert_eq!(group_icon("Shapes", "Sphere"), Icon::Sphere);
-        assert_eq!(group_icon("Shapes", "Cube"), Icon::Cube);
-        assert_eq!(group_icon("Object Templates", "Goblin"), Icon::Sparkle);
+    fn the_toolbar_and_the_floating_buttons() {
+        let phone = toolbar_items(false);
+        assert_eq!(phone[0], Bar::Add);
+        assert!(phone.contains(&Bar::Objects) && phone.contains(&Bar::Undo) && phone.contains(&Bar::More));
+        assert!(
+            phone.contains(&Bar::Tool(Tool::Move)) && phone.contains(&Bar::Tool(Tool::Rotate)) && phone.contains(&Bar::Tool(Tool::Size))
+        );
+        // a tablet shows Objects all the time: Redo instead
+        assert!(toolbar_items(true).contains(&Bar::Redo) && !toolbar_items(true).contains(&Bar::Objects));
+        assert_eq!(ctx_items(false, false), [Ctx::Duplicate, Ctx::Delete, Ctx::Settings, Ctx::Focus, Ctx::Drop]);
+        assert_eq!(ctx_items(true, true), [Ctx::Duplicate, Ctx::Delete, Ctx::Focus]); // 2D: no ground to drop to
+                                                                                      // five buttons fit across a small phone with a margin
+        const { assert!(CTX_W * 5.0 + 8.0 <= 375.0 - 16.0) };
+    }
+
+    #[test]
+    fn add_groups() {
+        let item = |g: &str, t: bool| AddItem { id: "x".into(), label: "X".into(), group: g.into(), template: t };
+        assert_eq!(add_group(&item("Object Templates", true)), "Characters & Players");
+        assert_eq!(add_group(&item("Character / Player", false)), "Characters & Players");
+        assert_eq!(add_group(&item("Lights", false)), "Lights");
         assert_eq!(GROUP_ORDER[0], "Shapes");
+        assert_eq!(GROUP_ORDER[1], "Characters & Players");
     }
 }

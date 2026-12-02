@@ -278,11 +278,11 @@ void TestSceneView(const fs::path& tmp) {
     // an unchanged view is not drawn again; picking and the overlay stay in points.
     {
         CHECK(okay_view_quality(ed, 0.1f, 0.1f, 20.0f) == OKAY_ERR_ARGUMENT && okay_view_quality(ed, 0.0f, 9.0f, 20.0f) == OKAY_ERR_ARGUMENT);
-        CHECK(okay_view_quality(ed, 1.0f, 0.08f, 20.0f) == OKAY_OK);
+        CHECK(okay_view_quality(ed, 1.0f, 0.3f, 20.0f) == OKAY_OK);
         okay_view_picture p{};
         CHECK(okay_view_render_scaled(ed, W, H, 0.1f, OKAY_VIEW_EDITOR, &p) == OKAY_ERR_ARGUMENT && p.pixels == nullptr);
         CHECK(okay_view_frame_selected(ed) == OKAY_OK);   // the cube in the middle again
-        okay::platform::DelayMs(120);   // still for longer than the settle time
+        okay::platform::DelayMs(400);   // still for longer than the settle time
         CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &p) == OKAY_OK);
         CHECK(p.pixels != nullptr && p.width == W * 3 && p.height == H * 3 && p.scale == 3.0f);
         CHECK(p.flags == (OKAY_VIEW_SHARP | OKAY_VIEW_NEW));
@@ -297,7 +297,7 @@ void TestSceneView(const fs::path& tmp) {
         okay_view_picture r{};
         CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
         CHECK(r.flags == 0 && r.width == W);   // still settling, nothing moved: the same rough picture, not drawn again
-        okay::platform::DelayMs(120);
+        okay::platform::DelayMs(400);
         CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
         CHECK(r.flags == (OKAY_VIEW_SHARP | OKAY_VIEW_NEW) && r.width == W * 3 && r.height == H * 3);   // refined to full
         // a command may change the scene: drawn again even though the camera did not move

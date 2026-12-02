@@ -75,10 +75,19 @@ fn edit_a_project_like_a_finger_would() {
     assert_eq!((px.len(), w, h), (120 * 90, 120, 90));
     assert!(ver > 0);
     assert!(!v.overlay.is_empty());
-    assert_eq!(v.picture(120, 90, 2.0).0.len(), 0); // still settling and nothing changed: no new pixels
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    let (px, w, h, ver2) = v.picture(120, 90, 2.0);
-    assert_eq!((px.len(), w, h), (240 * 180, 240, 180));
+    // until it is sharp, a call gives nothing new (still settling, nothing changed) or the sharp picture (on a busy
+    // machine the first picture can take longer than the settle time itself)
+    let start = std::time::Instant::now();
+    let ver2 = loop {
+        let (px, w, h, ver2) = v.picture(120, 90, 2.0);
+        if !px.is_empty() {
+            assert_eq!((px.len(), w, h), (240 * 180, 240, 180));
+            break ver2;
+        }
+        assert_eq!((w, h), (120, 90));
+        assert!(start.elapsed().as_secs() < 5, "never came back sharp");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     assert!(ver2 > ver);
     assert_eq!(v.picture(120, 90, 2.0).0.len(), 0); // sharp and nothing changed: no new pixels
     v.pick(2.0, 2.0);

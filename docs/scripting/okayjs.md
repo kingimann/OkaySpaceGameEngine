@@ -1,4 +1,4 @@
-# okay.js (web library with the engine's script API)
+# okay.js (web library with the OkayEngine script API)
 
 Internal record (rule 5). Feature map 18.12. Part 2 of the owner's request "build our own JS engine like three.js on top
 of this engine so we can support browser games better". Part 1 is the engine's own JavaScript interpreter for game
@@ -10,7 +10,8 @@ okay.js is a JavaScript library for web pages, written by us: maths, a scene gra
 loop, as plain ES modules in `web/okayjs/` with no build step and no dependencies. Two uses:
 
 1. **The same game script in the engine and in a page.** A script written for the engine's JavaScript scripts (part 1)
-   runs unchanged on okay.js for the parts both have: the same lifecycle methods, globals, type names and member names.
+   runs unchanged on okay.js for the parts both have: the OkayEngine script API (`docs/scripting/okay_api.md`) in
+   camelCase (`Okay.Transform.moveBy(v)`, hooks `onStart` / `onUpdate(dt)`).
    okay.js runs it with the browser's own JavaScript engine; the engine runs it with okay::js.
 2. **A small 3D and 2D library of our own** for web developers who want a page with a scene in it, without the engine.
 
@@ -40,8 +41,8 @@ the wasm player and the player does not use okay.js.
 
 No code was taken from three.js, Babylon.js, PlayCanvas, gl-matrix or any other library (rule 19a); "like three.js"
 names the kind of library, not its design. Library names follow one rule: what the engine has keeps the engine's
-spelling (`GetComponent`, `Translate`, `Quaternion.Euler`, `Vector3.Distance`, `fieldOfView`, `orthographicSize`,
-`sortOrder`); what only okay.js has uses JavaScript's usual camelCase (`renderer.render`, `game.step`, `setSize`).
+spelling (`Translate`, `Quaternion.Euler`, `Vector3.Distance`, `fieldOfView`, `orthographicSize`, `sortOrder`); game
+scripts see only the OkayEngine API (below); what only okay.js has uses JavaScript's usual camelCase (`renderer.render`, `game.step`, `setSize`).
 
 ## Conventions shared with the engine
 
@@ -57,45 +58,46 @@ spelling (`GetComponent`, `Translate`, `Quaternion.Euler`, `Vector3.Distance`, `
 
 ## The script API it covers
 
-The names come from the engine's JavaScript glue (`engine/src/JavaScript/JavaScriptVM.cpp`) and the typed binding
-table (`engine/src/Script/EngineApi*.cpp`, `engine/src/Scripting/ScriptApiCore.cpp`).
+Game scripts see two globals: `Okay` (the OkayEngine script API) and `Vector3`. The names, arguments and defaults come
+from `web/okayjs/src/okay_api_data.js`, which `scripts/gen_script_bindings.py` writes from `scripts/okay_api.json`
+(the one description every language uses; `--check` fails when it is out of date). The calls are in
+`web/okayjs/src/okay_api.js`.
 
 | Covered | Notes |
 | --- | --- |
-| `export default class`, `export default { }`, no export (global functions, also lower-case `update`), `export <declaration>` | the text is run as a strict function body inside an inner function, so a script's own top-level `Time` or `transform` shadows the global; line numbers in errors match the script; a default-exported plain function is not constructed: as in the engine (only a class constructor is made), the top-level functions are the handlers |
-| Awake, OnEnable, Start, FixedUpdate(dt), Update(dt), LateUpdate(dt), OnDisable, OnDestroy | in the engine's order: Awake, OnEnable and Start together the first frame the script can run (an inactive object waits, as `ScriptComponent::Start` / `JavaScriptVM::CallStart`); FixedUpdate at 1/50 s, at most 5 steps a frame; OnEnable / OnDisable when the object or the component is switched; on destroy OnDisable only if still enabled, and nothing for a script that never started (`ScriptComponent::OnDestroy`) |
-| `this.gameObject`, `this.transform`, globals `gameObject`, `transform`, `GetComponent(name)`, `Destroy(obj)` | |
+| `export default class`, `export default { }`, no export (top-level hook functions), `export <declaration>` | the text is run as a strict function body inside an inner function, so a script's own top-level `Okay` or `Vector3` shadows the global; line numbers in errors match the script; a default-exported plain function is not constructed: the top-level functions are the hooks |
+| Hooks `onCreate`, `onSwitchOn`, `onStart`, `onStep(dt)`, `onUpdate(dt)`, `onAfterUpdate(dt)`, `onSwitchOff`, `onRemove` | in the engine's order: onCreate, onSwitchOn and onStart together the first frame the script can run (an object that is off waits); onStep at 1/50 s, at most 5 steps a frame; onSwitchOn / onSwitchOff when the object or the component is switched; on removal onSwitchOff only if still on, and nothing for a script that never started (`ScriptComponent::OnDestroy`) |
+| `Okay.log`, `Okay.warn`, `Okay.error` | into `game.log` and the browser console |
+| `Okay.Time`: `delta`, `stepDelta`, `realDelta`, `sinceStart`, `frame`, `scale`, `setScale` | `delta` inside onStep is the fixed step |
+| `Okay.Objects`: `self`, `find`, `findAny`, `findTagged`, `allTagged`, `nearestTagged`, `create`, `remove`, `exists`, `setOn`, `isOn`, `name`, `setName`, `tag`, `setTag`, `hasTag`, `layer`, `setLayer`, `hasComponent`, `component`, `parent`, `setParent` | an object is a reference or an object's name; the target is the last argument and may be left out (the script's own object) |
+| `Okay.Transform`: every call (`position`, `setPosition`, `moveBy`, `turnBy`, `face`, `moveToward`, `distanceTo`, ...) | rotations are degrees |
+| `Okay.Input`: `keyHeld`, `keyPressed`, `keyReleased` (the engine's key names), `actionHeld` / `Pressed` / `Released`, `actionDirection`, `mousePosition`, `mouseMotion`, `mouseWheel`, `mouseHeld` / `Pressed` / `Released`, `typing` | a tap between two frames is still seen; the arrows also read as W A S D; Space and arrows do not scroll the page |
+| `Okay.Math`: `random`, `randomWhole`, `lerp`, `pi`, `clamp` | |
 | Settings: instance fields, replaced from outside (`fields`, what the Inspector does) | text values read as numbers, booleans, `Vector3(1, 2, 3)` |
-| GameObject: `name`, `tag`, `active`, `transform`, `GetComponent`, `GameObject.Find`, `GameObject.FindWithTag`, `String(obj)` = `GameObject(Name)`, a destroyed object is an error | |
-| Transform: `position`, `localPosition`, `eulerAngles`, `localEulerAngles`, `localScale`, `forward`, `right`, `up`, `gameObject`, `Translate(v or x, y, z)`, `Rotate(v or x, y, z)`, `LookAt(target)` | plus `rotation`, `localRotation`, `parent`, `SetParent`, `TransformPoint` and friends (not in the engine's script table) |
-| Vector3: constructor with or without `new`, `x y z`, `magnitude`, `normalized`, `sqrMagnitude`, `add`, `sub`, `scale`, `div`, `negate`, `equals`, `clone`, `set`, `toString`; `zero one up down right left forward back`, `Distance`, `Dot`, `Cross`, `Lerp`, `MoveTowards` | |
-| Input: `GetKey`, `GetKeyDown`, `GetKeyUp` (the engine's key names), `GetMouseButton(Down/Up)` (0 left, 1 right, 2 middle), `mousePosition`, `GetAxis("Horizontal" / "Vertical")`, `GetButton(Down/Up)` and `GetActionVector` for Move, Look, Jump, Sprint, Crouch, Fire, Aim, Interact, Reload, Inventory, Pause, `DefineAction`, `gamepadConnected`, `touchScreen`, `Rumble` | a tap between two frames is still seen; the arrows also read as W A S D; typing in a text field is not game input; Space and arrows do not scroll the page |
-| Time: `deltaTime`, `fixedDeltaTime`, `timeScale`, `unscaledDeltaTime`, `unscaledTime`, `sessionTime`, `sessionUnscaledTime`, `sessionFrameCount`, `fps`, `paused` | `deltaTime` inside FixedUpdate is the fixed step |
-| Debug: `Log`, `LogWarning`, `LogError`; `console.log` | |
-| Mathf: `PI`, `Abs Sqrt Sin Cos Tan Floor Ceil Round Sign Clamp01 Min Max Pow Atan2 Clamp Lerp MoveTowards` | plus `Deg2Rad`, `Rad2Deg`, `Epsilon` |
+| The other engine's names (`Debug.Log`, `GetComponent`, `Update`, ...) | refused when the script loads, with the line, the column and what to use (`findRemovedNames`, the same list and rules as the engine's `FindRemovedApiUses`) |
+| A misspelled name, or writing to the API | an error naming the nearest real name (`'Okay.Transform.moveBye' ... did you mean 'Okay.Transform.moveBy'?`); the tables are read-only |
 
-Not covered (a script that uses these runs in the engine only): triggers and collisions (`OnTriggerEnter` and the
-rest: okay.js has no physics), Rigidbody and every other engine component (`GetComponent("Light").intensity` works
-only for okay.js's own Camera, Light, MeshRenderer and SpriteRenderer, whose fields are named like the engine's but
-not all of them exist), the generated binding layer, events with arguments (`OnSequenceEvent`), the Time pause stack
-(`PushPause`, `HitStop`, `SlowMotion`), `Input.Gesture`, `swipeDirection`, `pinchScale`, the per-player action calls
-(`PlayerActionValue` and the rest; okay.js has one player), Audio, SaveGame, Localization, Navigation, UI, Story,
-Splines, Animation. The engine's instruction budget and memory limit do not exist in a page (the browser's own
-limits apply), and okay.js has no sandbox: a script in a page can reach `window`, `fetch` and the DOM, which the
-engine forbids. Error texts are the browser's, not okay::js's.
+Not covered (a script that uses these runs in the engine only; the call is an error that says it needs the engine):
+`Okay.Physics`, `Okay.Audio`, `Okay.Animation`, `Okay.UI`, `Okay.Camera`, `Okay.Net`, `Okay.Timer`, `Okay.Events`,
+`Okay.Store`, `Okay.Scripts`, `Okay.Scenes`, `Okay.Save`, `Okay.Inventory`, `Okay.Objects.fromPrefab` / `copy` /
+`removeAfter` / `addComponent` / `keepAcrossLoads`, `Okay.Input.actionValue` and the gamepad calls, `Okay.Time.hitStop`,
+and the hit, overlap and pointer hooks (okay.js has no physics). The engine's instruction budget and memory limit do not
+exist in a page (the browser's own limits apply), and okay.js has no sandbox: a script in a page can reach `window`,
+`fetch` and the DOM, which the engine forbids. Error texts of the language itself are the browser's.
 
-## Web-only additions
-
-`Input.GetTouch(i)` / `touchCount` (fingers with phases), `mouseDelta`, `mouseScrollDelta`, `GetGamepadButton`,
-`GetGamepadAxis`; `GameObject.layer` with `Camera.cullingMask`; the script global `okay` (the whole library).
+The library side (for the page's own code, not game scripts) keeps its classes: `Game`, `Scene`, `GameObject`,
+`Transform`, `Input` (`GetKey`, `GetTouch`, `touchCount`, `GetGamepadButton`, `GetGamepadAxis`, ...), `Camera`
+with `cullingMask`, the renderer. A script class handed over directly (`game.AddScript(obj, class { onUpdate() {} })`)
+is page code: it uses the page's own objects.
 
 ## Tests
 
 - `okayjs_unit` (`node --test tests/okayjs/test_okayjs_math.mjs tests/okayjs/test_okayjs_script.mjs`, plain Node):
   plus `test_okayjs_renderer.mjs` (the renderer against a fake WebGL context: no texture is made while a picture loads):
   the maths against hand-worked values and against a second way of computing the same thing, mesh winding, the scene
-  graph, the game loop, input from synthetic events and a fake Gamepad API pad, and the engine test's game scripts
-  (`tests/test_js_script.cpp` cases 1, 2, 3, 5 and 6 on `claude/javascript-1`).
+  graph, the game loop, input from synthetic events and a fake Gamepad API pad, the game scripts in
+  `tests/javascript/game_scripts/` on the OkayEngine API, the refused names with line and column, and the API's
+  read-only tables and "did you mean" errors.
 - `okayjs_browser` (`tests/okayjs/test_okayjs_browser.js`, headless Chromium through Playwright; ctest skips it with
   77 when Playwright is not there; the CI web job runs it): the lit cube's pixels, the floor, the background, the
   sprite, Space reaching the script, resize, pixel ratio 2, WebGL 1 asked for and as the fallback, the script-API page.
@@ -105,7 +107,7 @@ engine forbids. Error texts are the browser's, not okay::js's.
 Point and spot lights, shadows, a scene file reader (the engine's `.okayscene`, so an exported scene opens in
 okay.js), glTF or OBJ meshes, text, audio, physics, picking (`ScreenPointToRay`), instancing and batching, frustum
 culling, sorting of see-through meshes inside one object, sRGB-correct colour (colours are used as they are),
-an npm-style package or a minified single file, and checking script parity automatically against part 1 once it is
-merged (today the shared script text is copied from `tests/test_js_script.cpp`, which is on `claude/javascript-1`).
+an npm-style package or a minified single file, the API areas listed under "Not covered", and checking script parity
+automatically against the engine's `tests/okay_api_script_cases.hpp`.
 Unverified: Firefox, Safari, phones, real touch screens and real gamepads (only headless Chromium with SwiftShader
 and a fake Gamepad API pad were run).

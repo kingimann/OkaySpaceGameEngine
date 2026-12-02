@@ -1,0 +1,2 @@
+panic: index out of bounds (index 4, length 4)
+  at panic/in_a_called_function.okay:4:13

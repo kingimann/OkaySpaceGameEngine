@@ -14,7 +14,20 @@ namespace okaycodegen {
 // globals) and the places still to fill in (fixes). The target's instruction selection fills
 // the code (x64/select.hpp), layoutData the data; an object writer (obj/elf.hpp) turns it into a
 // file. Moved here from okay-cc's elf.cpp (OkayCodegen stage 1).
-enum class FixKind { Rel32, Plt32, Pc32, Abs64 };
+// x86-64: a 32-bit relative jump or call (Rel32 inside the image, Plt32 to a symbol), a 32-bit
+// rip-relative operand (Pc32), a 64-bit address (Abs64). AArch64 (arm64/encode.hpp; `at` is the
+// instruction's offset): A64Jump26 a B to a label of the image (filled in locally), A64Call26 a BL to
+// a symbol, A64Branch19 a B.cond or CBZ/CBNZ to a label of the image, A64AdrpHi21 an ADRP of a
+// symbol's page, A64AddLo12 an ADD of the symbol's offset in its page, A64Ldst8/16/32/64 a load or
+// store through that offset (scaled by the access size). Abs64 is shared.
+enum class FixKind {
+    Rel32, Plt32, Pc32, Abs64,
+    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64
+};
+
+// The machine an Image holds code for; the ELF writers (obj/elf.hpp) set e_machine and the
+// relocation types from it.
+enum class Arch { X64, Arm64 };
 
 struct Fix {
     FixKind kind;
@@ -23,6 +36,8 @@ struct Fix {
 };
 
 struct Image {
+    Arch arch = Arch::X64;
+    std::size_t dataAlign = 1;  // layoutData starts the read-only and the writable data at a multiple of this
     std::vector<unsigned char> bytes;
     std::map<std::string, std::size_t> labels;
     std::vector<Fix> fixes;
@@ -62,6 +77,45 @@ inline void u64(Image& im, std::uint64_t v) {
 }
 
 inline void i32(Image& im, std::int32_t v) { u32(im, static_cast<std::uint32_t>(v)); }
+
+// The symbol of a function whose code was just appended to im.bytes, starting at `start`. (The
+// x86-64 selector writes the same fields out by hand at the end of selectFunction; it can call this.)
+inline void addFunctionSymbol(Image& im, const Function& f, std::size_t start) {
+    im.pubs.push_back(Image::Pub{f.name, start, 1, static_cast<int>(im.bytes.size() - start), true, !f.localSym, f.weakSym});
+}
+
+// The label of block `block` of function `func`: every target names its blocks the same way.
+inline std::string blockLabel(const std::string& func, const std::string& block) { return func + "_" + block; }
+
+// Local, Lea, LeaSym, Load, Store, GLoad and GStore: the instructions a selector turns into memory accesses.
+inline bool isMemoryOp(Inst::Op op) {
+    return op == Inst::Op::Local || op == Inst::Op::Lea || op == Inst::Op::LeaSym || op == Inst::Op::Load ||
+           op == Inst::Op::Store || op == Inst::Op::GLoad || op == Inst::Op::GStore;
+}
+
+// The walk every target's instruction selection makes over a function's code: each block's label is set at its first
+// byte, then each instruction goes to `mem(in, localOffset)` if it is a memory instruction (a Local gets the next of
+// `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists. Ends by
+// setting the label "<function>_epilogue" where the target then writes its return sequence.
+template <class Homes, class Mem, class Other>
+void selectBlocks(Image& im, const Function& f, const std::vector<int>& localOff, const Homes& homes, Mem mem, Other other) {
+    std::size_t localIndex = 0;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        const Block& b = f.blocks[bi];
+        im.labels[blockLabel(f.name, b.name)] = im.bytes.size();
+        for (std::size_t ii = 0; ii < b.code.size(); ++ii) {
+            const Inst& in = b.code[ii];
+            if (isMemoryOp(in.op)) {
+                int off = 0;
+                if (in.op == Inst::Op::Local) off = localOff[localIndex++];
+                mem(in, off);
+            } else {
+                other(in, homes.spill[bi][ii], homes.reload[bi][ii]);
+            }
+        }
+    }
+    im.labels[f.name + "_epilogue"] = im.bytes.size();
+}
 
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);

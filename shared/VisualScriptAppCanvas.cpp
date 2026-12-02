@@ -882,25 +882,28 @@ void VisualScriptApp::Impl::buildPaletteAll() {
     const std::size_t key = vsed::Registry().size() * 1000003u + (act ? act->size() : 0) * 1009u + (cnd ? cnd->size() : 0) * 17u + (std::size_t)modOn +
                             (std::size_t)vsed::VsRegistryRevision() * 7919u;   // a custom node added, changed or gone
     if (key == palAllFor) return;
-    palAllFor = key;
+    // The blocks come from the block library (VsLibraryJob: one block per step, with a loading bar). In a frame it is built over
+    // frames and the list shows what is built so far; asked from outside a frame (the API, tests) it is finished now.
+    if (!libJob || libJobFor != key) { libJob.reset(new vsed::VsLibraryJob()); libJobFor = key; libStarted = std::chrono::steady_clock::now(); }
+    if (!inFrame) libJob->Finish();
+    fillPaletteFromLibrary(key);
+}
+
+void VisualScriptApp::Impl::fillPaletteFromLibrary(std::size_t key) {
+    const auto* act = vsed::StepCatalog ? vsed::StepCatalog(false) : nullptr;
+    const auto* cnd = vsed::StepCatalog ? vsed::StepCatalog(true) : nullptr;
+    if (!libJob) return;
+    if (libJob->Done()) palAllFor = key;   // made: not again until the registry or the steps change
     palAll.clear();
-    for (const vsed::VsDef& d : vsed::Registry()) {
-        if (!d.type || okay::vs::VsNodeSuppressed(d.type) || vsed::VsPaletteHidden(d)) continue;
-        if (std::strcmp(d.type, "Action") == 0 || std::strcmp(d.type, "Condition") == 0) continue;   // their steps are rows of their own
+    palBuiltFor = "\x01";   // the rows are made again from what the library has now
+    for (const vsed::VsLibraryRow& lr : libJob->Rows()) {
+        if (std::strcmp(lr.def->type, "Action") == 0 || std::strcmp(lr.def->type, "Condition") == 0) continue;   // their steps are rows of their own
         PalRow r;
-        r.def = &d; r.title = d.title ? d.title : d.type;
-        const char* help = vsed::VsNodeHelp(d.type);
-        r.help = help ? help : "";
-        const okay::vs::VsApiEntry* api = okay::vs::VsApiFind(d.type);
-        const vsed::VsPlace place = api ? vsed::VsPlaceForApi(api->apiType.c_str(), api->member.c_str()) : vsed::VsPlaceForNode(d.type);
-        r.place = place.category ? place.category : "";
-        r.catIndex = vsed::VsPaletteCategoryIndex(place.category);
-        r.browse = place.browse;
-        r.key = vsed::VsPaletteNodeKey(d.type);
-        r.keywords = vsed::VsPaletteKeywords(d);
-        r.level = d.level;
+        r.def = lr.def; r.title = lr.title; r.help = lr.help; r.place = lr.place; r.catIndex = lr.catIndex; r.browse = lr.browse;
+        r.key = lr.key; r.keywords = lr.keywords; r.level = lr.level;
         palAll.push_back(std::move(r));
     }
+    if (!libJob->Done()) return;   // the Actions steps join once the blocks are all there
     for (int pass = 0; pass < 2; ++pass) {
         const bool cond = pass == 1;
         const vsed::VsDef* sd = vsed::FindDef(cond ? "Condition" : "Action");

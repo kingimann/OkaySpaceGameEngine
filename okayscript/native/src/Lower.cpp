@@ -2,6 +2,10 @@
 // OkayCodegen's (ir/ir.hpp, x64/select.cpp): values are 64-bit, Load/Store/Mov carry a byte width and a zero-extend
 // flag, Div/Mod/compares an unsigned flag, Shr an arithmetic flag, Local makes stack space, Call puts integer
 // arguments in order (the target places them) and `syscall` is the Linux system call. Our own code.
+//
+// Run-time checks (design note 3.2): each one is a compare and a branch to a block that calls std.core's PanicSite
+// with a pointer to the check's record (message, file, line, column, kind), then ends. The records are read-only data
+// the compiler writes (SitePool).
 #include "Lower.hpp"
 
 #include <map>
@@ -38,6 +42,9 @@ std::int64_t Norm(__int128 v, const Type* t) {
 int Width(const Type* t) { return t->kind == Type::Kind::Int ? t->size : t->kind == Type::Kind::Bool ? 1 : 8; }
 bool Unsigned(const Type* t) { return !(t->kind == Type::Kind::Int && t->isSigned); }
 
+// The smallest value of a signed integer type, as its register holds it.
+std::int64_t MinOf(const Type* t) { return Norm(-(static_cast<__int128>(1) << (t->size * 8 - 1)), t); }
+
 // The text of str literals, one read-only global per distinct text.
 struct StrPool {
     std::map<std::string, std::string> names;
@@ -55,9 +62,48 @@ struct StrPool {
     }
 };
 
+// The records of run-time check sites (see core.okay, PanicSite): 7 eight-byte words, one read-only global each.
+struct SitePool {
+    std::map<std::string, std::string> names;
+    struct Entry {
+        std::string symbol, message, file, module;
+        int line = 0, col = 0, kind = 0;
+    };
+    std::vector<Entry> order;
+    std::string Get(int kind, const std::string& message, const std::string& file, int line, int col,
+                    const std::string& module) {
+        std::string key = std::to_string(kind) + "|" + message + "|" + file + "|" + std::to_string(line) + "|" +
+                          std::to_string(col);
+        auto it = names.find(key);
+        if (it != names.end()) return it->second;
+        std::string n = ".site." + std::to_string(order.size());
+        names[key] = n;
+        Entry e;
+        e.symbol = n;
+        e.message = message;
+        e.file = file;
+        e.module = module;
+        e.line = line;
+        e.col = col;
+        e.kind = kind;
+        order.push_back(std::move(e));
+        return n;
+    }
+};
+
+void PutWord(std::vector<unsigned char>& bytes, std::size_t at, std::uint64_t v) {
+    for (int k = 0; k < 8; ++k) bytes[at + static_cast<std::size_t>(k)] = static_cast<unsigned char>((v >> (8 * k)) & 0xff);
+}
+
+struct LoopLabels {
+    std::string breakTo;
+    std::string continueTo;  // empty for a switch: `continue` goes on to the loop around it
+};
+
 class FnLower {
 public:
-    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs) : P(p), F(fi), strs_(strs) {}
+    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, const LowerOptions& opt)
+        : P(p), F(fi), strs_(strs), sites_(sites), opt_(opt) {}
 
     Function Run() {
         f_.name = F.symbol;
@@ -98,6 +144,8 @@ private:
     const Program& P;
     const FuncInfo& F;
     StrPool& strs_;
+    SitePool& sites_;
+    const LowerOptions& opt_;
     Function f_;
     int next_ = 0;
     int labels_ = 0;
@@ -105,6 +153,7 @@ private:
     SrcPos pos_;
     std::vector<int> varReg_;
     std::vector<char> varMem_;
+    std::vector<LoopLabels> loops_;
 
     // ---- emitting
     int NewReg() { return next_++; }
@@ -196,7 +245,20 @@ private:
         in.a = I(size < 8 ? 8 : size);
         return Emit(in).dst;
     }
+    int SymAddr(const std::string& symbol) {
+        Inst in;
+        in.op = Op::LeaSym;
+        in.dst = NewReg();
+        in.func = symbol;
+        return Emit(in).dst;
+    }
     Operand Plus(Operand base, int off) { return off == 0 ? base : R(Bin(Op::Add, base, I(off))); }
+    // index * size, as an operand
+    Operand Scaled(Operand i, int size) {
+        if (size == 1) return i;
+        if (i.kind == Operand::Kind::Imm) return I(i.imm * size);
+        return R(Bin(Op::Mul, i, I(size)));
+    }
     // Cut a result back to its type's width (two's complement wrapping).
     Operand Fit(int r, const Type* t) {
         if (t->kind == Type::Kind::Int && t->size < 8) return R(Mov(R(r), t->size, !t->isSigned));
@@ -206,17 +268,81 @@ private:
         if (t->IsAggregate()) return addr;
         return R(Load(addr, Width(t), Unsigned(t)));
     }
-    void Copy(Operand dst, Operand src, int size) {
-        for (int off = 0; off < size;) {
+    // Up to 64 bytes are handled by straight-line code; more by a loop of 8-byte words. Copy and ZeroFill share the
+    // walk: `word(offset)` runs once per 8-byte word inside an IR loop (offset is the byte offset as an operand), then
+    // `piece(offset, bytes)` once per 8, 4, 2 or 1-byte piece of what is left.
+    template <class Word, class Piece> void ByWords(int size, Word word, Piece piece) {
+        int done = 0;
+        if (size > 64) {
+            int words = size / 8;
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            Branch(R(Bin(Op::Clt, R(i), I(words), true)), body, end);
+            StartBlock(body);
+            word(R(Bin(Op::Mul, R(i), I(8))));
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cond);
+            StartBlock(end);
+            done = words * 8;
+        }
+        for (int off = done; off < size;) {
             int chunk = size - off >= 8 ? 8 : size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
-            int r = Load(Plus(src, off), chunk, true);
-            Store(Plus(dst, off), R(r), chunk);
+            piece(off, chunk);
             off += chunk;
         }
+    }
+    void Copy(Operand dst, Operand src, int size) {
+        ByWords(size,
+                [&](Operand off) {
+                    int v = Load(R(Bin(Op::Add, src, off)), 8, true);
+                    Store(R(Bin(Op::Add, dst, off)), R(v), 8);
+                },
+                [&](int off, int chunk) {
+                    int r = Load(Plus(src, off), chunk, true);
+                    Store(Plus(dst, off), R(r), chunk);
+                });
+    }
+    void ZeroFill(Operand dst, int size) {
+        ByWords(size, [&](Operand off) { Store(R(Bin(Op::Add, dst, off)), I(0), 8); },
+                [&](int off, int chunk) { Store(Plus(dst, off), I(0), chunk); });
     }
     void StoreValue(Operand addr, Operand v, const Type* t) {
         if (t->IsAggregate()) Copy(addr, v, t->size);
         else Store(addr, v, Width(t));
+    }
+
+    // ---- run-time checks
+    // If `bad` is not zero, end the program through PanicSite. `kind` is core.okay's (what follows the message and
+    // which numbers print as unsigned); a, b, c are the numbers it shows. The record points at the current position.
+    void PanicIf(Operand bad, int kind, const std::string& message, Operand a = I(0), Operand b = I(0),
+                 Operand c = I(0)) {
+        std::string failL = NewLabel(), okL = NewLabel();
+        Branch(bad, failL, okL);
+        StartBlock(failL);
+        std::string site = sites_.Get(kind, message, P.files[static_cast<std::size_t>(F.file)]->path, pos_.line, pos_.col,
+                                      F.module);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.panicFn)].symbol;
+        in.args.push_back(R(SymAddr(site)));
+        in.args.push_back(a);
+        in.args.push_back(b);
+        in.args.push_back(c);
+        Emit(in);
+        Ret(I(0), 8, false);  // PanicSite does not return
+        StartBlock(okL);
+    }
+    static bool IsImm(Operand o) { return o.kind == Operand::Kind::Imm; }
+
+    // `index` is below `length`, or the program panics. A constant index into a known length was checked by the
+    // checker.
+    void BoundsCheck(Operand index, Operand length, const Type* indexType) {
+        if (IsImm(index) && IsImm(length) && index.imm >= 0 && index.imm < length.imm) return;
+        int bad = Bin(Op::Cge, index, length, true);
+        PanicIf(R(bad), 1 | (Unsigned(indexType) ? 16 : 0), "index out of bounds", index, length);
     }
 
     // ---- statements
@@ -224,22 +350,47 @@ private:
         for (const auto& s : block.body) Statement(*s);
     }
 
+    // Where a variable lives: a register, or stack memory for aggregates and variables whose address is taken.
+    void AllocVar(std::size_t v) {
+        const Type* t = F.vars[v].type;
+        if (t->IsAggregate()) {
+            varMem_[v] = 1;
+            varReg_[v] = Local(t->size);
+        } else if (F.vars[v].addrTaken) {
+            varMem_[v] = 1;
+            varReg_[v] = Local(8);
+        } else {
+            varReg_[v] = NewReg();
+        }
+    }
+    // `value`: the number, or the address of the aggregate.
+    void SetVar(std::size_t v, Operand value) {
+        const Type* t = F.vars[v].type;
+        if (t->IsAggregate()) Copy(R(varReg_[v]), value, t->size);
+        else if (varMem_[v]) Store(R(varReg_[v]), value, Width(t));
+        else MovTo(varReg_[v], value);
+    }
+
     void Statement(const Stmt& s) {
         pos_ = SrcPos{F.file, s.line, s.col};
         switch (s.kind) {
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
+        case StmtKind::Const: return;  // known while compiling: its uses are numbers already
         case StmtKind::VarDecl: {
             std::size_t v = static_cast<std::size_t>(s.var);
             const Type* t = F.vars[v].type;
             if (t->IsAggregate()) {
                 varMem_[v] = 1;
                 ExprKind k = s.expr ? s.expr->kind : ExprKind::Name;
-                if (k == ExprKind::StructLit || k == ExprKind::Call || k == ExprKind::Str) {
-                    varReg_[v] = Value(*s.expr).reg;  // a fresh value: it becomes the variable
+                bool fresh = s.expr && (s.expr->toSlice || k == ExprKind::StructLit || k == ExprKind::Call ||
+                                        k == ExprKind::Str || k == ExprKind::ArrayLit || k == ExprKind::Slice);
+                if (fresh) {
+                    varReg_[v] = Value(*s.expr).reg;  // a new value: it becomes the variable
                 } else {
                     varReg_[v] = Local(t->size);
                     if (s.expr) Copy(R(varReg_[v]), Value(*s.expr), t->size);
+                    else if (t->kind == Type::Kind::Array) ZeroFill(R(varReg_[v]), t->size);
                 }
             } else if (F.vars[v].addrTaken) {
                 varMem_[v] = 1;
@@ -256,14 +407,14 @@ private:
             const Expr& target = *s.target;
             const Type* t = target.ty;
             std::string op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op == "=" ? "" : s.op.substr(0, 1);
-            bool inReg = target.kind == ExprKind::Name && !varMem_[static_cast<std::size_t>(target.var)];
+            bool inReg = target.kind == ExprKind::Name && target.global < 0 && !varMem_[static_cast<std::size_t>(target.var)];
             if (inReg) {
                 int reg = varReg_[static_cast<std::size_t>(target.var)];
                 if (op.empty()) {
                     MovTo(reg, Value(*s.expr));
                 } else {
                     Operand rhs = s.kind == StmtKind::IncDec ? I(1) : Value(*s.expr);
-                    MovTo(reg, Arith(op, R(reg), rhs, t));
+                    MovTo(reg, Arith(op, R(reg), rhs, t, s.opLine, s.opCol));
                 }
                 return;
             }
@@ -274,7 +425,7 @@ private:
             }
             Operand old = R(Load(addr, Width(t), Unsigned(t)));
             Operand rhs = s.kind == StmtKind::IncDec ? I(1) : Value(*s.expr);
-            Store(addr, Arith(op, old, rhs, t), Width(t));
+            Store(addr, Arith(op, old, rhs, t, s.opLine, s.opCol), Width(t));
             return;
         }
         case StmtKind::ExprStmt: Value(*s.expr); return;
@@ -300,8 +451,105 @@ private:
             pos_ = SrcPos{F.file, s.line, s.col};
             Branch(Value(*s.expr), body, end);
             StartBlock(body);
+            loops_.push_back(LoopLabels{end, cond});
             Statement(*s.loop);
+            loops_.pop_back();
             Jump(cond);
+            StartBlock(end);
+            return;
+        }
+        case StmtKind::For: {
+            if (s.init) Statement(*s.init);
+            std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            pos_ = SrcPos{F.file, s.line, s.col};
+            if (s.expr) Branch(Value(*s.expr), body, end);
+            else Jump(body);
+            StartBlock(body);
+            loops_.push_back(LoopLabels{end, step});
+            Statement(*s.loop);
+            loops_.pop_back();
+            Jump(step);
+            StartBlock(step);
+            if (s.step) Statement(*s.step);
+            Jump(cond);
+            StartBlock(end);
+            return;
+        }
+        case StmtKind::ForEach: {
+            const Type* ct = s.expr->ty;
+            Operand coll = Value(*s.expr);
+            Operand base = coll, len = I(ct->count);
+            if (ct->kind == Type::Kind::Slice) {
+                base = R(Load(coll, 8, true));
+                len = R(Load(Plus(coll, 8), 8, true));
+            }
+            int idx = NewReg();
+            MovTo(idx, I(0));
+            std::size_t item = static_cast<std::size_t>(s.var);
+            AllocVar(item);
+            if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
+            std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            pos_ = SrcPos{F.file, s.line, s.col};
+            Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
+            StartBlock(body);
+            Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
+            SetVar(item, LoadOrAddress(at, ct->elem));
+            if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+            loops_.push_back(LoopLabels{end, step});
+            Statement(*s.loop);
+            loops_.pop_back();
+            Jump(step);
+            StartBlock(step);
+            MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
+            Jump(cond);
+            StartBlock(end);
+            return;
+        }
+        case StmtKind::Break:
+        case StmtKind::Continue: {
+            std::string to;
+            for (std::size_t i = loops_.size(); i-- > 0;) {
+                if (s.kind == StmtKind::Break) {
+                    to = loops_[i].breakTo;
+                    break;
+                }
+                if (!loops_[i].continueTo.empty()) {
+                    to = loops_[i].continueTo;
+                    break;
+                }
+            }
+            Jump(to);
+            StartBlock(NewLabel());  // anything after it is never run
+            return;
+        }
+        case StmtKind::Switch: {
+            Operand v = Value(*s.expr);
+            int sv = Mov(v, 8, false);
+            std::string end = NewLabel(), deflt = end;
+            std::vector<std::string> labels;
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                labels.push_back(NewLabel());
+                if (s.caseValues[i].empty()) deflt = labels[i];
+            }
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                for (const auto& val : s.caseValues[i]) {
+                    std::string next = NewLabel();
+                    Branch(R(Bin(Op::Ceq, R(sv), I(Norm(val->value, s.expr->ty)))), labels[i], next);
+                    StartBlock(next);
+                }
+            }
+            Jump(deflt);
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                StartBlock(labels[i]);
+                loops_.push_back(LoopLabels{end, ""});
+                Statement(*s.body[i]);
+                loops_.pop_back();
+                Jump(end);
+            }
             StartBlock(end);
             return;
         }
@@ -321,46 +569,132 @@ private:
         }
     }
 
-    // a op b for integers (cut to t's width), or a pointer moved by b elements.
-    Operand Arith(const std::string& op, Operand a, Operand b, const Type* t) {
+    // a op b for integers (cut to t's width), or a pointer moved by b elements. `line`, `col`: where the operator is,
+    // for the panic message.
+    Operand Arith(const std::string& op, Operand a, Operand b, const Type* t, int line, int col) {
         if (t->kind == Type::Kind::Ptr) {
-            int size = t->elem->size;
-            Operand scaled = size == 1 ? b
-                           : b.kind == Operand::Kind::Imm ? I(b.imm * size)
-                                                           : R(Bin(Op::Mul, b, I(size)));
+            Operand scaled = Scaled(b, t->elem->size);
             return R(Bin(op == "+" ? Op::Add : Op::Sub, a, scaled));
         }
         bool uns = !t->isSigned;
-        if (op == "+") return Fit(Bin(Op::Add, a, b), t);
-        if (op == "-") return Fit(Bin(Op::Sub, a, b), t);
-        if (op == "*") return Fit(Bin(Op::Mul, a, b), t);
-        if (op == "/") return Fit(Bin(Op::Div, a, b, uns), t);
-        if (op == "%") return R(Bin(Op::Mod, a, b, uns));
+        pos_ = SrcPos{F.file, line, col};
+        if (op == "+" || op == "-" || op == "*") return Checked(op, a, b, t);
+        if (op == "/" || op == "%") {
+            DivisionChecks(op, a, b, t);
+            if (op == "/") return Fit(Bin(Op::Div, a, b, uns), t);
+            return R(Bin(Op::Mod, a, b, uns));
+        }
         if (op == "&") return R(Bin(Op::And, a, b));
         if (op == "|") return R(Bin(Op::Or, a, b));
         if (op == "^") return R(Bin(Op::Xor, a, b));
+        // << >>: a count of the width or more panics (a constant count was refused by the checker)
+        if (!IsImm(b)) {
+            int bad = Bin(Op::Cge, b, I(t->size * 8), true);
+            PanicIf(R(bad), 5, "shift past the width of " + t->name, b);
+        }
         if (op == "<<") return Fit(Bin(Op::Shl, a, b), t);
         return R(Bin(Op::Shr, a, b, false, !uns));  // >>: arithmetic for signed values, logical for unsigned
     }
 
+    // + - * with the overflow panic of a debug build.
+    Operand Checked(const std::string& op, Operand a, Operand b, const Type* t) {
+        Op irop = op == "+" ? Op::Add : op == "-" ? Op::Sub : Op::Mul;
+        int r = Bin(irop, a, b);
+        if (!opt_.overflowChecks) return Fit(r, t);
+        std::string msg = "integer overflow in " + t->name + " " +
+                          (op == "+" ? "addition" : op == "-" ? "subtraction" : "multiplication");
+        bool uns = !t->isSigned;
+        if (t->size < 8) {
+            // Both operands are in range, so the 64-bit result is exact: it fits when cutting it back changes nothing.
+            int fit = Mov(R(r), t->size, uns);
+            PanicIf(R(Bin(Op::Cne, R(fit), R(r))), 0, msg);
+            return R(r);
+        }
+        if (op == "*") {
+            MulCheck(a, b, r, uns, msg);
+            return R(r);
+        }
+        if (uns) {
+            int bad = op == "+" ? Bin(Op::Clt, R(r), a, true) : Bin(Op::Clt, a, b, true);
+            PanicIf(R(bad), 0, msg);
+        } else if (op == "+") {  // both operands have the sign the result lacks
+            int x = Bin(Op::Xor, a, R(r)), y = Bin(Op::Xor, b, R(r));
+            PanicIf(R(Bin(Op::Clt, R(Bin(Op::And, R(x), R(y))), I(0))), 0, msg);
+        } else {  // the operands differ in sign and the result's sign is not a's
+            int x = Bin(Op::Xor, a, b), y = Bin(Op::Xor, a, R(r));
+            PanicIf(R(Bin(Op::Clt, R(Bin(Op::And, R(x), R(y))), I(0))), 0, msg);
+        }
+        return R(r);
+    }
+
+    // 64-bit a * b = r overflowed? Operands that both fit in 32 bits cannot overflow; otherwise a != 0 and
+    // r / a != b says so (a == -1 is checked by hand: -1 * the smallest value, and dividing by -1 would trap).
+    void MulCheck(Operand a, Operand b, int r, bool uns, const std::string& msg) {
+        std::string slow = NewLabel(), nonzero = NewLabel(), done = NewLabel();
+        if (uns) {
+            Branch(R(Bin(Op::Ceq, a, I(0))), done, nonzero);
+            StartBlock(nonzero);
+            int q = Bin(Op::Div, R(r), a, true);
+            PanicIf(R(Bin(Op::Cne, R(q), b)), 0, msg);
+            Jump(done);
+            StartBlock(done);
+            return;
+        }
+        int fa = Mov(a, 4, false), fb = Mov(b, 4, false);
+        int wide = Bin(Op::Or, R(Bin(Op::Cne, R(fa), a)), R(Bin(Op::Cne, R(fb), b)));
+        Branch(R(wide), slow, done);
+        StartBlock(slow);
+        std::string minus1 = NewLabel(), general = NewLabel();
+        Branch(R(Bin(Op::Ceq, a, I(0))), done, nonzero);
+        StartBlock(nonzero);
+        Branch(R(Bin(Op::Ceq, a, I(-1))), minus1, general);
+        StartBlock(minus1);
+        PanicIf(R(Bin(Op::Ceq, b, I(INT64_MIN))), 0, msg);
+        Jump(done);
+        StartBlock(general);
+        int q = Bin(Op::Div, R(r), a, false);
+        PanicIf(R(Bin(Op::Cne, R(q), b)), 0, msg);
+        Jump(done);
+        StartBlock(done);
+    }
+
+    // Division and remainder: a zero divisor panics; so does the smallest signed value divided by -1 (the answer does
+    // not fit, and the CPU would trap).
+    void DivisionChecks(const std::string& op, Operand a, Operand b, const Type* t) {
+        bool div = op == "/";
+        if (!(IsImm(b) && b.imm != 0))
+            PanicIf(R(Bin(Op::Ceq, b, I(0))), 0, div ? "division by zero" : "remainder by zero");
+        if (t->isSigned && !(IsImm(b) && b.imm != -1) && !(IsImm(a) && a.imm != MinOf(t))) {
+            int both = Bin(Op::And, R(Bin(Op::Ceq, b, I(-1))), R(Bin(Op::Ceq, a, I(MinOf(t)))));
+            PanicIf(R(both), 0, "integer overflow in " + t->name + (div ? " division" : " remainder"));
+        }
+    }
+
     // ---- expressions
+    // The value of an expression: a number, or for structs, arrays, str and slices the address of the bytes. An array
+    // used where a slice is wanted (the checker marks it) becomes a slice looking at the array.
     Operand Value(const Expr& e) {
+        Operand v = ValueOf(e);
+        if (!e.toSlice) return v;
+        int tmp = Local(16);
+        Store(R(tmp), v, 8);
+        Store(Plus(R(tmp), 8), I(e.ty->count), 8);
+        return R(tmp);
+    }
+
+    Operand ValueOf(const Expr& e) {
         pos_ = SrcPos{F.file, e.line, e.col};
         if (e.isConst) return I(Norm(e.value, e.ty));
         switch (e.kind) {
         case ExprKind::Str: {
             int tmp = Local(16);
-            int bytes = NewReg();
-            Inst in;
-            in.op = Op::LeaSym;
-            in.dst = bytes;
-            in.func = strs_.Get(e.text, F.module);
-            Emit(in);
+            int bytes = SymAddr(strs_.Get(e.text, F.module));
             Store(R(tmp), R(bytes), 8);
             Store(Plus(R(tmp), 8), I(static_cast<std::int64_t>(e.text.size())), 8);
             return R(tmp);
         }
         case ExprKind::Name: {
+            if (e.global >= 0) return LoadOrAddress(Address(e), e.ty);
             std::size_t v = static_cast<std::size_t>(e.var);
             const Type* t = F.vars[v].type;
             if (t->IsAggregate() || !varMem_[v]) return R(varReg_[v]);
@@ -368,7 +702,13 @@ private:
         }
         case ExprKind::Unary: {
             const Expr& k = *e.kids[0];
-            if (e.op == "-") return Fit(Bin(Op::Sub, I(0), Value(k)), e.ty);
+            if (e.op == "-") {
+                Operand x = Value(k);
+                pos_ = SrcPos{F.file, e.line, e.col};
+                if (opt_.overflowChecks)
+                    PanicIf(R(Bin(Op::Ceq, x, I(MinOf(e.ty)))), 0, "integer overflow in " + e.ty->name + " negation");
+                return Fit(Bin(Op::Sub, I(0), x), e.ty);
+            }
             if (e.op == "!") return R(Bin(Op::Xor, Value(k), I(1)));
             if (e.op == "*") return LoadOrAddress(Value(k), e.ty);
             return Address(k);
@@ -376,7 +716,22 @@ private:
         case ExprKind::Binary: return Binary(e);
         case ExprKind::Call: return Call(e);
         case ExprKind::Field:
+            if (e.isLength) {  // a slice's length: its second word (an array's is a constant)
+                Operand sl = Value(*e.kids[0]);
+                return R(Load(Plus(sl, 8), 8, true));
+            }
+            return LoadOrAddress(Address(e), e.ty);
         case ExprKind::Index: return LoadOrAddress(Address(e), e.ty);
+        case ExprKind::Slice: return SliceValue(e);
+        case ExprKind::ArrayLit: {
+            int tmp = Local(e.ty->size);
+            const Type* et = e.ty->elem;
+            for (std::size_t i = 0; i < e.kids.size(); ++i) {
+                Operand v = Value(*e.kids[i]);
+                StoreValue(Plus(R(tmp), static_cast<int>(i) * et->size), v, et);
+            }
+            return R(tmp);
+        }
         case ExprKind::Cast: {
             Operand v = Value(*e.kids[0]);
             const Type* to = e.ty;
@@ -399,11 +754,37 @@ private:
         }
     }
 
+    // a[lo..hi]: a new slice of the same memory, after checking hi <= length and lo <= hi.
+    Operand SliceValue(const Expr& e) {
+        const Expr& b = *e.kids[0];
+        const Type* bt = b.ty;
+        Operand coll = Value(b);
+        Operand ptr = coll, len = I(bt->count);
+        if (bt->kind == Type::Kind::Slice) {
+            ptr = R(Load(coll, 8, true));
+            len = R(Load(Plus(coll, 8), 8, true));
+        }
+        Operand lo = e.kids[1] ? Value(*e.kids[1]) : I(0);
+        Operand hi = e.kids[2] ? Value(*e.kids[2]) : len;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        int flags = (!e.kids[1] || Unsigned(e.kids[1]->ty) ? 16 : 0) | (!e.kids[2] || Unsigned(e.kids[2]->ty) ? 32 : 0);
+        if (e.kids[2] && !(IsImm(hi) && IsImm(len) && hi.imm <= len.imm))
+            PanicIf(R(Bin(Op::Cgt, hi, len, true)), 2 | flags, "slice range out of bounds", lo, hi, len);
+        if (e.kids[1] && !(IsImm(lo) && lo.imm == 0))
+            PanicIf(R(Bin(Op::Cgt, lo, hi, true)), 2 | flags, "slice range out of bounds", lo, hi, len);
+        int tmp = Local(16);
+        Store(R(tmp), R(Bin(Op::Add, ptr, Scaled(lo, bt->elem->size))), 8);
+        Store(Plus(R(tmp), 8), R(Bin(Op::Sub, hi, lo)), 8);
+        return R(tmp);
+    }
+
     // Where an lvalue (or an aggregate value) is in memory.
     Operand Address(const Expr& e) {
         pos_ = SrcPos{F.file, e.line, e.col};
         switch (e.kind) {
-        case ExprKind::Name: return R(varReg_[static_cast<std::size_t>(e.var)]);
+        case ExprKind::Name:
+            if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
+            return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
             const Expr& base = *e.kids[0];
             Operand b = base.kind == ExprKind::Name || base.kind == ExprKind::Field || base.kind == ExprKind::Index ||
@@ -413,11 +794,19 @@ private:
             return Plus(b, e.fieldOffset);
         }
         case ExprKind::Index: {
-            Operand p = Value(*e.kids[0]);
+            const Expr& base = *e.kids[0];
+            const Type* bt = base.ty;
+            Operand p = Value(base);
             Operand i = Value(*e.kids[1]);
-            int size = e.ty->size;
-            Operand off = size == 1 ? i : i.kind == Operand::Kind::Imm ? I(i.imm * size) : R(Bin(Op::Mul, i, I(size)));
-            return R(Bin(Op::Add, p, off));
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (bt->kind == Type::Kind::Array) {
+                BoundsCheck(i, I(bt->count), e.kids[1]->ty);
+            } else if (bt->kind == Type::Kind::Slice) {
+                Operand len = R(Load(Plus(p, 8), 8, true));
+                p = R(Load(p, 8, true));
+                BoundsCheck(i, len, e.kids[1]->ty);
+            }  // a pointer (unsafe): unchecked
+            return R(Bin(Op::Add, p, Scaled(i, e.ty->size)));
         }
         case ExprKind::Unary:
             if (e.op == "*") return Value(*e.kids[0]);
@@ -455,7 +844,7 @@ private:
         }
         Operand a = Value(l);
         Operand b = Value(r);
-        return Arith(op, a, b, e.ty);
+        return Arith(op, a, b, e.ty, e.line, e.col);
     }
 
     static bool RefersToStorage(const Expr& e) {
@@ -490,7 +879,7 @@ private:
             const Expr& arg = *e.kids[i];
             const Type* pt = g.params[i - 1];
             Operand v = Value(arg);
-            if (pt->IsAggregate() && RefersToStorage(arg)) {
+            if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
                 int copy = Local(pt->size);
@@ -511,14 +900,56 @@ private:
 
 }  // namespace
 
-Module LowerProgram(const Program& p, std::vector<MapEntry>& map) {
+Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
     Module m;
     for (const auto& file : p.files) m.files.push_back(file->path);
     StrPool strs;
+    SitePool sites;
     for (const FuncInfo& fi : p.funcs) {
-        FnLower fl(p, fi, strs);
+        FnLower fl(p, fi, strs, sites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
+    }
+    // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
+    // [5] column, [6] kind.
+    for (const auto& s : sites.order) {
+        Global g;
+        g.name = s.symbol;
+        g.rodata = true;
+        g.localSym = true;
+        g.size = 56;
+        g.bytes.assign(56, 0);
+        PutWord(g.bytes, 8, s.message.size());
+        PutWord(g.bytes, 24, s.file.size());
+        PutWord(g.bytes, 32, static_cast<std::uint64_t>(s.line));
+        PutWord(g.bytes, 40, static_cast<std::uint64_t>(s.col));
+        PutWord(g.bytes, 48, static_cast<std::uint64_t>(s.kind));
+        g.relocs.push_back({0, strs.Get(s.message, s.module)});
+        g.relocs.push_back({16, strs.Get(s.file, s.module)});
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", s.symbol, s.module});
+    }
+    // Variables of the module: zeros except what their starting value says. (The executable has one writable
+    // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
+    for (const GlobalInfo& gi : p.globals) {
+        Global g;
+        g.name = gi.symbol;
+        g.rodata = false;
+        g.localSym = true;
+        g.size = gi.type->size > 0 ? gi.type->size : 1;
+        g.bytes.assign(static_cast<std::size_t>(g.size), 0);
+        for (const InitItem& it : gi.init) {
+            if (it.isStr) {
+                g.relocs.push_back({it.offset, strs.Get(it.text, gi.module)});
+                PutWord(g.bytes, static_cast<std::size_t>(it.offset) + 8, it.text.size());
+            } else {
+                std::uint64_t u = static_cast<std::uint64_t>(static_cast<unsigned __int128>(it.value));
+                for (int k = 0; k < it.size && k < 8; ++k)
+                    g.bytes[static_cast<std::size_t>(it.offset + k)] = static_cast<unsigned char>((u >> (8 * k)) & 0xff);
+            }
+        }
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", gi.symbol, gi.module});
     }
     for (const auto& s : strs.order) {
         Global g;

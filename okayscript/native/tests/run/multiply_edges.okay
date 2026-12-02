@@ -1,0 +1,22 @@
+module muledges
+
+void main() {
+    i64 a = 3037000499
+    print(a * a)                      // the largest square that fits
+    i64 m = -9223372036854775807 - 1
+    print(m * 1)
+    i64 one = 1
+    print(m * one)
+    i64 neg1 = -1
+    print(neg1 * 9223372036854775807)
+    print(neg1 * neg1)
+    i64 big = 4294967296              // 2^32
+    print(big * 2147483647)           // 2^63 - 2^32
+    print(big * -2147483648)          // -2^63
+    print(0 * m)
+    u64 u = 4294967295
+    print(u * u)                      // 2^64 - 2^33 + 1
+    u64 k = 4294967296
+    print(k * 4294967295)             // 2^64 - 2^32
+    print(k * 0)
+}

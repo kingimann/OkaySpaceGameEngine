@@ -190,7 +190,7 @@ gameobject 25 "Hero"
   transform -8 0 0 0 0 0 1 1 1 1
   sprite 35 0.2 0.6 1 1 1 1 "" 0 0 1 1 5 0 0 0 0
   script "okayscript" "// Walk with W A S D. The camera holds each room and slides to the next when you cross over.
-function update(dt) {
+function on_update(dt) {
   var s = 9 * dt
   if (key(\"w\")) { set_y(pos_y() + s) }
   if (key(\"s\")) { set_y(pos_y() - s) }

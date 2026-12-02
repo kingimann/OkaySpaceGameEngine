@@ -1,0 +1,31 @@
+module sorting
+
+const N = 8
+
+void sort(i32[] a) {
+    for (u64 i = 0; i + 1 < a.length; i++) {
+        for (u64 j = 0; j + 1 < a.length - i; j++) {
+            if (a[j] > a[j + 1]) {
+                i32 t = a[j]
+                a[j] = a[j + 1]
+                a[j + 1] = t
+            }
+        }
+    }
+}
+
+void main() {
+    i32[N] data = [5, -2, 9, 0, 3, 3, -8, 7]
+    sort(data)
+    foreach (v in data) print(v)     // -8 -2 0 3 3 5 7 9
+    i32 lo = 0
+    i32 hi = N - 1
+    i32 target = 7
+    i32 found = -1
+    while (lo <= hi) {
+        i32 mid = (lo + hi) / 2
+        if (data[mid] == target) { found = mid; break }
+        if (data[mid] < target) { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    print(found)                     // 6
+}

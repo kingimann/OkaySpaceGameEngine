@@ -2,6 +2,7 @@
 #include "okay/Scene/Component.hpp"
 #include "okay/Scene/Scene.hpp"   // ScriptsRun
 #include "okay/Scripting/ScriptVM.hpp"
+#include "okay/Scripting/ScriptHotReload.hpp"
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -37,6 +38,14 @@ public:
     bool Reload(std::string* error = nullptr) {
         return m_path.empty() ? false : LoadFile(m_path, error);
     }
+    /// Hot reload (okay/Scripting/ScriptHotReload.hpp): compile `source` as the new version of this script while it runs
+    /// and swap it in, keeping the values of the variables whose names and kinds still match (the language's state
+    /// carrier). The new version's Start is not run again (the object keeps going). A version that does not compile
+    /// changes nothing: the old one keeps running, false, and the error is in `result` (and the log).
+    bool HotSwap(const std::string& source, HotReloadResult* result = nullptr);
+    /// The name the debugger and hot reload know this script by: its file, or "scene:<object guid>/<n>" for a script that
+    /// lives only in the scene (the n-th Script component of its object), the Script Editor's document key.
+    std::string DebugFile() const;
     IScriptVM* VM() const { return m_vm.get(); }
     ScriptHost& Host() { return m_host; }
 
@@ -106,7 +115,13 @@ private:
     bool  m_started = false;         // Start() ran the script's Awake/OnEnable/Start
     bool  m_startDeferred = false;   // Start() arrived while scripts were off
     float m_fixedAcc = 0.0f;   // time banked toward the next FixedUpdate()
-    void Fire(const char* event) { if (m_vm && ScriptsRun(gameObject)) m_vm->CallEvent(event); }
+    void Fire(const char* event);
+    void PollHotReload(float dt);   // hotreload::Watching(): look at the file now and then, swap in a saved change
+    long long m_fileStamp = -9223372036854775807LL - 1;   // the file's last-write time when loaded (hotreload::kNoFileTime: not known)
+    float m_watchTimer = 0.0f;
+    std::string m_pendingSwap;      // a version saved while the script was stopped in the debugger
+    bool m_hasPendingSwap = false;
+    mutable std::string m_debugFile;   // DebugFile(), kept for ScriptFileScope while a call runs
     void FireOther(const char* event, Collider2D* c);
     void FireOther(const char* event, Collider3D* c);
     void FireOther(const char* event, const Collision2D& c);

@@ -101,6 +101,10 @@ public:
     /// serialized text. Returns false on a parse error, with details in `error`.
     static bool Deserialize(Scene& scene, const std::string& text, std::string* error = nullptr,
                             std::vector<std::string>* warnings = nullptr);
+    /// A file a running game names (a script's sound, prefab or scene part): `path` as written when it exists from the
+    /// working folder (an exported game's folder), else the same path next to the last scene file loaded on this thread
+    /// (a scene opened from another folder, as the editor does with the examples), else `path` unchanged.
+    static std::string GameFile(const std::string& path);
     /// Load a scene from a file.
     static bool LoadFromFile(Scene& scene, const std::string& path, std::string* error = nullptr,
                              std::vector<std::string>* warnings = nullptr);

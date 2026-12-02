@@ -1,0 +1,37 @@
+module checkspass
+
+// Values at the edge that must NOT panic.
+void main() {
+    i32 big = 2147483647
+    i32 low = -2147483647
+    print(big - 1)
+    print(low - 1)
+    print(low + big)
+    i8 x = 127
+    i8 y = -128
+    print(x + y)
+    print(x - 127)
+    u8 m = 255
+    print(m - 255)
+    u32 u = 4294967295
+    print(u - 1)
+    i64 hi = 9223372036854775807
+    i64 lo = -9223372036854775807
+    print(hi - 1)
+    print(lo - 1)
+    print(hi + lo)
+    u64 max = 18446744073709551615
+    print(max - 1)
+    print(max - max)
+    i32 neg = -7
+    print(neg / -1)
+    print(neg % -1)
+    i32 mn = -2147483648
+    print(mn / 1)
+    print(mn / 2)
+    print(mn + 1)
+    u32 one = 1
+    print(one << 31)
+    print(max >> 63)
+    print(-(low))
+}

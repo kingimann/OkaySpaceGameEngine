@@ -1,0 +1,7 @@
+module p14
+
+void main() {
+    u64 a = 4294967296
+    u64 b = 4294967297
+    print(a * b)
+}

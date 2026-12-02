@@ -24,7 +24,7 @@ void Build(Scene& s) {
     auto* bag = player->AddComponent<GridInventory>();
     bag->AddItem("Apple", 1, 1, 3);
     auto* sc = player->AddComponent<ScriptComponent>("okayscript");
-    sc->LoadSource("var score = 0\nvar title = \"start\"\nfunction start() {}\n");
+    sc->LoadSource("var score = 0\nvar title = \"start\"\nfunction on_start() {}\n");
     GameObject* hand = s.CreateGameObject("Hand");
     hand->transform->SetParent(player->transform, false);
     s.CreateGameObject("Coin");

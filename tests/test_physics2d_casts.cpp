@@ -153,7 +153,7 @@ int main() {
         GameObject* probe = s.CreateGameObject("Probe");
         auto* sc = probe->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  var hit = box_cast(0, 0, 0.5, 0.5, 1, 0, 20);\n"
             "  if (hit == \"Wall\") { set_x(ray_dist()); }\n"
             "  if (ray_nx() < -0.5) { set_y(1); }\n"
@@ -174,7 +174,7 @@ int main() {
         GameObject* crate = Body(s, "Crate", {2, 0});
         auto* sc = crate->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  add_explosion_force(0, 0, 10, 5, 0);\n"
             "}\n"));
         s.Start();

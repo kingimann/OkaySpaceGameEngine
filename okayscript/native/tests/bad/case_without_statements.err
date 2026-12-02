@@ -1,0 +1,1 @@
+bad/case_without_statements.okay:6:9: error OS2026: this case has no statements (cases do not fall through: write `case 1, 2:` to share one, or `{}` to do nothing)

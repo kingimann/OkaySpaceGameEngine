@@ -57,9 +57,9 @@ try {
     badge.AddComponent(SpriteRenderer, { texture: new Texture(label), size: new Vector2(3, 0.75) });
     // keeps the badge in the top-left corner whatever the canvas shape (a script class handed over directly)
     game.AddScript(badge, class Corner {
-        Update() {
+        onUpdate() {
             const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-            this.transform.position = new Vector3(-5 * aspect + 1.8, 4.4, 0);
+            badge.transform.position = new Vector3(-5 * aspect + 1.8, 4.4, 0);
         }
     });
 

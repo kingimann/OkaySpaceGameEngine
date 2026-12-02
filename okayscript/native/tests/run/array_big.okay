@@ -1,0 +1,39 @@
+module arrbig
+
+struct Big { i32[100] v; i32 tail }
+
+i32 sumv(i32[100] a) {
+    i32 s = 0
+    foreach (x in a) s += x
+    return s
+}
+
+void main() {
+    i32[1000] a
+    for (i32 i = 0; i < 1000; i++) { a[i] = i }
+    i32[1000] b = a
+    a[0] = -5
+    i64 total = 0
+    foreach (x in b) total += x
+    print(total)                 // 0 + 1 + ... + 999 = 499500
+    print(a[0] + b[0])           // -5
+    foreach (x in a) total += x  // 499500 - 5
+    print(total)                 // 998995
+    i32[100] c
+    for (i32 j = 0; j < 100; j++) { c[j] = j + 1 }
+    print(sumv(c))               // 5050
+    var big = Big { v = c, tail = 7 }
+    Big other = big
+    other.v[99] = 0
+    print(big.v[99])             // 100
+    print(other.v[99])           // 0
+    print(other.tail)            // 7
+    u8[13] odd                   // 13 bytes: not a multiple of 8
+    for (i32 k = 0; k < 13; k++) { odd[k] = (k * 2) as u8 }
+    u8[13] odd2 = odd
+    print(odd2[12])              // 24
+    u8[70] mid                   // 70 bytes: copied by a loop and 6 more bytes
+    mid[69] = 5
+    u8[70] mid2 = mid
+    print(mid2[69])
+}

@@ -8,24 +8,24 @@ local function wait(t)
     return waited
 end
 
-function Bobber:Start()
-    local start = self.transform.position
+function Bobber:on_start()
+    local start = Okay.Transform.position()
     self.job = coroutine.wrap(function()
         while true do
             local t = 0
             while t < self.seconds do
                 t = t + wait(0)
                 local k = math.min(t / self.seconds, 1)
-                self.transform.position = start + Vector3.up * (k * self.height)
+                Okay.Transform.set_position(start + Vector3(0, k * self.height, 0))
             end
             wait(0.5)
-            self.transform.position = start
+            Okay.Transform.set_position(start)
             wait(0.5)
         end
     end)
 end
 
-function Bobber:Update(dt)
+function Bobber:on_update(dt)
     self.job(dt)
 end
 

@@ -321,7 +321,7 @@ int main() {
         auto* ctrl = s.CreateGameObject("Ctrl")->AddComponent<ScriptComponent>("okayscript");
         ctrl->LoadSource(
             "var page = 0;\n"
-            "function update() {\n"
+            "function on_update() {\n"
             "  if (page == 0) { ui_set_page(\"Pages\", 4); page = ui_page(\"Pages\"); }\n"
             "}\n");
         s.Start();

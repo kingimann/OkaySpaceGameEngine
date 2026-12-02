@@ -278,7 +278,7 @@ int main() {
         auto* sc = hero->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
             "var swung = 0; var fired = 0; var ammo = -1; var set = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  swung = weapon_swing();\n"
             "  fired = weapon_fire();\n"
             "  ammo = weapon_ammo();\n"

@@ -962,6 +962,14 @@ Maths helpers.
 |---|---|---|---|---|---|
 | `Automation.Call(command, params)` | `Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
 
+## Okay.Automation
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Automation.Call(command, params)` | `Okay.Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
+
 ## Screen
 
 
@@ -1053,3 +1061,496 @@ Maths helpers.
 | `LiveUpdate.GetNumber(key, fallback)` | `LiveUpdate.GetNumber/2` | value | key (Text), fallback (Number) | Result (Number) | A live config number now, or the fallback when there is none or it is not a number. |
 | `LiveUpdate.IsOn(key)` | `LiveUpdate.IsOn/1` | value | key (Text) | Result (Bool) | Whether a live feature toggle is on now (1, true, on, yes), or the fallback when it is not set. |
 | `LiveUpdate.IsOn(key, fallback)` | `LiveUpdate.IsOn/2` | value | key (Text), fallback (Bool) | Result (Bool) | Whether a live feature toggle is on now (1, true, on, yes), or the fallback when it is not set. |
+
+## Okay
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Log(message)` | `Okay.Log/1` | step | message (Any) | - | Write a line to the Console. |
+| `Okay.Warn(message)` | `Okay.Warn/1` | step | message (Any) | - | Write a warning (yellow) to the Console. |
+| `Okay.Error(message)` | `Okay.Error/1` | step | message (Any) | - | Write an error (red) to the Console. |
+
+## Okay.Time
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Time.Delta()` | `Okay.Time.Delta/0` | value | - | Result (Number) | Seconds since the last frame (inside on_step: the fixed step). |
+| `Okay.Time.StepDelta()` | `Okay.Time.StepDelta/0` | value | - | Result (Number) | Seconds between two physics steps (on_step). |
+| `Okay.Time.RealDelta()` | `Okay.Time.RealDelta/0` | value | - | Result (Number) | Seconds since the last frame, ignoring the time scale and pauses. |
+| `Okay.Time.SinceStart()` | `Okay.Time.SinceStart/0` | value | - | Result (Number) | Game seconds since the game started. |
+| `Okay.Time.Frame()` | `Okay.Time.Frame/0` | value | - | Result (Number) | Frames since the game started. |
+| `Okay.Time.Scale()` | `Okay.Time.Scale/0` | value | - | Result (Number) | How fast game time runs (1 = normal, 0.5 = half speed). |
+| `Okay.Time.SetScale(scale)` | `Okay.Time.SetScale/1` | step | scale (Number) | - | Change how fast game time runs (0 stops it). |
+| `Okay.Time.HitStop(seconds)` | `Okay.Time.HitStop/1` | step | seconds (Number) | - | Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed). |
+| `Okay.Time.HitStop(seconds, scale)` | `Okay.Time.HitStop/2` | step | seconds (Number), scale (Number) | - | Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed). |
+
+## Okay.Objects
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Objects.Self()` | `Okay.Objects.Self/0` | value | - | Result (Object) | This script's own object. |
+| `Okay.Objects.Find(name)` | `Okay.Objects.Find/1` | value | name (Text) | Result (Object) | The first switched-on object with this name, or a "Parent/Child" path; none when there is none. |
+| `Okay.Objects.FindAny(name)` | `Okay.Objects.FindAny/1` | value | name (Text) | Result (Object) | Like find, but also an object that is switched off. |
+| `Okay.Objects.FindTagged(tag)` | `Okay.Objects.FindTagged/1` | value | tag (Text) | Result (Object) | The first switched-on object with this tag. |
+| `Okay.Objects.AllTagged(tag)` | `Okay.Objects.AllTagged/1` | value | tag (Text) | Result (Any) | Every switched-on object with this tag. |
+| `Okay.Objects.NearestTagged(tag)` | `Okay.Objects.NearestTagged/1` | value | tag (Text) | Result (Object) | The object with this tag nearest to the target. |
+| `Okay.Objects.NearestTagged(tag, target)` | `Okay.Objects.NearestTagged/2` | value | tag (Text), target (Object) | Result (Object) | The object with this tag nearest to the target. |
+| `Okay.Objects.Create(name)` | `Okay.Objects.Create/1` | step | name (Text) | Result (Object) | Make a new, empty object at a position. |
+| `Okay.Objects.Create(name, position)` | `Okay.Objects.Create/2` | step | name (Text), position (Vector3) | Result (Object) | Make a new, empty object at a position. |
+| `Okay.Objects.FromPrefab(prefab)` | `Okay.Objects.FromPrefab/1` | step | prefab (Text) | Result (Object) | Make an object from a prefab asset ("prefabs/Enemy.okayprefab") or a prefab registered by name. |
+| `Okay.Objects.FromPrefab(prefab, position)` | `Okay.Objects.FromPrefab/2` | step | prefab (Text), position (Vector3) | Result (Object) | Make an object from a prefab asset ("prefabs/Enemy.okayprefab") or a prefab registered by name. |
+| `Okay.Objects.Copy(source)` | `Okay.Objects.Copy/1` | step | source (Object) | Result (Object) | Make a copy of an object (with its children) at a position. |
+| `Okay.Objects.Copy(source, position)` | `Okay.Objects.Copy/2` | step | source (Object), position (Vector3) | Result (Object) | Make a copy of an object (with its children) at a position. |
+| `Okay.Objects.Remove()` | `Okay.Objects.Remove/0` | step | - | - | Remove an object (and its children) at the end of this frame. |
+| `Okay.Objects.Remove(target)` | `Okay.Objects.Remove/1` | step | target (Object) | - | Remove an object (and its children) at the end of this frame. |
+| `Okay.Objects.RemoveAfter(seconds)` | `Okay.Objects.RemoveAfter/1` | step | seconds (Number) | - | Remove an object after some seconds. |
+| `Okay.Objects.RemoveAfter(seconds, target)` | `Okay.Objects.RemoveAfter/2` | step | seconds (Number), target (Object) | - | Remove an object after some seconds. |
+| `Okay.Objects.Exists(target)` | `Okay.Objects.Exists/1` | value | target (Object) | Result (Bool) | True while the object is still there (not removed). |
+| `Okay.Objects.SetOn(on)` | `Okay.Objects.SetOn/1` | step | on (Bool) | - | Switch an object on or off (an object that is off is not drawn and its scripts wait). |
+| `Okay.Objects.SetOn(on, target)` | `Okay.Objects.SetOn/2` | step | on (Bool), target (Object) | - | Switch an object on or off (an object that is off is not drawn and its scripts wait). |
+| `Okay.Objects.IsOn()` | `Okay.Objects.IsOn/0` | value | - | Result (Bool) | True when the object and its parents are switched on. |
+| `Okay.Objects.IsOn(target)` | `Okay.Objects.IsOn/1` | value | target (Object) | Result (Bool) | True when the object and its parents are switched on. |
+| `Okay.Objects.Name()` | `Okay.Objects.Name/0` | value | - | Result (Text) | The object's name. |
+| `Okay.Objects.Name(target)` | `Okay.Objects.Name/1` | value | target (Object) | Result (Text) | The object's name. |
+| `Okay.Objects.SetName(name)` | `Okay.Objects.SetName/1` | step | name (Text) | - | Rename the object. |
+| `Okay.Objects.SetName(name, target)` | `Okay.Objects.SetName/2` | step | name (Text), target (Object) | - | Rename the object. |
+| `Okay.Objects.Tag()` | `Okay.Objects.Tag/0` | value | - | Result (Text) | The object's tag. |
+| `Okay.Objects.Tag(target)` | `Okay.Objects.Tag/1` | value | target (Object) | Result (Text) | The object's tag. |
+| `Okay.Objects.SetTag(tag)` | `Okay.Objects.SetTag/1` | step | tag (Text) | - | Give the object a tag. |
+| `Okay.Objects.SetTag(tag, target)` | `Okay.Objects.SetTag/2` | step | tag (Text), target (Object) | - | Give the object a tag. |
+| `Okay.Objects.HasTag(tag)` | `Okay.Objects.HasTag/1` | value | tag (Text) | Result (Bool) | True when the object has this tag. |
+| `Okay.Objects.HasTag(tag, target)` | `Okay.Objects.HasTag/2` | value | tag (Text), target (Object) | Result (Bool) | True when the object has this tag. |
+| `Okay.Objects.Layer()` | `Okay.Objects.Layer/0` | value | - | Result (Number) | The object's layer number (0-31). |
+| `Okay.Objects.Layer(target)` | `Okay.Objects.Layer/1` | value | target (Object) | Result (Number) | The object's layer number (0-31). |
+| `Okay.Objects.SetLayer(layer)` | `Okay.Objects.SetLayer/1` | step | layer (Number) | - | Put the object on a layer (0-31). |
+| `Okay.Objects.SetLayer(layer, target)` | `Okay.Objects.SetLayer/2` | step | layer (Number), target (Object) | - | Put the object on a layer (0-31). |
+| `Okay.Objects.HasComponent(type)` | `Okay.Objects.HasComponent/1` | value | type (Text) | Result (Bool) | True when the object has a component of this type ("Rigidbody3D", "AudioSource" ...). |
+| `Okay.Objects.HasComponent(type, target)` | `Okay.Objects.HasComponent/2` | value | type (Text), target (Object) | Result (Bool) | True when the object has a component of this type ("Rigidbody3D", "AudioSource" ...). |
+| `Okay.Objects.Component(type)` | `Okay.Objects.Component/1` | value | type (Text) | Result (Any) | A handle to the object's component of this type ("Light", "Rigidbody3D" ...), whose own methods and settings a script can then use (light.SetIntensity(2)). None when the object has no such component. |
+| `Okay.Objects.Component(type, target)` | `Okay.Objects.Component/2` | value | type (Text), target (Object) | Result (Any) | A handle to the object's component of this type ("Light", "Rigidbody3D" ...), whose own methods and settings a script can then use (light.SetIntensity(2)). None when the object has no such component. |
+| `Okay.Objects.AddComponent(type)` | `Okay.Objects.AddComponent/1` | step | type (Text) | Result (Bool) | Add a component by its type name. False when there is no such type. |
+| `Okay.Objects.AddComponent(type, target)` | `Okay.Objects.AddComponent/2` | step | type (Text), target (Object) | Result (Bool) | Add a component by its type name. False when there is no such type. |
+| `Okay.Objects.Parent()` | `Okay.Objects.Parent/0` | value | - | Result (Object) | The object's parent, or none. |
+| `Okay.Objects.Parent(target)` | `Okay.Objects.Parent/1` | value | target (Object) | Result (Object) | The object's parent, or none. |
+| `Okay.Objects.SetParent(parent)` | `Okay.Objects.SetParent/1` | step | parent (Object) | - | Put the object under another one (none = to the top), keeping where it is in the world. |
+| `Okay.Objects.SetParent(parent, target)` | `Okay.Objects.SetParent/2` | step | parent (Object), target (Object) | - | Put the object under another one (none = to the top), keeping where it is in the world. |
+| `Okay.Objects.KeepAcrossLoads()` | `Okay.Objects.KeepAcrossLoads/0` | step | - | - | Keep the object when another scene replaces this one. |
+| `Okay.Objects.KeepAcrossLoads(target)` | `Okay.Objects.KeepAcrossLoads/1` | step | target (Object) | - | Keep the object when another scene replaces this one. |
+
+## Okay.Transform
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Transform.Position()` | `Okay.Transform.Position/0` | value | - | Result (Vector3) | Where the object is in the world. |
+| `Okay.Transform.Position(target)` | `Okay.Transform.Position/1` | value | target (Object) | Result (Vector3) | Where the object is in the world. |
+| `Okay.Transform.SetPosition(position)` | `Okay.Transform.SetPosition/1` | step | position (Vector3) | - | Put the object somewhere in the world. |
+| `Okay.Transform.SetPosition(position, target)` | `Okay.Transform.SetPosition/2` | step | position (Vector3), target (Object) | - | Put the object somewhere in the world. |
+| `Okay.Transform.MoveBy(offset)` | `Okay.Transform.MoveBy/1` | step | offset (Vector3) | - | Move the object by an offset in world space. |
+| `Okay.Transform.MoveBy(offset, target)` | `Okay.Transform.MoveBy/2` | step | offset (Vector3), target (Object) | - | Move the object by an offset in world space. |
+| `Okay.Transform.LocalPosition()` | `Okay.Transform.LocalPosition/0` | value | - | Result (Vector3) | Where the object is relative to its parent. |
+| `Okay.Transform.LocalPosition(target)` | `Okay.Transform.LocalPosition/1` | value | target (Object) | Result (Vector3) | Where the object is relative to its parent. |
+| `Okay.Transform.SetLocalPosition(position)` | `Okay.Transform.SetLocalPosition/1` | step | position (Vector3) | - | Place the object relative to its parent. |
+| `Okay.Transform.SetLocalPosition(position, target)` | `Okay.Transform.SetLocalPosition/2` | step | position (Vector3), target (Object) | - | Place the object relative to its parent. |
+| `Okay.Transform.Rotation()` | `Okay.Transform.Rotation/0` | value | - | Result (Vector3) | The object's turn in the world as degrees around X, Y and Z. |
+| `Okay.Transform.Rotation(target)` | `Okay.Transform.Rotation/1` | value | target (Object) | Result (Vector3) | The object's turn in the world as degrees around X, Y and Z. |
+| `Okay.Transform.SetRotation(degrees)` | `Okay.Transform.SetRotation/1` | step | degrees (Vector3) | - | Turn the object to degrees around X, Y and Z (world). |
+| `Okay.Transform.SetRotation(degrees, target)` | `Okay.Transform.SetRotation/2` | step | degrees (Vector3), target (Object) | - | Turn the object to degrees around X, Y and Z (world). |
+| `Okay.Transform.TurnBy(degrees)` | `Okay.Transform.TurnBy/1` | step | degrees (Vector3) | - | Turn the object further by degrees around its own X, Y and Z. |
+| `Okay.Transform.TurnBy(degrees, target)` | `Okay.Transform.TurnBy/2` | step | degrees (Vector3), target (Object) | - | Turn the object further by degrees around its own X, Y and Z. |
+| `Okay.Transform.Scale()` | `Okay.Transform.Scale/0` | value | - | Result (Vector3) | The object's size relative to its parent. |
+| `Okay.Transform.Scale(target)` | `Okay.Transform.Scale/1` | value | target (Object) | Result (Vector3) | The object's size relative to its parent. |
+| `Okay.Transform.SetScale(scale)` | `Okay.Transform.SetScale/1` | step | scale (Vector3) | - | Set the object's size relative to its parent. |
+| `Okay.Transform.SetScale(scale, target)` | `Okay.Transform.SetScale/2` | step | scale (Vector3), target (Object) | - | Set the object's size relative to its parent. |
+| `Okay.Transform.Forward()` | `Okay.Transform.Forward/0` | value | - | Result (Vector3) | The direction the object faces (its +Z). |
+| `Okay.Transform.Forward(target)` | `Okay.Transform.Forward/1` | value | target (Object) | Result (Vector3) | The direction the object faces (its +Z). |
+| `Okay.Transform.Right()` | `Okay.Transform.Right/0` | value | - | Result (Vector3) | The object's right (its +X). |
+| `Okay.Transform.Right(target)` | `Okay.Transform.Right/1` | value | target (Object) | Result (Vector3) | The object's right (its +X). |
+| `Okay.Transform.Up()` | `Okay.Transform.Up/0` | value | - | Result (Vector3) | The object's up (its +Y). |
+| `Okay.Transform.Up(target)` | `Okay.Transform.Up/1` | value | target (Object) | Result (Vector3) | The object's up (its +Y). |
+| `Okay.Transform.Face(point)` | `Okay.Transform.Face/1` | step | point (Vector3) | - | Turn the object so its forward points at a world point. |
+| `Okay.Transform.Face(point, target)` | `Okay.Transform.Face/2` | step | point (Vector3), target (Object) | - | Turn the object so its forward points at a world point. |
+| `Okay.Transform.MoveToward(point, speed)` | `Okay.Transform.MoveToward/2` | step | point (Vector3), speed (Number) | Result (Bool) | Move toward a point at a speed (units a second, this frame). True once it is there. |
+| `Okay.Transform.MoveToward(point, speed, target)` | `Okay.Transform.MoveToward/3` | step | point (Vector3), speed (Number), target (Object) | Result (Bool) | Move toward a point at a speed (units a second, this frame). True once it is there. |
+| `Okay.Transform.DistanceTo(other)` | `Okay.Transform.DistanceTo/1` | value | other (Object) | Result (Number) | World distance between two objects. |
+| `Okay.Transform.DistanceTo(other, target)` | `Okay.Transform.DistanceTo/2` | value | other (Object), target (Object) | Result (Number) | World distance between two objects. |
+
+## Okay.Physics
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Physics.Velocity()` | `Okay.Physics.Velocity/0` | value | - | Result (Vector3) | How fast the body moves (units a second; a 2D body uses X and Y). |
+| `Okay.Physics.Velocity(target)` | `Okay.Physics.Velocity/1` | value | target (Object) | Result (Vector3) | How fast the body moves (units a second; a 2D body uses X and Y). |
+| `Okay.Physics.SetVelocity(velocity)` | `Okay.Physics.SetVelocity/1` | step | velocity (Vector3) | - | Set how fast the body moves. |
+| `Okay.Physics.SetVelocity(velocity, target)` | `Okay.Physics.SetVelocity/2` | step | velocity (Vector3), target (Object) | - | Set how fast the body moves. |
+| `Okay.Physics.Push(force)` | `Okay.Physics.Push/1` | step | force (Vector3) | - | Push the body over the next physics step (heavier bodies move less). |
+| `Okay.Physics.Push(force, target)` | `Okay.Physics.Push/2` | step | force (Vector3), target (Object) | - | Push the body over the next physics step (heavier bodies move less). |
+| `Okay.Physics.Kick(impulse)` | `Okay.Physics.Kick/1` | step | impulse (Vector3) | - | Change the body's speed at once (a jump, a hit). |
+| `Okay.Physics.Kick(impulse, target)` | `Okay.Physics.Kick/2` | step | impulse (Vector3), target (Object) | - | Change the body's speed at once (a jump, a hit). |
+| `Okay.Physics.Twist(torque)` | `Okay.Physics.Twist/1` | step | torque (Vector3) | - | Twist the body around X, Y and Z (a 2D body turns by Z). |
+| `Okay.Physics.Twist(torque, target)` | `Okay.Physics.Twist/2` | step | torque (Vector3), target (Object) | - | Twist the body around X, Y and Z (a 2D body turns by Z). |
+| `Okay.Physics.Spin()` | `Okay.Physics.Spin/0` | value | - | Result (Vector3) | How fast the body turns, radians a second (a 2D body: Z). |
+| `Okay.Physics.Spin(target)` | `Okay.Physics.Spin/1` | value | target (Object) | Result (Vector3) | How fast the body turns, radians a second (a 2D body: Z). |
+| `Okay.Physics.SetSpin(spin)` | `Okay.Physics.SetSpin/1` | step | spin (Vector3) | - | Set how fast the body turns. |
+| `Okay.Physics.SetSpin(spin, target)` | `Okay.Physics.SetSpin/2` | step | spin (Vector3), target (Object) | - | Set how fast the body turns. |
+| `Okay.Physics.Mass()` | `Okay.Physics.Mass/0` | value | - | Result (Number) | The body's mass. |
+| `Okay.Physics.Mass(target)` | `Okay.Physics.Mass/1` | value | target (Object) | Result (Number) | The body's mass. |
+| `Okay.Physics.SetMass(mass)` | `Okay.Physics.SetMass/1` | step | mass (Number) | - | Set the body's mass. |
+| `Okay.Physics.SetMass(mass, target)` | `Okay.Physics.SetMass/2` | step | mass (Number), target (Object) | - | Set the body's mass. |
+| `Okay.Physics.SetGravityScale(scale)` | `Okay.Physics.SetGravityScale/1` | step | scale (Number) | - | How strongly gravity pulls this body (0 = floats). |
+| `Okay.Physics.SetGravityScale(scale, target)` | `Okay.Physics.SetGravityScale/2` | step | scale (Number), target (Object) | - | How strongly gravity pulls this body (0 = floats). |
+| `Okay.Physics.WorldGravity()` | `Okay.Physics.WorldGravity/0` | value | - | Result (Vector3) | The scene's 3D gravity. |
+| `Okay.Physics.SetWorldGravity(gravity)` | `Okay.Physics.SetWorldGravity/1` | step | gravity (Vector3) | - | Change the scene's gravity (3D, and X and Y for 2D). |
+| `Okay.Physics.Ray(origin, direction)` | `Okay.Physics.Ray/2` | step | origin (Vector3), direction (Vector3) | Result (Object) | Cast a 3D ray; the first object it hits, or none. The hit's point, normal and distance are in last_hit_*. |
+| `Okay.Physics.Ray(origin, direction, distance)` | `Okay.Physics.Ray/3` | step | origin (Vector3), direction (Vector3), distance (Number) | Result (Object) | Cast a 3D ray; the first object it hits, or none. The hit's point, normal and distance are in last_hit_*. |
+| `Okay.Physics.Ray2d(origin, direction)` | `Okay.Physics.Ray2d/2` | step | origin (Vector3), direction (Vector3) | Result (Object) | Cast a 2D ray (X and Y); the first object it hits, or none. |
+| `Okay.Physics.Ray2d(origin, direction, distance)` | `Okay.Physics.Ray2d/3` | step | origin (Vector3), direction (Vector3), distance (Number) | Result (Object) | Cast a 2D ray (X and Y); the first object it hits, or none. |
+| `Okay.Physics.LastHitPoint()` | `Okay.Physics.LastHitPoint/0` | value | - | Result (Vector3) | Where the last ray hit. |
+| `Okay.Physics.LastHitNormal()` | `Okay.Physics.LastHitNormal/0` | value | - | Result (Vector3) | The surface direction where the last ray hit. |
+| `Okay.Physics.LastHitDistance()` | `Okay.Physics.LastHitDistance/0` | value | - | Result (Number) | How far the last ray went before it hit (0 = nothing). |
+| `Okay.Physics.OverlapSphere(center, radius)` | `Okay.Physics.OverlapSphere/2` | step | center (Vector3), radius (Number) | Result (Any) | Every object whose 3D collider touches a sphere. |
+| `Okay.Physics.OverlapCircle(center, radius)` | `Okay.Physics.OverlapCircle/2` | step | center (Vector3), radius (Number) | Result (Any) | Every object whose 2D collider touches a circle. |
+| `Okay.Physics.ContactPoint()` | `Okay.Physics.ContactPoint/0` | value | - | Result (Vector3) | Inside a hit or overlap hook: where the two touched. |
+| `Okay.Physics.ContactNormal()` | `Okay.Physics.ContactNormal/0` | value | - | Result (Vector3) | Inside a hit or overlap hook: the surface direction at the touch. |
+| `Okay.Physics.ContactSpeed()` | `Okay.Physics.ContactSpeed/0` | value | - | Result (Number) | Inside a hit hook: how hard they hit (0 for an overlap). |
+
+## Okay.Input
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Input.KeyHeld(key)` | `Okay.Input.KeyHeld/1` | value | key (Text) | Result (Bool) | True while the key is held ("space", "w", "left", "f5" ...). Off while a text field has the keyboard. |
+| `Okay.Input.KeyPressed(key)` | `Okay.Input.KeyPressed/1` | value | key (Text) | Result (Bool) | True on the frame the key goes down. |
+| `Okay.Input.KeyReleased(key)` | `Okay.Input.KeyReleased/1` | value | key (Text) | Result (Bool) | True on the frame the key comes up. |
+| `Okay.Input.ActionHeld(action)` | `Okay.Input.ActionHeld/1` | value | action (Text) | Result (Bool) | True while an InputAction is held ("Jump", "Fire" ...), on any device, after the player's rebinding. A player number (0-3) reads one player. |
+| `Okay.Input.ActionHeld(action, player)` | `Okay.Input.ActionHeld/2` | value | action (Text), player (Number) | Result (Bool) | True while an InputAction is held ("Jump", "Fire" ...), on any device, after the player's rebinding. A player number (0-3) reads one player. |
+| `Okay.Input.ActionPressed(action)` | `Okay.Input.ActionPressed/1` | value | action (Text) | Result (Bool) | True on the frame the action starts. |
+| `Okay.Input.ActionPressed(action, player)` | `Okay.Input.ActionPressed/2` | value | action (Text), player (Number) | Result (Bool) | True on the frame the action starts. |
+| `Okay.Input.ActionReleased(action)` | `Okay.Input.ActionReleased/1` | value | action (Text) | Result (Bool) | True on the frame the action ends. |
+| `Okay.Input.ActionReleased(action, player)` | `Okay.Input.ActionReleased/2` | value | action (Text), player (Number) | Result (Bool) | True on the frame the action ends. |
+| `Okay.Input.ActionValue(action)` | `Okay.Input.ActionValue/1` | value | action (Text) | Result (Number) | How far the action is pressed, 0 to 1. |
+| `Okay.Input.ActionValue(action, player)` | `Okay.Input.ActionValue/2` | value | action (Text), player (Number) | Result (Number) | How far the action is pressed, 0 to 1. |
+| `Okay.Input.ActionDirection(action)` | `Okay.Input.ActionDirection/1` | value | action (Text) | Result (Vector3) | A direction action ("Move", "Look") as X and Y, each -1 to 1. |
+| `Okay.Input.ActionDirection(action, player)` | `Okay.Input.ActionDirection/2` | value | action (Text), player (Number) | Result (Vector3) | A direction action ("Move", "Look") as X and Y, each -1 to 1. |
+| `Okay.Input.MousePosition()` | `Okay.Input.MousePosition/0` | value | - | Result (Vector3) | The pointer in window pixels (X right, Y down). |
+| `Okay.Input.MouseMotion()` | `Okay.Input.MouseMotion/0` | value | - | Result (Vector3) | How far the pointer moved this frame, in pixels. |
+| `Okay.Input.MouseWheel()` | `Okay.Input.MouseWheel/0` | value | - | Result (Number) | Wheel turn this frame (up is positive). |
+| `Okay.Input.MouseHeld()` | `Okay.Input.MouseHeld/0` | value | - | Result (Bool) | True while a mouse button is held (0 left, 1 right, 2 middle). |
+| `Okay.Input.MouseHeld(button)` | `Okay.Input.MouseHeld/1` | value | button (Number) | Result (Bool) | True while a mouse button is held (0 left, 1 right, 2 middle). |
+| `Okay.Input.MousePressed()` | `Okay.Input.MousePressed/0` | value | - | Result (Bool) | True on the frame a mouse button goes down. |
+| `Okay.Input.MousePressed(button)` | `Okay.Input.MousePressed/1` | value | button (Number) | Result (Bool) | True on the frame a mouse button goes down. |
+| `Okay.Input.MouseReleased()` | `Okay.Input.MouseReleased/0` | value | - | Result (Bool) | True on the frame a mouse button comes up. |
+| `Okay.Input.MouseReleased(button)` | `Okay.Input.MouseReleased/1` | value | button (Number) | Result (Bool) | True on the frame a mouse button comes up. |
+| `Okay.Input.PadHeld(button)` | `Okay.Input.PadHeld/1` | value | button (Text) | Result (Bool) | True while a gamepad button is held ("a", "b", "x", "y", "start", "lb" ...). |
+| `Okay.Input.PadHeld(button, player)` | `Okay.Input.PadHeld/2` | value | button (Text), player (Number) | Result (Bool) | True while a gamepad button is held ("a", "b", "x", "y", "start", "lb" ...). |
+| `Okay.Input.PadPressed(button)` | `Okay.Input.PadPressed/1` | value | button (Text) | Result (Bool) | True on the frame a gamepad button goes down. |
+| `Okay.Input.PadPressed(button, player)` | `Okay.Input.PadPressed/2` | value | button (Text), player (Number) | Result (Bool) | True on the frame a gamepad button goes down. |
+| `Okay.Input.PadStick()` | `Okay.Input.PadStick/0` | value | - | Result (Vector3) | A stick as X and Y, -1 to 1 ("left" or "right"). |
+| `Okay.Input.PadStick(stick)` | `Okay.Input.PadStick/1` | value | stick (Text) | Result (Vector3) | A stick as X and Y, -1 to 1 ("left" or "right"). |
+| `Okay.Input.PadStick(stick, player)` | `Okay.Input.PadStick/2` | value | stick (Text), player (Number) | Result (Vector3) | A stick as X and Y, -1 to 1 ("left" or "right"). |
+| `Okay.Input.PadTrigger()` | `Okay.Input.PadTrigger/0` | value | - | Result (Number) | A trigger, 0 to 1 ("left" or "right"). |
+| `Okay.Input.PadTrigger(side)` | `Okay.Input.PadTrigger/1` | value | side (Text) | Result (Number) | A trigger, 0 to 1 ("left" or "right"). |
+| `Okay.Input.PadTrigger(side, player)` | `Okay.Input.PadTrigger/2` | value | side (Text), player (Number) | Result (Number) | A trigger, 0 to 1 ("left" or "right"). |
+| `Okay.Input.Typing()` | `Okay.Input.Typing/0` | value | - | Result (Bool) | True while a text field has the keyboard. |
+
+## Okay.Audio
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Audio.Play()` | `Okay.Audio.Play/0` | step | - | - | Play the object's AudioSource (with a new clip file when one is given; one is added when missing). |
+| `Okay.Audio.Play(clip)` | `Okay.Audio.Play/1` | step | clip (Text) | - | Play the object's AudioSource (with a new clip file when one is given; one is added when missing). |
+| `Okay.Audio.Play(clip, target)` | `Okay.Audio.Play/2` | step | clip (Text), target (Object) | - | Play the object's AudioSource (with a new clip file when one is given; one is added when missing). |
+| `Okay.Audio.Stop()` | `Okay.Audio.Stop/0` | step | - | - | Stop the object's sound. |
+| `Okay.Audio.Stop(target)` | `Okay.Audio.Stop/1` | step | target (Object) | - | Stop the object's sound. |
+| `Okay.Audio.Pause()` | `Okay.Audio.Pause/0` | step | - | - | Pause the object's sound. |
+| `Okay.Audio.Pause(target)` | `Okay.Audio.Pause/1` | step | target (Object) | - | Pause the object's sound. |
+| `Okay.Audio.Resume()` | `Okay.Audio.Resume/0` | step | - | - | Go on with a paused sound. |
+| `Okay.Audio.Resume(target)` | `Okay.Audio.Resume/1` | step | target (Object) | - | Go on with a paused sound. |
+| `Okay.Audio.IsPlaying()` | `Okay.Audio.IsPlaying/0` | value | - | Result (Bool) | True while the object's sound plays. |
+| `Okay.Audio.IsPlaying(target)` | `Okay.Audio.IsPlaying/1` | value | target (Object) | Result (Bool) | True while the object's sound plays. |
+| `Okay.Audio.SetVolume(volume)` | `Okay.Audio.SetVolume/1` | step | volume (Number) | - | The object's sound volume, 0 to 1. |
+| `Okay.Audio.SetVolume(volume, target)` | `Okay.Audio.SetVolume/2` | step | volume (Number), target (Object) | - | The object's sound volume, 0 to 1. |
+| `Okay.Audio.SetPitch(pitch)` | `Okay.Audio.SetPitch/1` | step | pitch (Number) | - | The object's sound pitch (1 = normal, 2 = an octave up). |
+| `Okay.Audio.SetPitch(pitch, target)` | `Okay.Audio.SetPitch/2` | step | pitch (Number), target (Object) | - | The object's sound pitch (1 = normal, 2 = an octave up). |
+| `Okay.Audio.SetLooping(on)` | `Okay.Audio.SetLooping/1` | step | on (Bool) | - | Play the sound again and again. |
+| `Okay.Audio.SetLooping(on, target)` | `Okay.Audio.SetLooping/2` | step | on (Bool), target (Object) | - | Play the sound again and again. |
+| `Okay.Audio.Set3d(on)` | `Okay.Audio.Set3d/1` | step | on (Bool) | - | Make the sound come from the object's place (quieter further away). |
+| `Okay.Audio.Set3d(on, target)` | `Okay.Audio.Set3d/2` | step | on (Bool), target (Object) | - | Make the sound come from the object's place (quieter further away). |
+| `Okay.Audio.OneShot(clip)` | `Okay.Audio.OneShot/1` | step | clip (Text) | - | Play a sound file once, not tied to a place. |
+| `Okay.Audio.OneShot(clip, volume)` | `Okay.Audio.OneShot/2` | step | clip (Text), volume (Number) | - | Play a sound file once, not tied to a place. |
+| `Okay.Audio.OneShotAt(clip, position)` | `Okay.Audio.OneShotAt/2` | step | clip (Text), position (Vector3) | - | Play a sound file once from a place in the world. |
+| `Okay.Audio.OneShotAt(clip, position, volume)` | `Okay.Audio.OneShotAt/3` | step | clip (Text), position (Vector3), volume (Number) | - | Play a sound file once from a place in the world. |
+| `Okay.Audio.SetGroupVolume(group, volume)` | `Okay.Audio.SetGroupVolume/2` | step | group (Text), volume (Number) | - | One mixer group's volume, 0 to 1 ("Music", "SFX", "UI" or "Voice"). |
+| `Okay.Audio.GroupVolume(group)` | `Okay.Audio.GroupVolume/1` | value | group (Text) | Result (Number) | One mixer group's volume. |
+
+## Okay.Animation
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Animation.SetNumber(parameter, value)` | `Okay.Animation.SetNumber/2` | step | parameter (Text), value (Number) | - | Set a number parameter of the object's animation state machine. |
+| `Okay.Animation.SetNumber(parameter, value, target)` | `Okay.Animation.SetNumber/3` | step | parameter (Text), value (Number), target (Object) | - | Set a number parameter of the object's animation state machine. |
+| `Okay.Animation.Number(parameter)` | `Okay.Animation.Number/1` | value | parameter (Text) | Result (Number) | A number parameter. |
+| `Okay.Animation.Number(parameter, target)` | `Okay.Animation.Number/2` | value | parameter (Text), target (Object) | Result (Number) | A number parameter. |
+| `Okay.Animation.SetFlag(parameter, on)` | `Okay.Animation.SetFlag/2` | step | parameter (Text), on (Bool) | - | Set a yes/no parameter. |
+| `Okay.Animation.SetFlag(parameter, on, target)` | `Okay.Animation.SetFlag/3` | step | parameter (Text), on (Bool), target (Object) | - | Set a yes/no parameter. |
+| `Okay.Animation.Flag(parameter)` | `Okay.Animation.Flag/1` | value | parameter (Text) | Result (Bool) | A yes/no parameter. |
+| `Okay.Animation.Flag(parameter, target)` | `Okay.Animation.Flag/2` | value | parameter (Text), target (Object) | Result (Bool) | A yes/no parameter. |
+| `Okay.Animation.Fire(parameter)` | `Okay.Animation.Fire/1` | step | parameter (Text) | - | Fire a one-time parameter (a jump, an attack). |
+| `Okay.Animation.Fire(parameter, target)` | `Okay.Animation.Fire/2` | step | parameter (Text), target (Object) | - | Fire a one-time parameter (a jump, an attack). |
+| `Okay.Animation.GoTo(state)` | `Okay.Animation.GoTo/1` | step | state (Text) | Result (Bool) | Go to a state now, blending over some seconds. False when there is no such state. |
+| `Okay.Animation.GoTo(state, blend)` | `Okay.Animation.GoTo/2` | step | state (Text), blend (Number) | Result (Bool) | Go to a state now, blending over some seconds. False when there is no such state. |
+| `Okay.Animation.GoTo(state, blend, target)` | `Okay.Animation.GoTo/3` | step | state (Text), blend (Number), target (Object) | Result (Bool) | Go to a state now, blending over some seconds. False when there is no such state. |
+| `Okay.Animation.State()` | `Okay.Animation.State/0` | value | - | Result (Text) | The state the machine is in. |
+| `Okay.Animation.State(target)` | `Okay.Animation.State/1` | value | target (Object) | Result (Text) | The state the machine is in. |
+| `Okay.Animation.SetSpeed(speed)` | `Okay.Animation.SetSpeed/1` | step | speed (Number) | - | How fast the object's Animator clip plays (1 = normal). A state machine's speed is a number parameter (set_number). |
+| `Okay.Animation.SetSpeed(speed, target)` | `Okay.Animation.SetSpeed/2` | step | speed (Number), target (Object) | - | How fast the object's Animator clip plays (1 = normal). A state machine's speed is a number parameter (set_number). |
+
+## Okay.UI
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.UI.SetText(text)` | `Okay.UI.SetText/1` | step | text (Text) | - | Change the words shown by the object's text, button, toggle or text field. |
+| `Okay.UI.SetText(text, target)` | `Okay.UI.SetText/2` | step | text (Text), target (Object) | - | Change the words shown by the object's text, button, toggle or text field. |
+| `Okay.UI.Text()` | `Okay.UI.Text/0` | value | - | Result (Text) | The words the object shows (a text field: what was typed). |
+| `Okay.UI.Text(target)` | `Okay.UI.Text/1` | value | target (Object) | Result (Text) | The words the object shows (a text field: what was typed). |
+| `Okay.UI.WasClicked()` | `Okay.UI.WasClicked/0` | value | - | Result (Bool) | True on the frame the object's button was clicked. |
+| `Okay.UI.WasClicked(target)` | `Okay.UI.WasClicked/1` | value | target (Object) | Result (Bool) | True on the frame the object's button was clicked. |
+| `Okay.UI.SetImage(image)` | `Okay.UI.SetImage/1` | step | image (Text) | - | Show another image file on the object's UI image or sprite. |
+| `Okay.UI.SetImage(image, target)` | `Okay.UI.SetImage/2` | step | image (Text), target (Object) | - | Show another image file on the object's UI image or sprite. |
+| `Okay.UI.SetColor(color)` | `Okay.UI.SetColor/1` | step | color (Vector3) | - | Tint the object's text, image, sprite or mesh (red, green, blue, 0 to 1). |
+| `Okay.UI.SetColor(color, target)` | `Okay.UI.SetColor/2` | step | color (Vector3), target (Object) | - | Tint the object's text, image, sprite or mesh (red, green, blue, 0 to 1). |
+| `Okay.UI.Show()` | `Okay.UI.Show/0` | step | - | - | Show a UI object (switch it on). |
+| `Okay.UI.Show(target)` | `Okay.UI.Show/1` | step | target (Object) | - | Show a UI object (switch it on). |
+| `Okay.UI.Hide()` | `Okay.UI.Hide/0` | step | - | - | Hide a UI object (switch it off). |
+| `Okay.UI.Hide(target)` | `Okay.UI.Hide/1` | step | target (Object) | - | Hide a UI object (switch it off). |
+| `Okay.UI.SetProgress(value)` | `Okay.UI.SetProgress/1` | step | value (Number) | - | Fill the object's progress bar or slider, 0 to 1. |
+| `Okay.UI.SetProgress(value, target)` | `Okay.UI.SetProgress/2` | step | value (Number), target (Object) | - | Fill the object's progress bar or slider, 0 to 1. |
+| `Okay.UI.Progress()` | `Okay.UI.Progress/0` | value | - | Result (Number) | How full the progress bar or slider is. |
+| `Okay.UI.Progress(target)` | `Okay.UI.Progress/1` | value | target (Object) | Result (Number) | How full the progress bar or slider is. |
+| `Okay.UI.SetClickable(on)` | `Okay.UI.SetClickable/1` | step | on (Bool) | - | Let the button be clicked, or grey it out. |
+| `Okay.UI.SetClickable(on, target)` | `Okay.UI.SetClickable/2` | step | on (Bool), target (Object) | - | Let the button be clicked, or grey it out. |
+
+## Okay.Camera
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Camera.Main()` | `Okay.Camera.Main/0` | value | - | Result (Object) | The camera the game is seen through. |
+| `Okay.Camera.SetMain()` | `Okay.Camera.SetMain/0` | step | - | - | See the game through this object's camera. |
+| `Okay.Camera.SetMain(target)` | `Okay.Camera.SetMain/1` | step | target (Object) | - | See the game through this object's camera. |
+| `Okay.Camera.Follow(subject)` | `Okay.Camera.Follow/1` | step | subject (Object) | - | Make a camera follow an object (none stops it). Larger smoothing follows more tightly. |
+| `Okay.Camera.Follow(subject, smoothing)` | `Okay.Camera.Follow/2` | step | subject (Object), smoothing (Number) | - | Make a camera follow an object (none stops it). Larger smoothing follows more tightly. |
+| `Okay.Camera.Follow(subject, smoothing, target)` | `Okay.Camera.Follow/3` | step | subject (Object), smoothing (Number), target (Object) | - | Make a camera follow an object (none stops it). Larger smoothing follows more tightly. |
+| `Okay.Camera.Fov()` | `Okay.Camera.Fov/0` | value | - | Result (Number) | The camera's field of view in degrees. |
+| `Okay.Camera.Fov(target)` | `Okay.Camera.Fov/1` | value | target (Object) | Result (Number) | The camera's field of view in degrees. |
+| `Okay.Camera.SetFov(degrees)` | `Okay.Camera.SetFov/1` | step | degrees (Number) | - | Set the camera's field of view in degrees. |
+| `Okay.Camera.SetFov(degrees, target)` | `Okay.Camera.SetFov/2` | step | degrees (Number), target (Object) | - | Set the camera's field of view in degrees. |
+| `Okay.Camera.SetZoom(size)` | `Okay.Camera.SetZoom/1` | step | size (Number) | - | A flat (orthographic) camera's half height in world units. |
+| `Okay.Camera.SetZoom(size, target)` | `Okay.Camera.SetZoom/2` | step | size (Number), target (Object) | - | A flat (orthographic) camera's half height in world units. |
+| `Okay.Camera.ScreenToWorld(screen)` | `Okay.Camera.ScreenToWorld/1` | value | screen (Vector3) | Result (Vector3) | The world point under a window pixel, depth units in front of the camera. |
+| `Okay.Camera.ScreenToWorld(screen, depth)` | `Okay.Camera.ScreenToWorld/2` | value | screen (Vector3), depth (Number) | Result (Vector3) | The world point under a window pixel, depth units in front of the camera. |
+| `Okay.Camera.ScreenToWorld(screen, depth, target)` | `Okay.Camera.ScreenToWorld/3` | value | screen (Vector3), depth (Number), target (Object) | Result (Vector3) | The world point under a window pixel, depth units in front of the camera. |
+| `Okay.Camera.WorldToScreen(point)` | `Okay.Camera.WorldToScreen/1` | value | point (Vector3) | Result (Vector3) | The window pixel a world point is drawn at (Z is the depth; negative = behind). |
+| `Okay.Camera.WorldToScreen(point, target)` | `Okay.Camera.WorldToScreen/2` | value | point (Vector3), target (Object) | Result (Vector3) | The window pixel a world point is drawn at (Z is the depth; negative = behind). |
+| `Okay.Camera.Shake(strength, seconds)` | `Okay.Camera.Shake/2` | step | strength (Number), seconds (Number) | - | Shake a camera: strength 0 to 1, settling over the given seconds. |
+| `Okay.Camera.Shake(strength, seconds, target)` | `Okay.Camera.Shake/3` | step | strength (Number), seconds (Number), target (Object) | - | Shake a camera: strength 0 to 1, settling over the given seconds. |
+
+## Okay.Net
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Net.Host()` | `Okay.Net.Host/0` | step | - | Result (Bool) | Start a game others can join (0 = the default port). |
+| `Okay.Net.Host(port)` | `Okay.Net.Host/1` | step | port (Number) | Result (Bool) | Start a game others can join (0 = the default port). |
+| `Okay.Net.Join(address)` | `Okay.Net.Join/1` | step | address (Text) | Result (Bool) | Join a game at an address ("192.168.1.5" or "host:port"). |
+| `Okay.Net.Leave()` | `Okay.Net.Leave/0` | step | - | - | Leave or stop the game. |
+| `Okay.Net.IsHost()` | `Okay.Net.IsHost/0` | value | - | Result (Bool) | True on the machine that hosts the game. |
+| `Okay.Net.Connected()` | `Okay.Net.Connected/0` | value | - | Result (Bool) | True while in a game. |
+| `Okay.Net.MyId()` | `Okay.Net.MyId/0` | value | - | Result (Number) | This player's number in the game. |
+| `Okay.Net.PlayerCount()` | `Okay.Net.PlayerCount/0` | value | - | Result (Number) | How many players are in the game. |
+| `Okay.Net.Send(event)` | `Okay.Net.Send/1` | step | event (Text) | Result (Bool) | Send a message to every other player. |
+| `Okay.Net.Send(event, payload)` | `Okay.Net.Send/2` | step | event (Text), payload (Any) | Result (Bool) | Send a message to every other player. |
+| `Okay.Net.SendTo(player, event)` | `Okay.Net.SendTo/2` | step | player (Number), event (Text) | Result (Bool) | Send a message to one player. |
+| `Okay.Net.SendTo(player, event, payload)` | `Okay.Net.SendTo/3` | step | player (Number), event (Text), payload (Any) | Result (Bool) | Send a message to one player. |
+| `Okay.Net.Listen(event, handler)` | `Okay.Net.Listen/2` | step | event (Text), handler (Text) | Result (Number) | Run a function of the target's scripts, handler(payload, from), when a message with this name arrives. |
+| `Okay.Net.Listen(event, handler, target)` | `Okay.Net.Listen/3` | step | event (Text), handler (Text), target (Object) | Result (Number) | Run a function of the target's scripts, handler(payload, from), when a message with this name arrives. |
+| `Okay.Net.CallEverywhere(function)` | `Okay.Net.CallEverywhere/1` | step | function (Text) | Result (Bool) | Run a function of the object with the same path on every player's machine, this one included. |
+| `Okay.Net.CallEverywhere(function, payload)` | `Okay.Net.CallEverywhere/2` | step | function (Text), payload (Any) | Result (Bool) | Run a function of the object with the same path on every player's machine, this one included. |
+| `Okay.Net.CallEverywhere(function, payload, target)` | `Okay.Net.CallEverywhere/3` | step | function (Text), payload (Any), target (Object) | Result (Bool) | Run a function of the object with the same path on every player's machine, this one included. |
+| `Okay.Net.SetShared(key, value)` | `Okay.Net.SetShared/2` | step | key (Text), value (Text) | - | A value every player sees (the host's word wins). |
+| `Okay.Net.Shared(key)` | `Okay.Net.Shared/1` | value | key (Text) | Result (Text) | A value shared with set_shared. |
+| `Okay.Net.Spawn(prefab)` | `Okay.Net.Spawn/1` | step | prefab (Text) | Result (Object) | Make a networked object every player gets. |
+| `Okay.Net.Spawn(prefab, position)` | `Okay.Net.Spawn/2` | step | prefab (Text), position (Vector3) | Result (Object) | Make a networked object every player gets. |
+| `Okay.Net.Ping()` | `Okay.Net.Ping/0` | value | - | Result (Number) | Round trip to the host in milliseconds. |
+
+## Okay.Timer
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Timer.After(seconds, handler)` | `Okay.Timer.After/2` | step | seconds (Number), handler (Text) | Result (Number) | Run a function of the target's scripts once, after some seconds. Gives a timer number. |
+| `Okay.Timer.After(seconds, handler, target)` | `Okay.Timer.After/3` | step | seconds (Number), handler (Text), target (Object) | Result (Number) | Run a function of the target's scripts once, after some seconds. Gives a timer number. |
+| `Okay.Timer.Every(seconds, handler)` | `Okay.Timer.Every/2` | step | seconds (Number), handler (Text) | Result (Number) | Run a function of the target's scripts every few seconds. Gives a timer number. |
+| `Okay.Timer.Every(seconds, handler, target)` | `Okay.Timer.Every/3` | step | seconds (Number), handler (Text), target (Object) | Result (Number) | Run a function of the target's scripts every few seconds. Gives a timer number. |
+| `Okay.Timer.Cancel(timer)` | `Okay.Timer.Cancel/1` | step | timer (Number) | Result (Bool) | Stop a timer. False when it had already finished. |
+| `Okay.Timer.Remaining(timer)` | `Okay.Timer.Remaining/1` | value | timer (Number) | Result (Number) | Seconds until a timer runs next (-1 when it is gone). |
+
+## Okay.Events
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Events.Send(event)` | `Okay.Events.Send/1` | step | event (Text) | Result (Number) | Run the function named event(payload) on every script and visual script of one object. Gives how many ran it. |
+| `Okay.Events.Send(event, payload)` | `Okay.Events.Send/2` | step | event (Text), payload (Any) | Result (Number) | Run the function named event(payload) on every script and visual script of one object. Gives how many ran it. |
+| `Okay.Events.Send(event, payload, target)` | `Okay.Events.Send/3` | step | event (Text), payload (Any), target (Object) | Result (Number) | Run the function named event(payload) on every script and visual script of one object. Gives how many ran it. |
+| `Okay.Events.SendAll(event)` | `Okay.Events.SendAll/1` | step | event (Text) | Result (Number) | Run event(payload) on every object in the scene that has it. |
+| `Okay.Events.SendAll(event, payload)` | `Okay.Events.SendAll/2` | step | event (Text), payload (Any) | Result (Number) | Run event(payload) on every object in the scene that has it. |
+| `Okay.Events.Listen(event, handler)` | `Okay.Events.Listen/2` | step | event (Text), handler (Text) | - | Run handler(payload) of the target's scripts whenever anyone announces this event. |
+| `Okay.Events.Listen(event, handler, target)` | `Okay.Events.Listen/3` | step | event (Text), handler (Text), target (Object) | - | Run handler(payload) of the target's scripts whenever anyone announces this event. |
+| `Okay.Events.Ignore(event, handler)` | `Okay.Events.Ignore/2` | step | event (Text), handler (Text) | - | Stop listening. |
+| `Okay.Events.Ignore(event, handler, target)` | `Okay.Events.Ignore/3` | step | event (Text), handler (Text), target (Object) | - | Stop listening. |
+| `Okay.Events.Announce(event)` | `Okay.Events.Announce/1` | step | event (Text) | Result (Number) | Tell every listener of this event. Gives how many heard it. |
+| `Okay.Events.Announce(event, payload)` | `Okay.Events.Announce/2` | step | event (Text), payload (Any) | Result (Number) | Tell every listener of this event. Gives how many heard it. |
+
+## Okay.Store
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Store.Set(key, value)` | `Okay.Store.Set/2` | step | key (Text), value (Any) | - | Keep a value under a key for this scene. |
+| `Okay.Store.Get(key)` | `Okay.Store.Get/1` | value | key (Text) | Result (Any) | A value kept for this scene, or the fallback. |
+| `Okay.Store.Get(key, fallback)` | `Okay.Store.Get/2` | value | key (Text), fallback (Any) | Result (Any) | A value kept for this scene, or the fallback. |
+| `Okay.Store.Has(key)` | `Okay.Store.Has/1` | value | key (Text) | Result (Bool) | True when this scene keeps a value under the key. |
+| `Okay.Store.Erase(key)` | `Okay.Store.Erase/1` | step | key (Text) | - | Forget a scene value. |
+| `Okay.Store.SetGlobal(key, value)` | `Okay.Store.SetGlobal/2` | step | key (Text), value (Any) | - | Keep a value for the whole program (it stays across scene loads). |
+| `Okay.Store.GetGlobal(key)` | `Okay.Store.GetGlobal/1` | value | key (Text) | Result (Any) | A program-wide value, or the fallback. |
+| `Okay.Store.GetGlobal(key, fallback)` | `Okay.Store.GetGlobal/2` | value | key (Text), fallback (Any) | Result (Any) | A program-wide value, or the fallback. |
+| `Okay.Store.HasGlobal(key)` | `Okay.Store.HasGlobal/1` | value | key (Text) | Result (Bool) | True when the program keeps a value under the key. |
+
+## Okay.Scripts
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Scripts.Call(function)` | `Okay.Scripts.Call/1` | step | function (Text) | Result (Any) | Call a public function of the target's script, whatever language it is written in, and give its answer. |
+| `Okay.Scripts.Call(function, argument)` | `Okay.Scripts.Call/2` | step | function (Text), argument (Any) | Result (Any) | Call a public function of the target's script, whatever language it is written in, and give its answer. |
+| `Okay.Scripts.Call(function, argument, target)` | `Okay.Scripts.Call/3` | step | function (Text), argument (Any), target (Object) | Result (Any) | Call a public function of the target's script, whatever language it is written in, and give its answer. |
+| `Okay.Scripts.Has(function)` | `Okay.Scripts.Has/1` | value | function (Text) | Result (Bool) | True when one of the target's scripts has this function. |
+| `Okay.Scripts.Has(function, target)` | `Okay.Scripts.Has/2` | value | function (Text), target (Object) | Result (Bool) | True when one of the target's scripts has this function. |
+| `Okay.Scripts.Get(name)` | `Okay.Scripts.Get/1` | value | name (Text) | Result (Any) | A setting (public variable) of the target's script. |
+| `Okay.Scripts.Get(name, target)` | `Okay.Scripts.Get/2` | value | name (Text), target (Object) | Result (Any) | A setting (public variable) of the target's script. |
+| `Okay.Scripts.Set(name, value)` | `Okay.Scripts.Set/2` | step | name (Text), value (Any) | - | Change a setting (public variable) of the target's script. |
+| `Okay.Scripts.Set(name, value, target)` | `Okay.Scripts.Set/3` | step | name (Text), value (Any), target (Object) | - | Change a setting (public variable) of the target's script. |
+
+## Okay.Scenes
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Scenes.Name()` | `Okay.Scenes.Name/0` | value | - | Result (Text) | This scene's name. |
+| `Okay.Scenes.Load(path)` | `Okay.Scenes.Load/1` | step | path (Text) | - | Replace this scene with a .okayscene file at the end of the frame. |
+| `Okay.Scenes.LoadOverTime(path)` | `Okay.Scenes.LoadOverTime/1` | step | path (Text) | Result (Number) | Replace this scene over several frames (a loading screen keeps running); handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.LoadOverTime(path, handler)` | `Okay.Scenes.LoadOverTime/2` | step | path (Text), handler (Text) | Result (Number) | Replace this scene over several frames (a loading screen keeps running); handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.LoadOverTime(path, handler, target)` | `Okay.Scenes.LoadOverTime/3` | step | path (Text), handler (Text), target (Object) | Result (Number) | Replace this scene over several frames (a loading screen keeps running); handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.Add(path)` | `Okay.Scenes.Add/1` | step | path (Text) | Result (Number) | Add a scene's objects to this one over several frames, moved by an offset; handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.Add(path, offset)` | `Okay.Scenes.Add/2` | step | path (Text), offset (Vector3) | Result (Number) | Add a scene's objects to this one over several frames, moved by an offset; handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.Add(path, offset, handler)` | `Okay.Scenes.Add/3` | step | path (Text), offset (Vector3), handler (Text) | Result (Number) | Add a scene's objects to this one over several frames, moved by an offset; handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.Add(path, offset, handler, target)` | `Okay.Scenes.Add/4` | step | path (Text), offset (Vector3), handler (Text), target (Object) | Result (Number) | Add a scene's objects to this one over several frames, moved by an offset; handler(ok) runs when done. Gives a load number. |
+| `Okay.Scenes.Unload(load)` | `Okay.Scenes.Unload/1` | step | load (Number) | Result (Bool) | Remove what an added scene brought in. |
+| `Okay.Scenes.Progress(load)` | `Okay.Scenes.Progress/1` | value | load (Number) | Result (Number) | How far a load is, 0 to 1. |
+| `Okay.Scenes.IsLoaded(load)` | `Okay.Scenes.IsLoaded/1` | value | load (Number) | Result (Bool) | True once a load has finished. |
+| `Okay.Scenes.ObjectCount()` | `Okay.Scenes.ObjectCount/0` | value | - | Result (Number) | How many objects the scene has. |
+
+## Okay.Save
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Save.Save()` | `Okay.Save.Save/0` | step | - | Result (Bool) | Save the whole game to a slot, with a label for a load menu. |
+| `Okay.Save.Save(slot)` | `Okay.Save.Save/1` | step | slot (Text) | Result (Bool) | Save the whole game to a slot, with a label for a load menu. |
+| `Okay.Save.Save(slot, label)` | `Okay.Save.Save/2` | step | slot (Text), label (Text) | Result (Bool) | Save the whole game to a slot, with a label for a load menu. |
+| `Okay.Save.Load()` | `Okay.Save.Load/0` | step | - | Result (Bool) | Load a slot at the end of this frame. False when there is no save there. |
+| `Okay.Save.Load(slot)` | `Okay.Save.Load/1` | step | slot (Text) | Result (Bool) | Load a slot at the end of this frame. False when there is no save there. |
+| `Okay.Save.Exists()` | `Okay.Save.Exists/0` | value | - | Result (Bool) | True when the slot has a save. |
+| `Okay.Save.Exists(slot)` | `Okay.Save.Exists/1` | value | slot (Text) | Result (Bool) | True when the slot has a save. |
+| `Okay.Save.Erase()` | `Okay.Save.Erase/0` | step | - | Result (Bool) | Delete the save in a slot. |
+| `Okay.Save.Erase(slot)` | `Okay.Save.Erase/1` | step | slot (Text) | Result (Bool) | Delete the save in a slot. |
+| `Okay.Save.Label()` | `Okay.Save.Label/0` | value | - | Result (Text) | The label a slot was saved with. |
+| `Okay.Save.Label(slot)` | `Okay.Save.Label/1` | value | slot (Text) | Result (Text) | The label a slot was saved with. |
+| `Okay.Save.PlayTime()` | `Okay.Save.PlayTime/0` | value | - | Result (Number) | Seconds played, counting the loaded save. |
+| `Okay.Save.SetSetting(key, value)` | `Okay.Save.SetSetting/2` | step | key (Text), value (Any) | - | Keep a small setting on this machine (volume, best score). Kept on disk with write_settings. |
+| `Okay.Save.Setting(key)` | `Okay.Save.Setting/1` | value | key (Text) | Result (Any) | A kept setting, or the fallback. |
+| `Okay.Save.Setting(key, fallback)` | `Okay.Save.Setting/2` | value | key (Text), fallback (Any) | Result (Any) | A kept setting, or the fallback. |
+| `Okay.Save.WriteSettings()` | `Okay.Save.WriteSettings/0` | step | - | Result (Bool) | Write the settings to disk now. |
+
+## Okay.Inventory
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Inventory.Add(item)` | `Okay.Inventory.Add/1` | step | item (Text) | Result (Bool) | Put items in the object's Inventory. False when they do not all fit. |
+| `Okay.Inventory.Add(item, count)` | `Okay.Inventory.Add/2` | step | item (Text), count (Number) | Result (Bool) | Put items in the object's Inventory. False when they do not all fit. |
+| `Okay.Inventory.Add(item, count, target)` | `Okay.Inventory.Add/3` | step | item (Text), count (Number), target (Object) | Result (Bool) | Put items in the object's Inventory. False when they do not all fit. |
+| `Okay.Inventory.Take(item)` | `Okay.Inventory.Take/1` | step | item (Text) | Result (Bool) | Take items out. False (and nothing taken) when there are not enough. |
+| `Okay.Inventory.Take(item, count)` | `Okay.Inventory.Take/2` | step | item (Text), count (Number) | Result (Bool) | Take items out. False (and nothing taken) when there are not enough. |
+| `Okay.Inventory.Take(item, count, target)` | `Okay.Inventory.Take/3` | step | item (Text), count (Number), target (Object) | Result (Bool) | Take items out. False (and nothing taken) when there are not enough. |
+| `Okay.Inventory.Count(item)` | `Okay.Inventory.Count/1` | value | item (Text) | Result (Number) | How many of an item the Inventory holds. |
+| `Okay.Inventory.Count(item, target)` | `Okay.Inventory.Count/2` | value | item (Text), target (Object) | Result (Number) | How many of an item the Inventory holds. |
+| `Okay.Inventory.IsFull()` | `Okay.Inventory.IsFull/0` | value | - | Result (Bool) | True when every slot is used. |
+| `Okay.Inventory.IsFull(target)` | `Okay.Inventory.IsFull/1` | value | target (Object) | Result (Bool) | True when every slot is used. |
+| `Okay.Inventory.EmptyOut()` | `Okay.Inventory.EmptyOut/0` | step | - | - | Remove everything from the Inventory. |
+| `Okay.Inventory.EmptyOut(target)` | `Okay.Inventory.EmptyOut/1` | step | target (Object) | - | Remove everything from the Inventory. |
+| `Okay.Inventory.Craft(output)` | `Okay.Inventory.Craft/1` | step | output (Text) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
+| `Okay.Inventory.Craft(output, times)` | `Okay.Inventory.Craft/2` | step | output (Text), times (Number) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
+| `Okay.Inventory.Craft(output, times, target)` | `Okay.Inventory.Craft/3` | step | output (Text), times (Number), target (Object) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
+| `Okay.Inventory.CanCraft(output)` | `Okay.Inventory.CanCraft/1` | value | output (Text) | Result (Bool) | True when the Inventory has what the recipe needs. |
+| `Okay.Inventory.CanCraft(output, target)` | `Okay.Inventory.CanCraft/2` | value | output (Text), target (Object) | Result (Bool) | True when the Inventory has what the recipe needs. |
+| `Okay.Inventory.SetBuilding(on)` | `Okay.Inventory.SetBuilding/1` | step | on (Bool) | - | Switch the object's BuildMode on or off. |
+| `Okay.Inventory.SetBuilding(on, target)` | `Okay.Inventory.SetBuilding/2` | step | on (Bool), target (Object) | - | Switch the object's BuildMode on or off. |
+| `Okay.Inventory.IsBuilding()` | `Okay.Inventory.IsBuilding/0` | value | - | Result (Bool) | True while BuildMode is on. |
+| `Okay.Inventory.IsBuilding(target)` | `Okay.Inventory.IsBuilding/1` | value | target (Object) | Result (Bool) | True while BuildMode is on. |
+| `Okay.Inventory.AddBuildPiece(name, prefab)` | `Okay.Inventory.AddBuildPiece/2` | step | name (Text), prefab (Text) | Result (Number) | Add a prefab to BuildMode's palette. Gives its slot. |
+| `Okay.Inventory.AddBuildPiece(name, prefab, target)` | `Okay.Inventory.AddBuildPiece/3` | step | name (Text), prefab (Text), target (Object) | Result (Number) | Add a prefab to BuildMode's palette. Gives its slot. |
+| `Okay.Inventory.ChooseBuildPiece(slot)` | `Okay.Inventory.ChooseBuildPiece/1` | step | slot (Number) | - | Choose which palette piece BuildMode places. |
+| `Okay.Inventory.ChooseBuildPiece(slot, target)` | `Okay.Inventory.ChooseBuildPiece/2` | step | slot (Number), target (Object) | - | Choose which palette piece BuildMode places. |
+| `Okay.Inventory.BuildAt(origin, direction)` | `Okay.Inventory.BuildAt/2` | step | origin (Vector3), direction (Vector3) | Result (Object) | Place the chosen piece where a ray from origin along direction lands. |
+| `Okay.Inventory.BuildAt(origin, direction, target)` | `Okay.Inventory.BuildAt/3` | step | origin (Vector3), direction (Vector3), target (Object) | Result (Object) | Place the chosen piece where a ray from origin along direction lands. |
+
+## Okay.Math
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Math.Random()` | `Okay.Math.Random/0` | step | - | Result (Number) | A random number from low up to high. |
+| `Okay.Math.Random(low)` | `Okay.Math.Random/1` | step | low (Number) | Result (Number) | A random number from low up to high. |
+| `Okay.Math.Random(low, high)` | `Okay.Math.Random/2` | step | low (Number), high (Number) | Result (Number) | A random number from low up to high. |
+| `Okay.Math.RandomWhole(low, high)` | `Okay.Math.RandomWhole/2` | step | low (Number), high (Number) | Result (Number) | A random whole number from low to high, both included. |
+| `Okay.Math.Lerp(a, b, t)` | `Okay.Math.Lerp/3` | value | a (Number), b (Number), t (Number) | Result (Number) | The number t of the way from a to b (t 0 to 1). |
+| `Okay.Math.Pi()` | `Okay.Math.Pi/0` | value | - | Result (Number) | The number pi (3.14159...), half a turn in radians. |
+| `Okay.Math.Clamp(value, low, high)` | `Okay.Math.Clamp/3` | value | value (Number), low (Number), high (Number) | Result (Number) | The value kept between low and high. |

@@ -27,7 +27,14 @@ struct MapEntry {
     std::string module;  // the module it came from
 };
 
-okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map);
+struct LowerOptions {
+    // Debug build: + - * and unary - on integers panic when the result does not fit the type. Release build
+    // (`okayscript build --release`): they wrap, as two's complement does. Bounds, division by zero, the most
+    // negative value divided by -1 and shifts past the width are checked in both.
+    bool overflowChecks = true;
+};
+
+okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options);
 
 }  // namespace native
 }  // namespace okayscript

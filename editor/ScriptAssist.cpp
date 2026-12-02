@@ -89,18 +89,18 @@ void DrawScriptDocs() {
         code("for (var i = 0; i < 3; i = i + 1) {\n    spawn(\"Coin\", i, 0);\n}");
 
         SectionHeader("5. The two lifecycle functions");
-        ImGui::TextWrapped("start() sets things up once; update(dt) drives behaviour "
+        ImGui::TextWrapped("on_start() sets things up once; on_update(dt) drives behaviour "
             "every frame. The movement one-liners (walk, spin, follow, platformer, ...) "
             "are already dt-scaled, so you never write '* dt'.");
-        code("start() {\n    set_pos(0, 0);\n    set(\"score\", 0);\n}\n\n"
-             "update(dt) {\n    on_key_move(5);   // WASD / arrows, 5 units/sec\n}");
+        code("on_start() {\n    set_pos(0, 0);\n    set(\"score\", 0);\n}\n\n"
+             "on_update(dt) {\n    on_key_move(5);   // WASD / arrows, 5 units/sec\n}");
 
         SectionHeader("6. Your own functions");
         ImGui::TextWrapped("Group steps into a function and call it by name (or with "
             "call(\"name\") for state machines). No 'function' keyword needed, and a "
             "single-line if/for/while needs no braces.");
         code("hurt() {\n    set(\"score\", get(\"score\") - 1);\n}\n\n"
-             "update(dt) {\n    if (key_down(\"x\")) hurt();\n}");
+             "on_update(dt) {\n    if (key_down(\"x\")) hurt();\n}");
 
         ImGui::TextWrapped("That's the whole language. The rest is the built-in "
             "commands below (move, key, spawn, set/get, …). Hit Compile & Run in the "
@@ -2017,9 +2017,8 @@ const scripteditor::LanguageWords& JavaScriptLanguageWords() {
 const scripteditor::LanguageWords& CSharpLanguageWords() {
     static const scripteditor::LanguageWords d = [] {
         return BuildWords(okay::CSharpScriptVM::Keywords(),
-                          {"GameObject", "Transform", "Vector3", "Input", "Time", "Debug", "Mathf", "Rigidbody", "Random", "KeyCode",
-                           "MonoBehaviour", "IEnumerator", "Coroutine", "Collider", "Collision", "List", "Dictionary",
-                           "WaitForSeconds", "WaitUntil", "WaitWhile", "Action", "Func"},
+                          {"Okay", "Script", "GameObject", "Vector3", "List", "Dictionary", "Action", "Func", "Exception",
+                           "Math"},
                           okay::CSharpScriptVM::CompletionNames(), okay::CSharpScriptVM::CompletionDoc, "C# name", "//", "/*", "*/");
     }();
     return d;

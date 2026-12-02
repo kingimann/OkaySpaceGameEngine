@@ -14,12 +14,16 @@ void layoutData(Image& im, const Module& m) {
         bool ro = g.rodata;
         if (ro != (pass == 0)) continue;
         if (ro) {
-            if (im.roStart == im.roEnd) im.roStart = im.bytes.size();
-            else
+            if (im.roStart == im.roEnd) {
+                while (im.bytes.size() % im.dataAlign) u8(im, 0);
+                im.roStart = im.bytes.size();
+            } else
                 while (im.bytes.size() % 8) u8(im, 0);
         } else {
-            if (im.dataStart == im.dataEnd) im.dataStart = im.bytes.size();
-            else
+            if (im.dataStart == im.dataEnd) {
+                while (im.bytes.size() % im.dataAlign) u8(im, 0);
+                im.dataStart = im.bytes.size();
+            } else
                 while (im.bytes.size() % 8) u8(im, 0);
         }
         im.labels[g.name] = im.bytes.size();

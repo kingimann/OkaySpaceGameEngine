@@ -1,0 +1,1 @@
+bad/foreach_over_integer.okay:5:19: error OS2012: `foreach` needs an array or a slice, found i32

@@ -1,5 +1,5 @@
 // The `okayscript` command with the native compiler (design note 6.6 and 10):
-//   okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt]
+//   okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]
 //   okayscript check <file.okay>
 //   okayscript run <file.okay> [args...]
 // Anything else goes to the VM command line (okayscript/cli/main.cpp, unchanged), so `okayscript file.okay` runs a
@@ -42,12 +42,13 @@ struct Options {
     std::string mapPath;
     bool printIr = false;
     bool optimize = true;
+    bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
     std::vector<std::string> runArgs;
 };
 
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
-    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt]\n"
+    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]\n"
                  "       okayscript check <file.okay>\n"
                  "       okayscript run <file.okay> [args...]\n";
     return 64;
@@ -116,7 +117,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         return 2;
     }
     if (o.command == "check") return 0;
-    okaycodegen::Module m = LowerProgram(*p, map);
+    LowerOptions lower;
+    lower.overflowChecks = !o.release;
+    okaycodegen::Module m = LowerProgram(*p, map, lower);
     if (o.optimize) okaycodegen::optimizeModule(m);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     std::string error;
@@ -162,6 +165,8 @@ int NativeMain(int argc, char** argv) {
             o.printIr = true;
         } else if (a == "--no-opt" && o.command != "check") {
             o.optimize = false;
+        } else if (a == "--release" && o.command != "check") {
+            o.release = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else if (o.input.empty()) {

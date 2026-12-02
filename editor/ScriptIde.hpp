@@ -19,6 +19,7 @@
 //
 // Written from general editor ideas (fuzzy subsequence matching, an inverted index of identifiers, LCS line diff); no code
 // from any other editor (rule 19a).
+#include "../shared/WorkProgress.hpp"   // the loading bars' counts and the sliced job
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -151,6 +152,12 @@ public:
     SymbolIndexBuilder& operator=(const SymbolIndexBuilder&) = delete;
     bool Start(const std::vector<std::string>& files);
     bool Busy() const;
+    /// The running (or last) build's real progress: files read and parsed so far, of how many (the loading bar's numbers).
+    std::size_t Done() const;
+    std::size_t Total() const;
+    /// Stop the running build after the file it is on; Poll then never hands its partial index over.
+    void Cancel();
+    bool Cancelled() const;
     /// When a build finished: move its index into `out` and return true (once per build).
     bool Poll(SymbolIndex& out);
     /// Wait for a running build (tests, shutdown).
@@ -159,6 +166,11 @@ public:
 private:
     Job* job_ = nullptr;
 };
+
+// ---- loading bars: work that reports real progress -------------------------------------------------------------------------
+// WorkProgress and SlicedJob live in shared/WorkProgress.hpp (the Visual Script editor uses them too).
+using WorkProgress = okay::work::WorkProgress;
+using SlicedJob = okay::work::SlicedJob;
 
 // ---- find and replace ---------------------------------------------------------------------------------------------------
 struct FindOptions { bool regex = false, matchCase = false, wholeWord = false; };

@@ -66,8 +66,13 @@ struct ModScope {
     int file = 0;
     std::map<std::string, int> funcs;
     std::map<std::string, int> structs;
+    std::map<std::string, int> consts;           // name -> index into Program::consts
+    std::map<std::string, int> globals;          // name -> index into Program::globals
     std::map<std::string, std::string> imports;  // alias -> module path
 };
+
+// The most bytes one array type may hold: an array lives in a stack frame or in the executable's data.
+constexpr long long kMaxArrayBytes = 1 << 20;
 
 class Checker {
 public:
@@ -97,13 +102,16 @@ public:
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
-        // The prelude's print helpers.
+        // The prelude's print helpers and the panic function.
         ModScope& core = mods.back();
-        for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline"}) {
+        for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite"}) {
             auto it = core.funcs.find(n);
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
             printFn[n] = it->second;
         }
+        P.panicFn = printFn["PanicSite"];
+        for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
+        for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
         for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Body(P.funcs[i]); });
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
@@ -131,6 +139,8 @@ private:
     Program& P;
     const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT;
     std::map<const Type*, const Type*> ptrs;
+    std::map<const Type*, const Type*> slices;
+    std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
 
@@ -143,6 +153,14 @@ private:
         bool dead = false;      // no path reaches here (after `return`)
     } flow;
     int unsafeDepth = 0;
+    std::vector<ConstInfo> localConsts;  // the function's `const` statements; a scope maps a name to -2 - index
+    // What `break` and `continue` leave: the flows at each of them, merged where the loop or switch ends.
+    struct LoopCtx {
+        bool isSwitch = false;
+        std::vector<Flow> breaks;
+        std::vector<Flow> continues;
+    };
+    std::vector<LoopCtx> loops;
 
     // ---- types
     const Type* Make(Type::Kind k, const std::string& name, int size, int align) {
@@ -168,7 +186,109 @@ private:
         return t;
     }
 
+    // "i32" with [3] gives "i32[3]"; with [2] on "i32[3]" gives "i32[2][3]": the new size goes next to the base type.
+    static std::string WithDim(const std::string& elem, const std::string& dim) {
+        int angle = 0;
+        std::size_t at = elem.size();
+        for (std::size_t i = 0; i < elem.size(); ++i) {
+            if (elem[i] == '<') ++angle;
+            else if (elem[i] == '>') --angle;
+            else if (elem[i] == '[' && angle == 0) {
+                at = i;
+                break;
+            }
+        }
+        return elem.substr(0, at) + dim + elem.substr(at);
+    }
+    const Type* ArrayOf(const Type* elem, long long n) {
+        auto key = std::make_pair(elem, n);
+        auto it = arrays.find(key);
+        if (it != arrays.end()) return it->second;
+        const Type* t = Make(Type::Kind::Array, WithDim(elem->name, "[" + std::to_string(n) + "]"),
+                             static_cast<int>(n * elem->size), elem->align);
+        const_cast<Type*>(t)->elem = elem;
+        const_cast<Type*>(t)->count = n;
+        arrays[key] = t;
+        return t;
+    }
+    const Type* SliceOf(const Type* elem) {
+        auto it = slices.find(elem);
+        if (it != slices.end()) return it->second;
+        const Type* t = Make(Type::Kind::Slice, WithDim(elem->name, "[]"), 16, 8);
+        const_cast<Type*>(t)->elem = elem;
+        slices[elem] = t;
+        return t;
+    }
+    // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
+    // a parameter: never a field, an array element, a variable of the module, or a result.
+    static bool ContainsSlice(const Type* t) {
+        if (t->kind == Type::Kind::Slice) return true;
+        return t->kind == Type::Kind::Array && ContainsSlice(t->elem);
+    }
+
+    // ---- constants known while compiling (design note 3.2: array sizes, `const`, `case`)
+    // An array size: whole-number arithmetic over literals and constants.
+    i128 SizeConst(const Expr& e, const ModScope& ms) {
+        switch (e.kind) {
+        case ExprKind::Int: {
+            i128 v = 0;
+            for (char c : e.text) {
+                v = v * 10 + (c - '0');
+                if (v > (static_cast<i128>(1) << 64)) FailAt("OS2003", e, e.text + " does not fit in u64");
+            }
+            return v;
+        }
+        case ExprKind::Name: {
+            int raw = Lookup(e.text);
+            if (raw <= -2) return localConsts[static_cast<std::size_t>(-2 - raw)].value;
+            auto it = ms.consts.find(e.text);
+            if (raw == -1 && it != ms.consts.end()) {
+                EnsureConst(it->second);
+                return P.consts[static_cast<std::size_t>(it->second)].value;
+            }
+            FailAt("OS2020", e, "`" + e.text + "` is not a constant: an array size is known while compiling");
+        }
+        case ExprKind::Unary:
+            if (e.op == "-") return -SizeConst(*e.kids[0], ms);
+            break;
+        case ExprKind::Binary: {
+            i128 a = SizeConst(*e.kids[0], ms);
+            i128 b = SizeConst(*e.kids[1], ms);
+            const std::string& op = e.op;
+            if ((op == "/" || op == "%") && b == 0) FailAt("OS2015", *e.kids[1], "division by zero");
+            if ((op == "<<" || op == ">>") && (b < 0 || b > 62)) FailAt("OS2015", *e.kids[1], "shift by " + Dec(b) + " is too far");
+            if (op == "+") return a + b;
+            if (op == "-") return a - b;
+            if (op == "*") return a * b;
+            if (op == "/") return a / b;
+            if (op == "%") return a % b;
+            if (op == "&") return a & b;
+            if (op == "|") return a | b;
+            if (op == "^") return a ^ b;
+            if (op == "<<") return a * (static_cast<i128>(1) << static_cast<int>(b));
+            if (op == ">>") return a >> static_cast<int>(b);
+            break;
+        }
+        default: break;
+        }
+        FailAt("OS2020", e, "an array size is a whole number known while compiling: a literal, a `const`, or arithmetic on them");
+    }
+
     const Type* Resolve(const TypeRef& r, const ModScope& ms) {
+        if (r.kind == TypeRef::Kind::Array || r.kind == TypeRef::Kind::Slice) {
+            const Type* el = Resolve(*r.elem, ms);
+            if (ContainsSlice(el))
+                Fail("OS2011", r.line, r.col,
+                     "a slice inside an array or another slice is not in the language yet (stage 5: borrows)");
+            if (el->kind == Type::Kind::Struct) Layout(el->structId);
+            if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
+            i128 n = SizeConst(*r.size, ms);
+            if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
+            i128 per = el->size > 0 ? el->size : 1;
+            if (n > kMaxArrayBytes || n * per > kMaxArrayBytes)
+                FailAt("OS2021", *r.size, "an array of " + Dec(n) + " " + el->name + " is too large (the limit is 1 MiB)");
+            return ArrayOf(el, static_cast<long long>(n));
+        }
         if (r.kind == TypeRef::Kind::Ptr) {
             if (r.elem->kind == TypeRef::Kind::Named && r.elem->name == "void")
                 Fail("OS2011", r.elem->line, r.elem->col, "`ptr<void>` is not in the language yet (stage 5)");
@@ -246,6 +366,164 @@ private:
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());
             P.funcs.push_back(std::move(fi));
         }
+        for (const GlobalDecl& gd : file.globals) {
+            int prevLine = 0;
+            if (ms.structs.count(gd.name)) prevLine = P.structs[static_cast<std::size_t>(ms.structs[gd.name])].decl->line;
+            else if (ms.funcs.count(gd.name)) prevLine = P.funcs[static_cast<std::size_t>(ms.funcs[gd.name])].decl->line;
+            else if (ms.consts.count(gd.name)) prevLine = P.consts[static_cast<std::size_t>(ms.consts[gd.name])].decl->line;
+            else if (ms.globals.count(gd.name)) prevLine = P.globals[static_cast<std::size_t>(ms.globals[gd.name])].decl->line;
+            if (prevLine)
+                Fail("OS2004", gd.line, gd.col, "`" + gd.name + "` is already defined (line " + std::to_string(prevLine) + ")");
+            if (gd.isConst) {
+                ConstInfo ci;
+                ci.name = gd.name;
+                ci.module = ms.name;
+                ci.file = ms.file;
+                ci.decl = &gd;
+                ci.line = gd.line;
+                ms.consts[gd.name] = static_cast<int>(P.consts.size());
+                P.consts.push_back(std::move(ci));
+            } else {
+                GlobalInfo gi;
+                gi.name = gd.name;
+                gi.module = ms.name;
+                gi.symbol = ms.name + "." + gd.name;
+                gi.file = ms.file;
+                gi.decl = &gd;
+                ms.globals[gd.name] = static_cast<int>(P.globals.size());
+                P.globals.push_back(std::move(gi));
+            }
+        }
+    }
+
+    // Everything the checker keeps while it works on one function, so a module-level constant can be worked out in
+    // the middle of another function's body without seeing its names.
+    struct Context {
+        FuncInfo* fn;
+        ModScope* mod;
+        std::vector<std::map<std::string, int>> scopes;
+        Flow flow;
+        int unsafeDepth;
+        std::vector<ConstInfo> localConsts;
+        std::vector<LoopCtx> loops;
+    };
+    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops}; }
+    void RestoreContext(Context& c) {
+        fn = c.fn;
+        mod = c.mod;
+        scopes = std::move(c.scopes);
+        flow = std::move(c.flow);
+        unsafeDepth = c.unsafeDepth;
+        localConsts = std::move(c.localConsts);
+        loops = std::move(c.loops);
+    }
+    void EnterModule(const std::string& module) {
+        fn = nullptr;
+        mod = &ScopeOf(module);
+        scopes.clear();
+        flow = Flow{};
+        unsafeDepth = 0;
+        localConsts.clear();
+        loops.clear();
+    }
+
+    void EnsureConst(int idx) {
+        ConstInfo& c = P.consts[static_cast<std::size_t>(idx)];
+        if (c.state == 2) return;
+        if (c.state == 1)
+            Fail("OS2020", c.decl->line, c.decl->col, "`" + c.name + "` is worked out from itself");
+        c.state = 1;
+        Context saved = SaveContext();
+        try {
+            EnterModule(c.module);
+            InFile(c.file, [&] { ComputeConst(c, c.decl->type.get(), *const_cast<GlobalDecl*>(c.decl)->init); });
+        } catch (...) {
+            RestoreContext(saved);
+            throw;
+        }
+        RestoreContext(saved);
+        P.consts[static_cast<std::size_t>(idx)].state = 2;
+    }
+
+    // The type and value of `const [Type] name = init`: a whole number or a bool, known while compiling. Without a
+    // type, a whole-number constant is like a literal: it takes the type where it is used.
+    void ComputeConst(ConstInfo& c, const TypeRef* declType, Expr& init) {
+        if (declType) {
+            const Type* t = Resolve(*declType, *mod);
+            if (!t->IsInt() && t != boolT)
+                Fail("OS2002", declType->line, declType->col, "a constant is a whole number or a bool, not " + t->name);
+            Require(init, Check(init, t), t);
+            c.type = t;
+        } else if (IsLiteralConst(init)) {
+            c.untyped = true;
+            c.value = Eval(init, i64);
+            c.type = i32;
+            return;
+        } else {
+            c.type = Check(init, nullptr);
+            if (!c.type->IsInt() && c.type != boolT)
+                FailAt("OS2002", init, "a constant is a whole number or a bool, not " + c.type->name);
+        }
+        if (!init.isConst) FailAt("OS2020", init, "`" + c.name + "` needs a value known while compiling");
+        c.value = init.value;
+    }
+
+    void EnsureGlobal(int idx) {
+        GlobalInfo& g = P.globals[static_cast<std::size_t>(idx)];
+        if (g.state == 2) return;
+        if (g.state == 1) Fail("OS2020", g.decl->line, g.decl->col, "`" + g.name + "` is worked out from itself");
+        g.state = 1;
+        Context saved = SaveContext();
+        try {
+            EnterModule(g.module);
+            InFile(g.file, [&] {
+                GlobalDecl& d = *const_cast<GlobalDecl*>(g.decl);
+                const Type* t = nullptr;
+                if (d.type) {
+                    t = Resolve(*d.type, *mod);
+                    if (ContainsSlice(t))
+                        Fail("OS2011", d.type->line, d.type->col,
+                             "a variable of the module cannot be a slice yet (stage 5: borrows)");
+                    if (d.init) Require(*d.init, Check(*d.init, t), t);
+                } else {
+                    t = Check(*d.init, nullptr);
+                    if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
+                }
+                g.type = t;
+                if (d.init) Flatten(*d.init, t, 0, g.init);
+            });
+        } catch (...) {
+            RestoreContext(saved);
+            throw;
+        }
+        RestoreContext(saved);
+        P.globals[static_cast<std::size_t>(idx)].state = 2;
+    }
+
+    // A module variable's starting value as bytes: numbers, bools, strs, and structs and arrays of them.
+    void Flatten(Expr& e, const Type* t, int off, std::vector<InitItem>& out) {
+        if (t->IsInt() || t == boolT) {
+            if (!e.isConst) FailAt("OS2020", e, "a module variable starts with a value known while compiling");
+            out.push_back(InitItem{off, t->size, e.value, false, ""});
+            return;
+        }
+        if (t == strT && e.kind == ExprKind::Str) {
+            out.push_back(InitItem{off, 16, 0, true, e.text});
+            return;
+        }
+        if (t->kind == Type::Kind::Struct && e.kind == ExprKind::StructLit) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            for (std::size_t i = 0; i < e.kids.size(); ++i)
+                for (const FieldInfo& f : si.fields)
+                    if (f.name == e.fieldNames[i]) Flatten(*e.kids[i], f.type, off + f.offset, out);
+            return;
+        }
+        if (t->kind == Type::Kind::Array && e.kind == ExprKind::ArrayLit) {
+            for (std::size_t i = 0; i < e.kids.size(); ++i)
+                Flatten(*e.kids[i], t->elem, off + static_cast<int>(i) * t->elem->size, out);
+            return;
+        }
+        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, or a struct or array of them");
     }
 
     ModScope& ScopeOf(const std::string& module) {
@@ -270,6 +548,8 @@ private:
             if (!names.insert(fd.name).second)
                 Fail("OS2004", fd.line, fd.col, "field `" + fd.name + "` is already defined in " + si.name);
             const Type* ft = Resolve(*fd.type, ms);
+            if (ContainsSlice(ft))
+                Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
             if (ft->kind == Type::Kind::Struct) Layout(ft->structId);
             if (offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
@@ -285,10 +565,15 @@ private:
     void Signature(FuncInfo& f) {
         const ModScope& ms = ScopeOf(f.module);
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        if (ContainsSlice(f.result))
+            Fail("OS2011", f.decl->result->line, f.decl->result->col,
+                 "returning a slice is not in the language yet (stage 5: borrows)");
         std::set<std::string> names;
         for (const Param& p : f.decl->params) {
             if (!names.insert(p.name).second)
                 Fail("OS2004", p.line, p.col, "parameter `" + p.name + "` is already defined");
+            if (ms.consts.count(p.name) || ms.globals.count(p.name))
+                Fail("OS2004", p.line, p.col, "`" + p.name + "` is already defined at the top of the module");
             const Type* t = Resolve(*p.type, ms);
             f.params.push_back(t);
             VarInfo v;
@@ -309,6 +594,8 @@ private:
         flow.set.assign(f.vars.size(), 1);
         for (std::size_t i = 0; i < f.vars.size(); ++i) scopes[0][f.vars[i].name] = static_cast<int>(i);
         unsafeDepth = f.isUnsafe ? 1 : 0;
+        localConsts.clear();
+        loops.clear();
         BlockStmts(*f.decl->body);
         if (!flow.dead && f.result != voidT)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.name + "` can reach its end without returning a value");
@@ -322,7 +609,31 @@ private:
         }
         return -1;
     }
-    bool IsImportAlias(const std::string& name) const { return Lookup(name) < 0 && mod->imports.count(name); }
+    bool IsImportAlias(const std::string& name) const { return Lookup(name) == -1 && mod->imports.count(name); }
+
+    // A new local name: not used by another local, a local constant, or a constant or variable of the module (a
+    // name never hides another one).
+    void CheckNewName(const std::string& name, int line, int col) {
+        int raw = Lookup(name);
+        int prev = 0;
+        if (raw >= 0) prev = fn->vars[static_cast<std::size_t>(raw)].line;
+        else if (raw <= -2) prev = localConsts[static_cast<std::size_t>(-2 - raw)].line;
+        else if (mod->consts.count(name)) prev = P.consts[static_cast<std::size_t>(mod->consts.at(name))].decl->line;
+        else if (mod->globals.count(name)) prev = P.globals[static_cast<std::size_t>(mod->globals.at(name))].decl->line;
+        else return;
+        Fail("OS2004", line, col, "`" + name + "` is already defined (line " + std::to_string(prev) + ")");
+    }
+    int NewVar(const std::string& name, const Type* t, int line, bool readOnly) {
+        VarInfo v;
+        v.name = name;
+        v.type = t;
+        v.line = line;
+        v.readOnly = readOnly;
+        int idx = static_cast<int>(fn->vars.size());
+        fn->vars.push_back(v);
+        scopes.back()[name] = idx;
+        return idx;
+    }
 
     void BlockStmts(const Stmt& block) {
         scopes.emplace_back();
@@ -365,11 +676,7 @@ private:
             --unsafeDepth;
             return;
         case StmtKind::VarDecl: {
-            int prev = Lookup(s.name);
-            if (prev >= 0)
-                Fail("OS2004", s.nameLine, s.nameCol,
-                     "`" + s.name + "` is already defined (line " +
-                         std::to_string(fn->vars[static_cast<std::size_t>(prev)].line) + ")");
+            CheckNewName(s.name, s.nameLine, s.nameCol);
             const Type* t = nullptr;
             if (s.declType) {
                 t = Resolve(*s.declType, *mod);
@@ -378,15 +685,20 @@ private:
                 t = Check(*s.expr, nullptr);
                 if (t == voidT) FailAt("OS2002", *s.expr, "expected a value, found void");
             }
-            VarInfo v;
-            v.name = s.name;
-            v.type = t;
-            v.line = s.nameLine;
-            s.var = static_cast<int>(fn->vars.size());
-            fn->vars.push_back(v);
-            scopes.back()[s.name] = s.var;
-            if (s.expr) MarkSet(s.var);
+            s.var = NewVar(s.name, t, s.nameLine, false);
+            // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
+            if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
             else if (static_cast<std::size_t>(s.var) < flow.set.size()) flow.set[static_cast<std::size_t>(s.var)] = 0;
+            return;
+        }
+        case StmtKind::Const: {
+            CheckNewName(s.name, s.nameLine, s.nameCol);
+            ConstInfo c;
+            c.name = s.name;
+            c.line = s.nameLine;
+            ComputeConst(c, s.declType.get(), *s.expr);
+            localConsts.push_back(c);
+            scopes.back()[s.name] = -2 - static_cast<int>(localConsts.size() - 1);
             return;
         }
         case StmtKind::Assign:
@@ -431,10 +743,115 @@ private:
         case StmtKind::While: {
             Condition(*s.expr);
             Flow before = flow;
+            loops.emplace_back();
             Scoped(*s.loop);
+            LoopCtx ctx = std::move(loops.back());
+            loops.pop_back();
             flow = before;
-            // Stage 2 has no `break`: `while (true)` is only left by `return`.
+            // `while (true)` is only left by `break` or `return`.
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
+            for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
+            return;
+        }
+        case StmtKind::For: {
+            scopes.emplace_back();
+            if (s.init) Statement(*s.init);
+            if (s.expr) Condition(*s.expr);
+            bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
+            Flow before = flow;
+            loops.emplace_back();
+            Scoped(*s.loop);
+            LoopCtx ctx = std::move(loops.back());
+            loops.pop_back();
+            // The step runs after the body and after every `continue`.
+            for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            if (s.step) Statement(*s.step);
+            flow = before;
+            if (forever) flow.dead = true;
+            for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
+            scopes.pop_back();
+            return;
+        }
+        case StmtKind::ForEach: {
+            const Type* ct = Check(*s.expr, nullptr);
+            if (ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
+                FailAt("OS2012", *s.expr, "`foreach` needs an array or a slice, found " + ct->name);
+            scopes.emplace_back();
+            if (!s.idxName.empty()) {
+                CheckNewName(s.idxName, s.idxLine, s.idxCol);
+                s.idxVar = NewVar(s.idxName, u64, s.idxLine, true);
+                MarkSet(s.idxVar);
+            }
+            CheckNewName(s.name, s.nameLine, s.nameCol);
+            if (s.name == s.idxName)
+                Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
+                                                          std::to_string(s.idxLine) + ")");
+            s.var = NewVar(s.name, ct->elem, s.nameLine, true);
+            MarkSet(s.var);
+            Flow before = flow;
+            loops.emplace_back();
+            Scoped(*s.loop);
+            LoopCtx ctx = std::move(loops.back());
+            loops.pop_back();
+            flow = before;
+            for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
+            scopes.pop_back();
+            return;
+        }
+        case StmtKind::Break:
+        case StmtKind::Continue: {
+            bool isBreak = s.kind == StmtKind::Break;
+            int at = -1;
+            for (std::size_t i = loops.size(); i-- > 0;) {
+                if (isBreak || !loops[i].isSwitch) {
+                    at = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (at < 0)
+                Fail("OS2024", s.line, s.col,
+                     isBreak ? "`break` is only allowed inside a loop or a switch" : "`continue` is only allowed inside a loop");
+            (isBreak ? loops[static_cast<std::size_t>(at)].breaks : loops[static_cast<std::size_t>(at)].continues).push_back(flow);
+            flow.dead = true;
+            return;
+        }
+        case StmtKind::Switch: {
+            const Type* st = Check(*s.expr, nullptr);
+            if (!st->IsInt()) FailAt("OS2012", *s.expr, "`switch` needs an integer, found " + st->name);
+            Flow before = flow;
+            std::vector<Flow> ends;
+            std::map<std::string, int> seen;
+            bool hasDefault = false;
+            loops.emplace_back();
+            loops.back().isSwitch = true;
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                if (s.caseValues[i].empty()) {
+                    if (hasDefault) Fail("OS2025", s.caseLines[i], s.caseCols[i], "this switch already has a `default`");
+                    hasDefault = true;
+                }
+                for (auto& vp : s.caseValues[i]) {
+                    Expr& v = *vp;
+                    Require(v, Check(v, st), st);
+                    if (!v.isConst) FailAt("OS2020", v, "a `case` value is known while compiling: a number or a `const`");
+                    std::string key = Dec(v.value);
+                    auto dup = seen.find(key);
+                    if (dup != seen.end())
+                        FailAt("OS2025", v, "the case " + key + " is already used (line " + std::to_string(dup->second) + ")");
+                    seen[key] = v.line;
+                }
+                if (s.body[i]->body.empty())
+                    Fail("OS2026", s.caseLines[i], s.caseCols[i],
+                         "this case has no statements (cases do not fall through: write `case 1, 2:` to share one, or `{}` to do nothing)");
+                flow = before;
+                Scoped(*s.body[i]);
+                ends.push_back(flow);
+            }
+            LoopCtx ctx = std::move(loops.back());
+            loops.pop_back();
+            flow = before;
+            if (hasDefault) flow.dead = true;  // every value has a case: only the cases and `break` leave the switch
+            for (const Flow& e : ends) flow = Merge(flow, e);
+            for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             return;
         }
         case StmtKind::Return: {
@@ -457,33 +874,58 @@ private:
         if (unsafeDepth == 0) Fail("OS2009", line, col, what + " needs an `unsafe` block");
     }
 
-    // The left side of an assignment: a local variable (not a parameter), a field of one, *p or p[i].
+    // The left side of an assignment: a variable (not a parameter, a `foreach` item or a constant), a field or an array
+    // element of one, *p, p[i], or an element of a slice.
     const Type* Target(Expr& e, bool plain) {
-        const Expr* root = &e;
-        while (root->kind == ExprKind::Field) root = root->kids[0].get();
-        if (root->kind == ExprKind::Name) {
-            int v = Lookup(root->text);
-            if (v < 0) Fail("OS2001", root->line, root->col, "unknown name `" + root->text + "`");
-            const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
-            if (vi.isParam)
-                Fail("OS2006", root->line, root->col, "`" + vi.name + "` is a parameter: it can be read, not changed");
-            if (&e == root) {
-                if (!plain && !IsSet(v))
-                    Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
-                e.var = v;
+        if (e.kind == ExprKind::Name) {
+            int raw = Lookup(e.text);
+            if (raw <= -2 || (raw == -1 && mod->consts.count(e.text)))
+                FailAt("OS2022", e, "`" + e.text + "` is a constant: it cannot be changed");
+            if (raw >= 0) {
+                const VarInfo& vi = fn->vars[static_cast<std::size_t>(raw)];
+                ReadOnlyCheck(vi, e.line, e.col);
+                if (!plain && !IsSet(raw)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
+                e.var = raw;
                 e.ty = vi.type;
                 return vi.type;
             }
-            return Check(e, nullptr);
+            return Check(e, nullptr);  // a variable of the module, or an unknown name
         }
-        if ((root->kind == ExprKind::Unary && root->op == "*") || root->kind == ExprKind::Index)
-            return Check(e, nullptr);
-        FailAt("OS2019", e, "this cannot be assigned to");
+        if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*")))
+            FailAt("OS2019", e, "this cannot be assigned to");
+        const Type* t = Check(e, nullptr);
+        const Expr* root = &e;
+        for (;;) {
+            if (root->kind == ExprKind::Field) {
+                if (root->isLength) FailAt("OS2019", *root, "`length` cannot be changed");
+                root = root->kids[0].get();
+            } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array) {
+                root = root->kids[0].get();
+            } else {
+                break;
+            }
+        }
+        if (!(root->kind == ExprKind::Name || root->kind == ExprKind::Index ||
+              (root->kind == ExprKind::Unary && root->op == "*")))
+            FailAt("OS2019", e, "this cannot be assigned to");
+        if (root->kind == ExprKind::Name && root->var >= 0)
+            ReadOnlyCheck(fn->vars[static_cast<std::size_t>(root->var)], root->line, root->col);
+        return t;
+    }
+    void ReadOnlyCheck(const VarInfo& vi, int line, int col) {
+        if (vi.isParam) Fail("OS2006", line, col, "`" + vi.name + "` is a parameter: it can be read, not changed");
+        if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
     }
 
-    void Require(const Expr& e, const Type* from, const Type* to) {
+    // `from` may be used where `to` is wanted: the same type, a widening of a whole number, or an array where a slice
+    // of its element type is wanted (the slice looks at the array; nothing is copied).
+    void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
         if (from->IsInt() && to->IsInt() && from->isSigned == to->isSigned && from->size <= to->size) return;
+        if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
+            e.toSlice = true;
+            return;
+        }
         FailAt("OS2002", e, "expected " + to->name + ", found " + from->name);
     }
 
@@ -493,9 +935,25 @@ private:
                mod->imports.at(e.kids[0]->text) == kArchModule && SyscallNumbers().count(e.text);
     }
     // Whole-number literal arithmetic: typed as a whole by the context (design note 2.4).
-    bool IsLiteralConst(const Expr& e) const {
+    // A `const` written without a type is a whole number like a literal (its use gives it a type).
+    const ConstInfo* UntypedConst(const Expr& e) {
+        if (e.kind != ExprKind::Name) return nullptr;
+        int raw = Lookup(e.text);
+        if (raw <= -2) {
+            const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - raw)];
+            return c.untyped ? &c : nullptr;
+        }
+        if (raw != -1) return nullptr;
+        auto it = mod->consts.find(e.text);
+        if (it == mod->consts.end()) return nullptr;
+        EnsureConst(it->second);
+        const ConstInfo& c = P.consts[static_cast<std::size_t>(it->second)];
+        return c.untyped ? &c : nullptr;
+    }
+    bool IsLiteralConst(const Expr& e) {
         switch (e.kind) {
         case ExprKind::Int: return true;
+        case ExprKind::Name: return UntypedConst(e) != nullptr;
         case ExprKind::Unary: return e.op == "-" && IsLiteralConst(*e.kids[0]);
         case ExprKind::Binary:
             return e.op != "&&" && e.op != "||" && e.op != "==" && e.op != "!=" && e.op != "<" && e.op != "<=" &&
@@ -526,6 +984,7 @@ private:
             break;
         }
         case ExprKind::Field: v = SyscallNumbers().at(e.text); break;
+        case ExprKind::Name: v = UntypedConst(e)->value; break;
         case ExprKind::Unary: v = -Eval(*e.kids[0], t); break;
         case ExprKind::Binary: {
             i128 a = Eval(*e.kids[0], t);
@@ -562,7 +1021,61 @@ private:
         if (IsLiteralConst(e)) return ConstAt(e, want && want->IsInt() ? want : i32);
         const Type* t = CheckInner(e, want);
         e.ty = t;
+        Fold(e);
         return t;
+    }
+
+    // `v` as the type `t` holds it: cut to the width, then sign-extended for a signed type.
+    static i128 Wrap(i128 v, const Type* t) {
+        int bits = t->size * 8;
+        unsigned __int128 mask = (static_cast<unsigned __int128>(1) << bits) - 1;
+        unsigned __int128 u = static_cast<unsigned __int128>(v) & mask;
+        if (t->isSigned && ((u >> (bits - 1)) & 1)) return static_cast<i128>(u) - (static_cast<i128>(1) << bits);
+        return static_cast<i128>(u);
+    }
+
+    // An expression whose parts are all constants is itself one (so `N * 2` can size an array or label a `case`).
+    // A result that does not fit its type is a mistake now, not a wrap at run time.
+    void Fold(Expr& e) {
+        if (e.isConst) return;
+        if (e.kind == ExprKind::Unary && (e.op == "-" || e.op == "!") && e.kids[0]->isConst) {
+            i128 v = e.op == "-" ? -e.kids[0]->value : (e.kids[0]->value ? 0 : 1);
+            if (e.op == "-" && !Fits(v, e.ty)) FailAt("OS2003", e, Dec(v) + " does not fit in " + e.ty->name);
+            e.isConst = true;
+            e.value = v;
+        } else if (e.kind == ExprKind::Cast && e.kids[0]->isConst && e.ty->IsInt()) {
+            e.isConst = true;
+            e.value = Wrap(e.kids[0]->value, e.ty);
+        } else if (e.kind == ExprKind::Binary && e.kids[0]->isConst && e.kids[1]->isConst &&
+                   (e.ty->IsInt() || e.ty == boolT)) {
+            i128 a = e.kids[0]->value, b = e.kids[1]->value, v = 0;
+            const std::string& op = e.op;
+            bool over = false;
+            if (op == "&&") v = a && b;
+            else if (op == "||") v = a || b;
+            else if (op == "==") v = a == b;
+            else if (op == "!=") v = a != b;
+            else if (op == "<") v = a < b;
+            else if (op == "<=") v = a <= b;
+            else if (op == ">") v = a > b;
+            else if (op == ">=") v = a >= b;
+            else if (op == "+") over = __builtin_add_overflow(a, b, &v);
+            else if (op == "-") over = __builtin_sub_overflow(a, b, &v);
+            else if (op == "*") over = __builtin_mul_overflow(a, b, &v);
+            else if (op == "/" || op == "%") {
+                if (b == 0) return;
+                v = op == "/" ? a / b : a % b;
+            } else if (op == "&") v = a & b;
+            else if (op == "|") v = a | b;
+            else if (op == "^") v = a ^ b;
+            else if (op == "<<") v = a * (static_cast<i128>(1) << static_cast<int>(b));
+            else if (op == ">>") v = a >> static_cast<int>(b);
+            else return;
+            if (e.ty->IsInt() && (over || !Fits(v, e.ty)))
+                FailAt("OS2003", e, "the constant does not fit in " + e.ty->name);
+            e.isConst = true;
+            e.value = v;
+        }
     }
 
     const Type* Unify(const Expr& e, const Type* a, const Type* b) {
@@ -585,6 +1098,26 @@ private:
         case ExprKind::Str: return strT;
         case ExprKind::Name: {
             int v = Lookup(e.text);
+            if (v <= -2) {  // a local `const` that has a type
+                const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
+                e.isConst = true;
+                e.value = c.value;
+                return c.type;
+            }
+            auto ci = mod->consts.find(e.text);
+            if (v == -1 && ci != mod->consts.end()) {
+                EnsureConst(ci->second);
+                const ConstInfo& c = P.consts[static_cast<std::size_t>(ci->second)];
+                e.isConst = true;
+                e.value = c.value;
+                return c.type;
+            }
+            auto gi = mod->globals.find(e.text);
+            if (v == -1 && gi != mod->globals.end()) {
+                EnsureGlobal(gi->second);
+                e.global = gi->second;
+                return P.globals[static_cast<std::size_t>(gi->second)].type;
+            }
             if (v < 0) {
                 if (mod->funcs.count(e.text))
                     Fail("OS2011", e.line, e.col, "function values are not in the language yet (stage 4)");
@@ -605,6 +1138,14 @@ private:
                 Fail("OS2001", e.line, e.col,
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
             const Type* bt = Check(base, nullptr);
+            if ((bt->kind == Type::Kind::Array || bt->kind == Type::Kind::Slice) && e.text == "length") {
+                e.isLength = true;
+                if (bt->kind == Type::Kind::Array) {
+                    e.isConst = true;
+                    e.value = bt->count;
+                }
+                return u64;
+            }
             if (bt->kind == Type::Kind::Struct) {
                 const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
                 for (const FieldInfo& f : si.fields) {
@@ -622,13 +1163,69 @@ private:
             Fail("OS2010", e.line, e.col, bt->name + " has no field `" + e.text + "`");
         }
         case ExprKind::Index: {
-            NeedUnsafe(e.line, e.col, "indexing a pointer");
             const Type* bt = Check(*e.kids[0], nullptr);
-            if (bt->kind != Type::Kind::Ptr)
-                Fail("OS2012", e.line, e.col, "`[ ]` needs a pointer, found " + bt->name + " (arrays come in stage 3)");
-            const Type* it = Check(*e.kids[1], nullptr);
-            if (!it->IsInt()) FailAt("OS2002", *e.kids[1], "expected an integer, found " + it->name);
+            Expr& ix = *e.kids[1];
+            if (bt->kind == Type::Kind::Ptr) {
+                NeedUnsafe(e.line, e.col, "indexing a pointer");
+                const Type* it = Check(ix, nullptr);
+                if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
+                return bt->elem;
+            }
+            if (bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
+                Fail("OS2012", e.line, e.col, "`[ ]` needs an array, a slice or a pointer, found " + bt->name);
+            const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
+            if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
+            if (ix.isConst) {
+                if (ix.value < 0) FailAt("OS2023", ix, "the index " + Dec(ix.value) + " is out of range");
+                if (bt->kind == Type::Kind::Array && ix.value >= bt->count)
+                    FailAt("OS2023", ix, "the index " + Dec(ix.value) + " is out of range for " + bt->name);
+            }
             return bt->elem;
+        }
+        case ExprKind::Slice: {
+            const Type* bt = Check(*e.kids[0], nullptr);
+            if (bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
+                Fail("OS2012", e.line, e.col, "`[a..b]` needs an array or a slice, found " + bt->name);
+            i128 lo = 0, hi = 0;
+            bool haveLo = false, haveHi = false;
+            for (int k = 1; k <= 2; ++k) {
+                if (!e.kids[static_cast<std::size_t>(k)]) continue;
+                Expr& x = *e.kids[static_cast<std::size_t>(k)];
+                const Type* it = Check(x, IsLiteralConst(x) ? i64 : nullptr);
+                if (!it->IsInt()) FailAt("OS2002", x, "expected an integer, found " + it->name);
+                if (!x.isConst) continue;
+                if (x.value < 0) FailAt("OS2023", x, "the range limit " + Dec(x.value) + " is out of range");
+                if (k == 1) { lo = x.value; haveLo = true; } else { hi = x.value; haveHi = true; }
+            }
+            if (bt->kind == Type::Kind::Array) {
+                if (haveHi && hi > bt->count)
+                    FailAt("OS2023", *e.kids[2], "the range end " + Dec(hi) + " is past the end of " + bt->name);
+                if (haveLo && lo > bt->count)
+                    FailAt("OS2023", *e.kids[1], "the range start " + Dec(lo) + " is past the end of " + bt->name);
+            }
+            if (haveLo && haveHi && lo > hi)
+                FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
+            return SliceOf(bt->elem);
+        }
+        case ExprKind::ArrayLit: {
+            const Type* elemWant = want && (want->kind == Type::Kind::Array || want->kind == Type::Kind::Slice) ? want->elem : nullptr;
+            if (e.kids.empty()) Fail("OS2002", e.line, e.col, "an array needs at least one value");
+            const Type* et = elemWant;
+            if (!et) {
+                et = Check(*e.kids[0], nullptr);
+                if (et == voidT) FailAt("OS2002", *e.kids[0], "expected a value, found void");
+            }
+            for (auto& k : e.kids) Require(*k, Check(*k, et), et);
+            if (ContainsSlice(et))
+                Fail("OS2011", e.line, e.col, "a slice inside an array is not in the language yet (stage 5: borrows)");
+            if (static_cast<long long>(e.kids.size()) * (et->size > 0 ? et->size : 1) > kMaxArrayBytes)
+                Fail("OS2021", e.line, e.col, "this array is too large (the limit is 1 MiB)");
+            const Type* at = ArrayOf(et, static_cast<long long>(e.kids.size()));
+            if (want && want->kind == Type::Kind::Array && want != at)
+                Fail("OS2002", e.line, e.col,
+                     "expected " + want->name + " (" + std::to_string(want->count) + " values), found " +
+                         std::to_string(e.kids.size()) + " values");
+            return at;
         }
         case ExprKind::Cast: return Cast(e);
         case ExprKind::StructLit: return StructLit(e);
@@ -663,11 +1260,15 @@ private:
             if (v >= 0) {
                 if (root == &k) fn->vars[static_cast<std::size_t>(v)].addrTaken = true;
                 MarkSet(v);  // its address may be written through
+            } else if (v <= -2 || mod->consts.count(root->text)) {
+                FailAt("OS2019", k, "a constant has no address");
             }
         } else if (!((root->kind == ExprKind::Unary && root->op == "*") || root->kind == ExprKind::Index)) {
             FailAt("OS2019", k, "this has no address: only variables, fields, *p and p[i] have one");
         }
-        return PtrTo(Check(k, nullptr));
+        const Type* inner = Check(k, nullptr);
+        if (k.kind == ExprKind::Field && k.isLength) FailAt("OS2019", k, "`length` has no address");
+        return PtrTo(inner);
     }
 
     const Type* Binary(Expr& e, const Type* want) {

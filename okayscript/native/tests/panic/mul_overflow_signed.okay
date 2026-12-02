@@ -1,0 +1,7 @@
+module p12
+
+void main() {
+    i64 a = 4294967296
+    i64 b = 4294967296
+    print(a * b)
+}

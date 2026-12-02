@@ -13,7 +13,7 @@ int main() {
         auto* tm = go->AddComponent<Tilemap>();
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  tile_resize(8, 4);\n"
             "  for (var x = 0; x < tile_w(); x = x + 1) { set_tile(x, 0, 1); }\n" // ground row
             "  set_tile(3, 2, 7);\n"
@@ -34,7 +34,7 @@ int main() {
         go->AddComponent<Tilemap>()->Resize(3, 1);
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_tile(1, 0, 5); set_x(get_tile(1, 0)); }"));
+            "function on_start() { set_tile(1, 0, 5); set_x(get_tile(1, 0)); }"));
         scene.Start();
         CHECK_NEAR(go->transform->localPosition.x, 5.0f, 0.001f);
     }

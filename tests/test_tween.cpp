@@ -247,7 +247,7 @@ int main() {
         go->AddComponent<TextRenderer>()->text = "";
         go->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var speed = 0; var calls = 0; var spin = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  var seq = seq_new();\n"
             "  seq_append(seq, tween_move(2, 0, 1.0));\n"
             "  seq_callback(seq, \"hit\");\n"

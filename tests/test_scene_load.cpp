@@ -38,7 +38,7 @@ int main() {
         Scene scene("Start");
         GameObject* go = scene.CreateGameObject("Trigger");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function update(d) { load_scene(\"" +
+        CHECK(sc->LoadSource("function on_update(d) { load_scene(\"" +
                              std::string(level2) + "\"); }"));
         scene.Start();
         scene.Update(0.016f);

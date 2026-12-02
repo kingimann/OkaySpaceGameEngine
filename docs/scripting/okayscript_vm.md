@@ -138,6 +138,26 @@ variables, statics, named and default arguments, events. Added in stage 2, each 
   (`BasicRuntime::scriptFunctionsFirst`); natives, the embedder's, still come first. The engine keeps its rule
   (builtins first), as before.
 
+## Language stage 3 (2026-11-30)
+
+Branch `claude2/okayscript-lang-1`; the language guide is [okayscript.md](okayscript.md). No new instructions: the new
+syntax compiles to the ones above.
+
+- Local functions (`function f() {}` inside a body) and `function (a) {}` as a value are lambdas.
+- `event Name` declares an event: a value `{__event: name}`; calling it runs its `+=` listeners (`FireSubs`).
+- `value is Type` is `binary` with `Tok::Is` (`BasicRuntime::IsType`); `~`, `<<`, `>>` are `unary` / `binary` tokens
+  (the parser joins two touching `<` or `>`; the lexer never makes `>>`, so `List<List<int>>` still reads).
+- `var m = {}` (no type) is an empty map; a typed `{}` stays an empty list. A list indexed by a word is an error.
+- `for [a, b] in xs` / `foreach (var {x, y} in xs)`: a hidden loop variable unpacked at the top of the body.
+- `$"{x:.2f}"` (a format spec in a hole), quotes inside holes, `text[i]`, text `<` text, `int()`, `float()`, `len(text)`.
+- Extra arguments to a script function are an error at the call (`Call`, when the function is found); the host's
+  event calls still give a handler only what it declares.
+- `line` carries the statement's column (`b`), so runtime errors have line and column (`Stamp`, `curCol`).
+- Debugger: `BasicRuntime::debug` (`BasicDebugHook`), checked at `line`; an error with no try open anywhere
+  (`openTries`, kept by try_begin / try_end / try_pop and each chunk's exit) goes to `AtError` once. Frames are the
+  call scopes (`BasicEnvironment::fnName`, `callerLine`); `DebugEvaluate` moves the inner scopes aside to run a watch in
+  an outer frame (`detail/Debug.ipp`).
+
 ## Library
 
 The shared builtins are one copy in `okayscript/include/okayscript/CoreBuiltins.hpp`, installed by both the engine

@@ -12,6 +12,7 @@ endif()
 add_library(okay_visual_script_app STATIC
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptApp.cpp          # files, tabs, menus, Details, Problems / Navigator / OkayScript / Compare
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppCanvas.cpp    # the canvas and the Add Block list
+    ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppWork.cpp      # the loading bars: a large graph, its checks, the block library
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppAids.cpp      # start cards, the help card, hints, recipes, templates, the outline, menus
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppFields.cpp)   # the Details pane's fields and the saved values
 target_include_directories(okay_visual_script_app PUBLIC ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor)
@@ -38,6 +39,12 @@ if(OKAY_BUILD_TESTS AND OKAY_BUILD_OKAYUI_TESTS AND TARGET okay_ui_render AND NO
     target_include_directories(test_okayui_visual_script_app PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/okayui/tests)
     target_compile_definitions(test_okayui_visual_script_app PRIVATE OKAYUI_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/okayui/tests/golden")
     add_test(NAME okayui_visual_script_app COMMAND test_okayui_visual_script_app)
+    # The loading bars: a large graph built over frames, its checks one node per step, the block library one block per step,
+    # each counting real work from 0 to N and cancellable (okayui/tests/test_okayui_visual_script_work.cpp).
+    add_executable(test_okayui_visual_script_work ${CMAKE_SOURCE_DIR}/okayui/tests/test_okayui_visual_script_work.cpp)
+    target_link_libraries(test_okayui_visual_script_work PRIVATE okay_editor_core okay_visual_script_app okay_ui_render)   # okay_editor_core: EditorState
+    target_include_directories(test_okayui_visual_script_work PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/okayui/tests)
+    add_test(NAME okayui_visual_script_work COMMAND test_okayui_visual_script_work)
     # The program starts on a graph, draws a few frames and ends by itself, on a private Xvfb display (skipped without Xvfb).
     add_test(NAME visual_script_program_starts
              COMMAND sh ${CMAKE_SOURCE_DIR}/tests/run_under_xvfb.sh $<TARGET_FILE:okay-visual-script> --frames 5 ${CMAKE_SOURCE_DIR}/examples/visual_script/playground/coverage.okayvs)

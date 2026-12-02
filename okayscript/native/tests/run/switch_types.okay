@@ -1,0 +1,35 @@
+module switchtypes
+
+const BIG = 200
+const u8 LOW = 7
+
+str name(u8 v) {
+    switch (v) {
+        case LOW: return "low"
+        case BIG: return "big"
+        case 255: return "max"
+        case 0, 1: return "tiny"
+    }
+    return "other"
+}
+
+str sign(i64 v) {
+    switch (v) {
+        case -1: return "minus one"
+        case -9223372036854775807 - 1: return "min"
+        case 9223372036854775807: return "max"
+        default: return "?"
+    }
+}
+
+void main() {
+    print(name(7))
+    print(name(200))
+    print(name(255))
+    print(name(1))
+    print(name(8))
+    print(sign(-1))
+    print(sign(-9223372036854775807 - 1))
+    print(sign(9223372036854775807))
+    print(sign(5))
+}

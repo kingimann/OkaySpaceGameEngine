@@ -1,0 +1,41 @@
+module globals
+
+struct Pos { i32 x; i32 y }
+
+i32 counter
+i64 big = 3000000000
+bool ready = true
+var title = 7
+u8 level = 250
+Pos spot = Pos { x = 3, y = -4 }
+
+void tick() {
+    counter++
+    level += 1
+}
+
+i32 next() {
+    counter += 10
+    return counter
+}
+
+void main() {
+    print(counter)        // 0
+    tick(); tick()
+    print(counter)        // 2
+    print(next())         // 12
+    print(counter)        // 12
+    print(big)
+    print(ready)
+    ready = false
+    print(ready)
+    print(title)
+    print(level)          // 252
+    print(spot.x)
+    spot.y = spot.y * 2
+    print(spot.y)         // -8
+    Pos copy = spot
+    copy.x = 99
+    print(spot.x)         // 3: the copy is a value
+    print(copy.x)         // 99
+}

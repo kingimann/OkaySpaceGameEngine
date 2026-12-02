@@ -84,7 +84,15 @@ template <class V, class Table> void InstallMathBuiltins(Table& b) {
         float x = a.size() > 0 ? a[0].AsFloat() : 0, y = a.size() > 1 ? a[1].AsFloat() : 0, t = a.size() > 2 ? a[2].AsFloat() : 0;
         return V{m::Lerp(x, y, t)};
     };
-    b["len"]   = [](std::vector<V>& a) { float x = a.size() > 0 ? a[0].AsFloat() : 0, y = a.size() > 1 ? a[1].AsFloat() : 0; return V{m::Sqrt(x * x + y * y)}; };
+    // len(text) / len(list) / len(map): how many characters, items or keys; len(x, y): the length of the 2D vector.
+    b["len"]   = [](std::vector<V>& a) {
+        if (a.size() == 1) {
+            if (a[0].IsString()) return V{(float)a[0].AsString().size()};
+            if (auto l = a[0].AsArray()) return V{(float)l->size()};
+            if (auto mm = a[0].AsMap()) return V{(float)mm->size()};
+        }
+        float x = a.size() > 0 ? a[0].AsFloat() : 0, y = a.size() > 1 ? a[1].AsFloat() : 0; return V{m::Sqrt(x * x + y * y)};
+    };
     b["hypot"] = [](std::vector<V>& a) { float x = a.size() > 0 ? a[0].AsFloat() : 0, y = a.size() > 1 ? a[1].AsFloat() : 0; return V{m::Sqrt(x * x + y * y)}; };
     b["atan"]  = [](std::vector<V>& a) { return V{std::atan(a.empty() ? 0 : a[0].AsFloat())}; };
     b["asin"]  = [](std::vector<V>& a) { return V{std::asin(a.empty() ? 0 : a[0].AsFloat())}; };
@@ -213,6 +221,20 @@ template <class V, class Table> void InstallConversionBuiltins(Table& b) {
     b["to_str"] = [](std::vector<V>& a) { return V{a.empty() ? std::string{} : a[0].AsString()}; };
     b["num"] = b["to_num"];
     b["str"] = b["to_str"];
+    // float(x): a number (text read as to_num does); int(x): its whole part, toward zero ("7.9" and 7.9 give 7).
+    b["float"] = [](std::vector<V>& a) {
+        if (a.empty()) return V{0.0f};
+        if (!a[0].IsString()) return V{a[0].AsFloat()};
+        try { return V{std::stof(a[0].AsString())}; } catch (...) { return V{0.0f}; }
+    };
+    b["int"] = [](std::vector<V>& a) {
+        if (a.empty()) return V{0.0f};
+        if (detail::IntOf(a[0])) return a[0];
+        float f = 0.0f;
+        if (a[0].IsString()) { try { f = std::stof(a[0].AsString()); } catch (...) { f = 0.0f; } }
+        else f = a[0].AsFloat();
+        return V{(float)detail::SafeInt64(f)};
+    };
     // long(x) / int64(x): a 64-bit whole number (where the value type has them; else the number without its fraction).
     // Text is read exactly ("9007199254740993"); 0 when it is not a whole number.
     b["long"] = [](std::vector<V>& a) {

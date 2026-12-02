@@ -1,17 +1,17 @@
 // okay.js scene graph, game loop, input and game scripts in plain Node (node --test, no packages, no browser).
-// The game scripts are the ones the engine's JavaScript test (tests/test_js_script.cpp, cases 1, 2, 3, 5 and 6) runs on
-// real GameObjects: both tests read the same files (tests/javascript/game_scripts/, and okay.js's example
-// web/okayjs/examples/scripts/key_mover.js for case 3), so the two runtimes are checked on the same text.
+// The game scripts use the OkayEngine script API (docs/scripting/okay_api.md) in camelCase, as the engine's JavaScript
+// scripts do (tests/okay_api_script_cases.hpp); the files are in tests/javascript/game_scripts/ and okay.js's example
+// web/okayjs/examples/scripts/key_mover.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Game, Scene, GameObject, Transform, Vector3, Camera, ScriptComponent, Input, keyName, isKnownKeyName,
-         topLevelNames } from '../../web/okayjs/okay.js';
+         topLevelNames, findRemovedNames } from '../../web/okayjs/okay.js';
 
 const DT = 1 / 60;
 const near = (a, b, eps = 1e-4) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const vnear = (a, b, eps = 1e-4) => { near(a.x, b.x, eps); near(a.y, b.y, eps); near(a.z, b.z, eps); };
-// the scripts' Debug and console lines are checked through game.log, not printed
+// the scripts' Okay.log and console lines are checked through game.log, not printed
 for (const k of ['log', 'warn', 'error']) console[k] = () => {};
 const quiet = g => g;
 /** A game script shared with the engine's test (tests/javascript/game_scripts/<name>). */
@@ -27,11 +27,12 @@ function world(src, options) {
     } };
 }
 
-test('case 1: a class script, fields, Start, Update moving the transform with dt', () => {
+test('case 1: a class script, fields, onStart, onUpdate moving the object with dt', () => {
     const w = world(gameScript('mover.js'));
     w.frames(60);
     assert.equal(w.sc.Get('started'), true);
     near(w.player.transform.position.x, 2, 0.01);
+    assert.ok(w.g.log.some(l => l.text === 'start Player'));
 });
 
 test('case 2: settings from outside replace the defaults; an exported object works too', () => {
@@ -41,7 +42,7 @@ test('case 2: settings from outside replace the defaults; an exported object wor
     assert.equal(w.sc.Get('speed'), 10);
 });
 
-test('case 3: Input and Time through the script globals (examples/scripts/key_mover.js)', () => {
+test('case 3: Okay.Input and Okay.Time (examples/scripts/key_mover.js)', () => {
     const src = fs.readFileSync(new URL('../../web/okayjs/examples/scripts/key_mover.js', import.meta.url), 'utf8');
     const w = world(src);
     // held for ten frames, then five frames without
@@ -53,21 +54,16 @@ test('case 3: Input and Time through the script globals (examples/scripts/key_mo
     assert.ok(w.player.transform.position.x > 0.1);
 });
 
-test('case 5: GetComponent, GameObject.Find, identity and printing', () => {
+test('case 5: Okay.Objects: find, names, components and identity', () => {
     const g = quiet(new Game());
     const player = g.scene.CreateGameObject('Player');
     const sc = g.AddScript(player, gameScript('find_other.js'));
-    // okay.js only: GameObject is a class a script can test with instanceof (the engine's GameObject global is not
-    // callable yet, so this stays out of the shared script)
-    const kind = g.AddScript(g.scene.CreateGameObject('Kind'),
-                             'export default class K { Start() { this.isObject = GameObject.Find("Other") instanceof GameObject; } }');
     g.scene.CreateGameObject('Other');
     g.step(DT);
-    assert.equal(sc.Get('sameTransform'), true);
     assert.equal(sc.Get('noBody'), true);
     assert.equal(sc.Get('otherName'), 'Other');
-    assert.equal(sc.Get('text'), 'GameObject(Player)');
-    assert.equal(kind.Get('isObject'), true);
+    assert.equal(sc.Get('same'), true);
+    assert.equal(sc.Get('mine'), 'Player');
     assert.ok(g.log.some(l => l.text === 'found Other'));
 });
 
@@ -88,14 +84,14 @@ test('case 6: errors carry the line and do not stop later frames; a destroyed ob
     assert.ok(d.errorCount >= 1);
 });
 
-test('a script with no export: global functions (old lower-case names too) and top-level variables', () => {
+test('a script with no export: top-level hook functions and top-level variables', () => {
     const w = world(`
 let count = 0;
 var label = "x";
 const fixed = [];
-function start() { label = "started " + gameObject.name; }
-function Update(dt) { count++; }
-function FixedUpdate(dt) { fixed.push(dt); }
+function onStart() { label = "started " + Okay.Objects.name(); }
+function onUpdate(dt) { count++; }
+function onStep(dt) { fixed.push(dt); }
 `);
     w.frames(3);
     assert.equal(w.sc.Get('count'), 3);
@@ -111,36 +107,37 @@ test('lifecycle order and the fixed step', () => {
 export default class L {
     calls = [];
     fixedCount = 0;
-    Awake() { this.calls.push("Awake"); }
-    OnEnable() { this.calls.push("OnEnable"); }
-    Start() { this.calls.push("Start"); }
-    FixedUpdate(dt) { this.fixedCount++; }
-    Update(dt) { if (this.calls.length < 6) this.calls.push("Update"); }
-    LateUpdate(dt) { if (this.calls.length < 6) this.calls.push("LateUpdate"); }
-    OnDisable() { this.calls.push("OnDisable"); }
-    OnDestroy() { this.calls.push("OnDestroy"); }
+    onCreate() { this.calls.push("onCreate"); }
+    onSwitchOn() { this.calls.push("onSwitchOn"); }
+    onStart() { this.calls.push("onStart"); }
+    onStep(dt) { this.fixedCount++; }
+    onUpdate(dt) { if (this.calls.length < 6) this.calls.push("onUpdate"); }
+    onAfterUpdate(dt) { if (this.calls.length < 6) this.calls.push("onAfterUpdate"); }
+    onSwitchOff() { this.calls.push("onSwitchOff"); }
+    onRemove() { this.calls.push("onRemove"); }
 }
 `);
     w.frames(60);   // one second at 60 frames: 50 fixed steps
-    assert.deepEqual(w.sc.Get('calls'), ['Awake', 'OnEnable', 'Start', 'Update', 'LateUpdate', 'Update']);
+    assert.deepEqual(w.sc.Get('calls'), ['onCreate', 'onSwitchOn', 'onStart', 'onUpdate', 'onAfterUpdate', 'onUpdate']);
     near(w.sc.Get('fixedCount'), 50, 1);
     w.g.step(10);   // a stall: counted as 0.25 s, so at most 5 steps (not 500)
     assert.ok(w.sc.Get('fixedCount') <= 56);
     w.player.active = false;
     w.g.step(DT);
-    assert.equal(w.sc.Get('calls').at(-1), 'OnDisable');
+    assert.equal(w.sc.Get('calls').at(-1), 'onSwitchOff');
     w.player.active = true;
     w.g.step(DT);
-    assert.equal(w.sc.Get('calls').at(-1), 'OnEnable');
+    assert.equal(w.sc.Get('calls').at(-1), 'onSwitchOn');
     w.g.scene.Destroy(w.player);
-    assert.deepEqual(w.sc.Get('calls').slice(-2), ['OnDisable', 'OnDestroy']);
+    assert.deepEqual(w.sc.Get('calls').slice(-2), ['onSwitchOff', 'onRemove']);
 });
 
-test('Time.timeScale and pause', () => {
-    const w = world('export default class T { t = 0; Update(dt) { this.t += dt; } }');
+test('the time scale (also Okay.Time.setScale) and pause', () => {
+    const w = world('export default class T { t = 0; s = 0; onUpdate(dt) { this.t += dt; this.s = Okay.Time.scale(); } }');
     w.g.Time.timeScale = 0.5;
     w.frames(60);
     near(w.sc.Get('t'), 0.5, 1e-6);
+    near(w.sc.Get('s'), 0.5, 1e-9);
     near(w.g.Time.unscaledTime, 1, 1e-6);
     w.g.Time.paused = true;
     w.frames(10);
@@ -149,8 +146,8 @@ test('Time.timeScale and pause', () => {
 
 test('a script that does not compile reports and does not stop the others', () => {
     const g = quiet(new Game());
-    const bad = g.AddScript(g.scene.CreateGameObject('Bad'), 'export default class { Update( { }');
-    const good = g.AddScript(g.scene.CreateGameObject('Good'), 'export default class { n = 0; Update() { this.n++; } }');
+    const bad = g.AddScript(g.scene.CreateGameObject('Bad'), 'export default class { onUpdate( { }');
+    const good = g.AddScript(g.scene.CreateGameObject('Good'), 'export default class { n = 0; onUpdate() { this.n++; } }');
     g.step(DT); g.step(DT);
     assert.equal(bad.instance, null);
     assert.equal(good.Get('n'), 2);
@@ -159,8 +156,8 @@ test('a script that does not compile reports and does not stop the others', () =
 
 test('a script class can be handed over directly (no text)', () => {
     const g = quiet(new Game());
-    class Bob { y0 = 0; Update(dt) { this.transform.Translate(0, dt, 0); } }
     const go = g.scene.CreateGameObject('Bob');
+    class Bob { y0 = 0; onUpdate(dt) { go.transform.Translate(0, dt, 0); } }
     const sc = go.AddComponent(ScriptComponent, Bob);
     g.step(0.5);
     near(go.transform.position.y, 0.25);   // 0.5 s is clamped to maxDelta 0.25
@@ -343,14 +340,14 @@ test('a GameObject made outside a scene can be added later with its children', (
 
 // ---- review fixes (PR #1289): each of these failed before its fix
 
-test('review 1: OnDisable on destroy only when the script is enabled (once), OnDestroy only after it started', () => {
-    const src = 'export default class D { log = []; OnEnable() { this.log.push("en"); } OnDisable() { this.log.push("dis"); } OnDestroy() { this.log.push("des"); } }';
+test('review 1: onSwitchOff on destroy only when the script is on (once), onRemove only after it started', () => {
+    const src = 'export default class D { log = []; onSwitchOn() { this.log.push("en"); } onSwitchOff() { this.log.push("dis"); } onRemove() { this.log.push("des"); } }';
     const w = world(src);
     w.frames(1);
     w.player.active = false;
-    w.frames(1);                 // OnDisable here
+    w.frames(1);                 // onSwitchOff here
     const log = w.sc.Get('log');
-    w.g.scene.Destroy(w.player);  // already off: no second OnDisable
+    w.g.scene.Destroy(w.player);  // already off: no second onSwitchOff
     assert.deepEqual(log, ['en', 'dis', 'des']);
     // an object that never ran (inactive from the start) gets neither, as in the engine (ScriptComponent::OnDestroy)
     const g = new Game();
@@ -362,8 +359,8 @@ test('review 1: OnDisable on destroy only when the script is enabled (once), OnD
     assert.equal(sc.instance === null ? null : JSON.stringify(sc.Get('log')), '[]');
 });
 
-test('review 2: destroying a component (or the same one twice, or a removed one) is safe and runs OnDestroy once', () => {
-    const w = world('export default class D { n = 0; OnDestroy() { this.n++; } }');
+test('review 2: destroying a component (or the same one twice, or a removed one) is safe and runs onRemove once', () => {
+    const w = world('export default class D { n = 0; onRemove() { this.n++; } }');
     w.frames(1);
     w.g.scene.Destroy(w.sc);
     w.g.scene.Destroy(w.sc);
@@ -378,7 +375,7 @@ test('review 2: destroying a component (or the same one twice, or a removed one)
 });
 
 test('review 4: a script may declare its own top-level names that are also engine globals', () => {
-    const w = world('const Time = { label: "mine" }; let transform = 5; class Input {}\nexport default class S { Start() { this.t = Time.label + transform; } }');
+    const w = world('const Okay = { label: "mine" }; let Vector3 = 5;\nexport default class S { onStart() { this.t = Okay.label + Vector3; } }');
     w.frames(1);
     assert.equal(w.g.log.filter(l => l.level === 'error').length, 0, JSON.stringify(w.g.log));
     assert.equal(w.sc.Get('t'), 'mine5');
@@ -422,7 +419,7 @@ test('review 6: parenting an object under one in a scene puts it (and its childr
 });
 
 test('review 7: export default of a plain function is not a class: its top-level functions are the handlers (as the engine)', () => {
-    const w = world('let n = 0;\nexport default function Update(dt) { n++; }');
+    const w = world('let n = 0;\nexport default function onUpdate(dt) { n++; }');
     w.frames(3);
     assert.equal(w.g.log.filter(l => l.level === 'error').length, 0, JSON.stringify(w.g.log));
     assert.equal(w.sc.Get('n'), 3);
@@ -434,14 +431,78 @@ test('review 7: export default of a plain function is not a class: its top-level
     assert.ok(g.log.some(l => l.level === 'error' && /a class or an object/.test(l.text)));
 });
 
-test('review 8: Awake waits until the object is active, then runs with OnEnable and Start (the engine order)', () => {
+test('review 8: onCreate waits until the object is on, then runs with onSwitchOn and onStart (the engine order)', () => {
     const g = new Game();
     const go = g.scene.CreateGameObject('Later');
     go.active = false;
-    const sc = g.AddScript(go, 'export default class A { calls = []; Awake() { this.calls.push("Awake"); } OnEnable() { this.calls.push("OnEnable"); } Start() { this.calls.push("Start"); } }');
+    const sc = g.AddScript(go, 'export default class A { calls = []; onCreate() { this.calls.push("onCreate"); } onSwitchOn() { this.calls.push("onSwitchOn"); } onStart() { this.calls.push("onStart"); } }');
     g.step(DT); g.step(DT);
     assert.deepEqual(sc.Get('calls'), []);
     go.active = true;
     g.step(DT);
-    assert.deepEqual(sc.Get('calls'), ['Awake', 'OnEnable', 'Start']);
+    assert.deepEqual(sc.Get('calls'), ['onCreate', 'onSwitchOn', 'onStart']);
+});
+
+// ---- the OkayEngine API (docs/scripting/okay_api.md) in okay.js
+
+test('the other engine\'s names are refused when the script loads, with the line, the column and what to use', () => {
+    const uses = findRemovedNames('export default class S {\n  Update(dt) {\n    Debug.Log("x"); // Debug.Log in a comment\n    const s = "GetComponent";\n  }\n}');
+    assert.deepEqual(uses.map(u => [u.line, u.column]), [[2, 3], [3, 5]]);
+    assert.match(uses[0].message, /'Update' is not part of the OkayEngine API; use 'onUpdate'/);
+    assert.match(uses[1].message, /'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'/);
+    const w = world('export default class S {\n  n = 0;\n  Start() { this.n = 1; }\n}');
+    w.frames(2);
+    assert.equal(w.sc.instance, null);
+    assert.match(w.g.log.find(l => l.level === 'error').text, /^script:3: SyntaxError: line 3, column 3: 'Start' is not part .*'onStart'/);
+});
+
+test('Okay.Transform, Okay.Objects and Okay.Math on objects named or referenced', () => {
+    const g = quiet(new Game());
+    const box = g.scene.CreateGameObject('Box');
+    box.tag = 'Crate';
+    const sc = g.AddScript(g.scene.CreateGameObject('Player'), `export default class S {
+  dist = 0; tagged = ""; made = ""; pi = 0; clamped = 0; reached = false; parent = "";
+  onStart() {
+    Okay.Transform.setPosition(new Vector3(0, 5, 0), "Box");
+    const n = Okay.Objects.create("Spawned", new Vector3(1, 2, 3));
+    this.made = Okay.Objects.name(n);
+    Okay.Objects.setParent("Box", n);
+    this.parent = Okay.Objects.name(Okay.Objects.parent(n));
+    this.tagged = Okay.Objects.name(Okay.Objects.findTagged("Crate"));
+    this.pi = Okay.Math.pi();
+    this.clamped = Okay.Math.clamp(7, 0, 5);
+  }
+  onUpdate(dt) {
+    Okay.Transform.turnBy(new Vector3(0, 90 * dt, 0));
+    this.reached = Okay.Transform.moveToward(new Vector3(1, 0, 0), 2);
+    this.dist = Okay.Transform.distanceTo("Box");
+  }
+}`);
+    for (let i = 0; i < 60; ++i) g.step(DT);
+    assert.equal(g.log.filter(l => l.level === 'error').length, 0, JSON.stringify(g.log));
+    near(box.transform.position.y, 5);
+    assert.equal(sc.Get('made'), 'Spawned');
+    assert.equal(sc.Get('parent'), 'Box');
+    assert.equal(sc.Get('tagged'), 'Box');
+    near(sc.Get('pi'), Math.PI, 1e-12);
+    assert.equal(sc.Get('clamped'), 5);
+    assert.equal(sc.Get('reached'), true);
+    near(sc.Get('dist'), Math.hypot(1, 5), 1e-4);
+    near(g.scene.Find('Player').transform.eulerAngles.y, 90, 0.5);
+});
+
+test('the API is read-only, a misspelled name says the nearest one, and an engine-only call says so', () => {
+    const w = world(`export default class S {
+  onStart() {
+    try { Okay.Transform.moveBye(new Vector3(1, 0, 0)); } catch (e) { this.a = e.message; }
+    try { Okay.Transform.moveBy = null; } catch (e) { this.b = e.message; }
+    try { Okay.Audio.play(); } catch (e) { this.c = e.message; }
+    try { Okay.Objects.name("Nobody"); } catch (e) { this.d = e.message; }
+  }
+}`);
+    w.frames(1);
+    assert.match(w.sc.Get('a'), /'Okay.Transform.moveBye' is not part of the OkayEngine API; did you mean 'Okay.Transform.moveBy'\?/);
+    assert.match(w.sc.Get('b'), /can't be changed/);
+    assert.match(w.sc.Get('c'), /Okay.Audio.play needs the engine/);
+    assert.match(w.sc.Get('d'), /no object called 'Nobody'/);
 });

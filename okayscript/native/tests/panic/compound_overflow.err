@@ -1,0 +1,2 @@
+panic: integer overflow in u8 addition
+  at panic/compound_overflow.okay:7:7

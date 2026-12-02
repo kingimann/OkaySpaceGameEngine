@@ -14,7 +14,10 @@ enum class Tok {
     Eq, Ne, Lt, Gt, Le, Ge, Not, And, Or,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semicolon,
     Dot,  // a '.' after ')' or ']' — member access on an expression: (a + b).magnitude
-    PercentEq, BitAnd, BitOr, BitXor, Arrow   // Arrow: '=>' (lambdas)
+    PercentEq, BitAnd, BitOr, BitXor, Arrow,  // Arrow: '=>' (lambdas)
+    // Added 2026-11-30 (bytecode format 3). Shl and Shr are never made by the lexer (`>>` would break generics such as
+    // List<List<int>>): the parser joins two touching '<' or '>' into one. Is: `value is Type`.
+    BitNot, Shl, Shr, Is
 };
 
 struct Token {

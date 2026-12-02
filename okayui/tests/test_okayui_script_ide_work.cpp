@@ -1,0 +1,190 @@
+// Script Editor loading bars (shared/ScriptIdeAppWork.cpp): every bar counts real work and the frame is not blocked.
+//   * a large generated script (about 700 KB, 25 000 lines) opens over several frames: its "KB" count goes from 0 to the file's
+//     size in KB, then its "lines" count goes from 0 to its line count (each line's colouring worked out), and only then is
+//     the tab open with the whole text; no single frame of that work takes long; cancelling the read opens nothing;
+//   * many script files (400) are indexed on a worker: "n of 400 files" rises to 400, Go to Definition then finds a function
+//     in one of them; a cancelled index hands nothing over;
+//   * Check All Scripts checks one file per step: the count rises by one per step to N, the files with mistakes are listed;
+//     cancelling it stops it with nothing listed.
+#include "test_framework.hpp"
+#include "OkayUIAppTestKit.hpp"
+#include "ScriptIdeApp.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+using namespace okayuitest;
+namespace UI = OkayUI;
+namespace fs = std::filesystem;
+namespace si = scriptide;
+
+namespace {
+double Ms(std::chrono::steady_clock::time_point a) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+}
+const si::WorkProgress* Find(const std::vector<si::WorkProgress>& w, const std::string& titleStart) {
+    for (const auto& p : w) if (p.title.rfind(titleStart, 0) == 0) return &p;
+    return nullptr;
+}
+}
+
+int main() {
+    RUN_SUITE("Script Editor loading bars (large file, project index, Check All Scripts)");
+    Reset();
+    const fs::path dir = fs::temp_directory_path() / "okay_script_ide_work_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const fs::path proj = dir / "Big Project";
+
+    // ---- a large generated script ----
+    std::string big;
+    for (int i = 0; i < 25000; ++i)
+        big += "var value" + std::to_string(i) + " = " + std::to_string(i) + " * 2 + 1   // line " + std::to_string(i + 1) + "\n";
+    WriteFile(proj / "Assets/Scripts/Huge.okay", big);
+    WriteFile(proj / "Assets/Scripts/Huge2.okay", big);
+    std::size_t lines = 1;   // the editor's lines: one more than the newlines (the empty line after the last one)
+    for (char c : big) lines += c == '\n';
+    // ---- many script files, a few with a mistake ----
+    const int kFiles = 400;
+    for (int i = 0; i < kFiles; ++i) {
+        std::string text = "var hp" + std::to_string(i) + " = 10\n\nvoid Unit" + std::to_string(i) + "Tick(dt) {\n    hp" +
+                           std::to_string(i) + " = hp" + std::to_string(i) + " - dt\n}\n";
+        if (i % 50 == 7) text += "void Broken" + std::to_string(i) + "( {\n";   // a syntax error the checker reports
+        WriteFile(proj / "Assets/Scripts/Units" / ("Unit" + std::to_string(i) + ".okay"), text);
+    }
+    const int kScripts = kFiles + 2;
+
+    Sim sim(1000, 640);
+    si::ScriptIdeApp::Config cfg;
+    cfg.idPrefix = "##test_work";
+    cfg.useCodeFont = false;
+    cfg.workBudgetMs = 2.0;
+    cfg.largeFileBytes = 64 * 1024;
+    si::ScriptIdeApp app(cfg);
+    auto ui = [&] { app.Frame(0, 0, 1000, 640); };
+
+    // ---- the project index (worker thread) ----
+    CHECK(app.OpenFolder(proj.u8string()));
+    CHECK((int)app.ProjectScripts().size() == kScripts);
+    {
+        std::vector<std::size_t> seen;
+        for (int guard = 0; guard < 100000; ++guard) {
+            const si::WorkProgress p = app.IndexProgress();
+            seen.push_back(p.done);
+            CHECK(p.total == (std::size_t)kScripts);
+            if (p.finished) break;
+            sim.Frame(ui);   // the frame goes on while the worker reads
+        }
+        bool rising = true;
+        for (std::size_t i = 1; i < seen.size(); ++i) rising = rising && seen[i] >= seen[i - 1];
+        CHECK(rising);
+        CHECK(seen.front() <= seen.back());
+        CHECK(app.IndexProgress().done == (std::size_t)kScripts);   // ends at N
+        sim.Frame(ui);   // the finished index is picked up
+        CHECK(app.IndexReady());
+        std::cout << "  index: " << seen.size() << " looks, from " << seen.front() << " to " << seen.back() << " of " << kScripts << "\n";
+    }
+    // Go to Definition uses it: a function defined only in Unit321.okay
+    CHECK(app.OpenFile((proj / "Assets/Scripts/Units/Unit0.okay").u8string()));
+    CHECK(app.GoToDefinition("Unit321Tick"));
+    CHECK(app.ActivePath().find("Unit321.okay") != std::string::npos);
+
+    // ---- a cancelled index hands nothing over ----
+    {
+        si::ScriptIdeApp other(cfg);
+        CHECK(other.OpenFolder(proj.u8string()));   // starts the build
+        other.CancelWork("Indexing scripts");
+        CHECK(other.IndexProgress().cancelled);
+        CHECK(other.IndexProgress().done <= (std::size_t)kScripts);
+        other.PumpWork(1.0);
+        CHECK(!other.IndexReady());
+    }
+
+    // ---- a large file opens over several frames ----
+    {
+        const std::string path = (proj / "Assets/Scripts/Huge.okay").u8string();
+        CHECK(app.OpenFile(path));
+        CHECK(app.ActivePath().find("Huge.okay") == std::string::npos);   // not open yet: it is being read
+        const si::WorkProgress* r = Find(app.Work(), "Opening Huge.okay");
+        CHECK(r != nullptr);
+        const std::size_t kb = (big.size() + 1023) / 1024;
+        if (r) { CHECK(r->total == kb); CHECK(r->done == 0); CHECK(r->unit == "KB"); }
+        std::vector<std::size_t> readCounts, lineCounts;
+        double worst = 0.0;
+        int frames = 0;
+        for (int guard = 0; guard < 100000; ++guard) {
+            const auto w = app.Work();
+            const si::WorkProgress* o = Find(w, "Opening Huge");
+            const si::WorkProgress* c = Find(w, "Colouring Huge");
+            if (!o && !c) break;
+            if (o) readCounts.push_back(o->done);
+            if (c) { lineCounts.push_back(c->done); CHECK(c->total == lines); CHECK(c->unit == "lines"); }
+            const auto t = std::chrono::steady_clock::now();
+            sim.Frame(ui);
+            worst = std::max(worst, Ms(t));
+            ++frames;
+        }
+        CHECK(readCounts.size() > 3);   // spread over frames, not one
+        CHECK(lineCounts.size() > 3);
+        bool rising = true;
+        for (std::size_t i = 1; i < readCounts.size(); ++i) rising = rising && readCounts[i] > readCounts[i - 1];
+        for (std::size_t i = 1; i < lineCounts.size(); ++i) rising = rising && lineCounts[i] > lineCounts[i - 1];
+        CHECK(rising);
+        CHECK(!readCounts.empty() && readCounts.front() == 0);
+        CHECK(!lineCounts.empty() && lineCounts.front() == 0);
+        CHECK(app.ActivePath().find("Huge.okay") != std::string::npos);   // ...and now it is open
+        CHECK(app.ActiveText() == big);
+        CHECK(worst < 250.0);   // no frame was blocked by the whole job (the work's slice is 2 ms; drawing a frame is the rest)
+        std::cout << "  large file: " << frames << " frames, read counts " << readCounts.size() << ", line counts "
+                  << lineCounts.size() << ", slowest frame " << worst << " ms\n";
+    }
+    // ---- cancelling the read opens nothing ----
+    {
+        const std::string path = (proj / "Assets/Scripts/Huge2.okay").u8string();
+        CHECK(app.OpenFile(path));
+        CHECK(app.PumpWork(0.0));   // one piece
+        const si::WorkProgress* o = Find(app.Work(), "Opening Huge2");
+        CHECK(o && o->done == 1);
+        app.CancelWork("Opening Huge2.okay");
+        CHECK(Find(app.Work(), "Opening Huge2") == nullptr);
+        sim.Frames(3, ui);
+        bool open = false;
+        for (const auto& f : app.OpenFiles()) open = open || f.find("Huge2") != std::string::npos;
+        CHECK(!open);
+    }
+
+    // ---- Check All Scripts: one file per step ----
+    {
+        CHECK(app.CheckAllScripts());
+        std::vector<std::size_t> counts;
+        for (int guard = 0; guard < 100000; ++guard) {
+            const si::WorkProgress* p = Find(app.Work(), "Checking project scripts");
+            if (!p) break;
+            CHECK(p->total == (std::size_t)kScripts);
+            counts.push_back(p->done);
+            app.PumpWork(0.0);   // a zero budget still does one item
+        }
+        CHECK(counts.size() == (std::size_t)kScripts);
+        bool byOne = true;
+        for (std::size_t i = 0; i < counts.size(); ++i) byOne = byOne && counts[i] == i;
+        CHECK(byOne);   // 0, 1, 2, ... N-1, then done at N
+        int broken = 0;
+        for (const auto& kv : app.ProjectProblems()) broken += kv.first.find("Unit") != std::string::npos;
+        CHECK(broken == kFiles / 50);   // Unit7, Unit57, ... each has one syntax error
+        std::cout << "  check all: " << counts.size() << " steps, " << app.ProjectProblems().size() << " files with problems\n";
+    }
+    {   // cancelled part way: stops, keeps nothing
+        CHECK(app.CheckAllScripts());
+        app.PumpWork(0.0); app.PumpWork(0.0); app.PumpWork(0.0);
+        const si::WorkProgress* p = Find(app.Work(), "Checking project scripts");
+        CHECK(p && p->done == 3);
+        app.CancelWork("Checking project scripts");
+        CHECK(Find(app.Work(), "Checking project scripts") == nullptr);
+        CHECK(app.ProjectProblems().empty());
+    }
+
+    fs::remove_all(dir, ec);
+    TEST_MAIN_RESULT();
+}

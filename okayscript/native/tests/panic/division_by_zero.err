@@ -1,0 +1,2 @@
+panic: division by zero
+  at panic/division_by_zero.okay:7:13

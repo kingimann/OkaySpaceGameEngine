@@ -18,17 +18,21 @@ namespace okayscript {
 namespace native {
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
-    const Type* elem = nullptr;  // Ptr
+    const Type* elem = nullptr;  // Ptr, Array, Slice
+    long long count = 0;         // Array: the number of elements
     int structId = -1;           // Struct
     std::string name;            // as messages print it: i32, ptr<u8>, Vec2
 
     bool IsInt() const { return kind == Kind::Int; }
-    // Kept in memory and handled by address (copied as bytes): structs and str (a pointer and a length).
-    bool IsAggregate() const { return kind == Kind::Struct || kind == Kind::Str; }
+    // Kept in memory and handled by address (copied as bytes): structs, arrays, and str and slices (a pointer and a
+    // length, 16 bytes).
+    bool IsAggregate() const {
+        return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice;
+    }
 };
 
 struct FieldInfo {
@@ -51,6 +55,7 @@ struct VarInfo {
     const Type* type = nullptr;
     bool isParam = false;
     bool addrTaken = false;  // `&x` somewhere: kept in memory, not in a register
+    bool readOnly = false;   // a `foreach` item or index: it can be read, not changed
     int line = 0;
 };
 
@@ -66,6 +71,39 @@ struct FuncInfo {
     bool isUnsafe = false;
 };
 
+// A module-level `const` (its value is known while compiling) or variable.
+struct ConstInfo {
+    std::string name;
+    std::string module;
+    int file = 0;
+    const GlobalDecl* decl = nullptr;
+    const Type* type = nullptr;
+    int line = 0;
+    bool untyped = false;  // `const N = 4`: like a literal, it takes the type its use needs
+    __int128 value = 0;
+    int state = 0;  // 0 not worked out, 1 in progress, 2 done
+};
+
+// One piece of a variable's starting value: a whole number of `size` bytes at `offset`, or a str's text (16 bytes).
+struct InitItem {
+    int offset = 0;
+    int size = 0;
+    __int128 value = 0;
+    bool isStr = false;
+    std::string text;
+};
+
+struct GlobalInfo {
+    std::string name;
+    std::string module;
+    std::string symbol;  // the data item's name in the executable: "module.name"
+    int file = 0;
+    const GlobalDecl* decl = nullptr;
+    const Type* type = nullptr;
+    std::vector<InitItem> init;  // everything not listed starts as zero
+    int state = 0;
+};
+
 // Calls that are not calls of a function in the program.
 enum Builtin { kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kSyscall0 = 10 };  // kSyscall0 + n: SyscallN
 
@@ -74,7 +112,10 @@ struct Program {
     std::vector<std::unique_ptr<Type>> typeStore;
     std::vector<StructInfo> structs;
     std::vector<FuncInfo> funcs;
+    std::vector<ConstInfo> consts;
+    std::vector<GlobalInfo> globals;
     int mainFunc = -1;
+    int panicFn = -1;  // std.core's PanicSite, which every failed run-time check calls
 };
 
 // Check `program` (the file being built) together with the prelude std.core (`core`, from okayscript/std/core.okay).

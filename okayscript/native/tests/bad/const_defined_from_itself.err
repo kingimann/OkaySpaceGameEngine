@@ -1,0 +1,1 @@
+bad/const_defined_from_itself.okay:3:7: error OS2020: `A` is worked out from itself

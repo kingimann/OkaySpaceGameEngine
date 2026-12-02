@@ -1,0 +1,2 @@
+# One line each, shown under What's new on the app's Home (newest first). Published with .github/workflows/app-content.yml.
+The app now checks for new versions and downloads new content by itself

@@ -3511,40 +3511,17 @@ std::string ChatPreview(const std::string& body, std::size_t n) {
 
 // The first http(s) URL in `body` that points at an image (by extension), so a
 // chat message containing an image link renders an inline preview.
-std::string FirstImageUrl(const std::string& body) {
-    std::size_t i = 0, n = body.size();
-    while (i < n) {
-        while (i < n && (body[i]==' '||body[i]=='\n')) ++i;
-        std::size_t j = i; while (j < n && body[j]!=' ' && body[j]!='\n') ++j;
-        std::string tok = body.substr(i, j - i); i = j;
-        if (tok.rfind("http://",0)==0 || tok.rfind("https://",0)==0) {
-            std::string low = tok; for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-            std::size_t q = low.find('?'); if (q != std::string::npos) low.erase(q);
-            for (std::string ext : {".png",".jpg",".jpeg",".bmp",".gif",".webp"})
-                if (low.size() >= ext.size() && low.compare(low.size()-ext.size(), ext.size(), ext) == 0)
-                    return tok;
-        }
-    }
-    return "";
-}
+std::string FirstImageUrl(const std::string& body) { return okay::chat::FirstImageUrl(body); }   // ChatDelivery.hpp
 
 // ---- File attachment messages -----------------------------------------------
 // A file message body is "[File] <name> (<size>) <url>" (okay::Messages::
 // FileMessageBody). Older clients show it as text + a link; here it renders as
 // a tappable file card.
-bool ParseChatFile(const std::string& body, ChatFileInfo& out) {
-    if (body.rfind("[File] ", 0) != 0) return false;
-    std::size_t us = body.find_last_of(' ');
-    if (us == std::string::npos || us < 7) return false;
-    out.url = body.substr(us + 1);
-    if (out.url.rfind("http", 0) != 0) return false;
-    std::string mid = body.substr(7, us - 7);               // "<name> (<size>)"
-    std::size_t lp = mid.rfind(" (");
-    if (lp != std::string::npos && !mid.empty() && mid.back() == ')') {
-        out.name = mid.substr(0, lp);
-        out.size = mid.substr(lp + 2, mid.size() - lp - 3);
-    } else { out.name = mid; out.size.clear(); }
-    return !out.name.empty();
+bool ParseChatFile(const std::string& body, ChatFileInfo& out) {   // okay::chat::ParseFileMessage (ChatDelivery.hpp)
+    okay::chat::FileMessage f;
+    if (!okay::chat::ParseFileMessage(body, f)) return false;
+    out.name = f.name; out.size = f.size; out.url = f.url;
+    return true;
 }
 float ChatFileCardWidth(const ChatFileInfo& f, float maxW) {
     float w = std::max(ImGui::CalcTextSize(f.name.c_str()).x, ImGui::CalcTextSize(f.size.c_str()).x) + 50.0f;
@@ -12297,20 +12274,13 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
     }
     if (demoUser) { friendNames = {"maya", "jonas"}; playing = {{"maya", "Playing Orbit Hopper"}, {"jonas", "In the editor"}}; }
 
-    // The list for this view.
+    // The list for this view (PageLayout.hpp ShowcaseOrder: the phone app's Community uses the same rule). Approved only here
+    // (view 4 is the library page, not the showcase).
+    std::vector<okay::launcherlayout::MarketEntry> entries;
+    for (const auto& w : items) entries.push_back({w.created, w.downloads, avgOf(w.id), w.featured, w.author, w.status});
     std::vector<const okay::WorkshopItem*> list;
-    for (const auto& w : items) {
-        if (view == 3 && !friendNames.count(w.author)) continue;
-        if (view == 4 && (me.empty() || w.author != me)) continue;
-        if (!okay::launcherlayout::MarketFeaturable(w.status)) continue;   // approved only (yours in review show in Your creations / Your listings)
-        list.push_back(&w);
-    }
-    if (view == 0) {   // Featured: the ones staff featured, then the best rated
-        std::stable_sort(list.begin(), list.end(), [&](const okay::WorkshopItem* a, const okay::WorkshopItem* b) {
-            if (a->featured != b->featured) return a->featured;
-            return avgOf(a->id) > avgOf(b->id); });
-    } else if (view == 1) std::stable_sort(list.begin(), list.end(), [](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return a->created > b->created; });
-    else if (view == 2) std::stable_sort(list.begin(), list.end(), [](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return a->downloads > b->downloads; });
+    for (std::size_t i : okay::launcherlayout::ShowcaseOrder(entries, view, [&](const std::string& n) { return friendNames.count(n) > 0; }, me))
+        if (okay::launcherlayout::MarketFeaturable(items[i].status)) list.push_back(&items[i]);
 
     const float W = ImGui::GetContentRegionAvail().x, lh = ImGui::GetTextLineHeight();
     const PL::Showcase sc = PL::LayoutShowcase(W, UiPx(300.0f), UiPx(20.0f), UiPx(280.0f), UiPx(28.0f), UiPx(1240.0f));
@@ -12478,10 +12448,8 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
             ImGui::Dummy(ImVec2(0, UiPx(16.0f)));
         };
         railCard("##topcreators", "TOP CREATORS", [&]() {
-            std::map<std::string, std::pair<long, int>> by;   // downloads, creations
-            for (const auto& w : items) if (!w.author.empty()) { by[w.author].first += w.downloads; by[w.author].second += 1; }
-            std::vector<std::pair<std::string, std::pair<long, int>>> v(by.begin(), by.end());
-            std::sort(v.begin(), v.end(), [](const auto& x, const auto& y) { return x.second.first > y.second.first; });
+            std::vector<std::pair<std::string, std::pair<long, int>>> v;   // name, (downloads, creations): PageLayout.hpp TopCreators
+            for (const PL::CreatorStat& c : PL::TopCreators(entries, 5)) v.push_back({c.name, {c.downloads, c.creations}});
             if (v.empty()) ImGui::TextDisabled("No creators yet.");
             for (std::size_t i = 0; i < v.size() && i < 5; ++i) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -19727,8 +19695,15 @@ int main(int argc, char** argv) {
                     if (PL::MarketMatches(mq, MktKindIndex(w.kind), avgOf(w.id), IsWishlisted(w.id), mine, mlo(w.title + " " + w.description + " " + w.author)))
                         order.push_back(&w);
                 }
-                if (wSort == 1) std::stable_sort(order.begin(), order.end(), [](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return a->downloads > b->downloads; });
-                else if (wSort == 2) std::stable_sort(order.begin(), order.end(), [&](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return avgOf(a->id) > avgOf(b->id); });
+                {   // the sort (PageLayout.hpp MarketSort: the phone app's Marketplace uses the same rule)
+                    std::vector<PL::MarketEntry> me;
+                    std::vector<std::size_t> ix;
+                    for (std::size_t i = 0; i < order.size(); ++i) { me.push_back({order[i]->created, order[i]->downloads, avgOf(order[i]->id), order[i]->featured, order[i]->author, order[i]->status}); ix.push_back(i); }
+                    PL::MarketSort(ix, me, wSort);
+                    std::vector<const okay::WorkshopItem*> sorted;
+                    for (std::size_t i : ix) sorted.push_back(order[i]);
+                    order.swap(sorted);
+                }
                 const okay::WorkshopItem* detailItem = nullptr;
                 for (const auto& w : wCache) if (w.id == mq.detail) detailItem = &w;
                 if (mq.detail && !detailItem && wLoaded) mq.Back();   // the listing went away

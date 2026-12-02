@@ -37,10 +37,13 @@ struct IosServiceHost {
     virtual bool OpenSettings() { return false; }                   // UIApplicationOpenSettingsURLString
     virtual bool ShareText(const std::string&, const std::string&) { return false; }   // UIActivityViewController
     virtual bool ShowKeyboard(bool) { return false; }               // becomeFirstResponder / resignFirstResponder (UIKeyInput)
+    virtual bool SetKeyboardKind(mobile::KeyboardKind) { return false; }   // UITextInputTraits (keyboardType, secureTextEntry)
     /// UNUserNotificationCenter addNotificationRequest: now (delaySeconds 0: no trigger) or after a UNTimeIntervalNotificationTrigger.
     virtual bool PostNotification(const mobile::Notification&, int delaySeconds) { (void)delaySeconds; return false; }
     virtual bool CancelNotification(const std::string&) { return false; }   // remove the pending and the delivered request
     virtual bool OpenUrl(const std::string&) { return false; }              // UIApplication openURL:options:completionHandler:
+    /// PHPickerViewController (one photo); the answer comes later through mobile::PostPickedPhoto, on the main thread.
+    virtual bool PickPhoto() { return false; }
 };
 
 class IosServices : public mobile::Services {
@@ -71,10 +74,12 @@ public:
     bool OpenAppSettings() override { return host_->OpenSettings(); }
     bool ShareText(const std::string& text, const std::string& subject) override { return !text.empty() && host_->ShareText(text, subject); }
     bool SetKeyboardVisible(bool visible) override { return host_->ShowKeyboard(visible); }
+    bool SetKeyboardKind(mobile::KeyboardKind kind) override { return host_->SetKeyboardKind(kind); }
     bool PostNotification(const mobile::Notification& n) override { return Notify(n, 0); }
     bool ScheduleNotification(const mobile::Notification& n, int delaySeconds) override { return delaySeconds > 0 && Notify(n, delaySeconds); }
     bool CancelNotification(const std::string& id) override { return host_->CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return host_->OpenUrl(url); }
+    bool PickPhoto() override { return host_->PickPhoto(); }
 
 private:
     /// iOS shows nothing for an app the player has not allowed: never asked -> ask (the answer comes as

@@ -15,6 +15,7 @@
 #include "AndroidCommands.hpp"
 #include "AndroidManifest.hpp"
 #include "AndroidSigning.hpp"
+#include "../../shared/AppIcon.hpp"   // okay::AppIconPng: the OkaySpace app logo, drawn at each launcher icon size
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -32,6 +33,7 @@ struct BuildRequest {
     SigningConfig signing;
     SdkLayout sdk;
     std::string exportDir;        // holds assets/ (game.okayscene, game.okayconfig, the game's files)
+    bool noGame = false;          // an app that ships no game (the OkaySpace app, okay-android-app): assets/ may be empty
     std::string workDir;          // scratch: stage/, obj/, build-<abi>/
     std::string outApk;           // the finished, signed APK
     std::vector<Abi> abis{Abi::Arm64};
@@ -42,7 +44,7 @@ struct BuildRequest {
     std::string cmake = "cmake";   // CMake on PATH by default (the SDK's own cmake package also works)
     std::string ninja;             // "" = CMake finds it (Ninja is required by the NDK toolchain for speed, not correctness)
     std::string keytool = "keytool";
-    std::string iconPng;           // optional launcher icon (PNG)
+    std::string iconPng;           // optional launcher icon (PNG); with none, the OkaySpace app (noGame) gets its logo
     int jobs = 2;
 };
 
@@ -55,6 +57,22 @@ struct Step {
 };
 
 inline std::string LibFileName(const AppSettings& a) { return "lib" + a.libName + ".so"; }
+
+/// The OkaySpace app's launcher icon sizes, one per screen density folder (Android's mdpi 1x .. xxxhdpi 4x of 48 dp).
+struct LauncherIcon { const char* dir; int px; };
+inline const std::vector<LauncherIcon>& LauncherIcons() {
+    static const std::vector<LauncherIcon> v = {{"mipmap-mdpi", 48}, {"mipmap-hdpi", 72}, {"mipmap-xhdpi", 96},
+                                                {"mipmap-xxhdpi", 144}, {"mipmap-xxxhdpi", 192}};
+    return v;
+}
+/// The 512 px store listing icon (Google Play asks for one, uploaded by hand; it is not part of the APK), written next to the
+/// APK: <name>-store-icon-512.png.
+constexpr int kStoreIconPx = 512;
+inline std::string StoreIconPath(const std::string& outApk) {
+    std::string base = outApk;
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".apk") == 0) base.resize(base.size() - 4);
+    return base + "-store-icon-512.png";
+}
 
 /// Every file under `dir` (relative path, size), sorted, for the asset index.
 inline std::vector<std::pair<std::string, uint64_t>> ListFiles(const std::string& dir) {
@@ -106,7 +124,7 @@ std::vector<Step> PlanBuild(const BuildRequest& r, std::vector<std::string>& pro
     std::vector<Step> steps;
     for (const std::string& p : CheckSettings(r.app)) problems.push_back(p);
     for (const std::string& p : MissingTools(r.sdk, exists)) problems.push_back(p);
-    if (!exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayscene")) && !exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayconfig")))
+    if (!r.noGame && !exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayscene")) && !exists(JoinPath(JoinPath(r.exportDir, "assets"), "game.okayconfig")))
         problems.push_back("the export folder has no assets/game.okayscene: export the game's data first");
     if (r.abis.empty()) problems.push_back("choose at least one ABI (arm64-v8a for phones, x86_64 for emulators)");
     if (r.workDir.empty() || r.outApk.empty()) problems.push_back("no build folder or APK path was given");
@@ -149,6 +167,18 @@ std::vector<Step> PlanBuild(const BuildRequest& r, std::vector<std::string>& pro
             return true; }, false});
         steps.push_back({"Compiling the launcher icon", Aapt2Compile(r.sdk, resPng, flatDir), "", nullptr, false});
         compiledIcon = JoinPath(flatDir, "mipmap-xxxhdpi_ic_launcher.png.flat");
+    } else if (r.noGame) {
+        // The OkaySpace app: its logo drawn at every density (rounded tile, see-through corners) and the opaque store icon;
+        // one aapt2 compile of the whole res/ folder into a zip of compiled resources that the link step takes.
+        app.iconResource = "@mipmap/ic_launcher";
+        const std::string resDir = JoinPath(stage, "res");
+        const std::string storeIcon = StoreIconPath(r.outApk);
+        steps.push_back({"Drawing the app's launcher icons", {}, "", [resDir, storeIcon](std::string& err) {
+            for (const LauncherIcon& ic : LauncherIcons())   // WriteText makes the folders
+                if (!WriteText(JoinPath(JoinPath(resDir, ic.dir), "ic_launcher.png"), AppIconPng(ic.px, false), err)) return false;
+            return WriteText(storeIcon, AppIconPng(kStoreIconPx, true), err); }, false});
+        compiledIcon = JoinPath(r.workDir, "res-icons.zip");
+        steps.push_back({"Compiling the launcher icons", Aapt2CompileDir(r.sdk, resDir, compiledIcon), "", nullptr, false});
     }
     const int vcode = EffectiveVersionCode(app);
     steps.push_back({"Writing AndroidManifest.xml and the asset index", {}, "", [app, manifest, assets, vcode](std::string& err) {

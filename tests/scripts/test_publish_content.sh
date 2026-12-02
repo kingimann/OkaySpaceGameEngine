@@ -15,11 +15,9 @@ KEY="made-up-service-key-for-the-test"
 keys="$(python3 -I "$REPO/scripts/sign_index.py" genkey)"
 seed="$(printf '%s\n' "$keys" | sed -n 's/^OKAY_UPDATE_SIGNING_SEED=//p')"
 pub="$(printf '%s\n' "$keys" | sed -n 's/^OKAY_UPDATE_TRUSTED_KEYS=//p')"
-python3 -I "$REPO/tests/scripts/fake_storage.py" --root "$T/store" --log "$T/requests.log" --key "$KEY" --port-file "$T/port" &
-SERVER_PID=$!
-for _ in $(seq 1 100); do [ -s "$T/port" ] && break; sleep 0.1; done
-[ -s "$T/port" ] || { echo "FAIL: the fake storage server did not start"; exit 1; }
-export SUPABASE_URL="http://127.0.0.1:$(cat "$T/port")" SUPABASE_SERVICE_KEY="$KEY" OKAY_CONTENT_BIN="$TOOL"
+. "$REPO/tests/scripts/fake_storage_lib.sh"
+start_fake_storage "$T" "$KEY"
+export SUPABASE_SERVICE_KEY="$KEY" OKAY_CONTENT_BIN="$TOOL"
 P="$REPO/scripts/publish-content.sh"
 
 mkdir -p "$T/in/models" "$T/in/scripts" "$T/in/my folder"

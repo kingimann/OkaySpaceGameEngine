@@ -10,17 +10,20 @@
 // here. Our own code.
 #include "CApiInternal.hpp"
 
-#include "AccountSetup.hpp"
 #include "DownloadQueue.hpp"
 #include "FileLock.hpp"
 #include "GameLibrary.hpp"
+#if !defined(OKAY_CAPI_NO_INSTALLS)
 #include "InstallVerify.hpp"
+#include "VersionsManager.hpp"
+#endif
+#include "JoinPlan.hpp"        // which game a join link starts (the launcher's rule; phones refuse joining, but the link is still checked)
 #include "NewsFeed.hpp"
 #include "Process.hpp"
 #include "ProgramLink.hpp"
+#include "ProjectCreate.hpp"     // okayproj::CheckName and PlanProject: the names a renamed or copied project may take
 #include "ProjectList.hpp"
 #include "ProjectVersion.hpp"
-#include "VersionsManager.hpp"
 #include "AppRestart.hpp"   // okay::restart::CurrentExecutable
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Achievements.hpp"
@@ -46,19 +49,13 @@
 #endif
 #endif
 
-#ifndef OKAY_DEFAULT_ACCOUNT_URL
-#define OKAY_DEFAULT_ACCOUNT_URL ""
-#endif
-#ifndef OKAY_DEFAULT_ACCOUNT_KEY
-#define OKAY_DEFAULT_ACCOUNT_KEY ""
-#endif
 
 namespace fs = std::filesystem;
 using okay::capi::Fail;
 using okay::capi::Guard;
 
 namespace {
-struct ProjectRow { std::string name, scene, version; };
+struct ProjectRow { std::string name, scene, version, dir; };
 struct VersionRow { std::string version, source; long long lastUsed = 0; fs::path dir; };
 struct NewsRow { std::string title, line; };
 struct DownloadRow { int id = 0; std::string title, status; float fraction = 0.0f; };
@@ -98,6 +95,13 @@ struct okay_launcher {
             downloads.push_back({v.id, v.title, okaydl::StatusText(v.status), v.Fraction()});
     }
 
+    /// Where projects are: launcher.cfg's projects_dir, else <data>/Projects (the launcher's rule).
+    std::string ProjectsFolder() {
+        std::string projectsDir;
+        if (!okayver::FindKeyInText(okayfile::ReadAll(Cfg()), "projects_dir", &projectsDir) || projectsDir.empty()) projectsDir = (dir / "Projects").string();
+        return projectsDir;
+    }
+
     void Refresh() {
         // The library, as OkayConsole reads it (the official game is listed on its own by the launcher, not here).
         const okaygames::History history = okaygames::ReadHistory(Cfg());
@@ -114,8 +118,7 @@ struct okay_launcher {
 
         // Projects: launcher.cfg's projects_dir (else <data>/Projects), its hidden and extra projects.
         const std::string cfgText = okayfile::ReadAll(Cfg());
-        std::string projectsDir;
-        if (!okayver::FindKeyInText(cfgText, "projects_dir", &projectsDir) || projectsDir.empty()) projectsDir = (dir / "Projects").string();
+        const std::string projectsDir = ProjectsFolder();
         std::vector<std::string> extras, hidden;
         std::istringstream lines(cfgText);
         for (std::string ln; std::getline(lines, ln);) {
@@ -126,30 +129,36 @@ struct okay_launcher {
             okayproj::ApplyPrefLine(ln.substr(0, eq), v, extras, hidden);
         }
         projects.clear();
-        for (const okayproj::ListedProject& p : okayproj::ScanProjects(fs::u8path(projectsDir), hidden, extras))
-            projects.push_back({p.name, p.scene, okayver::ReadProjectVersion(okayproj::SceneRoot(p.scene).string())});
+        for (const okayproj::ListedProject& p : okayproj::ScanProjects(fs::u8path(projectsDir), hidden, extras)) {
+            const std::string root = okayproj::SceneRoot(p.scene).u8string();
+            projects.push_back({p.name, p.scene, okayver::ReadProjectVersion(root), root});
+        }
 
         // Installed editor versions under <data>/Versions.
         versions.clear();
+#if !defined(OKAY_CAPI_NO_INSTALLS)   // (a browser has no installed versions)
         for (const okayversions::Installed& i : okayversions::ListInstalled(dir))
             versions.push_back({i.version, i.source, i.lastUsed, i.dir});
+#endif
 
         // News cards from news.cfg (the launcher records the notes; this only reads them).
         news.clear();
         for (const okaynews::Card& c : okaynews::Cards(okaynews::ReadHistory(dir / "news.cfg"), 12)) news.push_back({c.title, c.line});
 
         // The shared sign-in (session.txt under the account folder), read as OkayConsole reads it.
-        const std::string url = okayaccountsetup::FromEnvOrFile(dir, "OKAY_ACCOUNT_SERVER", "account_server.txt");
-        std::string key = okayaccountsetup::FromEnvOrFile(dir, "OKAY_ACCOUNT_API_KEY", "account_apikey.txt");
-        if (key.empty()) key = OKAY_DEFAULT_ACCOUNT_KEY;
-        okay::account::AccountService account(okay::account::DefaultConfigDir(dir),
-                                              okay::account::detail::ChooseServerUrl(url, OKAY_DEFAULT_ACCOUNT_URL), key);
-        signedIn = account.IsLoggedIn();
-        username = signedIn ? account.CurrentSession().username : std::string();
+        const std::unique_ptr<okay::account::AccountService> account = okay::capi::OpenAccountService(dir, fs::path());
+        signedIn = account->IsLoggedIn();
+        username = signedIn ? account->CurrentSession().username : std::string();
 
         ReadDownloads();
     }
 };
+
+fs::path okay::capi::DataFolder(const char* dataDir) {
+    if (dataDir && *dataDir) return fs::u8path(dataDir);
+    const fs::path self = okay::restart::CurrentExecutable();
+    return okaylink::SharedDataFolder(self.empty() ? fs::current_path() : self.parent_path());
+}
 
 namespace {
 /// Start a program on its own (the game keeps running when this program ends). The one place this file starts one. A phone
@@ -166,6 +175,37 @@ bool StartProgram(const std::vector<std::string>& argv, const std::string& cwd, 
 }
 bool Bad(okay_launcher* l, int index, std::size_t size) { return !l || index < 0 || (std::size_t)index >= size; }
 int BadIndex() { return Fail(OKAY_ERR_ARGUMENT, "null launcher or index out of range"); }
+/// Start a game from the library (a web game in the browser): the launcher's checks first (okaygames::CheckGameLaunch), then
+/// the player, with `--join <link>` when `join` is not empty; the play is recorded. okay_launcher_play and okay_launcher_join.
+int PlayGame(okay_launcher* l, const okay::launcherlayout::PlayGame& g, const std::string& join) {
+    l->message.clear();
+    std::vector<std::string> argv;
+    if (g.web) {
+#if defined(_WIN32)
+        argv = {"explorer.exe", g.path};
+#else
+        argv = {"xdg-open", g.path};
+#endif
+    } else {
+        const bool exported = l->exports.Of(fs::u8path(g.path), l->Now()).exported;
+        const okaygames::LaunchCheck chk = okaygames::CheckGameLaunch(g.path, exported, okaygames::AntiCheatModeOf(l->Cfg()));
+        l->message = chk.message;
+        if (!chk.allow) return Fail(OKAY_ERR_REFUSED, chk.message);
+        const std::string player = l->Program({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
+        if (player.empty()) { l->message = "The game player (OkaySpacePlayer) is not installed beside the launcher."; return Fail(OKAY_ERR_NOT_FOUND, l->message); }
+        argv = {player, g.path};
+        if (!join.empty()) { argv.push_back("--join"); argv.push_back(join); }
+    }
+    std::string err;
+    if (!StartProgram(argv, fs::u8path(g.path).parent_path().u8string(), err)) {
+        l->message = "Could not start " + g.name + ": " + err;
+        return Fail(OKAY_ERR, l->message);
+    }
+    okaygames::RecordPlayInFile(l->Cfg(), g.path, (long)std::time(nullptr));
+    if (l->message.empty()) l->message = join.empty() ? "Playing " + g.name : "Starting " + g.name + " and joining the server";
+    l->Refresh();
+    return (int)OKAY_OK;
+}
 }  // namespace
 
 extern "C" {
@@ -173,16 +213,14 @@ extern "C" {
 okay_launcher* okay_launcher_open(const char* data_dir) {
     return okay::capi::GuardPtr<okay_launcher>([&]() -> okay_launcher* {
         std::unique_ptr<okay_launcher> l(new okay_launcher());
-        if (data_dir && *data_dir) l->dir = fs::u8path(data_dir);
-        else {
-            const fs::path self = okay::restart::CurrentExecutable();
-            l->dir = okaylink::SharedDataFolder(self.empty() ? fs::current_path() : self.parent_path());
-        }
+        l->dir = okay::capi::DataFolder(data_dir);
         std::error_code ec;
         if (!fs::is_directory(l->dir, ec)) { Fail(OKAY_ERR_NOT_FOUND, "no such folder: " + l->dir.u8string()); return nullptr; }
         l->dirText = l->dir.u8string();
+#if !defined(OKAY_CAPI_NO_INSTALLS)   // (a browser page downloads nothing into folders: no queue there)
         l->queue.reset(new okaydl::Queue(l->dir / "downloads", okaydl::DefaultFetch(), 2));
         l->queue->Share();   // one queue with the launcher and OkayConsole: the program that runs first runs the downloads
+#endif
         l->Refresh();
         return l.release();
     });
@@ -226,33 +264,35 @@ int okay_launcher_game(okay_launcher* l, int i, okay_game_info* out) {
 int okay_launcher_play(okay_launcher* l, int i) {
     return Guard([&] {
         if (Bad(l, i, l ? l->games.size() : 0)) return BadIndex();
-        const okay::launcherlayout::PlayGame g = l->games[(std::size_t)i];
-        l->message.clear();
-        std::vector<std::string> argv;
-        if (g.web) {
-#if defined(_WIN32)
-            argv = {"explorer.exe", g.path};
-#else
-            argv = {"xdg-open", g.path};
-#endif
-        } else {
-            const bool exported = l->exports.Of(fs::u8path(g.path), l->Now()).exported;
-            const okaygames::LaunchCheck chk = okaygames::CheckGameLaunch(g.path, exported, okaygames::AntiCheatModeOf(l->Cfg()));
-            l->message = chk.message;
-            if (!chk.allow) return Fail(OKAY_ERR_REFUSED, chk.message);
-            const std::string player = l->Program({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
-            if (player.empty()) { l->message = "The game player (OkaySpacePlayer) is not installed beside the launcher."; return Fail(OKAY_ERR_NOT_FOUND, l->message); }
-            argv = {player, g.path};
+        return PlayGame(l, l->games[(std::size_t)i], std::string());
+    });
+}
+
+int okay_launcher_join(okay_launcher* l, const char* link) {
+    return Guard([&] {
+        if (!l || !link) return Fail(OKAY_ERR_ARGUMENT, "null launcher or link");
+        okay::JoinLink jl;
+        if (!okay::JoinLink::Parse(link, jl) || !jl.Valid()) { l->message = "That isn't a join link."; return Fail(OKAY_ERR_ARGUMENT, l->message); }
+        // Which game (shared/JoinPlan.hpp, the launcher's MpLaunch rules): the library's exported game with the link's title.
+        std::vector<okay::joinplan::Candidate> cands;
+        std::vector<std::size_t> index;
+        for (std::size_t k = 0; k < l->games.size(); ++k) {
+            if (l->games[k].web) continue;
+            okay::joinplan::Candidate c;
+            c.kind = okay::joinplan::Candidate::Kind::Exported; c.title = l->games[k].name; c.path = l->games[k].path;
+            cands.push_back(c);
+            index.push_back(k);
         }
-        std::string err;
-        if (!StartProgram(argv, fs::u8path(g.path).parent_path().u8string(), err)) {
-            l->message = "Could not start " + g.name + ": " + err;
-            return Fail(OKAY_ERR, l->message);
+        const okay::joinplan::Plan plan = okay::joinplan::PlanJoin(jl, cands, {});
+        using JA = okay::joinplan::Action;
+        if (plan.action == JA::RunPlayer && plan.index >= 0 && plan.index < (int)index.size())
+            return PlayGame(l, l->games[index[(std::size_t)plan.index]], jl.Format());
+        if (plan.action == JA::AskWhichGame || plan.action == JA::Missing) {
+            l->message = "You don't have " + jl.game + " in your library. Get the game first, then join.";
+            return Fail(OKAY_ERR_NOT_FOUND, l->message);
         }
-        okaygames::RecordPlayInFile(l->Cfg(), g.path, (long)std::time(nullptr));
-        if (l->message.empty()) l->message = "Playing " + g.name;
-        l->Refresh();
-        return (int)OKAY_OK;
+        l->message = plan.text.empty() ? std::string("This server can't be joined from here.") : plan.text;
+        return Fail(plan.action == JA::Invalid ? OKAY_ERR_ARGUMENT : OKAY_ERR_REFUSED, l->message);
     });
 }
 
@@ -266,6 +306,7 @@ int okay_launcher_project(okay_launcher* l, int i, okay_project_info* out) {
     out->name = p.name.c_str();
     out->scene = p.scene.c_str();
     out->version = p.version.c_str();
+    out->dir = p.dir.c_str();
     return OKAY_OK;
 }
 
@@ -287,6 +328,92 @@ int okay_launcher_open_project(okay_launcher* l, int i) {
     });
 }
 
+char* okay_launcher_create_project(okay_launcher* l, const char* name, const char* template_title) {
+    return okay::capi::GuardPtr<char>([&]() -> char* {
+        if (!l || !name) { Fail(OKAY_ERR_ARGUMENT, "null launcher or name"); return nullptr; }
+        std::string err;
+        const std::string root = okay::capi::CreateProjectIn(l->ProjectsFolder(), name, template_title ? template_title : "", err);
+        if (root.empty()) { l->message = err; Fail(OKAY_ERR_REFUSED, err); return nullptr; }
+        l->Refresh();
+        l->message = "Made " + fs::u8path(root).filename().u8string();
+        return okay::capi::Dup(root);
+    });
+}
+
+namespace {
+/// What a project action may never delete: the launcher's data folder, the projects folder, the home folder.
+std::vector<okayproj::Kept> KeptFolders(okay_launcher* l) {
+    std::vector<okayproj::Kept> keep = {{l->dir, "the OkaySpace data folder"}, {fs::u8path(l->ProjectsFolder()), "your projects folder"}};
+#if defined(_WIN32)
+    const char* home = std::getenv("USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    if (home && *home) keep.push_back({fs::u8path(home), "your home folder"});
+    return keep;
+}
+}  // namespace
+
+char* okay_launcher_rename_project(okay_launcher* l, int i, const char* name) {
+    return okay::capi::GuardPtr<char>([&]() -> char* {
+        if (Bad(l, i, l ? l->projects.size() : 0) || !name) { BadIndex(); return nullptr; }
+        const fs::path from = fs::u8path(l->projects[(std::size_t)i].dir);
+        const okayproj::NameCheck nc = okayproj::CheckName(name);
+        if (!nc.ok()) { l->message = nc.problem; Fail(OKAY_ERR_REFUSED, nc.problem); return nullptr; }
+        const fs::path to = from.parent_path() / fs::u8path(nc.folder);
+        if (to == from) return okay::capi::Dup(from.u8string());
+        std::error_code ec;
+        if (fs::exists(to, ec)) {
+            l->message = "A project called " + nc.folder + " is already there. Pick another name.";
+            Fail(OKAY_ERR_REFUSED, l->message);
+            return nullptr;
+        }
+        fs::rename(from, to, ec);
+        if (ec) { l->message = "Could not rename it: " + ec.message(); Fail(OKAY_ERR, l->message); return nullptr; }
+        l->Refresh();
+        l->message = "Renamed to " + nc.folder;
+        return okay::capi::Dup(to.u8string());
+    });
+}
+
+char* okay_launcher_duplicate_project(okay_launcher* l, int i) {
+    return okay::capi::GuardPtr<char>([&]() -> char* {
+        if (Bad(l, i, l ? l->projects.size() : 0)) { BadIndex(); return nullptr; }
+        const ProjectRow p = l->projects[(std::size_t)i];
+        const fs::path from = fs::u8path(p.dir);
+        const okayproj::Plan plan = okayproj::PlanProject(from.parent_path().u8string(), from.filename().u8string() + " copy");
+        if (!plan.ok()) { l->message = plan.Problem(); Fail(OKAY_ERR_REFUSED, l->message); return nullptr; }
+        std::error_code ec;
+        fs::copy(from, plan.root, fs::copy_options::recursive, ec);
+        if (ec) {
+            std::error_code e2;
+            fs::remove_all(plan.root, e2);   // nothing half copied is left
+            l->message = "Could not copy it: " + ec.message();
+            Fail(OKAY_ERR, l->message);
+            return nullptr;
+        }
+        l->Refresh();
+        l->message = "Made a copy: " + plan.folder;
+        return okay::capi::Dup(plan.root.u8string());
+    });
+}
+
+int okay_launcher_delete_project(okay_launcher* l, int i) {
+    return Guard([&] {
+        if (Bad(l, i, l ? l->projects.size() : 0)) return BadIndex();
+        const ProjectRow p = l->projects[(std::size_t)i];
+        const fs::path root = fs::u8path(p.dir);
+        const std::string why = okayproj::DeleteRefusal(root, KeptFolders(l));
+        if (!why.empty()) { l->message = "Can't delete it: " + why; return Fail(OKAY_ERR_REFUSED, l->message); }
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        l->Refresh();
+        if (ec) { l->message = "Couldn't delete every file: " + ec.message(); return Fail(OKAY_ERR, l->message); }
+        l->message = "Deleted " + p.name;
+        return (int)OKAY_OK;
+    });
+}
+
 // ---- versions ----
 
 int okay_launcher_version_count(okay_launcher* l) { return l ? (int)l->versions.size() : 0; }
@@ -304,6 +431,9 @@ int okay_launcher_verify_version(okay_launcher* l, int i) {
     return Guard([&] {
         if (Bad(l, i, l ? l->versions.size() : 0)) return BadIndex();
         const VersionRow v = l->versions[(std::size_t)i];
+#if defined(OKAY_CAPI_NO_INSTALLS)
+        return Fail(OKAY_ERR_REFUSED, v.version + ": Verify files is not available on this device");
+#else
         okayverify::Expected expected;
         std::string err;
         if (!okayverify::FromRecord(v.dir, expected, err)) {
@@ -313,6 +443,7 @@ int okay_launcher_verify_version(okay_launcher* l, int i) {
         const okayverify::Report report = okayverify::Scan(v.dir, expected);
         l->message = v.version + ": " + okayverify::ScanSummary(report);
         return report.bad.empty() ? (int)OKAY_OK : Fail(OKAY_ERR, l->message);
+#endif
     });
 }
 

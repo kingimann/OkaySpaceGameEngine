@@ -1,0 +1,13 @@
+{
+  "storage": "supabase",
+  "functions": "supabase",
+  "database": "supabase",
+  "auth": "supabase",
+  "aws": {
+    "region": "",
+    "publicBucket": "",
+    "privateBucket": "",
+    "avatarsBucket": "",
+    "cdn": ""
+  }
+}

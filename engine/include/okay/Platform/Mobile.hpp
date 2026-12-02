@@ -124,6 +124,11 @@ Notification WithNotificationDefaults(Notification n);
 /// intent: or app-internal schemes), no spaces or control characters, at most 4096 bytes.
 std::string CheckOpenUrl(const std::string& url);
 
+// ---- The on-screen keyboard (the kind a text field wants) ----
+/// The keyboard a text field wants: letters, an email address (an @ key, no autocapital), a password (secure entry: nothing
+/// remembered or suggested), numbers.
+enum class KeyboardKind : int { Text = 0, Email = 1, Password = 2, Number = 3 };
+
 // ---- The seam -------------------------------------------------------------------------------------------------------------------
 /// What the OS does when a game asks. A platform backend implements it (Android over JNI, iOS over UIKit) and installs it with
 /// SetServices; the simulator may install its own (usually a DesktopServices with answers set). Every function has a desktop-like
@@ -153,6 +158,9 @@ public:
     /// Show (true) or hide (false) the on-screen keyboard for a text field (Android InputMethodManager.showSoftInput /
     /// hideSoftInputFromWindow, iOS becomeFirstResponder / resignFirstResponder). False when there is none (a desktop).
     virtual bool SetKeyboardVisible(bool visible) { (void)visible; return false; }
+    /// Which on-screen keyboard the next SetKeyboardVisible(true) shows (iOS UITextInputTraits keyboardType / secureTextEntry;
+    /// set before it, and again when the focus moves to a field of another kind while the keyboard is up). False when ignored.
+    virtual bool SetKeyboardKind(KeyboardKind kind) { (void)kind; return false; }
     /// Show a notification now (already checked with CheckNotification). False when it could not be shown (no permission, none
     /// on this platform).
     virtual bool PostNotification(const Notification& n) { (void)n; return false; }
@@ -163,6 +171,15 @@ public:
     virtual bool CancelNotification(const std::string& id) { (void)id; return false; }
     /// Open a link (already checked with CheckOpenUrl) in the system's browser or mail app. False when nothing could open it.
     virtual bool OpenUrl(const std::string& url) { (void)url; return false; }
+    /// Hand an app package that was downloaded and checked (its SHA-256 against the signed app versions list) to the system
+    /// installer, which asks the person before anything is installed (Android: the .apk through MediaStore and ACTION_VIEW,
+    /// AndroidJni.cpp InstallApk). False where the OS has no such thing (iOS never installs a downloaded program: Apple's rules;
+    /// a desktop) or it did not work; the caller then offers the download link instead.
+    virtual bool InstallPackage(const std::string& path) { (void)path; return false; }
+    /// Show the system's photo picker (iOS PHPickerViewController, Android's photo picker, ACTION_PICK_IMAGES). True when it was
+    /// shown; the photo comes back later through mobile::PostPickedPhoto (a file the app may read, "" when the person cancelled).
+    /// False when this platform has no picker the app can reach (the default: nothing here asks for one yet).
+    virtual bool PickPhoto() { return false; }
 };
 
 /// The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
@@ -180,19 +197,31 @@ public:
     bool OpenAppSettings() override { ++settingsOpened; return canOpenSettings; }
     bool ShareText(const std::string& text, const std::string& subject) override;
     bool SetKeyboardVisible(bool visible) override { keyboardVisible = visible; ++keyboardCalls; return hasKeyboard; }
+    bool SetKeyboardKind(KeyboardKind kind) override { keyboardKind = kind; return hasKeyboard; }
     bool PostNotification(const Notification& n) override { notifications.push_back(n); return canNotify; }
     bool ScheduleNotification(const Notification& n, int delaySeconds) override { scheduled.emplace_back(n, delaySeconds); return canNotify; }
     bool CancelNotification(const std::string& id) override { cancelledNotifications.push_back(id); return canNotify; }
     bool OpenUrl(const std::string& url) override { openedUrls.push_back(url); return canOpenUrl; }
+    bool InstallPackage(const std::string& path) override { installedPackages.push_back(path); return canInstallPackages; }
+    /// The picker "opens" and at once answers `photoAnswer` (the simulator and tests set it) when canPickPhoto.
+    bool PickPhoto() override;
 
     std::string name = "desktop";
     bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
     bool keyboardVisible = false;
+    KeyboardKind keyboardKind = KeyboardKind::Text;
     int keyboardCalls = 0;
     // What the "device" can do. Desktop: no motor, the orientation does not turn, no screen lock to hold off, no share sheet.
     bool canVibrate = false, canRotate = false, canKeepScreenOn = false, canOpenSettings = false, canShare = false;
     /// A desktop shows no phone notifications and opens no links through this seam (the simulator may say yes).
     bool canNotify = false, canOpenUrl = false;
+    /// A desktop hands no app package to an installer through this seam (tests set it).
+    bool canInstallPackages = false;
+    /// A photo picker: none on a desktop (a file path is typed there instead); the simulator and tests may say yes and pick
+    /// `photoAnswer` ("" = the person cancelled).
+    bool canPickPhoto = false;
+    std::string photoAnswer;
+    int photoPicks = 0;
     /// False (a desktop): every permission reads Granted. True (the simulator): NotDetermined until asked, then `answers`.
     bool asksPermissions = false;
     /// The answer a permission dialog gives, per permission (used when asksPermissions).
@@ -209,7 +238,7 @@ public:
     std::vector<std::pair<std::string, std::string>> shares;   // text, subject
     std::vector<Notification> notifications;                   // posted now
     std::vector<std::pair<Notification, int>> scheduled;       // and the delay in seconds
-    std::vector<std::string> cancelledNotifications, openedUrls;
+    std::vector<std::string> cancelledNotifications, openedUrls, installedPackages;
     /// Forget what was asked (the simulator's Play stopped).
     void ResetLogs();
 };
@@ -262,6 +291,8 @@ bool ShareText(const std::string& text, const std::string& subject = std::string
 /// The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
 /// the physical keyboard types).
 bool ShowKeyboard();
+/// The same for a field of `kind` (Services::SetKeyboardKind first). Calling it again while the keyboard is up changes its kind.
+bool ShowKeyboard(KeyboardKind kind);
 bool HideKeyboard();
 bool KeyboardWanted();   ///< what was asked last
 
@@ -278,6 +309,16 @@ void PostNotificationOpened(const std::string& id, const std::string& payload);
 std::pair<std::string, std::string> LastNotificationOpened();
 /// Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
 bool OpenUrl(const std::string& url);
+/// Hand a downloaded and checked app package (a regular file ending in ".apk") to the system installer (Services::InstallPackage).
+/// False when it is refused or the platform cannot.
+bool InstallPackage(const std::string& path);
+/// Ask for a photo from the phone's library (Services::PickPhoto). False when there is no picker here; else the answer comes
+/// later: TakePickedPhoto gives it once.
+bool PickPhoto();
+/// The platform's answer to PickPhoto: the picked photo as a file the app can read ("" = cancelled). Called on the game thread.
+void PostPickedPhoto(const std::string& path);
+/// The answer once (true and `path` set, "" when cancelled); false while none came since the last take.
+bool TakePickedPhoto(std::string& path);
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;

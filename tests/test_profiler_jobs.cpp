@@ -70,7 +70,7 @@ int main() {
     // thread. The row reads whatever pool is already running (NoteRunningJobs).
     {
         RUN_SUITE("profiler_jobs: no inline engine pool");
-        for (const char* rel : {"/editor/main.cpp", "/player/main.cpp"}) {
+        for (const char* rel : {"/editor/main.cpp", "/player/PlayerRun.cpp"}) {
             std::ifstream in(std::string(OKAY_SOURCE_DIR) + rel);
             CHECK(in.good());
             std::string line;

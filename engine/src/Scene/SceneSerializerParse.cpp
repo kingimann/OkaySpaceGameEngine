@@ -3368,6 +3368,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> off.x >> off.y >> off.z >> sm;
                     auto* cf = go->AddComponent<CameraFollow>();
                     cf->targetName = tgt; cf->offset = off; cf->smoothing = sm;
+                    in >> std::ws;   // optional (newest): the box the view is kept inside
+                    if (std::isdigit(in.peek())) {
+                        int keep = 0;
+                        in >> keep >> cf->boundsMin.x >> cf->boundsMin.y >> cf->boundsMax.x >> cf->boundsMax.y;
+                        cf->keepInside = keep != 0;
+                    }
                 } else if (field == "vcam") {
                     auto* vc = go->AddComponent<VirtualCamera>();
                     in >> vc->priority;
@@ -3642,6 +3648,13 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     tm->tileSize = ts; tm->Resize(tw, th);
                     for (int y = 0; y < th && in; ++y)
                         for (int x = 0; x < tw && in; ++x) { int id = 0; in >> id; tm->SetTile(x, y, id); }
+                    in >> std::ws;   // optional (newest): the tile set picture and its columns and rows
+                    if (in.peek() == '"') {
+                        tm->tileset = ReadQuoted(in);
+                        in >> tm->tileColumns >> tm->tileRows;
+                        tm->tileColumns = std::max(1, std::min(tm->tileColumns, 4096));
+                        tm->tileRows = std::max(1, std::min(tm->tileRows, 4096));
+                    }
                 } else if (field == "tilemapcollider") {
                     go->AddComponent<TilemapCollider2D>();
                 } else if (field == "uibutton") {

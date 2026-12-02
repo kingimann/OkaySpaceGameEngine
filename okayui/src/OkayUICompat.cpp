@@ -27,7 +27,10 @@ Viewport GetMainViewport() {
     Viewport vp;
     const IO& io = GetIO();
     vp.size = Vec2{ Finite(io.displaySize.x), Finite(io.displaySize.y) };
-    vp.Pos = vp.pos; vp.Size = vp.size; vp.WorkPos = vp.pos; vp.WorkSize = vp.size;
+    vp.Pos = vp.pos; vp.Size = vp.size;
+    const Rect safe = GetSafeRect();   // the display minus the notch and the home bar (the whole display when no safe area is set)
+    vp.WorkPos = Vec2{ safe.x, safe.y }; vp.WorkSize = Vec2{ Finite(safe.w), Finite(safe.h) };
+    if (vp.size.x <= 0.0f || vp.size.y <= 0.0f) { vp.WorkPos = vp.pos; vp.WorkSize = vp.size; }   // no display size given: as before
     return vp;
 }
 namespace { Viewport g_mainViewport; }

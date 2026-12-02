@@ -20,7 +20,7 @@ import tempfile
 
 APPLE_FRAMEWORKS = {
     "UIKit", "Foundation", "QuartzCore", "Metal", "MetalKit", "GameController", "AudioToolbox", "AVFoundation", "CoreAudio",
-    "CoreHaptics", "CoreBluetooth", "UserNotifications", "CoreLocation", "Photos", "CoreMotion", "Network", "CoreGraphics", "CoreFoundation",
+    "CoreHaptics", "CoreBluetooth", "UserNotifications", "CoreLocation", "Photos", "PhotosUI", "CoreMotion", "Network", "CoreGraphics", "CoreFoundation",
     "Security", "os",
 }
 STD_HEADERS = set("""
@@ -125,7 +125,7 @@ def main():
                 os.unlink(tmp)
         for bad in (".xcodeproj", ".xcworkspace", ".xcframework", ".framework"):
             if bad + os.sep in f or f.endswith(bad):
-                problems.append(f"{rel}: an Xcode or Apple bundle file (nothing is exported or packaged for iOS)")
+                problems.append(f"{rel}: an Xcode or Apple bundle file (the .app is made at build time by okay-ipa; never commit one)")
 
     # 4. .mm files only in platform/ios/CMakeLists.txt, inside the iOS branch.
     for d, dirs, fs in os.walk(root):

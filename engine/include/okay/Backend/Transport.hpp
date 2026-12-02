@@ -11,7 +11,9 @@
 
 #include "okay/Platform/NativeFetch.hpp"   // okay::http::Send, okay::http::Result
 
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,13 +74,15 @@ public:
     }
 };
 
-/// A test function (method, url, header lines, body) answers instead of the network while one is set; with none, the
-/// network. The body is empty for a file upload (the function never sees the file). AccountService's transport.
+/// A function (method, url, header lines, body) answers instead of the network while one is set; with none, the network.
+/// A file upload's body: the file's bytes when the hook was set with `fileBodies` (a platform's own HTTP, the browser's
+/// fetch, the Engine C interface's okay_account_set_http: they must send the file), else empty (a test function never sees
+/// the file). AccountService's transport.
 class HookTransport final : public Transport {
 public:
     using Hook = std::function<okay::http::Result(const std::string&, const std::string&, const std::vector<std::string>&,
                                                   const std::string&)>;
-    void SetHook(Hook h) { hook_ = std::move(h); }
+    void SetHook(Hook h, bool fileBodies = false) { hook_ = std::move(h); fileBodies_ = fileBodies; }
     bool HasHook() const { return static_cast<bool>(hook_); }
     /// Tests: `o` sees each whole request (with its body file and time limit, which the hook does not get) just before it
     /// is sent. It changes nothing about the request or where it goes.
@@ -86,11 +90,19 @@ public:
     Response Send(const Request& r) override {
         if (observer_) observer_(r);
         if (!hook_) return http_.Send(r);
-        return FromHttp(hook_(r.method, r.url, r.headers, r.bodyFile.empty() ? r.body : std::string()));
+        if (r.bodyFile.empty()) return FromHttp(hook_(r.method, r.url, r.headers, r.body));
+        std::string bytes;
+        if (fileBodies_) {
+            std::ifstream f(r.bodyFile, std::ios::binary);
+            if (!f) { Response gone; gone.error = "could not read " + r.bodyFile; return gone; }
+            bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        return FromHttp(hook_(r.method, r.url, r.headers, bytes));
     }
 
 private:
     Hook hook_;
+    bool fileBodies_ = false;
     std::function<void(const Request&)> observer_;
     HttpTransport http_;
 };

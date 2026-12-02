@@ -23,6 +23,7 @@
 #include <system_error>
 #include <vector>
 #include "ProjectDelete.hpp"         // Normalized, IsSameOrInside: "is this path inside that folder"
+#include "ProjectList.hpp"           // SceneIn: the scene a project root lists (MainScene below)
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
 
 namespace okayproj {
@@ -492,6 +493,23 @@ inline std::string SettingsPath(const std::string& root) {
 inline bool HasSettingsFile(const fs::path& root) {
     std::error_code ec;
     return fs::is_regular_file(layout::SettingsDir(root) / SettingsFileName(), ec) || fs::is_regular_file(root / SettingsFileName(), ec);
+}
+/// The scene a project starts on: the first ticked scene of the Scene Manager's list (scene_build.txt, "1|Assets/Level.okayscene"),
+/// else the scene named after the project (Assets/Scenes/<Name>, Assets/<Name>), else the shallowest scene in Assets (the
+/// launcher's rule, SceneIn). "" when the project has no scene. The okay program and the player use it (moved from
+/// tools/okay-cli/Cli.cpp, so the player needs no okay command line).
+inline std::string MainScene(const std::string& root) {
+    std::error_code ec;
+    std::ifstream f(layout::SettingsFile(fs::path(root), "scene_build.txt", ".okay/scene_build.txt").string());
+    for (std::string line; f && std::getline(f, line);) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.size() < 3 || line[0] != '1' || line[1] != '|') continue;
+        fs::path p(line.substr(2));
+        if (!p.is_absolute()) p = fs::path(root) / p;
+        if (fs::is_regular_file(p, ec)) return p.lexically_normal().string();
+    }
+    const std::string scene = SceneIn(fs::path(root));
+    return !scene.empty() && fs::is_regular_file(scene, ec) ? scene : std::string();
 }
 
 // ---- the launcher's Create page -----------------------------------------------------------------------------

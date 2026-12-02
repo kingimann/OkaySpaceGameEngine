@@ -14,7 +14,8 @@
 //
 // Reports Kind() == Own (our own code). Windows have no OpenGL (iOS draws with Metal: rhi::CreateMetalDevice on the
 // layer NativeHandle() returns). No <thread>, no <mutex>: every Push* call comes from the main thread, the audio render
-// callback only touches the PullAudioDevice.
+// callback only touches the PullAudioDevice. The player owns its loop on the main thread and runs UIKit's run loop from
+// PollEvent / DelayMs through SetPump (app/IosMain.mm), so the Push* calls happen inside its PollEvent, never beside it.
 //
 // Written from Platform.hpp, docs/platform/platform_layer.md and Apple's UIKit documentation (UIResponder touch handling,
 // UIView safe area, UIPasteboard, UIApplication openURL: with UIApplicationOpenSettingsURLString,
@@ -27,6 +28,7 @@
 #include "IosPermissions.hpp"
 #include "IosServices.hpp"
 #include "IosTouch.hpp"
+#include "okay/Components/UIAnchor.hpp"     // UICanvas::KeyboardHeight
 #include "okay/Components/UISafeArea.hpp"
 #include "okay/Core/DeviceStatus.hpp"
 #include "okay/Platform/Hardware.hpp"
@@ -69,6 +71,7 @@ public:
     std::uint32_t Id() const override { return 1; }
     void* NativeHandle() const override;                 // the CAMetalLayer
     void GetSize(int& w, int& h) const override;
+    void GetDrawableSize(int& w, int& h) const override;   // pixels: the size of the frame the window shows
     bool IsFocused() const override;
     bool IsMinimized() const override;                   // in the background
     int Dpi() const override;                            // 96 x scale: the engine's "100 percent" is one point
@@ -101,8 +104,13 @@ public:
     /// Size -> WindowResized (and the shared lifecycle's size); safe area -> UISafeInsets() and SafeAreaChanged; orientation ->
     /// OrientationChanged (x = mobile::Orientation).
     MetricsChange PushLayout(float widthPt, float heightPt, float scale, const InsetsPt& insets, mobile::Orientation o) {
-        const ViewMetrics m = ComputeMetrics(widthPt, heightPt, scale, insets, o);
-        const MetricsChange c = haveMetrics_ ? Compare(metrics_, m) : MetricsChange{true, true, true};
+        const ViewMetrics m = ComputeMetrics(widthPt, heightPt, pointsWindow_ ? 1.0f : scale, insets, o);
+        MetricsChange c = haveMetrics_ ? Compare(metrics_, m) : MetricsChange{true, true, true};
+        // The frame's pixels: the drawable (CAMetalLayer.drawableSize, rounded as it is), whatever the window is measured in. A new
+        // scale with the same points (a display zoom) is a resize too: the frame has a new size.
+        const ViewMetrics px = pointsWindow_ ? ComputeMetrics(widthPt, heightPt, scale, insets, o) : m;
+        if (px.widthPx != drawW_ || px.heightPx != drawH_) c.size = true;
+        drawW_ = px.widthPx; drawH_ = px.heightPx;
         haveMetrics_ = true;
         metrics_ = m;
         touch_.SetView(m.widthPx, m.heightPx, m.scale);
@@ -118,6 +126,14 @@ public:
         return c;
     }
     const ViewMetrics& Metrics() const { return metrics_; }
+    /// A window measured in points instead of pixels (call before the first PushLayout): its size, the safe area, touches and the
+    /// mouse are in points (Dpi 96), so a UI laid out at that size (the OkaySpace app, app/IosAppMain.mm) has the sizes it has in a
+    /// phone-sized browser window. Its drawable (GetDrawableSize) stays in pixels, points x the view's scale: the app's OkayUI host
+    /// draws its frame at that size (text baked and shapes drawn at the screen's own pixels, shared/OkayUIHost.hpp Host::SetWindow),
+    /// so the Metal blit copies it one to one and nothing is stretched. Off (the default, the player): pixels, and the drawable is
+    /// the window's size.
+    void SetWindowInPoints(bool on) { pointsWindow_ = on; }
+    bool WindowInPoints() const { return pointsWindow_; }
 
     /// One UITouch from touchesBegan / Moved / Ended / Cancelled (address, phase, location in points).
     void PushTouch(std::uintptr_t touch, TouchPhase ph, float xPt, float yPt) {
@@ -156,6 +172,16 @@ public:
     }
     void PushText(const std::string& utf8) { if (!textInput_ || utf8.empty()) return; platform::Event e = Base(platform::EventType::TextInput); e.text = utf8; q_.push_back(e); }
     void PushBackspace() { PushKey((int)platform::Key::Backspace, true); PushKey((int)platform::Key::Backspace, false); }
+    /// The on-screen keyboard's height (UIKeyboardWillChangeFrame / UIKeyboardWillHide: KeyboardCoverPt of its end frame), in
+    /// points -> the engine's one keyboard fact, UICanvas::KeyboardHeight(), in the window's units (pixels, or points for a
+    /// window in points), at most the view's height. OkayUI's frame loop hands it to OkayUI::SetKeyboardInset, so the focused
+    /// field scrolls above the keyboard; a game's UI reads the same fact (UIKeyboardAvoid).
+    void PushKeyboard(float coveredPt) {
+        const float s = pointsWindow_ ? 1.0f : metrics_.scale;
+        float px = coveredPt == coveredPt && coveredPt > 0.0f ? coveredPt * s : 0.0f;
+        if (haveMetrics_ && px > (float)metrics_.heightPx) px = (float)metrics_.heightPx;
+        UICanvas::KeyboardHeight() = px;
+    }
 
     /// Battery, network and language into okay::device::Status, thermal state and Low Power Mode into hw::SetPower (the host
     /// calls it at start and on UIDeviceBatteryStateDidChange / thermal / power-state / path notifications).
@@ -170,12 +196,30 @@ public:
     void Shutdown() override { inited_ = false; }
     std::string LastError() const override { return err_; }
     std::unique_ptr<platform::Window> MakeWindow(const platform::WindowDesc&) override { return std::unique_ptr<platform::Window>(new IosWindow(this)); }
-    bool PollEvent(platform::Event& out) override { if (q_.empty()) return false; out = q_.front(); q_.pop_front(); return true; }
+    bool PollEvent(platform::Event& out) override {
+        if (q_.empty()) RunPump(0.0);   // a game that owns its loop (the player): UIKit's callbacks run here and push their events
+        if (q_.empty()) return false;
+        out = q_.front(); q_.pop_front(); return true;
+    }
+    void PumpEvents() override { RunPump(0.0); }
+    /// The player's frame cap waits here: the run loop runs for that long (touches, the display link), so the wait is not a spin.
+    void DelayMs(std::uint32_t ms) override { RunPump(ms / 1000.0); }
+
+    /// The run loop pump (app/IosMain.mm sets it): the player runs its own `while (running) frame();` on the main thread, inside
+    /// a run loop timer, and gives UIKit its turn from PollEvent / PumpEvents / DelayMs, as the Xbox backend pumps CoreDispatcher.
+    /// `seconds` 0 = run what is ready and return. Without a pump (the display-link games, the tests) nothing runs.
+    using PumpFn = void (*)(double seconds);
+    void SetPump(PumpFn f) { pump_ = f; }
+    int PumpCalls() const { return pumpCalls_; }
     bool HasPendingEvents() override { return !q_.empty(); }
     bool PushEvent(const platform::Event& e) override { q_.push_back(e); return true; }
     int TouchDeviceCount() override { return 1; }
-    void StartTextInput() override { textInput_ = true; host_->ShowKeyboard(true); }
-    void StopTextInput() override { textInput_ = false; host_->ShowKeyboard(false); }
+    // Typed characters arrive as TextInput while this is on; the on-screen keyboard is the services' SetKeyboardVisible
+    // (mobile::ShowKeyboard), as on Android: the player turns text input on at start, and a keyboard must not cover the game then.
+    // OkayUI programs (the OkaySpace app) get it from their frame loop (shared/OkayUIFrameLoop.hpp), which calls ShowKeyboard /
+    // HideKeyboard when a text field takes or loses the keyboard.
+    void StartTextInput() override { textInput_ = true; }
+    void StopTextInput() override { textInput_ = false; }
     bool IsKeyDown(platform::Key k) override { const int i = (int)k; return i > 0 && i < platform::kKeyCount && keys_[(std::size_t)i]; }
     std::uint32_t MouseState(int* x, int* y) override { if (x) *x = mx_; if (y) *y = my_; return mouse_; }
     bool SetRelativeMouse(bool) override { return false; }
@@ -245,6 +289,12 @@ private:
 
     platform::Event Base(platform::EventType t) { platform::Event e; e.type = t; e.timestampMs = (std::uint32_t)TicksMs(); e.windowId = 1; return e; }
     void Push(platform::EventType t) { q_.push_back(Base(t)); }
+    void RunPump(double seconds) {
+        if (!pump_ || pumping_) return;   // never inside itself (a UIKit callback that polls)
+        pumping_ = true; ++pumpCalls_;
+        pump_(seconds);
+        pumping_ = false;
+    }
     /// Finger events go to the queue; the first finger down (while no other is) also drives the mouse and its left
     /// button, so UI written for a mouse works with one finger (the Xbox backend's rule).
     void Route(const std::vector<platform::Event>& ev) {
@@ -274,6 +324,8 @@ private:
     IosHost* host_;
     IosServices services_;
     bool haveMetrics_ = false;
+    bool pointsWindow_ = false;
+    int drawW_ = 0, drawH_ = 0;   // the drawable in pixels (the window's size unless it is in points)
     bool inited_ = false, textInput_ = false;
     std::string err_;
     std::deque<platform::Event> q_;
@@ -285,10 +337,16 @@ private:
     std::vector<bool> keys_ = std::vector<bool>((std::size_t)platform::kKeyCount, false);
     int mx_ = 0, my_ = 0, mouseFinger_ = -1;
     std::uint32_t mouse_ = 0;
+    PumpFn pump_ = nullptr;
+    bool pumping_ = false;
+    int pumpCalls_ = 0;
 };
 
 inline void* IosWindow::NativeHandle() const { return b_->host_->MetalLayer(); }
 inline void IosWindow::GetSize(int& w, int& h) const { w = b_->metrics_.widthPx; h = b_->metrics_.heightPx; }
+inline void IosWindow::GetDrawableSize(int& w, int& h) const {
+    w = b_->drawW_ > 0 ? b_->drawW_ : b_->metrics_.widthPx; h = b_->drawH_ > 0 ? b_->drawH_ : b_->metrics_.heightPx;
+}
 inline bool IosWindow::IsFocused() const { return b_->life_.Focused(); }
 inline bool IosWindow::IsMinimized() const { return b_->life_.InBackground(); }
 inline int IosWindow::Dpi() const { return (int)(96.0f * b_->metrics_.scale + 0.5f); }

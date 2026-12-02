@@ -73,7 +73,7 @@ scripts/build-windows-dist.sh
 VER=$(cat build-win-dist/VERSION.txt)
 [ -n "$VER" ] || die "no version in build-win-dist/VERSION.txt"
 say "Built version $VER"
-TOOL_EXES="Tools/OkaySpaceBrowser.exe Tools/OkaySpaceScriptEditor.exe Tools/OkaySpaceVisualScript.exe Tools/OkayConsole.exe"   # (the launcher installs them too)
+TOOL_EXES="Tools/OkaySpaceBrowser.exe Tools/OkaySpaceScriptEditor.exe Tools/OkaySpaceVisualScript.exe Tools/OkayConsole.exe Tools/okay.exe"   # (the launcher installs them too)
 for f in OkaySpace.exe Tools/OkayEngine.exe Tools/OkaySpacePlayer.exe $TOOL_EXES VERSION.txt; do
   [ -s "build-win-dist/$f" ] || die "build output missing: $f"
 done
@@ -86,7 +86,7 @@ done
 # WINDOWS_SIGN_PFX_BASE64 is not set; see docs/release/packaging.md "Code signing").
 scripts/sign-windows.sh build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
   build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe \
-  build-win-dist/Tools/OkayConsole.exe
+  build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe
 
 OUT="$PWD/release-out"; rm -rf "$OUT"; mkdir -p "$OUT"
 NAME="OkaySpace-windows-v${VER}"

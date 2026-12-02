@@ -9,7 +9,7 @@
 #
 # What it uploads (public bucket "releases"; created on first use):
 #   v<ver>/OkaySpace.exe, v<ver>/OkayEngine.exe, v<ver>/OkaySpacePlayer.exe,
-#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe, v<ver>/OkayConsole.exe,
+#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe, v<ver>/OkayConsole.exe, v<ver>/okay.exe,
 #   v<ver>/CHANGELOG.txt     the version's files, in their own folder
 #   v<ver>/install-manifest.json  every file of the release with its size and SHA-256 (scripts/install_manifest.py, made by release.yml
 #                            before the zip), for the launcher's "Verify files"; its own size and SHA-256 go into versions.json, so
@@ -97,7 +97,7 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 # name in the bucket -> file on disk
 # The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
 # PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe)
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe okay.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
@@ -106,6 +106,7 @@ declare -A SRC=(
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
     [OkayConsole.exe]="$DIST_DIR/Tools/OkayConsole.exe"
+    [okay.exe]="$DIST_DIR/Tools/okay.exe"   # the engine's command line: the editor's "Connect to Claude" starts `okay mcp` from Tools/
 )
 # The per-file list for "Verify files" (not a program: published and indexed beside them, checked here on its own).
 declare -a EXTRA=()
@@ -211,6 +212,7 @@ upload() {
     code="$(send "$@")"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(cat "$RESP")"
     echo "  uploaded $2 ($(( $(stat -c %s "$1") / 1024 )) KB)"
+    okay_s3_mirror "$1" "$BUCKET/$2" "$3" "$4"   # (the move to AWS: the same file to S3 when its keys are set; storage-bucket.sh)
 }
 
 # The installer goes FIRST: it is the one file that may be over the project's upload limit. Refused = a warning, and it is dropped from
@@ -219,6 +221,7 @@ if [ -n "${SRC[OkaySpace-Setup.exe]:-}" ]; then
     code="$(send "${SRC[OkaySpace-Setup.exe]}" "v$VER/OkaySpace-Setup.exe" application/octet-stream 3600)"
     if [ "$code" = 200 ]; then
         echo "  uploaded v$VER/OkaySpace-Setup.exe ($(( $(stat -c %s "${SRC[OkaySpace-Setup.exe]}") / 1024 )) KB)"
+        okay_s3_mirror "${SRC[OkaySpace-Setup.exe]}" "$BUCKET/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600
     else
         echo "  (the server answered $code: $(head -c 200 "$RESP"))" >&2
         okay_installer_refused_note OkaySpace-Setup.exe "$(stat -c %s "${SRC[OkaySpace-Setup.exe]}")"
@@ -320,7 +323,9 @@ for v in "${OLD[@]}"; do
     [ "${#FILES[@]}" -gt 0 ] || continue
     body=$(printf '%s\n' "${FILES[@]}" | python3 -c 'import sys, json; v = sys.argv[1]; print(json.dumps({"prefixes": ["v%s/%s" % (v, l.strip()) for l in sys.stdin if l.strip()]}))' "$v")
     curl -sS -o /dev/null -X DELETE "$SUPABASE_URL/storage/v1/object/$BUCKET" "${AUTH[@]}" -H "Content-Type: application/json" -d "$body"
+    s3keys=(); for f in "${FILES[@]}"; do s3keys+=("$BUCKET/v$v/$f"); done; okay_s3_remove "${s3keys[@]}"
     echo "  removed old v$v"
 done
+okay_s3_summary
 
 echo "Done: launchers will see v$VER at $PUBLIC/$VERSION_NAME"

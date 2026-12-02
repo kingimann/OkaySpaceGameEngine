@@ -39,6 +39,11 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
    `okay_update.log`, and counted per target version in `okay_selfupdate.state`. The automatic check at launch stops trying a version after
    2 failures ("failed 2 times, so it is not tried again automatically. Use Retry"); a click on Retry always tries once more. A
    newer release is a new chance. After a rollback `VERSION.txt` is reset so the next check still sees the update.
+7. **The tool programs come with the update when the list has them.** `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`,
+   `OkaySpaceVisualScript.exe`, `OkayConsole.exe` (since 2026-11-30) and `okay.exe`, the engine's command line (since 2026-12-01;
+   the editor's "Connect to Claude" and Claude Code start `okay mcp` from it) go into `Tools/` by the same rules
+   (`okayversions::kToolAssets`, `okayupdater::PlanTools`). A version whose list does not name one (made before it shipped) installs
+   without it, never as a failure; the Versions page names it as missing and says Repair cannot get it, only a newer version.
 
 ## What the person sees
 

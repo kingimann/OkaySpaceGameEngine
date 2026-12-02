@@ -37,7 +37,8 @@ fails = []
 
 
 # The programs of their own every test build ships in Tools/ (scripts/build-windows-dist.sh, launcher/UpdaterCore.hpp PlanTools).
-TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe")
+# okay.exe (the engine's command line, tools/okay-cli) since 2026-12-01: the editor's "Connect to Claude" starts `okay mcp` from Tools/.
+TOOL_EXES = ("OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe", "okay.exe")
 
 
 def check(cond, what):
@@ -128,7 +129,10 @@ for name, st in bsteps.items():
 secret_steps = [n for n, st in psteps.items() if "secrets." in json.dumps(st)]
 check(secret_steps == ["Publish to the dev folder"], "only the publish step gets secrets, got %r" % secret_steps)
 penv = psteps["Publish to the dev folder"].get("env", {})
-check(set(penv) == {"SUPABASE_SERVICE_KEY", "SUPABASE_URL", "OKAY_UPDATE_SIGNING_SEED"} and "secrets." not in penv["SUPABASE_URL"], "the publish step has the two secrets (key, signing seed) and the public project URL (a variable): %r" % set(penv))
+check(set(penv) == {"SUPABASE_SERVICE_KEY", "SUPABASE_URL", "OKAY_UPDATE_SIGNING_SEED", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                    "OKAY_S3_REGION", "OKAY_S3_BUCKET"} and "secrets." not in penv["SUPABASE_URL"],
+      "the publish step has the secrets (Supabase key, signing seed, the two AWS keys for the S3 copy) and the public project URL (a variable): %r" % set(penv))
+check(all("secrets." not in penv[k] for k in ("OKAY_S3_REGION", "OKAY_S3_BUCKET")), "the S3 region and bucket are variables, not secrets")
 check(penv.get("SUPABASE_SERVICE_KEY") == "${{ secrets.SUPABASE_SERVICE_KEY }}" and penv.get("OKAY_UPDATE_SIGNING_SEED") == "${{ secrets.OKAY_UPDATE_SIGNING_SEED }}", "secrets are passed whole, by name")
 for name, st in {**bsteps, **psteps}.items():
     for line in str(st.get("run", "")).split("\n"):   # (naming the secret in a sentence is fine; expanding its value in a script is not)

@@ -18,18 +18,8 @@ namespace fs = std::filesystem;
 namespace ob = okay::backend;
 namespace acc = okay::account;
 
-static void WriteText(const fs::path& p, const std::string& s) {
-    fs::create_directories(p.parent_path());
-    std::ofstream f(p, std::ios::binary | std::ios::trunc);
-    f << s;
-}
-static void SetEnv(const char* name, const char* value) {
-#if defined(_WIN32)
-    _putenv_s(name, value ? value : "");
-#else
-    if (value) setenv(name, value, 1); else unsetenv(name);
-#endif
-}
+using golden::SetEnv;
+using golden::WriteText;
 
 int main() {
     RUN_SUITE("okay_backend");

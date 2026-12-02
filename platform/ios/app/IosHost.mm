@@ -56,9 +56,11 @@ public:
     bool OpenSettings() override { return apple::OpenSettings(); }
     bool ShareText(const std::string& t, const std::string& subject) override { return apple::ShareText(t, subject, vc); }
     bool ShowKeyboard(bool on) override { return vc && [vc showKeyboard:on ? YES : NO]; }
+    bool SetKeyboardKind(mobile::KeyboardKind k) override { if (!vc) return false; [vc setKeyboardKind:(int)k]; return true; }
     bool PostNotification(const mobile::Notification& n, int delaySeconds) override { return apple::PostNotification(n, delaySeconds); }
     bool CancelNotification(const std::string& id) override { return apple::CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return apple::OpenUrl(url); }
+    bool PickPhoto() override { return apple::PickPhoto(vc); }
 };
 
 struct App {
@@ -72,6 +74,7 @@ struct App {
     std::unique_ptr<IosGame> game;
     bool started = false;
     rhi::PixelBlit blit;   // PresentPixels: a software frame over the back buffer
+    bool presented = false;   // PresentPixels drew a frame during this display-link tick
     BundleAssetReader* assets = nullptr;   // the bundle as the engine's asset reader (kept for the whole process)
     Paths::Env env;                        // the sandbox home for Paths' iOS folders
 };
@@ -95,6 +98,7 @@ bool AppStart(void* layer, void* viewController) {
     apple::InstallNetAndSecrets();
     apple::InstallNotificationDelegate();
     IosBackend& b = a.Backend();
+    if (a.game) b.SetWindowInPoints(a.game->WindowInPoints());   // before the first layout reaches the backend
     b.Init(platform::InitFlags());
     // The engine's shared mobile layer: folders, shipped files, the hardware probe, the services seam, the device status.
     a.env = SandboxEnv(apple::Home());
@@ -109,7 +113,7 @@ bool AppStart(void* layer, void* viewController) {
     a.window = b.MakeWindow(platform::WindowDesc());
     a.device = rhi::CreateMetalDevice(nullptr, layer);
     if (!a.device) { b.ShowErrorBox("OkaySpace", "This device has no Metal GPU.", nullptr); return false; }
-    int w = 0, h = 0; a.window->GetSize(w, h);
+    int w = 0, h = 0; a.window->GetDrawableSize(w, h);   // pixels (a window in points has its frame at the screen's pixels)
     a.swap = a.device->CreateSwapChain(w > 0 ? w : 1, h > 0 ? h : 1);
     if (!a.game) { b.ShowErrorBox("OkaySpace", "No game was given to the iOS shell (okay::ios::SetGame).", nullptr); return false; }
     if (!a.game->Start(b, *a.window, *a.device)) return false;
@@ -121,13 +125,16 @@ bool AppStart(void* layer, void* viewController) {
 void AppFrame(double dt) {
     App& a = TheApp();
     if (!a.started || !a.backend || !a.backend->Life().ShouldRender()) return;
-    int w = 0, h = 0; a.window->GetSize(w, h);
+    int w = 0, h = 0; a.window->GetDrawableSize(w, h);
     int sw = 0, sh = 0;
     rhi::TextureHandle bb = a.device->BackBuffer(a.swap);
     if (a.device->TextureSize(bb, sw, sh) && (sw != w || sh != h) && w > 0 && h > 0) a.device->ResizeSwapChain(a.swap, w, h);
     a.device->BeginFrame();
+    a.presented = false;
     a.game->Frame(dt);
-    a.device->Present(a.swap);
+    // A game whose frames come only through PresentPixels (the OkaySpace app) and that sent none (nothing changed on its screen):
+    // the screen keeps the last frame, and no GPU work is done for it.
+    if (a.presented || !a.game->PresentsOnlyChangedFrames()) a.device->Present(a.swap);
     a.device->EndFrame();
 }
 
@@ -151,7 +158,9 @@ bool AppleHost::PresentPixels(const std::uint8_t* rgba, int w, int h) {
     App& a = TheApp();
     if (!a.device || !a.swap) return false;
     if (!a.blit.Ready() && !a.blit.Init(*a.device)) return false;
-    return a.blit.Draw(a.device->BackBuffer(a.swap), rgba, w, h);   // AppFrame presents it after the game's frame
+    const bool ok = a.blit.Draw(a.device->BackBuffer(a.swap), rgba, w, h);   // AppFrame presents it after the game's frame
+    if (ok) a.presented = true;
+    return ok;
 }
 
 } // namespace okay::ios

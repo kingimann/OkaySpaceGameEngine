@@ -13,6 +13,8 @@
 // this uploads it to a GLES texture and draws one full-screen quad. The frame is the screen size divided by a whole number
 // so its long side is at most 1280 pixels (OKAY_ANDROID_MAX_SIDE changes that), because the 3D view is rendered on the CPU.
 // A second (hidden) window for the desktop OpenGL 3D renderer is refused, so the player uses its software 3D renderer.
+// The OkaySpace app (AndroidAppMain.cpp, TheApp().windowInDp) is different: its window is measured in dp (AndroidDevice.hpp
+// DpWindowSize) and its frame is the screen's full pixels, so its OkayUI host lays out in dp and draws as sharp as the screen is.
 #include "okay/Platform/Platform.hpp"
 #include "okay/Platform/SystemWindow.hpp"   // SystemWindow: the calls a system-owned full-screen window answers alike
 #include "../../../engine/src/Platform/Internal.hpp"
@@ -207,9 +209,12 @@ public:
     uint32_t Id() const override { return 1; }
     void* NativeHandle() const override { return TheApp().window; }
     void GetSize(int& w, int& h) const override { LogicalSize(w, h); }
+    /// The frame's pixels: the screen's own for a window in dp (the app), else the window's size (the player's reduced frame).
+    void GetDrawableSize(int& w, int& h) const override { if (TheApp().windowInDp) PhysicalSize(w, h); else LogicalSize(w, h); }
     bool IsFocused() const override { return TheApp().lifecycle.Focused(); }
     bool IsMinimized() const override { return !TheApp().lifecycle.ShouldRender(); }
     int Dpi() const override {
+        if (TheApp().windowInDp) return 96;   // one dp is the engine's "100 percent"
         const int d = TheApp().config ? AConfiguration_getDensity(TheApp().config) : 160;
         return (d > 0 && d < 0xfffe ? d : 160) * 96 / 160 / Scale();
     }
@@ -271,8 +276,10 @@ public:
         if (nw) { lastW_ = ANativeWindow_getWidth(nw); lastH_ = ANativeWindow_getHeight(nw); }
         w = lastW_; h = lastH_;
     }
+    /// The window's size: in dp for the app (DpWindowSize), else the screen divided by Scale(). Touches and the mouse are in it.
     void LogicalSize(int& w, int& h) const {
         PhysicalSize(w, h);
+        if (TheApp().windowInDp) { DpWindowSize(w, h, TheApp().config ? AConfiguration_getDensity(TheApp().config) : 0, w, h); return; }
         const int s = Scale();
         w = w / s; h = h / s;
         if (w < 1) w = 1;
@@ -423,6 +430,7 @@ public:
     bool ScheduleNotification(const mobile::Notification&, int) override { return false; }
     bool CancelNotification(const std::string& id) override { return jni::CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return jni::OpenUrl(url); }
+    bool InstallPackage(const std::string& path) override { return jni::InstallApk(path); }
     /// The game was started from one of our notifications (a cold start: the launcher intent carries its extras): tell it once.
     /// (A tap while the game is still running in the background brings it to the front, but NativeActivity does not pass the new
     /// intent's extras to native code: that needs an onNewIntent override in Java, so the payload is not delivered then.)

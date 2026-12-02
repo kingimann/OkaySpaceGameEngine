@@ -149,7 +149,7 @@ int main() {
         // game ships) has no sign-in gate in it.
         CHECK(GateAppliesTo(App::Editor));
         CHECK(!GateAppliesTo(App::Player) && !GateAppliesTo(App::ExportedGame) && !GateAppliesTo(App::DedicatedServer) && !GateAppliesTo(App::Launcher));
-        const std::string player = ReadText(fs::path(OKAY_SOURCE_DIR) / "player" / "main.cpp");
+        const std::string player = ReadText(fs::path(OKAY_SOURCE_DIR) / "player" / "PlayerRun.cpp");
         CHECK(!player.empty());
         CHECK(player.find("SignInGate") == std::string::npos);
         CHECK(player.find("CheckSession") == std::string::npos);

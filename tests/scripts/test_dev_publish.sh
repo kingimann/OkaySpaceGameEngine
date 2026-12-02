@@ -14,17 +14,22 @@
 #   * scripts/publish-supabase.sh refuses CHANNEL=dev and a four-number version;
 #   * the installer and the per-file list (dev-build.yml makes both) go up under dev/v<ver>/ and into dev/versions.json with their checksums; a
 #     build without them is listed without them (so the launcher never offers an installer that is not there); a bad one is refused.
+#   * the move to AWS: with AWS keys set (made-up ones, a loopback fake S3: tests/scripts/fake_s3.py), every uploaded file is also copied to S3
+#     under releases/<path>, signed, the same bytes, and old builds are removed there too; a refused copy is a warning (Supabase stays the
+#     record) unless S3_REQUIRED=1; with no keys nothing is sent to S3; the secret key never appears in any output.
 export OKAY_DEFAULT_ACCOUNT_URL=https://abcdefghij.supabase.co   # (an override; without it the scripts read config/public-account.json)
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # Whatever the machine that runs this has in its environment (a real key on the publisher's machine!) must never reach these scripts.
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION OKAY_S3_REGION OKAY_S3_BUCKET OKAY_S3_ENDPOINT S3_REQUIRED
 unset SUPABASE_SERVICE_KEY SUPABASE_ACCESS_TOKEN OKAY_UPDATE_SIGNING_SEED REQUIRE_SIGNED DRY_RUN DEV_KEEP DEV_BRANCH DEV_SHA DEV_NOTE DIST_DIR BUCKET MAX_MB INSTALLER_MAX_MB CHANNEL KEEP NOTES_FILE WHATS_NEW
 T="$(mktemp -d)"
 KEY="test-key-not-real"
 SERVER_PID=""
 fail=0
 bad() { echo "FAIL: $*"; fail=1; }
-cleanup() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$T"; }
+S3_PID=""
+cleanup() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; [ -n "$S3_PID" ] && kill "$S3_PID" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
 python3 -I "$REPO/tests/scripts/fake_storage.py" --root "$T/store" --log "$T/requests.log" --key "$KEY" --port-file "$T/port" --control "$T/control.json" &
@@ -35,7 +40,8 @@ export SUPABASE_URL="http://127.0.0.1:$(cat "$T/port")"
 
 REL="$T/store/releases"
 # The programs of their own every build ships in Tools/ and publishes with a checksum (launcher/UpdaterCore.hpp PlanTools installs them).
-TOOLS="OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe"
+# okay.exe (the engine's command line) since 2026-12-01: the editor's "Connect to Claude" starts `okay mcp` from Tools/.
+TOOLS="OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe okay.exe"
 SHA=0123456789abcdef0123456789abcdef01234567
 
 # ---- helpers -------------------------------------------------------------------------------------------------------------------------
@@ -89,7 +95,7 @@ code="$(publish -u SUPABASE_SERVICE_KEY DRY_RUN=1)"
 out | grep -qF "DRY_RUN would write, and only these:" || bad "dry run: no list of what would be written"
 for want in "dev/v2.876.0.17/OkaySpace.exe" "dev/v2.876.0.17/OkayEngine.exe" "dev/v2.876.0.17/OkaySpacePlayer.exe" "dev/versions.json" "dev/NOTES-DEV.txt" "dev/DEV.txt" \
             "dev/v2.876.0.17/OkaySpaceBrowser.exe" "dev/v2.876.0.17/OkaySpaceScriptEditor.exe" "dev/v2.876.0.17/OkaySpaceVisualScript.exe" \
-            "dev/v2.876.0.17/OkayConsole.exe"; do
+            "dev/v2.876.0.17/OkayConsole.exe" "dev/v2.876.0.17/okay.exe"; do
     out | grep -qF "  $want" || bad "dry run: '$want' is not in the list"
 done
 out | sed -n '/would write/,$p' | grep -E '^  ' | grep -vE '^  (dev/|\(delete\) dev/)' && bad "dry run: it lists a path outside dev/"
@@ -111,7 +117,7 @@ out | grep -qF "Test build of walk-vs-run (0123456)" || bad "first publish: the 
 [ "$(fp_stable)" = "$stable_before" ] || bad "first publish: a REAL release file changed"
 for f in dev/v2.876.0.17/OkaySpace.exe dev/v2.876.0.17/OkayEngine.exe dev/v2.876.0.17/OkaySpacePlayer.exe dev/versions.json dev/NOTES-DEV.txt dev/DEV.txt \
          dev/v2.876.0.17/OkaySpaceBrowser.exe dev/v2.876.0.17/OkaySpaceScriptEditor.exe dev/v2.876.0.17/OkaySpaceVisualScript.exe \
-         dev/v2.876.0.17/OkayConsole.exe; do
+         dev/v2.876.0.17/OkayConsole.exe dev/v2.876.0.17/okay.exe; do
     [ -s "$REL/$f" ] || bad "first publish: $f was not written"
 done
 [ "$(cat "$REL/dev/DEV.txt" 2>/dev/null)" = "2.876.0.17" ] || bad "first publish: DEV.txt does not say 2.876.0.17"
@@ -134,7 +140,8 @@ e = j["versions"][0]
 assert e["version"] == "2.876.0.17" and e["channel"] == "dev" and e["inBucket"] is True and e["branch"] == "claude/walk-vs-run" and e["sha"] == "0123456789abcdef0123456789abcdef01234567", e
 for name, rel in (("OkaySpace.exe", "OkaySpace.exe"), ("OkayEngine.exe", "Tools/OkayEngine.exe"), ("OkaySpacePlayer.exe", "Tools/OkaySpacePlayer.exe"),
                   ("OkaySpaceBrowser.exe", "Tools/OkaySpaceBrowser.exe"), ("OkaySpaceScriptEditor.exe", "Tools/OkaySpaceScriptEditor.exe"),
-                  ("OkaySpaceVisualScript.exe", "Tools/OkaySpaceVisualScript.exe"), ("OkayConsole.exe", "Tools/OkayConsole.exe")):
+                  ("OkaySpaceVisualScript.exe", "Tools/OkaySpaceVisualScript.exe"), ("OkayConsole.exe", "Tools/OkayConsole.exe"),
+                  ("okay.exe", "Tools/okay.exe")):
     data = open(os.path.join(d, rel), "rb").read()
     assert e["files"][name] == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, name
 assert "OkaySpace-Setup.exe" not in e["files"] and "install-manifest.json" not in e["files"], "a build without an installer must not list one"
@@ -403,6 +410,59 @@ rel_listed OkaySpace.exe || bad "release with a refused installer: the programs 
 rel_listed OkaySpace-Setup.exe && bad "release with a refused installer: versions.json lists the installer that is not in the bucket"
 grep -qF "$KEY" "$T/out.txt" && bad "release: the key is in the output"
 rm -f "$T/control.json"
+
+# ---- 9. the S3 copy (the move to AWS): every upload also goes to a fake S3, signed, the same bytes --------------------------------------------------
+S3ID="AKIDMADEUPFORTESTS"; S3SECRET="made-up-secret-for-the-fake-s3"
+python3 -I "$REPO/tests/scripts/fake_s3.py" --root "$T/s3" --log "$T/s3.log" --key-id "$S3ID" --port-file "$T/s3port" --control "$T/s3control.json" &
+S3_PID=$!
+for _ in $(seq 1 100); do [ -s "$T/s3port" ] && break; sleep 0.1; done
+[ -s "$T/s3port" ] || bad "the fake S3 server did not start"
+S3ENV=(AWS_ACCESS_KEY_ID="$S3ID" AWS_SECRET_ACCESS_KEY="$S3SECRET" OKAY_S3_REGION=eu-west-1 OKAY_S3_BUCKET=okay-public
+       OKAY_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/s3port")" no_proxy="127.0.0.1,localhost" NO_PROXY="127.0.0.1,localhost")
+S3B="$T/s3/okay-public/releases"
+reset_store; mkdist 2.876.0.30; rm -rf "$T/s3"; : > "$T/s3.log"; rm -f "$T/s3control.json"
+code="$(publish "${S3ENV[@]}")"
+[ "$code" = 0 ] || bad "S3 copy: the test build was not published (exit $code: $(out | tail -4 | tr '\n' '|'))"
+out | grep -qF "also copying every upload to Amazon S3: s3://okay-public (eu-west-1)" || bad "S3 copy: the publish does not say it copies to S3"
+out | grep -qF "S3 copy: 11 file(s) copied, 0 problem(s)" || bad "S3 copy: no summary of 11 copies ($(out | grep 'S3' | tr '\n' '|'))"
+for f in $(cd "$REL" && find dev -type f | LC_ALL=C sort); do
+    cmp -s "$REL/$f" "$S3B/$f" || bad "S3 copy: $f is not on S3 with the same bytes"
+done
+[ "$(grep -c '^PUT /okay-public/releases/dev/' "$T/s3.log")" = 11 ] || bad "S3 copy: expected 11 signed PUTs ($(tr '\n' '|' < "$T/s3.log" | cut -c1-300))"
+grep -vE '^PUT /okay-public/releases/dev/[A-Za-z0-9._/-]+ 200$' "$T/s3.log" && bad "S3 copy: a request outside releases/dev/ or one that was refused"
+grep -qF "$S3SECRET" "$T/out.txt" && bad "S3 copy: the secret key is in the output"
+# The next build with room for one: the old build goes from S3 too.
+mkdist 2.876.0.31; : > "$T/s3.log"
+code="$(publish DEV_KEEP=1 "${S3ENV[@]}")"
+[ "$code" = 0 ] || bad "S3 copy, second build: exit $code ($(out | tail -4 | tr '\n' '|'))"
+[ -z "$(find "$S3B/dev/v2.876.0.30" -type f 2>/dev/null)" ] || bad "S3 copy: the old build was not removed from S3"
+[ -s "$S3B/dev/v2.876.0.31/OkayEngine.exe" ] || bad "S3 copy: the new build is not on S3"
+grep -q '^DELETE /okay-public/releases/dev/v2.876.0.30/OkaySpace.exe 204$' "$T/s3.log" || bad "S3 copy: no signed delete of the old build"
+# S3 refuses: Supabase stays the record, the publish goes on with a warning; with S3_REQUIRED=1 it stops.
+reset_store; mkdist 2.876.0.32; rm -rf "$T/s3"; printf '{"put_status": 500}\n' > "$T/s3control.json"
+code="$(publish "${S3ENV[@]}")"
+[ "$code" = 0 ] || bad "S3 refusing: the test build did not go out on Supabase (exit $code)"
+[ "$(cat "$REL/dev/DEV.txt" 2>/dev/null)" = 2.876.0.32 ] || bad "S3 refusing: DEV.txt was not written on Supabase"
+out | grep -qF "WARNING: S3: the copy of releases/dev/" || bad "S3 refusing: no warning ($(out | tail -3 | tr '\n' '|'))"
+reset_store; mkdist 2.876.0.33
+code="$(publish S3_REQUIRED=1 "${S3ENV[@]}")"
+[ "$code" != 0 ] || bad "S3 refusing with S3_REQUIRED=1: the publish did not stop"
+out | grep -qF "S3_REQUIRED=1: stopping" || bad "S3 refusing with S3_REQUIRED=1: the reason is not said"
+rm -f "$T/s3control.json"
+# No keys (every run before this section): nothing goes to S3.
+reset_store; mkdist 2.876.0.34; : > "$T/s3.log"
+code="$(publish OKAY_S3_REGION=eu-west-1 OKAY_S3_BUCKET=okay-public OKAY_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/s3port")")"
+[ "$code" = 0 ] || bad "no AWS keys: exit $code"
+[ -s "$T/s3.log" ] && bad "no AWS keys: something was sent to S3"
+out | grep -qF "Amazon S3" && bad "no AWS keys: it talks about S3"
+# A release (scripts/publish-supabase.sh) is copied too: its programs, versions.json and VERSION.txt.
+reset_store; mkdist 2.877.0; rm -rf "$T/s3"; : > "$T/s3.log"
+code="$(release INSTALLER="$T/none.exe" "${S3ENV[@]}")"
+[ "$code" = 0 ] || bad "S3 copy of a release: exit $code ($(out | tail -3 | tr '\n' '|'))"
+for f in v2.877.0/OkaySpace.exe v2.877.0/OkayEngine.exe v2.877.0/okay.exe versions.json VERSION.txt NOTES.txt; do
+    cmp -s "$REL/$f" "$S3B/$f" || bad "S3 copy of a release: $f is not on S3 with the same bytes"
+done
+grep -qF "$S3SECRET" "$T/out.txt" && bad "S3 copy of a release: the secret key is in the output"
 
 [ "$fail" = 0 ] && echo "dev_publish: ok"
 exit "$fail"

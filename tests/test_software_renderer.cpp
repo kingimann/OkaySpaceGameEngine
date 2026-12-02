@@ -119,5 +119,77 @@ int main() {
         CHECK(r.Get(22, 22) == white);
     }
 
+    // --- Bands on the job system: the picture is the same whatever the split (one thread, a pool of 3, a pool of 7) ---
+    //     ParallelRows hands bands of rows to EngineJobs(); every pixel must come out exactly as one thread draws it.
+    {
+        Scene scene("Bands");
+        GameObject* ground = scene.CreateGameObject("Ground");
+        auto* gm = ground->AddComponent<MeshRenderer>(); gm->mesh = Mesh::Plane(20.0f); gm->color = Color::FromBytes(150, 154, 150);
+        for (int i = 0; i < 6; ++i) {
+            GameObject* go = scene.CreateGameObject("S" + std::to_string(i));
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = (i % 2) ? Mesh::Sphere() : Mesh::Cube();
+            mr->color = Color::FromBytes((std::uint8_t)(60 + 30 * i), 90, (std::uint8_t)(200 - 25 * i));
+            go->transform->localPosition = {-3.0f + 1.2f * (float)i, 0.5f, (float)(i % 3) - 1.0f};
+        }
+        GameObject* sun = scene.CreateGameObject("Sun");
+        sun->AddComponent<Light>()->type = Light::Type::Directional;
+        sun->transform->SetRotation(Quat::Euler(50.0f, -30.0f, 0.0f));
+        const Vec3 eye{4.0f, 4.0f, 7.0f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 200.0f / 150.0f, 0.1f, 200.0f) * Mat4::LookAt(eye, {0, 0, 0}, Vec3::Up);
+        auto draw = [&](int workers) {
+            JobSystem js(workers);
+            SetEngineJobs(&js);
+            Raster r; std::vector<std::uint32_t> down;
+            ApplySceneLight(scene);
+            const std::uint32_t* px = RenderMeshesSS(r, down, scene, vp, eye, 200, 150, 1, nullptr);
+            std::vector<std::uint32_t> out(px, px + 200 * 150);
+            SetEngineJobs(nullptr);
+            return out;
+        };
+        const std::vector<std::uint32_t> one = draw(0), three = draw(3), seven = draw(7);
+        int lit = 0;
+        for (std::uint32_t p : one) if (p >> 24) ++lit;
+        CHECK(lit > 200 * 150 / 4);                    // the scene covers the picture
+        CHECK(one == three);
+        CHECK(one == seven);
+    }
+
+    // --- Edge anti-aliasing (FXAA, on by default): a slanted edge drawn at one sample per pixel is nearer the 4x4
+    //     supersampled picture (the reference: 16 samples per pixel averaged) than the same edge without it. ---
+    {
+        Scene scene("AA");
+        GameObject* go = scene.CreateGameObject("Tilted");
+        auto* mr = go->AddComponent<MeshRenderer>(); mr->mesh = Mesh::Cube(); mr->color = Color::FromBytes(240, 240, 240); mr->unlit = true;
+        go->transform->SetRotation(Quat::Euler(0.0f, 0.0f, 17.0f));
+        const Vec3 eye{0, 0, 3.2f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, {0, 0, 0}, Vec3::Up);
+        const int N = 96;
+        auto draw = [&](int ss, bool fxaa) {
+            const bool was = FXAAEnabled();
+            FXAAEnabled() = fxaa;
+            Raster r; std::vector<std::uint32_t> down;
+            const std::uint32_t* px = RenderMeshesSS(r, down, scene, vp, eye, N, N, ss, nullptr);
+            std::vector<std::uint32_t> out(px, px + N * N);
+            FXAAEnabled() = was;
+            return out;
+        };
+        const std::vector<std::uint32_t> ref = draw(4, false), aa = draw(1, true), hard = draw(1, false);
+        auto err = [&](const std::vector<std::uint32_t>& a) {   // mean difference in green over the pixels near an edge
+            double sum = 0; int n = 0;
+            for (int i = 0; i < N * N; ++i) {
+                const int rg = (int)((ref[(std::size_t)i] >> 8) & 255u);
+                if (rg < 8 || rg > 232) continue;   // only where the reference is part covered: the edge
+                sum += std::abs((int)((a[(std::size_t)i] >> 8) & 255u) - rg); ++n;
+            }
+            return n ? sum / n : 0.0;
+        };
+        const double eAA = err(aa), eHard = err(hard);
+        std::printf("    edge error against 4x4 supersampling: FXAA %.1f, none %.1f (of 255)\n", eAA, eHard);
+        CHECK(eHard > 0.0);
+        CHECK(eAA < eHard);     // closer to the reference
+        CHECK(eAA < 60.0);      // and within a plain tolerance of it
+    }
+
     TEST_MAIN_RESULT();
 }

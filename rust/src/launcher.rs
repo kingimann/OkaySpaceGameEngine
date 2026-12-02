@@ -26,6 +26,8 @@ pub struct Project {
     pub scene: String,
     /// The editor version it was saved with ("" = not recorded).
     pub version: String,
+    /// The project's folder (what [`crate::Engine::editor`] opens).
+    pub dir: String,
 }
 
 /// An installed editor version.
@@ -58,7 +60,7 @@ pub struct Launcher {
     ptr: *mut ffi::okay_launcher,
 }
 
-fn list<T, I: Default>(n: c_int, mut get: impl FnMut(c_int, &mut I) -> c_int, mut map: impl FnMut(&I) -> T) -> Vec<T> {
+pub(crate) fn list<T, I: Default>(n: c_int, mut get: impl FnMut(c_int, &mut I) -> c_int, mut map: impl FnMut(&I) -> T) -> Vec<T> {
     let mut out = Vec::with_capacity(n.max(0) as usize);
     for i in 0..n.max(0) {
         let mut info = I::default();
@@ -79,6 +81,7 @@ macro_rules! zeroed_default {
         }
     )*};
 }
+pub(crate) use zeroed_default;
 zeroed_default!(ffi::okay_game_info, ffi::okay_project_info, ffi::okay_version_info, ffi::okay_news_info, ffi::okay_download_info);
 
 impl Launcher {
@@ -126,15 +129,53 @@ impl Launcher {
     pub fn play(&mut self, index: usize) -> Result<()> {
         check(unsafe { ffi::okay_launcher_play(self.ptr, index as c_int) })
     }
+    /// Join a game server from its join link (okay://join): the library's game with that title starts and joins it (a
+    /// computer only). The error says why not in words (the game is not in the library, the rules say no).
+    pub fn join(&mut self, link: &str) -> Result<()> {
+        let l = crate::cstr(link);
+        check(unsafe { ffi::okay_launcher_join(self.ptr, l.as_ptr()) })
+    }
 
     pub fn projects(&self) -> Vec<Project> {
         let p = self.ptr;
         list(
             unsafe { ffi::okay_launcher_project_count(p) },
             |i, o| unsafe { ffi::okay_launcher_project(p, i, o) },
-            |x: &ffi::okay_project_info| Project { name: text(x.name), scene: text(x.scene), version: text(x.version) },
+            |x: &ffi::okay_project_info| Project { name: text(x.name), scene: text(x.scene), version: text(x.version), dir: text(x.dir) },
         )
     }
+    /// Make a new project called `name` in the projects folder from the template titled `template` (None = "3D Scene"), in this
+    /// program (okay_launcher_create_project): its folder, and the projects are read again. `Err` says why in words.
+    pub fn create_project(&mut self, name: &str, template: Option<&str>) -> Result<PathBuf> {
+        let n = cstr(name);
+        let t = template.map(cstr);
+        let r = unsafe { ffi::okay_launcher_create_project(self.ptr, n.as_ptr(), t.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())) };
+        match take(r) {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Err(Error::last(ffi::OKAY_ERR_REFUSED)),
+        }
+    }
+
+    /// Rename project `index`'s folder to `name` (okay_launcher_rename_project): the new folder. `Err` says why in words.
+    pub fn rename_project(&mut self, index: usize, name: &str) -> Result<PathBuf> {
+        let n = cstr(name);
+        match take(unsafe { ffi::okay_launcher_rename_project(self.ptr, index as c_int, n.as_ptr()) }) {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Err(Error::last(ffi::OKAY_ERR_REFUSED)),
+        }
+    }
+    /// Copy project `index` beside it ("<name> copy"): the new folder.
+    pub fn duplicate_project(&mut self, index: usize) -> Result<PathBuf> {
+        match take(unsafe { ffi::okay_launcher_duplicate_project(self.ptr, index as c_int) }) {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Err(Error::last(ffi::OKAY_ERR_REFUSED)),
+        }
+    }
+    /// Delete project `index`'s folder for good (after the launcher's checks).
+    pub fn delete_project(&mut self, index: usize) -> Result<()> {
+        check(unsafe { ffi::okay_launcher_delete_project(self.ptr, index as c_int) })
+    }
+
     /// Open project `index` in the editor beside the launcher.
     pub fn open_project(&mut self, index: usize) -> Result<()> {
         check(unsafe { ffi::okay_launcher_open_project(self.ptr, index as c_int) })
@@ -226,4 +267,28 @@ impl Drop for Launcher {
     fn drop(&mut self) {
         unsafe { ffi::okay_launcher_close(self.ptr) }
     }
+}
+
+/// A template a new project starts from (okayproj::Templates, the launcher's and the editor's list).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub title: String,
+    pub blurb: String,
+    /// One of the few shown first (3D Scene, 2D Scene, Empty).
+    pub starter: bool,
+}
+
+/// Every template, in the launcher's order.
+pub fn templates() -> Vec<Template> {
+    let n = unsafe { ffi::okay_project_template_count() };
+    (0..n)
+        .filter_map(|i| {
+            let mut t = ffi::okay_template_info { title: std::ptr::null(), blurb: std::ptr::null(), starter: 0 };
+            if unsafe { ffi::okay_project_template(i, &mut t) } == ffi::OKAY_OK {
+                Some(Template { title: text(t.title), blurb: text(t.blurb), starter: t.starter != 0 })
+            } else {
+                None
+            }
+        })
+        .collect()
 }

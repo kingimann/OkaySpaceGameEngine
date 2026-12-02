@@ -100,6 +100,10 @@ inline Command Aapt2Link(const SdkLayout& s, const std::string& manifest, const 
 inline Command Aapt2Compile(const SdkLayout& s, const std::string& resFile, const std::string& outDir) {
     return {s.Aapt2(), "compile", resFile, "-o", outDir};
 }
+/// aapt2 compile of a whole res/ folder (--dir) into one zip of compiled resources, which aapt2 link takes as it is.
+inline Command Aapt2CompileDir(const SdkLayout& s, const std::string& resDir, const std::string& outZip) {
+    return {s.Aapt2(), "compile", "--dir", resDir, "-o", outZip};
+}
 /// 4-byte alignment for everything, and page alignment for uncompressed .so files (-p; build-tools 34's zipalign has no
 /// -P <KB> option, the libraries are linked with 16 KB pages instead: platform/android/CMakeLists.txt).
 inline Command ZipalignApk(const SdkLayout& s, const std::string& in, const std::string& out) {

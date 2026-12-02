@@ -16,8 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { echo "publish-supabase-downloads: $*" >&2; exit 1; }
 . scripts/public-account.sh
-SUPABASE_URL="${SUPABASE_URL:-${OKAY_DEFAULT_ACCOUNT_URL:-$(okay_public_account url)}}"
-SUPABASE_URL="${SUPABASE_URL%/}"
+SUPABASE_URL="$(okay_publish_url)"
 [[ "$SUPABASE_URL" =~ ^https://[a-z0-9]+\.supabase\.co$ ]] || die "SUPABASE_URL must be https://<project>.supabase.co"
 BUCKET="${BUCKET:-releases}"
 VER="${VER:-$(head -n1 build-win-dist/VERSION.txt 2>/dev/null | tr -d '\r ' || true)}"
@@ -59,6 +58,7 @@ upload() {   # <file> <path in bucket> <cache seconds> : stops the publish if th
     code="$(send "$@")"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(cat "$RESP")"
     echo "  uploaded $2"
+    okay_s3_mirror "$1" "$BUCKET/$2" application/octet-stream "$3"   # (the move to AWS; storage-bucket.sh)
 }
 # The installer (first in the list) may be over the project's upload limit: raise the bucket's own limit when it needs it, and if the
 # server still refuses it, warn and go on without it.
@@ -72,6 +72,7 @@ if [ "${NAMES[0]}" = OkaySpace-Setup.exe ]; then
     code="$(send "${PATHS[0]}" "v$VER/OkaySpace-Setup.exe" 3600)"
     if [ "$code" = 200 ]; then
         echo "  uploaded v$VER/OkaySpace-Setup.exe"
+        okay_s3_mirror "${PATHS[0]}" "$BUCKET/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600
     else
         echo "  (the server answered $code: $(head -c 200 "$RESP"))" >&2
         okay_installer_refused_note OkaySpace-Setup.exe "$sz"
@@ -104,4 +105,5 @@ if [ "$CHANNEL" = latest ]; then
         echo "  latest/ left alone: the newest release in the bucket is '$head_ver', not v$VER"
     fi
 fi
+okay_s3_summary
 echo "Public downloads published: $PUBLIC/v$VER/ (and $PUBLIC/latest/ when this is the newest release)."

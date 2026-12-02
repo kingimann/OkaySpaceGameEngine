@@ -1,5 +1,6 @@
 #pragma once
 #include "okay/Input/Input.hpp"
+#include "okay/Input/TouchMath.hpp"   // FlingTrack, FlingStep, TouchTargetReach (shared with OkayUI)
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UIWorldContext.hpp"   // UIWorld().rectOf: where a control is really drawn
 #include "okay/Math/Vec2.hpp"
@@ -49,17 +50,14 @@ struct UITouchScroll {
             }
             if (!scrollX) d.x = 0.0f;
             if (!scrollY) d.y = 0.0f;
-            if (dragging && dt > 0.0f) velocity = velocity * 0.5f + (d / dt) * 0.5f;
+            if (dragging) velocity = FlingTrack(velocity, d, dt);
             if (t->phase == Input::Touch::Phase::Ended) {
                 tracking = false;
                 if (!dragging) velocity = {0.0f, 0.0f};
             }
             return d;
         }
-        if (velocity.SqrMagnitude() < 25.0f) { velocity = {0.0f, 0.0f}; return velocity; }
-        const Vec2 d = velocity * dt;
-        velocity = velocity * std::exp(-friction * dt);
-        return d;
+        return FlingStep(velocity, friction, dt);
     }
 
     /// Stop a fling (the content hit its end).
@@ -82,10 +80,7 @@ inline float UIScreenPxPerDp() { return UIPhysicalScale(160.0f); }
 /// target (pure). Zero for a control already big enough, or minDp <= 0.
 inline Vec2 UITouchReachPx(const Vec2& drawnPx, float minDp, float pxPerDp) {
     if (!(minDp > 0.0f) || !(pxPerDp > 0.0f)) return {0.0f, 0.0f};
-    const float want = minDp * pxPerDp;
-    const float rx = drawnPx.x < want ? (want - drawnPx.x) * 0.5f : 0.0f;
-    const float ry = drawnPx.y < want ? (want - drawnPx.y) * 0.5f : 0.0f;
-    return {rx, ry};
+    return TouchTargetReach(drawnPx, minDp * pxPerDp);
 }
 
 /// Is screen point `sp` (`lp`: mapped into the control's layout frame by UIControlPoint, whose rect is `o`, `extent`) within

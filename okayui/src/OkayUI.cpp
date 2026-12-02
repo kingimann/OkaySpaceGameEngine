@@ -668,7 +668,8 @@ void gradQuad(float x, float y, float w, float h,
 }
 
 // ---- Edge anti-aliasing -------------------------------------------------------------------------------------------------
-// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp:
+// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp (one
+// SCREEN pixel: 1 / SetDisplayScale points, so a phone at 3x has edges as sharp as its screen, not a 3-pixel blur; 2026-12-01):
 // the shape is drawn half a pixel smaller than its true outline in the full colour, and a fringe of triangles runs from there
 // to half a pixel outside it with the alpha going from full to nothing. Sampled at pixel centres, which is what every backend
 // does, the ramp is a box filter one pixel wide: each edge pixel gets the share of it the shape covers, so a diagonal is a
@@ -717,8 +718,9 @@ void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned 
         m[i] = Vec2{ (n0x + n1x) / k, (n0y + n1y) / k };
     }
     Mesh M; if (!M.open(2 * n, 3 * (tris ? ntri : n - 2) + 6 * n, c)) return;
-    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * 0.5f, p[i].y - m[i].y * 0.5f, 1.0f);
-    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * 0.5f, p[i].y + m[i].y * 0.5f, 0.0f);
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * hp, p[i].y - m[i].y * hp, 1.0f);
+    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * hp, p[i].y + m[i].y * hp, 0.0f);
     if (tris) for (int t = 0; t < ntri; ++t) M.tri(tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
     else for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
     for (int i = 0; i < n; ++i) {
@@ -733,7 +735,8 @@ void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) { fillPolyAA(p
 // pixel keeps one pixel's width and loses alpha instead (the coverage a thin line really has). `p` has no repeated points.
 void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]) {
     if (m < 2 || m > 256) return;
-    const float plateau = std::fabs(th - 1.0f) * 0.5f, outer = (th + 1.0f) * 0.5f, peak = th < 1.0f ? th : 1.0f;
+    const float px = 1.0f / displayScale();   // one screen pixel, in points
+    const float plateau = std::fabs(th - px) * 0.5f, outer = (th + px) * 0.5f, peak = th < px ? th / px : 1.0f;
     Vec2 off[256];
     auto segNormal = [&](int a, int b) {
         const float dx = p[b].x - p[a].x, dy = p[b].y - p[a].y, l = std::sqrt(dx * dx + dy * dy);
@@ -816,11 +819,12 @@ int smoothSegments(float radius, int segments) {
 void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments, bool smooth) {
     if (!(radius > 0.0f)) return;
     if (segments < 3) segments = 3;
-    if (smooth && segments >= 8) segments = smoothSegments(radius, segments);
+    if (smooth && segments >= 8) segments = smoothSegments(radius * displayScale(), segments);   // the sag is measured in screen pixels
     if (segments > 128) segments = 128;
     Mesh M; if (!M.open(2 * segments + 1, 9 * segments, c)) return;
     const float* u = unitCircle(segments);
-    const float ri = radius > 0.5f ? radius - 0.5f : 0.0f, ro = radius + 0.5f, peak = radius >= 0.5f ? 1.0f : radius * 2.0f;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    const float ri = radius > hp ? radius - hp : 0.0f, ro = radius + hp, peak = radius >= hp ? 1.0f : radius / hp;
     M.vert(cx, cy, peak);
     for (int i = 0; i < segments; ++i) M.vert(cx + ri * u[i * 2], cy + ri * u[i * 2 + 1], peak);
     for (int i = 0; i < segments; ++i) M.vert(cx + ro * u[i * 2], cy + ro * u[i * 2 + 1], 0.0f);
@@ -849,7 +853,8 @@ struct CornerTable {
 void cornerFan(float cx, float cy, float r, int q, const unsigned char c[4]) {
     static const CornerTable T;
     Mesh M; if (!M.open(13, 45, c)) return;
-    const float ri = r > 0.5f ? r - 0.5f : 0.0f, ro = r + 0.5f;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    const float ri = r > hp ? r - hp : 0.0f, ro = r + hp;
     M.vert(cx, cy, 1.0f);
     for (int i = 0; i <= 5; ++i) M.vert(cx + ri * T.c[q][i], cy + ri * T.s[q][i], 1.0f);
     for (int i = 0; i <= 5; ++i) M.vert(cx + ro * T.c[q][i], cy + ro * T.s[q][i], 0.0f);
@@ -909,9 +914,12 @@ void overlayClipToStack() {
 // Without it (a fallback font for a script, which can be megabytes) the glyphs are its bake, scaled.
 void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, const unsigned char c[4], bool sharp) {
     if (g_cullRow && !g_toOverlay) return;
-    const float px = fH() * s;
+    // The display scale (SetDisplayScale): the glyphs are baked at the size they cover on the screen (points times the scale) and placed
+    // on whole screen pixels; positions are worked out in screen pixels and divided back into points (ds = 1 is the old path exactly).
+    const float ds = displayScale();
+    const float px = fH() * s * ds;
     okay::TtfFont* face = f;
-    if (sharp && px >= 4.0f && px <= 256.0f) {
+    if (sharp && px >= 4.0f && px <= 256.0f * ds) {
         okay::TtfFont* d = f->ForDeviceSize(px, true);   // true: the stem darkening the engine's own UI text has (thin strokes at 9 to 14 px are not washed out)
         if (d && d->Valid()) face = d;
     }
@@ -924,7 +932,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     if (snap)   // the quarter-pixel copies too, before the atlas size is read (baking one can make the atlas bigger)
         for (const char* p = str; *p;) { const unsigned cp = fontatlas::NextCodepoint(&p); if (cp > ' ') for (int ph = 1; ph < okay::TtfFont::kPhases; ++ph) face->GlyphForPhase(cp, ph); }
     const float aw = (float)face->Atlas().Width(), ah = (float)face->Atlas().Height();
-    const float base = snap ? std::floor(y + face->Ascent(px) + 0.5f) : y + face->Ascent(px);
+    const float base = snap ? std::floor(y * ds + face->Ascent(px) + 0.5f) : y * ds + face->Ascent(px);   // screen pixels
     const VtxColor sc = toColor(c);
     BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
@@ -932,7 +940,8 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     int&        ni = g_toOverlay ? g_oni : g_ni;
     bindTexture(tex);
     const int runStart = nv;
-    float pen = x;
+    float pen = x * ds;   // screen pixels
+    const float inv = 1.0f / ds;
     for (const char* p = str; *p;) {
         const unsigned cp = fontatlas::NextCodepoint(&p);
         const okay::TtfFont::Glyph* g = face->GlyphFor(cp);
@@ -952,6 +961,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
                 x0 = pen + g->xoff * k; y0 = base + g->yoff * k;
                 x1 = x0 + (g->x1 - g->x0) * k; y1 = y0 + (g->y1 - g->y0) * k;
             }
+            x0 *= inv; y0 *= inv; x1 *= inv; y1 *= inv;   // back to points
             const float u0 = q->x0 / aw, v0 = q->y0 / ah, u1 = q->x1 / aw, v1 = q->y1 / ah;
             const int b0 = nv;
             BatchVertex v; v.color = sc;
@@ -1508,7 +1518,9 @@ using namespace ui_core;
 
 void ApplyStyleWrites();
 void ApplyFontGlobalScale();
-void BeginFrame(const Input& in) {
+void BeginFrame(const Input& rawIn) {
+    Input touchIn;
+    const Input& in = touchFrameStart(rawIn, touchIn);   // fingers drive the pointer (OkayUI_Touch.cpp); a desktop's input is used as it is
     ApplyStyleWrites();   // what Dear ImGui code wrote into GetStyle() since (see GetStyle)
     ApplyFontGlobalScale();
     g_in       = in;
@@ -1612,7 +1624,7 @@ float ui_core::g_btnAlignX = 0.5f;   // StyleVar_ButtonTextAlign (x): 0 left, 0.
 // ---- Text field -----------------------------------------------------------------
 namespace {
 // Caret, selection anchor and horizontal scroll of a text field, kept per widget id.
-struct TextSlot { int id = 0; int caret = 0, anchor = 0, first = 0; bool used = false; unsigned long long lastUse = 0; };
+struct TextSlot { int id = 0; int caret = 0, anchor = 0, first = 0; bool used = false; unsigned long long lastUse = 0; unsigned flags = 0; };   // flags: the field's InputTextFlags (FocusedTextFlags)
 TextSlot g_texts[64];
 // The caret state of up to 64 text fields. When the table is full the field drawn longest ago gives its slot up (never the one with
 // the keyboard), so a form with many fields (the 32 layer names) keeps a working caret in the field being typed into.
@@ -1732,6 +1744,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     int len = cstrlen(buf);
     const bool readOnly = (flags & InputText_ReadOnly) != 0;
     TextSlot* ts = textSlot(id);
+    ts->flags = flags;
     // The caret, selection anchor and first shown character are byte offsets kept between frames. Keep them
     // on character boundaries: the text may have changed under them (the caller edits the buffer, or an edit
     // below `first` replaced characters there), and an offset inside a character would let Delete or a click
@@ -1993,6 +2006,7 @@ void finalizeFrame() {
         }
         g_toOverlay = false;
     }
+    touchFrameEnd();   // the on-screen keyboard follows the keyboard focus as it is now
     if (g_tddExt) {   // an outside drag ends when the host stops reporting it, or on the frame it was let go (after the targets had it)
         if (!g_tddExtSeen || g_tddExtReleased) { g_tddExt = false; g_tdd = TypedDrag(); }
         g_tddExtSeen = false; g_tddExtReleased = false;
@@ -4128,6 +4142,11 @@ bool IsItemHovered() {
 }
 
 bool WantsTextInput() { return g_focus != 0; }
+unsigned FocusedTextFlags() {
+    if (g_focus == 0) return 0u;
+    for (const TextSlot& t : g_texts) if (t.used && t.id == g_focus) return t.flags;
+    return 0u;   // the code editor or another widget that takes the keyboard without a text slot
+}
 const Input& GetFrameInput() { return g_in; }
 int GetKeyboardFocusId() { return g_focus; }
 void SetKeyboardFocusId(int id) { g_focus = id; if (id != 0) g_focusClaimed = true; }
@@ -4415,6 +4434,7 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
+    touchReset();
     g_spanLostAt = -1;
     g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;

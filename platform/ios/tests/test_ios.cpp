@@ -6,11 +6,14 @@
 #include "../../../tests/test_framework.hpp"
 #include "IosBackend.hpp"
 #include "IosInfoPlist.hpp"
+#include "IosPackage.hpp"
+#include "okay/Core/ImageDecode.hpp"
 #include "okay/Platform/Mobile.hpp"
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -64,6 +67,8 @@ struct FakeHost : IosHost {
     bool OpenSettings() override { return true; }
     bool ShareText(const std::string& t, const std::string& subj) override { shared = t; sharedSubject = subj; return true; }
     bool ShowKeyboard(bool on) override { keyboard = on; return true; }
+    std::vector<mobile::KeyboardKind> kinds;   // UITextInputTraits asked for, in order
+    bool SetKeyboardKind(mobile::KeyboardKind k) override { kinds.push_back(k); return true; }
     std::vector<std::pair<mobile::Notification, int>> notes;
     std::vector<std::string> cancelled, urls;
     bool PostNotification(const mobile::Notification& n, int delay) override { notes.emplace_back(n, delay); return true; }
@@ -329,6 +334,8 @@ int main() {
         CHECK_NEAR(UISafeInsets().top, 141.0f / 2532.0f, 1e-6f);
         int ww = 0, wh = 0; w->GetSize(ww, wh);
         CHECK(ww == 1170 && wh == 2532 && w->Dpi() == 288 && w->IsFocused());
+        int wdw = 0, wdh = 0; w->GetDrawableSize(wdw, wdh);   // the player's window is in pixels: the frame is its size
+        CHECK(wdw == 1170 && wdh == 2532);
         CHECK(b.Life().Shared().Size().w == 1170);
         CHECK(!b.PushLayout(390, 844, 3.0f, in, mobile::Orientation::Portrait).Any());   // same layout: nothing
         CHECK(Drain(b).empty());
@@ -397,11 +404,79 @@ int main() {
         b.PushKey((int)platform::Key::W, true); b.PushKey((int)platform::Key::W, true);
         CHECK(b.IsKeyDown(platform::Key::W));
         b.PushText("ignored");   // text input is off
-        b.StartTextInput(); CHECK(host.keyboard);
+        b.StartTextInput(); CHECK(!host.keyboard);   // text input on, but no keyboard until the game asks (mobile::ShowKeyboard)
         b.PushText("héllo"); b.PushBackspace();
         ev = Drain(b);
         CHECK(Count(ev, ET::KeyDown) == 2 && Count(ev, ET::TextInput) == 1);
         b.StopTextInput(); CHECK(!host.keyboard);
+        // The on-screen keyboard's height (app/IosViewController.mm: UIKeyboardWillChangeFrame / WillHide) -> UICanvas, in pixels
+        // here (a view of 844 x 390 points at 3x): a docked keyboard covers from its top to the bottom; a floating one nothing.
+        CHECK(KeyboardCoverPt(390, 390 - 216, 216) == 216.0f && KeyboardCoverPt(390, 100, 80) == 0.0f);
+        CHECK(KeyboardCoverPt(390, -50, 500) == 390.0f && KeyboardCoverPt(390, 390, 0) == 0.0f && KeyboardCoverPt(0, 0, 100) == 0.0f);
+        CHECK(KeyboardCoverPt(390, std::nanf(""), 216) == 0.0f && KeyboardCoverPt(390, 500, 216) == 0.0f);
+        b.PushKeyboard(216.0f); CHECK(UICanvas::KeyboardHeight() == 648.0f);
+        b.PushKeyboard(1.0e9f); CHECK(UICanvas::KeyboardHeight() == 1170.0f);   // never more than the view
+        b.PushKeyboard(std::nanf("")); CHECK(UICanvas::KeyboardHeight() == 0.0f);
+        b.PushKeyboard(216.0f); b.PushKeyboard(0.0f); CHECK(UICanvas::KeyboardHeight() == 0.0f);
+        // The OkaySpace app (app/IosAppMain.mm): a window in points; its size, safe area, touches and mouse are in points.
+        {
+            IosBackend pb(&host);
+            CHECK(!pb.WindowInPoints());
+            pb.SetWindowInPoints(true);
+            auto pw = pb.MakeWindow(platform::WindowDesc());
+            InsetsPt pin; pin.top = 47; pin.bottom = 34;
+            CHECK(pb.PushLayout(390, 844, 3.0f, pin, mobile::Orientation::Portrait).size);
+            int pww = 0, pwh = 0; pw->GetSize(pww, pwh);
+            CHECK(pww == 390 && pwh == 844 && pw->Dpi() == 96 && pb.Metrics().safeY == 47 && pb.Metrics().safeH == 844 - 47 - 34);
+            // ...but its frame is drawn at the screen's real pixels (3x: 1170 x 2532), so text and edges are sharp, not stretched
+            int pdw = 0, pdh = 0; pw->GetDrawableSize(pdw, pdh);
+            CHECK(pdw == 1170 && pdh == 2532);
+            pb.PushLayout(393, 852, 2.88f, pin, mobile::Orientation::Portrait);   // a zoomed display's nativeScale: rounded as drawableSize is
+            pw->GetDrawableSize(pdw, pdh); pw->GetSize(pww, pwh);
+            CHECK(pdw == 1132 && pdh == 2454 && pww == 393 && pwh == 852);
+            pb.PushLayout(393, 852, 3.0f, pin, mobile::Orientation::Portrait);    // only the scale changed: the drawable follows it
+            pw->GetDrawableSize(pdw, pdh);
+            CHECK(pdw == 1179 && pdh == 2556);
+            pb.PushLayout(390, 844, 3.0f, pin, mobile::Orientation::Portrait);
+            pb.PushTouch(0xD, TouchPhase::Began, 100, 200);
+            int pmx = 0, pmy = 0;
+            CHECK(pb.MouseState(&pmx, &pmy) != 0 && pmx == 100 && pmy == 200);
+            auto pev = Drain(pb);
+            CHECK(Find(pev, ET::WindowResized) && Find(pev, ET::WindowResized)->width == 390 && Count(pev, ET::FingerDown) == 1);
+            pb.PushKeyboard(291.0f); CHECK(UICanvas::KeyboardHeight() == 291.0f);   // points, as the app's OkayUI measures
+            pb.PushKeyboard(0.0f); CHECK(UICanvas::KeyboardHeight() == 0.0f);
+            // the app's text path: a field took the keyboard (StartTextInput from the frame loop), then UIKeyInput's insertText:
+            // and deleteBackward reach the queue as TextInput and Backspace
+            pb.StartTextInput(); pb.PushText("abc"); pb.PushBackspace();
+            pev = Drain(pb);
+            CHECK(Count(pev, ET::TextInput) == 1 && Find(pev, ET::TextInput)->text == "abc" && Find(pev, ET::KeyDown) && Find(pev, ET::KeyDown)->key == platform::Key::Backspace);
+            pb.StopTextInput(); pb.PushText("x"); CHECK(Drain(pb).empty());
+        }
+        // The run loop pump (app/IosMain.mm): PollEvent runs it when the queue is empty, DelayMs runs it for the wait, never
+        // inside itself; what the pump pushes (a touch, a lifecycle callback) is returned by the same PollEvent.
+        {
+            static IosBackend* s_b = nullptr;
+            static double s_last = -1.0;
+            static int s_innerPumps = -1;
+            s_b = &b;
+            b.SetPump([](double secs) {
+                s_last = secs;
+                const int before = s_b->PumpCalls();
+                platform::Event inner;
+                (void)s_b->PollEvent(inner);   // a UIKit callback that polls: the pump does not run inside itself
+                s_innerPumps = s_b->PumpCalls() - before;
+                s_b->PushKey((int)platform::Key::Q, true);
+            });
+            platform::Event pe;
+            CHECK(b.PollEvent(pe) && pe.type == ET::KeyDown && pe.key == platform::Key::Q && s_last == 0.0 && b.PumpCalls() == 1);
+            CHECK(s_innerPumps == 0);
+            b.PushKey((int)platform::Key::Q, false);
+            b.DelayMs(250); CHECK(s_last == 0.25 && b.PumpCalls() == 2);
+            Drain(b);
+            b.SetPump(nullptr);
+            const int calls = b.PumpCalls();
+            CHECK(!b.PollEvent(pe) && b.PumpCalls() == calls);
+        }
         b.PushKey(9999, true);   // out of range: ignored
         // Paths, clipboard, locales, audio
         CHECK(b.BasePath() == host.resources + "/");
@@ -459,12 +534,143 @@ int main() {
         CHECK(mobile::ShareText("my score: 10", "OkaySpace") && host.shared == "my score: 10" && host.sharedSubject == "OkaySpace");
         CHECK(!mobile::ShareText(""));
         CHECK(mobile::ShowKeyboard() && host.keyboard && mobile::HideKeyboard() && !host.keyboard);
+        // the keyboard's kind reaches the view controller before it becomes the first responder (secure entry for a password,
+        // the email keyboard), and again for a field of another kind while it is up
+        host.kinds.clear();
+        CHECK(mobile::ShowKeyboard(mobile::KeyboardKind::Email) && host.keyboard && host.kinds.size() == 1 && host.kinds[0] == mobile::KeyboardKind::Email);
+        CHECK(mobile::ShowKeyboard(mobile::KeyboardKind::Password) && host.keyboard && host.kinds.size() == 2 && host.kinds[1] == mobile::KeyboardKind::Password);
+        CHECK(mobile::HideKeyboard() && !host.keyboard && host.kinds.size() == 2);
+        CHECK(mobile::ShowKeyboard() && host.kinds.back() == mobile::KeyboardKind::Text && mobile::HideKeyboard());
         mobile::SetServices(nullptr);
         platform::DisplayInfo di; CHECK(b.DisplayAt(0, di) && di.w == 2532 && !b.DisplayAt(1, di));
         b.PushLifecycle(UiEvent::WillTerminate);
         ev = Drain(b);
         CHECK(Count(ev, ET::AppTerminating) == 1 && Count(ev, ET::Quit) == 1);
         std::error_code ec; std::filesystem::remove_all(tmp, ec);
+    }
+
+    // ---- The .app and the .ipa (IosPackage.hpp, what okay-ipa writes) ------------------------------------------------------
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp = fs::temp_directory_path() / ("okay_ios_pack_" + std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(tmp / "game" / "sub");
+        auto put = [](const fs::path& p, const std::string& t) { std::ofstream o(p, std::ios::binary); o << t; };
+        put(tmp / "OkaySpacePlayer", "\xcf\xfa\xed\xfe fake Mach-O");
+        put(tmp / "game" / "game.okayscene", "scene");
+        put(tmp / "game" / "game.okayconfig", "config");
+        put(tmp / "game" / "sub" / "a.txt", "a");
+
+        PackRequest r;
+        r.settings.ios.bundleId = kTestBundleId;
+        r.settings.ios.deploymentTarget = kPlayerMinOs;
+        r.app.displayName = "OkaySpace Test";
+        r.app.executable = "OkaySpacePlayer";
+        CHECK(CheckRequest(r).size() == 2);   // no executable, no game folder
+        r.executablePath = (tmp / "OkaySpacePlayer").string();
+        r.gameDir = (tmp / "game").string();
+        CHECK(CheckRequest(r).empty());
+        PackRequest bad = r; bad.settings.ios.bundleId = "nodot"; bad.gameDir = tmp.string();
+        CHECK(CheckRequest(bad).size() == 2);   // the bundle id, and a folder with no game.okayscene
+
+        // The plist of a bundle packed without Xcode: icon files, the platform, both device families, the system launch screen.
+        const std::string plist = MakeInfoPlist(r.settings, BundlePlistApp(r));
+        CHECK(Has(plist, "<key>CFBundleIcons</key>") && Has(plist, "<key>CFBundleIcons~ipad</key>") && Has(plist, "<string>AppIcon60x60</string>"));
+        CHECK(Has(plist, "<key>CFBundleSupportedPlatforms</key>\n\t<array>\n\t\t<string>iPhoneOS</string>"));
+        CHECK(Has(plist, "<key>UIDeviceFamily</key>\n\t<array>\n\t\t<integer>1</integer>\n\t\t<integer>2</integer>"));
+        CHECK(Has(plist, "<key>UILaunchScreen</key>\n\t<dict/>") && !Has(plist, "LaunchBackground"));
+        CHECK(Has(plist, "<key>MinimumOSVersion</key>\n\t<string>17.0</string>") && Has(plist, "<string>com.okayspace.testgame</string>"));
+        CHECK(Has(plist, "<key>CFBundleExecutable</key>\n\t<string>OkaySpacePlayer</string>"));
+        PackRequest sim = r; sim.simulator = true; sim.app.ipad = false;
+        const std::string simPlist = MakeInfoPlist(sim.settings, BundlePlistApp(sim));
+        CHECK(Has(simPlist, "<string>iPhoneSimulator</string>") && !Has(simPlist, "CFBundleIcons~ipad") && !Has(simPlist, "<integer>2</integer>"));
+        // The default plist (an Xcode build with an asset catalog) still names the launch colour and has no icon list.
+        const std::string xcode = MakeInfoPlist(r.settings, r.app);
+        CHECK(Has(xcode, "<string>LaunchBackground</string>") && !Has(xcode, "CFBundleIcons") && !Has(xcode, "CFBundleSupportedPlatforms"));
+
+        // The plan: plist, PkgInfo, the executable (runnable), the icons, the game's files sorted under game/.
+        const std::vector<BundleFile> files = PlanBundle(r);
+        CHECK(files.size() == 3 + AppIcons().size() + 3);
+        CHECK(files[0].path == "Info.plist" && files[1].path == "PkgInfo" && files[1].data == "APPL????");
+        CHECK(files[2].path == "OkaySpacePlayer" && files[2].mode == 0755 && files[2].source == r.executablePath);
+        CHECK(files[3].path == "AppIcon60x60@2x.png" && files[3].data.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+        const std::size_t g = 3 + AppIcons().size();
+        CHECK(files[g].path == "game/game.okayconfig" && files[g + 1].path == "game/game.okayscene" && files[g + 2].path == "game/sub/a.txt");
+        CHECK(files[g + 2].mode == 0644);
+        // The OkaySpace app (okay-ios-app) ships no game: no game folder is needed or allowed, and nothing goes under game/.
+        PackRequest noGame = r; noGame.noGame = true; noGame.gameDir.clear(); noGame.settings.ios.bundleId = "com.okayspace.app"; noGame.app.executable = "OkaySpace";
+        CHECK(CheckRequest(noGame).empty());
+        CHECK(PlanBundle(noGame).size() == 3 + AppIcons().size() && PlanBundle(noGame)[2].path == "OkaySpace");
+        PackRequest both = noGame; both.gameDir = r.gameDir;
+        CHECK(CheckRequest(both).size() == 1);
+        // The OkaySpace app's icons are the app logo (shared/AppIcon.hpp AppIconRgba), drawn at every size Apple asks for, opaque
+        // RGB PNGs (colour type 2: no alpha channel), named in the plist; its launch screen follows the dark interface style.
+        {
+            const std::vector<BundleFile> appFiles = PlanBundle(noGame);
+            const int sizes[] = {120, 152, 167, 180, 1024};
+            for (int px : sizes) {
+                const BundleFile* f = nullptr;
+                for (const BundleFile& b : appFiles) for (const AppIcon& ic : AppIcons()) if (ic.px == px && b.path == ic.file) f = &b;
+                CHECK(f != nullptr);
+                if (!f) continue;
+                CHECK(f->source.empty() && f->data.size() > 33 && f->data.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+                const unsigned char* h = (const unsigned char*)f->data.data();
+                const int w = (h[16] << 24) | (h[17] << 16) | (h[18] << 8) | h[19], ht = (h[20] << 24) | (h[21] << 16) | (h[22] << 8) | h[23];
+                CHECK(w == px && ht == px && h[25] == 2);   // the asked size, RGB with no alpha
+                DecodedImage img;
+                CHECK(DecodeImage(h, f->data.size(), img) && img.width == px && img.height == px);
+                if (img.width != px) continue;
+                // Not the plain colour: the corner is the navy tile, the planet's middle is sky blue.
+                const std::uint8_t* corner = &img.rgba[0];
+                const std::uint8_t* mid = &img.rgba[(((std::size_t)px * 33 / 64) * (std::size_t)px + (std::size_t)px * 27 / 64) * 4u];
+                CHECK(corner[2] > corner[0] && corner[2] < 90 && corner[3] == 255);
+                CHECK(mid[2] > 200 && mid[1] > 160 && mid[0] < mid[2]);
+                CHECK(img.rgba == AppIconRgba(px, true));   // the PNG holds exactly the drawing
+                if (px == 1024)
+                    if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) {   // a picture for a person (never committed)
+                        std::ofstream o(fs::path(shots) / "ios_app_icon_1024.png", std::ios::binary);
+                        o.write(f->data.data(), (std::streamsize)f->data.size());
+                    }
+            }
+            const std::string appPlist = MakeInfoPlist(noGame.settings, BundlePlistApp(noGame));
+            CHECK(Has(appPlist, "<key>CFBundleIconFiles</key>") && Has(appPlist, "<string>AppIcon60x60</string>"));
+            CHECK(Has(appPlist, "<string>AppIcon76x76</string>") && Has(appPlist, "<string>AppIcon83.5x83.5</string>"));
+            CHECK(Has(appPlist, "<key>UIUserInterfaceStyle</key>\n\t<string>Dark</string>"));
+            CHECK(!Has(plist, "UIUserInterfaceStyle"));   // a game keeps the system's light or dark choice
+            // A game keeps its own icon: the developer's picture for every size, or the plain colour when it gave none.
+            PackRequest own = r; own.iconPng = (tmp / "game" / "game.okayconfig").string();
+            int ownIcons = 0;
+            for (const BundleFile& b : PlanBundle(own)) if (b.path.compare(0, 7, "AppIcon") == 0) { ++ownIcons; CHECK(b.source == own.iconPng && b.data.empty()); }
+            CHECK(ownIcons == (int)AppIcons().size() && AppIcons().size() == 5);
+            for (const BundleFile& b : files)
+                for (const AppIcon& ic : AppIcons())
+                    if (b.path == ic.file) CHECK(b.data == PlainIconPng(ic.px, r.iconColor));
+        }
+        // A plain icon: an opaque RGB PNG of the asked size (IHDR width / height big-endian at bytes 16..23, colour type 2).
+        const std::string icon = PlainIconPng(120, "#336699");
+        CHECK(icon.size() > 33 && (unsigned char)icon[18] == 0 && (unsigned char)icon[19] == 120 && (unsigned char)icon[23] == 120 && icon[25] == 2);
+
+        // The .ipa: Payload/<Name>.app/..., the executable 0755 (kept by unzip), everything else 0644.
+        const std::string ipa = (tmp / "Test.ipa").string();
+        std::string err;
+        CHECK(WriteIpa(files, r.app, ipa, err));
+        std::vector<buildpipe::ZipEntry> zl;
+        CHECK(buildpipe::ReadZipDirectory(ipa, zl, &err) && zl.size() == files.size());
+        CHECK(zl[0].name == "Payload/OkaySpacePlayer.app/Info.plist" && zl[0].unixMode == 0644);
+        CHECK(zl[2].name == "Payload/OkaySpacePlayer.app/OkaySpacePlayer" && zl[2].unixMode == 0755);
+        CHECK(zl.back().name == "Payload/OkaySpacePlayer.app/game/sub/a.txt");
+        // The engine's other zips keep writing no Unix mode.
+        CHECK(buildpipe::WriteZipEntries((tmp / "plain.zip").string(), {{"a.txt", "a", ""}}, false, nullptr, &err));
+        CHECK(buildpipe::ReadZipDirectory((tmp / "plain.zip").string(), zl, &err) && zl.size() == 1 && zl[0].unixMode == 0);
+
+        // The .app as a folder.
+        const fs::path app = tmp / "out" / AppFolderName(r.app);
+        CHECK(WriteBundleFolder(files, app.string(), err));
+        CHECK(fs::is_regular_file(app / "Info.plist") && fs::is_regular_file(app / "game" / "sub" / "a.txt"));
+#if !defined(_WIN32)   // Windows has no Unix permissions on disk (the .ipa above carries them)
+        CHECK((fs::status(app / "OkaySpacePlayer").permissions() & fs::perms::owner_exec) != fs::perms::none);
+        CHECK((fs::status(app / "PkgInfo").permissions() & fs::perms::owner_exec) == fs::perms::none);
+#endif
+        std::error_code ec; fs::remove_all(tmp, ec);
     }
 
     TEST_MAIN_RESULT();

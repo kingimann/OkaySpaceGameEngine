@@ -115,6 +115,17 @@ std::vector<std::string> FindClaudeCode();
 ClaudeCodeStatus CheckClaudeCode();
 /// Runs `claude -p` for the agent through okay's process starter, without the person's API key in its environment.
 std::unique_ptr<okay::automation::AgentProcess> MakeClaudeCodeProcess();
+/// How a program finds and starts Claude Code. The editor model (okay_editor_core) starts no programs, so these are empty
+/// there; AutomationClaudeCode.cpp fills them in when a program links it (the editor, the okay program), and then every
+/// EditorAgent made afterwards uses them. A host without it (the mobile app) has the API-key backend only.
+struct ClaudeCodeBackend {
+    std::function<ClaudeCodeStatus()> check;
+    std::function<std::unique_ptr<okay::automation::AgentProcess>()> make;
+};
+inline ClaudeCodeBackend& DefaultClaudeCodeBackend() { static ClaudeCodeBackend b; return b; }
+/// More automation commands a program adds after the editor's own (the editor: the okay command line's, when it has the
+/// Command Line panel). EnsureEditorCommands hands it to okay::automation::AddProvider as "cli". Null: none.
+inline void (*&MoreEditorCommands())(okay::automation::Registry&) { static void (*fn)(okay::automation::Registry&) = nullptr; return fn; }
 
 /// The editor's AI agent (the AI Agent tab of the Connect to Claude window, AutomationPanel.cpp, draws it): one run at a
 /// time on the editor's own state, so its steps land in the editor's Undo history. ImGui-free.
@@ -128,8 +139,8 @@ struct EditorAgent {
     std::function<std::string(std::string*)> findKey = [](std::string* src) { return okay::automation::AgentApiKey(src); };
     /// The Claude Code backend: how it is found and started (tests replace them), what was found, the steps held for
     /// approval (the link's sessions ask it), and the okay program Claude Code starts to reach this editor.
-    std::function<ClaudeCodeStatus()> checkClaudeCode = &CheckClaudeCode;
-    std::function<std::unique_ptr<okay::automation::AgentProcess>()> makeProcess = &MakeClaudeCodeProcess;
+    std::function<ClaudeCodeStatus()> checkClaudeCode = DefaultClaudeCodeBackend().check;
+    std::function<std::unique_ptr<okay::automation::AgentProcess>()> makeProcess = DefaultClaudeCodeBackend().make;
     ClaudeCodeStatus claude;
     bool claudeChecked = false;
     okay::automation::ApprovalGate gate;

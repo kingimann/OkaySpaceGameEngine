@@ -15,6 +15,7 @@
 - (void)stopFrames;
 - (void)setPreferredFps:(int)fps;
 - (BOOL)showKeyboard:(BOOL)show;
+- (void)setKeyboardKind:(int)kind;   // okay::mobile::KeyboardKind: the UITextInputTraits the keyboard is shown with
 @end
 
 namespace okay::ios::apple {
@@ -60,5 +61,9 @@ void InstallNotificationDelegate();
 bool PostNotification(const mobile::Notification& n, int delaySeconds);
 bool CancelNotification(const std::string& id);
 bool OpenUrl(const std::string& url);
+/// The system photo picker (PHPickerViewController, one image; no Photos permission is needed for it). The picked photo is
+/// written as a JPEG (quality 0.8, its long side at most 2048 points) into the app's temporary folder and handed to
+/// mobile::PostPickedPhoto on the main thread ("" when the person cancelled or it could not be read).
+bool PickPhoto(UIViewController* from);
 
 } // namespace okay::ios::apple

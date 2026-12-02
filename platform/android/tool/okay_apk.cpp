@@ -40,6 +40,8 @@ int Usage() {
         "  --orientation landscape|portrait|sensorLandscape|sensorPortrait|any --permission NAME (repeat)\n"
         "  --abi arm64-v8a|x86_64 (repeat) --lib ABI=PATH (a prebuilt libokayplayer.so) --engine DIR (compile it from an engine checkout)\n"
         "  --icon PNG --debuggable --cmake PATH --java PATH --keytool PATH\n"
+        "  --no-game (an app that ships no game, the OkaySpace app: the export's assets/ may be empty; with no --icon its icon is\n"
+        "    the OkaySpace planet at every density, and <out>-store-icon-512.png is written for the store listing)\n"
         "  --release --keystore FILE --alias NAME [--store-pass-env VAR] [--key-pass-env VAR]\n"
         "    (release passwords are read from those environment variables, OKAY_ANDROID_KEYSTORE_PASSWORD and OKAY_ANDROID_KEY_PASSWORD by default)\n");
     return 2;
@@ -132,6 +134,7 @@ int main(int argc, char** argv) {
         else if (k == "--engine") r.engineSource = val();
         else if (k == "--icon") r.iconPng = val();
         else if (k == "--debuggable") r.app.debuggable = true;
+        else if (k == "--no-game") r.noGame = true;
         else if (k == "--debug") debug = true;
         else if (k == "--cmake") r.cmake = val();
         else if (k == "--java") r.sdk.java = val();

@@ -25,6 +25,7 @@ struct TestSession {
     long long   created = 0, expires = 0;   ///< unix seconds
     bool        revoked = false;
     std::string ownerName;     ///< filled by Join
+    std::string ownerId;       ///< the sharing account's id (List; for report and block)
 };
 
 struct TestFile {
@@ -83,7 +84,7 @@ public:
     }
     /// The sessions I can see (mine, and those I was invited to or joined), newest first.
     std::vector<TestSession> List(bool* reached = nullptr) {
-        const auto r = db_.From("test_sessions").Select("id,project_id,revision,title,code,access,created_at,expires_at,revoked_at")
+        const auto r = db_.From("test_sessions").Select("id,owner,project_id,revision,title,code,access,created_at,expires_at,revoked_at")
                            .Order("created_at", true).Get();
         if (reached) *reached = r.ok;
         return r.ok ? ParseSessions(r.body) : std::vector<TestSession>();
@@ -121,6 +122,25 @@ public:
             if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) o += c;
         }
         return o;
+    }
+    /// The link that opens a code in the app: "okay://play?code=ABCD2345" (pure).
+    static std::string Link(const std::string& code) { return "okay://play?code=" + NormalizeCode(code); }
+    /// The code in what a person typed or tapped: a code ("abcd-2345"), or a link ("okay://play?code=ABCD2345", also with
+    /// other parameters around it). "" when there is no 8-character code in it (pure).
+    static std::string CodeFromText(const std::string& text) {
+        std::string t = okay::str::Trim(text);
+        if (t.rfind("okay://play", 0) == 0) {
+            const std::size_t q = t.find("code=");
+            if (q == std::string::npos) return {};
+            std::size_t end = t.find('&', q);
+            t = t.substr(q + 5, end == std::string::npos ? std::string::npos : end - q - 5);
+        } else if (t.find("://") != std::string::npos) {
+            return {};
+        }
+        const std::string c = NormalizeCode(t);
+        if (c.size() != 8) return {};
+        for (char ch : c) if (ch == '0' || ch == '1' || ch == 'I' || ch == 'O') return {};   // never in a code
+        return c;
     }
     /// Join with a code. id 0 with *err when the code is wrong, expired, revoked or not for me (the server gives one answer
     /// for all of them, so a code cannot be probed).
@@ -165,8 +185,10 @@ public:
     }
     /// Download the snapshot into `dest` (made if missing). Every file is checked against its SHA-256 before it is written,
     /// and no path may leave `dest`. `progress(done, total)` after each file. False with *err at the first failure.
+    /// Program files (okay::projectsync::IsNativeCode, by name or first bytes) are never written: they are left out and named
+    /// in `skipped` (optional).
     bool Download(long long sessionId, const std::string& dest, std::string* err = nullptr,
-                  const std::function<void(std::size_t, std::size_t)>& progress = {}) {
+                  const std::function<void(std::size_t, std::size_t)>& progress = {}, std::vector<std::string>* skipped = nullptr) {
         bool reached = false;
         const std::vector<TestFile> files = Files(sessionId, &reached);
         if (!reached) { if (err) *err = "Couldn't read the test's file list."; return false; }
@@ -174,9 +196,19 @@ public:
         const std::filesystem::path root = std::filesystem::u8path(dest);
         for (std::size_t i = 0; i < files.size(); ++i) {
             std::string bytes, why;
+            if (okay::projectsync::IsNativeCode(files[i].path)) {
+                if (skipped) skipped->push_back(files[i].path);
+                if (progress) progress(i + 1, files.size());
+                continue;
+            }
             if (!okay::projectsync::FetchVerified(st_, files[i].objectPath, files[i].sha256, bytes, &why)) {
                 if (err) *err = files[i].path + ": " + why;
                 return false;
+            }
+            if (okay::projectsync::IsNativeCode(files[i].path, bytes.substr(0, 64))) {
+                if (skipped) skipped->push_back(files[i].path);
+                if (progress) progress(i + 1, files.size());
+                continue;
             }
             if (!okay::projectsync::WriteInside(root, files[i].path, bytes)) { if (err) *err = files[i].path + ": could not be written"; return false; }
             if (progress) progress(i + 1, files.size());
@@ -218,6 +250,7 @@ public:
             s.expires = okay::account::detail::ParseIsoUtc(Str(row, "expires_at"));
             const auto* rk = row.Get("revoked_at");
             s.revoked = rk && !rk->IsNull();
+            s.ownerId = Str(row, "owner");
             out.push_back(s);
         }
         return out;

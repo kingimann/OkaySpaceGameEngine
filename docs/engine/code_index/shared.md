@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 83 headers, 1128 names.
+Back to the [code index](../code_index.md). 87 headers, 1152 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -10,7 +10,10 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 ## `shared/AppIcon.hpp`
 
-- `SetAppIcon` function, line 13: A self-contained placeholder app logo, drawn procedurally so it needs no
+- `AppIconRgba` function, line 23: The icon as 'n' x 'n' RGBA8 pixels (bytes R, G, B, A). 'opaque' (a phone's home screen: iOS wants no transparency and rounds
+- `AppLaunchRgba` function, line 91: The phone app's launch screen as 'w' x 'h' RGBA8 pixels: the app's page colour (23, 23, 26, OkayUI's default design) with
+- `AppIconPng` function, line 113: The icon as PNG file bytes (the engine's PNG writer), for the phone packers (platform/ios/IosPackage.hpp,
+- `SetAppIcon` function, line 126: The icon as the window icon of every OkaySpace program (64 px, rounded corners).
 
 ## `shared/AppRestart.hpp`
 
@@ -66,6 +69,13 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 ## `shared/BrowserPluginCommands.hpp`
 
 - `OwnerOf` function, line 15
+
+## `shared/ChatEmoji.hpp`
+
+- `ReactionDef` struct, line 15: The quick-reaction palette (Messenger/Telegram-style): a short key stored in
+- `ReactionEmojiId` function, line 21: The drawing of a reaction key (the heart for a key it does not know).
+- `DrawEmoji` function, line 24: Emoji 'id' (0 smile, 1 grin, 2 sad, 3 heart, 4 fire, 5 star, 6 laugh, 7 wow, 8 cool, 9 thumbs up, kEmojiUnknown a tile)
+- `DrawHeart` function, line 26: A heart centred at 'c' with lobe radius about 'r', in any colour (a like toggle).
 
 ## `shared/ChatSeen.hpp`
 
@@ -223,9 +233,10 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 - `CoverCandidates` function, line 18: The places a game's cover image may be, in order: <stem>.png / .jpg beside the scene, cover.png / .jpg / .jpeg there,
 - `LoadRgbaFile` function, line 21: An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most 'maxSide' (0 = as is,
-- `LoadCoverTexture` function, line 24: A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
-- `NameColor` function, line 26: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
-- `DrawCoverFill` function, line 28: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
+- `LoadImageTexture` function, line 24: An image file (PNG, JPEG and the rest okay::DecodeImageFile reads) as a texture of 'painter', at most 'maxSide' pixels on
+- `LoadCoverTexture` function, line 27: A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
+- `NameColor` function, line 29: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
+- `DrawCoverFill` function, line 31: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
 
 ## `shared/CrashContext.hpp`
 
@@ -649,39 +660,40 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 ## `shared/HierarchyPanelModel.hpp`
 
-- `HierCol` function, line 32: A colour packed as the draw lists of both toolkits take it: 0xAABBGGRR (bytes R, G, B, A in memory).
-- `HierIcon` enum, line 39: The small drawn type icon at the start of a row. The host picks it from the object's components in this order (the first match
-- `HierBadge` enum, line 46: The coloured letters at a row's right edge (what is attached).
-- `HierPrefabMark` enum, line 51: The prefab mark on the icon's corner.
-- `HierRow` struct, line 54: One line of the list.
-- `HierDropWhere` enum, line 81: Where a dragged row lands on another row: in its top 30% above it, in its bottom 30% below it, in between inside it (as its
-- `HierDropZone` function, line 84: The zone of a row under the pointer, 't' = how far down the row (0 top, 1 bottom).
-- `PanelMenuKind` enum, line 88: A menu as data (the editor's menu lists, editor/MenuBarModel.hpp, converted by the host; its host-drawn parts are recorded into
-- `PanelMenuEntry` struct, line 89
-- `HierMenuKind` enum, line 98: Which menu is open.
-- `HierOptionsMenu` function, line 101: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
-- `HierarchyModel` struct, line 110
-- `HierarchyState` struct, line 134: What the panel keeps between frames (owned by the host, one per panel).
-- `HierarchyIntent` struct, line 148
-- `HierTail` function, line 174: After the name: the child count of a parent and an "(off)" marker.
-- `HierHeaderLabel` function, line 181: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
-- `HierSceneTitle` function, line 187: The strip above the list: the scene's name and the unsaved marker.
-- `HierSearchFooter` function, line 192: The line under the search results.
-- `HierWrapWords` function, line 206: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
-- `HierEyeTip` function, line 223
-- `HierLockTip` function, line 226
-- `HierDragLabel` function, line 232: The text that follows the pointer while rows are dragged.
-- `HierEllipsize` function, line 240: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
-- `HierRange` function, line 254: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
-- `HierClipRange` struct, line 269: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
-- `HierVisibleRange` function, line 273
-- `HierRevealScroll` function, line 289: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
-- `HierDrawIcon` function, line 307: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 444: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierDrawBadges` function, line 463: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
-- `HierDrawEye` function, line 486: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 496: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 507: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierCol` function, line 34: A colour packed as the draw lists of both toolkits take it: 0xAABBGGRR (bytes R, G, B, A in memory).
+- `HierIcon` enum, line 41: The small drawn type icon at the start of a row. The host picks it from the object's components in this order (the first match
+- `HierBadge` enum, line 57: The coloured letters at a row's right edge (what is attached).
+- `HierPrefabMark` enum, line 62: The prefab mark on the icon's corner.
+- `HierRow` struct, line 65: One line of the list.
+- `HierDropWhere` enum, line 92: Where a dragged row lands on another row: in its top 30% above it, in its bottom 30% below it, in between inside it (as its
+- `HierDropZone` function, line 95: The zone of a row under the pointer, 't' = how far down the row (0 top, 1 bottom).
+- `PanelMenuKind` enum, line 99: A menu as data (the editor's menu lists, editor/MenuBarModel.hpp, converted by the host; its host-drawn parts are recorded into
+- `PanelMenuEntry` struct, line 100
+- `HierMenuKind` enum, line 109: Which menu is open.
+- `HierOptionsMenu` function, line 112: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
+- `HierarchyModel` struct, line 121
+- `HierarchyState` struct, line 145: What the panel keeps between frames (owned by the host, one per panel).
+- `HierarchyIntent` struct, line 159
+- `HierTail` function, line 185: After the name: the child count of a parent and an "(off)" marker.
+- `HierHeaderLabel` function, line 192: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
+- `HierSceneTitle` function, line 198: The strip above the list: the scene's name and the unsaved marker.
+- `HierSearchFooter` function, line 203: The line under the search results.
+- `HierWrapWords` function, line 217: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
+- `HierEyeTip` function, line 234
+- `HierLockTip` function, line 237
+- `HierDragLabel` function, line 243: The text that follows the pointer while rows are dragged.
+- `HierEllipsize` function, line 251: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
+- `HierRange` function, line 265: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
+- `HierClipRange` struct, line 280: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
+- `HierVisibleRange` function, line 284
+- `HierRevealScroll` function, line 300: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
+- `HierDrawAppIcon` function, line 319: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
+- `HierDrawIcon` function, line 559: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 700: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierDrawBadges` function, line 719: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
+- `HierDrawEye` function, line 742: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 752: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 763: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 
@@ -891,29 +903,34 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 ## `shared/OkayUIFrameLoop.hpp`
 
-- `FrameLoop` class, line 43
-- `ProgramHooks` struct, line 77: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 85
-- `AppHooks` function, line 93: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 100: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `FrameLoop` class, line 46
+- `ProgramHooks` struct, line 108: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
+- `ProgramDesc` struct, line 116
+- `AppHooks` function, line 124: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 131: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
 - `HostKeys` enum, line 24: Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
-- `InputCollector` class, line 27: Collects what OkayUI needs from okay::platform events between two frames.
-- `Region` class, line 224: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
-- `HostedInputWanted` function, line 279: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
-- `HostedKeys` function, line 290: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
-- `WantsKeyboard` function, line 297: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
-- `KeyIdOf` function, line 321: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
-- `EventCollector` class, line 348: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
-- `Host` class, line 449: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
+- `FingerCollector` class, line 31: The fingers on a touch screen between two frames, for OkayUI::Input::touches: the one finger table both collectors below use
+- `InputCollector` class, line 80: Collects what OkayUI needs from okay::platform events between two frames.
+- `Region` class, line 290: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
+- `HostedInputWanted` function, line 345: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
+- `HostedKeys` function, line 356: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
+- `WantsKeyboard` function, line 363: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
+- `KeyIdOf` function, line 390: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
+- `EventCollector` class, line 417: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
+- `Host` class, line 514: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
 
 ## `shared/OkayUIImGuiMap.hpp`
 
 - `WindowFlags` function, line 12: ImGuiWindowFlags_* to OkayUI window flags. Flags OkayUI has no equivalent for (NoScrollWithMouse, MenuBar, HorizontalScrollbar,
 - `Col` function, line 28: ImGuiCol_* to OkayUI::Col; -1 for a colour slot OkayUI does not have.
 - `StyleVar` function, line 85: ImGuiStyleVar_* to OkayUI::StyleVar; -1 for one OkayUI has no slot for.
+
+## `shared/OkayUIPen.hpp`
+
+- `OkayUIPen` struct, line 12
 
 ## `shared/OkfDecode.hpp`
 
@@ -1034,6 +1051,11 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 - `ListMonitors` function, line 12: Every connected monitor of 'b' (the default backend when null) and the video modes it lists. Empty when the
 - `Apply` function, line 16: Put 'want' on a window: windowed size, borderless desktop fullscreen, or exclusive fullscreen at a listed mode on the
 
+## `shared/ProfileColours.hpp`
+
+- `Colour` struct, line 9
+- `At` function, line 29: The colour for a saved index (anything out of range is the default, as the launcher's clamp has it).
+
 ## `shared/ProgramLink.hpp`
 
 - `Program` enum, line 35
@@ -1059,61 +1081,62 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 
 ## `shared/ProjectCreate.hpp`
 
-- `StandardFolders` function, line 33: The folders a new project starts with inside Assets (the Project panel's "Create >
-- `SettingsFileName` function, line 39: The project settings file's name (in <project>/ProjectSettings, or at the top of an older project).
-- `AssetsDir` function, line 60
-- `SettingsDir` function, line 61
-- `LibraryDir` function, line 62
-- `LogsDir` function, line 63
-- `TempDir` function, line 64
-- `BuildsDir` function, line 65
-- `ScenesDir` function, line 66
-- `SettingsFile` function, line 74: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
-- `FirstScenePath` function, line 85: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
-- `SaveTarget` enum, line 89
-- `CheckSaveTarget` function, line 96: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
-- `InsideCopyPath` function, line 105: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
-- `DefaultBuildDir` function, line 115: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
-- `ResolveInProject` function, line 118: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
-- `LogFile` function, line 127: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
-- `NameCheck` struct, line 143
-- `Utf8Length` function, line 149
-- `IsReservedDeviceName` function, line 155
-- `CheckName` function, line 166: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
-- `SanitizeName` function, line 194: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
-- `TemplateInfo` struct, line 214: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
-- `Templates` function, line 216
-- `TemplateGroups` function, line 239: Group names; index 0 is "All".
-- `FindTemplate` function, line 244: The template called 'title', or null.
-- `Absolute` function, line 251
-- `NearestExisting` function, line 258: The nearest folder at or above 'p' that exists ("" when none does).
-- `CanWriteIn` function, line 271: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
-- `CheckLocation` function, line 286: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
-- `LooksUsed` function, line 311: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
-- `Plan` struct, line 323
-- `Made` struct, line 366: What a creation step made, so a failure can take back exactly that and nothing else.
-- `MakeDirs` function, line 372: Make 'dir' and any missing parents, recording each one that did not exist before.
-- `Undo` function, line 392: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
-- `MakeSkeleton` function, line 403: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
-- `IsEmptyShell` function, line 416: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
-- `RemoveEmptyShell` function, line 427: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
-- `WriteTextAtomic` function, line 440: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
-- `ReadText` function, line 479: Read a whole file; false if it can't be opened.
-- `SettingsPath` function, line 488: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
-- `HasSettingsFile` function, line 492: True when the project in 'root' has a project.okayproj (in either place).
-- `IsStarterTemplate` function, line 502: True for the few templates the Create page shows before "All templates" is opened.
-- `TemplateFeatureLines` function, line 505: Three short, true points about a template, shown on its card when it is selected.
-- `CheckProjectVersion` function, line 532: A project version the editor can store in project.okayproj (its field holds 31 characters).
-- `WizardMove` enum, line 553: The New Project popup. It is a three-step wizard (template, details, review). Creating is
-- `NewProjectWizard` struct, line 555
-- `WizardCanAdvance` function, line 565
-- `WizardOpen` function, line 572
-- `WizardOpenOnTemplate` function, line 584: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
-- `WizardClose` function, line 592
-- `WizardNext` function, line 599
-- `WizardBack` function, line 606
-- `WizardBeginCreate` function, line 612
-- `ApplyWizardInput` function, line 621: Enter moves forward when the step is valid (and starts creation on the review step).
+- `StandardFolders` function, line 34: The folders a new project starts with inside Assets (the Project panel's "Create >
+- `SettingsFileName` function, line 40: The project settings file's name (in <project>/ProjectSettings, or at the top of an older project).
+- `AssetsDir` function, line 61
+- `SettingsDir` function, line 62
+- `LibraryDir` function, line 63
+- `LogsDir` function, line 64
+- `TempDir` function, line 65
+- `BuildsDir` function, line 66
+- `ScenesDir` function, line 67
+- `SettingsFile` function, line 75: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
+- `FirstScenePath` function, line 86: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
+- `SaveTarget` enum, line 90
+- `CheckSaveTarget` function, line 97: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
+- `InsideCopyPath` function, line 106: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
+- `DefaultBuildDir` function, line 116: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
+- `ResolveInProject` function, line 119: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
+- `LogFile` function, line 128: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
+- `NameCheck` struct, line 144
+- `Utf8Length` function, line 150
+- `IsReservedDeviceName` function, line 156
+- `CheckName` function, line 167: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
+- `SanitizeName` function, line 195: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
+- `TemplateInfo` struct, line 215: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
+- `Templates` function, line 217
+- `TemplateGroups` function, line 240: Group names; index 0 is "All".
+- `FindTemplate` function, line 245: The template called 'title', or null.
+- `Absolute` function, line 252
+- `NearestExisting` function, line 259: The nearest folder at or above 'p' that exists ("" when none does).
+- `CanWriteIn` function, line 272: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
+- `CheckLocation` function, line 287: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
+- `LooksUsed` function, line 312: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
+- `Plan` struct, line 324
+- `Made` struct, line 367: What a creation step made, so a failure can take back exactly that and nothing else.
+- `MakeDirs` function, line 373: Make 'dir' and any missing parents, recording each one that did not exist before.
+- `Undo` function, line 393: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
+- `MakeSkeleton` function, line 404: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
+- `IsEmptyShell` function, line 417: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
+- `RemoveEmptyShell` function, line 428: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
+- `WriteTextAtomic` function, line 441: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
+- `ReadText` function, line 480: Read a whole file; false if it can't be opened.
+- `SettingsPath` function, line 489: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
+- `HasSettingsFile` function, line 493: True when the project in 'root' has a project.okayproj (in either place).
+- `MainScene` function, line 501: The scene a project starts on: the first ticked scene of the Scene Manager's list (scene_build.txt, "1/Assets/Level.okayscene"),
+- `IsStarterTemplate` function, line 520: True for the few templates the Create page shows before "All templates" is opened.
+- `TemplateFeatureLines` function, line 523: Three short, true points about a template, shown on its card when it is selected.
+- `CheckProjectVersion` function, line 550: A project version the editor can store in project.okayproj (its field holds 31 characters).
+- `WizardMove` enum, line 571: The New Project popup. It is a three-step wizard (template, details, review). Creating is
+- `NewProjectWizard` struct, line 573
+- `WizardCanAdvance` function, line 583
+- `WizardOpen` function, line 590
+- `WizardOpenOnTemplate` function, line 602: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
+- `WizardClose` function, line 610
+- `WizardNext` function, line 617
+- `WizardBack` function, line 624
+- `WizardBeginCreate` function, line 630
+- `ApplyWizardInput` function, line 639: Enter moves forward when the step is valid (and starts creation on the review step).
 
 ## `shared/ProjectDelete.hpp`
 
@@ -1183,22 +1206,23 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 - `FindStampInText` function, line 362: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
 - `SetKeyInText` function, line 368: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
 - `SetStampInText` function, line 396: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
-- `KeepUnknownLines` function, line 402: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
-- `Stamp` struct, line 447: What <project>/project.okayproj says about the version.
-- `ProjectFile` function, line 461
-- `ReadProjectStamp` function, line 463
-- `ReadProjectFormat` function, line 480: The project's format, as ReadProjectStamp works it out.
-- `ReadProjectVersion` function, line 484: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
-- `RefreshStamp` function, line 490: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
-- `WriteProjectVersion` function, line 516: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
-- `WriteProjectFormat` function, line 522: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
-- `LauncherDirOf` function, line 536: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
-- `VersionsDir` function, line 544: <launcher dir>/Versions
-- `InstalledEditorPath` function, line 546: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
-- `IsInstalled` function, line 552: True when that editor is there as a file.
-- `HasOpenChange` function, line 562: True when a change to the version folder 'dir' is still open: OkayInstaller's journal is there (an install that a crash or
-- `InstalledVersions` function, line 570: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-- `KeepVersionArgs` function, line 587: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+- `ProjectFileTextForCreate` function, line 400: A new project's project.okayproj text: 'generated' (the settings writer's text) stamped with 'engineVersion' (normalized;
+- `KeepUnknownLines` function, line 410: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
+- `Stamp` struct, line 455: What <project>/project.okayproj says about the version.
+- `ProjectFile` function, line 469
+- `ReadProjectStamp` function, line 471
+- `ReadProjectFormat` function, line 488: The project's format, as ReadProjectStamp works it out.
+- `ReadProjectVersion` function, line 492: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
+- `RefreshStamp` function, line 498: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
+- `WriteProjectVersion` function, line 524: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
+- `WriteProjectFormat` function, line 530: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
+- `LauncherDirOf` function, line 544: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
+- `VersionsDir` function, line 552: <launcher dir>/Versions
+- `InstalledEditorPath` function, line 554: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
+- `IsInstalled` function, line 560: True when that editor is there as a file.
+- `HasOpenChange` function, line 570: True when a change to the version folder 'dir' is still open: OkayInstaller's journal is there (an install that a crash or
+- `InstalledVersions` function, line 578: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
+- `KeepVersionArgs` function, line 595: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
 
 ## `shared/SavedSecret.hpp`
 
@@ -1206,6 +1230,18 @@ Back to the [code index](../code_index.md). 83 headers, 1128 names.
 - `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
 - `LoadSecret` function, line 43: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
 - `TenorKeyFile` function, line 66: ---- the launcher's Tenor GIF key ----
+
+## `shared/SavedServers.hpp`
+
+- `Saved` struct, line 18
+- `Lists` struct, line 21: What servers.cfg holds: favourites in the order they were added, history newest first (at most kHistoryMax).
+- `Clean` function, line 28: A value as the file can keep it (tabs and line breaks become spaces).
+- `Parse` function, line 35: The lists in 'text' (servers.cfg's contents); lines with no address are skipped.
+- `Format` function, line 56
+- `Load` function, line 67
+- `Save` function, line 75
+- `IsFavourite` function, line 82
+- `LastPlayed` function, line 108: When the server was last played from the history (0 = never).
 
 ## `shared/ScriptIdeApp.hpp`
 

@@ -101,6 +101,22 @@ public:
         }
         return static_cast<int>(frames.size());
     }
+    /// The frame the base animation (no clip) shows `t` seconds after it starts: looping, or held on its last frame.
+    /// The touch editor's preview reads it; Update walks the same frames.
+    int FrameAtTime(float t) const {
+        const int count = FrameCount();
+        if (count <= 0 || !(fps > 0.0f) || !(t > 0.0f)) return 0;
+        const int f = static_cast<int>(t * fps);
+        return loop ? f % count : (f < count ? f : count - 1);
+    }
+    /// Cell `frame` of a sheet `columns` x `rows` (read row by row from the top-left) as a 0..1 picture region.
+    static void AtlasCell(int frame, int columns, int rows, Vec2& uvMin, Vec2& uvMax) {
+        const int cols = columns > 0 ? columns : 1, rs = rows > 0 ? rows : 1;
+        const int col = frame % cols, row = (frame / cols) % rs;
+        const float uw = 1.0f / cols, vh = 1.0f / rs;
+        uvMin = {col * uw, row * vh};
+        uvMax = {(col + 1) * uw, (row + 1) * vh};
+    }
     void Restart() { m_time = 0.0f; m_frame = 0; playing = true; Apply(); }
     /// Hold the first frame (e.g. a walk cycle while standing still).
     void Stop() { m_time = 0.0f; m_frame = 0; playing = false; Apply(); }
@@ -133,9 +149,7 @@ private:
             int col = m_frame % atlasColumns;
             int row = c ? (((c->row % rows) + rows) % rows)
                     : (rowOverride >= 0) ? (rowOverride % rows) : ((m_frame / atlasColumns) % rows);
-            float uw = 1.0f / atlasColumns, vh = 1.0f / rows;
-            sr->uvMin = {col * uw, row * vh};
-            sr->uvMax = {(col + 1) * uw, (row + 1) * vh};
+            AtlasCell(row * atlasColumns + col, atlasColumns, rows, sr->uvMin, sr->uvMax);
         } else if (!c && !frames.empty()) {
             int i = m_frame >= 0 && m_frame < (int)frames.size() ? m_frame : 0;
             sr->texture = frames[i];

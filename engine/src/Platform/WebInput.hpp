@@ -1,7 +1,8 @@
 #pragma once
 // The decisions of the web backend (WebBackend.cpp) that need no browser: DOM key codes to our keys, which key presses
 // the page must not act on, wheel units, the Gamepad API's standard layout, the canvas size in device pixels, the
-// keyboard layout learned from key presses, DOM mouse buttons, cursor names and the Web Audio buffer size. No
+// keyboard layout learned from key presses, DOM mouse buttons, cursor names, the Web Audio buffer size and the hidden text field
+// (what changed in it, the keyboard's cover from visualViewport). No
 // Emscripten header, so tests/test_platform_web_pure.cpp checks every one of them on Linux.
 //
 // Written from the W3C specifications only: UI Events KeyboardEvent code Values (the `code` names), UI Events
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 namespace okay::platform::web {
 
@@ -225,6 +227,58 @@ inline int ProcessorFrames(int frames) {
     int n = 256;
     while (n < frames && n < 16384) n *= 2;
     return n;
+}
+
+// ---- The hidden text field (for the on-screen keyboard of a phone) ----
+// A page gets the on-screen keyboard only for a focused text field, and iOS Safari only when the field is focused inside the touch
+// handler. WebBackend keeps one hidden <input> over the canvas, focuses it while OkayUI has a text field, and after each `input`
+// event compares what the field holds with what was already sent: the difference becomes Backspaces and TextInput. That covers
+// plain typing, an input method still composing a word (Android's keyboards), its corrections and pastes the same way.
+struct FieldChange { int backspaces = 0; std::string text; };
+/// From `shown` (the field's text already sent) to `now`: Backspace once per whole UTF-8 character after their common start,
+/// then the rest of `now` as text.
+inline FieldChange DiffField(const std::string& shown, const std::string& now) {
+    size_t same = 0, i = 0;   // `same`: bytes of the common start, ending on a character boundary
+    while (i < shown.size() && i < now.size() && shown[i] == now[i]) {
+        ++i;
+        if (i == shown.size() || i == now.size() || ((unsigned char)shown[i] & 0xC0) != 0x80) same = i;
+    }
+    if (i < shown.size() && i < now.size()) {   // stopped inside a character: back to its first byte
+        size_t b = i;
+        while (b > 0 && ((unsigned char)shown[b] & 0xC0) == 0x80) --b;
+        same = b < same ? b : same;
+    }
+    FieldChange c;
+    for (size_t k = same; k < shown.size(); ++k) if (((unsigned char)shown[k] & 0xC0) != 0x80) ++c.backspaces;
+    c.text = now.substr(same);
+    return c;
+}
+/// The editing key a KeyboardEvent.key names (Enter, Backspace, Tab, Escape, Delete, the arrows, Home, End), for the presses whose
+/// `code` is empty (a phone's on-screen keyboard); Key::Unknown for anything else, letters included.
+inline Key EditKeyFromDomKey(const char* key) {
+    if (!key || !*key) return Key::Unknown;
+    static const char* const kNames[] = {"Enter", "Backspace", "Tab", "Escape", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp",
+                                         "ArrowDown", "Home", "End"};
+    for (const char* n : kNames)
+        if (std::strcmp(key, n) == 0) return KeyFromDomCode(key);   // the same names as their `code` values
+    return Key::Unknown;
+}
+/// CSS pixels of the canvas (top `canvasTop`, height `canvasH`, from getBoundingClientRect) that the on-screen keyboard covers:
+/// what lies below the visual viewport (visualViewport.offsetTop + height). 0 when nothing does or a number is bad; at most the
+/// canvas.
+inline int KeyboardCoverCss(double canvasTop, double canvasH, double viewTop, double viewH) {
+    if (!std::isfinite(canvasTop) || !std::isfinite(canvasH) || !std::isfinite(viewTop) || !std::isfinite(viewH) || canvasH <= 0) return 0;
+    double c = (canvasTop + canvasH) - (viewTop + (viewH > 0 ? viewH : 0));
+    if (c < 0) c = 0;
+    if (c > canvasH) c = canvasH;
+    return (int)(c + 0.5);
+}
+/// PreventKeyDown while the hidden field has the focus: a key the browser cannot name (Key::Unknown: an Android keyboard's
+/// keyCode 229, "Unidentified", "Process") is left alone, so the field still gets its text; everything else as PreventKeyDown
+/// (Backspace, Enter and the arrows are ours, so the field never sees them and they are not counted twice).
+inline bool PreventKeyDownInField(Key k, bool typesText, bool ctrl, bool meta) {
+    if (k == Key::Unknown) return false;
+    return PreventKeyDown(k, typesText, ctrl, meta);
 }
 
 } // namespace okay::platform::web

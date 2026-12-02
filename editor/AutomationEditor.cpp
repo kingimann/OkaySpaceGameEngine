@@ -12,9 +12,11 @@
 
 #include "AutomationOps.hpp"        // the menus' items as op.<id> commands
 #include "ToolbarModel.hpp"          // editor.tools: the toolbar and Scene view tools' state
+#include "SceneAddMenu.hpp"          // object.kinds: the Scene view's add catalogue (the shapes, lights, camera, sprites)
 #include "EditorTabs.hpp"          // okay::edtabs::UserFile: the editor's per-user folder
 #include "ModelingEasy.hpp"
 #include "ModelingEasyOps.hpp"
+#include "okay/Scene/SceneTemplates.hpp"   // okay::Templates::AddThirdPersonPlayer (object.create's player:controller)
 #include "okay/Automation/Link.hpp"
 #include "okay/Automation/Mcp.hpp"
 #include "okay/Components/Camera.hpp"
@@ -28,6 +30,7 @@
 #include "okay/Modeling/ShapeOps.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Scene/EnsureCamera.hpp"   // SceneLooks2D: object.kinds offers sprites in a 2D scene
 
 #include <algorithm>
 #include <chrono>
@@ -202,33 +205,81 @@ void AddSceneCommands(Registry& r) {
 
 // ---- object.*, editor.select, prefab.instantiate --------------------------------------------------------------------
 
+/// The kinds object.create makes: its own short names and the Scene view's add catalogue ids it has a maker for here
+/// (oked::sceneadd::Catalog; the rest of the catalogue is made by editor/main.cpp's creators and is not offered yet).
+bool CanCreateKind(const std::string& kind) {
+    static const char* const kOwn[] = {"empty", "cube", "sphere", "plane", "cylinder", "pyramid", "camera", "sprite",
+                                       "2d:sprite", "light:directional", "light:point", "light:spot", "player:controller"};
+    for (const char* k : kOwn) if (kind == k) return true;
+    if (kind.rfind("mesh:", 0) == 0) {
+        const std::string mesh = kind.substr(5);
+        auto in = [&](const auto& table) { for (const oked::sceneadd::MeshEntry& m : table) if (mesh == m.mesh) return true; return false; };
+        return in(oked::sceneadd::kPrimitives) || in(oked::sceneadd::kNature) || in(oked::sceneadd::kProps) || in(oked::sceneadd::kStructures);
+    }
+    return false;
+}
+/// Make one (CanCreateKind said yes): the editor's own creators, as GameObject > Create calls them.
+GameObject* CreateKind(EditorState& ed, const std::string& kind, const std::string& name) {
+    static const std::map<std::string, std::string> kMesh = {{"cube", "Cube"}, {"sphere", "Sphere"}, {"plane", "Plane"}, {"cylinder", "Cylinder"}, {"pyramid", "Pyramid"}};
+    if (kind == "empty") return ed.CreateEmpty(name.empty() ? "GameObject" : name);
+    if (kind == "camera") return ed.CreateCamera(name.empty() ? "Camera" : name);
+    if (kind == "sprite" || kind == "2d:sprite") return ed.CreateSprite(name.empty() ? "Sprite" : name);
+    if (kind == "light:directional") return ed.CreateLight(0);
+    if (kind == "light:point") return ed.CreateLight(1);
+    if (kind == "light:spot") return ed.CreateLight(2);
+    if (kind == "player:controller") {   // as GameObject > Player Controller: a third-person player on clear ground
+        ed.PushUndo();
+        GameObject* g = ed.SettleSpawn(okay::Templates::AddThirdPersonPlayer(ed.scene()));
+        ed.view3D = true;
+        ed.dirty = true;
+        return g;
+    }
+    const std::string mesh = kind.rfind("mesh:", 0) == 0 ? kind.substr(5) : kMesh.at(kind);
+    return mesh == "Cube" ? ed.CreateCube() : mesh == "Pyramid" ? ed.CreatePyramid() : ed.CreateMesh(mesh);
+}
+
 void AddObjectCommands(Registry& r) {
-    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create does: empty, a primitive mesh (with a fitted collider), a camera or a sprite; it is selected.",
-              {ArgChoice("kind", {"empty", "cube", "sphere", "plane", "cylinder", "pyramid", "camera", "sprite"}, "What to make.", "empty"),
+    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
+              {Arg("kind", ParamType::String, "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."),
                Arg("name", ParamType::String, "Its name (default: the kind's name)."),
                Arg("parent", ParamType::String, "Put it under this object (default: at the top of the scene)."),
                Arg("position", ParamType::Vec3, "Its local position (default: where the editor places new objects).")},
               "{id, name, path, components}", flag::Undoable, [](Call& c, EditorState& ed) {
                   const std::string kind = c.Str("kind", "empty");
+                  if (!CanCreateKind(kind)) return Result::Fail(code::InvalidParams, "There is no kind '" + kind + "' (object.kinds lists them).");
                   GameObject* parent = nullptr;
                   if (c.Has("parent")) {
                       Error e;
                       parent = Find(c, ed, "parent", e);
                       if (!parent) return Fail(e);
                   }
-                  GameObject* go = nullptr;
-                  static const std::map<std::string, std::string> kMesh = {{"cube", "Cube"}, {"sphere", "Sphere"}, {"plane", "Plane"}, {"cylinder", "Cylinder"}, {"pyramid", "Pyramid"}};
-                  if (kind == "empty") go = ed.CreateEmpty(c.Str("name", "GameObject"));
-                  else if (kind == "camera") go = ed.CreateCamera(c.Str("name", "Camera"));
-                  else if (kind == "sprite") go = ed.CreateSprite(c.Str("name", "Sprite"));
-                  else go = ed.CreateMesh(kMesh.at(kind));
+                  GameObject* go = CreateKind(ed, kind, c.Str("name", ""));
                   if (!go) return Result::Fail(code::Failed, "The object could not be made.");
                   if (c.Has("name")) go->name = c.Str("name");
                   if (parent && go->transform && parent->transform) go->transform->SetParent(parent->transform, false);
                   if (c.Has("position") && go->transform) { float f[3]; c.Vec("position", f); go->transform->localPosition = okay::Vec3{f[0], f[1], f[2]}; }
                   ed.Select(go);
                   return Result::Ok(okay::automation::ObjectSummary(*go));
-              }, {code::NotFound, code::Failed}));
+              }, {code::InvalidParams, code::NotFound, code::Failed}));
+    r.Add(EditorCommand("object.kinds", "What object.create can make in this scene (the Scene view's add catalogue: shapes, lights, the camera, sprites in a 2D scene) and the project's prefabs, grouped as the add menu groups them.",
+              {}, "{is2D, kinds: [{id, label, group}], prefabs: [{path, label}]}", 0, [](Call&, EditorState& ed) {
+                  const bool is2D = okay::SceneLooks2D(ed.scene());
+                  Value kinds = Value::Arr();
+                  for (const oked::sceneadd::SearchItem& it : oked::sceneadd::Catalog(is2D))
+                      if (CanCreateKind(it.id)) kinds.Push(Value::Obj().Set("id", Value::Str(it.id)).Set("label", Value::Str(it.label)).Set("group", Value::Str(it.group)));
+                  Value prefabs = Value::Arr();
+                  namespace fs = std::filesystem;
+                  std::error_code ec;
+                  const fs::path assets = fs::u8path(ed.projectDir()) / "Assets";
+                  std::vector<std::string> found;
+                  if (!ed.projectDir().empty() && fs::is_directory(assets, ec))
+                      for (fs::recursive_directory_iterator it(assets, fs::directory_options::skip_permission_denied, ec), end; it != end && !ec; it.increment(ec))
+                          if (it->is_regular_file(ec) && it->path().extension() == ".okayprefab") found.push_back(it->path().lexically_relative(assets).generic_u8string());
+                  std::sort(found.begin(), found.end());
+                  for (const std::string& p : found)
+                      prefabs.Push(Value::Obj().Set("path", Value::Str("Assets/" + p)).Set("label", Value::Str(oked::sceneadd::PrefabLabel(p))));
+                  return Result::Ok(Value::Obj().Set("is2D", Value::Boolean(is2D)).Set("kinds", std::move(kinds)).Set("prefabs", std::move(prefabs)));
+              }));
     r.Add(EditorCommand("object.delete", "Delete objects (and what is below them), as the Hierarchy's Delete does.",
               {Arg("objects", ParamType::Array, "The objects (ids, paths or names).", true)},
               "{deleted}", flag::Undoable, [](Call& c, EditorState& ed) {
@@ -312,7 +363,7 @@ void AddObjectCommands(Registry& r) {
               }, {code::NotFound}));
     r.Add(EditorCommand("editor.selection", "What is selected in the editor.", {}, "{selected, primary}", 0,
               [](Call&, EditorState& ed) { return Result::Ok(SelectionJson(ed)); }));
-    r.Add(EditorCommand("prefab.instantiate", "Place a prefab file in the scene (as dropping it from the Project panel does), optionally under a parent and at a position; it is selected.",
+    r.Add(EditorCommand("prefab.instantiate", "Place a prefab file in the scene (as dropping it from the Project panel does), optionally under a parent and at a position (none: on clear ground where the Scene view looks, as a new shape); it is selected.",
               {Arg("path", ParamType::String, "The .okayprefab file (absolute, or inside the project).", true),
                Arg("parent", ParamType::String, "Put it under this object."), Arg("position", ParamType::Vec3, "Its local position.")},
               "{id, name, path, components, warnings}", flag::Undoable, [](Call& c, EditorState& ed) {
@@ -329,6 +380,7 @@ void AddObjectCommands(Registry& r) {
                   if (!go) return Result::Fail(code::Failed, err.empty() ? "The prefab could not be placed." : err);
                   if (parent && go->transform) go->transform->SetParent(parent->transform, false);
                   if (c.Has("position") && go->transform) { float f[3]; c.Vec("position", f); go->transform->localPosition = okay::Vec3{f[0], f[1], f[2]}; }
+                  else if (!parent) ed.SettleSpawn(go);   // no place given: on clear ground where the Scene view looks, as a new shape
                   ed.Select(go);
                   Value v = okay::automation::ObjectSummary(*go);
                   Value w = Value::Arr();
@@ -739,12 +791,6 @@ void RegisterEditorCommands() { okay::automation::AddProvider("editor", &AddEdit
 
 // ---- The link ------------------------------------------------------------------------------------------------------
 
-#if defined(OKAY_HAVE_CLI_PANEL)
-}  // namespace oked::automation
-namespace okaycli { void AddAutomationCommands(okay::automation::Registry& r); }   // tools/okay-cli/AutomationCli.cpp
-namespace oked::automation {
-#endif
-
 namespace {
 struct Link {
     okay::automation::LinkServer server;
@@ -855,9 +901,7 @@ void AgentFrame(EditorState& ed) {
 
 void EnsureEditorCommands() {
     RegisterEditorCommands();
-#if defined(OKAY_HAVE_CLI_PANEL)
-    okay::automation::AddProvider("cli", &okaycli::AddAutomationCommands);
-#endif
+    if (MoreEditorCommands()) okay::automation::AddProvider("cli", MoreEditorCommands());   // the editor: the okay command line's
     okay::automation::InstallLogRing();
 }
 

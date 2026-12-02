@@ -1,16 +1,17 @@
 #pragma once
 // Info.plist text from a game's Mobile settings (okay::mobile::Settings, Platform/MobileSettings.hpp: bundle id, version,
-// build, deployment target, usage texts, launch colour, orientations, the permissions the game asks for). A STRING GENERATOR
-// ONLY: nothing here builds, signs, packages or exports an app (owner, 2026-11-30: no iOS export). It gives a future Xcode
-// build the plist the engine's iOS code expects (the scene delegate class in app/, a usage text for each permission asked for,
-// the allowed orientations). Pure C++ (no Apple headers), compiled and tested on Linux.
+// build, deployment target, usage texts, launch colour, orientations, the permissions the game asks for). A string generator:
+// the IPA packer (IosPackage.hpp, tool/okay_ipa.cpp) writes it into the .app it builds. It holds what the engine's iOS code
+// expects (the scene delegate class in app/, a usage text for each permission asked for, the allowed orientations). Pure C++
+// (no Apple headers), compiled and tested on Linux.
 //
 // The settings' own checks are mobile::Validate(s, Target::Ios); PlistApp holds the few plist facts that are not Mobile
 // settings (the name shown under the icon, the executable, status bar, full screen, background audio, controllers).
 //
 // Written from Apple's "Information Property List" key reference (CFBundle*, LSRequiresIPhoneOS, MinimumOSVersion,
 // UIRequiredDeviceCapabilities, UISupportedInterfaceOrientations(~ipad), UIStatusBarHidden,
-// UIViewControllerBasedStatusBarAppearance, UIRequiresFullScreen, UILaunchScreen (UIColorName), UIApplicationSceneManifest,
+// UIViewControllerBasedStatusBarAppearance, UIRequiresFullScreen, UILaunchScreen (UIColorName), UIUserInterfaceStyle, UIApplicationSceneManifest,
+// CFBundleIcons (CFBundlePrimaryIcon, CFBundleIconFiles), CFBundleSupportedPlatforms, UIDeviceFamily,
 // UIBackgroundModes, GCSupportsControllerUserInteraction, GCSupportedGameControllers, NS*UsageDescription), the property list
 // XML format (the PLIST 1.0 DTD) and the asset catalog colour set format.
 #include "okay/Core/StringUtil.hpp"   // okay::str::XmlEscape (shared with the Xbox and Android manifests)
@@ -34,6 +35,14 @@ struct PlistApp {
     bool requiresFullScreen = true;       // no iPad split view
     bool backgroundAudio = false;         // UIBackgroundModes audio
     bool gamepads = true;                 // GCSupportedGameControllers: extended gamepad
+    // What a bundle built without Xcode's asset catalog compiler needs (the IPA packer, IosPackage.hpp):
+    std::string platform;                 // CFBundleSupportedPlatforms: "iPhoneOS" or "iPhoneSimulator" ("" = left out)
+    std::vector<std::string> iphoneIcons; // CFBundleIcons: icon file base names in the bundle root ("AppIcon60x60")
+    std::vector<std::string> ipadIcons;   // CFBundleIcons~ipad
+    bool launchColorAsset = true;         // UILaunchScreen names the asset catalog colour; false = the system background
+    std::string interfaceStyle;           // UIUserInterfaceStyle "Dark" or "Light" ("" = left out: the person's own choice).
+                                          // Dark makes the system launch background dark (the OkaySpace app's dark page).
+    bool ipad = true;                     // UIDeviceFamily 1 (iPhone) and 2 (iPad); false = iPhone only
 };
 
 /// The names the app/ code uses (the scene delegate class, the launch colour in the asset catalog).
@@ -82,11 +91,23 @@ inline std::string MakeInfoPlist(const mobile::Settings& s, const PlistApp& a) {
     str("CFBundleDevelopmentRegion", a.developmentRegion, 1);
     str("CFBundleDisplayName", a.displayName, 1);
     str("CFBundleExecutable", a.executable, 1);
+    auto icons = [&](const char* k, const std::vector<std::string>& files) {
+        if (files.empty()) return;
+        key(k, 1);
+        o += "\t<dict>\n";
+        key("CFBundlePrimaryIcon", 2);
+        o += "\t\t<dict>\n";
+        strArray("CFBundleIconFiles", files, 3);
+        o += "\t\t</dict>\n\t</dict>\n";
+    };
+    icons("CFBundleIcons", a.iphoneIcons);
+    icons("CFBundleIcons~ipad", a.ipadIcons);
     str("CFBundleIdentifier", ios.bundleId, 1);
     str("CFBundleInfoDictionaryVersion", "6.0", 1);
     str("CFBundleName", a.displayName, 1);
     str("CFBundlePackageType", "APPL", 1);
     str("CFBundleShortVersionString", ios.version, 1);
+    if (!a.platform.empty()) strArray("CFBundleSupportedPlatforms", {a.platform}, 1);
     str("CFBundleVersion", ios.build, 1);
     if (a.gamepads) {
         boolean("GCSupportsControllerUserInteraction", true, 1);
@@ -111,15 +132,22 @@ inline std::string MakeInfoPlist(const mobile::Settings& s, const PlistApp& a) {
     str("UISceneDelegateClassName", kSceneDelegateClass, 5);
     o += "\t\t\t\t</dict>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>\n";
     if (a.backgroundAudio) strArray("UIBackgroundModes", {"audio"}, 1);
+    key("UIDeviceFamily", 1);
+    o += a.ipad ? "\t<array>\n\t\t<integer>1</integer>\n\t\t<integer>2</integer>\n\t</array>\n" : "\t<array>\n\t\t<integer>1</integer>\n\t</array>\n";
     key("UILaunchScreen", 1);
-    o += "\t<dict>\n";
-    str("UIColorName", kLaunchColorName, 2);
-    o += "\t</dict>\n";
+    if (a.launchColorAsset) {
+        o += "\t<dict>\n";
+        str("UIColorName", kLaunchColorName, 2);
+        o += "\t</dict>\n";
+    } else {
+        o += "\t<dict/>\n";
+    }
     strArray("UIRequiredDeviceCapabilities", {"arm64", "metal"}, 1);
     boolean("UIRequiresFullScreen", a.requiresFullScreen, 1);
     boolean("UIStatusBarHidden", a.statusBarHidden, 1);
     strArray("UISupportedInterfaceOrientations", OrientationKeys(s.orientations), 1);
     strArray("UISupportedInterfaceOrientations~ipad", OrientationKeys(s.orientations), 1);
+    if (!a.interfaceStyle.empty()) str("UIUserInterfaceStyle", a.interfaceStyle, 1);
     boolean("UIViewControllerBasedStatusBarAppearance", false, 1);
     o += "</dict>\n</plist>\n";
     return o;

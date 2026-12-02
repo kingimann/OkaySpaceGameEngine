@@ -410,9 +410,11 @@ the single threaded parts (physics, scene update, visibility, shadow maps) and o
    general bounding volume tree would answer this one too. `FitColliders` is another 5.7 percent of the same frame.
 5. **Skinning: `SkinnedMesh::Skin` and `Transform::WorldCache`/`RefreshWorld` are 16 and 10 percent of the main thread's
    instructions of a shadows-off `skinned100` frame** (100 characters). Not looked at in detail.
-6. **Thread start-up (unmeasured guess).** `ParallelRows` creates and joins threads for each pass of a frame. Instruction
-   counts cannot show that cost (it is waiting, not instructions); wall time on Windows may. A standing worker pool needs
-   waiting that obeys rule 21a (no mutex or condition variable in code the Windows programs reach).
+6. **Thread start-up: done (2026-12-02, branch `claude/app-batch`).** `ParallelRows` now hands bands of rows (about two per
+   thread) to the engine's job system (`EngineJobs()`, a pool made once) instead of starting threads for every pass; the
+   header has no `<thread>` any more (rule 21a). Any split gives the same pixels (test `software_renderer`). The touch
+   editor's 3D template at 1170 x 2532 on this 4-core machine: 814 ms on one thread, 253 ms on the pool (other builds were
+   running; the old spawn-per-pass version was not timed against it).
 7. Nothing was found in the narrow phase or the solver: on `bodies500` physics is now about 0.45 ms of a 94 ms frame.
 
 ## 7. What could not be measured or checked

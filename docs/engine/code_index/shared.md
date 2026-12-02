@@ -680,12 +680,12 @@ Back to the [code index](../code_index.md). 84 headers, 1135 names.
 - `HierVisibleRange` function, line 283
 - `HierRevealScroll` function, line 299: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
 - `HierDrawAppIcon` function, line 318: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
-- `HierDrawIcon` function, line 512: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 653: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierDrawBadges` function, line 672: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
-- `HierDrawEye` function, line 695: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 705: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 716: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierDrawIcon` function, line 523: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 664: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierDrawBadges` function, line 683: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
+- `HierDrawEye` function, line 706: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 716: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 727: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 

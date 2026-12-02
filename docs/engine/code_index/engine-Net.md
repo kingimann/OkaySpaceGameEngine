@@ -43,7 +43,7 @@ Back to the [code index](../code_index.md). 28 headers, 123 names.
 ## `engine/include/okay/Net/Matchmaking.hpp`
 
 - `GameSession` struct, line 14: One advertised multiplayer session in the Supabase 'game_sessions' table — the
-- `Matchmaking` class, line 42: Supabase-backed matchmaking / server browser. A host advertises its session in
+- `Matchmaking` class, line 43: Supabase-backed matchmaking / server browser. A host advertises its session in
 
 ## `engine/include/okay/Net/Net.hpp`
 

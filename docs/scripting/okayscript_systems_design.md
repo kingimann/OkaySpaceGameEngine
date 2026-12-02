@@ -1642,9 +1642,8 @@ error) is not done: it needs weak undefined symbols in our object writer.
 Not done: C interop on linux-arm64 (AAPCS64) and windows-x64 (Microsoft x64), `--lib`/`--shared`, a panic hook,
 variadic C functions, function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
 gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
-generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (Ceil, Round, Abs, Min, Max,
-trigonometry: an own implementation needs care to match the C library bit for bit, or the comparison must allow a stated
-error), `const` arrays in read-only data (the gradient tables are writable module variables), inlining and xmm register
+generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (done in section 24, compared
+with <cmath> within a stated error), `const` arrays in read-only data (the gradient tables are writable module variables), inlining and xmm register
 allocation in OkayCodegen (speed, 21.5).
 
 ### 21.8 Written from, and IP
@@ -1718,7 +1717,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 |---|---|---|---|---|
 | 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
 | 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
-| 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | sqrt with section 21; the rest next |
+| 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
 | 5 | Methods on structs, and field starting values | 4 | all | being built (section 22) |
 | 6 | Enums, enums with data, `match` with coverage check | 4 | all | being built (section 22) |
@@ -1784,3 +1783,127 @@ Features no stage had planned. Picked by rule 1 (safe default, said, carried on)
 - In debug builds an unsigned `+ - *` that wraps panics; code that wraps on purpose needs the operations of 23.2 item 4.
 - `BehaviorTree.cpp:1073` uses `std::mutex` in a `.cpp` (rule 21a is about headers; not checked on the Windows build).
 - There is no Vulkan backend (the feature map should not suggest one).
+
+## 24. `std.math` (2026-12-02)
+
+Still outside CMake, CI and releases (rule 24a). `import std.math` gives the f64 and f32 maths the engine's Math,
+animation, physics and rendering code needs (23.2 row 3), in one file, `okayscript/std/math.okay`, beside section 21's
+intrinsics `math.Sqrt` and `math.Floor` (one module, one home, rule 19e).
+
+### 24.1 What is in it
+
+- **f64** (plain names) and **f32** (`...F32`; no overloading, 23.4): `Abs`, `CopySign`, `Min`, `Max`, `Clamp`,
+  `Trunc`, `Ceil`, `Round` (halves away from zero), `Fmod`, `Hypot`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`,
+  `Atan2`, `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Pow`, `IsNan`, `IsInf`, `IsFinite`; `Sqrt` and `Floor` are the
+  intrinsics of section 21 and take either width. Constants `PI`, `TAU`, `E`, `INF`, `NAN` and `PI_F32` ... `NAN_F32`.
+  `Bits`/`FromBits` (and `BitsF32`/`FromBitsF32`) give a float's IEEE 754 encoding as an unsigned integer and back
+  (they use the `unsafe` pointer cast that already existed; no new language feature was needed).
+- **Semantics:** IEEE 754-2019 and ISO C Annex F: every special case of `pow` and `atan2` in F.10, NaN in gives NaN out,
+  signed zeros kept (`Ceil(-0.5)` is `-0.0`, `Atan2(0.0, -0.0)` is pi), `Fmod` exact with x's sign, `Hypot(inf, NaN)` is
+  inf. `Min`/`Max` are IEEE 754-2019 minimumNumber/maximumNumber: a NaN (also a signalling one) counts as missing, and
+  `-0.0 < +0.0` (glibc's `fmin`/`fmax` return their first argument for two zeros). `Clamp(x, lo, hi)` keeps a NaN x.
+- **How** (written from the maths; our own code): bit operations for the rounding functions (no conversion to integers,
+  so every f64 works); long division of the significands, 11 bits per step, for `Fmod`; double-double values (Dekker's
+  exact product, Knuth's exact sum) inside the transcendental functions, so the only large error is the last rounding:
+  `exp` = 2^(k/64) table times a degree-6 polynomial on |r| <= ln2/128, rounding subnormal results once; `log` = 128
+  intervals with an exact reduction r = m * (1/c) - 1 (Dekker), centred on 1, a degree-8 polynomial; `pow` =
+  exp(y * log|x|) with log good to about 2^-70; `log2`, `log10`, `exp2` through the same parts (so `Log2(2^n)` and
+  `Log10(1000)` are exact); `sin`, `cos`, `tan` = Cody-Waite reduction with pi/2 in four pieces below 2^18, Payne-Hanek
+  above (the 2/pi bits that matter, multiplied in 32-bit pieces: about 128 good bits even for the worst case), degree-15
+  and degree-14 polynomials, tan as a double-double quotient; `atan` = the nearest j/8 and a degree-11 odd polynomial
+  on |t| <= 1/16; `atan2`, `asin` (= atan2(x, sqrt(1 - x^2))), `acos` on the same core with exact scaling; `hypot` with
+  an exact sum of squares and one Newton step. The f32 functions compute in f64 and round once.
+- **The numbers** come from `okayscript/native/tests/math/gen_math_tables.py` (Python standard library only): pi by
+  Machin's formula and ln 2, ln 10 by atanh series in 1600-bit integers, 2/pi to 1280 bits, the tables as
+  double-doubles, and every polynomial by our own Remez exchange on the series remainder ((sin r - r)/r^3 and so on),
+  weighted for relative error, with the coefficients rounded to doubles one at a time and the rest refitted. Its
+  `--check` says whether the generated block of `math.okay` is current (`--write` rewrites it). Achieved weighted
+  errors after rounding: sin 2^-63.3, cos 2^-64.2, exp 2^-70.1, log 2^-66.8, atan 2^-62.6.
+- **Compiler:** one small change: inside `std.math` itself the intrinsics are called without `math.`
+  (`Check.cpp`, 3 lines). Nothing else in the compiler or OkayCodegen changed.
+
+### 24.2 Comparison with g++'s <cmath> (glibc 2.39), as run
+
+`bash okayscript/native/tests/math/run_math.sh --bench` (linux-x64, 1,000,000 records per function; then
+`--target windows-x64` with 1,000,000 and `--target linux-arm64 --count 100000` for 19 functions). For each function it
+builds `acc.okay` (which imports `fns.okay` and `std.math`) with `okayscript build`, runs it, and pipes the records
+(argument bits, result bits) into `math_ref.cpp` (built with `g++ -O2 -ffp-contract=off`), which computes <cmath>'s
+answer for each. Inputs: the 40 edge values first (every pair of them for two arguments: zeros, infinities, NaN,
+subnormals, the largest double, 1 +- 1 ulp, overflow and underflow points, halves...), then a mix of random bit patterns
+(30%), uniform values in a typical range (30%), log-uniform magnitudes over the function's whole exponent range with
+both signs (30%) and hard places (10%: near multiples of pi/2, near 1 for the logarithms and for pow with large y, pow
+with integer y and negative x, subnormal results of exp, fmod with quotients up to 2^1100, near +-1 for asin and acos).
+"special" counts results that differ where an input or a result is NaN, an infinity or a zero (must be, and is, 0
+everywhere). "true error" is the largest error of each side against glibc's long double functions (f64) or double
+functions (f32), in ulps. Results:
+
+| Function | f64: max / mean ulps from <cmath>, records that differ, special | true error ours / <cmath> | f32: max / mean, differ, special | true error ours / <cmath> |
+|---|---|---|---|---|
+| Sqrt, Abs, Floor, Ceil, Trunc, Round, Min, Max, Fmod, CopySign, Clamp, IsNan, IsInf, IsFinite | 0 / 0, 0, 0 (exact) | - | 0 / 0, 0, 0 (exact) | - |
+| Sin | 1 / 0.0105, 10,518, 0 | 0.713 / 0.515 | 1 / 0.0077, 7,726, 0 | 0.500 / 0.559 |
+| Cos | 1 / 0.0098, 9,796, 0 | 0.739 / 0.514 | 1 / 0.0072, 7,205, 0 | 0.500 / 0.560 |
+| Tan | 1 / 0.0167, 16,688, 0 | 0.827 / 0.556 | 1 / 0.0210, 21,022, 0 | 0.500 / 1.286 |
+| Asin | 1 / 0.0005, 547, 0 | 0.502 / 0.512 | 1 / 0.0252, 25,206, 0 | 0.500 / 0.852 |
+| Acos | 1 / 0.0003, 285, 0 | 0.502 / 0.518 | 1 / 0.0253, 25,347, 0 | 0.500 / 0.890 |
+| Atan | 1 / 0.00005, 53, 0 | 0.500 / 0.509 | 1 / 0.0076, 7,623, 0 | 0.500 / 0.788 |
+| Atan2 | 1 / 0.0001, 127, 0 | 0.501 / 0.520 | 1 / 0.1120, 112,006, 0 | 0.500 / 1.386 |
+| Exp | 1 / 0.0007, 695, 0 | 0.512 / 0.505 | 1 / 0.0001, 93, 0 | 0.500 / 0.501 |
+| Exp2 | 1 / 0.0009, 866, 0 | 0.511 / 0.505 | 1 / 0.0001, 85, 0 | 0.500 / 0.501 |
+| Log | 1 / 0.0001, 66, 0 | 0.500 / 0.510 | 1 / 0.0020, 2,042, 0 | 0.500 / 0.799 |
+| Log2 | 1 / 0.0001, 144, 0 | 0.500 / 0.524 | 1 / 0.0074, 7,406, 0 | 0.500 / 0.748 |
+| Log10 | 2 / 0.0488, 48,760, 0 (23 records 2 ulps apart: glibc's error there, ours 0.500) | 0.500 / 1.582 | 2 / 0.0380, 37,875, 0 (121 records, the same) | 0.500 / 2.009 |
+| Pow | 1 / 0.0005, 457, 0 | 0.512 / 0.505 | 1 / 0.0002, 157, 0 | 0.500 / 0.505 |
+| Hypot | 1 / 0.0010, 992, 0 | 0.500 / 0.550 | 0 / 0, 0, 0 | 0.500 / 0.500 |
+
+So: the exact functions are bit for bit the same; every other function is within 1 ulp of <cmath> on every record except
+`Log10`/`Log10F32`, where glibc itself is up to 1.6 / 2.0 ulps off and ours is the closer one each time (the test
+accepts a record more than 1 ulp off only when std.math is the closer to the true value). Our largest true errors are
+0.71 to 0.83 ulp for sin, cos and tan (the polynomial's evaluation error near pi/4; a place to improve) and about 0.5
+ulp elsewhere; the f32 versions are correctly rounded on every record seen, where glibc's f32 functions reach 0.8 to
+2.0 ulps. Where the reference had to be chosen (documented in `math_ref.cpp`): `Min`/`Max` of two zeros or with a
+signalling NaN follow IEEE 754-2019 (above); `powf(1, sNaN)`, `pow(x, 0)` and `hypotf(inf, sNaN)` follow Annex F (1, 1,
++inf), where glibc's f32 functions return NaN for a signalling NaN.
+
+**windows-x64** (the `--windows-stand-ins` build run here, plus every real `.exe` built and checked by `check_pe`) and
+**linux-arm64** (in OkayCodegen's simulator) give the same results (24.3). **Speed** (ns per call on this machine, the
+call through `fns.Run` included, which costs std.math about 10 ns of the numbers below and <cmath> about 1.5; the
+machine was shared with other builds, so numbers can be off by half): Sqrt 10-12 against 1.9, Abs/CopySign/IsNan
+17-40 against 1.5-3, rounding 22-30 against 2, Fmod 38-95 against 11, Exp/Exp2 56-89 against 8-9, Log/Log2/Log10
+107-142 against 4-9, Pow 112 against 13, Sin/Cos/Tan 119-254 against 12-15, Atan/Asin/Acos/Atan2 244-363 against 8-28;
+f32 about the same as f64 (it computes in f64) against glibc's 1.4-20. So std.math is about 10x (simple functions,
+exp, pow, sin) to 40x (asin, acos, log2) slower than glibc today. The cause is the code generator, not the algorithms:
+floats live in stack slots (every operation loads and stores), there is no inlining (each `Bits`, `TwoProd`, `TwoSum`
+is a call, a struct result goes through memory), and debug builds check integer overflow. 23.2 row 25 (floats in
+registers, inlining) is what closes it; the comparison should be re-run then.
+
+### 24.3 Tests
+- `bash okayscript/native/build.sh --test` now also runs the short comparison on every target: 20,000 records per
+  function on linux-x64 and windows-x64, 5,000 in the arm64 simulator; all 56 functions pass on all three, with the
+  exit test (now 107 run, 26 panic and 95 bad programs per target; `run/std_math.okay` prints 27 results of std.math) and the interop test green.
+- Full runs, 2026-12-02: linux-x64 1,000,000 records for each of the 56 functions, table above (`--bench`); windows-x64
+  1,000,000 for each of the 56 (the stand-in build; the real .exe of each built and passed `check_pe`); linux-arm64
+  100,000 for Sin, Cos, Tan, Asin, Acos, Atan, Exp, Exp2, Log, Log2, Log10, Fmod, Atan2, Pow, Hypot and SinF32, CosF32,
+  ExpF32, PowF32 in the simulator. All pass. windows-x64 printed exactly the linux-x64 numbers for every function (the
+  same code); linux-arm64 the same picture on its 100,000 (for example Sin max 1 ulp, 1,026 differ, true error 0.713;
+  Log10 2 records 2 ulps apart where glibc is the farther; 0 special everywhere).
+
+### 24.4 Unverified and not done
+Unverified: real Windows and real ARM64 machines (the simulator uses the host's IEEE arithmetic for each instruction,
+so it checks our code generation, not ARM's floating point unit); `okaycodegen-run` does not run these programs yet.
+Not done: speed (row 25 of 23.2); `Expm1`, `Log1p`, `Sinh`/`Cosh`/`Tanh`, `Cbrt`, `Fma` and the rest of C's list
+(added when a port needs them); f32 versions with their own f32 polynomials (faster, once floats are in registers);
+`Ceil`, `Trunc`, `Round` as instructions on ARM64 (FRINTP, FRINTZ, FRINTA) and SSE4.1 (not in the x86-64 baseline);
+sin/cos/tan closer to 0.5 ulp (an exact r^2 and the r^3/6 term as a double-double).
+
+### 24.5 Written from, and IP
+IEEE 754-2019 (formats, rounding, minimumNumber/maximumNumber, special values); ISO C17 Annex F (special cases of pow,
+atan2, hypot, fmod); W. J. Cody and W. Waite, "Software Manual for the Elementary Functions" (the idea of subtracting
+pi/2 in exactly multipliable pieces); M. Payne and R. Hanek, "Radian reduction for trigonometric functions" (1983, the
+idea of using only the bits of 2/pi that matter); T. J. Dekker (1971) and D. Knuth, TAOCP vol. 2 (exact product and
+sum); E. Remez's exchange algorithm and J.-M. Muller, "Elementary Functions" (table-based reduction, the general
+method). All code, tables and coefficients are our own: computed by our script from the definitions, none taken from a
+math library (glibc, musl, fdlibm, Cephes, SLEEF, CRlibm or others were not opened). okay-cc's C library has its own
+math functions (`tools/okaycc/lib/m.c`, double-double series, slower and without Payne-Hanek); it is C for C programs
+and stays until okay-cc can call OkayScript objects (then it can be replaced by this file: noted in
+`docs/engine/shared_code.md`). The comparison uses g++'s <cmath> on this machine as the reference, as allowed. IP
+conflicts: none found (the algorithms are published mathematics; the 2/pi bits, pi and the tables are computed here).

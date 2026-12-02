@@ -1,0 +1,54 @@
+module bench
+import std.arch.linux_x64 as sys
+import fns
+import cfg
+
+// Speed of one std.math function (run_math.sh, linux-x64 only: it reads the clock with clock_gettime, system call 228).
+// 4096 inputs uniform in [LO, HI] (both arguments), called REPS times over; prints nanoseconds per call, the time of
+// the call through fns.Run included (math_ref --bench does the same through a switch).
+struct TimeSpec {
+    i64 sec
+    i64 nsec
+}
+
+i64 Now() {
+    var t = TimeSpec { sec = 0, nsec = 0 }
+    unsafe {
+        sys.Syscall2(228, 1, &t as i64)
+    }
+    return t.sec * 1000000000 + t.nsec
+}
+
+u64[4096] xs
+u64[4096] ys
+
+void main() {
+    i64 f = cfg.FUNC
+    i64 i = 0
+    while (i < 4096) {
+        f64 x = fns.Uniform(cfg.LO, cfg.HI)
+        f64 y = fns.Uniform(cfg.LO, cfg.HI)
+        if (f >= 32) {
+            xs[i] = fns.Bits32(x)
+            ys[i] = fns.Bits32(y)
+        } else {
+            xs[i] = fns.Bits64(x)
+            ys[i] = fns.Bits64(y)
+        }
+        i++
+    }
+    u64 sink = 0
+    i64 t0 = Now()
+    i64 r = 0
+    while (r < cfg.REPS) {
+        i = 0
+        while (i < 4096) {
+            sink = sink ^ fns.Run(f, xs[i], ys[i])
+            i++
+        }
+        r++
+    }
+    i64 t1 = Now()
+    print(((t1 - t0) as f64) / ((cfg.REPS * 4096) as f64))
+    print(sink & 1)
+}

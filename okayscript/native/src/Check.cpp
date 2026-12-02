@@ -1806,6 +1806,9 @@ private:
                 return voidT;
             }
             auto it = mod->funcs.find(name);
+            if (it == mod->funcs.end() && mod->name == "std.math") {  // std.math's own calls of its intrinsics
+                if (const Type* r = MathIntrinsic(e, name, callee)) return r;
+            }
             if (it == mod->funcs.end()) Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
             return CallFunction(e, it->second, callee, name);
         }

@@ -151,7 +151,7 @@ const CTX_H: f32 = 56.0;
 impl App {
     /// The editor fills the page: the Editor section's first page with a project open.
     pub(in crate::launcher_app) fn editor_takes_page(&self) -> bool {
-        self.nav.section == Section::Editor && self.nav.page() == crate::launcher_app::nav::Page::Main && self.editor.is_open()
+        self.nav.section == Section::Create && self.nav.page() == crate::launcher_app::nav::Page::Main && self.editor.is_open()
     }
 
     /// What the editor said after an action, as a toast.
@@ -172,7 +172,7 @@ impl App {
         self.editor_leave();
         let rec = self.recovery_dir();
         let r = self.editor.open_with(project.as_ref().map(|(n, d)| (n.as_str(), d.as_path())), project.as_ref().map(|_| rec.as_path()));
-        self.go(Section::Editor);
+        self.go(Section::Create);
         self.haptic(0);
         if let Err(e) = r {
             self.editor.message = format!("Could not open it: {}", e.message);
@@ -201,21 +201,6 @@ impl App {
     /// The tips were seen (or skipped): remembered in launcher.cfg.
     fn tips_done(&mut self) {
         let _ = self.launcher.set_setting(TIPS_SEEN_KEY, "1");
-    }
-
-    /// The Editor section's page in the scrolling column: what shows while nothing is open.
-    pub(in crate::launcher_app) fn editor_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        let line = if self.editor.message.is_empty() {
-            "Open one of your projects, or make a new one from a game type to start building a game.".to_string()
-        } else {
-            self.editor.message.clone()
-        };
-        match k.empty(f, "##noproject", Icon::Pencil, "Nothing open", &line, Some(("New project", Icon::Plus)), Some("Choose a project")) {
-            Some(0) => self.open_sheet(Sheet::NewScene),
-            Some(_) => self.go(Section::Projects),
-            None => {}
-        }
     }
 
     /// The touch editor over the page at (x, y), `w` x `h`; `top` is how far the notch reaches in.
@@ -316,7 +301,7 @@ impl App {
                 self.editor.confirm_close = true;
             } else {
                 self.editor_leave();
-                self.go(Section::Projects);
+                self.go(Section::Create);
             }
             return;
         }
@@ -725,11 +710,11 @@ impl App {
             self.editor.confirm_close = false;
             if self.editor.save() {
                 self.editor_leave();
-                self.go(Section::Projects);
+                self.go(Section::Create);
             }
         } else if k.button_at(f, "##cq1", x0 + bw + space::S, y, bw, BUTTON_H, "Don't save", None, Variant::Destructive, true) {
             self.editor_leave();
-            self.go(Section::Projects);
+            self.go(Section::Create);
             self.status = "Closed. A recovery copy of the unsaved work was kept.".into();
         } else if k.button_at(f, "##cq2", x0 + 2.0 * (bw + space::S), y, bw, BUTTON_H, "Cancel", None, Variant::Secondary, true) {
             self.editor.confirm_close = false;
@@ -1052,6 +1037,9 @@ impl App {
     /// Sheet::EditorMore's body: what can be done with the selected object (also what a long press opens), then the scene's
     /// less common jobs (Redo, Save, Snap to grid, the tips again, Close).
     pub(in crate::launcher_app) fn editor_more_sheet(&mut self, f: &mut Frame) -> bool {
+        if self.editor.project_menu.is_some() {
+            return self.project_menu_sheet(f); // a project's actions on the Create page (start.rs)
+        }
         self.timed("more", |a| a.editor_more_sheet_body(f))
     }
 
@@ -1109,7 +1097,7 @@ impl App {
                 self.editor.confirm_close = true;
             } else {
                 self.editor_leave();
-                self.go(Section::Projects);
+                self.go(Section::Create);
             }
             close = true;
         }

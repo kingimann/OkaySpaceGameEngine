@@ -439,6 +439,34 @@ void TestCreateProject(const fs::path& tmp) {
     CHECK(okay_launcher_create_project(l, "", "Empty") == nullptr && okay_last_error()[0] != '\0');
     CHECK(okay_launcher_create_project(l, "Other", "No Such Template") == nullptr && std::strstr(okay_last_error(), "No Such Template") != nullptr);
     CHECK(!fs::exists(data / "Projects" / "Other", ec));
+    // the app's project actions: rename, duplicate, delete (by the list's index)
+    auto indexOf = [&](const std::string& name) {
+        for (int i = 0; i < okay_launcher_project_count(l); ++i)
+            if (okay_launcher_project(l, i, &pi) == OKAY_OK && name == pi.name) return i;
+        return -1;
+    };
+    const int n0 = okay_launcher_project_count(l);
+    CHECK(indexOf("Other Game") == -1);
+    char* renamed = okay_launcher_create_project(l, "Other Game", "Empty");
+    okay_string_free(renamed);
+    char* moved = okay_launcher_rename_project(l, indexOf("Other Game"), "Space Race");
+    const std::string movedDir = moved ? moved : "";
+    okay_string_free(moved);
+    CHECK(!movedDir.empty() && fs::is_directory(fs::u8path(movedDir) / "Assets", ec) && !fs::exists(data / "Projects" / "Other Game", ec));
+    CHECK(indexOf("Space Race") >= 0 && indexOf("Other Game") == -1 && okay_launcher_project_count(l) == n0 + 1);
+    // a name in use, a bad name, a bad index: refused, nothing moved
+    CHECK(okay_launcher_rename_project(l, indexOf("Space Race"), "My Game") == nullptr && std::strstr(okay_last_error(), "already") != nullptr);
+    CHECK(okay_launcher_rename_project(l, indexOf("Space Race"), "a/b") == nullptr && indexOf("Space Race") >= 0);
+    CHECK(okay_launcher_rename_project(l, 999, "X") == nullptr && okay_launcher_rename_project(nullptr, 0, "X") == nullptr);
+    char* copy = okay_launcher_duplicate_project(l, indexOf("Space Race"));
+    const std::string copyDir = copy ? copy : "";
+    okay_string_free(copy);
+    CHECK(!copyDir.empty() && copyDir != movedDir && fs::is_directory(fs::u8path(copyDir) / "Assets", ec));
+    CHECK(indexOf("Space Race copy") >= 0 && okay_launcher_project_count(l) == n0 + 2);
+    CHECK(okay_launcher_duplicate_project(l, -1) == nullptr);
+    CHECK(okay_launcher_delete_project(l, indexOf("Space Race copy")) == OKAY_OK);
+    CHECK(!fs::exists(fs::u8path(copyDir), ec) && indexOf("Space Race copy") == -1 && okay_launcher_project_count(l) == n0 + 1);
+    CHECK(okay_launcher_delete_project(l, 999) == OKAY_ERR_ARGUMENT && okay_launcher_delete_project(nullptr, 0) == OKAY_ERR_ARGUMENT);
     // the editor opens it with the template's objects
     okay_engine* ed = okay_editor_open(root.c_str(), nullptr);
     CHECK(ed != nullptr);

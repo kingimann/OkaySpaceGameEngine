@@ -39,6 +39,24 @@ const GREY: Rgba = Rgba::rgb(120, 128, 146);
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        if self.nav.section == Section::Messages && !self.signed_in() {
+            // the Messages tab signed out: what it is, and the way in
+            let k = self.k;
+            if k.empty(
+                f,
+                "##nomessages",
+                Icon::Chat,
+                "Messages",
+                "Sign in to chat with your friends and groups.",
+                Some(("Sign in", Icon::Person)),
+                None,
+            ) == Some(0)
+            {
+                self.open(Page::SignIn);
+            }
+            f.reserve(k.col, space::XXL);
+            return;
+        }
         if self.community_page(f) {
             // Messages, a conversation, the servers, the forums (community.rs)
             f.reserve(self.k.col, space::XXL);
@@ -58,8 +76,8 @@ impl App {
         match self.nav.section {
             Section::Home => self.home(f),
             Section::Games => self.games(f),
-            Section::Projects => self.projects(f),
-            Section::Editor => self.editor_page(f),
+            Section::Create => self.projects(f),
+            Section::Messages => {} // its first page is the conversation list (community_page above)
             Section::Profile => self.profile_page(f),
         }
         f.reserve(self.k.col, space::XXL);
@@ -203,7 +221,7 @@ impl App {
         let last = projects.first().cloned();
         let tiles: [(Icon, &str, Rgba); 4] = [
             (Icon::Plus, "New project", k.l.accent),
-            (Icon::Folder, if last.is_some() { "Last project" } else { "Projects" }, k.l.info),
+            (Icon::Pencil, if last.is_some() { "Last project" } else { "Create" }, k.l.info),
             (Icon::Gamepad, "Games", k.l.success),
             (Icon::Chat, "Messages", k.l.warning),
         ];
@@ -230,10 +248,10 @@ impl App {
             Some(0) => self.open_sheet(Sheet::NewScene),
             Some(1) => match last {
                 Some(p) => self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir)))),
-                None => self.go(Section::Projects),
+                None => self.go(Section::Create),
             },
             Some(2) => self.go(Section::Games),
-            Some(_) if self.signed_in() => self.open(Page::Messages),
+            Some(_) if self.signed_in() => self.go(Section::Messages),
             Some(_) => self.open(Page::SignIn),
             None => {}
         }
@@ -532,7 +550,7 @@ impl App {
         let rows = [fr, mr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
         match k.group(f, "##profilelinks", &rows) {
             Some(0) => self.open(Page::Friends),
-            Some(1) => self.open(Page::Messages),
+            Some(1) => self.go(Section::Messages),
             Some(2) => self.open(Page::Notifications),
             Some(3) => self.open(Page::Settings),
             _ => {}

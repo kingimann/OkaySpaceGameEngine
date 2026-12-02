@@ -124,6 +124,11 @@ impl App {
     fn projects_body(&mut self, f: &mut Frame) {
         let k = self.k;
         let l = k.l;
+        self.editor_said(); // what the editor said last (a project that could not open)
+        if self.active_sheet().is_none() {
+            self.editor.project_menu = None;
+        }
+        let mut menu: Option<usize> = None;
         let data = self.launcher.data_dir();
         // the list, each picture's file and "Edited ..." read once every few seconds or after a project was left or made, not
         // every frame (they are files on the disk)
@@ -160,6 +165,9 @@ impl App {
             k.strong(f, x + 16.0, y + art_h + 12.0, &name, l.text, text::TITLE);
             let line = listed[0].2.clone();
             f.draw_text(x + 16.0, y + art_h + 42.0, if line.is_empty() { "Your last project" } else { &line }, l.dim, text::BODY - 1.0);
+            if menu_button(f, k, "##pm0", x + k.col - 30.0, y + 30.0) {
+                menu = Some(0);
+            }
             let go = k.button_at(
                 f,
                 "##continue",
@@ -173,7 +181,7 @@ impl App {
                 true,
             );
             f.reserve(k.col, h + space::L);
-            if go || hit.pressed {
+            if (go || hit.pressed) && menu.is_none() {
                 self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir))));
                 return;
             }
@@ -232,7 +240,9 @@ impl App {
                 k.strong(f, cx + 12.0, cy + ph_art + 10.0, &name, l.text, text::HEADLINE - 1.0);
                 let line = style::fit(&listed[n].2, pw - 20.0, |s| f.measure(s, text::CAPTION + 0.5).0);
                 f.draw_text(cx + 12.0, cy + ph_art + 34.0, &line, l.dim, text::CAPTION + 0.5);
-                if hit.pressed {
+                if menu_button(f, k, &format!("##pm{}", n), cx + pw - 26.0, cy + 26.0) {
+                    menu = Some(n);
+                } else if hit.pressed {
                     open = Some(n);
                 }
             }
@@ -240,8 +250,87 @@ impl App {
             if let Some(n) = open {
                 let p = &projects[n];
                 self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir))));
+                return;
             }
         }
+        if let Some(n) = menu {
+            let p = &projects[n];
+            self.editor.project_menu =
+                Some(super::ProjectMenu { index: n, name: p.name.clone(), dir: p.dir.clone(), ..Default::default() });
+            self.haptic(0);
+            self.open_sheet(Sheet::EditorMore);
+        }
+    }
+
+    /// A project's menu (the More sheet on the Create page): Open, Rename, Duplicate, Delete (a second tap deletes for good).
+    pub(super) fn project_menu_sheet(&mut self, f: &mut Frame) -> bool {
+        let k = self.k;
+        let l = k.l;
+        let Some(m) = self.editor.project_menu.clone() else { return true };
+        k.section(f, &m.name, None);
+        let mut close = false;
+        let done = |a: &mut App, r: crate::Result<String>| {
+            a.editor.projects_version = a.editor.projects_version.wrapping_add(1); // the page reads the list again
+            a.status = match r {
+                Ok(s) => s,
+                Err(e) => e.message,
+            };
+        };
+        if k.button(f, "##pmopen", "Open", Some(Icon::Play), Variant::Primary) {
+            self.editor.project_menu = None;
+            self.open_in_editor(Some((m.name.clone(), PathBuf::from(&m.dir))));
+            return true;
+        }
+        if m.renaming.is_none() {
+            if k.button(f, "##pmrename", "Rename", Some(Icon::Pencil), Variant::Secondary) {
+                if let Some(pm) = self.editor.project_menu.as_mut() {
+                    pm.renaming = Some(TextBox::with(64, &m.name));
+                }
+            }
+        } else {
+            k.label(f, "New name");
+            let mut wanted = String::new();
+            if let Some(tb) = self.editor.project_menu.as_mut().and_then(|pm| pm.renaming.as_mut()) {
+                f.next_width(k.col);
+                f.input("##pmname", "Name", tb, false);
+                wanted = tb.text();
+            }
+            f.reserve(k.col, space::S);
+            if k.button_ex(f, "##pmrenamego", "Save the new name", Some(Icon::Check), Variant::Primary, !wanted.trim().is_empty()) {
+                let r = self
+                    .launcher
+                    .rename_project(m.index, wanted.trim())
+                    .map(|d| format!("Renamed to {}.", d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                close = r.is_ok();
+                done(self, r);
+            }
+        }
+        if k.button(f, "##pmdup", "Duplicate", Some(Icon::Plus), Variant::Secondary) {
+            let r = self
+                .launcher
+                .duplicate_project(m.index)
+                .map(|d| format!("Made a copy: {}.", d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            done(self, r);
+            close = true;
+        }
+        let del = if m.confirm_delete { "Tap again to delete it for good" } else { "Delete" };
+        if k.button(f, "##pmdel", del, Some(Icon::Trash), Variant::Destructive) {
+            if m.confirm_delete {
+                let r = self.launcher.delete_project(m.index).map(|()| format!("Deleted {}.", m.name));
+                done(self, r);
+                close = true;
+            } else if let Some(pm) = self.editor.project_menu.as_mut() {
+                pm.confirm_delete = true;
+                self.haptic(1);
+            }
+        }
+        if m.confirm_delete {
+            k.note(f, Icon::Info, l.danger, "Its whole folder is deleted from this device. This can't be undone.");
+        }
+        if close {
+            self.editor.project_menu = None;
+        }
+        close
     }
 
     /// Sheet::NewScene's body: the chosen game type's picture and words, a name, one button; the other game types under it.
@@ -335,6 +424,11 @@ impl App {
         }
         k.button(f, "##cancelnew", "Cancel", None, Variant::Plain)
     }
+}
+
+/// A project card's menu button (three dots on a dark disc) centred on (cx, cy): true when tapped.
+fn menu_button(f: &mut Frame, k: crate::launcher_app::kit::Kit, id: &str, cx: f32, cy: f32) -> bool {
+    k.icon_button(f, id, cx, cy, 40.0, Icon::More, crate::Rgba::rgb(245, 246, 250), Some(crate::Rgba::rgba(20, 22, 28, 170)), true)
 }
 
 #[cfg(test)]

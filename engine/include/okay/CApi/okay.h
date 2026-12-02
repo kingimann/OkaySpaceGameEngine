@@ -459,6 +459,15 @@ int okay_launcher_open_project(okay_launcher* l, int index);
  * okay_string_free; open it with okay_editor_open) and reads the projects again, or NULL: OKAY_ERR_REFUSED with the reason in
  * words in okay_last_error and okay_launcher_message (a name that cannot be a folder, no room). Since version 3. */
 char* okay_launcher_create_project(okay_launcher* l, const char* name, const char* template_title);
+/* The app's project actions on the project list's `index` (since version 3), each followed by the list read again:
+ * okay_launcher_rename_project: the project's folder renamed to `name` (okayproj::CheckName's rules; refused, OKAY_ERR_REFUSED
+ * with the words in okay_last_error, when the name is bad or another folder has it); the new folder (okay_string_free).
+ * okay_launcher_duplicate_project: a copy of the whole folder beside it, "<name> copy" (a free name); the new folder.
+ * okay_launcher_delete_project: the folder deleted for good, after the launcher's own check (okayproj::DeleteRefusal: a
+ * project folder, not the data folder, the projects folder or the home folder). OKAY_ERR_REFUSED with the reason. */
+char* okay_launcher_rename_project(okay_launcher* l, int index, const char* name);
+char* okay_launcher_duplicate_project(okay_launcher* l, int index);
+int okay_launcher_delete_project(okay_launcher* l, int index);
 
 /* Installed editor versions (okayversions::ListInstalled) and Verify files (okayverify: the install's own record checked
  * file by file, okayverify::ScanSummary in okay_launcher_message). */

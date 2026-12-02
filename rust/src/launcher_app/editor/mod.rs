@@ -264,6 +264,19 @@ pub struct EditorView {
     /// The Projects page's list (by its refresh and a time bucket).
     pub projects_memo: perf::Memo<(u32, i64), ProjectCards>,
     pub projects_version: u32,
+    /// The Create page's menu of one project (Open, Rename, Duplicate, Delete), shown in the More sheet.
+    pub project_menu: Option<ProjectMenu>,
+}
+
+/// A project's menu on the Create page: which one (its place in the launcher's list, its name and folder), the new name
+/// being typed, and whether Delete was tapped once (a second tap deletes).
+#[derive(Clone, Debug, Default)]
+pub struct ProjectMenu {
+    pub index: usize,
+    pub name: String,
+    pub dir: String,
+    pub renaming: Option<TextBox>,
+    pub confirm_delete: bool,
 }
 
 impl EditorView {

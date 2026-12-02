@@ -161,7 +161,6 @@ pub fn spinner(f: &mut Frame, cx: f32, cy: f32, r: f32, reach: f32, turning: boo
 pub fn dest_icon(d: Dest) -> Icon {
     match d {
         Dest::Section(s) => section_icon(s),
-        Dest::Page(Page::Messages) => Icon::Chat,
         Dest::Page(Page::Friends) => Icon::Friends,
         Dest::Page(Page::Forums) => Icon::Forum,
         Dest::Page(Page::Servers) => Icon::Server,
@@ -458,7 +457,7 @@ impl App {
             self.pending_top = false;
         }
         let can_pull = match self.nav.page() {
-            Page::Main => self.nav.section != Section::Editor && (self.nav.section != Section::Profile || self.signed_in()),
+            Page::Main => !self.editor_takes_page() && (self.nav.section != Section::Profile || self.signed_in()),
             Page::Friends
             | Page::Notifications
             | Page::Messages
@@ -567,7 +566,7 @@ impl App {
                 let name = self.display_name();
                 let unread = if self.social.fresh { self.social.unread() } else { 0 };
                 if k.icon_button(f, "##chats", right - 92.0, cy, 44.0, Icon::Chat, k.l.text, None, true) {
-                    self.open(Page::Messages);
+                    self.go(Section::Messages);
                 }
                 if let Some(b) = badge_text(self.chats.unread.max(0) as usize) {
                     self.badge(f, right - 80.0, cy - 12.0, &b);
@@ -619,7 +618,7 @@ impl App {
         }
         let fresh = self.social.fresh;
         match d {
-            Dest::Page(Page::Messages) => self.chats.unread.max(0) as usize,
+            Dest::Section(Section::Messages) => self.chats.unread.max(0) as usize,
             Dest::Page(Page::Notifications) if fresh => self.social.unread(),
             Dest::Page(Page::Friends) if fresh => self.social.incoming().len(),
             _ => 0,
@@ -668,6 +667,10 @@ impl App {
             if *sec == Section::Profile {
                 if let Some(b) = badge.as_deref() {
                     self.badge(f, mid + 14.0, y + 7.0, b);
+                }
+            } else if *sec == Section::Messages && self.signed_in() {
+                if let Some(b) = badge_text(self.chats.unread.max(0) as usize) {
+                    self.badge(f, mid + 14.0, y + 7.0, &b); // the unread messages
                 }
             }
             if hit.pressed {
@@ -921,8 +924,8 @@ pub fn section_icon(s: Section) -> Icon {
     match s {
         Section::Home => Icon::Home,
         Section::Games => Icon::Gamepad,
-        Section::Projects => Icon::Folder,
-        Section::Editor => Icon::Pencil,
+        Section::Create => Icon::Pencil,
+        Section::Messages => Icon::Chat,
         Section::Profile => Icon::Person,
     }
 }

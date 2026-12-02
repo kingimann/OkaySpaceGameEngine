@@ -40,8 +40,7 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
     Some(match n.as_str() {
         "home" => (Section::Home, None),
         "games" | "library" => (Section::Games, None),
-        "projects" => (Section::Projects, None),
-        "editor" => (Section::Editor, None),
+        "create" | "projects" | "editor" => (Section::Create, None),
         "profile" => (Section::Profile, None),
         "edit" => (Section::Profile, Some(Page::Edit)),
         "friends" => (Section::Profile, Some(Page::Friends)),
@@ -50,9 +49,9 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "device" | "versions" => (Section::Profile, Some(Page::Device)),
         "delete" => (Section::Profile, Some(Page::Delete)),
         "about" => (Section::Profile, Some(Page::About)),
-        "messages" => (Section::Home, Some(Page::Messages)),
-        "chat" => (Section::Home, Some(Page::Chat)),
-        "newgroup" => (Section::Home, Some(Page::NewGroup)),
+        "messages" => (Section::Messages, None),
+        "chat" => (Section::Messages, Some(Page::Chat)),
+        "newgroup" => (Section::Messages, Some(Page::NewGroup)),
         "servers" => (Section::Games, Some(Page::Servers)),
         "forums" => (Section::Home, Some(Page::Forums)),
         "section" => (Section::Home, Some(Page::ForumSection)),
@@ -141,12 +140,12 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 match p.to_ascii_lowercase().as_str() {
                     "newscene" => {
                         a.sheet = Some(Sheet::NewScene);
-                        a.page = (Section::Projects, None);
+                        a.page = (Section::Create, None);
                         continue;
                     }
                     "add" => {
                         a.sheet = Some(Sheet::AddObject);
-                        a.page = (Section::Editor, None);
+                        a.page = (Section::Create, None);
                         continue;
                     }
                     _ => {}
@@ -421,6 +420,9 @@ impl App {
         let before = (self.nav.section, self.nav.page());
         self.nav.go(s);
         if (self.nav.section, self.nav.page()) != before {
+            if s == Section::Messages {
+                self.chats.fresh = false; // the conversations are read again, as opening the list does
+            }
             self.motion = Some((Motion::Tab, self.now));
             self.pull_start = None;
         }
@@ -430,6 +432,9 @@ impl App {
     fn tap(&mut self, s: Section) {
         match self.nav.tap(s) {
             Tap::Switched => {
+                if s == Section::Messages {
+                    self.chats.fresh = false;
+                }
                 self.motion = Some((Motion::Tab, self.now));
                 self.pull_start = None;
             }
@@ -773,7 +778,10 @@ mod tests {
         assert_eq!(a.page, (Section::Profile, Some(Page::Device)));
         assert_eq!(a.frames, 3);
         assert_eq!(parse(&["--page", "library"]).unwrap().page, (Section::Games, None));
-        assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Editor, None));
+        assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Create, None)); // older names still work
+        assert_eq!(parse(&["--page", "projects"]).unwrap().page, (Section::Create, None));
+        assert_eq!(parse(&["--page", "create"]).unwrap().page, (Section::Create, None));
+        assert_eq!(parse(&["--page", "messages"]).unwrap().page, (Section::Messages, None));
         assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(Page::Delete)));
         let b = parse(&["--project", "/p", "--config", "/c"]).unwrap();
         assert_eq!((b.project, b.config), (Some(PathBuf::from("/p")), Some(PathBuf::from("/c"))));
@@ -789,7 +797,7 @@ mod tests {
         assert_eq!(c.frame_time, Some(0.016));
         assert_eq!(c.go, Some((Section::Profile, Some(Page::Friends))));
         assert_eq!(c.shots, [2, 4]);
-        assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Projects, None));
+        assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Create, None));
         assert_eq!(parse(&["--page", "add"]).unwrap().sheet, Some(Sheet::AddObject));
         assert!(parse(&["--safe-area", "1,2"]).is_err());
         let k = parse(&["--keyboard", "336", "--menu"]).unwrap();

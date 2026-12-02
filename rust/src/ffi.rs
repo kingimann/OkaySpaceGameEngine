@@ -394,6 +394,9 @@ extern "C" {
     pub fn okay_launcher_project(l: *mut okay_launcher, index: c_int, out: *mut okay_project_info) -> c_int;
     pub fn okay_launcher_open_project(l: *mut okay_launcher, index: c_int) -> c_int;
     pub fn okay_launcher_create_project(l: *mut okay_launcher, name: *const c_char, template_title: *const c_char) -> *mut c_char;
+    pub fn okay_launcher_rename_project(l: *mut okay_launcher, index: c_int, name: *const c_char) -> *mut c_char;
+    pub fn okay_launcher_duplicate_project(l: *mut okay_launcher, index: c_int) -> *mut c_char;
+    pub fn okay_launcher_delete_project(l: *mut okay_launcher, index: c_int) -> c_int;
     pub fn okay_launcher_version_count(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_version(l: *mut okay_launcher, index: c_int, out: *mut okay_version_info) -> c_int;
     pub fn okay_launcher_verify_version(l: *mut okay_launcher, index: c_int) -> c_int;

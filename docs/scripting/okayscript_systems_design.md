@@ -1487,6 +1487,12 @@ program's default name ends in `.exe`.
   error byte for byte on a GitHub Windows runner and on a GitHub ARM64 Linux runner (`uname -m`: aarch64), and
   `sysv_mixed.exe` exited 42 on Windows. The other 90 run programs have run on real machines only on Linux x86-64.
 
+  **okay-cc's executables changed by padding only.** `tests/same_bytes.sh` after this work: 1,157 of 1,191 outputs
+  (all objects) the same; 34 of okay-cc's `--elf` executables differ, because the data now starts 8-aligned (the trace
+  table is read in 64-bit words): the program header sizes and the data addresses move by up to 7 bytes, the code
+  bytes are unchanged, and okay-cc's `diff` (53) and `cppdiff` (484 passed, the 2 known failures) suites give the
+  same results (checked 2026-12-02 against the pre-targets build).
+
 ### 20.3 Not done
 CLOSE and OPEN on Windows (file descriptors are not handles yet; a file system API is stage 6 `std.os`), OPEN on
 arm64 (openat), command-line arguments and the environment on Windows (`main` gets none there), `.pdata` unwind data,

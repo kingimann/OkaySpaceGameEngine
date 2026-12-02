@@ -84,7 +84,7 @@ fn headless_program_lists_everything() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}\n{}", text, String::from_utf8_lossy(&out.stderr));
     print!("{}", text);
-    assert!(text.contains("Sections: Home, Games, Projects, Editor, Profile"), "{}", text);
+    assert!(text.contains("Sections: Home, Games, Create, Messages, Profile"), "{}", text);
     assert!(text.contains("Games (1):\n  - Starfall [0 plays]"), "{}", text);
     assert!(text.contains("Projects (1):\n  - Moss (v2.900.0)"), "{}", text);
     assert!(text.contains("This device: versions (1):\n  - 2.899.0"), "{}", text);

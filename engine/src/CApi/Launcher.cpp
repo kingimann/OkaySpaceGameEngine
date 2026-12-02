@@ -21,6 +21,7 @@
 #include "NewsFeed.hpp"
 #include "Process.hpp"
 #include "ProgramLink.hpp"
+#include "ProjectCreate.hpp"     // okayproj::CheckName and PlanProject: the names a renamed or copied project may take
 #include "ProjectList.hpp"
 #include "ProjectVersion.hpp"
 #include "AppRestart.hpp"   // okay::restart::CurrentExecutable
@@ -336,6 +337,80 @@ char* okay_launcher_create_project(okay_launcher* l, const char* name, const cha
         l->Refresh();
         l->message = "Made " + fs::u8path(root).filename().u8string();
         return okay::capi::Dup(root);
+    });
+}
+
+namespace {
+/// What a project action may never delete: the launcher's data folder, the projects folder, the home folder.
+std::vector<okayproj::Kept> KeptFolders(okay_launcher* l) {
+    std::vector<okayproj::Kept> keep = {{l->dir, "the OkaySpace data folder"}, {fs::u8path(l->ProjectsFolder()), "your projects folder"}};
+#if defined(_WIN32)
+    const char* home = std::getenv("USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    if (home && *home) keep.push_back({fs::u8path(home), "your home folder"});
+    return keep;
+}
+}  // namespace
+
+char* okay_launcher_rename_project(okay_launcher* l, int i, const char* name) {
+    return okay::capi::GuardPtr<char>([&]() -> char* {
+        if (Bad(l, i, l ? l->projects.size() : 0) || !name) { BadIndex(); return nullptr; }
+        const fs::path from = fs::u8path(l->projects[(std::size_t)i].dir);
+        const okayproj::NameCheck nc = okayproj::CheckName(name);
+        if (!nc.ok()) { l->message = nc.problem; Fail(OKAY_ERR_REFUSED, nc.problem); return nullptr; }
+        const fs::path to = from.parent_path() / fs::u8path(nc.folder);
+        if (to == from) return okay::capi::Dup(from.u8string());
+        std::error_code ec;
+        if (fs::exists(to, ec)) {
+            l->message = "A project called " + nc.folder + " is already there. Pick another name.";
+            Fail(OKAY_ERR_REFUSED, l->message);
+            return nullptr;
+        }
+        fs::rename(from, to, ec);
+        if (ec) { l->message = "Could not rename it: " + ec.message(); Fail(OKAY_ERR, l->message); return nullptr; }
+        l->Refresh();
+        l->message = "Renamed to " + nc.folder;
+        return okay::capi::Dup(to.u8string());
+    });
+}
+
+char* okay_launcher_duplicate_project(okay_launcher* l, int i) {
+    return okay::capi::GuardPtr<char>([&]() -> char* {
+        if (Bad(l, i, l ? l->projects.size() : 0)) { BadIndex(); return nullptr; }
+        const ProjectRow p = l->projects[(std::size_t)i];
+        const fs::path from = fs::u8path(p.dir);
+        const okayproj::Plan plan = okayproj::PlanProject(from.parent_path().u8string(), from.filename().u8string() + " copy");
+        if (!plan.ok()) { l->message = plan.Problem(); Fail(OKAY_ERR_REFUSED, l->message); return nullptr; }
+        std::error_code ec;
+        fs::copy(from, plan.root, fs::copy_options::recursive, ec);
+        if (ec) {
+            std::error_code e2;
+            fs::remove_all(plan.root, e2);   // nothing half copied is left
+            l->message = "Could not copy it: " + ec.message();
+            Fail(OKAY_ERR, l->message);
+            return nullptr;
+        }
+        l->Refresh();
+        l->message = "Made a copy: " + plan.folder;
+        return okay::capi::Dup(plan.root.u8string());
+    });
+}
+
+int okay_launcher_delete_project(okay_launcher* l, int i) {
+    return Guard([&] {
+        if (Bad(l, i, l ? l->projects.size() : 0)) return BadIndex();
+        const ProjectRow p = l->projects[(std::size_t)i];
+        const fs::path root = fs::u8path(p.dir);
+        const std::string why = okayproj::DeleteRefusal(root, KeptFolders(l));
+        if (!why.empty()) { l->message = "Can't delete it: " + why; return Fail(OKAY_ERR_REFUSED, l->message); }
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        l->Refresh();
+        if (ec) { l->message = "Couldn't delete every file: " + ec.message(); return Fail(OKAY_ERR, l->message); }
+        l->message = "Deleted " + p.name;
+        return (int)OKAY_OK;
     });
 }
 

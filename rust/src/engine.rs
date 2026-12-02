@@ -367,6 +367,21 @@ impl Engine {
     pub fn view_drag_end(&mut self, keep: bool) -> Result<()> {
         check(unsafe { ffi::okay_view_drag_end(self.ptr, keep as c_int) })
     }
+    /// The editor camera now: the point it looks at, its yaw and pitch (degrees) and its distance (okay_view_camera).
+    pub fn view_camera(&mut self) -> Result<[f32; 6]> {
+        let mut out = [0.0f32; 6];
+        check(unsafe { ffi::okay_view_camera(self.ptr, out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+    /// Drop to ground: the selected object rests on the ground or on what is under it (one undo step).
+    pub fn view_drop(&mut self) -> Result<()> {
+        check(unsafe { ffi::okay_view_drop(self.ptr) })
+    }
+    /// The editor's view drawn `width` x `height` into a PNG (a project's thumbnail).
+    pub fn view_save_png(&mut self, path: &Path, width: i32, height: i32) -> Result<()> {
+        let p = cstr(&path.to_string_lossy());
+        check(unsafe { ffi::okay_view_save_png(self.ptr, p.as_ptr(), width, height) })
+    }
 
     /// Autosave of the unsaved scene into `dir` (the desktop editor's model): how many recovered copies wait.
     pub fn autosave_start(&mut self, dir: &Path, interval_seconds: f32) -> Result<usize> {

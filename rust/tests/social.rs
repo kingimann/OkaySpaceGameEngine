@@ -835,6 +835,45 @@ fn phone_pictures() {
     }
 }
 
+/// Pictures of the app's motion part way through, frame by frame (OKAY_SHOT_DIR; nothing without it): a page pushed, a back
+/// swipe half way, let go and given up, a conversation pushed (the tab bar goes with the page under it), the side menu dragged
+/// half way and let go, a sheet dragged down, the large title folding as the page scrolls. The finger is scripted (--drag).
+#[test]
+fn motion_pictures() {
+    let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
+    let _t = turn();
+    let dir = PathBuf::from(dir).join("motion");
+    fs::create_dir_all(&dir).unwrap();
+    // (picture, --page, extra arguments, frames, pictures at)
+    type Run<'a> = (&'a str, &'a str, &'a [&'a str], i32, &'a [i32]);
+    let runs: &[Run] = &[
+        ("push", "profile", &["--go", "settings"], 24, &[2, 4, 6, 8, 10, 14]),
+        ("swipe_half", "settings", &["--drag-hold", "6,420,195,420,3,9"], 12, &[6]),
+        ("swipe_back", "settings", &["--drag", "6,420,240,420,3,8"], 30, &[7, 10, 12, 14, 18]),
+        ("swipe_cancel", "settings", &["--drag", "6,420,90,420,3,14"], 34, &[14, 16, 18, 22]),
+        ("chat_push", "messages", &["--go", "chat"], 24, &[3, 6, 9, 12]),
+        ("menu_half", "home", &["--drag-hold", "6,420,150,420,3,9"], 12, &[]),
+        ("menu_open", "home", &["--drag", "6,420,200,420,3,6"], 26, &[8, 10, 13]),
+        ("sheet_drag", "newscene", &["--drag-hold", "195,182,195,330,3,9"], 12, &[]),
+        ("title_0", "home", &["--scroll", "0"], 6, &[]),
+        ("title_25", "home", &["--scroll", "25"], 6, &[]),
+        ("title_40", "home", &["--scroll", "40"], 6, &[]),
+        ("title_80", "home", &["--scroll", "80"], 6, &[]),
+        ("menu", "messages", &["--menu"], 6, &[]),
+    ];
+    for (name, page, extra, frames, shots) in runs {
+        let fx = Fixture::new(&format!("motion_{}", name));
+        let shot = dir.join(format!("{}.png", name));
+        let list = shots.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let mut args: Vec<&str> = vec!["--page", page];
+        args.extend(extra.iter().copied());
+        if !shots.is_empty() {
+            args.extend(["--shots", list.as_str()]);
+        }
+        common::phone_shot(fx.signed_in(), &fx.data, &fx.config, &shot, *frames as u32, &args);
+    }
+}
+
 /// Frame times of the app at iPhone size drawn at 3 pixels a point (1170 x 2532, the phone's own pixels), for the painter's speed
 /// work: signed in with the sample data, `OKAY_PERF_ARGS` the app's arguments (a page, --menu, --go PAGE, --frames N), with
 /// OKAY_UI_SCALE=3 and OKAY_PERF_DUMP set by the caller (the Engine C interface prints the averages; OKAY_UI_DRAG keeps a finger

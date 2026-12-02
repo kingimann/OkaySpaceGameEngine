@@ -149,10 +149,15 @@ struct okay_account {
         return code == OKAY_OK ? (int)OKAY_OK : okay::capi::Fail(code, words);
     }
     /// Read the friends and requests (okay::Friends::List) into `friends`; false when signed out.
-    bool ReadFriends() {
+    /// A read that fails (`failed`, when given, is set) keeps the list read before; signed out clears it.
+    bool ReadFriends(bool* failed = nullptr) {
+        if (failed) *failed = false;
+        if (!svc->IsLoggedIn()) { friends.clear(); return false; }
+        const unsigned before = svc->ReadFailures();
+        const std::vector<okay::Friend> list = okay::Friends(*svc).List();
+        if (svc->ReadFailures() != before) { if (failed) *failed = true; return true; }
         friends.clear();
-        if (!svc->IsLoggedIn()) return false;
-        for (const okay::Friend& f : okay::Friends(*svc).List()) {
+        for (const okay::Friend& f : list) {
             okay::capi::FriendRow r;
             r.id = f.id;
             r.name = f.display.empty() ? f.username : f.display;
@@ -185,6 +190,15 @@ struct okay_account {
 };
 
 namespace okay::capi {
+/// Tells a read that failed from one that found nothing (AccountService::ReadFailures): make one before the reads of a refresh,
+/// ask Failed() after them, and answer with Error(), which says why in plain words and keeps the data read before.
+struct ReadWatch {
+    okay_account* a;
+    unsigned before;
+    explicit ReadWatch(okay_account* acct) : a(acct), before(acct->svc->ReadFailures()) {}
+    bool Failed() const { return a->svc->ReadFailures() != before; }
+    int Error() const { return a->Say(OKAY_ERR, a->svc->ReadFailureWords()); }
+};
 /// My account id (okay::Messages::MyUserId: looked up by username once per sign-in). Social.cpp.
 const std::string& MyId(okay_account* a);
 /// The people I blocked (okay::BlockList::Fetch), read once per sign-in and kept up to date by block and unblock. Social.cpp.

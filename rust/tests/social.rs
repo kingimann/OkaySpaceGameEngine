@@ -40,6 +40,8 @@ struct Server {
     edited: Vec<i64>,
     /// Pinned direct messages (message_pins).
     pins: Vec<i64>,
+    /// How the server fails after the sign-in: 0 not at all, 1 a 503, 2 an answer that is not JSON, 3 no answer at all.
+    down: u8,
 }
 
 impl Server {
@@ -115,6 +117,12 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
     let get = r.method == "GET";
     if let Some(reply) = common::sign_in_reply(u).or_else(|| common::id_by_name_reply(u)) {
         return Some(reply);
+    }
+    match s.down {
+        1 => return Some((503, r#"{"message":"upstream unavailable"}"#.into())),
+        2 => return Some((200, "<html>Bad gateway</html>".into())),
+        3 => return None,
+        _ => {}
     }
     if u.contains("/rest/v1/profiles") {
         if !get {
@@ -854,6 +862,66 @@ fn forums_sections_threads_and_replies() {
     assert_eq!(fo.section.as_ref().map(|s| s.threads), Some(2));
     fo.new_title.set("");
     assert!(!fo.post_thread(&mut a)); // a title is needed
+}
+
+/// A server that fails (a 503, an answer that is not JSON, no answer): each read says why in plain words and keeps the rows read
+/// before, so a page shows its error state or a small note over the old rows, never "nothing here".
+#[test]
+fn a_failing_server_is_an_error_and_keeps_the_last_rows() {
+    let _t = turn();
+    let fx = fixture("failing");
+    let mut a = fx.signed_in();
+    let mut social = okay::launcher_app::forms::Social::default();
+    let mut chats = Chats::default();
+    let mut forums = Forums::default();
+    let mut servers = Servers::default();
+    social.refresh(&mut a);
+    chats.refresh(&mut a);
+    forums.refresh(&mut a);
+    servers.refresh(&mut a, 0.0);
+    let general = forums.sections[0].clone();
+    forums.open_section(&mut a, &general);
+    forums.thread = forums.threads.first().cloned();
+    assert!(forums.thread.is_some());
+    assert!(social.read_error.is_empty() && chats.read_error.is_empty() && forums.read_error.is_empty() && servers.read_error.is_empty());
+    let (friends, invites, chat_rows, sections, threads, server_rows) =
+        (social.friends.len(), social.invites.len(), chats.list.len(), forums.sections.len(), forums.threads.len(), servers.list.len());
+    assert!(friends > 0 && chat_rows > 0 && sections > 1 && server_rows > 0);
+    for mode in 1..=3u8 {
+        fx.server.borrow_mut().down = mode;
+        social.refresh(&mut a);
+        chats.refresh(&mut a);
+        forums.refresh(&mut a);
+        servers.refresh(&mut a, 0.0);
+        for (what, why) in [("friends", &social.read_error), ("messages", &chats.read_error), ("forums", &forums.read_error), ("servers", &servers.read_error)] {
+            assert!(!why.is_empty(), "{} said nothing with failure {}", what, mode);
+            assert!(!why.contains("HTTP") && !why.contains("503"), "{}: {}", what, why);
+        }
+        // the rows read before stay
+        assert_eq!(
+            (social.friends.len(), social.invites.len(), chats.list.len(), forums.sections.len(), forums.threads.len(), servers.list.len()),
+            (friends, invites, chat_rows, sections, threads, server_rows),
+            "failure {}",
+            mode
+        );
+        // the open post's replies too
+        forums.load_posts(&mut a);
+        assert!(!forums.posts_error.is_empty(), "failure {}", mode);
+    }
+    // and a server that is back clears it
+    fx.server.borrow_mut().down = 0;
+    social.refresh(&mut a);
+    chats.refresh(&mut a);
+    forums.refresh(&mut a);
+    servers.refresh(&mut a, 0.0);
+    assert!(social.read_error.is_empty() && chats.read_error.is_empty() && forums.read_error.is_empty() && servers.read_error.is_empty());
+    // nothing read yet and the server fails: no rows and an error (the page shows its error state, not "No friends yet")
+    let first = fixture("failing_first");
+    first.server.borrow_mut().down = 1;
+    let mut b = first.signed_in();
+    let mut s2 = okay::launcher_app::forms::Social::default();
+    s2.refresh(&mut b);
+    assert!(s2.friends.is_empty() && !s2.read_error.is_empty());
 }
 
 #[test]

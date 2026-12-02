@@ -203,6 +203,9 @@ pub struct Forums {
     pub new_title: TextBox,
     pub new_body: TextBox,
     pub message: String,
+    /// Why the last read of the sections, or of the open post's replies, failed ("" when it worked); the old rows stay.
+    pub read_error: String,
+    pub posts_error: String,
     pub sort: ThreadSort,
     /// The search over every section (Forums) or the open one's posts (a section).
     pub search: TextBox,
@@ -230,6 +233,8 @@ impl Default for Forums {
             new_title: TextBox::new(200),
             new_body: TextBox::new(4000),
             message: String::new(),
+            read_error: String::new(),
+            posts_error: String::new(),
             sort: ThreadSort::New,
             search: TextBox::new(80),
             shown: PAGE,
@@ -267,6 +272,7 @@ impl Forums {
             Ok(()) => String::new(),
             Err(e) => e.message,
         };
+        self.read_error = self.message.clone();
         self.sections = account.forum_sections();
         if let Some(s) = self.section.as_ref() {
             let id = s.id;
@@ -322,6 +328,7 @@ impl Forums {
             Ok(()) => String::new(),
             Err(e) => e.message,
         };
+        self.posts_error = self.message.clone();
         self.posts = account.forum_posts();
         self.posts_fresh = true;
     }
@@ -667,11 +674,19 @@ impl App {
             k.skeleton_rows(f, 4);
             return;
         }
-        let m = self.forums.message.clone();
-        self.note_if(f, &m);
         let sections = self.forums.sections.clone();
+        let read_error = self.forums.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##noforums", "Couldn't load the forums", &read_error, !sections.is_empty()) {
+                self.forums.fresh = false;
+            }
+        } else {
+            let m = self.forums.message.clone();
+            self.note_if(f, &m);
+        }
         if sections.is_empty() {
-            if k.error(f, "##noforums", "The forums could not be read", "Check the connection, then try again.")
+            if read_error.is_empty()
+                && k.error(f, "##noforums", "The forums could not be read", "Check the connection, then try again.")
             {
                 self.forums.fresh = false;
             }
@@ -1061,12 +1076,24 @@ impl App {
         if let Some(up) = vote {
             self.cast_vote(0, up);
         }
-        let m = self.forums.message.clone();
-        if !m.is_empty() {
-            f.reserve(k.col, space::S);
-            self.note_if(f, &m);
-        }
         let posts = self.forums.posts.clone();
+        let posts_error = self.forums.posts_error.clone();
+        if !posts_error.is_empty() {
+            // the replies could not be read: not "0 replies"; the ones read before stay under a small note
+            f.reserve(k.col, space::S);
+            if k.read_failed(f, "##postsfail", "Couldn't load the replies", &posts_error, !posts.is_empty()) {
+                self.forums.posts_fresh = false;
+            }
+            if posts.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.forums.message.clone();
+            if !m.is_empty() {
+                f.reserve(k.col, space::S);
+                self.note_if(f, &m);
+            }
+        }
         k.section(f, &format!("{} repl{}", posts.len(), if posts.len() == 1 { "y" } else { "ies" }), None);
         for p in &posts {
             self.reply_card(f, p, &t, now);

@@ -568,6 +568,18 @@ impl Kit {
             == Some(0)
     }
 
+    /// A read that failed (a server that said no, no connection, an answer that could not be read). With nothing to show yet it
+    /// is the error state (red mark, why in plain words, Try again); with the last data still there it is a small note over that
+    /// data. True when "Try again" was tapped.
+    pub fn read_failed(&self, f: &mut Frame, id: &str, title: &str, why: &str, has_data: bool) -> bool {
+        if has_data {
+            self.note(f, Icon::Info, self.l.warning, &format!("Couldn't refresh. {}", why.trim()));
+            false
+        } else {
+            self.error(f, id, title, why)
+        }
+    }
+
     /// An empty or error state in a tone (the icon's colour and the disc behind it).
     #[allow(clippy::too_many_arguments)]
     fn state(

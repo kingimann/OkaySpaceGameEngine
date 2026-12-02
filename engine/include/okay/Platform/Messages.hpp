@@ -527,6 +527,19 @@ public:
         return out;
     }
 
+    /// A group_messages row as a GroupMessage (`mine`: my account id).
+    static GroupMessage GroupFromRow(const std::string& o, const std::string& mine) {
+        GroupMessage m;
+        m.id        = std::atol(Field(o, "id").c_str());
+        m.sender    = Field(o, "sender");
+        m.senderName= okay::account::PublicName(Field(o, "sender_name"));
+        m.body      = Field(o, "body");
+        m.when      = ParseIso(Field(o, "created_at"));
+        m.edited    = Field(o, "edited") == "true";
+        m.replyTo   = std::atol(Field(o, "reply_to").c_str());
+        m.mine      = !mine.empty() && m.sender == mine;
+        return m;
+    }
     // The messages of a group, oldest first.
     std::vector<GroupMessage> GroupThread(long convoId) {
         std::vector<GroupMessage> out;
@@ -535,18 +548,7 @@ public:
         auto r = acct_.Db().From("group_messages").Eq("convo_id", std::to_string(convoId))
                      .Select("id,sender,sender_name,body,created_at,edited,reply_to").Order("created_at").Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) {
-            GroupMessage m;
-            m.id        = std::atol(Field(o, "id").c_str());
-            m.sender    = Field(o, "sender");
-            m.senderName= okay::account::PublicName(Field(o, "sender_name"));
-            m.body      = Field(o, "body");
-            m.when      = ParseIso(Field(o, "created_at"));
-            m.edited    = Field(o, "edited") == "true";
-            m.replyTo   = std::atol(Field(o, "reply_to").c_str());
-            m.mine      = !mine.empty() && m.sender == mine;
-            out.push_back(m);
-        }
+        for (const auto& o : SplitObjects(r.body)) out.push_back(GroupFromRow(o, mine));
         return out;
     }
 
@@ -582,6 +584,11 @@ public:
         std::string mine = MyId(); if (mine.empty()) return false;
         return acct_.Db().From("group_members").Eq("convo_id", std::to_string(convoId)).Eq("member", mine, kAsIs).Delete().ok;
     }
+    /// Take someone out of a group (the group's owner only: the "leave or kick" rule of docs/sql/group_chats.sql).
+    bool RemoveGroupMember(long convoId, const std::string& uid) {
+        if (!acct_.IsLoggedIn() || convoId <= 0 || uid.empty()) return false;
+        return acct_.Db().From("group_members").Eq("convo_id", std::to_string(convoId)).Eq("member", uid, kAsIs).Delete().ok;
+    }
     bool RenameGroup(long convoId, const std::string& title) {
         if (!acct_.IsLoggedIn() || convoId <= 0) return false;
         return acct_.Db().From("group_convos").Eq("id", std::to_string(convoId)).Update("{\"title\":" + JStr(title) + "}").ok;
@@ -616,6 +623,43 @@ public:
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
             out[std::atol(Field(o,"target_id").c_str())].insert(Field(o,"emoji"));
+        return out;
+    }
+
+    /// The reactions on some messages only (the ones on screen), in one request: who left which emoji on which message.
+    /// Reactions() / GroupReactions() read every reaction of every chat; this reads only `ids` in `scope` ("dm", "group").
+    struct ReactionRow { long target = 0; std::string emoji, reactor; };
+    std::vector<ReactionRow> ReactionsFor(const std::string& scope, const std::vector<long>& ids) {
+        std::vector<ReactionRow> out;
+        if (!acct_.IsLoggedIn() || ids.empty()) return out;
+        std::vector<std::string> list;
+        for (long id : ids) if (id > 0) list.push_back(std::to_string(id));
+        if (list.empty()) return out;
+        auto r = acct_.Db().From("message_reactions").Select("target_id,emoji,reactor").Eq("scope", scope, kAsIs)
+                     .In("target_id", list, kAsIs).Get();
+        if (!r.ok) return out;
+        for (const auto& o : SplitObjects(r.body))
+            out.push_back({std::atol(Field(o, "target_id").c_str()), Field(o, "emoji"), Field(o, "reactor")});
+        return out;
+    }
+    /// One page of a group's messages, as WithPage is for a direct chat: up to `limit` older than `beforeId` (0 = the
+    /// newest), oldest first; `hasMore` says whether an older page exists.
+    std::vector<GroupMessage> GroupPage(long convoId, long beforeId, int limit, bool* hasMore = nullptr) {
+        std::vector<GroupMessage> out;
+        if (hasMore) *hasMore = false;
+        if (!acct_.IsLoggedIn() || convoId <= 0) return out;
+        const int cap = limit < 1 ? 1 : limit > 200 ? 200 : limit;
+        std::string mine = MyId();
+        auto db = acct_.Db();
+        Query q = db.From("group_messages");
+        q.Eq("convo_id", std::to_string(convoId)).Select("id,sender,sender_name,body,created_at,edited,reply_to");
+        if (beforeId > 0) q.Lt("id", std::to_string(beforeId));
+        auto r = q.Order("id", true).Limit(cap + 1).Get();
+        if (!r.ok) return out;
+        for (const auto& o : SplitObjects(r.body)) out.push_back(GroupFromRow(o, mine));
+        std::sort(out.begin(), out.end(), [](const GroupMessage& x, const GroupMessage& y) { return x.id > y.id; });   // newest first
+        if ((int)out.size() > cap) { out.resize((std::size_t)cap); if (hasMore) *hasMore = true; }
+        std::reverse(out.begin(), out.end());
         return out;
     }
 

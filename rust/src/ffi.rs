@@ -6,7 +6,7 @@
 use std::os::raw::{c_char, c_float, c_int, c_void};
 
 /// The header version these declarations match.
-pub const OKAY_CAPI_VERSION: c_int = 3;
+pub const OKAY_CAPI_VERSION: c_int = 5;
 
 pub const OKAY_OK: c_int = 0;
 pub const OKAY_ERR: c_int = 1;
@@ -157,7 +157,18 @@ pub struct okay_chat_info {
     pub group: c_int,
     pub members: c_int,
     pub online: c_int,
+    pub pinned: c_int,
+    pub muted: c_int,
+    pub marked_unread: c_int,
+    pub owner: c_int,
+    pub archived: c_int,
 }
+
+/// okay_account_chat_set_flag's marks.
+pub const OKAY_CHAT_PINNED: c_int = 1;
+pub const OKAY_CHAT_MUTED: c_int = 2;
+pub const OKAY_CHAT_MARKED_UNREAD: c_int = 4;
+pub const OKAY_CHAT_ARCHIVED: c_int = 8;
 
 #[repr(C)]
 pub struct okay_message_info {
@@ -170,10 +181,48 @@ pub struct okay_message_info {
     pub edited: c_int,
     pub kind: c_int,
     pub invite_from: *const c_char,
+    pub reply_to: i64,
+    pub reply_sender: *const c_char,
+    pub reply_body: *const c_char,
+    pub reactions: *const c_char,
+    pub my_reactions: *const c_char,
+    pub media_url: *const c_char,
+    pub media_path: *const c_char,
+    pub file_name: *const c_char,
+    pub file_size: *const c_char,
+    pub receipt: c_int,
+    pub pinned: c_int,
+    pub starred: c_int,
 }
 
 /// okay_message_info::kind
 pub const OKAY_MESSAGE_PARTY_INVITE: c_int = 1;
+pub const OKAY_MESSAGE_IMAGE: c_int = 2;
+pub const OKAY_MESSAGE_FILE: c_int = 3;
+
+/// okay_message_info::receipt
+pub const OKAY_RECEIPT_SENT: c_int = 1;
+pub const OKAY_RECEIPT_DELIVERED: c_int = 2;
+pub const OKAY_RECEIPT_SEEN: c_int = 3;
+
+#[repr(C)]
+pub struct okay_member_info {
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub owner: c_int,
+    pub me: c_int,
+    pub last_read: i64,
+}
+
+#[repr(C)]
+pub struct okay_starred_info {
+    pub key: *const c_char,
+    pub id: i64,
+    pub when: i64,
+    pub chat: *const c_char,
+    pub sender: *const c_char,
+    pub body: *const c_char,
+}
 
 #[repr(C)]
 pub struct okay_forum_section_info {
@@ -363,7 +412,8 @@ extern "C" {
         y: c_float,
         w: c_float,
         h: c_float,
-    );
+        radius: c_float,
+    ) -> c_int;
     pub fn okay_ui_gesture_read(out: *mut okay_ui_gesture);
     pub fn okay_ui_clip_push(x: c_float, y: c_float, w: c_float, h: c_float);
     pub fn okay_ui_clip_pop();
@@ -381,6 +431,12 @@ extern "C" {
     pub fn okay_ui_scroll_bars() -> c_int;
     pub fn okay_ui_focus_next_input();
     pub fn okay_ui_haptic(kind: c_int) -> c_int;
+    pub fn okay_ui_image_size(path: *const c_char, w: *mut c_int, h: *mut c_int) -> c_int;
+    pub fn okay_ui_emoji(key: *const c_char, cx: f32, cy: f32, size: f32);
+    pub fn okay_ui_copy_text(text: *const c_char);
+    pub fn okay_ui_open_url(url: *const c_char) -> c_int;
+    pub fn okay_ui_pick_photo() -> c_int;
+    pub fn okay_ui_picked_photo(ready: *mut c_int) -> *const c_char;
     pub fn okay_ui_write_app_icon_png(path: *const c_char, width: c_int, height: c_int, icon: c_int) -> c_int;
 
     pub fn okay_launcher_open(data_dir: *const c_char) -> *mut okay_launcher;
@@ -462,6 +518,29 @@ extern "C" {
     pub fn okay_account_chat_send(a: *mut okay_account, key: *const c_char, body: *const c_char) -> c_int;
     pub fn okay_account_chat_start(a: *mut okay_account, friend_row: i64) -> c_int;
     pub fn okay_account_group_create(a: *mut okay_account, title: *const c_char, friend_rows: *const i64, count: c_int) -> c_int;
+    pub fn okay_account_chat_set_flag(a: *mut okay_account, key: *const c_char, flag: c_int, on: c_int) -> c_int;
+    pub fn okay_account_chat_reply(a: *mut okay_account, key: *const c_char, body: *const c_char, reply_to: i64) -> c_int;
+    pub fn okay_account_chat_edit(a: *mut okay_account, id: i64, body: *const c_char) -> c_int;
+    pub fn okay_account_chat_delete(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_chat_react(a: *mut okay_account, id: i64, emoji: *const c_char, on: c_int) -> c_int;
+    pub fn okay_account_chat_older(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_has_older(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_poll(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_typing(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_peer_typing(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_send_file(a: *mut okay_account, key: *const c_char, path: *const c_char) -> c_int;
+    pub fn okay_account_chat_pin(a: *mut okay_account, id: i64, on: c_int) -> c_int;
+    pub fn okay_account_chat_star(a: *mut okay_account, id: i64, on: c_int) -> c_int;
+    pub fn okay_account_starred_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_starred(a: *mut okay_account, index: c_int, out: *mut okay_starred_info) -> c_int;
+    pub fn okay_account_chat_forward(a: *mut okay_account, id: i64, to_key: *const c_char) -> c_int;
+    pub fn okay_account_group_members_refresh(a: *mut okay_account, key: *const c_char) -> c_int;
+    pub fn okay_account_group_member_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_group_member(a: *mut okay_account, index: c_int, out: *mut okay_member_info) -> c_int;
+    pub fn okay_account_group_rename(a: *mut okay_account, key: *const c_char, title: *const c_char) -> c_int;
+    pub fn okay_account_group_add(a: *mut okay_account, key: *const c_char, friend_row: i64) -> c_int;
+    pub fn okay_account_group_remove(a: *mut okay_account, key: *const c_char, member_id: *const c_char) -> c_int;
+    pub fn okay_account_group_leave(a: *mut okay_account, key: *const c_char) -> c_int;
     pub fn okay_report_reason_count() -> c_int;
     pub fn okay_report_reason_key(index: c_int) -> *const c_char;
     pub fn okay_report_reason_label(index: c_int) -> *const c_char;

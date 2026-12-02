@@ -7,6 +7,7 @@
 //! over a dimmed page (a centred card on a PC) and can be dragged down to close; toasts say what happened. Every page keeps
 //! its own scroll position. Drawn with [`super::kit`] and [`super::style`].
 
+#[cfg(test)]
 use super::community::COMPOSER_H;
 use super::gesture::{drawer_width, pointer_pull, SheetDrag, SheetLetGo};
 use super::kit::Kit;
@@ -38,6 +39,22 @@ pub enum Sheet {
     Actions,
     /// Report something: the reasons to pick from.
     Report,
+    /// A message held down: react, reply, copy, edit, delete, report, block.
+    Message,
+    /// A conversation's options: search, pin, mute, mark unread, people, rename, leave.
+    ChatOptions,
+    /// A group's people: add friends, take someone out (the group's owner).
+    Members,
+    /// Rename a group.
+    Rename,
+    /// Messages > +: a new message to a friend, or a new group.
+    NewChat,
+    /// Send a photo or a file.
+    Attach,
+    /// Forward messages: pick the conversation.
+    Forward,
+    /// A message's details: when it was sent, and who has read it.
+    MessageInfo,
 }
 
 /// A short message near the bottom.
@@ -160,12 +177,15 @@ pub struct PhoneLayout {
     pub tabs_h: f32,
 }
 
-pub fn phone_layout(h: f32, top: f32, bottom: f32, keyboard: f32, chat: bool) -> PhoneLayout {
+/// The phone's layout with the box pinned under a conversation `composer` points high (0: not a conversation; taller than
+/// `community::COMPOSER_H` while a quote of the message it answers sits over it).
+pub fn phone_layout(h: f32, top: f32, bottom: f32, keyboard: f32, composer: f32) -> PhoneLayout {
+    let chat = composer > 0.0; // in a conversation: its message box is pinned at the bottom and the tab bar hides
     let top = if top > 0.0 { top } else { 12.0 };
     // the tab bar hides in a conversation and while the keyboard is up (the keyboard would cover it)
     let tabs_h = if chat || keyboard > 0.0 { 0.0 } else { TAB_BAR + bottom.max(6.0) };
     let page_h = h - tabs_h;
-    let footer = if chat { COMPOSER_H } else { 0.0 };
+    let footer = composer;
     let under = if keyboard > 0.0 {
         keyboard
     } else if tabs_h > 0.0 {
@@ -352,7 +372,7 @@ impl App {
         if self.phone {
             let [_, st, _, sb] = self.safe;
             let kb = self.keyboard;
-            let lay = phone_layout(h, st, sb, kb, chat);
+            let lay = phone_layout(h, st, sb, kb, if chat { self.composer_height() } else { 0.0 });
             f.panel("##stage", 0.0, 0.0, w, h, false, |f| {
                 go_to = self.stage_pages(f, w, h, current);
             });
@@ -383,7 +403,7 @@ impl App {
                 let pad = self.child_pad;
                 f.set_cursor(x - pad, 16.0 + head);
                 self.child_at = x - pad;
-                let footer = if chat { COMPOSER_H + 8.0 } else { 0.0 };
+                let footer = if chat { self.composer_height() + 8.0 } else { 0.0 };
                 f.scroll("##body", col + 8.0 + 2.0 * pad, (h - 16.0 - head - footer).max(80.0), |f| self.body_with_pull(f, false));
                 if chat {
                     self.chat_composer(f, x, h - footer, col);
@@ -394,6 +414,7 @@ impl App {
             }
         }
         self.draw_sheet(f, w, h);
+        self.draw_viewer(f, w, h);
         self.draw_toast(f, w, h);
         if let Some(i) = go_to {
             self.haptic(0);
@@ -450,7 +471,8 @@ impl App {
     fn stage_pages(&mut self, f: &mut Frame, w: f32, h: f32, current: usize) -> Option<usize> {
         let [_, st, _, sb] = self.safe;
         let kb = self.keyboard;
-        let tabs_of = |n: &Nav| phone_layout(h, st, sb, kb, n.page() == Page::Chat).tabs_h > 0.0;
+        let composer = self.composer_height();
+        let tabs_of = |n: &Nav| phone_layout(h, st, sb, kb, if n.page() == Page::Chat { composer } else { 0.0 }).tabs_h > 0.0;
         let mut go_to = None;
         let Some(other) = self.stage.other.clone() else {
             self.page_at(f, 0.0, w, h, true);
@@ -525,7 +547,7 @@ impl App {
     fn page_at(&mut self, f: &mut Frame, x: f32, w: f32, h: f32, live: bool) {
         let [_, st, _, sb] = self.safe;
         let chat = self.nav.page() == Page::Chat;
-        let lay = phone_layout(h, st, sb, self.keyboard, chat);
+        let lay = phone_layout(h, st, sb, self.keyboard, if chat { self.composer_height() } else { 0.0 });
         let key = self.nav.key();
         let large = self.shown_page().large_title();
         let id = format!("##pg:{}", key);
@@ -594,7 +616,7 @@ impl App {
     /// The tab bar of the section `current` at `x` (it slides with a page whose conversation has none).
     fn tab_bar_at(&mut self, f: &mut Frame, x: f32, w: f32, h: f32, current: usize) -> Option<usize> {
         let [_, st, _, sb] = self.safe;
-        let lay = phone_layout(h, st, sb, self.keyboard, false);
+        let lay = phone_layout(h, st, sb, self.keyboard, 0.0);
         if lay.tabs_h <= 0.0 {
             return None;
         }
@@ -1286,7 +1308,8 @@ impl App {
         let leave = 1.0 - progress(self.now, t.t0 + motion::TOAST - 0.3, 0.3);
         let a = appear.min(leave);
         let bottom = if self.phone {
-            let lay = phone_layout(h, self.safe[1], self.safe[3], self.keyboard, self.nav.page() == Page::Chat);
+            let chat = self.nav.page() == Page::Chat;
+            let lay = phone_layout(h, self.safe[1], self.safe[3], self.keyboard, if chat { self.composer_height() } else { 0.0 });
             lay.body_bottom - 12.0
         } else {
             h - 24.0
@@ -1330,6 +1353,14 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",
         Sheet::Report => "Report",
+        Sheet::Message => "Message",
+        Sheet::ChatOptions => "Conversation",
+        Sheet::Members => "People",
+        Sheet::Rename => "Rename group",
+        Sheet::NewChat => "New message",
+        Sheet::Attach => "Send a photo or file",
+        Sheet::Forward => "Forward to",
+        Sheet::MessageInfo => "Message details",
     }
 }
 
@@ -1381,18 +1412,18 @@ mod tests {
     #[test]
     fn phone_layouts() {
         // an iPhone (844 tall, notch 47, home bar 34): the tab bar is 50 points over the home bar
-        let l = phone_layout(844.0, 47.0, 34.0, 0.0, false);
+        let l = phone_layout(844.0, 47.0, 34.0, 0.0, 0.0);
         assert_eq!((l.top, l.tabs_h, l.page_h, l.body_bottom), (47.0, 84.0, 760.0, 760.0));
         // the keyboard up: no tab bar, the content ends on the keyboard
-        let k = phone_layout(844.0, 47.0, 34.0, 336.0, false);
+        let k = phone_layout(844.0, 47.0, 34.0, 336.0, 0.0);
         assert_eq!((k.tabs_h, k.page_h, k.body_bottom), (0.0, 844.0, 508.0));
         // a conversation: no tab bar, the message box pinned over the home bar, then over the keyboard
-        let c = phone_layout(844.0, 47.0, 34.0, 0.0, true);
+        let c = phone_layout(844.0, 47.0, 34.0, 0.0, COMPOSER_H);
         assert_eq!((c.tabs_h, c.body_bottom), (0.0, 844.0 - 34.0 - COMPOSER_H));
-        let ck = phone_layout(844.0, 47.0, 34.0, 336.0, true);
+        let ck = phone_layout(844.0, 47.0, 34.0, 336.0, COMPOSER_H);
         assert_eq!(ck.body_bottom, 844.0 - 336.0 - COMPOSER_H);
         // no notch: a little room at the top
-        assert_eq!(phone_layout(700.0, 0.0, 0.0, 0.0, false).top, 12.0);
+        assert_eq!(phone_layout(700.0, 0.0, 0.0, 0.0, 0.0).top, 12.0);
     }
 
     #[test]

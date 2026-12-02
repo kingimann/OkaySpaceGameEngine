@@ -20,7 +20,7 @@ import tempfile
 
 APPLE_FRAMEWORKS = {
     "UIKit", "Foundation", "QuartzCore", "Metal", "MetalKit", "GameController", "AudioToolbox", "AVFoundation", "CoreAudio",
-    "CoreHaptics", "CoreBluetooth", "UserNotifications", "CoreLocation", "Photos", "CoreMotion", "Network", "CoreGraphics", "CoreFoundation",
+    "CoreHaptics", "CoreBluetooth", "UserNotifications", "CoreLocation", "Photos", "PhotosUI", "CoreMotion", "Network", "CoreGraphics", "CoreFoundation",
     "Security", "os",
 }
 STD_HEADERS = set("""

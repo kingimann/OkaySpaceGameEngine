@@ -11,7 +11,7 @@ use super::kit::{Row, Variant};
 use super::nav::Page;
 use super::style::{self, radius, space, text};
 use super::App;
-use crate::{Account, ForumPost, ForumSection, ForumThread, Frame, FriendState, Icon, Player, ReportKind, Rgba, TextBox};
+use crate::{Account, ForumPost, ForumSection, ForumThread, Frame, Icon, ReportKind, Rgba, TextBox};
 use std::collections::HashMap;
 
 /// How many posts a section shows before Show more.
@@ -214,10 +214,6 @@ pub struct Forums {
     /// Replying to a reply: its quote line.
     pub quoting: Option<String>,
     pub writing: Writing,
-    /// The profile shown (a forum author tapped) and who was asked for.
-    pub player: Option<Player>,
-    pub player_ask: (String, String),
-    pub player_fresh: bool,
 }
 
 impl Default for Forums {
@@ -241,9 +237,6 @@ impl Default for Forums {
             seen_dirty: false,
             quoting: None,
             writing: Writing::New,
-            player: None,
-            player_ask: (String::new(), String::new()),
-            player_fresh: false,
         }
     }
 }
@@ -480,21 +473,6 @@ impl Forums {
         }
         ok
     }
-    /// Read a player's profile (a forum author tapped): by account id, or by name.
-    pub fn load_player(&mut self, account: &mut Account) {
-        let (id, name) = self.player_ask.clone();
-        self.player = match account.open_player(&id, &name) {
-            Ok(p) => {
-                self.message.clear();
-                Some(p)
-            }
-            Err(e) => {
-                self.message = e.message;
-                None
-            }
-        };
-        self.player_fresh = true;
-    }
 }
 
 /// A moderator's or an author's choice in a post's Options (the sheet's rows).
@@ -584,14 +562,13 @@ impl App {
         true
     }
 
-    /// Draw a forum page (Forums, a section, a post, writing, a player); false for any other page.
+    /// Draw a forum page (Forums, a section, a post, writing); false for any other page.
     pub(super) fn forum_pages(&mut self, f: &mut Frame) -> bool {
         match self.nav.page() {
             Page::Forums => self.forums_page(f),
             Page::ForumSection => self.section_page(f),
             Page::ForumThread => self.thread_page(f),
             Page::NewThread => self.new_thread_page(f),
-            Page::Player => self.player_page(f),
             _ => return false,
         }
         self.save_seen();
@@ -677,15 +654,14 @@ impl App {
         self.status = std::mem::take(&mut self.forums.message);
     }
 
-    /// Open a player's profile (a forum author).
+    /// A forum author's public profile (the Person page): by account id when the post has it, else by name.
     pub(super) fn open_player(&mut self, id: &str, name: &str) {
-        self.forums.player_ask = (id.to_string(), name.to_string());
-        self.forums.player = None;
-        self.forums.player_fresh = false;
-        if self.signed_in() {
-            self.open(Page::Player);
-        } else {
+        if !self.signed_in() {
             self.open(Page::SignIn);
+        } else if id.is_empty() {
+            self.open_person(name, true);
+        } else {
+            self.open_person(id, false);
         }
     }
 
@@ -1394,121 +1370,6 @@ impl App {
         self.account.as_ref().map(|a| a.username()).unwrap_or_default()
     }
 
-    // ---- a player's profile ------------------------------------------------------------------------------------------------
-
-    fn player_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if !self.forums.player_fresh {
-            if !self.read_now() {
-                k.skeleton_rows(f, 3);
-                return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.forums.load_player(a);
-            }
-        }
-        let Some(p) = self.forums.player.clone() else {
-            let m = if self.forums.message.is_empty() {
-                "Pick a name in a post to see their profile.".to_string()
-            } else {
-                self.forums.message.clone()
-            };
-            if k.empty(f, "##noplayer", Icon::Person, "No profile", &m, Some(("Look again", Icon::Refresh)), None) == Some(0) {
-                self.forums.player_fresh = false;
-            }
-            return;
-        };
-        let now = now_secs();
-        let (x, y) = f.cursor();
-        let h = 132.0;
-        k.card(f, x, y, k.col, h, false);
-        k.avatar(f, x + 52.0, y + 52.0, 34.0, &p.display_name);
-        if p.online {
-            f.fill_circle(x + 78.0, y + 78.0, 9.0, k.l.card);
-            f.fill_circle(x + 78.0, y + 78.0, 6.5, k.l.success);
-        }
-        let tx = x + 102.0;
-        let tw = k.col - 116.0;
-        k.strong(f, tx, y + 24.0, &style::fit(&p.display_name, tw, |s| f.measure(s, text::TITLE).0), k.l.text, text::TITLE);
-        if p.verified {
-            let w = k.width(f, &p.display_name, text::TITLE).min(tw);
-            f.icon(Icon::Check, tx + w + 14.0, y + 37.0, 16.0, k.l.accent);
-        }
-        f.draw_text(tx, y + 56.0, &format!("@{}", p.username), k.l.dim, text::BODY);
-        let state = if p.online {
-            if p.playing.is_empty() {
-                "Online".to_string()
-            } else {
-                format!("Playing {}", p.playing)
-            }
-        } else if p.last_seen > 0 {
-            format!("Last seen {}", ago(p.last_seen, now))
-        } else {
-            "Offline".into()
-        };
-        f.draw_text(
-            tx,
-            y + 80.0,
-            &style::fit(&state, tw, |s| f.measure(s, text::CAPTION + 0.5).0),
-            if p.online { k.l.success } else { k.l.faint },
-            text::CAPTION + 0.5,
-        );
-        let mut facts = Vec::new();
-        if p.member_since > 0 {
-            facts.push(format!("Joined {}", ago(p.member_since, now)));
-        }
-        if p.friends >= 0 {
-            facts.push(format!("{} friend{}", p.friends, if p.friends == 1 { "" } else { "s" }));
-        }
-        f.draw_text(tx, y + 102.0, &facts.join(" \u{b7} "), k.l.faint, text::CAPTION + 0.5);
-        f.reserve(k.col, h + space::M);
-        if !p.status.is_empty() {
-            k.note(f, Icon::Info, k.l.info, &p.status);
-        }
-        if !p.bio.is_empty() {
-            k.section(f, "About", None);
-            k.para(f, &p.bio, text::BODY, k.l.text, 0.0);
-            f.reserve(k.col, space::M);
-        }
-        if p.is_me {
-            k.note(f, Icon::Person, k.l.info, "This is you. Change your profile in Profile > Edit profile.");
-            return;
-        }
-        let friend = match p.friend {
-            FriendState::Stranger => ("Add friend", Icon::Plus, Variant::Primary, true),
-            FriendState::RequestSent => ("Request sent", Icon::Check, Variant::Secondary, false),
-            FriendState::RequestGot => ("Accept friend request", Icon::Check, Variant::Primary, true),
-            FriendState::Friend => ("Friends", Icon::Friends, Variant::Secondary, false),
-        };
-        if k.button_ex(f, "##pfriend", friend.0, Some(friend.1), friend.2, friend.3) {
-            if let Some(a) = self.account.as_mut() {
-                let r = if p.friend == FriendState::RequestGot { a.accept_friend(p.friend_row) } else { a.request_friend(&p.username) };
-                self.status = match r {
-                    Ok(()) => {
-                        let m = a.message();
-                        if m.is_empty() {
-                            "Friend request sent.".into()
-                        } else {
-                            m
-                        }
-                    }
-                    Err(e) => e.message,
-                };
-                self.forums.player_fresh = false;
-                self.social.fresh = false;
-                self.haptic(1);
-            }
-        }
-        if k.button(f, "##pmessage", "Message", Some(Icon::Chat), Variant::Secondary) {
-            self.message_player(&p.id, &p.display_name);
-        }
-        let target = ReportTarget { kind: ReportKind::Player, id: p.id.clone(), what: p.display_name.clone() };
-        if k.button(f, "##pmore", "Report or block", Some(Icon::Flag), Variant::Plain) {
-            let acts = vec![Act::Report(target), Act::Block { id: p.id.clone(), name: p.username.clone(), shown: p.display_name.clone() }];
-            self.open_actions(&p.display_name.clone(), acts);
-        }
-    }
-
     /// The Options sheet's rows for a post (its icon and colours).
     pub(super) fn forum_act_row(&self, a: &ForumAct) -> Row {
         let k = self.k;
@@ -1518,23 +1379,6 @@ impl App {
         } else {
             r
         }
-    }
-
-    /// Message a player (a forum author): their direct chat, read when the page opens.
-    fn message_player(&mut self, id: &str, name: &str) {
-        let chat = crate::Chat {
-            key: format!("d:{}", id),
-            title: name.to_string(),
-            line: String::new(),
-            peer: id.to_string(),
-            when: 0,
-            unread: 0,
-            group: false,
-            members: 0,
-            online: false,
-        };
-        self.chats.choose(&chat);
-        self.open(Page::Chat);
     }
 }
 

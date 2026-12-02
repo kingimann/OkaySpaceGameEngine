@@ -83,6 +83,9 @@ public:
         okay::ApplySceneLight(scene);   // a Light object aims the shading
         return okay::RenderMeshesSS(m_raster, m_down, scene, f.vp, f.eye, f.w, f.h, supersample < 1 ? 1 : supersample, ignore);
     }
+    /// The last Render's rasterizer: its depth (a W-buffer: 1/w per pixel, larger = nearer, 0 = nothing) matches the picture
+    /// when it was drawn with no supersampling, so lines drawn after (the grid) can hide behind the meshes.
+    const okay::Raster& Raster() const { return m_raster; }
 private:
     okay::Raster m_raster;
     std::vector<std::uint32_t> m_down;
@@ -111,7 +114,8 @@ inline bool ToScreen(const Frame& f, const okay::Vec3& p, float& x, float& y) {
 struct Seg { float x0, y0, x1, y1; };
 
 /// A world segment as a screen segment, cut at the near plane like the mesh renderer does (z + w >= 0), so a line that starts behind the camera still draws its visible part.
-inline bool SegToScreen(const Frame& f, const okay::Vec3& a, const okay::Vec3& b, Seg& out) {
+/// `iw0` / `iw1` (when given) get 1/w at its two ends: it is linear along the screen, so a caller can depth-test the line against the renderer's W-buffer.
+inline bool SegToScreen(const Frame& f, const okay::Vec3& a, const okay::Vec3& b, Seg& out, float* iw0 = nullptr, float* iw1 = nullptr) {
     okay::Vec4 ca = f.vp * okay::Vec4(a.x, a.y, a.z, 1.0f), cb = f.vp * okay::Vec4(b.x, b.y, b.z, 1.0f);
     const float da = ca.z + ca.w, db = cb.z + cb.w;
     if (da < 0.0f && db < 0.0f) return false;
@@ -119,11 +123,14 @@ inline bool SegToScreen(const Frame& f, const okay::Vec3& a, const okay::Vec3& b
     else if (db < 0.0f) { const float t = db / (db - da); cb = okay::Vec4(cb.x + (ca.x - cb.x) * t, cb.y + (ca.y - cb.y) * t, cb.z + (ca.z - cb.z) * t, cb.w + (ca.w - cb.w) * t); }
     if (ca.w <= 1e-4f || cb.w <= 1e-4f) return false;
     out = {(ca.x / ca.w * 0.5f + 0.5f) * (float)f.w, (0.5f - ca.y / ca.w * 0.5f) * (float)f.h, (cb.x / cb.w * 0.5f + 0.5f) * (float)f.w, (0.5f - cb.y / cb.w * 0.5f) * (float)f.h};
+    if (iw0) *iw0 = 1.0f / ca.w;
+    if (iw1) *iw1 = 1.0f / cb.w;
     return true;
 }
 
 /// The ground grid on the XZ plane: lines every `step` units out to `half` units around the target's cell, `major` marks every n-th line (the axes lines are major).
-struct GridLine { Seg s; bool major = false; bool xAxis = false, zAxis = false; };
+/// `iw0` / `iw1` are 1/w at the line's two ends (SegToScreen), for a depth test against the meshes.
+struct GridLine { Seg s; bool major = false; bool xAxis = false, zAxis = false; float iw0 = 0.0f, iw1 = 0.0f; };
 inline std::vector<GridLine> GroundGrid(const Frame& f, const okay::Vec3& around, float step, int cells, int majorEvery = 5) {
     std::vector<GridLine> out;
     if (!(step > 0.0f) || cells < 1) return out;
@@ -131,9 +138,9 @@ inline std::vector<GridLine> GroundGrid(const Frame& f, const okay::Vec3& around
     for (int i = -cells; i <= cells; ++i) {
         const float x = cx + step * (float)i, z = cz + step * (float)i;
         GridLine l; l.major = majorEvery > 0 && (((int)std::lround(x / step)) % majorEvery == 0);
-        if (SegToScreen(f, {x, 0, cz - half}, {x, 0, cz + half}, l.s)) { l.zAxis = std::fabs(x) < 1e-4f; out.push_back(l); }
+        if (SegToScreen(f, {x, 0, cz - half}, {x, 0, cz + half}, l.s, &l.iw0, &l.iw1)) { l.zAxis = std::fabs(x) < 1e-4f; out.push_back(l); }
         GridLine m; m.major = majorEvery > 0 && (((int)std::lround(z / step)) % majorEvery == 0);
-        if (SegToScreen(f, {cx - half, 0, z}, {cx + half, 0, z}, m.s)) { m.xAxis = std::fabs(z) < 1e-4f; out.push_back(m); }
+        if (SegToScreen(f, {cx - half, 0, z}, {cx + half, 0, z}, m.s, &m.iw0, &m.iw1)) { m.xAxis = std::fabs(z) < 1e-4f; out.push_back(m); }
     }
     return out;
 }
@@ -175,15 +182,22 @@ inline okay::GameObject* Pick(const okay::Scene& scene, const Frame& f, float px
     return best;
 }
 
+/// The box around an object's mesh in its own space (lo, hi). False when it has no mesh with vertices or no transform.
+inline bool MeshLocalBounds(const okay::GameObject& go, okay::Vec3& lo, okay::Vec3& hi) {
+    auto* mr = go.GetComponent<okay::MeshRenderer>();
+    if (!mr || !go.transform) return false;
+    const okay::Mesh& m = mr->DisplayMesh();
+    if (m.vertices.empty()) return false;
+    lo = m.vertices[0]; hi = m.vertices[0];
+    for (const auto& v : m.vertices) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    return true;
+}
+
 /// The 12 edges of an object's world-space bounding box as screen segments (its selection outline). Empty when it has no mesh.
 inline std::vector<Seg> BoundsOutline(const okay::GameObject& go, const Frame& f) {
     std::vector<Seg> out;
-    auto* mr = go.GetComponent<okay::MeshRenderer>();
-    if (!mr || !go.transform) return out;
-    const okay::Mesh& m = mr->DisplayMesh();
-    if (m.vertices.empty()) return out;
-    okay::Vec3 lo = m.vertices[0], hi = m.vertices[0];
-    for (const auto& v : m.vertices) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    okay::Vec3 lo, hi;
+    if (!MeshLocalBounds(go, lo, hi)) return out;
     const okay::Mat4 M = go.transform->LocalToWorldMatrix();
     okay::Vec3 c[8];
     for (int i = 0; i < 8; ++i) { const okay::Vec4 v = M * okay::Vec4((i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z, 1.0f); c[i] = {v.x, v.y, v.z}; }

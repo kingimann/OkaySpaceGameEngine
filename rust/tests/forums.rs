@@ -1,14 +1,14 @@
 //! The forums and the game servers through the engine's account (the launcher's own code), against a fake Supabase server
 //! (Account::set_http: no request leaves the process) and, for the pings, small UDP answerers on this machine that speak the
 //! server query (engine/src/Net/ServerQuery.cpp's packets): votes and taking them back, sorting and searching, editing my post,
-//! joining a section, a moderator's pin and remove, a forum author's profile; the server list pinged without waiting, who is
+//! joining a section, a moderator's pin and remove; the server list pinged without waiting, who is
 //! playing, favourites and servers played before in servers.cfg. With OKAY_SHOT_DIR set, `forum_and_server_pictures` draws the
 //! new pages at iPhone size into that folder (never the repository).
 mod common;
-use common::{field, iso, now, number, phone_shot_args, signed_in_answer, turn};
+use common::{field, iso, now, number, phone_shot_paced, signed_in_answer, turn};
 use okay::launcher_app::forums::{sort_threads, Forums, ThreadSort, Writing};
 use okay::launcher_app::servers::{ServerFilter, Servers};
-use okay::{Account, FriendState, HttpRequest, Ping};
+use okay::{Account, HttpRequest, Ping};
 use std::cell::RefCell;
 use std::fs;
 use std::net::UdpSocket;
@@ -547,12 +547,6 @@ fn replies_edits_joining_and_moderation() {
     assert!(fo.section.as_ref().unwrap().joined);
     assert!(fo.join(&mut a, false));
     assert!(!fo.section.as_ref().unwrap().joined);
-    // a forum author's profile
-    fo.player_ask = (LEE.into(), "lee".into());
-    fo.load_player(&mut a);
-    let p = fo.player.clone().expect("lee's profile");
-    assert_eq!((p.display_name.as_str(), p.friend, p.is_me, p.online), ("Lee", FriendState::Stranger, false, true));
-    assert_eq!(p.friends, 12);
 }
 
 #[test]
@@ -603,8 +597,7 @@ fn servers_pinged_favourites_and_history() {
 }
 
 /// The new pages at iPhone size (390 x 844, a notch and a home bar) into OKAY_SHOT_DIR: the forums' first page, a section
-/// with its sort, a post with votes and replies, the new-post page, the servers with pings and filters, a server's page and a
-/// player's profile. Skipped without it.
+/// with its sort, a post with votes and replies, the new-post page, the servers with pings and filters, and a server's page. Skipped without it.
 #[test]
 fn forum_and_server_pictures() {
     let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
@@ -613,14 +606,13 @@ fn forum_and_server_pictures() {
     fs::create_dir_all(&dir).unwrap();
     let servers = listing();
     // (picture, --page, frames)
-    let shots: &[(&str, &str, &str)] = &[
-        ("forums", "forums", "14"),
-        ("section", "section", "14"),
-        ("post", "post", "14"),
-        ("newpost", "newpost", "14"),
-        ("servers", "servers", "160"),
-        ("server", "server", "160"),
-        ("player", "player", "14"),
+    let shots: &[(&str, &str, u32)] = &[
+        ("forums", "forums", 14),
+        ("section", "section", 14),
+        ("post", "post", 14),
+        ("newpost", "newpost", 14),
+        ("servers", "servers", 160),
+        ("server", "server", 160),
     ];
     for (name, page, frames) in shots {
         let fx = Fixture::new(&format!("shot_{}", name));
@@ -649,17 +641,6 @@ fn forum_and_server_pictures() {
         }
         let a = fx.signed_in();
         let shot = dir.join(format!("{}.png", name));
-        let mut args = phone_shot_args(&fx.data, &fx.config, page, frames, &shot);
-        if *name == "player" {
-            args.extend(["--player".to_string(), "lee".to_string()]);
-        }
-        let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
-        while r.frame() {
-            if *frames != "14" {
-                thread::sleep(Duration::from_millis(12)); // real time for the pings to come back
-            }
-        }
-        assert_eq!(r.code, 0);
-        assert!(shot.exists(), "{}", shot.display());
+        phone_shot_paced(a, &fx.data, &fx.config, &shot, *frames, &["--page", page], if *frames > 14 { 12 } else { 0 });
     }
 }

@@ -8,7 +8,7 @@
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Friends.hpp"
 #include "okay/Platform/Forums.hpp"
-#include "okay/Platform/Profiles.hpp"   // a player's public profile (Forums.cpp: a forum author tapped)
+#include "okay/Platform/Profiles.hpp"   // Profile.cpp: public profiles
 #include "okay/Net/ServerQuery.hpp"      // pinging the game servers without blocking (Servers.cpp)
 
 #include <filesystem>
@@ -47,14 +47,22 @@ struct ServerRow {
     int pingMs = -1, pingState = 0;   // pingState: OKAY_PING_* (okay.h)
 };
 
+/// The achievement ids pinned to my profile's showcase, as the last read of my own profile had them (Profile.cpp keeps it;
+/// Achievements.cpp marks okay_achievement's rows with it).
+std::vector<std::string>& PinnedAchievements();
+
 }  // namespace okay::capi
 
 struct okay_account {
     std::filesystem::path dir, config;
     std::unique_ptr<okay::account::AccountService> svc;
     std::string message, username;
-    okay_profile_info profileView{};
-    std::string pName, pBio, pAvatar, pCode;
+    // ---- Profile.cpp: my profile, the public profile open, and Settings.cpp's lists ----
+    std::string pName, pBio, pAvatar, pCode, pStatus, pFav, pLocation;
+    okay::ProfileBundle person;                          // okay_account_person_open's page
+    std::string personTarget; bool personByName = false; // what it opened (read again after an action)
+    long long personSeconds = 0; int personPoints = 0;
+    std::vector<std::pair<std::string, std::string>> blockedView;   // okay_account_blocked's rows
     std::vector<okay::capi::FriendRow> friends;
     std::vector<okay::capi::InviteRow> invites;
     okay::feed::Feed feed;
@@ -76,7 +84,6 @@ struct okay_account {
     std::vector<okay::capi::ServerRow> servers;
     // ---- Forums.cpp and Servers.cpp ----
     bool forumStaff = false;                             // staff moderate every section and the general board
-    okay::ProfileBundle player;                          // the profile okay_account_player_open read
     std::unique_ptr<okay::ServerQueryRound> ping;        // the servers being pinged (okay_account_servers_ping)
     std::vector<std::size_t> pingRows;                   // which server each of its targets is
     std::unique_ptr<okay::PlayerQueryRound> playersAsk;  // who is playing on one server (okay_account_server_players)
@@ -122,8 +129,10 @@ struct okay_account {
         chats.clear(); chatUnread = 0; openChat.clear(); chatMessages.clear();
         sections.clear(); forumThreads.clear(); threadView.clear(); openThread = 0; forumPosts.clear();
         servers.clear();
-        forumStaff = false; player = okay::ProfileBundle{};
+        forumStaff = false;
         ping.reset(); pingRows.clear(); playersAsk.reset(); playersOf.clear(); playersState = 0; serverPlayers.clear();
+        person = okay::ProfileBundle(); personTarget.clear();
+        blockedView.clear();
     }
 };
 

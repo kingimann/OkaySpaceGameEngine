@@ -49,7 +49,6 @@ impl App {
             Page::Chat if !self.chats.open.title.is_empty() => self.chats.open.title.clone(),
             Page::ForumSection => self.forums.section.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| p.title().into()),
             Page::NewThread if self.forums.writing != super::forums::Writing::New => "Edit".into(),
-            Page::Player => self.forums.player.as_ref().map(|x| x.display_name.clone()).unwrap_or_else(|| p.title().into()),
             _ => self.nav.title_of(p).into(),
         }
     }
@@ -123,7 +122,6 @@ impl App {
                 | Page::ForumSection
                 | Page::ForumThread
                 | Page::NewThread
-                | Page::Player
         ) {
             return false;
         }

@@ -1,7 +1,6 @@
-//! The forums through the engine (okay.h's okay_account_forum*, okay_account_player*): sections, threads and replies with their
+//! The forums through the engine (okay.h's okay_account_forum*): sections, threads and replies with their
 //! votes, a new post and a reply, voting, joining a section, editing and removing your own posts, the moderators' pin, lock and
-//! remove, and a forum author's public profile. Every call is the launcher's own C++ code (engine/src/CApi/Forums.cpp:
-//! okay::Forums and okay::Profiles); this file only carries values across, as account.rs does. Moved out of social.rs.
+//! remove. Every call is the launcher's own C++ code (engine/src/CApi/Forums.cpp: okay::Forums); this file only carries values across, as account.rs does. Moved out of social.rs.
 
 use crate::launcher::{list, zeroed_default};
 use crate::{check, cstr, ffi, text, Account, Result};
@@ -69,38 +68,7 @@ pub struct ForumPost {
     pub can_remove: bool,
 }
 
-/// Where I stand with a player.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FriendState {
-    #[default]
-    Stranger,
-    RequestSent,
-    RequestGot,
-    Friend,
-}
-
-/// A player's public profile (a forum author tapped).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Player {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-    pub bio: String,
-    pub status: String,
-    pub playing: String,
-    pub online: bool,
-    pub last_seen: i64,
-    pub member_since: i64,
-    /// How many friends (-1 = unknown).
-    pub friends: i32,
-    pub friend: FriendState,
-    /// The friendship's row when there is one (accept or decline it with [`Account::accept_friend`] / [`Account::decline_friend`]).
-    pub friend_row: i64,
-    pub is_me: bool,
-    pub verified: bool,
-}
-
-zeroed_default!(ffi::okay_forum_section_info, ffi::okay_forum_thread_info, ffi::okay_forum_post_info, ffi::okay_player_info);
+zeroed_default!(ffi::okay_forum_section_info, ffi::okay_forum_thread_info, ffi::okay_forum_post_info);
 
 fn thread_of(t: &ffi::okay_forum_thread_info) -> ForumThread {
     ForumThread {
@@ -219,33 +187,5 @@ impl Account {
     }
     pub fn lock_thread(&mut self, thread: i64, on: bool) -> Result<()> {
         check(unsafe { ffi::okay_account_forum_lock(self.ptr, thread, on as c_int) })
-    }
-    /// Read a player's public profile by account id, or by username when `id` is "".
-    pub fn open_player(&mut self, id: &str, username: &str) -> Result<Player> {
-        let (i, u) = (cstr(id), cstr(username));
-        check(unsafe { ffi::okay_account_player_open(self.ptr, i.as_ptr(), u.as_ptr()) })?;
-        let mut p = ffi::okay_player_info::default();
-        check(unsafe { ffi::okay_account_player(self.ptr, &mut p) })?;
-        Ok(Player {
-            id: text(p.id),
-            username: text(p.username),
-            display_name: text(p.display_name),
-            bio: text(p.bio),
-            status: text(p.status),
-            playing: text(p.playing),
-            online: p.online != 0,
-            last_seen: p.last_seen,
-            member_since: p.member_since,
-            friends: p.friends,
-            friend: match p.friend_state {
-                ffi::OKAY_PLAYER_REQUEST_SENT => FriendState::RequestSent,
-                ffi::OKAY_PLAYER_REQUEST_GOT => FriendState::RequestGot,
-                ffi::OKAY_PLAYER_FRIEND => FriendState::Friend,
-                _ => FriendState::Stranger,
-            },
-            friend_row: p.friend_row,
-            is_me: p.is_me != 0,
-            verified: p.verified != 0,
-        })
     }
 }

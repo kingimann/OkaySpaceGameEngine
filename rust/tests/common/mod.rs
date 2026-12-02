@@ -86,14 +86,69 @@ pub fn number(body: &str, key: &str) -> Option<i64> {
     body[at..].split([',', '}']).next()?.trim().parse().ok()
 }
 
-/// The app's arguments for a picture at iPhone size (390 x 844 points, a notch and a home bar) of `page` after `frames`.
-pub fn phone_shot_args(data: &std::path::Path, config: &std::path::Path, page: &str, frames: &str, shot: &std::path::Path) -> Vec<String> {
-    let mut v: Vec<String> =
-        ["--data", &data.to_string_lossy(), "--config", &config.to_string_lossy(), "--page", page].iter().map(|s| s.to_string()).collect();
-    for x in ["--size", "390x844", "--safe-area", "0,47,0,34", "--frame-time", "16", "--frames", frames] {
-        v.push(x.to_string());
+/// The requests in `log` with this method whose address holds `part`.
+pub fn sent(log: &[okay::HttpRequest], method: &str, part: &str) -> Vec<okay::HttpRequest> {
+    log.iter().filter(|r| r.method == method && r.url.contains(part)).cloned().collect()
+}
+
+/// A test's folder, removed when the test ends.
+pub struct RemoveOnDrop(pub PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
-    v.push("--screenshot".into());
-    v.push(shot.to_string_lossy().into_owned());
-    v
+}
+
+/// Draw the app at iPhone size (390 x 844 points, a notch and a home bar) for `frames` frames with `account` and the `extra`
+/// arguments, and save the picture to `shot`.
+pub fn phone_shot(
+    account: okay::Account,
+    data: &std::path::Path,
+    config: &std::path::Path,
+    shot: &std::path::Path,
+    frames: u32,
+    extra: &[&str],
+) {
+    phone_shot_paced(account, data, config, shot, frames, extra, 0);
+}
+
+/// [`phone_shot`] with a real pause of `pause_ms` after each frame (for answers that come back in real time: server pings).
+pub fn phone_shot_paced(
+    account: okay::Account,
+    data: &std::path::Path,
+    config: &std::path::Path,
+    shot: &std::path::Path,
+    frames: u32,
+    extra: &[&str],
+    pause_ms: u64,
+) {
+    let frames = frames.to_string();
+    let mut args: Vec<String> = [
+        "--data",
+        &data.to_string_lossy(),
+        "--config",
+        &config.to_string_lossy(),
+        "--size",
+        "390x844",
+        "--safe-area",
+        "0,47,0,34",
+        "--frame-time",
+        "16",
+        "--frames",
+        &frames,
+        "--screenshot",
+        &shot.to_string_lossy(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let mut r = okay::launcher_app::start_with_account(args, account).expect("start").expect("a window");
+    while r.frame() {
+        if pause_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+    }
+    assert_eq!(r.code, 0);
+    assert!(shot.exists(), "{}", shot.display());
 }

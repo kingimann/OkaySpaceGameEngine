@@ -6401,23 +6401,9 @@ static GameObject* CreatePrimitiveByName(EditorState& ed, const std::string& mes
     ConsoleLog("Created " + label);
     return go;
 }
-static GameObject* AddLightObject(EditorState& ed, int kind) {   // 0 directional, 1 point, 2 spot
-    GameObject* go = nullptr;
-    if (kind == 0) {
-        go = ed.CreateEmpty("Directional Light");
-        go->AddComponent<Light>();
-        go->transform->localRotation = Quat::Euler({50, -30, 0}); // angled key light
-    } else if (kind == 1) {
-        go = ed.CreateEmpty("Point Light");
-        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Point; l->range = 12.0f;
-        go->transform->localPosition = {0, 3, 0};
-    } else {
-        go = ed.CreateEmpty("Spot Light");
-        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Spot; l->range = 16.0f; l->spotAngle = 50.0f;
-        go->transform->localPosition = {0, 5, 0};
-        go->transform->localRotation = Quat::Euler({90, 0, 0}); // aim down
-    }
-    ed.Select(go); ConsoleLog(std::string("Created ") + go->name);
+static GameObject* AddLightObject(EditorState& ed, int kind) {   // 0 directional, 1 point, 2 spot (EditorState::CreateLight)
+    GameObject* go = ed.CreateLight(kind);
+    ConsoleLog(std::string("Created ") + go->name);
     return go;
 }
 static GameObject* AddAudioSourceObject(EditorState& ed) {

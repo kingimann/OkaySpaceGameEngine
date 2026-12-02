@@ -40,6 +40,8 @@ struct okay_ui {
     std::unique_ptr<okayuihost::platform::FrameLoop> loop;
     struct Cover { okay::ui2d::Tex tex = nullptr; int w = 0, h = 0; };
     std::map<std::string, Cover> covers;   // a game's cover as a texture of this window's painter, loaded once
+    struct Picture { okay::ui2d::Tex tex = nullptr; int w = 0, h = 0; unsigned version = 0; };
+    std::map<std::string, Picture> pictures;   // okay_ui_image: a caller's pixels as a texture, uploaded when its version changes
 
     /// The cover of the game whose scene is `scene` (okaycover::LoadCoverTexture, as OkayConsole loads it); an empty Cover when
     /// it has none.
@@ -119,6 +121,7 @@ void okay_ui_close(okay_ui* ui) {
     try {
         ui->loop.reset();      // the frame loop's OkayUI host uses the painter: it goes first
         for (auto& c : ui->covers) if (c.second.tex && ui->painter) ui->painter->DestroyTexture(c.second.tex);
+        for (auto& p : ui->pictures) if (p.second.tex && ui->painter) ui->painter->DestroyTexture(p.second.tex);
         ui->painter.reset();
         ui->window.reset();
         if (ui->backend) ui->backend->Shutdown();
@@ -495,6 +498,43 @@ void okay_ui_cover(const char* art, const char* title, float x, float y, float w
     const okay_ui::Cover* c = (g_drawing && art && *art) ? &g_drawing->CoverOf(art) : nullptr;
     if (c && c->tex) okaycover::DrawCoverFill(dl, (ImTextureID)c->tex, c->w, c->h, a, b, radius);
     else okaycover::DrawCoverPlaceholder(dl, title ? title : "", AccentV4(), a, b, radius);
+}
+
+void okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h) {
+    if (!g_drawing || !g_drawing->painter || !key || width < 1 || height < 1) return;
+    okay::platform::Painter& painter = *g_drawing->painter;
+    okay_ui::Picture& p = g_drawing->pictures[key];
+    if (p.tex && (p.w != width || p.h != height)) { painter.DestroyTexture(p.tex); p.tex = nullptr; }
+    if (!rgba && (!p.tex || p.version != version)) return;   // no pixels: only a picture already uploaded at this version shows
+    if (!p.tex) {
+        okay::platform::TextureDesc d;
+        d.width = width;
+        d.height = height;
+        d.scale = okay::platform::ScaleMode::Linear;
+        d.streaming = true;   // the Scene view: a new picture whenever the scene or the camera changes
+        p.tex = painter.CreateTexture(d, static_cast<const std::uint8_t*>(rgba));
+        p.w = width;
+        p.h = height;
+        p.version = version;
+    } else if (p.version != version) {
+        painter.UpdateTexture(p.tex, nullptr, rgba, width * 4);
+        p.version = version;
+    }
+    if (p.tex) OkayUI::GetWindowDrawList()->AddImage((ImTextureID)p.tex, OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h));
+}
+
+void okay_ui_gesture_read(okay_ui_gesture* out) {
+    if (!out) return;
+    const OkayUI::Input& in = OkayUI::GetFrameInput();
+    const OkayUI::Pinch p = OkayUI::GetPinch();
+    out->fingers = in.touchCount;
+    out->pinch = p.active ? 1 : 0;
+    out->pinch_delta = p.active ? p.delta : 1.0f;
+    out->center_x = p.centerX;
+    out->center_y = p.centerY;
+    out->double_tap = OkayUI::IsMouseDoubleClicked(0) ? 1 : 0;
+    out->wheel = in.wheel;
+    out->alt_held = (in.rightDown || in.middleDown) && in.touchCount == 0 ? 1 : 0;
 }
 
 void okay_ui_clip_push(float x, float y, float w, float h) {

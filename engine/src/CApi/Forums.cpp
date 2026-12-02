@@ -1,9 +1,8 @@
-// Engine C interface, the forums (okay/CApi/okay.h okay_account_forum*, okay_account_player*): the sections with their latest
+// Engine C interface, the forums (okay/CApi/okay.h okay_account_forum*): the sections with their latest
 // activity and my role, every thread with its votes, reply count and newest reply, a thread's replies with their votes, a new
-// post and a reply, voting, joining a section, editing and removing my own posts, the moderators' pin, lock and remove, and a
-// forum author's public profile. Every call is the launcher's own code: okay::Forums (forum_sections, forum_threads,
-// forum_posts, forum_votes, forum_section_members; docs/sql/social.sql, forum_sections.sql, forum_edits.sql) and okay::Profiles
-// (the launcher's public profile page). Moved out of Social.cpp (the forums part) and extended; this file only carries their
+// post and a reply, voting, joining a section, editing and removing my own posts, the moderators' pin, lock and remove. Every call
+// is the launcher's own code: okay::Forums (forum_sections, forum_threads, forum_posts, forum_votes, forum_section_members;
+// docs/sql/social.sql, forum_sections.sql, forum_edits.sql). Moved out of Social.cpp (the forums part) and extended; this file only carries their
 // answers across and keeps the people you blocked out of every list. Our own code.
 #include "AccountState.hpp"
 
@@ -357,40 +356,5 @@ static int SetFlag(okay_account* a, int64_t thread, const char* flag, int on) {
 }
 int okay_account_forum_pin(okay_account* a, int64_t thread, int on) { return SetFlag(a, thread, "pinned", on); }
 int okay_account_forum_lock(okay_account* a, int64_t thread, int on) { return SetFlag(a, thread, "locked", on); }
-
-// ---- a player's public profile (a forum author tapped) ------------------------------------------------------------------
-
-int okay_account_player_open(okay_account* a, const char* id, const char* username) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->player = okay::ProfileBundle{};
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to see profiles.");
-        const bool byId = id && *id;
-        const std::string target = byId ? id : (username ? username : "");
-        if (target.empty()) return Fail(OKAY_ERR_ARGUMENT, "no id or username");
-        a->player = okay::Profiles(*a->svc).Load(target, !byId);
-        if (!a->player.found)
-            return a->player.failed || !a->player.reached
-                       ? a->Say(OKAY_ERR, "The profile could not be read. Check the connection and try again.")
-                       : a->Say(OKAY_ERR_NOT_FOUND, "That player could not be found.");
-        return (int)OKAY_OK;
-    });
-}
-
-int okay_account_player(okay_account* a, okay_player_info* out) {
-    if (!a || !out) return Fail(OKAY_ERR_ARGUMENT, "null account or out");
-    if (!a->player.found) return Fail(OKAY_ERR_NOT_FOUND, "no profile open");
-    const okay::ProfileBundle& b = a->player;
-    const okay::PublicProfile& p = b.p;
-    out->id = p.id.c_str(); out->username = p.username.c_str(); out->display_name = p.display.c_str();
-    out->bio = p.bio.c_str(); out->status = p.customStatus.c_str(); out->playing = p.playing.c_str();
-    out->avatar_url = p.avatar.c_str(); out->online = p.online ? 1 : 0; out->last_seen = p.lastSeen;
-    out->member_since = p.memberSince; out->friends = b.friends; out->friend_row = b.friendRow;
-    out->friend_state = b.friendStatus == "accepted" ? OKAY_PLAYER_FRIEND
-                        : b.friendStatus == "pending" ? (b.incoming ? OKAY_PLAYER_REQUEST_GOT : OKAY_PLAYER_REQUEST_SENT)
-                                                      : OKAY_PLAYER_STRANGER;
-    out->is_me = b.isMe ? 1 : 0; out->verified = p.verified ? 1 : 0;
-    return OKAY_OK;
-}
 
 }  // extern "C"

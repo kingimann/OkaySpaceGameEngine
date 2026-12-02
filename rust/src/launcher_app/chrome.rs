@@ -268,7 +268,7 @@ impl App {
     pub(super) fn close_sheet(&mut self) {
         if self.active_sheet().is_some() && self.sheet_closing.is_none() {
             self.sheet_closing = Some(self.now);
-            self.stage.sheet_close_len = if self.reduce_motion { 0.0 } else { motion::SHEET * 0.8 };
+            self.stage.sheet_close_len = super::motion::length(super::motion::Kind::Sheet, self.reduce_motion) * 0.8;
         }
     }
     /// The sheet shown: the one opened, or Delete account while that page is on top.
@@ -364,7 +364,8 @@ impl App {
         let (dx, fade) = match self.motion {
             // a phone slides two pages (the stage); a PC slides the one page in and fades between sections
             Some((m, t0)) if !self.phone || m == Motion::Tab || self.reduce_motion => {
-                let len = if m == Motion::Tab || self.reduce_motion { motion::TAB } else { motion::PUSH };
+                let kind = if m == Motion::Tab { super::motion::Kind::Section } else { super::motion::Kind::Page };
+                let len = super::motion::length(kind, self.reduce_motion);
                 let p = progress(self.now, t0, len);
                 if p >= 1.0 {
                     self.motion = None;

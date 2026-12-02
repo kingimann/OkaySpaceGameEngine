@@ -530,6 +530,7 @@ extern "C" {
     pub fn okay_launcher_download_add(l: *mut okay_launcher, url: *const c_char, title: *const c_char) -> c_int;
     pub fn okay_launcher_download_count(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_download(l: *mut okay_launcher, index: c_int, out: *mut okay_download_info) -> c_int;
+    pub fn okay_launcher_download_size(l: *mut okay_launcher, index: c_int, received: *mut i64, total: *mut i64) -> c_int;
     pub fn okay_launcher_download_cancel(l: *mut okay_launcher, id: c_int) -> c_int;
     pub fn okay_launcher_download_pump(l: *mut okay_launcher);
     pub fn okay_launcher_hold_instance(l: *mut okay_launcher) -> c_int;
@@ -729,6 +730,14 @@ extern "C" {
         description: *const c_char,
         kind: *const c_char,
         file: *const c_char,
+    ) -> c_int;
+    pub fn okay_account_market_publish_game(
+        a: *mut okay_account,
+        title: *const c_char,
+        description: *const c_char,
+        file: *const c_char,
+        platforms: *const c_char,
+        package_kind: *const c_char,
     ) -> c_int;
     pub fn okay_account_market_creators(a: *mut okay_account, max: c_int) -> c_int;
     pub fn okay_account_market_creator(a: *mut okay_account, index: c_int, out: *mut okay_creator_info) -> c_int;

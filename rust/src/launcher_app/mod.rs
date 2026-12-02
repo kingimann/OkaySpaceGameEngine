@@ -88,6 +88,8 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "marketplace" | "market" => (Section::Games, Some(Page::Marketplace)),
         "item" | "listing" => (Section::Games, Some(Page::MarketItem)),
         "community" => (Section::Home, Some(Page::Community)),
+        "listing-new" | "list" => (Section::Games, Some(Page::NewListing)),
+        "downloads" => (Section::Games, Some(Page::Downloads)),
         _ => return None,
     })
 }
@@ -587,6 +589,8 @@ impl App {
             Page::Servers => self.servers.fresh = false,
             Page::Marketplace | Page::Community => self.market.fresh = false,
             Page::MarketItem => self.market.reviews_for = -1,
+            Page::NewListing => self.market.listing = None,
+            Page::Downloads => self.market.files = None,
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,

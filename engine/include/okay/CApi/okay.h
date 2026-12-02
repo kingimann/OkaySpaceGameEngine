@@ -623,6 +623,8 @@ typedef struct okay_download_info {
 int okay_launcher_download_add(okay_launcher* l, const char* url, const char* title); /* the new id, or -1 */
 int okay_launcher_download_count(okay_launcher* l);
 int okay_launcher_download(okay_launcher* l, int index, okay_download_info* out);
+/* Bytes so far and in all for one entry (total 0 = the server has not said), for "12 MB of 40 MB". */
+int okay_launcher_download_size(okay_launcher* l, int index, int64_t* received, int64_t* total);
 int okay_launcher_download_cancel(okay_launcher* l, int id);
 void okay_launcher_download_pump(okay_launcher* l); /* call once a frame */
 
@@ -832,6 +834,19 @@ int okay_account_person_follow(okay_account* a, int follow);
  * published games and banner stay as the last read of your own profile had them. */
 int okay_account_set_showcase(okay_account* a, const char* const* achievement_ids, int count);
 /* Copy your achievements on this device to your public profile (Profiles::SyncAchievements, user_achievements). */
+/* The links on the profile open (key "x", "youtube", "twitch", "tiktok", "instagram", "discord" or "website", and the handle or
+ * address) and saving yours (at most 12; an empty value is left out; needs docs/sql/profile_extras.sql). The caller tidies what
+ * people type. */
+int okay_account_person_social_count(okay_account* a);
+int okay_account_person_social(okay_account* a, int index, const char** key, const char** value);
+int okay_account_set_social_links(okay_account* a, const char* const* keys, const char* const* values, int count);
+/* The games on the profile open: Marketplace listing ids in display order, and saving yours (at most 4; the pinned
+ * achievements and the banner stay as they are; needs docs/sql/profile_showcase.sql). The banner colour is an
+ * okay_profile_color index, -1 = follow the profile colour. Both read your own profile first when another is open. */
+int okay_account_person_showcase_game_count(okay_account* a);
+int64_t okay_account_person_showcase_game(okay_account* a, int index);
+int okay_account_set_showcase_games(okay_account* a, const int64_t* ids, int count);
+int okay_account_set_banner(okay_account* a, int colour);
 int okay_account_achievements_sync(okay_account* a);
 
 /* Who can reach you and what others see (okay::BlockList::FetchSettings / SaveSettings, the privacy_settings table of
@@ -1235,6 +1250,11 @@ int okay_account_market_remove(okay_account* a, int64_t id);
 int okay_account_market_publish(okay_account* a, const char* title, const char* description, const char* kind, const char* file);
 /* Top creators: everyone who listed something, by downloads, at most `max`. */
 typedef struct okay_creator_info { const char* name; int64_t downloads; int creations; } okay_creator_info;
+/* List a game for the devices named in `platforms` ("windows,android,ios,web", comma between): `package_kind` "windows_exe" (an
+ * exported Windows program: Windows only) or "data" (a data-folder game, the only kind phones and the web run; NULL = "data").
+ * The same check the server makes (okay::Workshop::PlatformFields) is made before anything is uploaded. */
+int okay_account_market_publish_game(okay_account* a, const char* title, const char* description, const char* file,
+                                     const char* platforms, const char* package_kind);
 int okay_account_market_creators(okay_account* a, int max);
 int okay_account_market_creator(okay_account* a, int index, okay_creator_info* out);
 /* Reviews of one listing (newest first), and writing or deleting yours (1 to 5 stars). */

@@ -86,10 +86,14 @@ pub enum Page {
     MarketItem,
     /// The Community showcase: games and levels people made, and the top creators (community_hub.rs).
     Community,
+    /// Marketplace > List something: a game or anything else you made (marketplace.rs).
+    NewListing,
+    /// Marketplace > Downloads: what is downloading and what was downloaded (marketplace.rs).
+    Downloads,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 29] = [
+const PAGES: [(Page, &str); 31] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -119,6 +123,8 @@ const PAGES: [(Page, &str); 29] = [
     (Page::Marketplace, "marketplace"),
     (Page::MarketItem, "item"),
     (Page::Community, "community"),
+    (Page::NewListing, "listing-new"),
+    (Page::Downloads, "downloads"),
 ];
 
 impl Section {
@@ -183,6 +189,8 @@ impl Page {
             Page::Marketplace => "Marketplace",
             Page::MarketItem => "Listing",
             Page::Community => "Community",
+            Page::NewListing => "List something",
+            Page::Downloads => "Downloads",
         }
     }
     /// The page needs a signed-in account.
@@ -200,6 +208,7 @@ impl Page {
                 | Page::Marketplace
                 | Page::MarketItem
                 | Page::Community
+                | Page::NewListing
                 | Page::Saved
                 | Page::Person
                 | Page::Security
@@ -228,6 +237,7 @@ impl Page {
                 | Page::ServerInfo
                 | Page::SignIn
                 | Page::MarketItem
+                | Page::NewListing
                 | Page::Person
         )
     }
@@ -304,7 +314,7 @@ impl Page {
             Page::Messages | Page::Chat | Page::NewGroup | Page::Saved => Section::Messages,
             Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => Section::Home,
             Page::Notifications | Page::Community => Section::Home,
-            Page::Servers | Page::ServerInfo | Page::Marketplace | Page::MarketItem => Section::Games,
+            Page::Servers | Page::ServerInfo | Page::Marketplace | Page::MarketItem | Page::NewListing | Page::Downloads => Section::Games,
             _ => Section::Profile,
         }
     }

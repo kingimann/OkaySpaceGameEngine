@@ -765,6 +765,9 @@ void TestLauncher(const fs::path& tmp) {
     CHECK(id > 0 && okay_launcher_download_count(l) >= 1);
     okay_download_info di{};
     CHECK(okay_launcher_download(l, okay_launcher_download_count(l) - 1, &di) == OKAY_OK && std::string(di.title) == "Pack");
+    int64_t got = -1, all = -1;
+    CHECK(okay_launcher_download_size(l, okay_launcher_download_count(l) - 1, &got, &all) == OKAY_OK && got >= 0 && all >= 0);
+    CHECK(okay_launcher_download_size(l, 999, &got, &all) != OKAY_OK);
     CHECK(okay_launcher_download_cancel(l, id) == OKAY_OK);
 
     // Sign-in and the single-instance lock answer (their values depend on the machine).
@@ -1857,6 +1860,15 @@ void TestMarketplace(const fs::path& tmp) {
     CHECK(okay_account_market_publish(a, "Pack", "", "nonsense", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_market_publish(a, "Pack", "", "model", (data / "nothing.zip").string().c_str()) == OKAY_ERR_ARGUMENT);
     CHECK(srv.social.nextId == calls && srv.lastListing.empty());
+    // An iPhone lists no scripts or templates (App Store 2.5.2); a phone lists only data-folder games, checked before the upload.
+    CHECK(okay_account_market_set_platform(a, "ios") == OKAY_OK);
+    CHECK(okay_account_market_publish(a, "Pack", "", "script", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_market_publish(a, "Pack", "", "template", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_market_publish_game(a, "Moss", "", (data / "launcher.cfg").string().c_str(), "ios", "windows_exe") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_market_publish_game(a, "Moss", "", (data / "launcher.cfg").string().c_str(), "", "data") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_market_publish_game(a, "Moss", "", (data / "nothing.zip").string().c_str(), "ios", "data") == OKAY_ERR_ARGUMENT);
+    CHECK(srv.social.nextId == calls && srv.lastListing.empty());
+    CHECK(okay_account_market_set_platform(a, nullptr) == OKAY_OK);
 
     CHECK(okay_account_market_item(nullptr, 0, &it) == OKAY_ERR_ARGUMENT && okay_account_market_query(nullptr, 0, -1, 0, "", 0) == OKAY_ERR_ARGUMENT);
     okay_account_close(a);

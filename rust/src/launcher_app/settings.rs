@@ -586,7 +586,7 @@ impl App {
         if let Some(v) = self.choice(f, "##textsize", "Text size", "", &sizes, text_size_index(a.text_size), true) {
             a.text_size = TEXT_SIZES[v].1;
         }
-        let rm = [("Reduce motion", "No sliding pages, fades or press animations.", a.reduce_motion, true)];
+        let rm = [("Reduce motion", "No sliding pages, fades or press animations. The phone\u{2019}s own Reduce Motion setting is not read yet: turn this on to match it.", a.reduce_motion, true)];
         if self.switch_group(f, "##motion", &rm).is_some() {
             a.reduce_motion = !a.reduce_motion;
         }
@@ -633,10 +633,12 @@ impl App {
         let rows = [
             Row::new("Used by the app").icon(Icon::Folder, k.l.warning).value(total).sub(format!("{} files", files)),
             Row::new("Games").icon(Icon::Gamepad, k.l.success).value(games.to_string()),
-            Row::new("Downloads").icon(Icon::ArrowUp, k.l.info).value(downloads.to_string()),
+            Row::new("Downloads").icon(Icon::ArrowDown, k.l.info).value(downloads.to_string()).chevron(),
             Row::new("Your data downloads").icon(Icon::Person, GREY).value(size_words(exports.0)).sub("Download my data's files"),
         ];
-        k.group(f, "##storage", &rows);
+        if k.group(f, "##storage", &rows) == Some(2) {
+            self.open(Page::Downloads);
+        }
         if exports.1 > 0
             && k.button(f, "##clearexports", "Delete my data downloads", Some(Icon::Trash), Variant::Secondary)
             && std::fs::remove_dir_all(dir.join("exports")).is_ok()

@@ -112,6 +112,18 @@ mod c {
         pub fn okay_account_person_follow(a: *mut okay_account, follow: c_int) -> c_int;
         pub fn okay_account_set_showcase(a: *mut okay_account, ids: *const *const c_char, count: c_int) -> c_int;
         pub fn okay_account_achievements_sync(a: *mut okay_account) -> c_int;
+        pub fn okay_account_person_social_count(a: *mut okay_account) -> c_int;
+        pub fn okay_account_person_social(a: *mut okay_account, i: c_int, key: *mut *const c_char, value: *mut *const c_char) -> c_int;
+        pub fn okay_account_set_social_links(
+            a: *mut okay_account,
+            keys: *const *const c_char,
+            values: *const *const c_char,
+            count: c_int,
+        ) -> c_int;
+        pub fn okay_account_person_showcase_game_count(a: *mut okay_account) -> c_int;
+        pub fn okay_account_person_showcase_game(a: *mut okay_account, i: c_int) -> i64;
+        pub fn okay_account_set_showcase_games(a: *mut okay_account, ids: *const i64, count: c_int) -> c_int;
+        pub fn okay_account_set_banner(a: *mut okay_account, colour: c_int) -> c_int;
         pub fn okay_account_privacy(a: *mut okay_account, out: *mut okay_privacy_info) -> c_int;
         pub fn okay_account_set_privacy(a: *mut okay_account, p: *const okay_privacy_info) -> c_int;
         pub fn okay_account_blocked_count(a: *mut okay_account) -> c_int;
@@ -220,6 +232,10 @@ pub struct Person {
     pub playtime: Vec<Playtime>,
     pub activity: Vec<Activity>,
     pub badges: Vec<String>,
+    /// Links to other sites, in the order shown: ("x", "maya_makes").
+    pub socials: Vec<(String, String)>,
+    /// Marketplace listing ids of the games shown on the profile, in order.
+    pub showcase_games: Vec<i64>,
 }
 
 /// Who may do something: everyone, friends only, nobody (the privacy settings' three answers).
@@ -349,6 +365,15 @@ impl Account {
             badges: (0..unsafe { c::okay_account_person_badge_count(p) })
                 .map(|n| text(unsafe { c::okay_account_person_badge(p, n) }))
                 .collect(),
+            socials: (0..unsafe { c::okay_account_person_social_count(p) })
+                .filter_map(|n| {
+                    let (mut k, mut v): (*const c_char, *const c_char) = (std::ptr::null(), std::ptr::null());
+                    (unsafe { c::okay_account_person_social(p, n, &mut k, &mut v) } == 0).then(|| (text(k), text(v)))
+                })
+                .collect(),
+            showcase_games: (0..unsafe { c::okay_account_person_showcase_game_count(p) })
+                .map(|n| unsafe { c::okay_account_person_showcase_game(p, n) })
+                .collect(),
         })
     }
     /// Ask the person open to be friends.
@@ -371,6 +396,22 @@ impl Account {
         let owned: Vec<_> = ids.iter().map(|s| cstr(s)).collect();
         let ptrs: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
         check(unsafe { c::okay_account_set_showcase(self.ptr, ptrs.as_ptr(), ptrs.len() as c_int) })
+    }
+    /// Save your links to other sites (at most 12, already tidied by the caller).
+    pub fn set_social_links(&mut self, links: &[(String, String)]) -> Result<()> {
+        let k: Vec<_> = links.iter().map(|l| cstr(&l.0)).collect();
+        let v: Vec<_> = links.iter().map(|l| cstr(&l.1)).collect();
+        let kp: Vec<*const c_char> = k.iter().map(|s| s.as_ptr()).collect();
+        let vp: Vec<*const c_char> = v.iter().map(|s| s.as_ptr()).collect();
+        check(unsafe { c::okay_account_set_social_links(self.ptr, kp.as_ptr(), vp.as_ptr(), kp.len() as c_int) })
+    }
+    /// Show these of your games (Marketplace listing ids, at most 4, in order) on your profile.
+    pub fn set_showcase_games(&mut self, ids: &[i64]) -> Result<()> {
+        check(unsafe { c::okay_account_set_showcase_games(self.ptr, ids.as_ptr(), ids.len() as c_int) })
+    }
+    /// The banner colour (a profile colour's number), or None to follow the profile colour.
+    pub fn set_banner(&mut self, colour: Option<i32>) -> Result<()> {
+        check(unsafe { c::okay_account_set_banner(self.ptr, colour.unwrap_or(-1)) })
     }
     /// Copy your achievements on this device to your public profile.
     pub fn sync_achievements(&mut self) -> Result<()> {

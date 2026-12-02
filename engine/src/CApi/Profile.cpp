@@ -233,6 +233,73 @@ int okay_account_set_showcase(okay_account* a, const char* const* ids, int count
     });
 }
 
+int okay_account_person_social_count(okay_account* a) { return a && a->person.found ? (int)a->person.p.socials.size() : 0; }
+int okay_account_person_social(okay_account* a, int index, const char** key, const char** value) {
+    if (!a || !a->person.found || index < 0 || index >= (int)a->person.p.socials.size()) return Fail(OKAY_ERR_ARGUMENT, "no such link");
+    const auto& kv = a->person.p.socials[(std::size_t)index];
+    if (key) *key = kv.first.c_str();
+    if (value) *value = kv.second.c_str();
+    return OKAY_OK;
+}
+int okay_account_set_social_links(okay_account* a, const char* const* keys, const char* const* values, int count) {
+    return Guard([&] {
+        if (!a || (count > 0 && (!keys || !values))) return Fail(OKAY_ERR_ARGUMENT, "null account or links");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (count > 12) return a->Say(OKAY_ERR_ARGUMENT, "At most 12 links fit on your profile.");
+        std::vector<std::pair<std::string, std::string>> links;
+        for (int i = 0; i < count; ++i)
+            if (keys[i] && values[i] && *keys[i] && *values[i]) links.emplace_back(keys[i], values[i]);
+        if (!okay::Profiles(*a->svc).SaveSocialLinks(links))
+            return a->Say(OKAY_ERR, "Your links could not be saved (the server may not have docs/sql/profile_extras.sql yet).");
+        if (a->person.found && a->person.isMe) a->person.p.socials = links;
+        return a->Say(OKAY_OK, links.empty() ? "Your links are cleared." : "Your links are saved.");
+    });
+}
+
+namespace {
+/// My own profile open, so a showcase save keeps what is not being changed.
+bool MineOpen(okay_account* a) {
+    if (a->person.found && a->person.isMe) return true;
+    a->personTarget = a->svc->CurrentSession().username;
+    a->personByName = true;
+    LoadPerson(a);
+    return a->person.found && a->person.isMe;
+}
+}  // namespace
+
+int okay_account_person_showcase_game_count(okay_account* a) { return a && a->person.found ? (int)a->person.p.showcaseGames.size() : 0; }
+int64_t okay_account_person_showcase_game(okay_account* a, int index) {
+    if (!a || !a->person.found || index < 0 || index >= (int)a->person.p.showcaseGames.size()) return 0;
+    return a->person.p.showcaseGames[(std::size_t)index];
+}
+int okay_account_set_showcase_games(okay_account* a, const int64_t* ids, int count) {
+    return Guard([&] {
+        if (!a || (count > 0 && !ids)) return Fail(OKAY_ERR_ARGUMENT, "null account or ids");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (count > 4) return a->Say(OKAY_ERR_ARGUMENT, "At most 4 games fit on your profile.");
+        if (!MineOpen(a)) return a->Say(OKAY_ERR, "Your profile could not be read. Try again.");
+        std::vector<long> games;
+        for (int i = 0; i < count; ++i)
+            if (ids[i] > 0 && std::find(games.begin(), games.end(), (long)ids[i]) == games.end()) games.push_back((long)ids[i]);
+        if (!okay::Profiles(*a->svc).SaveShowcase(a->person.p.showcaseAch, games, a->person.p.bannerAccent))
+            return a->Say(OKAY_ERR, "Your games could not be saved (the server may not have docs/sql/profile_showcase.sql yet).");
+        a->person.p.showcaseGames = games;
+        return a->Say(OKAY_OK, games.empty() ? "No games are shown on your profile now." : "Your games are on your profile.");
+    });
+}
+int okay_account_set_banner(okay_account* a, int colour) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (!MineOpen(a)) return a->Say(OKAY_ERR, "Your profile could not be read. Try again.");
+        const int c = colour < 0 ? -1 : std::min(colour, okay::profilecolours::kCount - 1);
+        if (!okay::Profiles(*a->svc).SaveShowcase(a->person.p.showcaseAch, a->person.p.showcaseGames, c))
+            return a->Say(OKAY_ERR, "Your banner could not be saved (the server may not have docs/sql/profile_showcase.sql yet).");
+        a->person.p.bannerAccent = c;
+        return a->Say(OKAY_OK, c < 0 ? "Your banner follows your profile colour." : "Your banner colour is saved.");
+    });
+}
+
 int okay_account_achievements_sync(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");

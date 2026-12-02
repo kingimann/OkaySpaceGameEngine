@@ -5,15 +5,179 @@
 //! Remove, the description, what is included, the seller (their page, Message) and the reviews (write, change and delete
 //! yours). Every list and action is the launcher's own code through the engine ([`crate::Account::market_query`] and the
 //! rest: engine/src/CApi/Marketplace.cpp). Get works where the device can use the file (the engine says why not otherwise).
-//! Listing something is done from the launcher on a computer for now (a phone has no file to pick yet).
+//! Listing something (List something: a game for the devices it runs on, or any other kind) and the Downloads page (what is
+//! downloading and what was downloaded, with sizes) are here too. A phone has no file picker yet, so the file is typed or pasted
+//! as a path.
 
 use super::chrome::Sheet;
 use super::forms::{Act, ReportTarget};
 use super::kit::{Row, Variant};
-use super::nav::Page;
+use super::nav::{Device, Page};
 use super::style::{self, radius, space, text};
 use super::App;
-use crate::{market_kinds, Frame, Icon, MarketItem, ReportKind, Review, Rgba, TextBox, MARKET_SORTS};
+use crate::{market_kinds, Download, Frame, Icon, MarketItem, ReportKind, Review, Rgba, TextBox, MARKET_SORTS};
+
+// ---- Listing something: the form's rules (pure; tested below) ---------------------------------------------------------------
+// Written from the launcher's rules (okay::Workshop::PlatformFields and RunsOn, docs/sql/workshop_platforms.sql: phones and the
+// web run only data-folder games; Apple's App Store guideline 2.5.2: an iPhone lists no scripts or templates, as it gets none).
+
+/// The devices a game can be listed for: (the server's word, the name people see).
+pub const GAME_DEVICES: [(&str, &str); 4] = [("windows", "Windows"), ("android", "Android"), ("ios", "iPhone and iPad"), ("web", "Web")];
+
+/// The device this app runs on, as the Marketplace names it.
+pub fn this_device(d: Device) -> &'static str {
+    match d {
+        Device::Desktop => "windows",
+        Device::Web => "web",
+        Device::Phone if cfg!(target_os = "android") => "android",
+        Device::Phone => "ios",
+    }
+}
+
+/// The kinds (keys, in the Marketplace's order) somebody on `device` may list. An iPhone lists no scripts or templates.
+pub fn listable_kinds(device: &str, all: &[String]) -> Vec<String> {
+    all.iter().filter(|k| !(device == "ios" && (*k == "script" || *k == "template"))).cloned().collect()
+}
+
+/// Is the listing ready to send? `platforms` are the devices a game is for and `data_folder` says what the file is (a game's
+/// folder, or an exported Windows program). The first thing wrong is a sentence for the person.
+pub fn check_listing(device: &str, kind: &str, title: &str, file: &str, platforms: &[&str], data_folder: bool) -> Result<(), &'static str> {
+    if device == "ios" && (kind == "script" || kind == "template") {
+        return Err("An iPhone cannot list scripts or templates: list them from a computer.");
+    }
+    if title.trim().is_empty() {
+        return Err("Give it a title.");
+    }
+    if file.trim().is_empty() {
+        return Err("Type or paste the path of the file to list.");
+    }
+    if kind == "game" {
+        if platforms.is_empty() {
+            return Err("Pick at least one device the game runs on.");
+        }
+        let lower = file.trim().to_lowercase();
+        if platforms.iter().any(|p| *p != "windows") {
+            if !data_folder {
+                return Err("Phones and the web run only data-folder games (no Windows program): export the game as a data folder.");
+            }
+            if lower.ends_with(".exe") {
+                return Err("A data-folder game's file is not a Windows program (.exe).");
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- Downloads (pure; tested below) ----------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DlState {
+    /// Waiting its turn, or running.
+    Going,
+    Paused,
+    Done,
+    Failed,
+    Canceled,
+}
+
+/// The queue's status word as a state (an unknown word counts as still going, never as done).
+pub fn dl_state(status: &str) -> DlState {
+    match status {
+        "Completed" => DlState::Done,
+        "Failed" => DlState::Failed,
+        "Canceled" => DlState::Canceled,
+        "Paused" => DlState::Paused,
+        _ => DlState::Going,
+    }
+}
+
+/// What a download line says under its name: "12.0 MB of 40.0 MB", "Waiting", "Done, 40.0 MB", "Paused at 30%", "Failed".
+pub fn dl_words(status: &str, received: i64, total: i64, fraction: f32) -> String {
+    let size = |b: i64| super::settings::size_words(b.max(0) as u64);
+    match dl_state(status) {
+        DlState::Done => {
+            if total > 0 {
+                format!("Done, {}", size(total))
+            } else {
+                "Done".into()
+            }
+        }
+        DlState::Failed => "Failed".into(),
+        DlState::Canceled => "Canceled".into(),
+        DlState::Paused => format!("Paused at {}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as i32),
+        DlState::Going if status == "Queued" => "Waiting".into(),
+        DlState::Going if total > 0 => format!("{} of {}", size(received), size(total)),
+        DlState::Going if received > 0 => format!("{} so far", size(received)),
+        DlState::Going => "Starting".into(),
+    }
+}
+
+/// The downloads that are still going (or paused) first, then the ones that ended; each group keeps the queue's order.
+pub fn dl_groups(list: &[Download]) -> (Vec<usize>, Vec<usize>) {
+    let open = |d: &Download| matches!(dl_state(&d.status), DlState::Going | DlState::Paused);
+    ((0..list.len()).filter(|i| open(&list[*i])).collect(), (0..list.len()).filter(|i| !open(&list[*i])).collect())
+}
+
+/// The files in a downloads folder (the Marketplace's Get puts them there): (name, bytes), newest name last in the folder's own
+/// order sorted by name; the `.okayasset` notes, the queue's own files and hidden files are not files people downloaded.
+pub fn downloaded_files(dir: &std::path::Path) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let m = e.metadata().ok()?;
+            let own = name.ends_with(".lock") || (name.starts_with("queue") && name.ends_with(".txt")); // the queue's own bookkeeping
+            (m.is_file() && !own && !name.starts_with('.') && !name.ends_with(".okayasset")).then_some((name, m.len()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A game's draft listing: what the form edits.
+pub struct ListingForm {
+    pub title: TextBox,
+    pub description: TextBox,
+    pub file: TextBox,
+    /// The kind's key ("game" first).
+    pub kind: String,
+    /// One flag per [`GAME_DEVICES`] row.
+    pub platforms: [bool; 4],
+    /// A game's file is a data folder (the only kind phones and the web run), not an exported Windows program.
+    pub data_folder: bool,
+    pub message: String,
+    /// Send was tapped: the frame that shows "Sending" runs first, because the upload holds the frame.
+    pub sending: u8,
+}
+
+impl ListingForm {
+    pub fn new(device: &str) -> ListingForm {
+        let mut platforms = [false; 4];
+        if let Some(i) = GAME_DEVICES.iter().position(|d| d.0 == device) {
+            platforms[i] = true;
+        }
+        ListingForm {
+            title: TextBox::new(100),
+            description: TextBox::new(500),
+            file: TextBox::new(400),
+            kind: "game".into(),
+            platforms,
+            data_folder: device != "windows",
+            message: String::new(),
+            sending: 0,
+        }
+    }
+    /// The devices ticked, as the server's words.
+    pub fn picked(&self) -> Vec<&'static str> {
+        GAME_DEVICES.iter().zip(self.platforms).filter(|(_, on)| *on).map(|(d, _)| d.0).collect()
+    }
+    /// Is it ready to send (see [`check_listing`])?
+    pub fn check(&self, device: &str) -> Result<(), &'static str> {
+        check_listing(device, &self.kind, &self.title.text(), &self.file.text(), &self.picked(), self.data_folder)
+    }
+}
 
 /// "980", "1.5k", "12k", "1.2M": short enough for a tile (the launcher's ShortCount rule, launcher/PageLayout.hpp).
 pub fn short_count(n: i64) -> String {
@@ -103,6 +267,10 @@ pub struct Market {
     pub review: TextBox,
     /// The Community showcase's view ([`crate::SHOWCASE_VIEWS`]).
     pub showcase: i32,
+    /// List something's form (made when the page opens).
+    pub listing: Option<ListingForm>,
+    /// The downloads folder's files, read once a visit to the Downloads page.
+    pub files: Option<Vec<(String, u64)>>,
 }
 
 impl Default for Market {
@@ -126,6 +294,8 @@ impl Default for Market {
             stars: 5,
             review: TextBox::new(400),
             showcase: 0,
+            listing: None,
+            files: None,
         }
     }
 }
@@ -169,8 +339,12 @@ impl App {
     /// Draw the Marketplace, a listing or the Community showcase when one is shown; false for any other page.
     pub(super) fn market_page(&mut self, f: &mut Frame) -> bool {
         let p = self.nav.page();
-        if !matches!(p, Page::Marketplace | Page::MarketItem | Page::Community) {
+        if !matches!(p, Page::Marketplace | Page::MarketItem | Page::Community | Page::NewListing | Page::Downloads) {
             return false;
+        }
+        if p == Page::Downloads {
+            self.downloads_page(f);
+            return true;
         }
         if !self.signed_in() {
             self.nav.signed_out(); // the sign-in page, and back here after it
@@ -179,6 +353,7 @@ impl App {
         match p {
             Page::Marketplace => self.marketplace_page(f),
             Page::MarketItem => self.market_item_page(f),
+            Page::NewListing => self.new_listing_page(f),
             _ => self.community_hub_page(f),
         }
         true
@@ -382,12 +557,198 @@ impl App {
             k.section(f, &format!("{} listing{}", items.len(), if items.len() == 1 { "" } else { "s" }), None);
             self.listing_grid(f, "##mkt", &items);
         }
-        k.note(
-            f,
-            Icon::Info,
-            k.l.info,
-            "Everything on the Marketplace is free. To list something, use the OkaySpace launcher on a computer.",
-        );
+        k.note(f, Icon::Info, k.l.info, "Everything on the Marketplace is free.");
+        let n = self.launcher.downloads().len();
+        let rows = [
+            Row::new("List something").icon(Icon::Plus, k.l.accent).sub("Share a game or something you made").chevron(),
+            Row::new("Downloads")
+                .icon(Icon::ArrowDown, k.l.info)
+                .sub("What is downloading and what you have downloaded")
+                .value(n.to_string())
+                .chevron(),
+        ];
+        match k.group(f, "##mktfoot", &rows) {
+            Some(0) => self.open(Page::NewListing),
+            Some(_) => self.open(Page::Downloads),
+            None => {}
+        }
+    }
+
+    /// List something: a game (for the devices it runs on) or any other kind, sent through the launcher's own publishing path.
+    fn new_listing_page(&mut self, f: &mut Frame) {
+        let k = self.k;
+        let device = this_device(self.device);
+        if self.market.listing.is_none() {
+            self.market.listing = Some(ListingForm::new(device));
+        }
+        // the frame after Send was tapped sends: the upload holds the frame, so "Sending" is already on screen
+        if self.market.listing.as_ref().is_some_and(|l| l.sending == 1) {
+            self.send_listing(device);
+        }
+        let all: Vec<String> = market_kinds().into_iter().map(|k| k.key).collect();
+        let kinds = listable_kinds(device, &all);
+        let labels: Vec<String> = market_kinds().into_iter().filter(|m| kinds.contains(&m.key)).map(|m| m.label).collect();
+        let Some(mut form) = self.market.listing.take() else { return };
+        k.para(f, "Free for everyone. A moderator may look at it before it shows.", text::BODY, k.l.dim, 0.0);
+        f.reserve(k.col, space::S);
+        k.label(f, "What is it");
+        let on: Vec<bool> = kinds.iter().map(|key| *key == form.kind).collect();
+        if let Some(i) = self.chips(f, "##lkind", &labels, &on) {
+            form.kind = kinds[i].clone();
+        }
+        k.label(f, "Title");
+        f.next_width(k.col);
+        f.input("##ltitle", "A short name", &mut form.title, false);
+        f.reserve(k.col, space::S);
+        k.label(f, "About it");
+        f.next_width(k.col);
+        f.input("##ldesc", "What it is and how to use it", &mut form.description, false);
+        f.reserve(k.col, space::S);
+        k.label(f, "File (its path on this device)");
+        f.next_width(k.col);
+        f.input("##lfile", "Type or paste the path", &mut form.file, false);
+        f.reserve(k.col, space::S);
+        if form.kind == "game" {
+            k.label(f, "Runs on");
+            let names: Vec<String> = GAME_DEVICES.iter().map(|d| d.1.to_string()).collect();
+            let on: Vec<bool> = form.platforms.to_vec();
+            if let Some(i) = self.chips(f, "##lplat", &names, &on) {
+                form.platforms[i] = !form.platforms[i];
+                if i != 0 && form.platforms[i] {
+                    form.data_folder = true; // phones and the web run only data-folder games
+                }
+            }
+            let what = ["A game's data folder (any device)", "An exported Windows program (Windows only)"];
+            let on = [form.data_folder, !form.data_folder];
+            let names: Vec<String> = what.iter().map(|s| s.to_string()).collect();
+            k.label(f, "The file is");
+            if let Some(i) = self.chips(f, "##lpack", &names, &on) {
+                form.data_folder = i == 0;
+            }
+        }
+        let problem = form.check(device).err();
+        if let Some(why) = problem.filter(|_| !form.title.is_empty() || !form.file.is_empty()) {
+            k.note(f, Icon::Info, k.l.warning, why);
+        }
+        let label = if form.sending > 0 { "Sending" } else { "List it" };
+        if k.button(f, "##lsend", label, Some(Icon::Check), Variant::Primary) && problem.is_none() && form.sending == 0 {
+            form.sending = 2;
+        }
+        if !form.message.is_empty() {
+            let ok = super::chrome::ToastKind::of(&form.message) == super::chrome::ToastKind::Done;
+            k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.warning }, &form.message);
+        }
+        if form.sending == 2 {
+            form.sending = 1;
+        }
+        self.market.listing = Some(form);
+    }
+
+    fn send_listing(&mut self, device: &str) {
+        let Some(mut form) = self.market.listing.take() else { return };
+        form.sending = 0;
+        let (title, desc, file) = (form.title.text().trim().to_string(), form.description.text(), form.file.text().trim().to_string());
+        if let Some(a) = self.account.as_mut() {
+            let r = if form.kind == "game" {
+                a.market_publish_game(&title, &desc, &file, &form.picked(), form.data_folder)
+            } else {
+                a.market_publish(&title, &desc, &form.kind, &file)
+            };
+            form.message = match r {
+                Ok(()) => a.message(),
+                Err(e) => e.message,
+            };
+            if form.message.starts_with("Listed") || form.message.starts_with("Sent in") {
+                self.market.fresh = false; // the new listing shows under Your listings
+                form.title.set("");
+                form.description.set("");
+                form.file.set("");
+            }
+        }
+        let _ = device;
+        self.market.listing = Some(form);
+    }
+
+    /// Downloads: what is downloading (with a bar and what is left), what ended, and the files kept in the downloads folder.
+    pub(super) fn downloads_page(&mut self, f: &mut Frame) {
+        let k = self.k;
+        if self.market.files.is_none() {
+            self.market.files = Some(downloaded_files(&self.launcher.data_dir().join("downloads")));
+        }
+        let list = self.launcher.downloads();
+        let (open, ended) = dl_groups(&list);
+        if list.is_empty() && self.market.files.as_ref().is_some_and(|x| x.is_empty()) {
+            k.empty(
+                f,
+                "##nodl",
+                Icon::ArrowDown,
+                "No downloads",
+                "When you get something from the Marketplace, it shows here.",
+                None,
+                None,
+            );
+            return;
+        }
+        if !open.is_empty() {
+            k.section(f, "Downloading", None);
+            for i in &open {
+                let d = &list[*i];
+                let (x, y) = f.cursor();
+                k.card(f, x, y, k.col, 78.0, false);
+                let name = style::fit(&d.title, k.col - 120.0, |s| f.measure(s, text::BODY).0);
+                k.strong(f, x + 14.0, y + 12.0, &name, k.l.text, text::BODY);
+                let words = dl_words(&d.status, d.received, d.total, d.fraction);
+                f.draw_text(x + 14.0, y + 36.0, &words, k.l.dim, text::CAPTION);
+                f.fill_rect(x + 14.0, y + 58.0, k.col - 28.0, 6.0, k.l.faint.alpha(0.35), 3.0);
+                let w = (k.col - 28.0) * d.fraction.clamp(0.0, 1.0);
+                if w > 0.0 {
+                    f.fill_rect(x + 14.0, y + 58.0, w.max(6.0), 6.0, k.l.accent, 3.0);
+                }
+                if k.button_at(
+                    f,
+                    &format!("##dlcancel{}", d.id),
+                    x + k.col - 100.0,
+                    y + 8.0,
+                    88.0,
+                    34.0,
+                    "Cancel",
+                    None,
+                    Variant::Secondary,
+                    true,
+                ) {
+                    self.status = match self.launcher.cancel_download(d.id) {
+                        Ok(()) => format!("Canceled {}.", d.title),
+                        Err(e) => e.message,
+                    };
+                }
+                f.reserve(k.col, 78.0 + space::S);
+            }
+        }
+        if !ended.is_empty() {
+            k.section(f, "Finished", None);
+            let rows: Vec<Row> = ended
+                .iter()
+                .map(|i| {
+                    let d = &list[*i];
+                    let (icon, c) = match dl_state(&d.status) {
+                        DlState::Done => (Icon::Check, k.l.success),
+                        _ => (Icon::Info, k.l.warning),
+                    };
+                    Row::new(d.title.clone()).icon(icon, c).sub(dl_words(&d.status, d.received, d.total, d.fraction))
+                })
+                .collect();
+            k.group(f, "##dldone", &rows);
+        }
+        let files = self.market.files.clone().unwrap_or_default();
+        if !files.is_empty() {
+            let total: u64 = files.iter().map(|x| x.1).sum();
+            k.section(f, &format!("On this device \u{b7} {}", super::settings::size_words(total)), None);
+            let rows: Vec<Row> = files
+                .iter()
+                .map(|(n, b)| Row::new(n.clone()).icon(Icon::Folder, k.l.warning).value(super::settings::size_words(*b)))
+                .collect();
+            k.group(f, "##dlfiles", &rows);
+        }
     }
 
     /// The grid's listings for the filters chosen (read again when they change, and once a second).
@@ -853,5 +1214,91 @@ mod tests {
         }
         assert_eq!(VIEWS.len(), 3);
         assert_eq!(RATINGS[0].0, 0.0);
+    }
+
+    #[test]
+    fn an_iphone_lists_no_scripts_or_templates() {
+        let all: Vec<String> = ["game", "template", "model", "script", "tool"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(listable_kinds("ios", &all), ["game", "model", "tool"]);
+        assert_eq!(listable_kinds("windows", &all).len(), 5);
+        assert_eq!(listable_kinds("android", &all).len(), 5);
+        let why = "An iPhone cannot list scripts or templates: list them from a computer.";
+        assert_eq!(check_listing("ios", "script", "Mover", "/a/mover.lua", &[], false), Err(why));
+        assert_eq!(check_listing("ios", "template", "Kart", "/a/kart.zip", &[], false), Err(why));
+        assert_eq!(check_listing("windows", "script", "Mover", "/a/mover.lua", &[], false), Ok(()));
+        assert_eq!(check_listing("ios", "model", "Rock", "/a/rock.glb", &[], false), Ok(()));
+    }
+
+    #[test]
+    fn a_listing_is_checked_before_anything_is_uploaded() {
+        assert_eq!(check_listing("windows", "model", "  ", "/a/b.glb", &[], false), Err("Give it a title."));
+        assert_eq!(check_listing("windows", "model", "Rock", " ", &[], false), Err("Type or paste the path of the file to list."));
+        assert_eq!(check_listing("windows", "game", "Moss", "/g/moss", &[], true), Err("Pick at least one device the game runs on."));
+        assert_eq!(check_listing("windows", "game", "Moss", "/g/moss.exe", &["windows"], false), Ok(()));
+        // phones and the web run only data-folder games
+        assert!(check_listing("windows", "game", "Moss", "/g/moss.exe", &["windows", "web"], false).unwrap_err().contains("data-folder"));
+        assert_eq!(check_listing("android", "game", "Moss", "/g/moss.zip", &["android", "web"], true), Ok(()));
+        assert!(check_listing("android", "game", "Moss", "/g/MOSS.EXE", &["android"], true).unwrap_err().contains(".exe"));
+    }
+
+    #[test]
+    fn the_form_starts_for_this_device() {
+        let f = ListingForm::new("ios");
+        assert_eq!(f.picked(), ["ios"]);
+        assert!(f.data_folder && f.kind == "game");
+        let f = ListingForm::new("windows");
+        assert_eq!(f.picked(), ["windows"]);
+        assert!(!f.data_folder);
+        assert_eq!(f.check("windows"), Err("Give it a title."));
+        assert_eq!(this_device(Device::Desktop), "windows");
+        assert_eq!(this_device(Device::Web), "web");
+    }
+
+    #[test]
+    fn download_states_and_words() {
+        assert_eq!(dl_state("Queued"), DlState::Going);
+        assert_eq!(dl_state("Downloading"), DlState::Going);
+        assert_eq!(dl_state("Paused"), DlState::Paused);
+        assert_eq!(dl_state("Completed"), DlState::Done);
+        assert_eq!(dl_state("Failed"), DlState::Failed);
+        assert_eq!(dl_state("Canceled"), DlState::Canceled);
+        assert_eq!(dl_state("Something new"), DlState::Going); // never shown as done
+        let mb = 1024 * 1024;
+        assert_eq!(dl_words("Queued", 0, 0, 0.0), "Waiting");
+        assert_eq!(dl_words("Downloading", 0, 0, 0.0), "Starting");
+        assert_eq!(dl_words("Downloading", 3 * mb, 0, 0.0), "3.0 MB so far");
+        assert_eq!(dl_words("Downloading", 12 * mb, 40 * mb, 0.3), "12.0 MB of 40.0 MB");
+        assert_eq!(dl_words("Paused", 12 * mb, 40 * mb, 0.3), "Paused at 30%");
+        assert_eq!(dl_words("Completed", 40 * mb, 40 * mb, 1.0), "Done, 40.0 MB");
+        assert_eq!(dl_words("Completed", 0, 0, 1.0), "Done");
+        assert_eq!(dl_words("Failed", 0, 0, 0.0), "Failed");
+        assert_eq!(dl_words("Canceled", 0, 0, 0.0), "Canceled");
+    }
+
+    #[test]
+    fn downloads_still_going_come_first() {
+        let d =
+            |id: i32, status: &str| Download { id, title: format!("d{}", id), status: status.into(), fraction: 0.0, received: 0, total: 0 };
+        let list = [d(1, "Completed"), d(2, "Downloading"), d(3, "Failed"), d(4, "Queued"), d(5, "Paused"), d(6, "Canceled")];
+        let (open, ended) = dl_groups(&list);
+        assert_eq!(open, [1, 3, 4]);
+        assert_eq!(ended, [0, 2, 5]);
+        assert_eq!(dl_groups(&[]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn the_downloads_folder_lists_files_not_notes() {
+        let dir = std::env::temp_dir().join(format!("okay_dl_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("moss.zip"), vec![0u8; 2048]).unwrap();
+        std::fs::write(dir.join("moss.zip.okayasset"), "id=4").unwrap();
+        std::fs::write(dir.join(".hidden"), "x").unwrap();
+        std::fs::write(dir.join("queue.txt"), "x").unwrap();
+        std::fs::write(dir.join("queue.txt.lock"), "").unwrap();
+        std::fs::write(dir.join("a.glb"), "xyz").unwrap();
+        assert_eq!(downloaded_files(&dir), [("a.glb".to_string(), 3), ("moss.zip".to_string(), 2048)]);
+        assert!(downloaded_files(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

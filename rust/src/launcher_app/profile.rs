@@ -86,6 +86,127 @@ pub fn profile_color(index: i32) -> Rgba {
     all[index.clamp(0, all.len() as i32 - 1) as usize].1
 }
 
+// ---- Links to other sites, the games on a profile, the banner (pure rules; tested below) ---------------------------------------
+// Written from the launcher's behaviour (docs/sql/profile_extras.sql: `social_links` is a small JSON object of key to handle or
+// address; docs/sql/profile_showcase.sql: at most 4 games, `banner_accent` a profile colour or none), in our own words.
+
+/// A site a profile can link to: (the key the server stores, the name people see, what to type, the start of its address).
+pub const SOCIAL_SITES: [(&str, &str, &str, &str); 7] = [
+    ("x", "X", "your handle", "https://x.com/"),
+    ("youtube", "YouTube", "your channel name", "https://youtube.com/@"),
+    ("twitch", "Twitch", "your channel name", "https://twitch.tv/"),
+    ("tiktok", "TikTok", "your handle", "https://tiktok.com/@"),
+    ("instagram", "Instagram", "your handle", "https://instagram.com/"),
+    ("discord", "Discord", "your name (not a link)", ""),
+    ("website", "Website", "https://...", ""),
+];
+
+/// How many games a profile can show.
+pub const MAX_SHOWCASE_GAMES: usize = 4;
+
+fn site(key: &str) -> Option<&'static (&'static str, &'static str, &'static str, &'static str)> {
+    SOCIAL_SITES.iter().find(|s| s.0 == key)
+}
+
+/// What somebody typed for one site, tidied for saving: "" (nothing typed: the link is removed), a handle without "@" or a
+/// pasted address, or (the website) a full address. An error is a sentence for the person.
+pub fn clean_link(key: &str, typed: &str) -> Result<String, &'static str> {
+    let v = typed.trim();
+    if v.is_empty() {
+        return Ok(String::new());
+    }
+    if key == "website" {
+        let full = if v.starts_with("https://") || v.starts_with("http://") { v.to_string() } else { format!("https://{}", v) };
+        let host = full.split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
+        let bad = full.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>`\\".contains(c));
+        if bad || !host.contains('.') || host.starts_with('.') || host.ends_with('.') || host.contains('@') {
+            return Err("The website must be an address like https://example.com.");
+        }
+        return if full.len() <= 200 { Ok(full) } else { Err("That address is too long.") };
+    }
+    let Some(&(_, _, _, start)) = site(key) else { return Err("That site is not supported.") };
+    let mut rest = v;
+    if !start.is_empty() {
+        // a pasted profile address: keep what follows the site's name
+        let host = start.trim_start_matches("https://").split('/').next().unwrap_or("");
+        if let Some(at) = rest.find(host) {
+            rest = &rest[at + host.len()..];
+        }
+    }
+    let rest = rest.trim_start_matches(['/', '@']);
+    let rest = rest.split(['/', '?']).next().unwrap_or("");
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' || (key == "discord" && c == '#');
+    if rest.is_empty() || !rest.chars().all(ok) {
+        return Err("Use only letters, numbers, dots, dashes and underscores.");
+    }
+    if rest.chars().count() > 60 {
+        return Err("That name is too long.");
+    }
+    Ok(rest.to_string())
+}
+
+/// Every site's box, tidied (a site left empty is left out), or the first mistake as a sentence naming the site.
+/// `typed` is one entry per [`SOCIAL_SITES`] row, in that order.
+pub fn links_from_boxes(typed: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (i, s) in SOCIAL_SITES.iter().enumerate() {
+        match clean_link(s.0, typed.get(i).map(String::as_str).unwrap_or("")) {
+            Ok(v) if v.is_empty() => {}
+            Ok(v) => out.push((s.0.to_string(), v)),
+            Err(why) => return Err(format!("{}: {}", s.1, why)),
+        }
+    }
+    Ok(out)
+}
+
+/// A saved link as the profile shows it: (the site's name, the words, the address a tap opens: None for a Discord name).
+pub fn link_row(key: &str, value: &str) -> Option<(String, String, Option<String>)> {
+    let &(_, name, _, start) = site(key)?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(if key == "website" {
+        let shown = value.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+        // only web addresses are ever opened
+        let url = (value.starts_with("https://") || value.starts_with("http://")).then(|| value.to_string());
+        (name.to_string(), shown.to_string(), url)
+    } else if start.is_empty() {
+        (name.to_string(), value.to_string(), None)
+    } else {
+        (name.to_string(), format!("@{}", value.trim_start_matches('@')), Some(format!("{}{}", start, value.trim_start_matches('@'))))
+    })
+}
+
+/// Tap on a game: shown on the profile after the others, or taken off. At most [`MAX_SHOWCASE_GAMES`], in the order picked.
+pub fn showcase_toggle(picks: &[i64], id: i64) -> Result<Vec<i64>, &'static str> {
+    if picks.contains(&id) {
+        return Ok(picks.iter().copied().filter(|x| *x != id).collect());
+    }
+    if picks.len() >= MAX_SHOWCASE_GAMES {
+        return Err("Four games at most: take one off first.");
+    }
+    let mut v = picks.to_vec();
+    v.push(id);
+    Ok(v)
+}
+
+/// The picks that can still be shown: games that are still listed, once each, in the order picked, at most four.
+pub fn showcase_keep(picks: &[i64], listed: &[i64]) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    for p in picks {
+        if listed.contains(p) && !out.contains(p) && out.len() < MAX_SHOWCASE_GAMES {
+            out.push(*p);
+        }
+    }
+    out
+}
+
+/// Which of somebody's listings can go on their profile: games that are live (a listing still in review or turned down is
+/// not shown to other people).
+pub fn showcase_candidates(items: &[crate::MarketItem]) -> Vec<(i64, String)> {
+    items.iter().filter(|i| i.kind == "game" && i.status == "approved").map(|i| (i.id, i.title.clone())).collect()
+}
+
 /// The profile editor: every field of the launcher's Account page, filled from the server once.
 pub struct ProfileForm {
     pub name: TextBox,
@@ -95,6 +216,18 @@ pub struct ProfileForm {
     pub location: TextBox,
     pub avatar: TextBox,
     pub accent: i32,
+    /// One box per [`SOCIAL_SITES`] row, and what the server had.
+    pub links: Vec<TextBox>,
+    loaded_links: Vec<(String, String)>,
+    /// Links of sites this app has no box for (kept as they are when saving).
+    keep_links: Vec<(String, String)>,
+    /// The banner colour (None = the profile colour), the games shown (listing ids, in order), and what the server had.
+    pub banner: Option<i32>,
+    loaded_banner: Option<i32>,
+    pub games: Vec<i64>,
+    loaded_games: Vec<i64>,
+    /// My live games that can be picked: (listing id, title).
+    pub my_games: Vec<(i64, String)>,
     /// What the server had when the form was filled (None = not read yet, or it could not be read).
     pub loaded: Option<Profile>,
     /// The last load's or save's outcome in words.
@@ -111,6 +244,14 @@ impl Default for ProfileForm {
             location: TextBox::new(96),
             avatar: TextBox::new(512),
             accent: 0,
+            links: SOCIAL_SITES.iter().map(|_| TextBox::new(200)).collect(),
+            loaded_links: Vec::new(),
+            keep_links: Vec::new(),
+            banner: None,
+            loaded_banner: None,
+            games: Vec::new(),
+            loaded_games: Vec::new(),
+            my_games: Vec::new(),
             loaded: None,
             message: String::new(),
         }
@@ -125,6 +266,7 @@ impl ProfileForm {
                 self.fill(&p);
                 self.loaded = Some(p);
                 self.message.clear();
+                self.load_extras(account);
                 true
             }
             Err(e) => {
@@ -133,6 +275,42 @@ impl ProfileForm {
                 false
             }
         }
+    }
+    /// Links, banner and games come from the public profile (a server without them shows none) and my listings.
+    fn load_extras(&mut self, account: &mut Account) {
+        let me = account.username();
+        let Ok(person) = account.open_person(&me, true) else { return };
+        self.set_extras(&person);
+        if !account.market_loaded() {
+            let _ = account.refresh_market();
+        }
+        self.my_games = showcase_candidates(&account.listings_by(&person.id, &person.username));
+        let listed: Vec<i64> = self.my_games.iter().map(|g| g.0).collect();
+        self.games = showcase_keep(&person.showcase_games, &listed);
+        self.loaded_games = self.games.clone();
+    }
+    fn set_extras(&mut self, person: &Person) {
+        self.keep_links = person.socials.iter().filter(|l| site(&l.0).is_none()).cloned().collect();
+        self.loaded_links = SOCIAL_SITES
+            .iter()
+            .filter_map(|s| person.socials.iter().find(|l| l.0 == s.0).map(|l| (s.0.to_string(), l.1.clone())))
+            .collect();
+        for (i, s) in SOCIAL_SITES.iter().enumerate() {
+            let v = self.loaded_links.iter().find(|l| l.0 == s.0).map(|l| l.1.as_str()).unwrap_or("");
+            self.links[i].set(v);
+        }
+        self.banner = person.banner_accent;
+        self.loaded_banner = person.banner_accent;
+    }
+    /// The links in the boxes, tidied (an error is a sentence for the person).
+    fn typed_links(&self) -> Result<Vec<(String, String)>, String> {
+        links_from_boxes(&self.links.iter().map(|b| b.text()).collect::<Vec<_>>())
+    }
+    /// Links, banner or games differ from what the server has.
+    fn extras_changed(&self) -> bool {
+        // a box that does not tidy yet counts as changed: saving then says what is wrong
+        let links = self.typed_links().map(|l| l != self.loaded_links).unwrap_or(true);
+        links || self.banner != self.loaded_banner || self.games != self.loaded_games
     }
     fn fill(&mut self, p: &Profile) {
         self.name.set(&p.display_name);
@@ -147,6 +325,12 @@ impl ProfileForm {
     pub fn discard(&mut self) {
         if let Some(p) = self.loaded.clone() {
             self.fill(&p);
+            for (i, s) in SOCIAL_SITES.iter().enumerate() {
+                let v = self.loaded_links.iter().find(|l| l.0 == s.0).map(|l| l.1.as_str()).unwrap_or("");
+                self.links[i].set(v);
+            }
+            self.banner = self.loaded_banner;
+            self.games = self.loaded_games.clone();
         }
     }
     /// Only what differs from what was loaded.
@@ -165,13 +349,32 @@ impl ProfileForm {
     }
     /// The boxes differ from what was loaded.
     pub fn changed(&self) -> bool {
-        !self.changes().is_empty()
+        self.loaded.is_some() && (!self.changes().is_empty() || self.extras_changed())
     }
     /// A picture must be an https address (or nothing): the app shows only pictures it can fetch safely.
     pub fn avatar_ok(&self) -> bool {
         let a = self.avatar.text();
         let a = a.trim();
         a.is_empty() || (a.starts_with("https://") && !a.contains(char::is_whitespace))
+    }
+    /// Links, banner and games, each only when it changed; the first refusal (in the server's words) stops.
+    fn save_extras(&mut self, account: &mut Account, links: Vec<(String, String)>) -> Result<(), String> {
+        let c = |r: crate::Result<()>| r.map_err(|e| e.message);
+        if links != self.loaded_links {
+            let mut all = links.clone();
+            all.extend(self.keep_links.clone());
+            c(account.set_social_links(&all))?;
+            self.loaded_links = links;
+        }
+        if self.banner != self.loaded_banner {
+            c(account.set_banner(self.banner))?;
+            self.loaded_banner = self.banner;
+        }
+        if self.games != self.loaded_games {
+            c(account.set_showcase_games(&self.games))?;
+            self.loaded_games = self.games.clone();
+        }
+        Ok(())
     }
     /// Save what changed; only the changed fields are sent.
     pub fn save(&mut self, account: &mut Account) -> bool {
@@ -184,8 +387,26 @@ impl ProfileForm {
             return false;
         }
         let c = self.changes();
-        if c.is_empty() {
+        let links = match self.typed_links() {
+            Ok(l) => l,
+            Err(why) => {
+                self.message = why;
+                return false;
+            }
+        };
+        let extras = self.extras_changed();
+        if c.is_empty() && !extras {
             self.message = "Nothing changed.".into();
+            return true;
+        }
+        if extras {
+            if let Err(why) = self.save_extras(account, links) {
+                self.message = why;
+                return false;
+            }
+        }
+        if c.is_empty() {
+            self.message = "Profile saved.".into();
             return true;
         }
         match account.set_profile(&c) {
@@ -428,7 +649,7 @@ impl App {
             verified: self.people.mine.as_ref().is_some_and(|m| m.verified),
             quote: p.status.clone(),
             bio: p.bio.clone(),
-            color: profile_color(p.accent),
+            color: profile_color(self.people.mine.as_ref().and_then(|m| m.banner_accent).unwrap_or(p.accent)),
             stats: vec![
                 (format!("Level {}", mine.level), format!("{} points", mine.points)),
                 (mine.list.len().to_string(), "achievements".into()),
@@ -470,6 +691,7 @@ impl App {
             k.group(f, "##showcase", &show);
         }
         if let Some(me) = self.people.mine.clone() {
+            self.links_and_games(f, &me);
             if !me.activity.is_empty() {
                 k.section(f, "Recent activity", None);
                 let t = now();
@@ -570,26 +792,12 @@ impl App {
             k.label(f, "The picture must be an https:// address.");
         }
         f.reserve(k.col, space::M);
-        k.label(f, "Profile colour (your banner and accents)");
-        let colors = crate::profile_colors();
-        let (x, y) = f.cursor();
-        let n = colors.len().max(1) as f32;
-        let d = ((k.col - (n - 1.0) * space::S) / n).min(44.0);
-        for (i, (cname, c)) in colors.iter().enumerate() {
-            let cx = x + d * 0.5 + i as f32 * (d + space::S);
-            let hit = k.hit(f, &format!("##col{}", cname), cx - d * 0.5, y, d, d);
-            if hit.pressed {
-                self.profile.accent = i as i32;
-            }
-            if self.profile.accent == i as i32 {
-                f.stroke_circle(cx, y + d * 0.5, d * 0.5, k.l.text, 2.0);
-            }
-            f.fill_circle(cx, y + d * 0.5, d * 0.5 - 4.0, *c);
+        k.label(f, "Profile colour (your accents, and your banner unless you pick one below)");
+        if let Some(i) = self.swatches(f, "##col", self.profile.accent) {
+            self.profile.accent = i as i32;
         }
-        f.reserve(k.col, d + space::S);
-        let cn = colors.get(self.profile.accent.max(0) as usize).map(|c| c.0.clone()).unwrap_or_default();
-        k.label(f, &cn);
         f.reserve(k.col, space::M);
+        self.banner_links_and_games(f);
         let changed = self.profile.changed();
         match k.button_pair(
             f,
@@ -611,6 +819,126 @@ impl App {
             let m = self.profile.message.clone();
             let ok = super::chrome::ToastKind::of(&m) == super::chrome::ToastKind::Done;
             k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.warning }, &m);
+        }
+    }
+
+    /// A row of the profile colours; the number of the one tapped. The selected one is ringed and named under the row.
+    fn swatches(&mut self, f: &mut Frame, id: &str, selected: i32) -> Option<usize> {
+        let k = self.k;
+        let colors = crate::profile_colors();
+        let (x, y) = f.cursor();
+        let n = colors.len().max(1) as f32;
+        let d = ((k.col - (n - 1.0) * space::S) / n).min(44.0);
+        let mut tapped = None;
+        for (i, (cname, c)) in colors.iter().enumerate() {
+            let cx = x + d * 0.5 + i as f32 * (d + space::S);
+            if k.hit(f, &format!("{}{}", id, cname), cx - d * 0.5, y, d, d).pressed {
+                tapped = Some(i);
+            }
+            if selected == i as i32 {
+                f.stroke_circle(cx, y + d * 0.5, d * 0.5, k.l.text, 2.0);
+            }
+            f.fill_circle(cx, y + d * 0.5, d * 0.5 - 4.0, *c);
+        }
+        f.reserve(k.col, d + space::S);
+        let cn = colors.get(selected.max(0) as usize).map(|c| c.0.clone()).unwrap_or_default();
+        k.label(f, if selected < 0 { "Same as your profile colour" } else { &cn });
+        tapped
+    }
+
+    /// Edit profile, below the profile colour: the banner colour, links to other sites and the games shown.
+    fn banner_links_and_games(&mut self, f: &mut Frame) {
+        let k = self.k;
+        k.label(f, "Banner colour");
+        if let Some(i) = self.swatches(f, "##ban", self.profile.banner.unwrap_or(-1)) {
+            self.profile.banner = Some(i as i32);
+        }
+        if self.profile.banner.is_some() && k.button(f, "##banreset", "Use my profile colour", None, Variant::Secondary) {
+            self.profile.banner = None;
+        }
+        f.reserve(k.col, space::M);
+        k.section(f, "Links", None);
+        k.para(f, "Shown on your profile. Leave a box empty to show nothing.", text::CAPTION, k.l.dim, 0.0);
+        f.reserve(k.col, space::S);
+        for (i, s) in SOCIAL_SITES.iter().enumerate() {
+            k.label(f, s.1);
+            f.next_width(k.col);
+            f.input(&format!("##link{}", s.0), s.2, &mut self.profile.links[i], false);
+            f.reserve(k.col, space::S);
+        }
+        if let Err(why) = self.profile.typed_links() {
+            k.note(f, Icon::Info, k.l.warning, &why);
+        }
+        k.section(f, "Games on your profile", None);
+        if self.profile.my_games.is_empty() {
+            k.para(f, "List a game on the Marketplace and you can show it here (up to four).", text::BODY, k.l.dim, 0.0);
+            f.reserve(k.col, space::M);
+            return;
+        }
+        let rows: Vec<Row> = self
+            .profile
+            .my_games
+            .iter()
+            .map(|(id, title)| {
+                let r = Row::new(title.clone()).icon(Icon::Gamepad, k.l.success);
+                match self.profile.games.iter().position(|g| g == id) {
+                    Some(n) => r.value(format!("Shown, number {}", n + 1)).sub("Tap to take it off"),
+                    None => r.sub("Tap to show it"),
+                }
+            })
+            .collect();
+        if let Some(i) = k.group(f, "##pgames", &rows) {
+            let id = self.profile.my_games[i].0;
+            match showcase_toggle(&self.profile.games, id) {
+                Ok(v) => self.profile.games = v,
+                Err(why) => self.status = why.into(),
+            }
+        }
+        f.reserve(k.col, space::M);
+    }
+
+    /// The links and the games a profile shows (your own, or the one open): rows under "Showcase".
+    fn links_and_games(&mut self, f: &mut Frame, p: &Person) {
+        let k = self.k;
+        let links: Vec<(String, String, Option<String>)> = p.socials.iter().filter_map(|l| link_row(&l.0, &l.1)).collect();
+        if !links.is_empty() {
+            k.section(f, "Links", None);
+            let rows: Vec<Row> = links
+                .iter()
+                .map(|(name, words, url)| {
+                    let r = Row::new(words.clone()).icon(Icon::Link, k.l.info).sub(name.clone());
+                    if url.is_some() {
+                        r.chevron()
+                    } else {
+                        r
+                    }
+                })
+                .collect();
+            if let Some(i) = k.group(f, "##plinks", &rows) {
+                if let Some(url) = &links[i].2 {
+                    self.status =
+                        if f.open_url(url) { format!("Opened {}.", links[i].0) } else { "That address could not be opened here.".into() };
+                }
+            }
+        }
+        if p.showcase_games.is_empty() {
+            return;
+        }
+        let Some(a) = self.account.as_mut() else { return };
+        let items = a.listings_by(&p.id, &p.username);
+        let shown: Vec<_> = p.showcase_games.iter().filter_map(|id| items.iter().find(|i| i.id == *id)).cloned().collect();
+        if shown.is_empty() {
+            return;
+        }
+        k.section(f, "Games", None);
+        let rows: Vec<Row> = shown
+            .iter()
+            .map(|g| {
+                Row::new(g.title.clone()).icon(Icon::Gamepad, k.l.success).sub(super::marketplace::downloads_line(g.downloads)).chevron()
+            })
+            .collect();
+        if let Some(i) = k.group(f, "##pshowgames", &rows) {
+            self.open_listing(shown[i].id);
         }
     }
 
@@ -764,6 +1092,7 @@ impl App {
                 .collect();
             k.group(f, "##pplay", &rows);
         }
+        self.links_and_games(f, &p);
         self.creations_of(f, &p.id, &p.username); // their listings on the Marketplace (marketplace.rs)
         if !p.activity.is_empty() {
             k.section(f, "Recent activity", None);
@@ -863,5 +1192,101 @@ mod tests {
         assert!(!form.avatar_ok());
         form.avatar.set(" https://example.com/a.png ");
         assert!(form.avatar_ok());
+    }
+
+    #[test]
+    fn links_are_tidied_or_refused_in_words() {
+        assert_eq!(clean_link("x", "  @maya_makes "), Ok("maya_makes".into()));
+        assert_eq!(clean_link("x", "https://x.com/maya_makes?s=20"), Ok("maya_makes".into()));
+        assert_eq!(clean_link("youtube", "https://youtube.com/@mayaplays/videos"), Ok("mayaplays".into()));
+        assert_eq!(clean_link("tiktok", "tiktok.com/@maya"), Ok("maya".into()));
+        assert_eq!(clean_link("discord", "maya#1234"), Ok("maya#1234".into()));
+        assert!(clean_link("x", "maya#1234").is_err()); // a # is only for Discord names
+        assert!(clean_link("twitch", "bad name!").is_err());
+        assert_eq!(clean_link("twitch", "   "), Ok(String::new())); // nothing typed: the link goes
+        assert!(clean_link("x", &"a".repeat(61)).is_err());
+        assert_eq!(clean_link("website", "maya.example"), Ok("https://maya.example".into()));
+        assert_eq!(clean_link("website", "http://maya.example/games"), Ok("http://maya.example/games".into()));
+        assert!(clean_link("website", "not a site").is_err());
+        assert!(clean_link("website", "https://nodot").is_err());
+        assert!(clean_link("website", "https://a.example/\"x\"").is_err());
+        assert!(clean_link("website", &format!("https://a.example/{}", "p".repeat(200))).is_err());
+        assert!(clean_link("myspace", "maya").is_err());
+    }
+
+    #[test]
+    fn the_link_boxes_become_a_list_in_site_order() {
+        let mut typed = vec![String::new(); SOCIAL_SITES.len()];
+        typed[6] = "maya.example".into();
+        typed[0] = "@maya".into();
+        let got = links_from_boxes(&typed).unwrap();
+        assert_eq!(got, vec![("x".to_string(), "maya".to_string()), ("website".to_string(), "https://maya.example".to_string())]);
+        assert!(links_from_boxes(&[]).unwrap().is_empty());
+        typed[2] = "no spaces".into();
+        assert_eq!(links_from_boxes(&typed).unwrap_err(), "Twitch: Use only letters, numbers, dots, dashes and underscores.");
+    }
+
+    #[test]
+    fn links_show_as_words_and_open_only_web_addresses() {
+        assert_eq!(link_row("x", "maya"), Some(("X".into(), "@maya".into(), Some("https://x.com/maya".into()))));
+        assert_eq!(link_row("youtube", "mayaplays").unwrap().2.as_deref(), Some("https://youtube.com/@mayaplays"));
+        assert_eq!(link_row("discord", "maya#1234"), Some(("Discord".into(), "maya#1234".into(), None)));
+        assert_eq!(
+            link_row("website", "https://maya.example/"),
+            Some(("Website".into(), "maya.example".into(), Some("https://maya.example/".into())))
+        );
+        assert_eq!(link_row("website", "javascript:alert(1)").unwrap().2, None); // never opened
+        assert_eq!(link_row("x", ""), None);
+        assert_eq!(link_row("myspace", "maya"), None); // a site this app has no name for is not drawn
+    }
+
+    #[test]
+    fn four_games_at_most_in_the_order_picked() {
+        let mut v = Vec::new();
+        for id in [7, 3, 9, 5] {
+            v = showcase_toggle(&v, id).unwrap();
+        }
+        assert_eq!(v, vec![7, 3, 9, 5]);
+        assert_eq!(showcase_toggle(&v, 8).unwrap_err(), "Four games at most: take one off first.");
+        assert_eq!(showcase_toggle(&v, 3).unwrap(), vec![7, 9, 5]); // a tap on a shown game takes it off, order kept
+                                                                    // a game that is no longer listed, a repeat and a fifth are dropped; the order stays
+        assert_eq!(showcase_keep(&[7, 3, 7, 9, 5, 1], &[1, 3, 5, 7, 9]), vec![7, 3, 9, 5]);
+        assert_eq!(showcase_keep(&[7, 3], &[3]), vec![3]);
+        assert!(showcase_keep(&[], &[3]).is_empty());
+    }
+
+    #[test]
+    fn only_live_games_can_go_on_a_profile() {
+        let item = |id: i64, kind: &str, status: &str| crate::MarketItem {
+            id,
+            title: format!("t{}", id),
+            kind: kind.into(),
+            status: status.into(),
+            ..crate::MarketItem::default()
+        };
+        let items = [item(1, "game", "approved"), item(2, "game", "pending"), item(3, "model", "approved"), item(4, "game", "rejected")];
+        assert_eq!(showcase_candidates(&items), vec![(1, "t1".to_string())]);
+    }
+
+    #[test]
+    fn the_form_saves_links_banner_and_games_only_when_they_changed() {
+        let mut form = ProfileForm::default();
+        form.loaded = Some(Profile::default());
+        form.my_games = vec![(4, "Moss".into()), (9, "Kart".into())];
+        assert!(!form.changed());
+        form.banner = Some(2);
+        assert!(form.changed());
+        form.discard();
+        assert!(!form.changed() && form.banner.is_none());
+        form.links[0].set("maya");
+        assert!(form.changed());
+        form.discard();
+        assert!(!form.changed() && form.links[0].text().is_empty());
+        form.games = vec![9, 4];
+        assert!(form.changed());
+        form.discard();
+        assert!(form.games.is_empty() && !form.changed());
+        form.links[6].set("not a site");
+        assert!(form.changed()); // saving then says what is wrong
     }
 }

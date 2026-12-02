@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -42,12 +43,39 @@ namespace sv = oked::sceneview;
 
 namespace {
 
+/// What a picture was drawn from: the same again (camera, size, scene untouched, no move) needs no drawing.
+struct DrawKey {
+    okay::Mat4 vp;
+    int pw = 0, ph = 0, mode = -1;
+    bool game = false;
+    std::uint64_t touched = 0, moves = 0;
+    bool Same(const DrawKey& o) const {
+        return pw == o.pw && ph == o.ph && mode == o.mode && game == o.game && touched == o.touched && moves == o.moves &&
+               std::memcmp(vp.m, o.vp.m, sizeof vp.m) == 0;
+    }
+};
+
+/// Seconds on a steady clock (the settle time after a camera move).
+double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 /// What the Scene view keeps between calls: the picture, its size, and a drag in progress.
 struct ViewState {
     sv::Renderer renderer;
     std::vector<std::uint32_t> pixels;
-    int w = 0, h = 0;
+    int w = 0, h = 0;          // the view in points: what picking, the overlay and the drags measure in
     int mode = OKAY_VIEW_EDITOR;
+    // how sharp it is drawn (okay_view_quality), and the last picture: its pixels, scale and what it was drawn from
+    sv::ViewQuality quality;
+    double lastMove = -1e9;    // Now() of the last camera move or handle drag
+    std::uint64_t moves = 0;   // camera moves and drags so far
+    float costMpx[8] = {}, costMs[8] = {};   // the last pictures: their million pixels and what they took (sv::FitPictureCost)
+    int costN = 0, costAt = 0;
+    float movingScale = 0.0f;  // the scale of the last picture drawn while moving
+    int pw = 0, ph = 0;        // the last picture's pixels
+    float scale = 1.0f;
+    bool sharp = false;
+    bool haveKey = false;
+    DrawKey key;
     // a drag of a handle
     bool dragging = false;
     int tool = OKAY_TOOL_MOVE, axis = -1;
@@ -70,10 +98,13 @@ struct EditorSource final : okay::capi::SceneSource {
         // a clean close: with the work saved this session's copies go; unsaved work keeps them for the next start
         if (autosave) autosave->End(!ed.dirty);
     }
-    okay::Scene& scene() override { return ed.scene(); }
-    okay::automation::Host& host() override { return *editorHost; }
-    bool Load(const std::string& path, std::string& err) override { return ed.Load(path, &err); }
-    void Empty(const std::string&) override { ed.NewScene(); }
+    // Every way in from outside (a command, the scene for the engine's own calls, a load) may change what the view shows:
+    // `touched` counts them, so the Scene view draws again after any of them.
+    std::uint64_t touched = 0;
+    okay::Scene& scene() override { ++touched; return ed.scene(); }
+    okay::automation::Host& host() override { ++touched; return *editorHost; }
+    bool Load(const std::string& path, std::string& err) override { ++touched; return ed.Load(path, &err); }
+    void Empty(const std::string&) override { ++touched; ed.NewScene(); }
     bool RunsGame() const override { return false; }
     okay::editor::EditorState* editor() override { return &ed; }
 };
@@ -94,10 +125,17 @@ sv::OrbitCamera Orbit(const okay::editor::EditorState& ed) {
     return c;
 }
 
+/// The camera moved (or a handle drag moved an object): a moving view is drawn with fewer pixels until it settles.
+void Moved(EditorSource& s) {
+    s.view.lastMove = Now();
+    ++s.view.moves;
+}
+
 /// The frame the view is drawn from: the game's camera while playing or in the game mode (the editor's when the game has
-/// none), else the editor's orbit camera.
-sv::Frame FrameOf(EditorSource& s, int mode) {
-    const int w = std::max(1, s.view.w), h = std::max(1, s.view.h);
+/// none), else the editor's orbit camera. `pw` x `ph` is the picture's size (0: the view's size in points, which picking,
+/// the overlay and the drags use).
+sv::Frame FrameOf(EditorSource& s, int mode, int pw = 0, int ph = 0) {
+    const int w = std::max(1, pw > 0 ? pw : s.view.w), h = std::max(1, ph > 0 ? ph : s.view.h);
     if (mode == OKAY_VIEW_GAME || s.ed.isPlaying()) {
         sv::Frame f;
         if (sv::GameFrame(sv::GameCamera(s.ed.scene()), w, h, f)) return f;
@@ -167,7 +205,9 @@ void SpriteQuads(const okay::Scene& scene, const sv::Frame& f, std::vector<Quad>
 
 void Blend(std::uint32_t& d, std::uint32_t rgba);
 
-/// Fill the convex quad `q` (screen x, y pairs) into a w x h picture with `rgba` (0xAABBGGRR), blended by its alpha.
+/// Fill the convex quad `q` (screen x, y pairs, either winding) into a w x h picture with `rgba` (0xAABBGGRR), blended by
+/// its alpha. Its edges are anti-aliased: a pixel is covered by how far its centre is inside the nearest edge (half a pixel
+/// out = 0, half a pixel in = 1), the distance-to-edge coverage idea, so a sprite's slanted side is smooth at any scale.
 void FillQuad(std::vector<std::uint32_t>& px, int w, int h, const float q[8], std::uint32_t rgba) {
     float lx = q[0], hx = q[0], ly = q[1], hy = q[1];
     for (int i = 1; i < 4; ++i) { lx = std::min(lx, q[i * 2]); hx = std::max(hx, q[i * 2]); ly = std::min(ly, q[i * 2 + 1]); hy = std::max(hy, q[i * 2 + 1]); }
@@ -175,10 +215,30 @@ void FillQuad(std::vector<std::uint32_t>& px, int w, int h, const float q[8], st
     const int y0 = std::max(0, (int)std::floor(ly)), y1 = std::min(h - 1, (int)std::ceil(hy));
     const std::uint32_t a = rgba >> 24;
     if (a == 0) return;
+    // each edge as a line a*x + b*y + c, scaled to pixels of distance and signed so the inside is positive
+    float area = 0.0f;
+    for (int i = 0; i < 4; ++i) area += q[i * 2] * q[(i * 2 + 3) % 8] - q[(i * 2 + 2) % 8] * q[i * 2 + 1];
+    if (std::fabs(area) < 1e-6f) return;
+    const float sign = area > 0.0f ? 1.0f : -1.0f;
+    float ea[4], eb[4], ec[4];
+    int edges = 0;
+    for (int i = 0; i < 4; ++i) {
+        const float ax = q[i * 2], ay = q[i * 2 + 1], bx = q[(i * 2 + 2) % 8], by = q[(i * 2 + 3) % 8];
+        const float len = std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+        if (len < 1e-6f) continue;   // a corner repeated: no edge there
+        ea[edges] = -(by - ay) / len * sign;
+        eb[edges] = (bx - ax) / len * sign;
+        ec[edges] = -(ea[edges] * ax + eb[edges] * ay);
+        ++edges;
+    }
     for (int y = y0; y <= y1; ++y)
         for (int x = x0; x <= x1; ++x) {
-            if (!InQuad(q, (float)x + 0.5f, (float)y + 0.5f)) continue;
-            Blend(px[(std::size_t)y * w + x], rgba);
+            const float cx = (float)x + 0.5f, cy = (float)y + 0.5f;
+            float d = 1e30f;
+            for (int k = 0; k < edges; ++k) d = std::min(d, ea[k] * cx + eb[k] * cy + ec[k]);
+            if (d <= -0.5f) continue;
+            const float cover = d >= 0.5f ? 1.0f : d + 0.5f;
+            Blend(px[(std::size_t)y * w + x], (rgba & 0x00ffffffu) | ((std::uint32_t)std::lround((float)a * cover) << 24));
         }
 }
 
@@ -190,20 +250,53 @@ void Blend(std::uint32_t& d, std::uint32_t rgba) {
     d = o;
 }
 
-/// A grid line drawn into the picture where nothing nearer was drawn: `depth` is the renderer's W-buffer (1/w per pixel,
-/// larger = nearer). The line is stepped a pixel at a time with 1/w interpolated along the screen (it is linear there), and a
-/// pixel is drawn when the line is at least as near as the mesh there (a floor at the grid's own height shows it).
-void DepthLine(std::vector<std::uint32_t>& px, const std::vector<float>& depth, const sv::Frame& f, const sv::GridLine& l, std::uint32_t rgba) {
-    const float x0 = l.s.x0, y0 = l.s.y0, x1 = l.s.x1, y1 = l.s.y1, iw0 = l.iw0, iw1 = l.iw1;
-    const int n = std::min(8192, (int)std::ceil(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))) + 1);
+/// A grid line `width` pixels wide drawn into the picture where nothing nearer was drawn: `depth` is the renderer's W-buffer
+/// (1/w per pixel, larger = nearer). The line is cut to the picture, then walked one pixel at a time along its longer axis;
+/// across it, each pixel is covered by how far its centre is from the line (inside the half width = 1, fading to 0 over one
+/// pixel: anti-aliased, the distance-to-line coverage idea), and drawn when the line is at least as near as the mesh there,
+/// with 1/w interpolated along the screen (it is linear there; a floor at the grid's own height shows it).
+void DepthLine(std::vector<std::uint32_t>& px, const std::vector<float>& depth, const sv::Frame& f, const sv::GridLine& l, std::uint32_t rgba,
+               float width = 1.0f) {
+    float x0 = l.s.x0, y0 = l.s.y0, x1 = l.s.x1, y1 = l.s.y1, iw0 = l.iw0, iw1 = l.iw1;
+    const float dx = x1 - x0, dy = y1 - y0, len = std::sqrt(dx * dx + dy * dy);
+    if (!(len > 1e-6f)) return;
+    // cut to the picture (with room for the width) by the segment's parameter: t0..t1 of 0..1
+    const float m = width + 1.0f;
+    float t0 = 0.0f, t1 = 1.0f;
+    auto clip = [&](float p, float q) {   // keep p * t <= q
+        if (std::fabs(p) < 1e-12f) return q >= 0.0f;
+        const float r = q / p;
+        if (p < 0.0f) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else { if (r < t0) return false; if (r < t1) t1 = r; }
+        return true;
+    };
+    if (!clip(-dx, x0 + m) || !clip(dx, (float)f.w + m - x0) || !clip(-dy, y0 + m) || !clip(dy, (float)f.h + m - y0)) return;
     const bool haveDepth = depth.size() == (std::size_t)f.w * f.h;
-    for (int i = 0; i <= n; ++i) {
-        const float t = (float)i / (float)std::max(1, n);
-        const int x = (int)std::floor(x0 + (x1 - x0) * t), y = (int)std::floor(y0 + (y1 - y0) * t);
-        if (x < 0 || y < 0 || x >= f.w || y >= f.h) continue;
-        const std::size_t at = (std::size_t)y * f.w + x;
-        if (haveDepth && depth[at] > 0.0f && (iw0 + (iw1 - iw0) * t) * 1.004f < depth[at]) continue;   // a mesh is nearer
-        Blend(px[at], rgba);
+    const float hw = width * 0.5f;
+    const std::uint32_t a = rgba >> 24, rgb = rgba & 0x00ffffffu;
+    const bool xMajor = std::fabs(dx) >= std::fabs(dy);
+    // across the line: a pixel `k` away along the minor axis is k * (major length / len) from the line
+    const float across = xMajor ? std::fabs(dx) / len : std::fabs(dy) / len;
+    const int reach = (int)std::ceil((hw + 0.5f) / std::max(across, 1e-3f)) + 1;
+    const float a0 = xMajor ? x0 + dx * t0 : y0 + dy * t0, a1 = xMajor ? x0 + dx * t1 : y0 + dy * t1;
+    const int s0 = (int)std::floor(std::min(a0, a1)), s1 = (int)std::ceil(std::max(a0, a1));
+    for (int i = s0; i <= s1; ++i) {
+        const float c = (float)i + 0.5f;                       // this column (or row) centre along the major axis
+        const float t = xMajor ? (c - x0) / dx : (c - y0) / dy;
+        if (t < t0 - 1e-4f || t > t1 + 1e-4f) continue;
+        const float minorAt = xMajor ? y0 + dy * t : x0 + dx * t;   // where the line crosses this column
+        const float lineIw = iw0 + (iw1 - iw0) * t;
+        const int mc = (int)std::floor(minorAt);
+        for (int k = mc - reach; k <= mc + reach; ++k) {
+            const float dist = std::fabs(((float)k + 0.5f) - minorAt) * across;
+            const float cover = std::min(1.0f, hw + 0.5f - dist);
+            if (cover <= 0.0f) continue;
+            const int x = xMajor ? i : k, y = xMajor ? k : i;
+            if (x < 0 || y < 0 || x >= f.w || y >= f.h) continue;
+            const std::size_t at = (std::size_t)y * f.w + x;
+            if (haveDepth && depth[at] > 0.0f && lineIw * 1.004f < depth[at]) continue;   // a mesh is nearer
+            Blend(px[at], rgb | ((std::uint32_t)std::lround((float)a * cover) << 24));
+        }
     }
 }
 
@@ -303,6 +396,101 @@ bool FrameTarget(const okay::GameObject& go, okay::Vec3& centre, float& dist) {
 }
 
 
+/// The Scene view's picture (okay_view_render / okay_view_render_scaled): `adaptive` picks the scale from the quality
+/// settings (fewer pixels while moving); otherwise it is drawn at exactly `scale`.
+int RenderView(okay_engine* e, int width, int height, float scale, int mode, bool adaptive, okay_view_picture* out) {
+    if (out) *out = okay_view_picture{};
+    return Guard([&] {
+        EditorSource* s = EditorOf(e);
+        if (!s) return NoEditor(e);
+        if (width < 1 || height < 1 || width > 8192 || height > 8192) return Fail(OKAY_ERR_ARGUMENT, "the picture must be 1 to 8192 points on each side");
+        if (!(scale >= 0.25f && scale <= 8.0f)) return Fail(OKAY_ERR_ARGUMENT, "the scale must be 0.25 to 8 pixels per point");
+        ViewState& v = s->view;
+        if (v.w != width || v.h != height) v.movingScale = 0.0f;   // a new size: pick the moving scale afresh
+        v.w = width;
+        v.h = height;
+        v.mode = mode;
+        const bool game = mode == OKAY_VIEW_GAME || s->ed.isPlaying();
+        // how sharp: the full scale when still; fewer pixels while the camera moves or the game plays (okay_view_quality)
+        const double now = Now();
+        const bool moving = s->ed.isPlaying() || now - v.lastMove < (double)v.quality.settleSeconds;
+        float fixedMs = 0.0f, msPerMpx = 0.0f;
+        if (adaptive) sv::FitPictureCost(v.costMpx, v.costMs, v.costN, fixedMs, msPerMpx);
+        float use = adaptive ? sv::PickRenderScale(v.quality, scale, moving, fixedMs, msPerMpx, width, height, v.movingScale) : scale;
+        int pw = 0, ph = 0;
+        use = sv::ScaledSize(width, height, use, adaptive ? 4096 : 8192, pw, ph);
+        const sv::Frame f = FrameOf(*s, mode, pw, ph);
+        DrawKey key;
+        key.vp = f.vp;
+        key.pw = pw; key.ph = ph; key.mode = mode; key.game = game;
+        key.touched = s->touched; key.moves = v.moves;
+        const bool same = v.haveKey && !s->ed.isPlaying() && key.Same(v.key) && v.pixels.size() == (std::size_t)pw * ph;
+        if (!same) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::uint32_t* px = v.renderer.Render(s->ed.scene(), f, 1);
+            v.pixels.resize((std::size_t)pw * ph);
+            // the background: the game camera's colour while playing, else the editor's soft sky (lighter at the top)
+            okay::Color top = okay::Color::FromBytes(150, 170, 196), bottom = okay::Color::FromBytes(86, 96, 112);
+            if (game)
+                if (okay::Camera* cam = sv::GameCamera(s->ed.scene())) top = bottom = cam->backgroundColor;
+            okay::ParallelRows(0, ph, [&](int ya, int yb) {
+                for (int y = ya; y < yb; ++y) {
+                    const float t = (float)y / (float)std::max(1, ph - 1);
+                    const okay::Color c{top.r + (bottom.r - top.r) * t, top.g + (bottom.g - top.g) * t, top.b + (bottom.b - top.b) * t, 1.0f};
+                    const std::uint32_t bg = Pack(c);
+                    std::uint32_t* row = v.pixels.data() + (std::size_t)y * pw;
+                    const std::uint32_t* src = px ? px + (std::size_t)y * pw : nullptr;
+                    for (int x = 0; x < pw; ++x) {
+                        const std::uint32_t p = src ? src[x] : 0u;
+                        const std::uint32_t a = p >> 24;
+                        if (a == 255u) { row[x] = p; continue; }
+                        if (a == 0u) { row[x] = bg; continue; }
+                        std::uint32_t o = 0xff000000u;   // source over the background
+                        for (int k = 0; k < 24; k += 8) {
+                            const std::uint32_t sc = (p >> k) & 255u, dc = (bg >> k) & 255u;
+                            o |= ((sc * a + dc * (255u - a)) / 255u) << k;
+                        }
+                        row[x] = o;
+                    }
+                }
+            });
+            // the ground grid (the editor's camera, a 3D scene), behind the meshes: every metre, every tenth when far away, the
+            // fifth lines stronger, the X axis red and the Z axis blue; one point wide (crisp at the screen's pixels)
+            if (!game && !okay::SceneLooks2D(s->ed.scene())) {
+                const float step = s->ed.camDist > 60.0f ? 10.0f : 1.0f;
+                const std::vector<float>& depth = v.renderer.Raster().depth;
+                for (const sv::GridLine& l : sv::GroundGrid(f, s->ed.camTarget, step, 20, 5)) {
+                    // 0xAABBGGRR: the Z axis blue, the X axis red, every fifth line stronger
+                    const std::uint32_t c = l.zAxis ? 0xb0f08c4eu : l.xAxis ? 0xb0505aebu : l.major ? 0x50ffffffu : 0x28ffffffu;
+                    DepthLine(v.pixels, depth, f, l, c, std::max(1.0f, use * ((l.xAxis || l.zAxis) ? 1.5f : 1.0f)));
+                }
+            }
+            // the sprites (the software renderer draws meshes only): each a flat quad in its colour, back to front, over the meshes
+            std::vector<Quad> quads;
+            SpriteQuads(s->ed.scene(), f, quads);
+            for (const Quad& q : quads) FillQuad(v.pixels, pw, ph, q.second.data(), Pack(q.first->GetComponent<okay::SpriteRenderer>()->color));
+            // what it cost, for the next moving picture's size
+            v.costMs[v.costAt] = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            v.costMpx[v.costAt] = (float)pw * (float)ph * 1e-6f;
+            v.costAt = (v.costAt + 1) % 8;
+            v.costN = std::min(8, v.costN + 1);
+            if (adaptive && moving) v.movingScale = use;
+            v.key = key;
+            v.haveKey = true;
+            v.pw = pw; v.ph = ph; v.scale = use;
+            v.sharp = !adaptive || !moving;   // drawn at the full scale asked for
+        }
+        if (out) {
+            out->pixels = v.pixels.data();
+            out->width = v.pw;
+            out->height = v.ph;
+            out->scale = v.scale;
+            out->flags = (v.sharp ? OKAY_VIEW_SHARP : 0) | (same ? 0 : OKAY_VIEW_NEW);
+        }
+        return (int)OKAY_OK;
+    });
+}
+
 }  // namespace
 
 void okay::capi::RegisterEditorCommandsOnce() { oked::automation::RegisterEditorCommands(); }
@@ -348,61 +536,27 @@ okay_engine* okay_editor_open(const char* project_dir, const char* scene) {
 // ---- the Scene view -----------------------------------------------------------------------------------------------------
 
 const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode) {
-    const std::uint32_t* out = nullptr;
-    const int r = Guard([&] {
+    okay_view_picture p{};
+    return RenderView(e, width, height, 1.0f, mode, false, &p) == OKAY_OK ? p.pixels : nullptr;
+}
+
+int okay_view_render_scaled(okay_engine* e, int width, int height, float scale, int mode, okay_view_picture* out) {
+    return RenderView(e, width, height, scale, mode, true, out);
+}
+
+int okay_view_quality(okay_engine* e, float moving_scale, float settle_seconds, float budget_ms) {
+    return Guard([&] {
         EditorSource* s = EditorOf(e);
         if (!s) return NoEditor(e);
-        if (width < 1 || height < 1 || width > 8192 || height > 8192) return Fail(OKAY_ERR_ARGUMENT, "the picture must be 1 to 8192 pixels on each side");
-        ViewState& v = s->view;
-        v.w = width;
-        v.h = height;
-        v.mode = mode;
-        const bool game = mode == OKAY_VIEW_GAME || s->ed.isPlaying();
-        const sv::Frame f = FrameOf(*s, mode);
-        const std::uint32_t* px = v.renderer.Render(s->ed.scene(), f, 1);
-        v.pixels.resize((std::size_t)width * height);
-        // the background: the game camera's colour while playing, else the editor's soft sky (lighter at the top)
-        okay::Color top = okay::Color::FromBytes(150, 170, 196), bottom = okay::Color::FromBytes(86, 96, 112);
-        if (game)
-            if (okay::Camera* cam = sv::GameCamera(s->ed.scene())) top = bottom = cam->backgroundColor;
-        for (int y = 0; y < height; ++y) {
-            const float t = (float)y / (float)std::max(1, height - 1);
-            const okay::Color c{top.r + (bottom.r - top.r) * t, top.g + (bottom.g - top.g) * t, top.b + (bottom.b - top.b) * t, 1.0f};
-            const std::uint32_t bg = Pack(c);
-            std::uint32_t* row = v.pixels.data() + (std::size_t)y * width;
-            const std::uint32_t* src = px ? px + (std::size_t)y * width : nullptr;
-            for (int x = 0; x < width; ++x) {
-                const std::uint32_t p = src ? src[x] : 0u;
-                const std::uint32_t a = p >> 24;
-                if (a == 255u) { row[x] = p; continue; }
-                if (a == 0u) { row[x] = bg; continue; }
-                std::uint32_t o = 0xff000000u;   // source over the background
-                for (int k = 0; k < 24; k += 8) {
-                    const std::uint32_t sc = (p >> k) & 255u, dc = (bg >> k) & 255u;
-                    o |= ((sc * a + dc * (255u - a)) / 255u) << k;
-                }
-                row[x] = o;
-            }
-        }
-        // the ground grid (the editor's camera, a 3D scene), behind the meshes: every metre, every tenth when far away, the
-        // fifth lines stronger, the X axis red and the Z axis blue
-        if (!game && !okay::SceneLooks2D(s->ed.scene())) {
-            const float step = s->ed.camDist > 60.0f ? 10.0f : 1.0f;
-            const std::vector<float>& depth = v.renderer.Raster().depth;
-            for (const sv::GridLine& l : sv::GroundGrid(f, s->ed.camTarget, step, 20, 5)) {
-                // 0xAABBGGRR: the Z axis blue, the X axis red, every fifth line stronger
-                const std::uint32_t c = l.zAxis ? 0xb0f08c4eu : l.xAxis ? 0xb0505aebu : l.major ? 0x50ffffffu : 0x28ffffffu;
-                DepthLine(v.pixels, depth, f, l, c);
-            }
-        }
-        // the sprites (the software renderer draws meshes only): each a flat quad in its colour, back to front, over the meshes
-        std::vector<Quad> quads;
-        SpriteQuads(s->ed.scene(), f, quads);
-        for (const Quad& q : quads) FillQuad(v.pixels, width, height, q.second.data(), Pack(q.first->GetComponent<okay::SpriteRenderer>()->color));
-        out = v.pixels.data();
+        if (!(moving_scale == 0.0f || (moving_scale >= 0.25f && moving_scale <= 8.0f))) return Fail(OKAY_ERR_ARGUMENT, "the moving scale is 0 (automatic) or 0.25 to 8");
+        if (!(settle_seconds >= 0.0f && settle_seconds <= 5.0f)) return Fail(OKAY_ERR_ARGUMENT, "the settle time is 0 to 5 seconds");
+        if (!(budget_ms >= 1.0f && budget_ms <= 1000.0f)) return Fail(OKAY_ERR_ARGUMENT, "the frame budget is 1 to 1000 ms");
+        s->view.quality.movingScale = moving_scale;
+        s->view.quality.settleSeconds = settle_seconds;
+        s->view.quality.budgetMs = budget_ms;
+        s->view.movingScale = 0.0f;
         return (int)OKAY_OK;
     });
-    return r == OKAY_OK ? out : nullptr;
 }
 
 int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees) {
@@ -411,6 +565,7 @@ int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees) {
         if (!s) return NoEditor(e);
         s->ed.camYaw = std::fmod(s->ed.camYaw + yaw_degrees, 360.0f);
         s->ed.camPitch = std::min(89.0f, std::max(-89.0f, s->ed.camPitch + pitch_degrees));
+        Moved(*s);
         return (int)OKAY_OK;
     });
 }
@@ -425,6 +580,7 @@ int okay_view_pan(okay_engine* e, float dx, float dy) {
         const okay::Vec3 up = okay::Vec3::Cross(right, fwd);
         const float k = UnitsPerPixel(s->ed.camDist, 60.0f, f.h);
         s->ed.camTarget = s->ed.camTarget - right * (dx * k) + up * (dy * k);   // the scene follows the fingers
+        Moved(*s);
         return (int)OKAY_OK;
     });
 }
@@ -435,6 +591,7 @@ int okay_view_zoom(okay_engine* e, float factor) {
         if (!s) return NoEditor(e);
         if (!(factor > 0.0f) || !std::isfinite(factor)) return Fail(OKAY_ERR_ARGUMENT, "the zoom factor must be above 0");
         s->ed.camDist = std::min(2000.0f, std::max(0.5f, s->ed.camDist / factor));
+        Moved(*s);
         return (int)OKAY_OK;
     });
 }
@@ -478,6 +635,7 @@ int okay_view_frame_selected(okay_engine* e) {
         }
         s->ed.camTarget = centre;
         s->ed.camDist = dist;
+        Moved(*s);
         return (int)OKAY_OK;
     });
 }
@@ -564,6 +722,7 @@ int okay_view_drag_begin(okay_engine* e, int tool, int axis, float x, float y) {
         v.startScale = go->transform->localScale;
         v.grabT = t;
         v.grabRay = ray;
+        Moved(*s);
         return (int)OKAY_OK;
     });
 }
@@ -582,6 +741,7 @@ int okay_view_drag_move(okay_engine* e, float x, float y) {
         if (!sv::PixelRay(f, x, y, ray)) return (int)OKAY_OK;
         okay::Transform& t = *go->transform;
         const sv::Axis axis = (sv::Axis)v.axis;
+        Moved(*s);   // the object follows the finger: drawn like a moving camera
         if (v.tool == OKAY_TOOL_MOVE) {
             float now = 0.0f;
             if (!sv::ClosestOnAxis(v.centre, sv::AxisDir(axis), ray, now)) return (int)OKAY_OK;
@@ -611,6 +771,7 @@ int okay_view_drag_end(okay_engine* e, int keep) {
         ViewState& v = s->view;
         if (!v.dragging) return Fail(OKAY_ERR_ARGUMENT, "no drag");
         v.dragging = false;
+        Moved(*s);
         okay::automation::Error err;
         okay::GameObject* go = okay::automation::FindObject(s->ed.scene(), v.object, err);
         if (!go || !go->transform) return Fail(OKAY_ERR_NOT_FOUND, "the object is gone");
@@ -679,6 +840,7 @@ int okay_editor_autosave_answer(okay_engine* e, int restore) {
         if (restore) {
             const okay::editor::docrec::RestoreOutcome out = s->autosave->RestoreFront(s->ed, {});
             if (!out.Ok()) { s->autosave->KeepFront(); return Fail(OKAY_ERR, out.Describe()); }
+            ++s->touched;   // a new scene: the view draws again
         }
         s->autosave->DiscardFront();
         return (int)OKAY_OK;

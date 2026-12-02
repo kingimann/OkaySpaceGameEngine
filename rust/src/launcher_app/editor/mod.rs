@@ -151,8 +151,11 @@ pub struct EditorView {
     /// Close was asked with unsaved work: the question shows.
     pub confirm_close: bool,
     pub touch: touch::ViewTouch,
-    /// The picture: its size, its version (a new one when anything changed), and whether it must be drawn again.
+    /// The picture: its size in points and its screen scale, its pixels, its version (a new one when anything changed), and
+    /// whether it must be drawn again.
     picture_size: (i32, i32),
+    picture_scale: f32,
+    picture_pixels: (i32, i32),
     pub picture_version: u32,
     picture_stale: bool,
     pub overlay: Vec<f32>,
@@ -403,28 +406,38 @@ impl EditorView {
 
     // ---- the Scene view ----
 
-    /// The picture for a view of `w` x `h` pixels, drawn again when something changed (every frame while playing): its
-    /// pixels when they are new (empty when the picture already shown is still right) and its version. The overlay
-    /// ([`EditorView::overlay`]) is worked out with it.
-    pub fn picture(&mut self, w: i32, h: i32) -> (&[u32], u32) {
+    /// The picture for a view of `w` x `h` points on a screen of `scale` pixels per point, drawn again when something
+    /// changed (every frame while playing, and until it is sharp after the camera moved): its pixels when they are new
+    /// (empty when the picture already shown is still right), their size, and its version. The overlay
+    /// ([`EditorView::overlay`]) is worked out with it, in points.
+    pub fn picture(&mut self, w: i32, h: i32, scale: f32) -> (&[u32], i32, i32, u32) {
         let playing = self.play.is_some();
-        let fresh = self.picture_stale || playing || self.picture_size != (w, h);
+        let fresh = self.picture_stale || playing || self.picture_size != (w, h) || self.picture_scale != scale;
         let tool = self.tool.code();
-        let Some(e) = self.engine.as_mut() else { return (&[], self.picture_version) };
+        let (pw, ph) = self.picture_pixels;
+        let Some(e) = self.engine.as_mut() else { return (&[], pw, ph, self.picture_version) };
         if !fresh {
-            return (&[], self.picture_version);
+            return (&[], pw, ph, self.picture_version);
         }
         self.picture_stale = false;
         self.picture_size = (w, h);
-        self.picture_version = self.picture_version.wrapping_add(1);
-        let pixels = match e.view_render(w, h, playing) {
-            Ok(p) => p.as_ptr(),
-            Err(_) => return (&[], self.picture_version),
+        self.picture_scale = scale;
+        let (pixels, len, pw, ph, sharp, new) = match e.view_render_scaled(w, h, scale.clamp(0.25, 8.0), playing) {
+            Ok(p) => (p.pixels.as_ptr(), p.pixels.len(), p.width, p.height, p.sharp, p.new),
+            Err(_) => return (&[], pw, ph, self.picture_version),
         };
-        // the overlay does not draw again, so the pixels stay where they are until the next render
+        // drawn with fewer pixels while the camera moves: ask again next frame, until the still view comes back sharp
+        if !sharp && !playing {
+            self.picture_stale = true;
+        }
+        // the overlay (in points) for the selection and tool as they are now; it does not draw, so the pixels stay put
         e.view_overlay(tool, HANDLE_PX, &mut self.overlay);
-        let len = (w.max(1) as usize) * (h.max(1) as usize);
-        (unsafe { std::slice::from_raw_parts(pixels, len) }, self.picture_version)
+        if !new {
+            return (&[], pw, ph, self.picture_version);
+        }
+        self.picture_pixels = (pw, ph);
+        self.picture_version = self.picture_version.wrapping_add(1);
+        (unsafe { std::slice::from_raw_parts(pixels, len) }, pw, ph, self.picture_version)
     }
     /// The picture must be drawn again (the camera or the scene changed).
     pub fn stale(&mut self) {
@@ -729,7 +742,7 @@ mod tests {
         assert_eq!(v.message, "No project is open.");
         assert!(!v.delete_selected());
         assert_eq!(v.message, "Tap an object first.");
-        assert_eq!(v.picture(10, 10).0.len(), 0);
+        assert_eq!(v.picture(10, 10, 3.0).0.len(), 0);
         assert!(!v.play_start());
     }
 }

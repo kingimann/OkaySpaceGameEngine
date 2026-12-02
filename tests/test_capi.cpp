@@ -273,6 +273,47 @@ void TestSceneView(const fs::path& tmp) {
     CHECK(okay_view_zoom(ed, 0.0f) == OKAY_ERR_ARGUMENT && okay_view_zoom(ed, 0.05f) == OKAY_OK);
     CHECK(okay_view_orbit(ed, 30, 10) == OKAY_OK && okay_view_pan(ed, 40, 0) == OKAY_OK);
     CHECK(Px(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR), W, W / 2, H / 2) != mid);
+    // Sharp on a phone (okay_view_render_scaled): W x H points at 3 pixels per point. A still view is drawn at the screen's
+    // pixels; while the camera moves it is drawn with fewer (here a fixed 1 per point) and comes back sharp once it is still;
+    // an unchanged view is not drawn again; picking and the overlay stay in points.
+    {
+        CHECK(okay_view_quality(ed, 0.1f, 0.1f, 20.0f) == OKAY_ERR_ARGUMENT && okay_view_quality(ed, 0.0f, 9.0f, 20.0f) == OKAY_ERR_ARGUMENT);
+        CHECK(okay_view_quality(ed, 1.0f, 0.08f, 20.0f) == OKAY_OK);
+        okay_view_picture p{};
+        CHECK(okay_view_render_scaled(ed, W, H, 0.1f, OKAY_VIEW_EDITOR, &p) == OKAY_ERR_ARGUMENT && p.pixels == nullptr);
+        CHECK(okay_view_frame_selected(ed) == OKAY_OK);   // the cube in the middle again
+        okay::platform::DelayMs(120);   // still for longer than the settle time
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &p) == OKAY_OK);
+        CHECK(p.pixels != nullptr && p.width == W * 3 && p.height == H * 3 && p.scale == 3.0f);
+        CHECK(p.flags == (OKAY_VIEW_SHARP | OKAY_VIEW_NEW));
+        const std::uint32_t* sharp = p.pixels;
+        CHECK(Px(sharp, p.width, p.width / 2, p.height / 2) != Px(sharp, p.width, 3, p.height / 2));   // the cube in the middle
+        okay_view_picture q{};
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &q) == OKAY_OK);
+        CHECK(q.flags == OKAY_VIEW_SHARP && q.pixels == sharp && q.width == W * 3);   // nothing changed: not drawn again
+        CHECK(okay_view_orbit(ed, 4, 0) == OKAY_OK);
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &q) == OKAY_OK);
+        CHECK(q.flags == OKAY_VIEW_NEW && q.width == W && q.height == H && q.scale == 1.0f);   // moving: 1 pixel per point
+        okay_view_picture r{};
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
+        CHECK(r.flags == 0 && r.width == W);   // still settling, nothing moved: the same rough picture, not drawn again
+        okay::platform::DelayMs(120);
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
+        CHECK(r.flags == (OKAY_VIEW_SHARP | OKAY_VIEW_NEW) && r.width == W * 3 && r.height == H * 3);   // refined to full
+        // a command may change the scene: drawn again even though the camera did not move
+        Run(ed, "editor.selection", "{}");
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK && (r.flags & OKAY_VIEW_NEW) != 0);
+        // the sharp picture at 1 pixel per point is the plain one, pixel for pixel
+        okay_view_picture one{};
+        CHECK(okay_view_render_scaled(ed, W, H, 1.0f, OKAY_VIEW_EDITOR, &one) == OKAY_OK && one.width == W);
+        const std::vector<std::uint32_t> a(one.pixels, one.pixels + W * H);
+        const std::uint32_t* plain = okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+        CHECK(plain != nullptr && std::vector<std::uint32_t>(plain, plain + W * H) == a);
+        // picking still measures in points after a 3x picture
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
+        CHECK(okay_view_pick(ed, W / 2.0f, H / 2.0f) == OKAY_OK && okay_view_pick(ed, 2, 2) == OKAY_ERR_NOT_FOUND);
+        CHECK(okay_view_quality(ed, 0.0f, 0.15f, 20.0f) == OKAY_OK);   // back to the defaults
+    }
     // object.kinds and object.create's add-menu ids: a point light is a Light
     const std::string kinds = Run(ed, "object.kinds", "{}");
     CHECK(kinds.find("\"light:point\"") != std::string::npos && kinds.find("\"mesh:Torus\"") != std::string::npos);

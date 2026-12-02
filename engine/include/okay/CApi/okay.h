@@ -78,6 +78,27 @@ okay_engine* okay_editor_open(const char* project_dir, const char* scene);
 #define OKAY_VIEW_EDITOR 0
 #define OKAY_VIEW_GAME 1
 const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode);
+/* The same picture drawn sharp for a phone or tablet's screen: `width` x `height` are POINTS (what every other okay_view_*
+ * call measures in, as above) and `scale` is the screen's pixels per point (okay_ui_pixel_scale: 3 on most iPhones), so the
+ * picture is about width * scale x height * scale pixels and shows one picture pixel per screen pixel. While the camera
+ * moves (okay_view_orbit / pan / zoom / frame_selected, a handle drag) and for a moment after, and while the game plays, it is
+ * drawn with fewer pixels so it keeps up (okay_view_quality); once the camera is still the next call draws it at `scale`
+ * (OKAY_VIEW_SHARP). A call with nothing changed since the last (the same camera, size and scale, no command run, nothing
+ * moved, the game not playing) draws nothing and gives the last picture again without OKAY_VIEW_NEW. `out` gets the pixels
+ * (the engine's, as above), their size and scale and the flags. Since version 3. */
+#define OKAY_VIEW_SHARP 1   /* drawn at the full scale: it stays as it is until something changes */
+#define OKAY_VIEW_NEW 2     /* new pixels (without it: the same picture as the last call) */
+typedef struct okay_view_picture {
+    const uint32_t* pixels;
+    int width, height; /* the picture's pixels */
+    float scale;       /* its pixels per point */
+    int flags;         /* OKAY_VIEW_SHARP, OKAY_VIEW_NEW */
+} okay_view_picture;
+int okay_view_render_scaled(okay_engine* e, int width, int height, float scale, int mode, okay_view_picture* out);
+/* How okay_view_render_scaled draws a moving view: `moving_scale` pixels per point (0 = automatic: as many as fit
+ * `budget_ms` per picture, from what the last pictures cost), sharp again after `settle_seconds` without a move (0 to 5;
+ * 0 = always sharp). The defaults are 0, 0.15 and 20. */
+int okay_view_quality(okay_engine* e, float moving_scale, float settle_seconds, float budget_ms);
 int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees); /* turn the camera around what it looks at */
 int okay_view_pan(okay_engine* e, float dx, float dy);                       /* slide it: the scene follows (dx, dy) pixels */
 int okay_view_zoom(okay_engine* e, float factor);                            /* > 1 closer, < 1 further */
@@ -354,6 +375,7 @@ void okay_ui_gesture_read(okay_ui_gesture* out);
 void okay_ui_clip_push(float x, float y, float w, float h);   /* drawing is cut to this rectangle until okay_ui_clip_pop */
 void okay_ui_clip_pop(void);
 double okay_ui_time(void);                       /* seconds (OkayUI's clock, for motion) */
+float okay_ui_pixel_scale(void);                 /* the screen's pixels per point this frame (3 on most iPhones, 1 on a desktop) */
 int okay_ui_pointer(float* x, float* y);         /* the mouse or the first finger; 1 while it is down */
 float okay_ui_scroll_y(void);                    /* the scrolling area being drawn: how far it is scrolled */
 void okay_ui_set_scroll_y(float y);

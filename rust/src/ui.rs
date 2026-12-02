@@ -552,6 +552,10 @@ impl Frame {
         body(self);
         unsafe { ffi::okay_ui_clip_pop() };
     }
+    /// The screen's pixels per point this frame (3 on most iPhones, 1 on a desktop).
+    pub fn pixel_scale(&self) -> f32 {
+        unsafe { ffi::okay_ui_pixel_scale() }
+    }
     /// Seconds on OkayUI's clock.
     pub fn time(&self) -> f64 {
         unsafe { ffi::okay_ui_time() }

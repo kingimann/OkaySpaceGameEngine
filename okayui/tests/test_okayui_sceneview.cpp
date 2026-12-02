@@ -23,6 +23,39 @@ int main() {
     sv::FitSize(800, 600, 0.0f, 1920, w, h);  CHECK(w == 200 && h == 150);    // the scale is held at 0.25
     sv::FitSize(0, 0, 1.0f, 1920, w, h);      CHECK(w == 1 && h == 1);
 
+    // How sharp a touch screen's view is drawn (PickRenderScale, ScaledSize): still = the screen's scale; moving = fewer pixels
+    {
+        sv::ViewQuality q;   // automatic, 20 ms
+        CHECK(sv::PickRenderScale(q, 3.0f, false, 0.0f, 50.0f, 390, 844, 0.0f) == 3.0f);   // still: the screen's own pixels
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 0.0f, 390, 844, 0.0f) == 1.0f);     // moving, cost not known yet: 1 per point
+        // moving, 10 ms per million pixels, 390 x 844 points (0.33 Mpx at 1x): 20 ms fits 2 Mpx -> 2.47x -> 2.25 (quarter steps)
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 10.0f, 390, 844, 0.0f) == 2.25f);
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 1.0f, 390, 844, 0.0f) == 3.0f);      // cheap: never above the screen's scale
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 5000.0f, 390, 844, 0.0f) == 0.5f);   // very slow: never below half a pixel per point
+        CHECK(sv::PickRenderScale(q, 0.5f, true, 0.0f, 5000.0f, 390, 844, 0.0f) == 0.5f);
+        // a quarter step up from the last moving scale keeps it (no resize every frame); a step down is taken at once
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 10.0f, 390, 844, 2.0f) == 2.0f);
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 10.0f, 390, 844, 1.75f) == 2.25f);
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 20.0f, 390, 844, 2.25f) == 1.5f);   // 20 ms/Mpx: 1.74x -> 1.5
+        // a part of the frame that does not grow with the pixels (15 ms of shadow maps) leaves 5 ms for them: 1.23x -> 1
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 15.0f, 10.0f, 390, 844, 0.0f) == 1.0f);
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 25.0f, 10.0f, 390, 844, 0.0f) == 0.5f);   // over budget whatever the size
+        // the cost line from pictures of two sizes: 5 ms + 10 ms per million pixels
+        float fixedMs = 0, per = 0;
+        const float mpx[4] = {0.33f, 2.96f, 0.33f, 2.96f}, ms[4] = {8.3f, 34.6f, 8.3f, 34.6f};
+        CHECK(sv::FitPictureCost(mpx, ms, 4, fixedMs, per) && std::fabs(fixedMs - 5.0f) < 0.05f && std::fabs(per - 10.0f) < 0.05f);
+        const float same[2] = {0.33f, 0.33f}, cost[2] = {8.0f, 9.0f};   // one size only: all of it per pixel
+        CHECK(sv::FitPictureCost(same, cost, 2, fixedMs, per) && fixedMs == 0.0f && std::fabs(per - 8.5f / 0.33f) < 0.01f);
+        CHECK(!sv::FitPictureCost(mpx, ms, 0, fixedMs, per));
+        q.movingScale = 1.25f;   // a fixed moving scale
+        CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 40.0f, 390, 844, 0.0f) == 1.25f);
+        CHECK(sv::PickRenderScale(q, 1.0f, true, 0.0f, 40.0f, 390, 844, 0.0f) == 1.0f);
+        int pw = 0, ph = 0;
+        CHECK(sv::ScaledSize(390, 844, 3.0f, 4096, pw, ph) == 3.0f && pw == 1170 && ph == 2532);
+        CHECK(std::fabs(sv::ScaledSize(1366, 1024, 4.0f, 4096, pw, ph) - 4096.0f / 1366.0f) < 1e-4f && pw == 4096 && ph <= 4096);
+        CHECK(sv::ScaledSize(0, 0, 2.0f, 4096, pw, ph) == 2.0f && pw == 2 && ph == 2);
+    }
+
     Scene empty("Empty");
     sv::Renderer r;
     sv::OrbitCamera cam; cam.dist = 6.0f; cam.yawDeg = 30; cam.pitchDeg = 20;

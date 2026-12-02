@@ -332,8 +332,9 @@ impl App {
         // the picture and what goes over it
         let _ = k.hit(f, "##sceneview", v.x, v.y, v.w, v.h);
         {
-            let (pixels, version) = self.editor.picture(pw, ph);
-            f.image("##sceneview", pixels, pw, ph, version, v.x, v.y, v.w, v.h);
+            // drawn at the screen's own pixels (sharp), with fewer while a finger moves the camera
+            let (pixels, iw, ih, version) = self.editor.picture(pw, ph, f.pixel_scale());
+            f.image("##sceneview", pixels, iw, ih, version, v.x, v.y, v.w, v.h);
         }
         let overlay = std::mem::take(&mut self.editor.overlay);
         f.clipped(v.x, v.y, v.w, v.h, |f| draw_overlay(f, &overlay, v, sx, sy, self.editor.tool));

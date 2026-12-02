@@ -15,16 +15,20 @@
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
 #include "okay/Platform/Platform.hpp"    // okay::platform::DelayMs
+#include "okay/Platform/Mobile.hpp"      // okay::mobile::Desktop: the fake phone services (the photo picker)
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <tuple>
 #include <vector>
 
 extern "C" int okay_capi_c_check(void);
@@ -615,7 +619,7 @@ const char* const kTroll = "44444444-4444-4444-8444-444444444444";  // blocked
 const char* const kTroll2 = "55555555-5555-4555-8555-555555555555"; // blocked by name from the forums
 
 struct SocialServer {
-    struct Dm { long id; std::string from, to, body, at; };
+    struct Dm { long id; std::string from, to, body, at; bool edited = false; long replyTo = 0; };
     std::vector<Dm> dms = {{1, kSam, kMe, "hey", "2026-11-30T10:00:00Z"},
                            {2, kMe, kSam, "hi sam", "2026-11-30T10:01:00Z"},
                            {3, kSam, kMe, "game tonight?", "2026-11-30T10:05:00Z"},
@@ -631,6 +635,14 @@ struct SocialServer {
         {1, "{\"id\":10,\"author_name\":\"lee\",\"body\":\"hi all\",\"created_at\":\"2026-11-29T10:00:00Z\"}"},
         {1, "{\"id\":11,\"author_name\":\"troll\",\"body\":\"coins\",\"created_at\":\"2026-11-29T11:00:00Z\"}"}};
     long nextId = 100;
+    // the chat extras (TestChatMore): reactions (target, emoji, reactor), how far Sam read, whether Sam is typing, what was
+    // edited, kicked, renamed, added, uploaded
+    std::vector<std::tuple<long, std::string, std::string>> reactions;
+    long samRead = 0;
+    bool samTyping = false;
+    std::string lastEdit, lastHistory, lastKick, lastRename, lastAdd, lastTyping;
+    int uploads = 0, downloads = 0;
+    std::vector<long> pins;   // message_pins (scope dm)
 };
 
 std::string Dms(const SocialServer& s, const std::string& onlyWith) {
@@ -639,7 +651,8 @@ std::string Dms(const SocialServer& s, const std::string& onlyWith) {
         if (!onlyWith.empty() && it->from != onlyWith && it->to != onlyWith) continue;
         if (o.size() > 1) o += ",";
         o += "{\"id\":" + std::to_string(it->id) + ",\"sender\":\"" + it->from + "\",\"recipient\":\"" + it->to + "\",\"body\":\"" + it->body +
-             "\",\"created_at\":\"" + it->at + "\",\"edited\":false,\"reply_to\":null}";
+             "\",\"created_at\":\"" + it->at + "\",\"edited\":" + (it->edited ? "true" : "false") + ",\"reply_to\":" +
+             (it->replyTo ? std::to_string(it->replyTo) : std::string("null")) + "}";
     }
     return o + "]";
 }
@@ -665,7 +678,10 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
             return say(200, "[]");
         }
         if (has(std::string("id=eq.") + kMe)) return say(200, "[{\"username\":\"maya\",\"display_name\":\"Maya\"}]");
-        if (has(std::string("id=eq.") + kSam)) return say(200, "[{\"username\":\"sam\",\"display_name\":\"Sam\",\"last_seen\":null}]");
+        if (has(std::string("id=eq.") + kSam)) return say(200, "[{\"username\":\"sam\",\"display_name\":\"Sam\",\"last_seen\":\"2026-11-30T13:05:00Z\"}]");
+        if (has("id=in.") && has(kSam) && has(kMe))   // a group's people
+            return say(200, std::string("[{\"id\":\"") + kSam + "\",\"username\":\"sam\",\"display_name\":\"Sam\"},{\"id\":\"" + kMe +
+                                "\",\"username\":\"maya\",\"display_name\":\"Maya\"},{\"id\":\"" + kLee + "\",\"username\":\"lee\",\"display_name\":\"Lee\"}]");
         if (has("id=in.") && has(kLee)) return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"display_name\":\"Lee\"}]");
         return say(200, "[]");
     }
@@ -676,21 +692,94 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
         if (m == "POST") { s.lastBlock = b; return say(201, ""); }
         return say(200, std::string("[{\"blocked\":\"") + kTroll + "\",\"blocked_name\":\"troll\"}]");
     }
+    auto number = [&](const std::string& key) {   // a number in the address ("id=eq.3", "limit=51"); 0 when none
+        const std::size_t at = u.find(key);
+        return at == std::string::npos ? 0L : std::atol(u.c_str() + at + key.size());
+    };
     if (has("/rest/v1/messages")) {
         if (m == "POST") {
             s.lastMessagePost = b;
-            s.dms.push_back({s.nextId++, kMe, field("recipient"), field("body"), "2026-11-30T13:00:00Z"});
+            const std::size_t r = b.find("\"reply_to\":");
+            s.dms.push_back({s.nextId++, kMe, field("recipient"), field("body"), "2026-11-30T13:00:00Z", false,
+                             r == std::string::npos ? 0L : std::atol(b.c_str() + r + 11)});
             return say(201, "");
         }
-        return say(200, Dms(s, has("or=") ? std::string(kSam) : std::string()));   // the conversations asked for are Sam's
+        if (m == "PATCH" || m == "DELETE") {
+            const long id = number("id=eq.");
+            for (auto it = s.dms.begin(); it != s.dms.end(); ++it)
+                if (it->id == id) {
+                    if (m == "DELETE") { s.dms.erase(it); break; }
+                    s.lastEdit = b; it->body = field("body"); it->edited = true; break;
+                }
+            return say(204, "");
+        }
+        if (!has("or=")) return say(200, Dms(s, std::string()));
+        // a page of Sam's chat: below id=lt.N, at most limit=N rows, newest first (as PostgREST answers one)
+        SocialServer page = s;
+        const long below = number("id=lt."), limit = number("limit=");
+        page.dms.erase(std::remove_if(page.dms.begin(), page.dms.end(), [&](const SocialServer::Dm& d) { return below > 0 && d.id >= below; }),
+                       page.dms.end());
+        std::vector<SocialServer::Dm> mine;
+        for (const auto& d : page.dms) if (d.from == kSam || d.to == kSam) mine.push_back(d);
+        if (limit > 0 && (long)mine.size() > limit) mine.erase(mine.begin(), mine.end() - limit);
+        page.dms = mine;
+        return say(200, Dms(page, kSam));   // the conversations asked for are Sam's
     }
-    if (has("/rest/v1/message_reads")) return say(201, "");
+    if (has("/rest/v1/message_reads")) {
+        if (m == "GET" && has(std::string("reader=eq.") + kSam))
+            return say(200, s.samRead ? "[{\"last_read_id\":" + std::to_string(s.samRead) + ",\"updated_at\":\"2026-11-30T13:00:00Z\"}]" : std::string("[]"));
+        return say(m == "GET" ? 200 : 201, m == "GET" ? "[]" : "");
+    }
+    if (has("/rest/v1/typing_state")) {
+        if (m != "GET") { s.lastTyping = b; return say(201, ""); }
+        if (!s.samTyping) return say(200, "[]");
+        char at[32];
+        const std::time_t now = std::time(nullptr);
+        std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&now));
+        return say(200, std::string("[{\"at\":\"") + at + "\"}]");
+    }
+    if (has("/rest/v1/message_reactions")) {
+        if (m == "POST") { s.reactions.emplace_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12), field("emoji"), kMe); return say(201, ""); }
+        if (m == "DELETE") {
+            const long id = number("target_id=eq.");
+            const std::size_t e = u.find("emoji=eq.");
+            const std::string emoji = e == std::string::npos ? std::string() : u.substr(e + 9, u.find('&', e) - e - 9);
+            s.reactions.erase(std::remove_if(s.reactions.begin(), s.reactions.end(), [&](const auto& r) {
+                return std::get<0>(r) == id && std::get<1>(r) == emoji && std::get<2>(r) == kMe; }), s.reactions.end());
+            return say(204, "");
+        }
+        std::string o = "[";
+        for (const auto& r : s.reactions)
+            o += (o.size() > 1 ? "," : "") + std::string("{\"target_id\":") + std::to_string(std::get<0>(r)) + ",\"emoji\":\"" +
+                 std::get<1>(r) + "\",\"reactor\":\"" + std::get<2>(r) + "\"}";
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/message_edits")) { s.lastHistory = b; return say(201, ""); }
+    if (has("/rest/v1/message_pins")) {
+        if (m == "POST") { s.pins.push_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12)); return say(201, ""); }
+        if (m == "DELETE") { const long id = number("target_id=eq."); s.pins.erase(std::remove(s.pins.begin(), s.pins.end(), id), s.pins.end()); return say(204, ""); }
+        if (!has("scope=eq.dm")) return say(200, "[]");
+        std::string o = "[";
+        for (long id : s.pins) o += (o.size() > 1 ? "," : "") + std::string("{\"target_id\":") + std::to_string(id) + ",\"pinned_by\":\"" + kMe + "\",\"created_at\":\"2026-11-30T13:00:00Z\"}";
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/group_convos")) { s.lastRename = u + " " + b; return say(204, ""); }
+    if (has("/rest/v1/rpc/add_group_member")) { s.lastAdd = b; return say(200, "true"); }
+    if (has("/storage/v1/object/public/chat/")) { ++s.downloads; return say(200, "PICTURE-BYTES"); }
+    if (has("/storage/v1/object/chat/")) { ++s.uploads; return say(200, "{\"Key\":\"chat/x\"}"); }
     if (has("/rest/v1/rpc/my_groups"))
         return say(200, std::string("[{\"convo_id\":9,\"title\":\"Builders\",\"owner\":\"") + kSam +
                             "\",\"member_count\":3,\"last_id\":40,\"last_body\":\"see you\",\"last_sender\":\"sam\","
                             "\"last_when\":\"2026-11-30T12:00:00Z\",\"last_read\":30}]");
     if (has("/rest/v1/rpc/create_group")) { s.lastCreateGroup = b; return say(200, "[{\"id\":12}]"); }
-    if (has("/rest/v1/group_members")) { if (m == "PATCH") s.lastGroupRead = u + " " + b; return say(204, ""); }
+    if (has("/rest/v1/group_members")) {
+        if (m == "PATCH") s.lastGroupRead = u + " " + b;
+        if (m == "DELETE") s.lastKick = u;
+        if (m == "GET")
+            return say(200, std::string("[{\"member\":\"") + kSam + "\",\"last_read\":40,\"role\":\"owner\"},{\"member\":\"" + kMe +
+                                "\",\"last_read\":40,\"role\":\"member\"},{\"member\":\"" + kLee + "\",\"last_read\":38,\"role\":\"member\"}]");
+        return say(204, "");
+    }
     if (has("/rest/v1/group_messages")) {
         if (m == "POST") return say(201, "");
         if (!has("convo_id=eq.9")) return say(200, "[]");
@@ -736,12 +825,17 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
     // anything else: no answer
 }
 
+/// An account in `data` whose server is the fake one (the launcher's two one-line files name it).
+okay_account* OpenFakeAccount(const fs::path& data, const fs::path& config) {
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    return okay_account_open(data.string().c_str(), config.string().c_str());
+}
+
 void TestSocial(const fs::path& tmp) {
     RUN_SUITE("account: messages with unread counts, group chats, forums, game servers, reports and blocks (fake server)");
     const fs::path data = tmp / "social", config = data / "config";
-    Write(data / "account_server.txt", "https://fake.supabase.test\n");
-    Write(data / "account_apikey.txt", "anon-key\n");
-    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    okay_account* a = OpenFakeAccount(data, config);
     CHECK(a != nullptr);
     if (!a) return;
     SocialServer srv;
@@ -873,6 +967,172 @@ void TestSocial(const fs::path& tmp) {
     CHECK(okay_account_forum_section_count(a) == 0 && okay_account_chat_unread(a) == 0);
     okay_account_close(a);
     CHECK(okay_account_chat_count(nullptr) == 0 && okay_account_chat(nullptr, 0, &c) == OKAY_ERR_ARGUMENT);
+}
+
+void TestChatMore(const fs::path& tmp) {
+    RUN_SUITE("account: replies, edits, deletes, reactions, Seen, typing, older pages, photos, pins and mutes, group people, "
+              "the blocked list (fake server)");
+    const fs::path data = tmp / "chatmore", config = data / "config";
+    okay_account* a = OpenFakeAccount(data, config);
+    CHECK(a != nullptr);
+    if (!a) return;
+    SocialServer srv;
+    for (long i = 0; i < 60; ++i)   // a long chat with Sam: 60 more messages, so it comes in pages of 50
+        srv.dms.push_back({200 + i, i % 2 ? kMe : kSam, i % 2 ? kSam : kMe, "line " + std::to_string(i), "2026-11-30T12:" + std::string(i < 10 ? "0" : "") + std::to_string(i % 60) + ":00Z"});
+    srv.reactions.emplace_back(259, "heart", kSam);
+    srv.reactions.emplace_back(259, "heart", kLee);
+    srv.reactions.emplace_back(259, "laugh", kSam);
+    srv.reactions.emplace_back(259, "fire", kTroll);   // blocked: not counted
+    srv.samRead = 258;
+    srv.nextId = 400;   // what I send comes after everything above
+    CHECK(okay_account_set_http(a, &SocialAnswer, &srv) == OKAY_OK);
+    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    const std::string sam = std::string("d:") + kSam;
+
+    // The newest 50 first; older pages on request, oldest first, until there are none.
+    CHECK(okay_account_chat_open(a, sam.c_str()) == OKAY_OK && okay_account_chat_message_count(a) == 50);
+    CHECK(okay_account_chat_has_older(a) == 1);
+    okay_message_info msg{};
+    CHECK(okay_account_chat_message(a, 0, &msg) == OKAY_OK && msg.id == 210);
+    CHECK(okay_account_chat_older(a) == OKAY_OK && okay_account_chat_message_count(a) == 63 && okay_account_chat_has_older(a) == 0);
+    CHECK(okay_account_chat_message(a, 0, &msg) == OKAY_OK && msg.id == 1 && okay_account_chat_message(a, 3, &msg) == OKAY_OK && msg.id == 200);
+    CHECK(okay_account_chat_older(a) == OKAY_OK && okay_account_chat_message_count(a) == 63);   // nothing older: nothing asked
+
+    // Reactions: counted per key (the most first), mine apart, a blocked person's left out. Seen: up to what Sam read.
+    const int last = okay_account_chat_message_count(a) - 1;
+    CHECK(okay_account_chat_message(a, last, &msg) == OKAY_OK && msg.id == 259 && msg.mine == 1);
+    CHECK(std::string(msg.reactions) == "heart:2,laugh:1" && std::string(msg.my_reactions).empty());
+    CHECK(msg.receipt == OKAY_RECEIPT_DELIVERED);   // Sam read up to 258; Sam's app was online after it was sent
+    CHECK(okay_account_chat_message(a, last - 2, &msg) == OKAY_OK && msg.mine == 1 && msg.receipt == OKAY_RECEIPT_SEEN);
+    CHECK(okay_account_chat_message(a, last - 1, &msg) == OKAY_OK && msg.mine == 0 && msg.receipt == OKAY_RECEIPT_NONE);
+    CHECK(okay_account_chat_react(a, 259, "heart", 1) == OKAY_OK);
+    CHECK(okay_account_chat_message(a, last, &msg) == OKAY_OK && std::string(msg.reactions) == "heart:3,laugh:1" && std::string(msg.my_reactions) == "heart");
+    CHECK(okay_account_chat_react(a, 259, "heart", 0) == OKAY_OK);
+    CHECK(okay_account_chat_message(a, last, &msg) == OKAY_OK && std::string(msg.reactions) == "heart:2,laugh:1");
+    CHECK(okay_account_chat_react(a, 259, "pizza", 1) == OKAY_ERR_ARGUMENT && okay_account_chat_react(a, 999, "heart", 1) == OKAY_ERR_NOT_FOUND);
+
+    // A reply carries reply_to and shows a quote of the message it answers.
+    CHECK(okay_account_chat_reply(a, sam.c_str(), "yes, that one", 258) == OKAY_OK);
+    CHECK(srv.lastMessagePost.find("\"reply_to\":258") != std::string::npos);
+    CHECK(okay_account_chat_message_count(a) == 64);
+    CHECK(okay_account_chat_message(a, 63, &msg) == OKAY_OK && msg.reply_to == 258 && std::string(msg.reply_sender) == "Sam");
+    CHECK(std::string(msg.reply_body) == "line 58" && msg.mine == 1);
+    const int64_t mineId = msg.id;
+
+    // Edit: only my own, the old words kept in the edit history; delete takes it back for everyone.
+    CHECK(okay_account_chat_edit(a, mineId, "yes, that map") == OKAY_OK);
+    CHECK(srv.lastHistory.find("\"old_body\":\"yes, that one\"") != std::string::npos && srv.lastHistory.find("\"scope\":\"dm\"") != std::string::npos);
+    CHECK(okay_account_chat_message(a, 63, &msg) == OKAY_OK && std::string(msg.body) == "yes, that map" && msg.edited == 1);
+    CHECK(okay_account_chat_edit(a, 258, "not mine") == OKAY_ERR_REFUSED && okay_account_chat_edit(a, mineId, "  ") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_chat_delete(a, 258) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_chat_delete(a, mineId) == OKAY_OK && okay_account_chat_message_count(a) == 63);
+    CHECK(okay_account_chat_poll(a) == 0);   // nothing new on the server
+
+    // Live: a new message and Sam typing show on the next look.
+    srv.dms.push_back({300, kSam, kMe, "brb", "2026-11-30T13:10:00Z"});
+    srv.samTyping = true;
+    CHECK(okay_account_chat_poll(a) == 1 && okay_account_chat_message_count(a) == 64 && okay_account_chat_peer_typing(a) == 1);
+    CHECK(okay_account_chat_typing(a) == OKAY_OK && srv.lastTyping.find(std::string("\"peer\":\"") + kSam) != std::string::npos);
+    CHECK(Read(data / "chat_seen_maya.cfg").find(std::string("d ") + kSam + " 400") != std::string::npos);   // the newest read (my reply, 400) stays
+
+    // Photos and files: a picture from this server's chat files is downloaded once; a picture sent from this device is
+    // uploaded and shown from its own copy; anything else is a file card.
+    srv.dms.push_back({301, kSam, kMe, "https://fake.supabase.test/storage/v1/object/public/chat/u/a1-beach.jpg", "2026-11-30T13:11:00Z"});
+    srv.dms.push_back({302, kSam, kMe, "https://elsewhere.example/cat.png", "2026-11-30T13:12:00Z"});
+    srv.dms.push_back({303, kSam, kMe, "[File] notes.txt (1.2 KB) https://fake.supabase.test/storage/v1/object/public/chat/u/b2-notes.txt", "2026-11-30T13:13:00Z"});
+    CHECK(okay_account_chat_poll(a) == 1 && okay_account_chat_message_count(a) == 67);
+    CHECK(okay_account_chat_message(a, 64, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_IMAGE && std::string(msg.media_path).size() > 0);
+    CHECK(Read(msg.media_path) == "PICTURE-BYTES" && srv.downloads == 1);
+    CHECK(okay_account_chat_message(a, 65, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_IMAGE && std::string(msg.media_path).empty());
+    CHECK(okay_account_chat_message(a, 66, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_FILE && std::string(msg.file_name) == "notes.txt" && std::string(msg.file_size) == "1.2 KB");
+    CHECK(okay_account_chat_poll(a) == 0 && srv.downloads == 1);   // kept on this device
+    Write(data / "photo.png", "MY-PHOTO");
+    CHECK(okay_account_chat_send_file(a, sam.c_str(), (data / "photo.png").string().c_str()) == OKAY_OK && srv.uploads == 1);
+    CHECK(std::string(okay_account_message(a)) == "Photo sent.");
+    okay_chat_info newest{};
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat(a, 0, &newest) == OKAY_OK && std::string(newest.line) == "You: Photo");
+    CHECK(okay_account_chat_message(a, okay_account_chat_message_count(a) - 1, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_IMAGE && Read(msg.media_path) == "MY-PHOTO");
+    CHECK(okay_account_chat_send_file(a, sam.c_str(), (data / "none.png").string().c_str()) == OKAY_ERR_NOT_FOUND);
+
+    // Pin, mute and mark unread: kept on this device, pinned first, a muted chat left out of the total.
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    okay_chat_info c{};
+    CHECK(okay_account_chat(a, 0, &c) == OKAY_OK && std::string(c.key) == sam && c.pinned == 0);   // the newest
+    const std::string lee = std::string("d:") + kLee;
+    CHECK(okay_account_chat_set_flag(a, lee.c_str(), OKAY_CHAT_PINNED, 1) == OKAY_OK);
+    CHECK(okay_account_chat(a, 0, &c) == OKAY_OK && std::string(c.key) == lee && c.pinned == 1);
+    const int before = okay_account_chat_unread(a);
+    CHECK(okay_account_chat_set_flag(a, lee.c_str(), OKAY_CHAT_MUTED, 1) == OKAY_OK && okay_account_chat_unread(a) == before - 1);
+    CHECK(okay_account_chat_set_flag(a, sam.c_str(), OKAY_CHAT_MARKED_UNREAD, 1) == OKAY_OK && okay_account_chat_unread(a) == before);
+    CHECK(Read(data / "chat_flags_maya.cfg").find("pin " + lee) != std::string::npos);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat(a, 0, &c) == OKAY_OK && c.pinned == 1 && c.muted == 1);
+    CHECK(okay_account_chat_open(a, sam.c_str()) == OKAY_OK && Read(data / "chat_flags_maya.cfg").find("unread ") == std::string::npos);
+    CHECK(okay_account_chat_set_flag(a, lee.c_str(), 99, 1) == OKAY_ERR_ARGUMENT && okay_account_chat_set_flag(a, "x", OKAY_CHAT_PINNED, 1) == OKAY_ERR_ARGUMENT);
+
+    // A group's people: the owner first, me marked; only the owner renames, adds and removes; anyone leaves.
+    CHECK(okay_account_group_members_refresh(a, "g:9") == OKAY_OK && okay_account_group_member_count(a) == 3);
+    okay_member_info mem{};
+    CHECK(okay_account_group_member(a, 0, &mem) == OKAY_OK && std::string(mem.name) == "Sam" && mem.owner == 1 && mem.last_read == 40);
+    CHECK(okay_account_group_member(a, 2, &mem) == OKAY_OK && std::string(mem.name) == "Maya (you)" && mem.me == 1);
+    CHECK(okay_account_group_rename(a, "g:9", "New name") == OKAY_ERR_REFUSED && srv.lastRename.empty());
+    CHECK(okay_account_group_remove(a, "g:9", kLee) == OKAY_ERR_REFUSED && okay_account_group_add(a, "g:9", 5) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_group_create(a, "Mine", std::vector<int64_t>{5}.data(), 1) == OKAY_OK);   // g:12, made by me
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    CHECK(okay_account_group_leave(a, "g:9") == OKAY_OK && srv.lastKick.find("convo_id=eq.9") != std::string::npos && srv.lastKick.find(kMe) != std::string::npos);
+    CHECK(okay_account_group_members_refresh(a, "abc") == OKAY_ERR_ARGUMENT);
+
+    // Pins (for everyone, the server's message_pins), saved messages (this device), forwarding, archiving.
+    CHECK(okay_account_chat_open(a, sam.c_str()) == OKAY_OK);
+    CHECK(okay_account_chat_pin(a, 259, 1) == OKAY_OK && srv.pins.size() == 1);
+    const int lastNow = okay_account_chat_message_count(a) - 1;
+    int at259 = -1;
+    for (int i = 0; i <= lastNow; ++i) if (okay_account_chat_message(a, i, &msg) == OKAY_OK && msg.id == 259) at259 = i;
+    CHECK(at259 >= 0 && okay_account_chat_message(a, at259, &msg) == OKAY_OK && msg.pinned == 1);
+    CHECK(okay_account_chat_poll(a) == 0 && okay_account_chat_message(a, at259, &msg) == OKAY_OK && msg.pinned == 1);   // read back
+    CHECK(okay_account_chat_star(a, 259, 1) == OKAY_OK && okay_account_chat_message(a, at259, &msg) == OKAY_OK && msg.starred == 1);
+    CHECK(okay_account_starred_count(a) == 1);
+    okay_starred_info st{};
+    CHECK(okay_account_starred(a, 0, &st) == OKAY_OK && st.id == 259 && std::string(st.key) == sam && std::string(st.body) == "line 59");
+    CHECK(okay_account_chat_star(a, 259, 0) == OKAY_OK && okay_account_starred_count(a) == 0);
+    CHECK(okay_account_chat_pin(a, 259, 0) == OKAY_OK && srv.pins.empty());
+    CHECK(okay_account_chat_pin(a, 9999, 1) == OKAY_ERR_NOT_FOUND && okay_account_chat_star(a, 9999, 1) == OKAY_ERR_NOT_FOUND);
+    const std::string leeKey = std::string("d:") + kLee;
+    const std::size_t dmsBefore = srv.dms.size();
+    CHECK(okay_account_chat_forward(a, 258, leeKey.c_str()) == OKAY_OK && srv.dms.size() == dmsBefore + 1);
+    CHECK(srv.dms.back().to == kLee && srv.dms.back().body == "line 58");
+    CHECK(okay_account_chat_forward(a, 258, "nope") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 1) == OKAY_OK);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    for (int i = 0; i < okay_account_chat_count(a); ++i)
+        if (okay_account_chat(a, i, &c) == OKAY_OK && std::string(c.key) == leeKey) CHECK(c.archived == 1);
+    CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 0) == OKAY_OK);
+
+    // The blocked list (main's okay_account_blocked, Settings > Privacy and safety): unblocking takes them off it.
+    CHECK(okay_account_blocked_count(a) == 1);
+    okay_blocked_info bl{};
+    CHECK(okay_account_blocked(a, 0, &bl) == OKAY_OK && std::string(bl.id) == kTroll);
+    CHECK(okay_account_unblock(a, kTroll) == OKAY_OK && okay_account_blocked_count(a) == 0);
+
+    CHECK(okay_account_sign_out(a) == OKAY_OK && okay_account_chat_message_count(a) == 0 && okay_account_group_member_count(a) == 0);
+    okay_account_close(a);
+
+    // A phone's photo picker through okay::mobile::Services (the desktop's fake: none, then one that picks a file); the answer
+    // comes once. No window: no picture is drawn or measured.
+    okay::mobile::ResetSession();
+    int ready = 1;
+    CHECK(okay_ui_pick_photo() == 0 && std::string(okay_ui_picked_photo(&ready)).empty() && ready == 0);
+    okay::mobile::Desktop().canPickPhoto = true;
+    okay::mobile::Desktop().photoAnswer = (data / "photo.png").string();
+    CHECK(okay_ui_pick_photo() == 1 && okay::mobile::Desktop().photoPicks == 2);
+    CHECK(std::string(okay_ui_picked_photo(&ready)) == (data / "photo.png").string() && ready == 1);
+    CHECK(std::string(okay_ui_picked_photo(&ready)).empty() && ready == 0);
+    okay::mobile::Desktop().canPickPhoto = false;
+    okay::mobile::Desktop().photoAnswer.clear();
+    okay::mobile::ResetSession();
+    int w = 5, h = 5;
+    CHECK(okay_ui_image_size((data / "photo.png").string().c_str(), &w, &h) == 0 && w == 0 && h == 0);
+    CHECK(okay_ui_open_url("https://example.com/") == 0);   // a desktop opens no links through the phone seam
 }
 
 void TestTouch() {
@@ -1177,6 +1437,7 @@ int main() {
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);
+    TestChatMore(tmp);
     TestProfileSettings(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();

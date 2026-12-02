@@ -219,6 +219,8 @@ pub struct Social {
     pub add: Option<TextBox>,
     /// The last action's outcome in words.
     pub message: String,
+    /// Why the last read of the friends or the invites failed ("" when it worked); the old rows stay.
+    pub read_error: String,
     /// Read from the server since the last change (false = read again before showing).
     pub fresh: bool,
 }
@@ -237,7 +239,9 @@ impl Social {
         self.friends = account.friends();
         self.invites = account.invites();
         self.notifications = account.notifications();
+        words.dedup(); // the friends and the invites failing the same way say it once
         self.message = words.join(" ");
+        self.read_error = self.message.clone();
         self.fresh = true;
     }
     /// Requests sent to me.
@@ -339,6 +343,10 @@ pub struct Chats {
     pub picked: Vec<i64>,
     /// The last action's outcome in words ("" after one that worked).
     pub message: String,
+    /// Why the last read of the conversation list failed ("" when it worked); the old list stays.
+    pub read_error: String,
+    /// Why the last read of the open conversation failed ("" when it worked); the messages read before stay.
+    pub open_error: String,
     /// The message the box answers (a quote over the box), or the message of mine it changes (the box holds its words).
     pub reply: Option<ChatMessage>,
     pub editing: Option<ChatMessage>,
@@ -405,6 +413,8 @@ impl Default for Chats {
             group_name: TextBox::new(64),
             picked: Vec::new(),
             message: String::new(),
+            read_error: String::new(),
+            open_error: String::new(),
             reply: None,
             editing: None,
             pressed: None,
@@ -469,6 +479,7 @@ impl Chats {
             Ok(()) => String::new(),
             Err(e) => e.message,
         };
+        self.read_error = self.message.clone();
         self.list = account.chats();
         self.unread = account.chat_unread();
         self.fresh = true;
@@ -497,8 +508,14 @@ impl Chats {
     pub fn load_open(&mut self, account: &mut Account) {
         self.live.stale = false;
         match account.open_chat(&self.open.key) {
-            Ok(()) => self.message.clear(),
-            Err(e) => self.message = e.message,
+            Ok(()) => {
+                self.message.clear();
+                self.open_error.clear();
+            }
+            Err(e) => {
+                self.message = e.message.clone();
+                self.open_error = e.message;
+            }
         }
         self.after_open(account);
     }

@@ -320,11 +320,15 @@ impl App {
     /// The failure when nothing could be read (true: it was drawn and the page ends there).
     pub(super) fn market_failed(&mut self, f: &mut Frame) -> bool {
         let loaded = self.account.as_ref().is_some_and(|a| a.market_loaded());
-        if self.market.failed.is_empty() || loaded {
+        if self.market.failed.is_empty() {
             return false;
         }
         let k = self.k;
         let why = self.market.failed.clone();
+        if loaded {
+            k.read_failed(f, "##mktfail", "Couldn't reach the Marketplace", &why, true);   // the listings read before stay
+            return false;
+        }
         if k.error(f, "##mktfail", "Couldn't reach the Marketplace", &why) {
             self.market.fresh = false;
         }

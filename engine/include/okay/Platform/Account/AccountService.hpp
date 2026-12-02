@@ -376,9 +376,28 @@ public:
         std::string url = serverUrl_;
         if (!url.empty() && url.back() == '/') url.pop_back();
         url += path.empty() || path.front() == '/' ? path : ("/" + path);
-        return WithFreshToken([&](const std::string& token) {
+        ApiResponse r = WithFreshToken([&](const std::string& token) {
             return HttpRequest(method, url, jsonBody, token, extraHeader, {}, {}, timeoutSec);
         });
+        if (method == "GET") NoteRead(r);
+        return r;
+    }
+
+    /// How many reads (GET) have failed so far on this service, and why the last one did. A caller that must tell "read fine,
+    /// nothing there" from "the read failed" takes the count before its reads and compares after (the Engine C interface's refreshes).
+    /// A failed read: no answer, a 5xx, a 401/403/408/429, or a 2xx answer that is not JSON. A 400 or 404 is not counted: that is how a
+    /// server without an optional table (forum sections, edits, ...) says "not installed", and those reads are expected to come back empty.
+    unsigned ReadFailures() const { return readFailures_; }
+    /// The plain words for the last failed read (see ReadFailures); "" when none failed yet.
+    std::string ReadFailureWords() const {
+        switch (readFailKind_) {
+            case 1: return "Couldn't reach the server. Check your connection and try again.";
+            case 2: return "The server had a problem. Try again in a moment.";
+            case 3: return "The server asked you to sign in again.";
+            case 4: return "The server's answer could not be read. Try again.";
+            case 5: return "The server is busy. Try again in a moment.";
+            default: return "";
+        }
     }
 
     /// The Database calls (OkayBackend, okay/Backend/Database.hpp) through this account: every request goes through Api, so
@@ -705,6 +724,21 @@ private:
     std::string apiKey_;
     Provider    provider_;
     okay::backend::Services services_;   // the per-service switches (the move to AWS); every one "supabase" unless configured
+    mutable unsigned readFailures_ = 0;   // ReadFailures()
+    mutable int readFailKind_ = 0;        // ReadFailureWords(): 1 no answer, 2 5xx, 3 401/403, 4 unreadable, 5 408/429
+    void NoteRead(const ApiResponse& r) const {
+        int kind = 0;
+        if (!r.reached) kind = 1;
+        else if (r.status >= 500) kind = 2;
+        else if (r.status == 401 || r.status == 403) kind = 3;
+        else if (r.status == 408 || r.status == 429) kind = 5;
+        else if (r.status >= 200 && r.status < 300) {
+            std::size_t i = 0;
+            while (i < r.body.size() && (r.body[i] == ' ' || r.body[i] == '\n' || r.body[i] == '\r' || r.body[i] == '\t')) ++i;
+            if (i < r.body.size() && r.body[i] != '[' && r.body[i] != '{') kind = 4;
+        }
+        if (kind) { ++readFailures_; readFailKind_ = kind; }
+    }
     mutable Session session_;   // mutable: Api() picks up a token refreshed by another instance
 
     fs::path SessionPath() const { return configDir_ / "session.txt"; }

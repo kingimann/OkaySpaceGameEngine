@@ -81,8 +81,18 @@ impl App {
             k.skeleton_rows(f, 5);
             return;
         }
-        let m = self.chats.message.clone();
-        self.note_if(f, &m);
+        let read_error = self.chats.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##chatsfail", "Couldn't load your messages", &read_error, !self.chats.list.is_empty()) {
+                self.chats.fresh = false;
+            }
+            if self.chats.list.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.chats.message.clone();
+            self.note_if(f, &m);
+        }
         if self.chats.list.is_empty() {
             match k.empty(
                 f,
@@ -258,8 +268,19 @@ impl App {
         }
         let (_, start) = f.cursor();
         self.chats.live.places.clear();
-        let m = self.chats.message.clone();
-        self.note_if(f, &m);
+        if !self.chats.open_error.is_empty() {
+            // the conversation could not be read: not "no messages"; the messages read before stay under a small note
+            let why = self.chats.open_error.clone();
+            if k.read_failed(f, "##openfail", "Couldn't load this conversation", &why, !self.chats.messages.is_empty()) {
+                self.chats.open_fresh = false;
+            }
+            if self.chats.messages.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.chats.message.clone();
+            self.note_if(f, &m);
+        }
         if self.chats.finding {
             let (x0, y0) = f.cursor();
             f.next_width(k.col - 52.0);

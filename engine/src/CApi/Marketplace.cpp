@@ -209,8 +209,10 @@ int okay_account_market_refresh(okay_account* a) {
         okay::capi::ReadBlocksOf(a);
         okay::Workshop ws(*a->svc);
         bool reached = false;
+        const okay::capi::ReadWatch watch(a);
         std::vector<okay::WorkshopItem> list = ws.List(&reached);
         if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the Marketplace. Check your internet connection, then try again.");
+        if (watch.Failed()) return watch.Error();   // the listings read before stay
         MarketState& m = Market(a);
         m.items = std::move(list);
         m.ratings = ws.Ratings();
@@ -475,9 +477,12 @@ int okay_account_market_reviews_refresh(okay_account* a, int64_t id) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         MarketState& m = Market(a);
+        if (!a->svc->IsLoggedIn()) { m.reviews.clear(); return a->Say(OKAY_ERR_REFUSED, "Sign in to read reviews."); }
+        const okay::capi::ReadWatch watch(a);
+        std::vector<okay::WorkshopReview> got = okay::Workshop(*a->svc).Reviews((long)id);
+        if (watch.Failed()) return watch.Error();   // the reviews read before stay
         m.reviews.clear();
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to read reviews.");
-        for (okay::WorkshopReview& r : okay::Workshop(*a->svc).Reviews((long)id))
+        for (okay::WorkshopReview& r : got)
             if (!okay::capi::BlockedNameOf(a, r.reviewer)) m.reviews.push_back(std::move(r));
         return (int)OKAY_OK;
     });

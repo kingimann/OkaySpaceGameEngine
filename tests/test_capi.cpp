@@ -39,6 +39,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <functional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -2841,6 +2842,126 @@ void TestAppUpdates(const fs::path& tmp) {
 
 }  // namespace
 
+// ---- a server that fails: every refresh says so, in words, and keeps the data it read before ----------------------------------
+
+/// A fake server that answers like `fn` while `mode` is 0, and otherwise fails every request except the sign-in:
+/// 1 = 503, 2 = 200 with an answer that is not JSON, 3 = 401 (asks to sign in again), 4 = no answer (no connection).
+struct Flaky {
+    okay_http_fn fn;
+    void* user;
+    int mode = 0;
+};
+void FlakyAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    Flaky& f = *static_cast<Flaky*>(user);
+    const std::string u = url;
+    if (f.mode == 0 || u.find("/auth/v1/") != std::string::npos) return f.fn(f.user, method, url, headers, body, reply);
+    if (f.mode == 1) { const std::string t = "{\"message\":\"upstream unavailable\"}"; return okay_http_reply_set(reply, 503, t.data(), t.size()); }
+    if (f.mode == 2) { const std::string t = "<html>Bad gateway</html>"; return okay_http_reply_set(reply, 200, t.data(), t.size()); }
+    if (f.mode == 3) { const std::string t = "{\"message\":\"JWT expired\"}"; return okay_http_reply_set(reply, 401, t.data(), t.size()); }
+    // mode 4: no answer
+}
+
+/// One refresh call and its count of rows.
+struct ReadCase {
+    const char* name;
+    std::function<int(okay_account*)> refresh;
+    std::function<int(okay_account*)> count;
+};
+
+void RunReadCases(okay_account* a, Flaky& f, const std::vector<ReadCase>& cases) {
+    for (const ReadCase& c : cases) {
+        f.mode = 0;
+        CHECK(c.refresh(a) == OKAY_OK);
+        const int rows = c.count(a);
+        for (int mode = 1; mode <= 4; ++mode) {
+            f.mode = mode;
+            const int r = c.refresh(a);
+            if (r == OKAY_OK) std::cout << "  " << c.name << " said success with mode " << mode << "\n";
+            CHECK(r != OKAY_OK);
+            CHECK(c.count(a) == rows);   // the last good data stays
+            const std::string words = okay_account_message(a);
+            if (words.empty()) std::cout << "  " << c.name << " gave no words with mode " << mode << "\n";
+            CHECK(!words.empty());
+            CHECK(words.find("HTTP") == std::string::npos && words.find("503") == std::string::npos);   // plain words only
+        }
+        f.mode = 0;
+        CHECK(c.refresh(a) == OKAY_OK && c.count(a) == rows);   // and it recovers
+    }
+}
+
+void TestReadFailures(const fs::path& tmp) {
+    RUN_SUITE("account: a server that fails (503, garbage, 401, no connection) is an error with words, and the last good data stays");
+    {   // friends, invites, messages, group people (the social fake)
+        SocialServer srv;
+        Flaky f{&SocialAnswer, &srv};
+        okay_account* a = OpenFakeAccount(tmp / "fail_social", tmp / "fail_social" / "config");
+        CHECK(a != nullptr);
+        if (a) {
+            CHECK(okay_account_set_http(a, &FlakyAnswer, &f) == OKAY_OK);
+            CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+            RunReadCases(a, f, {
+                {"friends", [](okay_account* x) { return okay_account_friends_refresh(x); }, [](okay_account* x) { return okay_account_friend_count(x); }},
+                {"invites", [](okay_account* x) { return okay_account_invites_refresh(x); }, [](okay_account* x) { return okay_account_invite_count(x); }},
+                {"chats", [](okay_account* x) { return okay_account_chats_refresh(x); }, [](okay_account* x) { return okay_account_chat_count(x); }},
+                {"a conversation", [](okay_account* x) { return okay_account_chat_open(x, (std::string("d:") + kSam).c_str()); },
+                 [](okay_account* x) { return okay_account_chat_message_count(x); }},
+                {"group people", [](okay_account* x) { return okay_account_group_members_refresh(x, "g:9"); },
+                 [](okay_account* x) { return okay_account_group_member_count(x); }},
+            });
+            CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat_count(a) == 3);
+            okay_account_close(a);
+        }
+    }
+    {   // forums, posts, servers (the forum fake)
+        ForumServer srv;
+        srv.servers = "[{\"id\":\"s1\",\"name\":\"Arena\",\"room\":\"\",\"host_addr\":\"127.0.0.1\",\"port\":1,\"players\":1,\"max_players\":8,"
+                      "\"region\":\"EU\",\"game\":\"Star Arena\",\"map\":\"Docks\",\"has_password\":false,\"dedicated\":false,\"host_id\":\"" + std::string(kSam) + "\"}]";
+        Flaky f{&ForumAnswer, &srv};
+        okay_account* a = OpenSignedIn(tmp, "fail_forums", &FlakyAnswer, &f);
+        CHECK(a != nullptr);
+        if (a) {
+            RunReadCases(a, f, {
+                {"forums", [](okay_account* x) { return okay_account_forums_refresh(x); }, [](okay_account* x) { return okay_account_forum_section_count(x); }},
+                {"forum posts", [](okay_account* x) { return okay_account_forum_posts_refresh(x, 3); }, [](okay_account* x) { return okay_account_forum_post_count(x); }},
+                {"servers", [](okay_account* x) { return okay_account_servers_refresh(x, nullptr); }, [](okay_account* x) { return okay_account_server_count(x); }},
+            });
+            CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_section_count(a) == 3);
+            okay_account_close(a);
+        }
+    }
+    {   // the Marketplace and its reviews
+        MarketServer srv;
+        Flaky f{&MarketAnswer, &srv};
+        okay_account* a = OpenFakeAccount(tmp / "fail_market", tmp / "fail_market" / "config");
+        CHECK(a != nullptr);
+        if (a) {
+            CHECK(okay_account_set_http(a, &FlakyAnswer, &f) == OKAY_OK);
+            CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+            RunReadCases(a, f, {
+                {"marketplace", [](okay_account* x) { return okay_account_market_refresh(x); },
+                 [](okay_account* x) { return okay_account_market_query(x, 0, -1, 0.0f, nullptr, 0); }},
+                {"reviews", [](okay_account* x) { return okay_account_market_reviews_refresh(x, 1); }, [](okay_account* x) { return okay_account_market_review_count(x); }},
+            });
+            okay_account_close(a);
+        }
+    }
+    {   // cloud projects and shared games
+        CloudServer srv;
+        Flaky f{&CloudAnswer, &srv};
+        okay_account* a = OpenFakeAccount(tmp / "fail_cloud", tmp / "fail_cloud" / "config");
+        CHECK(a != nullptr);
+        if (a) {
+            CHECK(okay_account_set_http(a, &FlakyAnswer, &f) == OKAY_OK);
+            CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+            RunReadCases(a, f, {
+                {"cloud projects", [](okay_account* x) { return okay_cloud_projects_refresh(x); }, [](okay_account* x) { return okay_cloud_project_count(x); }},
+                {"shared games", [](okay_account* x) { return okay_share_refresh(x); }, [](okay_account* x) { return okay_share_count(x); }},
+            });
+            okay_account_close(a);
+        }
+    }
+}
+
 int main() {
     const fs::path tmp = fs::temp_directory_path() / ("okay_capi_test_" + std::to_string((long long)std::time(nullptr)));
     std::error_code ec;
@@ -2870,6 +2991,7 @@ int main() {
     TestProfileSettings(tmp);
     TestMarketplace(tmp);
     TestAppUpdates(tmp);
+    TestReadFailures(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

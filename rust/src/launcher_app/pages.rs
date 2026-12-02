@@ -451,7 +451,17 @@ impl App {
             k.skeleton_rows(f, 4);
             return;
         }
-        if !self.social.message.is_empty() {
+        let read_error = self.social.read_error.clone();
+        if !read_error.is_empty() && self.social.friends.is_empty() && self.social.invites.is_empty() {
+            // nothing read yet and the server failed: not "No friends yet"
+            if k.read_failed(f, "##friendsfail", "Couldn't load your friends", &read_error, false) {
+                self.social.fresh = false;
+            }
+            return;
+        }
+        if !read_error.is_empty() {
+            k.read_failed(f, "##friendsfail", "Couldn't load your friends", &read_error, true);
+        } else if !self.social.message.is_empty() {
             let m = self.social.message.clone();
             let ok = reads_ok(&m);
             k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.warning }, &m);
@@ -545,6 +555,15 @@ impl App {
             return;
         }
         let notes = self.social.notifications.clone();
+        let read_error = self.social.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##notesfail", "Couldn't load your notifications", &read_error, !notes.is_empty()) {
+                self.social.fresh = false;
+            }
+            if notes.is_empty() {
+                return;
+            }
+        }
         if notes.is_empty() {
             k.empty(f, "##nonotes", Icon::Bell, "Nothing here", "Friend requests, invites and updates show here.", None, None);
             return;

@@ -41,12 +41,18 @@ extern "C" {
 int okay_account_servers_refresh(okay_account* a, const char* game) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->servers.clear();
-        a->ping.reset(); a->pingRows.clear();
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to see game servers.");
+        if (!a->svc->IsLoggedIn()) {
+            a->servers.clear(); a->ping.reset(); a->pingRows.clear();
+            return a->Say(OKAY_ERR_REFUSED, "Sign in to see game servers.");
+        }
         ReadBlocks(a);
         const okay::savedservers::Lists saved = okay::savedservers::Load(SavedFile(a));
-        for (const okay::GameSession& g : okay::Matchmaking::BrowseWith(*a->svc, game ? game : "")) {
+        const okay::capi::ReadWatch watch(a);
+        const std::vector<okay::GameSession> listed = okay::Matchmaking::BrowseWith(*a->svc, game ? game : "");
+        if (watch.Failed()) return watch.Error();   // the servers read before stay
+        a->servers.clear();
+        a->ping.reset(); a->pingRows.clear();
+        for (const okay::GameSession& g : listed) {
             if (!g.hostId.empty() && a->blocked.count(g.hostId)) continue;
             ServerRow r;
             r.name = g.name.empty() ? g.hostAddr : g.name;

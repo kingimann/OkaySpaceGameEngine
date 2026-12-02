@@ -1162,7 +1162,7 @@ functions; C's layout and calling convention are stage 9.
   0 failures each; the 40 `tests/okayscript_cli` cases (plain and from `.okbc`) through `run_cli_case.cmake` against
   the new `okayscript`: 40 passed; `check_no_engine.cmake`'s include check over `okayscript/`: 55 files, no engine
   includes.
-- okay-cc (`tools/okaycc/build.sh`), which shares OkayCodegen: OKAYCC_RESULT.
+- okay-cc (`tools/okaycc/build.sh`), which shares OkayCodegen (not changed in this stage): lexer 69, preproc 77, parser 18, typecheck 32, ir 7, codegen 18, elf 70, diff 53 passed, 0 failed; cppdiff 484 passed, 2 failed: the same two known failures as stages 0 and 1 (`NativeFetch.hpp:259:66: struct has no field 'concat'`), so the script stops there as before.
 - Not run: the CMake build and CI, any Windows build (stage 8), `same_bytes.sh` (OkayCodegen did not change).
 
 ### 15.7 Measurements (Linux x86-64, 4 cores, the machine busy with other builds: load about 4.5)

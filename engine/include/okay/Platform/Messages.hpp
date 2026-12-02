@@ -527,6 +527,19 @@ public:
         return out;
     }
 
+    /// A group_messages row as a GroupMessage (`mine`: my account id).
+    static GroupMessage GroupFromRow(const std::string& o, const std::string& mine) {
+        GroupMessage m;
+        m.id        = std::atol(Field(o, "id").c_str());
+        m.sender    = Field(o, "sender");
+        m.senderName= okay::account::PublicName(Field(o, "sender_name"));
+        m.body      = Field(o, "body");
+        m.when      = ParseIso(Field(o, "created_at"));
+        m.edited    = Field(o, "edited") == "true";
+        m.replyTo   = std::atol(Field(o, "reply_to").c_str());
+        m.mine      = !mine.empty() && m.sender == mine;
+        return m;
+    }
     // The messages of a group, oldest first.
     std::vector<GroupMessage> GroupThread(long convoId) {
         std::vector<GroupMessage> out;
@@ -535,18 +548,7 @@ public:
         auto r = acct_.Db().From("group_messages").Eq("convo_id", std::to_string(convoId))
                      .Select("id,sender,sender_name,body,created_at,edited,reply_to").Order("created_at").Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) {
-            GroupMessage m;
-            m.id        = std::atol(Field(o, "id").c_str());
-            m.sender    = Field(o, "sender");
-            m.senderName= okay::account::PublicName(Field(o, "sender_name"));
-            m.body      = Field(o, "body");
-            m.when      = ParseIso(Field(o, "created_at"));
-            m.edited    = Field(o, "edited") == "true";
-            m.replyTo   = std::atol(Field(o, "reply_to").c_str());
-            m.mine      = !mine.empty() && m.sender == mine;
-            out.push_back(m);
-        }
+        for (const auto& o : SplitObjects(r.body)) out.push_back(GroupFromRow(o, mine));
         return out;
     }
 
@@ -654,18 +656,7 @@ public:
         if (beforeId > 0) q.Lt("id", std::to_string(beforeId));
         auto r = q.Order("id", true).Limit(cap + 1).Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) {
-            GroupMessage m;
-            m.id        = std::atol(Field(o, "id").c_str());
-            m.sender    = Field(o, "sender");
-            m.senderName= okay::account::PublicName(Field(o, "sender_name"));
-            m.body      = Field(o, "body");
-            m.when      = ParseIso(Field(o, "created_at"));
-            m.edited    = Field(o, "edited") == "true";
-            m.replyTo   = std::atol(Field(o, "reply_to").c_str());
-            m.mine      = !mine.empty() && m.sender == mine;
-            out.push_back(m);
-        }
+        for (const auto& o : SplitObjects(r.body)) out.push_back(GroupFromRow(o, mine));
         std::sort(out.begin(), out.end(), [](const GroupMessage& x, const GroupMessage& y) { return x.id > y.id; });   // newest first
         if ((int)out.size() > cap) { out.resize((std::size_t)cap); if (hasMore) *hasMore = true; }
         std::reverse(out.begin(), out.end());

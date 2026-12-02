@@ -459,19 +459,6 @@ fn messages_list_conversation_and_send() {
     assert!(made);
 }
 
-/// Where the app keeps a downloaded chat picture (engine/src/CApi/Social.cpp ImageCacheFile: FNV-1a of its address, its
-/// ending), so a test can put one there without a server sending its bytes.
-fn cached_picture(data: &std::path::Path, url: &str) -> PathBuf {
-    let mut h: u64 = 1469598103934665603;
-    for b in url.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(1099511628211);
-    }
-    data.join("chat_images").join(format!("{:016x}.png", h))
-}
-
-const PHOTO_URL: &str = "https://fake.supabase.test/storage/v1/object/public/chat/22222222/a1-desert.png";
-
 #[test]
 fn replies_edits_reactions_receipts_marks_people_and_files() {
     let _t = turn();
@@ -748,7 +735,6 @@ fn phone_pictures() {
             ));
             srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
             // a photo, a message with a link, a mention and emoji, a reply, reactions and Seen
-            srv.dms.push((9, SAM.to_string(), ME.to_string(), PHOTO_URL.into(), t - 90));
             srv.dms.push((
                 10,
                 SAM.to_string(),
@@ -764,11 +750,20 @@ fn phone_pictures() {
             srv.reactions.push((11, "thumbsup".into(), SAM.into()));
             srv.sam_read = 11;
         }
-        let pic = cached_picture(&fx.data, PHOTO_URL);
-        fs::create_dir_all(pic.parent().unwrap()).unwrap();
-        okay::write_app_icon_png(&pic, 480, 320, false).unwrap();
+
         let a = if *signed_in {
-            fx.signed_in()
+            let mut a = fx.signed_in();
+            // a photo sent from this device (its picture is the app's launch screen), shown from the device's own copy
+            let pic = fx.data.join("desert.png");
+            okay::write_app_icon_png(&pic, 480, 320, false).unwrap();
+            let mut c = Chats::default();
+            c.refresh(&mut a);
+            if let Some(sam) = c.list.iter().find(|x| x.title == "Sam").cloned() {
+                c.choose(&sam);
+                c.load_open(&mut a);
+                assert_eq!(c.send_file(&mut a, &pic.to_string_lossy()), "Photo sent.");
+            }
+            a
         } else {
             let s = fx.server.clone();
             common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))

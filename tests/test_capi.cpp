@@ -639,12 +639,17 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
     // anything else: no answer
 }
 
+/// An account in `data` whose server is the fake one (the launcher's two one-line files name it).
+okay_account* OpenFakeAccount(const fs::path& data, const fs::path& config) {
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    return okay_account_open(data.string().c_str(), config.string().c_str());
+}
+
 void TestSocial(const fs::path& tmp) {
     RUN_SUITE("account: messages with unread counts, group chats, forums, game servers, reports and blocks (fake server)");
     const fs::path data = tmp / "social", config = data / "config";
-    Write(data / "account_server.txt", "https://fake.supabase.test\n");
-    Write(data / "account_apikey.txt", "anon-key\n");
-    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    okay_account* a = OpenFakeAccount(data, config);
     CHECK(a != nullptr);
     if (!a) return;
     SocialServer srv;
@@ -782,9 +787,7 @@ void TestChatMore(const fs::path& tmp) {
     RUN_SUITE("account: replies, edits, deletes, reactions, Seen, typing, older pages, photos, pins and mutes, group people, "
               "the blocked list (fake server)");
     const fs::path data = tmp / "chatmore", config = data / "config";
-    Write(data / "account_server.txt", "https://fake.supabase.test\n");
-    Write(data / "account_apikey.txt", "anon-key\n");
-    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    okay_account* a = OpenFakeAccount(data, config);
     CHECK(a != nullptr);
     if (!a) return;
     SocialServer srv;

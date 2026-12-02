@@ -22,6 +22,7 @@
 #include "okay/Platform/TextFilter.hpp"
 #include "ChatEmoji.hpp"      // shared/: the reaction palette (its keys)
 
+#include "okay/Core/StringId.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Core/Utf8.hpp"
 
@@ -180,8 +181,7 @@ std::string ScopeOf(const okay_account* a) { return a->openChat.rfind("g:", 0) =
 
 /// A downloaded chat picture's place on this device: chat_images/<a hash of its address><its ending> in the account's folder.
 fs::path ImageCacheFile(const okay_account* a, const std::string& url) {
-    unsigned long long h = 1469598103934665603ULL;   // FNV-1a, 64 bits: a file name, not a secret
-    for (unsigned char c : url) { h ^= c; h *= 1099511628211ULL; }
+    const unsigned long long h = okay::StringId::HashOf(url);   // a file name, not a secret
     std::string low = url;
     for (auto& c : low) c = (char)std::tolower((unsigned char)c);
     const std::size_t q = low.find('?');

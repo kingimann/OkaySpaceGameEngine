@@ -14,8 +14,12 @@ if [[ "${SAN:-}" == "1" ]]; then
   FLAGS+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
 
-SOURCES=(ir/ir.cpp x64/encode.cpp x64/abi_sysv.cpp x64/select.cpp x64/linux_elf.cpp x64/listing.cpp
-         obj/image.cpp obj/elf.cpp obj/coff.cpp link/link.cpp)
+SOURCES=(ir/ir.cpp x64/encode.cpp x64/abi_sysv.cpp x64/abi_win64.cpp x64/select.cpp x64/linux_elf.cpp x64/listing.cpp
+         x64/windows_coff.cpp obj/image.cpp obj/elf.cpp obj/coff.cpp link/link.cpp)
+# The Windows programs (a PE file) are linked by okay-link's linker (tools/okayms/), so these files need its headers and its
+# objects. They are built into build/obj_win, not build/obj: okay-cc links every build/obj/*.o and does not need okay-ms.
+WIN_SOURCES=(obj/pe.cpp x64/windows_pe.cpp)
+OKAYMS_SOURCES=(coff archive link link_amd64 link_delay link_gnu link_rsrc implib unwind)
 
 rm -rf build/obj
 mkdir -p build/obj
@@ -30,9 +34,29 @@ if [[ "${1:-}" == "--lib" ]]; then
   exit 0
 fi
 
-for t in test_encode test_objfile test_abi test_ir test_coff; do
+TESTS=(test_encode test_objfile test_abi test_ir test_coff test_win64_abi)
+WIN_TESTS=(test_win64_pe test_win64_programs test_win64_exec)
+for t in "${TESTS[@]}"; do
   "$CXX" "${FLAGS[@]}" -o "build/$t" "tests/$t.cpp" "${objs[@]}"
 done
-for t in test_encode test_objfile test_abi test_ir test_coff; do
+
+# okay-ms's linker, as its own build.sh compiles it (-O2 keeps the link of a small program fast).
+rm -rf build/obj_win
+mkdir -p build/obj_win
+winobjs=()
+for s in "${OKAYMS_SOURCES[@]}"; do
+  "$CXX" -std=c++17 -Wall -Wextra -Werror -O1 -I ../okayms/include -c "../okayms/src/$s.cpp" -o "build/obj_win/ms_$s.o"
+  winobjs+=("build/obj_win/ms_$s.o")
+done
+for src in "${WIN_SOURCES[@]}"; do
+  obj="build/obj_win/$(echo "${src%.cpp}" | tr / _).o"
+  "$CXX" "${FLAGS[@]}" -I ../okayms/include -c "$src" -o "$obj"
+  winobjs+=("$obj")
+done
+for t in "${WIN_TESTS[@]}"; do
+  "$CXX" "${FLAGS[@]}" -I ../okayms/include -o "build/$t" "tests/$t.cpp" "${winobjs[@]}" "${objs[@]}"
+done
+
+for t in "${TESTS[@]}" "${WIN_TESTS[@]}"; do
   "./build/$t"
 done

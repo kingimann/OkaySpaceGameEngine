@@ -5,6 +5,7 @@
 #include "x64/select.hpp"
 
 #include "x64/abi_sysv.hpp"
+#include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
 
 #include <cstdint>
@@ -18,6 +19,23 @@ namespace {
 
 const int kPhys[] = {Rbx, R12, R13, R14, R15, Rsi, Rdi, R8, R9, R10, R11};
 const RegHomes* curHomes = nullptr;
+Target curTarget = Target::SysV;
+
+bool onWin() { return curTarget == Target::Win64; }
+int intArgRegCount() { return onWin() ? kWin64IntArgRegs : kSysvIntArgRegs; }
+int intArgReg(int i) { return onWin() ? kWin64IntArgs[i] : kSysvIntArgs[i]; }
+
+// Win64 cases that are not done yet are refused with a reason (the first one is kept).
+void refuse(Image& im, const std::string& why) {
+    if (im.bad) return;
+    im.bad = true;
+    im.why = why;
+}
+
+bool sysvOnlyBuiltin(const std::string& f) {
+    return f == "__okay_setjmp" || f == "__okay_longjmp" || f == "syscall" || f == "__okay_sigreturn" ||
+           (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv";
+}
 
 int homeOf(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->home.size())) return -1;
@@ -380,34 +398,50 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         break;
     case Inst::Op::Call: {
         for (int v : spilled) movDisp(im, slotDisp(v), kPhys[homeOf(v)], true);
+        const bool w = onWin();
+        const int regLimit = intArgRegCount();
+        if (w) {
+            if (!in.fpArgs.empty() && !in.args.empty()) {
+                refuse(im, "Windows x64: a call with integer and float arguments needs argument positions in the IR");
+            } else if (in.fpArgs.size() > static_cast<std::size_t>(kWin64FpArgRegs)) {
+                refuse(im, "Windows x64: more than four float arguments are not done yet");
+            } else if (in.variadic && !in.fpArgs.empty()) {
+                refuse(im, "Windows x64: a variadic call with a float argument is not done yet");
+            } else if (sysvOnlyBuiltin(in.func)) {
+                refuse(im, "Windows x64: " + in.func + " is a System V built-in");
+            }
+        }
         int nstack = 0;
         if (!in.memArgs.empty()) {
             nstack = static_cast<int>(in.memArgs.size());
+            if (w && nstack % 2) aluImm(im, Rsp, 8, 5);  // keeps the stack 16-byte aligned at the call
             for (int i = nstack - 1; i >= 0; --i) {
                 loadRaxCall(im, in.memArgs[static_cast<std::size_t>(i)], spilled);
                 pushReg(im, Rax);
             }
         } else {
-            nstack = in.args.size() > 6 ? static_cast<int>(in.args.size()) - 6 : 0;
+            nstack = static_cast<int>(in.args.size()) > regLimit ? static_cast<int>(in.args.size()) - regLimit : 0;
             if (nstack % 2) aluImm(im, Rsp, 8, 5);
             for (int i = nstack - 1; i >= 0; --i) {
-                loadRaxCall(im, in.args[static_cast<std::size_t>(6 + i)], spilled);
+                loadRaxCall(im, in.args[static_cast<std::size_t>(regLimit + i)], spilled);
                 pushReg(im, Rax);
             }
         }
-        int nreg = static_cast<int>(in.args.size()) < 6 ? static_cast<int>(in.args.size()) : 6;
+        int nreg = static_cast<int>(in.args.size()) < regLimit ? static_cast<int>(in.args.size()) : regLimit;
         if (!in.memArgs.empty()) nreg = static_cast<int>(in.args.size());
-        for (int i = 0; i < nreg && i < 6; ++i) {
+        for (int i = 0; i < nreg && i < regLimit; ++i) {
             loadRaxCall(im, in.args[static_cast<std::size_t>(i)], spilled);
-            movReg(im, kSysvIntArgs[i], Rax);
+            movReg(im, intArgReg(i), Rax);
         }
+        // Windows x64: the 32 bytes of shadow space sit between the return address and the stack arguments.
+        if (w) aluImm(im, Rsp, kWin64ShadowBytes, 5);
         if (in.func.empty()) {
             // a call through a pointer: the float and double arguments in xmm0-7 as well (System V
             // AMD64 ABI 3.2.3), al their count for a variadic one
             for (std::size_t i = 0; i < in.fpArgs.size() && i < 8; ++i)
                 loadXmm(im, in.fpArgs[i], static_cast<int>(i), i < in.fpWidths.size() ? in.fpWidths[i] : 8);
             loadRaxCall(im, in.a, spilled);
-            if (in.variadic) {
+            if (in.variadic && !w) {
                 note(im, [&] {
                     return "mov r11, rax; mov eax, " + std::to_string(in.fpArgs.size() < 8 ? in.fpArgs.size() : 8) +
                            "; call r11";
@@ -501,7 +535,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         } else {
             for (std::size_t i = 0; i < in.fpArgs.size() && i < 8; ++i)
                 loadXmm(im, in.fpArgs[i], static_cast<int>(i), i < in.fpWidths.size() ? in.fpWidths[i] : 8);
-            if (in.variadic) {
+            if (in.variadic && !w) {
                 int n = static_cast<int>(in.fpArgs.size() < 8 ? in.fpArgs.size() : 8);
                 note(im, [&] { return "mov eax, " + std::to_string(n); });
                 u8(im, 0xB8);
@@ -509,7 +543,10 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             }
             callRel(im, in.func);
         }
-        if (nstack) {
+        if (w) {
+            // the pad, the stack arguments and the shadow space
+            aluImm(im, Rsp, kWin64ShadowBytes + 8 * (nstack + (nstack % 2)), 0);
+        } else if (nstack) {
             int bytes = in.memArgs.empty() ? 8 * (nstack + (nstack % 2)) : 8 * nstack;
             aluImm(im, Rsp, bytes, 0);
         }
@@ -584,8 +621,22 @@ void emitMem(Image& im, const Inst& in, int localOff) {
 
 }  // namespace
 
-void selectFunction(Image& im, const Function& f) {
+void selectFunction(Image& im, const Function& f, Target target) {
+    curTarget = target;
+    const bool win = onWin();
     RegHomes homes = assignRegs(f);
+    if (win) {
+        // rsi and rdi are caller-saved in System V (assignRegs treats them so) but the callee keeps them on
+        // Windows x64: a function that uses one saves and restores it like rbx and r12-r15.
+        for (int idx : {5, 6}) {
+            bool used = false;
+            for (int home : homes.home) used = used || home == idx;
+            if (used) homes.saved.push_back(idx);
+        }
+        if (f.varIntNamed >= 0) refuse(im, "Windows x64: a variadic function is not done yet");
+        if (!f.fpParams.empty() && (f.params > 0 || f.fpParams.size() > static_cast<std::size_t>(kWin64FpArgRegs)))
+            refuse(im, "Windows x64: integer and float parameters together (positions) are not done yet");
+    }
     curHomes = &homes;
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
@@ -611,12 +662,27 @@ void selectFunction(Image& im, const Function& f) {
         saveDisp.push_back(-(saveBase + 8 * (static_cast<int>(i) + 1)));
     pushReg(im, Rbp);
     movReg(im, Rbp, Rsp);
-    if (used) aluImm(im, Rsp, used, 5);
+    if (win && used >= 4096) {
+        // Windows grows the stack one guard page at a time: touch each page in turn (the job of __chkstk).
+        int left = used;
+        for (; left >= 4096; left -= 4096) {
+            aluImm(im, Rsp, 4096, 5);
+            note(im, [] { return std::string("test [rsp], rax"); });
+            u8(im, 0x48);  // test [rsp], rax (Intel SDM: TEST r/m64, r64 is REX.W 85 /r, SIB 24)
+            u8(im, 0x85);
+            u8(im, 0x04);
+            u8(im, 0x24);
+        }
+        if (left) aluImm(im, Rsp, left, 5);
+    } else if (used) {
+        aluImm(im, Rsp, used, 5);
+    }
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], true);
-    int nreg = f.params < 6 ? f.params : 6;
+    const int regLimit = intArgRegCount();
+    int nreg = f.params < regLimit ? f.params : regLimit;
     for (int i = 0; i < nreg; ++i) {
-        movReg(im, Rax, kSysvIntArgs[i]);
+        movReg(im, Rax, intArgReg(i));
         movDisp(im, slotDisp(i), Rax, true);
     }
     if (f.varIntNamed >= 0 && !localOff.empty()) {
@@ -637,8 +703,9 @@ void selectFunction(Image& im, const Function& f) {
         movDisp(im, slotDisp(i), Rax, false);
         movReg(im, kPhys[h], Rax);
     }
-    for (int i = 6; i < f.params; ++i) {
-        int disp = 16 + 8 * (i - 6);
+    for (int i = regLimit; i < f.params; ++i) {
+        // above the saved rbp and the return address (and, on Windows, the caller's 32-byte shadow space)
+        int disp = (win ? 16 + kWin64ShadowBytes : 16) + 8 * (i - regLimit);
         movDisp(im, disp, Rax, false);
         movSlotRax(im, i);
     }

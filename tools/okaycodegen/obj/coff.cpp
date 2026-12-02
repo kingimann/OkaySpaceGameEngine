@@ -1,5 +1,8 @@
 #include "obj/coff.hpp"
 
+#include <map>
+#include <string>
+
 namespace okaycodegen {
 namespace {
 
@@ -76,6 +79,81 @@ std::vector<unsigned char> writeCoff(const CoffObject& obj) {
     u32(out, static_cast<std::uint32_t>(4 + strings.size()));
     out.insert(out.end(), strings.begin(), strings.end());
     return out;
+}
+
+std::vector<unsigned char> writeCoffObject(const Image& im) {
+    // IMAGE_SCN_CNT_CODE | MEM_EXECUTE | MEM_READ, CNT_INITIALIZED_DATA, MEM_WRITE, and the alignments
+    // (PE Format, "Section Flags"): ALIGN_16BYTES 0x00500000, ALIGN_8BYTES 0x00400000.
+    constexpr std::uint32_t kText = 0x60000020u | 0x00500000u;
+    constexpr std::uint32_t kRdata = 0x40000040u | 0x00400000u;
+    constexpr std::uint32_t kData = 0xC0000040u | 0x00400000u;
+    constexpr std::uint16_t kRelAddr64 = 1;  // IMAGE_REL_AMD64_ADDR64
+    constexpr std::uint16_t kRelRel32 = 4;   // IMAGE_REL_AMD64_REL32
+
+    CoffObject obj;
+    auto slice = [&](std::size_t from, std::size_t to) {
+        if (to <= from) return std::vector<unsigned char>();
+        return std::vector<unsigned char>(im.bytes.begin() + static_cast<std::ptrdiff_t>(from),
+                                          im.bytes.begin() + static_cast<std::ptrdiff_t>(to));
+    };
+    CoffSection text, rdata, data;
+    text.name = ".text";
+    text.bytes = slice(0, im.textEnd);
+    text.flags = kText;
+    rdata.name = ".rdata";
+    rdata.bytes = slice(im.roStart, im.roEnd);
+    rdata.flags = kRdata;
+    data.name = ".data";
+    data.bytes = slice(im.dataStart, im.dataEnd);
+    data.flags = kData;
+
+    std::map<std::string, std::uint32_t> index;
+    for (const Image::Pub& p : im.pubs) {
+        CoffSymbol s;
+        s.name = p.name;
+        s.section = static_cast<std::int16_t>(p.sec);
+        s.value = static_cast<std::uint32_t>(p.off);
+        s.function = p.func;
+        s.external = p.global;
+        index[p.name] = static_cast<std::uint32_t>(obj.symbols.size());
+        obj.symbols.push_back(s);
+    }
+    auto symbolOf = [&](const std::string& name) {
+        auto it = index.find(name);
+        if (it != index.end()) return it->second;
+        CoffSymbol s;  // used here, defined in another object (or imported)
+        s.name = name;
+        s.section = 0;
+        s.function = false;
+        s.external = true;
+        auto id = static_cast<std::uint32_t>(obj.symbols.size());
+        index[name] = id;
+        obj.symbols.push_back(s);
+        return id;
+    };
+    for (const Fix& f : im.fixes) {
+        if (f.kind == FixKind::Rel32) continue;  // a jump inside the Image: resolved
+        CoffReloc r;
+        r.symbol = symbolOf(f.target);
+        if (f.kind == FixKind::Abs64) {
+            r.type = kRelAddr64;
+            if (f.at >= im.dataStart && f.at < im.dataEnd) {
+                r.offset = static_cast<std::uint32_t>(f.at - im.dataStart);
+                data.relocs.push_back(r);
+            } else if (f.at >= im.roStart && f.at < im.roEnd) {
+                r.offset = static_cast<std::uint32_t>(f.at - im.roStart);
+                rdata.relocs.push_back(r);
+            }
+        } else if (f.at < im.textEnd) {
+            r.type = kRelRel32;  // the field holds 0: the address of the next instruction is the base
+            r.offset = static_cast<std::uint32_t>(f.at);
+            text.relocs.push_back(r);
+        }
+    }
+    obj.sections.push_back(std::move(text));
+    obj.sections.push_back(std::move(rdata));
+    obj.sections.push_back(std::move(data));
+    return writeCoff(obj);
 }
 
 }  // namespace okaycodegen

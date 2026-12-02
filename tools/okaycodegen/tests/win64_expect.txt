@@ -1,0 +1,5 @@
+# What each program written by test_win64_programs must do when run on Windows x64 (UNVERIFIED: no Windows here).
+# file        exit code   stdout (bytes, \n is the byte 0x0A only)
+exit42.exe    42          (nothing)
+sum100.exe    0           5050\n
+fib20.exe     0           6765\n

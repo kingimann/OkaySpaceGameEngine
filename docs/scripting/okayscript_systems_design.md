@@ -1244,3 +1244,48 @@ checks). No code from other compilers. **IP:** none found.
 Unverified: Windows, CMake/CI, panics on any machine but this Linux x86-64 one. Not done: the multi-frame trace and
 DWARF, a jump table for `switch`, floats, `char`, `str` methods, `import` (3b), `do`-`while`, slices in structs or as
 results (stage 5).
+
+## 17. Windows x64 (stage 8 part A) report (2026-12-02)
+
+What was built, in OkayCodegen only (`tools/okaycodegen/`): the Microsoft x64 calling convention, a Windows target
+for instruction selection, COFF objects from the code generator, and PE console programs that import `kernel32.dll`.
+The hook into `okayscript build --target windows` is not done (the other agent owns `okayscript/native/`).
+
+- `x64/abi_win64.{hpp,cpp}`: `Win64CallConv`, next to `abi_sysv`. Written from Microsoft Learn's "x64 calling
+  convention" pages. Four register arguments by position (rcx, rdx, r8, r9; xmm0-3), 32 bytes of shadow space, other
+  arguments in 8-byte slots, structs of 1, 2, 4, 8 bytes in a register and any other size by pointer, a hidden result
+  pointer in rcx. `ir/abi.hpp` got three additive virtuals with System V defaults: `aggregateByReference`,
+  `aggregateResultInMemory`, `shadowBytes`.
+- `x64/select.cpp`: `selectFunction(im, f, Target::Win64)` (System V stays the default; byte output for System V is
+  unchanged). Win64 calls open the shadow space right before the call and pop it, the stack arguments and an alignment pad
+  after it; parameters 5 and up are read at `[rbp+48+8*(i-4)]`; a function that keeps a value in rsi or rdi saves it
+  (they are callee-saved on Windows, caller-saved in System V); a frame over 4 KiB touches each page.
+- `obj/coff.cpp`: `writeCoffObject(Image)`, the COFF twin of `writeElfObject`. `x64/windows_coff.cpp`: module to COFF.
+- `obj/pe.{hpp,cpp}`: `linkPe`, a thin call into okay-link's linker (`okayms::read_coff`, `okayms::link_executable`).
+  OkayCodegen has NO PE writer of its own: the DOS stub, headers, sections, import directory and call thunks are
+  okay-link's (`tools/okayms/src/link.cpp`). Nothing in `tools/okayms/` changed.
+- `x64/windows_pe.cpp`: `peExecutable(module)`: adds `entry` (calls `main`, then `ExitProcess`), and the runtime
+  functions `__okay_write` (GetStdHandle, WriteFile) and `__okay_print_i64`, written in IR; imports GetStdHandle,
+  WriteFile, ExitProcess from `kernel32.dll`; console subsystem.
+- `ir/build.hpp`: small helpers to write IR by hand (used by the runtime and the tests).
+- `build.sh` builds the Windows files into `build/obj_win` (they need okay-ms's headers and objects), not `build/obj`,
+  because okay-cc links every `build/obj/*.o`. `okayscript/native/build.sh` lists OkayCodegen sources one by one and
+  still links: `select.cpp` needs no object from `abi_win64.cpp` (the constants are in the header).
+
+Tests (`bash tools/okaycodegen/build.sh`): the old five suites (77 checks) plus `test_win64_abi` 32, `test_win64_pe` 42,
+`test_win64_programs` 10, `test_win64_exec` 23. `test_win64_exec` RUNS the Win64 machine code here: g++ on x86-64 Linux
+can call and be called with the Microsoft convention (`ms_abi`), so fib(20), five-parameter calls, a six-argument call
+out (stack alignment), rsi/rdi preservation and the three programs (exit 42, `5050`, `6765`) are run with only
+`WriteFile` replaced. The PE files themselves have been checked only for structure (and by `okay-pedump`), not run.
+
+Not done, and what the hook needs: (1) the IR does not carry argument positions, so a call or function that mixes integer
+and float arguments is refused with a reason (`im.bad`), as are variadic functions and the System V built-ins
+(setjmp, atomics, syscall); the front end must fill the positional `args`/`fpArgs` for that. (2) No `.pdata` unwind
+data: stack unwinding and C++ or structured exceptions through generated code do not work. (3) Weak symbols are written as
+ordinary ones. (4) Hooking `okayscript build --target windows`: add `abi_win64.cpp`, `windows_coff.cpp`, `obj/coff.cpp`
+to its source list, call `x64::peExecutable` (or `coffObject` and `linkPe`), compile the okayms linker files the way
+`build.sh` does, and write `std.os` on `kernel32` instead of Linux system calls. (5) A Windows CI run of the programs
+(proposed in the stage 8 report message).
+
+Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Format), the Intel SDM encodings (`test
+[rsp], rax`), the Win32 documentation of GetStdHandle, WriteFile, ExitProcess. IP: none found.

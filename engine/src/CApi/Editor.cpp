@@ -190,21 +190,11 @@ void Blend(std::uint32_t& d, std::uint32_t rgba) {
     d = o;
 }
 
-/// The world line a-b drawn into the picture where nothing nearer was drawn: `depth` is the renderer's W-buffer (1/w per
-/// pixel, larger = nearer). The line is cut at the near plane, then stepped a pixel at a time with 1/w interpolated along the
-/// screen (it is linear there), and a pixel is drawn when the line is at least as near as the mesh there (a floor at the
-/// line's own height shows it).
-void DepthLine(std::vector<std::uint32_t>& px, const std::vector<float>& depth, const sv::Frame& f, okay::Vec3 a, okay::Vec3 b, std::uint32_t rgba) {
-    okay::Vec4 ca = f.vp * okay::Vec4(a.x, a.y, a.z, 1.0f), cb = f.vp * okay::Vec4(b.x, b.y, b.z, 1.0f);
-    const float da = ca.z + ca.w, db = cb.z + cb.w;
-    if (da < 0.0f && db < 0.0f) return;
-    auto lerp = [](const okay::Vec4& p, const okay::Vec4& q, float t) { return okay::Vec4(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.z + (q.z - p.z) * t, p.w + (q.w - p.w) * t); };
-    if (da < 0.0f) ca = lerp(ca, cb, da / (da - db));
-    else if (db < 0.0f) cb = lerp(cb, ca, db / (db - da));
-    if (ca.w <= 1e-4f || cb.w <= 1e-4f) return;
-    const float x0 = (ca.x / ca.w * 0.5f + 0.5f) * (float)f.w, y0 = (0.5f - ca.y / ca.w * 0.5f) * (float)f.h;
-    const float x1 = (cb.x / cb.w * 0.5f + 0.5f) * (float)f.w, y1 = (0.5f - cb.y / cb.w * 0.5f) * (float)f.h;
-    const float iw0 = 1.0f / ca.w, iw1 = 1.0f / cb.w;
+/// A grid line drawn into the picture where nothing nearer was drawn: `depth` is the renderer's W-buffer (1/w per pixel,
+/// larger = nearer). The line is stepped a pixel at a time with 1/w interpolated along the screen (it is linear there), and a
+/// pixel is drawn when the line is at least as near as the mesh there (a floor at the grid's own height shows it).
+void DepthLine(std::vector<std::uint32_t>& px, const std::vector<float>& depth, const sv::Frame& f, const sv::GridLine& l, std::uint32_t rgba) {
+    const float x0 = l.s.x0, y0 = l.s.y0, x1 = l.s.x1, y1 = l.s.y1, iw0 = l.iw0, iw1 = l.iw1;
     const int n = std::min(8192, (int)std::ceil(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))) + 1);
     const bool haveDepth = depth.size() == (std::size_t)f.w * f.h;
     for (int i = 0; i <= n; ++i) {
@@ -398,17 +388,11 @@ const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode
         // fifth lines stronger, the X axis red and the Z axis blue
         if (!game && !okay::SceneLooks2D(s->ed.scene())) {
             const float step = s->ed.camDist > 60.0f ? 10.0f : 1.0f;
-            const int cells = 20;
-            const float cx = std::floor(s->ed.camTarget.x / step) * step, cz = std::floor(s->ed.camTarget.z / step) * step, half = step * (float)cells;
             const std::vector<float>& depth = v.renderer.Raster().depth;
-            for (int i = -cells; i <= cells; ++i) {
-                const float x = cx + step * (float)i, z = cz + step * (float)i;
-                const bool majorX = ((int)std::lround(x / step)) % 5 == 0, majorZ = ((int)std::lround(z / step)) % 5 == 0;
-                // colours as 0xAABBGGRR: the line along Z through x = 0 is the Z axis (blue), the one along X through z = 0 the X axis (red)
-                const std::uint32_t alongZ = std::fabs(x) < 1e-4f ? 0xb0f08c4eu : (majorX ? 0x50ffffffu : 0x28ffffffu);
-                const std::uint32_t alongX = std::fabs(z) < 1e-4f ? 0xb0505aebu : (majorZ ? 0x50ffffffu : 0x28ffffffu);
-                DepthLine(v.pixels, depth, f, {x, 0, cz - half}, {x, 0, cz + half}, alongZ);
-                DepthLine(v.pixels, depth, f, {cx - half, 0, z}, {cx + half, 0, z}, alongX);
+            for (const sv::GridLine& l : sv::GroundGrid(f, s->ed.camTarget, step, 20, 5)) {
+                // 0xAABBGGRR: the Z axis blue, the X axis red, every fifth line stronger
+                const std::uint32_t c = l.zAxis ? 0xb0f08c4eu : l.xAxis ? 0xb0505aebu : l.major ? 0x50ffffffu : 0x28ffffffu;
+                DepthLine(v.pixels, depth, f, l, c);
             }
         }
         // the sprites (the software renderer draws meshes only): each a flat quad in its colour, back to front, over the meshes

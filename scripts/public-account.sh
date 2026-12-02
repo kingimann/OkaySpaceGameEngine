@@ -5,3 +5,9 @@ okay_public_account() {
     [ -f "$f" ] || return 0
     sed -n -E 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$f" | head -n1
 }
+# okay_publish_url : the project a publisher writes to: SUPABASE_URL, else OKAY_DEFAULT_ACCOUNT_URL, else this file's url, without a
+#   trailing '/' (publish-supabase-downloads.sh, publish-app-build.sh).
+okay_publish_url() {
+    local u="${SUPABASE_URL:-${OKAY_DEFAULT_ACCOUNT_URL:-$(okay_public_account url)}}"
+    printf '%s' "${u%/}"
+}

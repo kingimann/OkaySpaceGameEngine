@@ -49,17 +49,14 @@ case "$PLATFORM" in ios-test|android|web) ;; *) die "--platform must be ios-test
 NAME="$(basename "$FILE")"
 [[ "$NAME" =~ ^[A-Za-z0-9._-]+\.(ipa|apk|zip)$ ]] || die "the file name '$NAME' must be letters, digits, . _ - and end in .ipa, .apk or .zip"
 case "$PLATFORM:$NAME" in ios-test:*.ipa|android:*.apk|web:*) ;; *) die "a $PLATFORM build cannot be '$NAME'" ;; esac
-if [ -n "${OKAY_UPDATE_SIGNING_SEED:-}" ]; then
-    [[ "$OKAY_UPDATE_SIGNING_SEED" =~ ^[0-9a-fA-F]{64}$ ]] || die "OKAY_UPDATE_SIGNING_SEED is not 64 hex digits"
-elif [ "${REQUIRE_SIGNED:-0}" = 1 ]; then
-    die "REQUIRE_SIGNED=1 but OKAY_UPDATE_SIGNING_SEED is not set"
-fi
-
-. scripts/public-account.sh
-SUPABASE_URL="${SUPABASE_URL:-${OKAY_DEFAULT_ACCOUNT_URL:-$(okay_public_account url)}}"
-SUPABASE_URL="${SUPABASE_URL%/}"
-[[ "$SUPABASE_URL" =~ ^https://[a-z0-9]+\.supabase\.co$ ]] || die "SUPABASE_URL must be https://<project>.supabase.co"
 . scripts/storage-bucket.sh
+seed_problem="$(okay_signing_seed_problem)"
+[ -z "$seed_problem" ] || die "$seed_problem"
+
+# Our project: SUPABASE_URL, else OKAY_DEFAULT_ACCOUNT_URL, else config/public-account.json (http only for a test server on this machine).
+. scripts/public-account.sh
+SUPABASE_URL="$(okay_publish_url)"
+[[ "$SUPABASE_URL" =~ ^(https://[a-z0-9]+\.supabase\.co|http://127\.0\.0\.1:[0-9]+)$ ]] || die "SUPABASE_URL must be https://<project>.supabase.co"
 BUCKET=releases
 API="$SUPABASE_URL/storage/v1"
 PUBLIC="$API/object/public/$BUCKET"
@@ -79,20 +76,8 @@ assert_app() {   # nothing outside app/ is ever written
 }
 
 T="$(mktemp -d)"; RESP="$T/resp"; trap 'rm -rf "$T"' EXIT
-# get_public <path> <out>: 0 = read, 4 = not there, 1 = could not be read (3 tries). (Supabase answers a missing object with 400 "not_found" or 404.)
-get_public() {
-    local code i
-    for i in 1 2 3; do
-        code="$(curl -sS -o "$2" -w '%{http_code}' --max-time 120 -H 'Cache-Control: no-cache' "$PUBLIC/$1?nocache=$(date +%s)$RANDOM" 2>/dev/null || true)"
-        case "$code" in
-            200) return 0 ;;
-            404) return 4 ;;
-            400) if grep -qiE 'not.?found|does not exist' "$2" 2>/dev/null; then return 4; fi ;;
-        esac
-        [ "$i" = 3 ] || sleep 2
-    done
-    return 1
-}
+# get_public <path> <out>: 0 = read, 4 = not there, 1 = could not be read (storage-bucket.sh okay_get_public)
+get_public() { okay_get_public "$PUBLIC" "$1" "$2"; }
 
 # The list as it is now, and the new one (every refusal happens here, before anything is written).
 set +e; get_public app/versions.json "$T/old.json"; rc=$?; set -e
@@ -116,10 +101,8 @@ KEY="${SUPABASE_SERVICE_KEY:-}"
 AUTH=(-H "Authorization: Bearer $KEY" -H "apikey: $KEY")
 upload() {   # upload <file> <path> <content-type> <cache seconds> <replace: 1 = may replace, 0 = must be new>
     assert_app "$2"
-    local up=() code
-    [ "$5" = 1 ] && up=(-H "x-upsert: true")
-    code="$(curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$API/object/$BUCKET/$2" "${AUTH[@]}" \
-        ${up[@]+"${up[@]}"} -H "Content-Type: $3" -H "cache-control: max-age=$4" --data-binary @"$1" || echo 000)"
+    local code
+    code="$(okay_storage_post "$API" "$BUCKET" "$2" "$1" "$3" "$4" "$5" "$RESP")"
     [ "$code" != 000 ] || die "upload of $2 failed (the server could not be reached)"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(head -c 400 "$RESP")"
     echo "  uploaded $2"

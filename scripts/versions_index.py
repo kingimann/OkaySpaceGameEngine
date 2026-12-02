@@ -207,7 +207,8 @@ def merge(existing, version, channel, files, date, bucket_versions, latest, lts,
 
 
 APP_PLATFORMS = ("ios-test", "android", "web")
-_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+/storage/v1/object/public/[A-Za-z0-9._/-]+$")
+# a public file of our own storage (plain http only for a test server on this machine)
+_URL_RE = re.compile(r"^(https://[A-Za-z0-9.-]+|http://127\.0\.0\.1:[0-9]+)/storage/v1/object/public/[A-Za-z0-9._/-]+$")
 MAX_NOTES = 4000
 
 

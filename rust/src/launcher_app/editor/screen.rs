@@ -892,16 +892,11 @@ impl App {
             k.para_at(f, cx + pad, ty, tip.line, text::BODY, l.dim, tw, false);
             ty += lh + 20.0;
             // the dots: which card of how many
+            let mut dx = cx + pad;
             for d in 0..TIPS.len() {
-                let on = d == i;
-                f.fill_rect(
-                    cx + pad + d as f32 * 16.0,
-                    ty,
-                    if on { 20.0 } else { 8.0 },
-                    8.0,
-                    if on { l.accent } else { l.faint },
-                    radius::PILL,
-                );
+                let dw = if d == i { 20.0 } else { 8.0 };
+                f.fill_rect(dx, ty, dw, 8.0, if d == i { l.accent } else { l.faint }, radius::PILL);
+                dx += dw + 6.0;
             }
             ty += 22.0;
             let bw = split(tw, 2);

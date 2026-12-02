@@ -60,7 +60,7 @@ pub enum Preview {
 
 /// The picture for an Add item from its id ("cube", "mesh:Torus", "light:spot") and label.
 pub fn pic_of(id: &str, label: &str, template: bool) -> Pic {
-    if template {
+    if template || id.starts_with("player") || id.starts_with("character") {
         return Pic::Person;
     }
     let s = format!("{} {}", id, label).to_ascii_lowercase();
@@ -639,6 +639,7 @@ mod tests {
         assert_eq!(pic_of("empty", "Empty", false), Pic::Empty);
         assert_eq!(pic_of("plane", "Plane", false), Pic::Plane);
         assert_eq!(pic_of("Assets/Hero.okayprefab", "Hero", true), Pic::Person);
+        assert_eq!(pic_of("player:controller", "Player Controller", false), Pic::Person);
         assert_eq!(pic_of("mesh:Whatever", "Whatever", false), Pic::Cube);
     }
 

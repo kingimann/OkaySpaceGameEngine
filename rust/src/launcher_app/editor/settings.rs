@@ -206,10 +206,7 @@ impl App {
                         k.label(f, &prop.schema.label);
                         let (x, y) = f.cursor();
                         // the value is the option's name, or its number when the type has no names for its values
-                        let now = match raw.parse::<usize>() {
-                            Ok(n) if n < options.len() && !options.contains(raw) => options[n].clone(),
-                            _ => raw.clone(),
-                        };
+                        let now = fields::choice_now(options, raw);
                         let hit = k.hit(f, &format!("##ch{}", key), x, y, k.col, 46.0);
                         f.fill_rect(x, y, k.col, 46.0, if hit.held { l.fill_pressed } else { l.fill }, radius::MEDIUM);
                         k.strong(f, x + 14.0, y + 13.0, &fields::words(&now), l.text, text::BODY);

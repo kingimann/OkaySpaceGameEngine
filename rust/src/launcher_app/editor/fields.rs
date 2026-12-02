@@ -238,6 +238,14 @@ pub fn numbers_json(kind: &Kind, v: &[f64]) -> String {
     format!("{{{}}}", body.join(","))
 }
 
+/// A choice property's value as one of its names: the name itself, or the name at its number when the type gives numbers.
+pub fn choice_now(options: &[String], raw: &str) -> String {
+    match raw.parse::<usize>() {
+        Ok(n) if n < options.len() && !options.iter().any(|o| o == raw) => options[n].clone(),
+        _ => raw.to_string(),
+    }
+}
+
 /// How a number in the simple Object Settings changes: the + and − buttons move it one `step`, a finger dragged sideways
 /// across it moves it `per_point` for each point (rounded to `fine`), and it never goes under `min`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -343,6 +351,14 @@ pub fn swatch_of(c: [f64; 4]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_by_name_or_number() {
+        let o: Vec<String> = ["Directional", "Point", "Spot"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(choice_now(&o, "1"), "Point");
+        assert_eq!(choice_now(&o, "Spot"), "Spot");
+        assert_eq!(choice_now(&o, "7"), "7");
+    }
 
     #[test]
     fn steppers_land_on_round_numbers() {

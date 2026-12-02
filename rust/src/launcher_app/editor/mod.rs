@@ -887,7 +887,7 @@ impl EditorView {
                                         path: arg.to_string(),
                                         label: p.schema.label.clone(),
                                         options: opts.clone(),
-                                        now: now.clone(),
+                                        now: fields::choice_now(opts, now),
                                     })
                                 }
                                 _ => None,

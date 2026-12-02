@@ -51,6 +51,41 @@ pub fn sign_in(a: &mut okay::Account) {
     assert_eq!(form.submit(a), &okay::launcher_app::forms::SignInState::Done);
 }
 
+/// Now in unix seconds.
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// Unix seconds as the server writes them ("2026-12-01T10:00:00Z"): whole years, then whole months, then the day.
+pub fn iso(t: i64) -> String {
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let (mut days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
+    let mut y = 1970;
+    while days >= if leap(y) { 366 } else { 365 } {
+        days -= if leap(y) { 366 } else { 365 };
+        y += 1;
+    }
+    let lengths = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut m = 0;
+    while days >= lengths[m] {
+        days -= lengths[m];
+        m += 1;
+    }
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m + 1, days + 1, secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+/// The fake server's answer to maya's sign-in (her token, a refresh token, her username).
+pub fn signed_in_answer() -> (i32, String) {
+    (200, format!(r#"{{"access_token":"{}","refresh_token":"r1","user":{{"user_metadata":{{"username":"maya"}}}}}}"#, TOKEN))
+}
+
+/// A number value in a request's JSON body.
+pub fn number(body: &str, key: &str) -> Option<i64> {
+    let k = format!("\"{}\":", key);
+    let at = body.find(&k)? + k.len();
+    body[at..].split([',', '}']).next()?.trim().parse().ok()
+}
+
 /// The requests in `log` with this method whose address holds `part`.
 pub fn sent(log: &[okay::HttpRequest], method: &str, part: &str) -> Vec<okay::HttpRequest> {
     log.iter().filter(|r| r.method == method && r.url.contains(part)).cloned().collect()
@@ -74,6 +109,19 @@ pub fn phone_shot(
     frames: u32,
     extra: &[&str],
 ) {
+    phone_shot_paced(account, data, config, shot, frames, extra, 0);
+}
+
+/// [`phone_shot`] with a real pause of `pause_ms` after each frame (for answers that come back in real time: server pings).
+pub fn phone_shot_paced(
+    account: okay::Account,
+    data: &std::path::Path,
+    config: &std::path::Path,
+    shot: &std::path::Path,
+    frames: u32,
+    extra: &[&str],
+    pause_ms: u64,
+) {
     let frames = frames.to_string();
     let mut args: Vec<String> = [
         "--data",
@@ -96,7 +144,11 @@ pub fn phone_shot(
     .collect();
     args.extend(extra.iter().map(|s| s.to_string()));
     let mut r = okay::launcher_app::start_with_account(args, account).expect("start").expect("a window");
-    while r.frame() {}
+    while r.frame() {
+        if pause_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+    }
     assert_eq!(r.code, 0);
     assert!(shot.exists(), "{}", shot.display());
 }

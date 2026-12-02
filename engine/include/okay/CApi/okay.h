@@ -365,7 +365,13 @@ float okay_ui_font_size(void);            /* the body text's size */
 #define OKAY_UI_ICON_MENU 40     /* three lines (the side menu) */
 #define OKAY_UI_ICON_EYE 41      /* an eye (show a password) */
 #define OKAY_UI_ICON_EYE_OFF 42  /* an eye struck through (hide it) */
-#define OKAY_UI_ICON_COUNT 43
+#define OKAY_UI_ICON_ARROW_DOWN 43 /* an arrow pointing down (a down vote) */
+#define OKAY_UI_ICON_STAR 44     /* a star outline (a favourite) */
+#define OKAY_UI_ICON_PIN 45      /* a push pin (pinned) */
+#define OKAY_UI_ICON_LOCK 46     /* a padlock (locked) */
+#define OKAY_UI_ICON_LINK 47     /* two chain links (copy a link) */
+#define OKAY_UI_ICON_SHARE 48    /* an arrow rising out of a box (share) */
+#define OKAY_UI_ICON_COUNT 49
 void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
@@ -443,6 +449,8 @@ int okay_ui_open_url(const char* url);
  * person cancelled); *ready 0 while none came. */
 int okay_ui_pick_photo(void);
 const char* okay_ui_picked_photo(int* ready);
+/* The system's share sheet with `text` (okay::mobile::ShareText): 1 when it was shown, 0 when the platform has none. */
+int okay_ui_share_text(const char* text, const char* subject);
 /* The OkaySpace app icon (icon 1: the ringed planet, square and opaque, width == height, up to 4096; the window icon's drawing,
  * shared/AppIcon.hpp AppIconRgba) or the launch screen (icon 0: the app's page colour with the icon centred, up to 8192) as a
  * width x height PNG, for the iOS and Android packers. OKAY_OK or an error. */
@@ -967,7 +975,9 @@ int okay_account_block(okay_account* a, const char* account_id, const char* name
 int okay_account_unblock(okay_account* a, const char* account_id);
 int okay_account_is_blocked(okay_account* a, const char* account_id);
 
-/* Forums: the sections (the first is the general board, id 0), each section's threads, a thread's replies. */
+/* Forums (engine/src/CApi/Forums.cpp, okay::Forums): the sections (the first is the general board, id 0), each section's
+ * threads, a thread's replies, votes (forum_votes), joining a section, editing and removing your own posts, and the
+ * moderators' pin, lock and remove (docs/sql/forum_sections.sql: a section's moderators and admin, and staff). */
 typedef struct okay_forum_section_info {
     int64_t id;
     const char* name;
@@ -975,8 +985,13 @@ typedef struct okay_forum_section_info {
     int64_t threads;
     int64_t members;
     int joined;
-    int banned; /* I may not post here */
+    int banned;       /* I may not post here */
+    int role;         /* OKAY_FORUM_ROLE_*: what I am in it */
+    int can_moderate; /* I may pin, lock and remove posts here (its moderators, its admin, staff) */
+    int64_t latest;   /* the newest post or reply in it (unix seconds; 0 = none) */
+    int color;        /* the section's colour number (0..31, forum_sections.color) */
 } okay_forum_section_info;
+enum { OKAY_FORUM_ROLE_NONE = 0, OKAY_FORUM_ROLE_MEMBER = 1, OKAY_FORUM_ROLE_MODERATOR = 2, OKAY_FORUM_ROLE_ADMIN = 3 };
 typedef struct okay_forum_thread_info {
     int64_t id;
     int64_t section;
@@ -986,28 +1001,61 @@ typedef struct okay_forum_thread_info {
     int64_t when;
     int replies;
     int pinned;
-    int locked; /* no new replies */
+    int locked;          /* no new replies */
+    const char* author_id; /* the author's account id ("" when the server did not say) */
+    int64_t score;       /* up votes minus down votes */
+    int my_vote;         /* -1, 0 or 1 */
+    int64_t latest;      /* the newest reply, or the post itself when it has none (unix seconds) */
+    int mine;            /* I wrote it (I may edit and remove it) */
+    int edited;          /* its author changed it (docs/sql/forum_edits.sql) */
+    int can_moderate;    /* I may pin, lock and remove it */
 } okay_forum_thread_info;
 typedef struct okay_forum_post_info {
     int64_t id;
     const char* author;
     const char* body;
     int64_t when;
+    const char* author_id;
+    int64_t score;
+    int my_vote;
+    int mine;
+    int edited;
+    int can_remove;      /* mine, or I moderate its section */
 } okay_forum_post_info;
-int okay_account_forums_refresh(okay_account* a); /* the sections and every thread */
+int okay_account_forums_refresh(okay_account* a); /* the sections, every thread, the votes and reply counts */
 int okay_account_forum_section_count(okay_account* a);
 int okay_account_forum_section(okay_account* a, int index, okay_forum_section_info* out);
-/* Pick a section's threads (pinned first, then the newest); returns how many, for okay_account_forum_thread. */
+/* Pick a section's threads (pinned first, then the newest; OKAY_FORUM_ALL_SECTIONS = every section's); returns how many,
+ * for okay_account_forum_thread. */
+#define OKAY_FORUM_ALL_SECTIONS (-1)
 int okay_account_forum_threads_in(okay_account* a, int64_t section);
 int okay_account_forum_thread(okay_account* a, int index, okay_forum_thread_info* out);
+/* One thread by id as the last refresh read it (its score and vote kept up to date by okay_account_forum_vote). */
+int okay_account_forum_thread_get(okay_account* a, int64_t thread, okay_forum_thread_info* out);
 int okay_account_forum_posts_refresh(okay_account* a, int64_t thread);
 int okay_account_forum_post_count(okay_account* a);
 int okay_account_forum_post(okay_account* a, int index, okay_forum_post_info* out);
 int okay_account_forum_start_thread(okay_account* a, int64_t section, const char* title, const char* body);
 int okay_account_forum_reply(okay_account* a, int64_t thread, const char* body);
+/* Vote on a thread (post = 0) or on one of the open thread's replies: value 1 up, -1 down, 0 takes my vote back
+ * (okay::Forums::Vote). The score and my vote change here when the server took it. */
+int okay_account_forum_vote(okay_account* a, int64_t thread, int64_t post, int value);
+/* Join (1) or leave (0) a section (okay::Forums::Join / Leave). */
+int okay_account_forum_join(okay_account* a, int64_t section, int join);
+/* Change my post's title and text, or my reply's text. OKAY_ERR_REFUSED with the reason in words when the server did not
+ * let it change (a server without docs/sql/forum_edits.sql, or not mine). */
+int okay_account_forum_edit_thread(okay_account* a, int64_t thread, const char* title, const char* body);
+int okay_account_forum_edit_post(okay_account* a, int64_t post, const char* body);
+/* Remove a thread or a reply: mine, or as a moderator. OKAY_ERR_REFUSED when the server removed nothing. */
+int okay_account_forum_remove_thread(okay_account* a, int64_t thread);
+int okay_account_forum_remove_post(okay_account* a, int64_t post);
+/* Moderators: pin (on top of the section) or lock (no new replies) a thread, or undo it. OKAY_ERR_REFUSED when not allowed. */
+int okay_account_forum_pin(okay_account* a, int64_t thread, int on);
+int okay_account_forum_lock(okay_account* a, int64_t thread, int on);
 
-/* Game servers: the public listing (servers heartbeated in the last few minutes, busiest first) for one game (NULL or "" =
- * every game). Join one with okay_launcher_join and its join_link. */
+/* Game servers (engine/src/CApi/Servers.cpp): the public listing (servers heartbeated in the last few minutes, busiest first)
+ * for one game (NULL or "" = every game), then the favourites and servers played before that are not listed now (the
+ * launcher's servers.cfg, shared/SavedServers.hpp). Join one with okay_launcher_join and its join_link. */
 typedef struct okay_game_server_info {
     const char* name;
     const char* game;
@@ -1020,10 +1068,38 @@ typedef struct okay_game_server_info {
     int max_players;
     int password; /* it asks for a password */
     int dedicated;
+    int ping_ms;           /* the round trip of the last ping (-1 = none yet) */
+    int ping_state;        /* OKAY_PING_* */
+    int favorite;          /* in my favourites (servers.cfg) */
+    int64_t last_played;   /* when I last joined it from here or the launcher (unix seconds; 0 = never) */
+    int listed;            /* 1 = in the public listing now; 0 = saved only (a favourite or played before) */
+    int auth;              /* only signed-in OkaySpace accounts may join (its answer to the ping says) */
 } okay_game_server_info;
+enum { OKAY_PING_NONE = 0, OKAY_PING_WAITING = 1, OKAY_PING_ANSWERED = 2, OKAY_PING_NO_ANSWER = 3 };
 int okay_account_servers_refresh(okay_account* a, const char* game);
 int okay_account_server_count(okay_account* a);
 int okay_account_server(okay_account* a, int index, okay_game_server_info* out);
+/* Ping every server in the list over UDP (okay::ServerQueryRound, the launcher's server query: a round trip and the server's
+ * own name, map and player count). It never waits: call okay_account_servers_ping_poll once a frame; it returns 1 while
+ * answers are still awaited (about 1.5 seconds at most), 0 when done. OKAY_ERR_REFUSED in the browser (no UDP there). */
+int okay_account_servers_ping(okay_account* a);
+int okay_account_servers_ping_poll(okay_account* a);
+/* Add a server to my favourites (on = 1) or take it off; servers.cfg, the launcher's list too. */
+int okay_account_server_favorite(okay_account* a, int index, int on);
+/* Put a server at the top of the servers played before (call it when joining). */
+int okay_account_server_remember(okay_account* a, int index);
+/* Who is playing on a server (okay::PlayerQueryRound): start it, then okay_account_server_players_poll once a frame (1 while
+ * waiting); okay_account_server_players_state says OKAY_PING_ANSWERED once the list is there. */
+typedef struct okay_server_player_info {
+    const char* name;
+    int score;
+    float seconds; /* how long they have played this session */
+} okay_server_player_info;
+int okay_account_server_players(okay_account* a, int index);
+int okay_account_server_players_poll(okay_account* a);
+int okay_account_server_players_state(okay_account* a);
+int okay_account_server_player_count(okay_account* a);
+int okay_account_server_player(okay_account* a, int index, okay_server_player_info* out);
 
 /* ---- the Marketplace and the Community showcase (engine/src/CApi/Marketplace.cpp) ------------------------------------ */
 

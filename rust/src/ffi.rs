@@ -233,7 +233,20 @@ pub struct okay_forum_section_info {
     pub members: i64,
     pub joined: c_int,
     pub banned: c_int,
+    pub role: c_int,
+    pub can_moderate: c_int,
+    pub latest: i64,
+    pub color: c_int,
 }
+
+/// okay_forum_section_info::role
+pub const OKAY_FORUM_ROLE_MODERATOR: c_int = 2;
+/// okay_account_forum_threads_in: every section's threads.
+pub const OKAY_FORUM_ALL_SECTIONS: i64 = -1;
+/// okay_game_server_info::ping_state
+pub const OKAY_PING_WAITING: c_int = 1;
+pub const OKAY_PING_ANSWERED: c_int = 2;
+pub const OKAY_PING_NO_ANSWER: c_int = 3;
 
 #[repr(C)]
 pub struct okay_forum_thread_info {
@@ -246,6 +259,13 @@ pub struct okay_forum_thread_info {
     pub replies: c_int,
     pub pinned: c_int,
     pub locked: c_int,
+    pub author_id: *const c_char,
+    pub score: i64,
+    pub my_vote: c_int,
+    pub latest: i64,
+    pub mine: c_int,
+    pub edited: c_int,
+    pub can_moderate: c_int,
 }
 
 #[repr(C)]
@@ -254,6 +274,19 @@ pub struct okay_forum_post_info {
     pub author: *const c_char,
     pub body: *const c_char,
     pub when: i64,
+    pub author_id: *const c_char,
+    pub score: i64,
+    pub my_vote: c_int,
+    pub mine: c_int,
+    pub edited: c_int,
+    pub can_remove: c_int,
+}
+
+#[repr(C)]
+pub struct okay_server_player_info {
+    pub name: *const c_char,
+    pub score: c_int,
+    pub seconds: c_float,
 }
 
 #[repr(C)]
@@ -269,6 +302,12 @@ pub struct okay_game_server_info {
     pub max_players: c_int,
     pub password: c_int,
     pub dedicated: c_int,
+    pub ping_ms: c_int,
+    pub ping_state: c_int,
+    pub favorite: c_int,
+    pub last_played: i64,
+    pub listed: c_int,
+    pub auth: c_int,
 }
 
 #[repr(C)]
@@ -459,6 +498,7 @@ extern "C" {
     pub fn okay_ui_emoji(key: *const c_char, cx: f32, cy: f32, size: f32);
     pub fn okay_ui_copy_text(text: *const c_char);
     pub fn okay_ui_open_url(url: *const c_char) -> c_int;
+    pub fn okay_ui_share_text(text: *const c_char, subject: *const c_char) -> c_int;
     pub fn okay_ui_pick_photo() -> c_int;
     pub fn okay_ui_picked_photo(ready: *mut c_int) -> *const c_char;
     pub fn okay_ui_write_app_icon_png(path: *const c_char, width: c_int, height: c_int, icon: c_int) -> c_int;
@@ -591,9 +631,27 @@ extern "C" {
     pub fn okay_account_forum_post(a: *mut okay_account, index: c_int, out: *mut okay_forum_post_info) -> c_int;
     pub fn okay_account_forum_start_thread(a: *mut okay_account, section: i64, title: *const c_char, body: *const c_char) -> c_int;
     pub fn okay_account_forum_reply(a: *mut okay_account, thread: i64, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_thread_get(a: *mut okay_account, thread: i64, out: *mut okay_forum_thread_info) -> c_int;
+    pub fn okay_account_forum_vote(a: *mut okay_account, thread: i64, post: i64, value: c_int) -> c_int;
+    pub fn okay_account_forum_join(a: *mut okay_account, section: i64, join: c_int) -> c_int;
+    pub fn okay_account_forum_edit_thread(a: *mut okay_account, thread: i64, title: *const c_char, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_edit_post(a: *mut okay_account, post: i64, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_remove_thread(a: *mut okay_account, thread: i64) -> c_int;
+    pub fn okay_account_forum_remove_post(a: *mut okay_account, post: i64) -> c_int;
+    pub fn okay_account_forum_pin(a: *mut okay_account, thread: i64, on: c_int) -> c_int;
+    pub fn okay_account_forum_lock(a: *mut okay_account, thread: i64, on: c_int) -> c_int;
     pub fn okay_account_servers_refresh(a: *mut okay_account, game: *const c_char) -> c_int;
     pub fn okay_account_server_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_server(a: *mut okay_account, index: c_int, out: *mut okay_game_server_info) -> c_int;
+    pub fn okay_account_servers_ping(a: *mut okay_account) -> c_int;
+    pub fn okay_account_servers_ping_poll(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_favorite(a: *mut okay_account, index: c_int, on: c_int) -> c_int;
+    pub fn okay_account_server_remember(a: *mut okay_account, index: c_int) -> c_int;
+    pub fn okay_account_server_players(a: *mut okay_account, index: c_int) -> c_int;
+    pub fn okay_account_server_players_poll(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_players_state(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_player_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_player(a: *mut okay_account, index: c_int, out: *mut okay_server_player_info) -> c_int;
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
 }
 

@@ -9,6 +9,7 @@
 #include "okay/Platform/Friends.hpp"
 #include "okay/Platform/Forums.hpp"
 #include "okay/Platform/Profiles.hpp"   // Profile.cpp: public profiles
+#include "okay/Net/ServerQuery.hpp"      // pinging the game servers without blocking (Servers.cpp)
 
 #include <filesystem>
 #include <map>
@@ -44,11 +45,19 @@ struct MemberRow { std::string id, name; int owner = 0, me = 0; long long lastRe
 /// A message saved on this device (chat_starred_<account>.cfg).
 struct StarRow { std::string key, chat, sender, body; long long id = 0, when = 0; };
 /// A forum section (0 = the general board: threads posted in no section).
-struct SectionRow { long long id = 0, threads = 0, members = 0; std::string name, description; int joined = 0, banned = 0; };
-/// A game server from the server browser's listing (okay::Matchmaking::BrowseWith).
+struct SectionRow {
+    long long id = 0, threads = 0, members = 0, latest = 0;
+    std::string name, description;
+    int joined = 0, banned = 0, role = 0, canModerate = 0, color = 0;
+};
+/// A game server from the server browser's listing (okay::Matchmaking::BrowseWith), or one saved in servers.cfg (a favourite
+/// or a server played before) that is not listed now (listed = 0).
 struct ServerRow {
     std::string name, game, map, region, address, link, host;
-    int players = 0, maxPlayers = 0, password = 0, dedicated = 0;
+    int players = 0, maxPlayers = 0, password = 0, dedicated = 0, auth = 0;
+    int listed = 1, favorite = 0;
+    long long lastPlayed = 0;
+    int pingMs = -1, pingState = 0;   // pingState: OKAY_PING_* (okay.h)
 };
 
 /// The achievement ids pinned to my profile's showcase, as the last read of my own profile had them (Profile.cpp keeps it;
@@ -102,6 +111,14 @@ struct okay_account {
     std::vector<okay::ForumPost> forumPosts;
     std::vector<okay::capi::ServerRow> servers;
     std::shared_ptr<okay::capi::MarketState> market;     // Marketplace.cpp: the listings, the picked ones, the reviews
+    // ---- Forums.cpp and Servers.cpp ----
+    bool forumStaff = false;                             // staff moderate every section and the general board
+    std::unique_ptr<okay::ServerQueryRound> ping;        // the servers being pinged (okay_account_servers_ping)
+    std::vector<std::size_t> pingRows;                   // which server each of its targets is
+    std::unique_ptr<okay::PlayerQueryRound> playersAsk;  // who is playing on one server (okay_account_server_players)
+    std::string playersOf;                               // that server's address
+    int playersState = 0;                                // OKAY_PING_* for that question
+    std::vector<okay::ServerPlayer> serverPlayers;
 
     std::filesystem::path SessionFile() const { return config / "session.txt"; }
     std::filesystem::path FeedFile() const { return dir / "notifications.cfg"; }
@@ -142,7 +159,18 @@ struct okay_account {
         chatHasOlder = false; peerTyping = 0; peerRead = peerSeenAt = 0; members.clear(); stars.clear();
         sections.clear(); forumThreads.clear(); threadView.clear(); openThread = 0; forumPosts.clear();
         servers.clear();
+        forumStaff = false;
+        ping.reset(); pingRows.clear(); playersAsk.reset(); playersOf.clear(); playersState = 0; serverPlayers.clear();
         person = okay::ProfileBundle(); personTarget.clear();
         blockedView.clear();
     }
 };
+
+namespace okay::capi {
+/// My account id (okay::Messages::MyUserId: looked up by username once per sign-in). Social.cpp.
+const std::string& MyId(okay_account* a);
+/// The people I blocked (okay::BlockList::Fetch), read once per sign-in and kept up to date by block and unblock. Social.cpp.
+void ReadBlocks(okay_account* a);
+/// A name (a forum author, a group sender) belongs to someone I blocked. Social.cpp.
+bool BlockedName(const okay_account* a, const std::string& name);
+}  // namespace okay::capi

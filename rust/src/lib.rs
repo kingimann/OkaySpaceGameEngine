@@ -12,15 +12,18 @@ pub mod ffi;
 
 mod account;
 mod engine;
+mod forums;
 mod launcher;
 pub mod launcher_app;
 mod market;
 mod profile;
+mod servers;
 mod social;
 mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
 pub use engine::{json_string, Answer, Engine};
+pub use forums::{ForumPost, ForumSection, ForumThread};
 pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use market::{market_kinds, Creator, MarketItem, MarketKind, Review, MARKET_SORTS, SHOWCASE_VIEWS};
 pub use profile::{
@@ -28,9 +31,9 @@ pub use profile::{
     profile_colors, request_notification_permission, set_appearance, unlock_achievement, Activity, Appearance, Blocked, MyAchievements,
     Permission, Person, Playtime, Privacy, Reach, UnlockedAchievement,
 };
+pub use servers::{GameServer, Ping, ServerPlayer};
 pub use social::{
-    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, Member, MessageKind,
-    Receipt, ReportKind, Starred, REACTIONS,
+    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, Member, MessageKind, Receipt, ReportKind, Starred, REACTIONS,
 };
 pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Picture, Rgba, TextBox, TouchPull, Ui};
 

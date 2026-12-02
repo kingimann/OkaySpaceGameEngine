@@ -3051,6 +3051,9 @@ if(UNIX)
     # docs/sql/public_names.sql (server-filled public names, never an email) on a LOCAL Postgres, same opt-in as above.
     add_test(NAME public_names_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_public_names_sql.sh)
     set_tests_properties(public_names_sql PROPERTIES SKIP_RETURN_CODE 77)
+    # docs/sql/forum_edits.sql (authors edit their own forum posts and replies) on a LOCAL Postgres, same opt-in as above.
+    add_test(NAME forum_edits_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_forum_edits_sql.sh)
+    set_tests_properties(forum_edits_sql PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME reactions_sql_static COMMAND ${OKAY_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_reactions_sql_static.py)
     # docs/sql/reactions_privacy.sql (SEC1 item 4) on a LOCAL Postgres, same opt-in as above.
     add_test(NAME reactions_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_reactions_sql.sh)

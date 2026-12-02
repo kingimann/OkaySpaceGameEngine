@@ -4,33 +4,14 @@
 //! post, the server list and its search, a report and a block (the blocked person's messages, posts and servers leave every
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
-use common::{field, turn, LEE, ME, SAM, TROLL};
-use okay::launcher_app::forms::{server_line, server_matches, ChatFilter, Chats, Forums, Servers};
-use okay::{ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
+use common::{field, iso, now, turn, LEE, ME, SAM, TOKEN, TROLL};
+use okay::launcher_app::forms::{ChatFilter, Chats};
+use okay::launcher_app::forums::Forums;
+use okay::launcher_app::servers::{server_line, server_matches, Servers};
+use okay::{Account, ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
+use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
-
-/// Unix seconds as the server writes them ("2026-12-01T10:00:00Z"): whole years, then whole months, then the day.
-fn iso(t: i64) -> String {
-    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let (mut days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
-    let mut y = 1970;
-    while days >= if leap(y) { 366 } else { 365 } {
-        days -= if leap(y) { 366 } else { 365 };
-        y += 1;
-    }
-    let lengths = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut m = 0;
-    while days >= lengths[m] {
-        days -= lengths[m];
-        m += 1;
-    }
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m + 1, days + 1, secs / 3600, secs % 3600 / 60, secs % 60)
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
-}
 
 /// A forum thread: (id, section, title, author, body, when, pinned, locked).
 type ThreadRow = (i64, i64, String, String, String, i64, bool, bool);
@@ -642,7 +623,7 @@ fn servers_list_and_search() {
     let fx = fixture("servers");
     let mut a = fx.signed_in();
     let mut sv = Servers::default();
-    sv.refresh(&mut a);
+    sv.refresh(&mut a, 0.0);
     assert_eq!(sv.list.len(), 3); // the blocked host's server is not there
     assert!(sv.list.iter().all(|s| s.join_link.starts_with("okay://join?game=")));
     sv.search.set("star");
@@ -653,34 +634,6 @@ fn servers_list_and_search() {
     assert_eq!(sv.shown().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Builders only"]);
     sv.search.set("");
     assert_eq!(sv.shown().len(), 3);
-}
-
-#[test]
-fn server_lines() {
-    let mut s = GameServer {
-        name: "A".into(),
-        game: "Star Arena".into(),
-        map: "Desert".into(),
-        region: "EU".into(),
-        address: "1.2.3.4:5".into(),
-        join_link: String::new(),
-        host_id: String::new(),
-        players: 3,
-        max_players: 8,
-        password: false,
-        dedicated: false,
-    };
-    assert_eq!(server_line(&s), "3 of 8 players \u{b7} Desert \u{b7} EU");
-    s.players = 8;
-    s.password = true;
-    s.map.clear();
-    assert_eq!(server_line(&s), "Full (8 of 8) \u{b7} EU \u{b7} Password");
-    s.max_players = 0;
-    s.players = 1;
-    s.region.clear();
-    s.password = false;
-    assert_eq!(server_line(&s), "1 player");
-    assert!(server_matches(&s, "") && server_matches(&s, "ARENA") && !server_matches(&s, "kart"));
 }
 
 /// The app at iPhone size (390 x 844 points, a notch and a home bar) with the sample data above, into OKAY_SHOT_DIR (never the

@@ -22,6 +22,12 @@ namespace native {
 //   OS2018 a struct contains itself                       OS2019 not assignable
 //   C interop (section 21): OS2040 `extern`/`export` used wrongly (not "C", not a function, a body on an extern)
 //   OS2041 a type that cannot cross the C boundary        OS2042 a C symbol name defined twice
+//   Stages 4 and 5 (section 22): OS2045 Cleanup called by hand    OS2046 Init/Cleanup of the wrong shape
+//   OS2048 `ref`/`own` missing or wrong   OS2049 a value lent to change used again in the call   OS2050 `match` misses
+//   cases   OS2051 an arm never reached   OS2052 a pattern that does not fit   OS2053 type arguments not worked out
+//   OS2054 not valid as zeros   OS2055 `this` misused   OS2056 type argument count   OS2057 move out of a lent value
+//   OS2058 move out of a field, element or `ref` result   OS2059 use after move, move in a loop
+//   OS2060 a module variable that needs cleanup   OS2061 a `ref` result not inside a parameter
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

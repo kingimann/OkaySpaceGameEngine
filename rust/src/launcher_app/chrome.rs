@@ -214,6 +214,11 @@ impl App {
             f.panel("##page", dx, 0.0, w, page_h, false, |f| {
                 let col = w - 2.0 * MARGIN;
                 self.k.col = col;
+                if self.editor_takes_page() {
+                    // the touch editor fills the page (editor/screen.rs)
+                    self.editor_screen(f, dx, 0.0, w, page_h, top);
+                    return;
+                }
                 let head = self.header(f, dx + MARGIN, top, col);
                 // the scrolling column (its own inner margin taken back, 8 points on the right for the slim scroll bar)
                 let pad = self.child_pad;
@@ -239,6 +244,10 @@ impl App {
             let col = (w - side - 2.0 * 32.0).min(760.0);
             f.panel("##page", side + dx, 0.0, w - side, h, false, |f| {
                 self.k.col = col;
+                if self.editor_takes_page() {
+                    self.editor_screen(f, side + dx, 0.0, w - side, h, 8.0);
+                    return;
+                }
                 let x = side + dx + 32.0;
                 let head = self.header(f, x, 24.0, col);
                 let pad = self.child_pad;
@@ -633,7 +642,7 @@ pub fn section_icon(s: Section) -> Icon {
 pub fn sheet_title(s: Sheet) -> &'static str {
     match s {
         Sheet::SignIn => "Sign in",
-        Sheet::NewScene => "Start something new",
+        Sheet::NewScene => "New project",
         Sheet::AddObject => "Add an object",
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",

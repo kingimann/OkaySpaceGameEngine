@@ -397,7 +397,7 @@ inline std::string SetStampInText(const std::string& text, const std::string& ve
 /// A new project's project.okayproj text: `generated` (the settings writer's text) stamped with `engineVersion` (normalized;
 /// nothing when it does not parse) and marked as in this build's project format. The okay program's `okay new` and the app's
 /// New project (Engine C interface) write it.
-inline std::string NewProjectFileText(std::string generated, const std::string& engineVersion) {
+inline std::string ProjectFileTextForCreate(std::string generated, const std::string& engineVersion) {
     const std::string stamp = NormalizeVersion(engineVersion);
     if (!stamp.empty()) generated = SetStampInText(generated, stamp);
     return SetKeyInText(generated, FormatKey(), std::to_string(kProjectFormat));

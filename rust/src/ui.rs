@@ -239,6 +239,23 @@ impl Drop for Ui {
     }
 }
 
+/// The fingers and gestures of one frame ([`Frame::gesture`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gesture {
+    pub fingers: u32,
+    /// Two fingers are down.
+    pub pinch: bool,
+    /// Their spread now over the last frame's (1 = no change).
+    pub pinch_delta: f32,
+    /// The point between them.
+    pub center: (f32, f32),
+    pub double_tap: bool,
+    /// The mouse wheel (a desktop's zoom).
+    pub wheel: f32,
+    /// The right or middle mouse button is held (a desktop's pan).
+    pub alt_held: bool,
+}
+
 impl Frame {
     #[allow(clippy::too_many_arguments)]
     /// A panel filled with the design's colour over (x, y, w, h); `raised` uses the raised surface. `body` draws inside it.
@@ -459,6 +476,34 @@ impl Frame {
     pub fn cover(&mut self, art: &str, title: &str, x: f32, y: f32, w: f32, h: f32, radius: f32) {
         let (a, t) = (cstr(art), cstr(title));
         unsafe { ffi::okay_ui_cover(a.as_ptr(), t.as_ptr(), x, y, w, h, radius) }
+    }
+    /// A picture of RGBA pixels (`width` x `height`) over (x, y, w, h), kept as a texture under `key` and uploaded again only
+    /// when `version` changes (okay_ui_image); `rgba` empty = the picture already uploaded at `version`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image(&mut self, key: &str, rgba: &[u32], width: i32, height: i32, version: u32, x: f32, y: f32, w: f32, h: f32) {
+        let px = if rgba.is_empty() {
+            std::ptr::null() // unchanged since `version` was uploaded
+        } else if rgba.len() < (width.max(0) as usize) * (height.max(0) as usize) {
+            return;
+        } else {
+            rgba.as_ptr() as *const std::os::raw::c_void
+        };
+        let k = cstr(key);
+        unsafe { ffi::okay_ui_image(k.as_ptr(), px, width, height, version, x, y, w, h) }
+    }
+    /// This frame's fingers and gestures (okay_ui_gesture_read).
+    pub fn gesture(&self) -> Gesture {
+        let mut g = ffi::okay_ui_gesture::default();
+        unsafe { ffi::okay_ui_gesture_read(&mut g) };
+        Gesture {
+            fingers: g.fingers.max(0) as u32,
+            pinch: g.pinch != 0,
+            pinch_delta: g.pinch_delta,
+            center: (g.center_x, g.center_y),
+            double_tap: g.double_tap != 0,
+            wheel: g.wheel,
+            alt_held: g.alt_held != 0,
+        }
     }
     /// Draw `body` cut to (x, y, w, h).
     pub fn clipped<F: FnOnce(&mut Frame)>(&mut self, x: f32, y: f32, w: f32, h: f32, body: F) {

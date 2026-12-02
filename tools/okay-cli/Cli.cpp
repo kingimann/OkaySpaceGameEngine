@@ -323,7 +323,7 @@ bool CreateEmptyProject(const std::string& root, const std::string& name, const 
         if (!why.empty()) { okayproj::Undo(made); error = why; return false; }
         std::snprintf(settings.version, sizeof(settings.version), "%s", version.c_str());
     }
-    const std::string text = okayver::NewProjectFileText(oked::WriteProjectSettings(settings, ""), EngineVersion());   // stamped, in this build's format
+    const std::string text = okayver::ProjectFileTextForCreate(oked::WriteProjectSettings(settings, ""), EngineVersion());   // stamped, in this build's format
     const fs::path settingsFile = okayproj::SettingsPath(root);
     const fs::path scene = okayproj::layout::FirstScenePath(fs::path(root), name);   // <root>/Assets/Scenes
     const fs::path input = fs::path(root) / "Assets" / "input.okayinput";

@@ -83,6 +83,9 @@ public:
         okay::ApplySceneLight(scene);   // a Light object aims the shading
         return okay::RenderMeshesSS(m_raster, m_down, scene, f.vp, f.eye, f.w, f.h, supersample < 1 ? 1 : supersample, ignore);
     }
+    /// The last Render's rasterizer: its depth (a W-buffer: 1/w per pixel, larger = nearer, 0 = nothing) matches the picture
+    /// when it was drawn with no supersampling, so lines drawn after (the grid) can hide behind the meshes.
+    const okay::Raster& Raster() const { return m_raster; }
 private:
     okay::Raster m_raster;
     std::vector<std::uint32_t> m_down;
@@ -175,15 +178,22 @@ inline okay::GameObject* Pick(const okay::Scene& scene, const Frame& f, float px
     return best;
 }
 
+/// The box around an object's mesh in its own space (lo, hi). False when it has no mesh with vertices or no transform.
+inline bool MeshLocalBounds(const okay::GameObject& go, okay::Vec3& lo, okay::Vec3& hi) {
+    auto* mr = go.GetComponent<okay::MeshRenderer>();
+    if (!mr || !go.transform) return false;
+    const okay::Mesh& m = mr->DisplayMesh();
+    if (m.vertices.empty()) return false;
+    lo = m.vertices[0]; hi = m.vertices[0];
+    for (const auto& v : m.vertices) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    return true;
+}
+
 /// The 12 edges of an object's world-space bounding box as screen segments (its selection outline). Empty when it has no mesh.
 inline std::vector<Seg> BoundsOutline(const okay::GameObject& go, const Frame& f) {
     std::vector<Seg> out;
-    auto* mr = go.GetComponent<okay::MeshRenderer>();
-    if (!mr || !go.transform) return out;
-    const okay::Mesh& m = mr->DisplayMesh();
-    if (m.vertices.empty()) return out;
-    okay::Vec3 lo = m.vertices[0], hi = m.vertices[0];
-    for (const auto& v : m.vertices) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    okay::Vec3 lo, hi;
+    if (!MeshLocalBounds(go, lo, hi)) return out;
     const okay::Mat4 M = go.transform->LocalToWorldMatrix();
     okay::Vec3 c[8];
     for (int i = 0; i < 8; ++i) { const okay::Vec4 v = M * okay::Vec4((i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z, 1.0f); c[i] = {v.x, v.y, v.z}; }

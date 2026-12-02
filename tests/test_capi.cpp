@@ -223,11 +223,11 @@ void TestSceneView(const fs::path& tmp) {
     CHECK(Run(ed, "editor.selection", "{}").find(id) == std::string::npos);
     CHECK(okay_view_pick(ed, W / 2.0f, H / 2.0f) == OKAY_OK);
     CHECK(Take(okay_json_text(Run(ed, "editor.selection", "{}").c_str(), "data.primary")) == id);
-    // the overlay: the grid, the box around the selection, three handles and their ends, the centre
+    // the overlay: the box around the selection, three handles and their ends, the centre
     std::vector<float> ov(4000);
     int n = okay_view_overlay(ed, OKAY_TOOL_MOVE, 40.0f, ov.data(), (int)ov.size());
     CHECK(n > 0 && n % OKAY_VIEW_RECORD == 0 && n <= (int)ov.size());
-    CHECK(CountKind(ov, n, OKAY_VIEW_GRID) > 0 && CountKind(ov, n, OKAY_VIEW_OUTLINE) == 12);
+    CHECK(CountKind(ov, n, OKAY_VIEW_OUTLINE) == 12);
     CHECK(CountKind(ov, n, OKAY_VIEW_HANDLE_X) == 1 && CountKind(ov, n, OKAY_VIEW_TIP_Y) == 1 && CountKind(ov, n, OKAY_VIEW_CENTRE) == 1);
     CHECK(okay_view_overlay(ed, OKAY_TOOL_ROTATE, 40.0f, nullptr, 0) > n);   // rings are many segments
     // the X handle's end: found there, nothing far away
@@ -310,7 +310,7 @@ void TestSceneView(const fs::path& tmp) {
     okay_engine_destroy(b);
 }
 
-void TestNewProject(const fs::path& tmp) {
+void TestCreateProject(const fs::path& tmp) {
     RUN_SUITE("a new project from a template, in this program, in the projects folder");
     CHECK(okay_project_template_count() >= 3);
     okay_template_info ti{};
@@ -1055,7 +1055,7 @@ int main() {
     TestEngine(tmp);
     TestEditor(tmp);
     TestSceneView(tmp);
-    TestNewProject(tmp);
+    TestCreateProject(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);

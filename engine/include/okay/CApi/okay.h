@@ -70,9 +70,11 @@ okay_engine* okay_editor_open(const char* project_dir, const char* scene);
  * orbit camera (EditorState's), the picture the engine's software renderer (editor/SceneViewCore.hpp), and a handle drag ends
  * as one transform.set (one undo step). Points are the picture's pixels, (0, 0) its top-left.
  * okay_view_render: the scene drawn `width` x `height` (RGBA bytes, row 0 at the top, opaque: the editor's sky or, while
- * playing, the game camera's colour behind the meshes; sprites as flat quads in their colour), from the editor's camera (OKAY_VIEW_EDITOR) or the game's
+ * playing, the game camera's colour behind the meshes; sprites as flat quads in their colour; with the editor's camera the
+ * ground grid, hidden where a mesh is nearer), from the editor's camera (OKAY_VIEW_EDITOR) or the game's
  * (OKAY_VIEW_GAME; while the game plays it is always the game's). The pixels belong to the engine until the next render or
- * okay_engine_destroy; NULL on an error. The other calls use the size of the last render. */
+ * okay_engine_destroy; NULL on an error. The other calls use the size of the last render. A 2D scene opens looked at
+ * straight on (the camera on +Z). */
 #define OKAY_VIEW_EDITOR 0
 #define OKAY_VIEW_GAME 1
 const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode);
@@ -93,10 +95,6 @@ int okay_view_pick(okay_engine* e, float x, float y);
  * Writes at most `cap` floats (whole records) and returns how many there are (more than `cap`: call again with room), -1 on an
  * error. Nothing is listed while the game plays. */
 #define OKAY_VIEW_RECORD 6
-#define OKAY_VIEW_GRID 0
-#define OKAY_VIEW_GRID_MAJOR 1
-#define OKAY_VIEW_AXIS_X 2       /* the ground's X axis (red) */
-#define OKAY_VIEW_AXIS_Z 3       /* its Z axis (blue) */
 #define OKAY_VIEW_OUTLINE 4      /* the selected object's box */
 #define OKAY_VIEW_HANDLE_X 5     /* a handle's line on the X axis (red) */
 #define OKAY_VIEW_HANDLE_Y 6     /* ... the Y axis (green) */

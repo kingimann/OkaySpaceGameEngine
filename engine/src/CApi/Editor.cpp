@@ -165,6 +165,8 @@ void SpriteQuads(const okay::Scene& scene, const sv::Frame& f, std::vector<Quad>
     }
 }
 
+void Blend(std::uint32_t& d, std::uint32_t rgba);
+
 /// Fill the convex quad `q` (screen x, y pairs) into a w x h picture with `rgba` (0xAABBGGRR), blended by its alpha.
 void FillQuad(std::vector<std::uint32_t>& px, int w, int h, const float q[8], std::uint32_t rgba) {
     float lx = q[0], hx = q[0], ly = q[1], hy = q[1];
@@ -176,11 +178,43 @@ void FillQuad(std::vector<std::uint32_t>& px, int w, int h, const float q[8], st
     for (int y = y0; y <= y1; ++y)
         for (int x = x0; x <= x1; ++x) {
             if (!InQuad(q, (float)x + 0.5f, (float)y + 0.5f)) continue;
-            std::uint32_t& d = px[(std::size_t)y * w + x];
-            std::uint32_t o = 0xff000000u;
-            for (int k = 0; k < 24; k += 8) o |= ((((rgba >> k) & 255u) * a + ((d >> k) & 255u) * (255u - a)) / 255u) << k;
-            d = o;
+            Blend(px[(std::size_t)y * w + x], rgba);
         }
+}
+
+/// Blend `rgba` into one pixel by its alpha.
+void Blend(std::uint32_t& d, std::uint32_t rgba) {
+    const std::uint32_t a = rgba >> 24;
+    std::uint32_t o = 0xff000000u;
+    for (int k = 0; k < 24; k += 8) o |= ((((rgba >> k) & 255u) * a + ((d >> k) & 255u) * (255u - a)) / 255u) << k;
+    d = o;
+}
+
+/// The world line a-b drawn into the picture where nothing nearer was drawn: `depth` is the renderer's W-buffer (1/w per
+/// pixel, larger = nearer). The line is cut at the near plane, then stepped a pixel at a time with 1/w interpolated along the
+/// screen (it is linear there), and a pixel is drawn when the line is at least as near as the mesh there (a floor at the
+/// line's own height shows it).
+void DepthLine(std::vector<std::uint32_t>& px, const std::vector<float>& depth, const sv::Frame& f, okay::Vec3 a, okay::Vec3 b, std::uint32_t rgba) {
+    okay::Vec4 ca = f.vp * okay::Vec4(a.x, a.y, a.z, 1.0f), cb = f.vp * okay::Vec4(b.x, b.y, b.z, 1.0f);
+    const float da = ca.z + ca.w, db = cb.z + cb.w;
+    if (da < 0.0f && db < 0.0f) return;
+    auto lerp = [](const okay::Vec4& p, const okay::Vec4& q, float t) { return okay::Vec4(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.z + (q.z - p.z) * t, p.w + (q.w - p.w) * t); };
+    if (da < 0.0f) ca = lerp(ca, cb, da / (da - db));
+    else if (db < 0.0f) cb = lerp(cb, ca, db / (db - da));
+    if (ca.w <= 1e-4f || cb.w <= 1e-4f) return;
+    const float x0 = (ca.x / ca.w * 0.5f + 0.5f) * (float)f.w, y0 = (0.5f - ca.y / ca.w * 0.5f) * (float)f.h;
+    const float x1 = (cb.x / cb.w * 0.5f + 0.5f) * (float)f.w, y1 = (0.5f - cb.y / cb.w * 0.5f) * (float)f.h;
+    const float iw0 = 1.0f / ca.w, iw1 = 1.0f / cb.w;
+    const int n = std::min(8192, (int)std::ceil(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))) + 1);
+    const bool haveDepth = depth.size() == (std::size_t)f.w * f.h;
+    for (int i = 0; i <= n; ++i) {
+        const float t = (float)i / (float)std::max(1, n);
+        const int x = (int)std::floor(x0 + (x1 - x0) * t), y = (int)std::floor(y0 + (y1 - y0) * t);
+        if (x < 0 || y < 0 || x >= f.w || y >= f.h) continue;
+        const std::size_t at = (std::size_t)y * f.w + x;
+        if (haveDepth && depth[at] > 0.0f && (iw0 + (iw1 - iw0) * t) * 1.004f < depth[at]) continue;   // a mesh is nearer
+        Blend(px[at], rgba);
+    }
 }
 
 std::uint32_t Pack(const okay::Color& c) {
@@ -222,7 +256,8 @@ bool HandlesOf(EditorSource& s, int tool, float handlePx, Handles& h) {
             h.tip[a] = sv::ToScreen(f, centre + u * len, h.tipX[a], h.tipY[a]);   // a dot on the ring to grab
         } else {
             sv::Seg sg;
-            if (sv::SegToScreen(f, centre, centre + dir * len, sg)) {
+            // an axis that points at the camera (Z in a 2D view) is too short on the screen to grab: it is left out
+            if (sv::SegToScreen(f, centre, centre + dir * len, sg) && std::hypot(sg.x1 - sg.x0, sg.y1 - sg.y0) >= 0.25f * std::max(16.0f, handlePx)) {
                 h.segs[a].push_back(sg);
                 h.tipX[a] = sg.x1;
                 h.tipY[a] = sg.y1;
@@ -262,32 +297,21 @@ bool FrameTarget(const okay::GameObject& go, okay::Vec3& centre, float& dist) {
     if (!go.transform) return false;
     centre = go.transform->Position();
     float radius = 0.5f;
-    if (auto* mr = go.GetComponent<okay::MeshRenderer>()) {
-        const okay::Mesh& m = mr->DisplayMesh();
-        if (!m.vertices.empty()) {
-            okay::Vec3 lo = m.vertices[0], hi = m.vertices[0];
-            for (const auto& p : m.vertices) { lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)}; }
-            const okay::Mat4 M = go.transform->LocalToWorldMatrix();
-            const okay::Vec4 a = M * okay::Vec4(lo.x, lo.y, lo.z, 1.0f), b = M * okay::Vec4(hi.x, hi.y, hi.z, 1.0f);
-            centre = {(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f};
-            const okay::Vec3 d{b.x - a.x, b.y - a.y, b.z - a.z};
-            radius = std::max(radius, 0.5f * std::sqrt(okay::Vec3::Dot(d, d)));
-        }
+    okay::Vec3 lo, hi;
+    if (sv::MeshLocalBounds(go, lo, hi)) {
+        const okay::Mat4 M = go.transform->LocalToWorldMatrix();
+        const okay::Vec4 a = M * okay::Vec4(lo.x, lo.y, lo.z, 1.0f), b = M * okay::Vec4(hi.x, hi.y, hi.z, 1.0f);
+        centre = {(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f};
+        const okay::Vec3 d{b.x - a.x, b.y - a.y, b.z - a.z};
+        radius = std::max(radius, 0.5f * std::sqrt(okay::Vec3::Dot(d, d)));
     } else if (auto* sr = go.GetComponent<okay::SpriteRenderer>()) {
         const okay::Vec3 sc = go.transform->LossyScale();
         radius = std::max(radius, 0.5f * std::max(std::fabs(sr->size.x * sc.x), std::fabs(sr->size.y * sc.y)));
     }
-    dist = std::max(3.0f, radius * 2.6f);
+    dist = std::max(3.0f, radius * 3.2f);
     return true;
 }
 
-okay::json::Value Vec3Json(const okay::Vec3& p) {
-    okay::json::Value a = okay::json::Value::Arr();
-    a.Push(okay::json::Value::Num(p.x));
-    a.Push(okay::json::Value::Num(p.y));
-    a.Push(okay::json::Value::Num(p.z));
-    return a;
-}
 
 }  // namespace
 
@@ -322,6 +346,7 @@ okay_engine* okay_editor_open(const char* project_dir, const char* scene) {
             if (!src->ed.Load(start, &err)) { okay::capi::Fail(OKAY_ERR, "could not open " + start + ": " + err); return nullptr; }
         }
         src->ed.view3D = !okay::SceneLooks2D(src->ed.scene());
+        if (!src->ed.view3D) { src->ed.camYaw = 0.0f; src->ed.camPitch = 0.0f; }   // a 2D scene: looked at straight on
         if (!okay::automation::LogRingInstalled()) okay::automation::InstallLogRing();   // log.read: Play's errors on the screen
         okay_engine_desc d{};
         d.title = "OkaySpace editor";
@@ -367,6 +392,23 @@ const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode
                     o |= ((sc * a + dc * (255u - a)) / 255u) << k;
                 }
                 row[x] = o;
+            }
+        }
+        // the ground grid (the editor's camera, a 3D scene), behind the meshes: every metre, every tenth when far away, the
+        // fifth lines stronger, the X axis red and the Z axis blue
+        if (!game && !okay::SceneLooks2D(s->ed.scene())) {
+            const float step = s->ed.camDist > 60.0f ? 10.0f : 1.0f;
+            const int cells = 20;
+            const float cx = std::floor(s->ed.camTarget.x / step) * step, cz = std::floor(s->ed.camTarget.z / step) * step, half = step * (float)cells;
+            const std::vector<float>& depth = v.renderer.Raster().depth;
+            for (int i = -cells; i <= cells; ++i) {
+                const float x = cx + step * (float)i, z = cz + step * (float)i;
+                const bool majorX = ((int)std::lround(x / step)) % 5 == 0, majorZ = ((int)std::lround(z / step)) % 5 == 0;
+                // colours as 0xAABBGGRR: the line along Z through x = 0 is the Z axis (blue), the one along X through z = 0 the X axis (red)
+                const std::uint32_t alongZ = std::fabs(x) < 1e-4f ? 0xb0f08c4eu : (majorX ? 0x50ffffffu : 0x28ffffffu);
+                const std::uint32_t alongX = std::fabs(z) < 1e-4f ? 0xb0505aebu : (majorZ ? 0x50ffffffu : 0x28ffffffu);
+                DepthLine(v.pixels, depth, f, {x, 0, cz - half}, {x, 0, cz + half}, alongZ);
+                DepthLine(v.pixels, depth, f, {cx - half, 0, z}, {cx + half, 0, z}, alongX);
             }
         }
         // the sprites (the software renderer draws meshes only): each a flat quad in its colour, back to front, over the meshes
@@ -426,19 +468,28 @@ int okay_view_frame_selected(okay_engine* e) {
             int n = 0;
             for (const auto& up : s->ed.scene().Objects()) {
                 if (!up || !up->active || !up->transform) continue;
-                if (!up->GetComponent<okay::MeshRenderer>() && !up->GetComponent<okay::SpriteRenderer>()) continue;
-                okay::Vec3 c;
-                float d = 0.0f;
-                if (!FrameTarget(*up, c, d)) continue;
-                const float r = d * 0.4f;
-                lo = {std::min(lo.x, c.x - r), std::min(lo.y, c.y - r), std::min(lo.z, c.z - r)};
-                hi = {std::max(hi.x, c.x + r), std::max(hi.y, c.y + r), std::max(hi.z, c.z + r)};
-                ++n;
+                okay::Vec3 c[8];
+                int corners = 0;
+                okay::Vec3 blo, bhi;
+                if (sv::MeshLocalBounds(*up, blo, bhi)) {   // the mesh's box, its eight corners in the world
+                    const okay::Mat4 M = up->transform->LocalToWorldMatrix();
+                    for (int i = 0; i < 8; ++i) {
+                        const okay::Vec4 w = M * okay::Vec4((i & 1) ? bhi.x : blo.x, (i & 2) ? bhi.y : blo.y, (i & 4) ? bhi.z : blo.z, 1.0f);
+                        c[corners++] = {w.x, w.y, w.z};
+                    }
+                } else if (SpriteCorners(*up, c)) {
+                    corners = 4;
+                }
+                for (int i = 0; i < corners; ++i) {
+                    lo = {std::min(lo.x, c[i].x), std::min(lo.y, c[i].y), std::min(lo.z, c[i].z)};
+                    hi = {std::max(hi.x, c[i].x), std::max(hi.y, c[i].y), std::max(hi.z, c[i].z)};
+                }
+                if (corners) ++n;
             }
             if (n > 0) {
                 centre = (lo + hi) * 0.5f;
                 const okay::Vec3 d = hi - lo;
-                dist = std::min(400.0f, std::max(3.0f, std::sqrt(okay::Vec3::Dot(d, d)) * 1.1f));
+                dist = std::min(400.0f, std::max(3.0f, std::sqrt(okay::Vec3::Dot(d, d)) * 0.95f));   // the box's half-diagonal in a 60 degree view, with a margin
             }
         }
         s->ed.camTarget = centre;
@@ -471,13 +522,6 @@ int okay_view_overlay(okay_engine* e, int tool, float handle_px, float* out, int
         if (!s) return NoEditor(e);
         const bool game = s->view.mode == OKAY_VIEW_GAME || s->ed.isPlaying();
         const sv::Frame f = FrameOf(*s, s->view.mode);
-        if (!game && !okay::SceneLooks2D(s->ed.scene())) {
-            const float step = s->ed.camDist > 60.0f ? 10.0f : 1.0f;
-            for (const sv::GridLine& l : sv::GroundGrid(f, s->ed.camTarget, step, 20, 5)) {
-                const int kind = l.xAxis ? OKAY_VIEW_AXIS_X : l.zAxis ? OKAY_VIEW_AXIS_Z : l.major ? OKAY_VIEW_GRID_MAJOR : OKAY_VIEW_GRID;
-                Push(v, {(float)kind, l.s.x0, l.s.y0, l.s.x1, l.s.y1});
-            }
-        }
         std::vector<Quad> quads;
         SpriteQuads(s->ed.scene(), f, quads);
         if (game) return (int)OKAY_OK;
@@ -594,9 +638,9 @@ int okay_view_drag_end(okay_engine* e, int keep) {
         if (!keep) return (int)OKAY_OK;
         okay::json::Value args = okay::json::Value::Obj();
         args.Set("object", okay::json::Value::Str(v.object));
-        if (v.tool == OKAY_TOOL_MOVE) args.Set("position", Vec3Json(pos));
-        else if (v.tool == OKAY_TOOL_SIZE) args.Set("scale", Vec3Json(sc));
-        else args.Set("rotation", Vec3Json(rot));
+        if (v.tool == OKAY_TOOL_MOVE) args.Set("position", okay::automation::Vec3Json(pos.x, pos.y, pos.z));
+        else if (v.tool == OKAY_TOOL_SIZE) args.Set("scale", okay::automation::Vec3Json(sc.x, sc.y, sc.z));
+        else args.Set("rotation", okay::automation::Vec3Json(rot.x, rot.y, rot.z));
         const okay::automation::Result r = okay::automation::Commands().Run(s->host(), "transform.set", args);
         if (!r.ok) return Fail(OKAY_ERR, r.error.message);
         return (int)OKAY_OK;
@@ -687,7 +731,7 @@ std::string okay::capi::CreateProjectIn(const std::string& location, const std::
     okay::editor::EditorState ed;
     auto writeFiles = [](const std::string& root, std::string& err) {
         oked::ProjectSettings settings;
-        const std::string text = okayver::NewProjectFileText(oked::WriteProjectSettings(settings, ""), okay::BuildInfo::Version());
+        const std::string text = okayver::ProjectFileTextForCreate(oked::WriteProjectSettings(settings, ""), okay::BuildInfo::Version());
         if (!okayproj::WriteTextAtomic(okayproj::SettingsPath(root), text, &err)) return false;
         std::string ignore;   // the default input asset; a failure here is not fatal (as in the editor)
         okayproj::WriteTextAtomic((fs::u8path(root) / "Assets" / "input.okayinput").u8string(), okay::SerializeInputAsset(okay::DefaultInputAsset()), &ignore);

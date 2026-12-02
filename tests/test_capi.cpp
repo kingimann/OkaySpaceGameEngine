@@ -943,6 +943,7 @@ struct SocialServer {
     std::string lastEdit, lastHistory, lastKick, lastRename, lastAdd, lastTyping;
     int uploads = 0, downloads = 0;
     std::vector<long> pins;   // message_pins (scope dm)
+    std::vector<std::pair<long, std::string>> edits;   // message_edits: (target id, old words), oldest first
 };
 
 std::string Dms(const SocialServer& s, const std::string& onlyWith) {
@@ -1013,6 +1014,15 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
                 }
             return say(204, "");
         }
+        if (has("body=ilike.")) {   // a search: the messages with the words in them (the address's "*words*", spaces as %20)
+            const std::size_t at = u.find("body=ilike.*") + 12;
+            std::string w = u.substr(at, u.find('*', at) - at);
+            for (std::size_t p; (p = w.find("%20")) != std::string::npos;) w.replace(p, 3, " ");
+            SocialServer found = s;
+            found.dms.erase(std::remove_if(found.dms.begin(), found.dms.end(), [&](const SocialServer::Dm& d) { return d.body.find(w) == std::string::npos; }),
+                            found.dms.end());
+            return say(200, Dms(found, std::string()));
+        }
         if (!has("or=")) return say(200, Dms(s, std::string()));
         // a page of Sam's chat: below id=lt.N, at most limit=N rows, newest first (as PostgREST answers one)
         SocialServer page = s;
@@ -1054,7 +1064,14 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
                  std::get<1>(r) + "\",\"reactor\":\"" + std::get<2>(r) + "\"}";
         return say(200, o + "]");
     }
-    if (has("/rest/v1/message_edits")) { s.lastHistory = b; return say(201, ""); }
+    if (has("/rest/v1/message_edits")) {
+        if (m == "POST") { s.lastHistory = b; s.edits.emplace_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12), field("old_body")); return say(201, ""); }
+        const long id = number("target_id=eq.");
+        std::string o = "[";
+        for (const auto& e : s.edits)
+            if (e.first == id) o += (o.size() > 1 ? "," : "") + std::string("{\"old_body\":\"") + e.second + "\",\"edited_at\":\"2026-11-30T13:01:00Z\"}";
+        return say(200, o + "]");
+    }
     if (has("/rest/v1/message_pins")) {
         if (m == "POST") { s.pins.push_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12)); return say(201, ""); }
         if (m == "DELETE") { const long id = number("target_id=eq."); s.pins.erase(std::remove(s.pins.begin(), s.pins.end(), id), s.pins.end()); return say(204, ""); }
@@ -1082,6 +1099,10 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
     }
     if (has("/rest/v1/group_messages")) {
         if (m == "POST") return say(201, "");
+        if (has("body=ilike.*hi%20all*"))
+            return say(200, std::string("[{\"id\":38,\"convo_id\":9,\"sender\":\"") + kSam + "\",\"sender_name\":\"sam\",\"body\":\"hi all\",\"created_at\":\"2026-11-30T11:50:00Z\"}]");
+        if (has("body=ilike."))
+            return say(200, "[]");
         if (!has("convo_id=eq.9")) return say(200, "[]");
         return say(200, std::string("[{\"id\":38,\"sender\":\"") + kSam + "\",\"sender_name\":\"sam\",\"body\":\"hi all\",\"created_at\":\"2026-11-30T11:50:00Z\"},"
                         "{\"id\":39,\"sender\":\"" + kTroll + "\",\"sender_name\":\"troll\",\"body\":\"coins\",\"created_at\":\"2026-11-30T11:55:00Z\"},"
@@ -1324,6 +1345,15 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chat_edit(a, mineId, "yes, that map") == OKAY_OK);
     CHECK(srv.lastHistory.find("\"old_body\":\"yes, that one\"") != std::string::npos && srv.lastHistory.find("\"scope\":\"dm\"") != std::string::npos);
     CHECK(okay_account_chat_message(a, 63, &msg) == OKAY_OK && std::string(msg.body) == "yes, that map" && msg.edited == 1);
+    // The edit history: the earlier versions, oldest first (a second edit adds a second one).
+    okay_message_edit_info ver{};
+    CHECK(okay_account_chat_edit_history(a, mineId) == 1 && okay_account_chat_edit_version(a, 0, &ver) == OKAY_OK);
+    CHECK(std::string(ver.body) == "yes, that one" && ver.when > 0);
+    CHECK(okay_account_chat_edit(a, mineId, "yes, that map!") == OKAY_OK && okay_account_chat_edit_history(a, mineId) == 2);
+    CHECK(okay_account_chat_edit_version(a, 0, &ver) == OKAY_OK && std::string(ver.body) == "yes, that one");
+    CHECK(okay_account_chat_edit_version(a, 1, &ver) == OKAY_OK && std::string(ver.body) == "yes, that map");
+    CHECK(okay_account_chat_edit_version(a, 2, &ver) == OKAY_ERR_ARGUMENT && okay_account_chat_edit_history(a, 424242) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_account_chat_edit_history(a, 258) == 0);   // never edited: nothing kept
     CHECK(okay_account_chat_edit(a, 258, "not mine") == OKAY_ERR_REFUSED && okay_account_chat_edit(a, mineId, "  ") == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_chat_delete(a, 258) == OKAY_ERR_REFUSED);
     CHECK(okay_account_chat_delete(a, mineId) == OKAY_OK && okay_account_chat_message_count(a) == 63);
@@ -1402,6 +1432,14 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chat_forward(a, 258, leeKey.c_str()) == OKAY_OK && srv.dms.size() == dmsBefore + 1);
     CHECK(srv.dms.back().to == kLee && srv.dms.back().body == "line 58");
     CHECK(okay_account_chat_forward(a, 258, "nope") == OKAY_ERR_ARGUMENT);
+    // Search every conversation: a direct chat's hit and a group's hit, each with the conversation to open; nothing for no words.
+    okay_search_hit_info hit{};
+    CHECK(okay_account_chat_search(a, "line 59") == 1 && okay_account_chat_search_hit(a, 0, &hit) == OKAY_OK);
+    CHECK(std::string(hit.key) == sam && hit.id == 259 && std::string(hit.body) == "line 59" && std::string(hit.chat) == "Sam");
+    CHECK(okay_account_chat_search(a, "hi all") == 1 && okay_account_chat_search_hit(a, 0, &hit) == OKAY_OK);
+    CHECK(std::string(hit.key) == "g:9" && hit.id == 38 && std::string(hit.sender) == "sam" && std::string(hit.chat) == "Group");   // g:9 was left above: not in the list, so the plain name
+    CHECK(okay_account_chat_search(a, "zzz nothing") == 0 && okay_account_chat_search(a, "  ") == 0);
+    CHECK(okay_account_chat_search_hit(a, 0, &hit) == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 1) == OKAY_OK);
     CHECK(okay_account_chats_refresh(a) == OKAY_OK);
     for (int i = 0; i < okay_account_chat_count(a); ++i)

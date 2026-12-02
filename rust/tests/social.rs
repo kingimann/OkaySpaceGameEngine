@@ -5,6 +5,7 @@
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
 use common::{field, iso, now, turn, LEE, ME, SAM, TROLL};
+use okay::launcher_app::chatlive::{history_rows, pin_bar};
 use okay::launcher_app::forms::{ChatFilter, Chats};
 use okay::launcher_app::forums::Forums;
 use okay::launcher_app::servers::Servers;
@@ -153,9 +154,11 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
             }
             return Some((204, String::new()));
         }
+        // a search: the messages with the words in them (the address's "*words*", spaces as %20)
+        let found = u.split("body=ilike.*").nth(1).map(|x| x.split('*').next().unwrap_or("").replace("%20", " ").to_lowercase());
         let with = [SAM, LEE, TROLL].into_iter().find(|p| u.contains("or=") && u.contains(p));
         let mut rows: Vec<&(i64, String, String, String, i64)> =
-            s.dms.iter().filter(|m| with.is_none_or(|p| m.1 == p || m.2 == p)).collect();
+            s.dms.iter().filter(|m| with.is_none_or(|p| m.1 == p || m.2 == p)).filter(|m| found.as_ref().is_none_or(|w| m.3.to_lowercase().contains(w))).collect();
         rows.sort_by_key(|m| std::cmp::Reverse(m.0));
         let rows: Vec<String> = rows
             .iter()
@@ -223,6 +226,17 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some((200, format!("[{}]", rows.join(","))));
     }
     if u.contains("/rest/v1/message_edits") {
+        if get {
+            // the earlier versions of one message, oldest first
+            let id = num("target_id=eq.");
+            let rows: Vec<String> = s
+                .history
+                .iter()
+                .filter(|h| h.contains(&format!("\"target_id\":{},", id)))
+                .map(|h| format!(r#"{{"old_body":"{}","edited_at":"{}"}}"#, field(h, "old_body").unwrap_or_default(), iso(now() - 60)))
+                .collect();
+            return Some((200, format!("[{}]", rows.join(","))));
+        }
         s.history.push(r.body.clone());
         return Some((201, String::new()));
     }
@@ -262,13 +276,24 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         if r.method == "POST" {
             return Some((201, String::new()));
         }
-        if !u.contains("convo_id=eq.9") {
+        let found = u.split("body=ilike.*").nth(1).map(|x| x.split('*').next().unwrap_or("").replace("%20", " ").to_lowercase());
+        if !u.contains("convo_id=eq.9") && found.is_none() {
             return Some((200, "[]".into()));
         }
         let rows: Vec<String> = s
             .group
             .iter()
-            .map(|m| format!(r#"{{"id":{},"sender":"{}","sender_name":"{}","body":"{}","created_at":"{}"}}"#, m.0, m.1, m.2, m.3, iso(m.4)))
+            .filter(|m| found.as_ref().is_none_or(|w| m.3.to_lowercase().contains(w)))
+            .map(|m| {
+                format!(
+                    r#"{{"id":{},"convo_id":9,"sender":"{}","sender_name":"{}","body":"{}","created_at":"{}"}}"#,
+                    m.0,
+                    m.1,
+                    m.2,
+                    m.3,
+                    iso(m.4)
+                )
+            })
             .collect();
         return Some((200, format!("[{}]", rows.join(","))));
     }
@@ -550,6 +575,63 @@ fn replies_edits_reactions_receipts_marks_people_and_files() {
     c.filter = ChatFilter::Archived;
     assert_eq!(c.shown_list().iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), [lee.as_str()]);
     c.filter = ChatFilter::All;
+}
+
+#[test]
+fn pins_edit_history_and_search_over_every_chat() {
+    let _t = turn();
+    let fx = fixture("round3");
+    let mut a = fx.signed_in();
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    let sam = c.list.iter().find(|x| !x.group && x.title == "Sam").unwrap().clone();
+    c.choose(&sam);
+    c.load_open(&mut a);
+    // the pinned bar: the newest pinned message first, a tap goes on to the next, round to the newest again
+    assert!(pin_bar(&c.messages, c.live.pin_cursor).is_none());
+    assert_eq!(c.pin(&mut a, 1, true), "Pinned for everyone in this chat.");
+    assert_eq!(c.pin(&mut a, 3, true), "Pinned for everyone in this chat.");
+    let bar = pin_bar(&c.messages, c.live.pin_cursor).unwrap();
+    assert_eq!((bar.id, bar.title()), (3, "Pinned message 1 of 2".to_string()));
+    c.live.pin_cursor = bar.next_cursor();
+    assert_eq!(pin_bar(&c.messages, c.live.pin_cursor).unwrap().id, 1);
+    assert_eq!(c.pin(&mut a, 1, false), "Unpinned.");
+    assert_eq!(pin_bar(&c.messages, 5).unwrap().title(), "Pinned message");
+    // edit history: each edit keeps the words it replaced; the sheet lists them newest first under what the message says now
+    c.compose.set("first words");
+    assert!(c.send(&mut a), "{}", c.message);
+    let mine = c.messages.last().unwrap().clone();
+    assert!(a.edit_history(mine.id).is_empty(), "never edited: nothing kept");
+    for words in ["second words", "third words"] {
+        let m = c.messages.iter().find(|m| m.id == mine.id).unwrap().clone();
+        c.start_edit(&m);
+        c.compose.set(words);
+        assert!(c.send(&mut a), "{}", c.message);
+    }
+    let versions = a.edit_history(mine.id);
+    assert_eq!(versions.iter().map(|v| v.body.as_str()).collect::<Vec<_>>(), ["first words", "second words"]);
+    assert!(versions.iter().all(|v| v.when > 0));
+    let rows = history_rows(&versions, &c.messages.iter().find(|m| m.id == mine.id).unwrap().body);
+    assert_eq!(rows.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(), ["third words", "second words", "first words"]);
+    // search over every conversation: the box's words, once they have stood still, give hits by conversation
+    c.refresh(&mut a);
+    c.search.set("map");
+    c.search_all(&mut a, 10.0); // the words just changed: wait
+    assert!(c.live.groups.is_empty());
+    c.search_all(&mut a, 11.0);
+    let found: Vec<(String, Vec<i64>)> = c.live.groups.iter().map(|g| (g.chat.clone(), g.hits.iter().map(|h| h.id).collect())).collect();
+    assert_eq!(found, vec![("Saturday crew".to_string(), vec![40]), ("Sam".to_string(), vec![3])]);
+    c.search.set("a");
+    c.search_all(&mut a, 12.0);
+    assert!(c.live.groups.is_empty(), "one letter is not searched");
+    // a hit opens its conversation and asks to go to the message
+    c.search.set("hosting");
+    c.search_all(&mut a, 20.0);
+    c.search_all(&mut a, 21.0);
+    let g = c.live.groups[0].clone();
+    assert!(c.open_hit(&g.key, g.hits[0].id));
+    assert_eq!((c.open.title.as_str(), c.live.jump), ("Sam", Some(3)));
+    assert!(!c.open_hit("d:nobody", 1));
 }
 
 #[test]

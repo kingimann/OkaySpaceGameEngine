@@ -8,7 +8,9 @@
 namespace okay::capi {
 
 std::string& LastError() {
-    static std::string s;
+    // one per thread: the app's Messages worker calls the interface from a thread of its own, and each caller reads the words
+    // of its own last call
+    static thread_local std::string s;
     return s;
 }
 

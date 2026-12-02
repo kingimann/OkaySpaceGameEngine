@@ -97,6 +97,19 @@ pub struct Starred {
     pub body: String,
 }
 
+/// One earlier version of an edited message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditVersion {
+    /// Its words before that edit.
+    pub body: String,
+    /// When that edit replaced them (unix seconds).
+    pub when: i64,
+}
+
+/// One message found by a search over every conversation (same shape as [`Starred`]: the conversation to open and the
+/// message to jump to).
+pub type SearchHit = Starred;
+
 /// One message of the open conversation (oldest first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -170,7 +183,14 @@ pub fn report_reasons() -> Vec<(String, String)> {
     (0..n).map(|i| unsafe { (text(ffi::okay_report_reason_key(i)), text(ffi::okay_report_reason_label(i))) }).collect()
 }
 
-zeroed_default!(ffi::okay_chat_info, ffi::okay_message_info, ffi::okay_member_info, ffi::okay_starred_info);
+zeroed_default!(
+    ffi::okay_chat_info,
+    ffi::okay_message_info,
+    ffi::okay_member_info,
+    ffi::okay_starred_info,
+    ffi::okay_message_edit_info,
+    ffi::okay_search_hit_info
+);
 
 impl Account {
     // ---- Messages ----
@@ -333,6 +353,24 @@ impl Account {
         list(
             unsafe { ffi::okay_account_starred_count(p) },
             |i, out: &mut ffi::okay_starred_info| unsafe { ffi::okay_account_starred(p, i, out) },
+            |x| Starred { key: text(x.key), id: x.id, when: x.when, chat: text(x.chat), sender: text(x.sender), body: text(x.body) },
+        )
+    }
+    /// The earlier versions of an edited message of the open conversation, oldest first (empty when the server kept none).
+    pub fn edit_history(&mut self, id: i64) -> Vec<EditVersion> {
+        let p = self.ptr;
+        list(
+            unsafe { ffi::okay_account_chat_edit_history(p, id) },
+            |i, out: &mut ffi::okay_message_edit_info| unsafe { ffi::okay_account_chat_edit_version(p, i, out) },
+            |x| EditVersion { body: text(x.body), when: x.when },
+        )
+    }
+    /// Search every conversation (direct chats and groups) for messages with these words, newest first.
+    pub fn search_chats(&mut self, query: &str) -> Vec<SearchHit> {
+        let (p, q) = (self.ptr, cstr(query));
+        list(
+            unsafe { ffi::okay_account_chat_search(p, q.as_ptr()) },
+            |i, out: &mut ffi::okay_search_hit_info| unsafe { ffi::okay_account_chat_search_hit(p, i, out) },
             |x| Starred { key: text(x.key), id: x.id, when: x.when, chat: text(x.chat), sender: text(x.sender), body: text(x.body) },
         )
     }

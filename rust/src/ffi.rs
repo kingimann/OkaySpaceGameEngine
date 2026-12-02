@@ -225,6 +225,22 @@ pub struct okay_starred_info {
 }
 
 #[repr(C)]
+pub struct okay_message_edit_info {
+    pub body: *const c_char,
+    pub when: i64,
+}
+
+#[repr(C)]
+pub struct okay_search_hit_info {
+    pub key: *const c_char,
+    pub id: i64,
+    pub when: i64,
+    pub chat: *const c_char,
+    pub sender: *const c_char,
+    pub body: *const c_char,
+}
+
+#[repr(C)]
 pub struct okay_forum_section_info {
     pub id: i64,
     pub name: *const c_char,
@@ -600,6 +616,10 @@ extern "C" {
     pub fn okay_account_chat_star(a: *mut okay_account, id: i64, on: c_int) -> c_int;
     pub fn okay_account_starred_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_starred(a: *mut okay_account, index: c_int, out: *mut okay_starred_info) -> c_int;
+    pub fn okay_account_chat_edit_history(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_chat_edit_version(a: *mut okay_account, index: c_int, out: *mut okay_message_edit_info) -> c_int;
+    pub fn okay_account_chat_search(a: *mut okay_account, query: *const c_char) -> c_int;
+    pub fn okay_account_chat_search_hit(a: *mut okay_account, index: c_int, out: *mut okay_search_hit_info) -> c_int;
     pub fn okay_account_chat_forward(a: *mut okay_account, id: i64, to_key: *const c_char) -> c_int;
     pub fn okay_account_group_members_refresh(a: *mut okay_account, key: *const c_char) -> c_int;
     pub fn okay_account_group_member_count(a: *mut okay_account) -> c_int;

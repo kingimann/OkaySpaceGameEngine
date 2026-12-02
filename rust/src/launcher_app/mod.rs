@@ -15,6 +15,7 @@
 
 pub mod achievements;
 mod chat;
+pub mod chatlive;
 pub mod chattext;
 mod chrome;
 pub mod cloud;
@@ -730,6 +731,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
             return Err(1);
         }
     };
+    // an account of the app's own (not one a test gave, which answers as a fake server) lets Messages look at the server
+    // from a thread of its own, on the same folders
+    let own_account = given.is_none();
     let account = match given {
         Some(a) => Ok(a),
         None => Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message),
@@ -763,6 +767,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.drag_script = args.drag;
+    if own_account {
+        app.chats.live.paths = Some((args.data.clone(), args.config.clone()));
+    }
     app.stage.forced_scroll = args.scroll;
     app.frame_time = args.frame_time;
     app.chat_demo = args.chat;

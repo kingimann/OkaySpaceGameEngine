@@ -1003,6 +1003,28 @@ typedef struct okay_starred_info {
 } okay_starred_info;
 int okay_account_starred_count(okay_account* a);   /* reads the saved list */
 int okay_account_starred(okay_account* a, int index, okay_starred_info* out);
+/* An edited message's earlier versions (okay_message_info.edited; the server's message_edits, docs/sql/chat_extras.sql): reads
+ * them for message `id` of the open conversation and returns how many (oldest first; 0 when none were kept or the server has no
+ * such table, and okay_account_message says which). okay_account_chat_edit_version gives one by index. */
+typedef struct okay_message_edit_info {
+    const char* body;   /* its words before that edit */
+    int64_t when;       /* when that edit replaced them (unix seconds) */
+} okay_message_edit_info;
+int okay_account_chat_edit_history(okay_account* a, int64_t id);
+int okay_account_chat_edit_version(okay_account* a, int index, okay_message_edit_info* out);
+/* Search every conversation (my direct chats and my groups) for messages with `query` in their words (any case), newest first;
+ * returns how many were found (at most 40). Each hit names the conversation (`key`, for okay_account_chat_open) and the message
+ * (`id`) to jump to once it is open. */
+typedef struct okay_search_hit_info {
+    const char* key;     /* the conversation: "d:<account id>" or "g:<group id>" */
+    int64_t id;          /* the message */
+    int64_t when;
+    const char* chat;    /* the conversation's name */
+    const char* sender;  /* who wrote it ("You" for me) */
+    const char* body;    /* its words on one line ("Photo", "File: name") */
+} okay_search_hit_info;
+int okay_account_chat_search(okay_account* a, const char* query);
+int okay_account_chat_search_hit(okay_account* a, int index, okay_search_hit_info* out);
 /* Send a message of the open conversation again, as it is, to another conversation (`to_key`). */
 int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key);
 /* Open the direct chat with a friend (their friendship row, as okay_friend_info gives it). */

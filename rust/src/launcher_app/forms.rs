@@ -3,6 +3,8 @@
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
 use crate::{Account, Chat, ChatMark, ChatMessage, Friend, Invite, Member, MessageKind, Notification, ReportKind, Starred, TextBox};
+use super::gesture::LongPress;
+use super::chatlive::{group_hits, merge_page, worth_searching, Answer, ChatLive, ChatWorker, Done, SEARCH_WAIT};
 use std::collections::HashMap;
 
 /// Which conversations the list shows (the chips over it).
@@ -359,8 +361,8 @@ pub struct Chats {
     pub members: Vec<Member>,
     pub rename: TextBox,
     pub file_path: TextBox,
-    /// A bubble held down: its message id, when and where the press started, and whether its menu already opened.
-    pub hold: Option<(i64, f64, f32, f32, bool)>,
+    /// A bubble held down (gesture.rs's long press): which message, and whether its menu already opened.
+    pub hold: LongPress,
     /// The conversation's height last frame, and its height before an older page was added (to keep the same message
     /// under the reader); the top was left since the last older page (reaching it again reads the next one).
     pub chat_h: f32,
@@ -379,6 +381,9 @@ pub struct Chats {
     pub info: Option<ChatMessage>,
     /// Saved messages (on this device).
     pub starred: Vec<Starred>,
+    /// The pinned bar, the jump to a message, the search over every conversation, edit history and the worker that looks at
+    /// the server (chatlive.rs).
+    pub live: ChatLive,
 }
 
 /// How often an open conversation is looked at for new messages, typing and Seen (seconds).
@@ -414,7 +419,7 @@ impl Default for Chats {
             members: Vec::new(),
             rename: TextBox::new(64),
             file_path: TextBox::new(1024),
-            hold: None,
+            hold: LongPress::default(),
             chat_h: 0.0,
             older_from: None,
             older_armed: false,
@@ -425,6 +430,7 @@ impl Default for Chats {
             forwarding: Vec::new(),
             info: None,
             starred: Vec::new(),
+            live: ChatLive::default(),
         }
     }
 }
@@ -489,6 +495,7 @@ impl Chats {
     }
     /// Read the open conversation (and mark it seen: its unread count goes to 0).
     pub fn load_open(&mut self, account: &mut Account) {
+        self.live.stale = false;
         match account.open_chat(&self.open.key) {
             Ok(()) => self.message.clear(),
             Err(e) => self.message = e.message,
@@ -561,6 +568,7 @@ impl Chats {
     }
     /// Add my reaction `key` to a message, or take it back when I left it already. The outcome's words ("" when it worked).
     pub fn toggle_reaction(&mut self, account: &mut Account, id: i64, key: &str) -> String {
+        self.sync_main(account);
         let mine = self.messages.iter().find(|m| m.id == id).is_some_and(|m| m.my_reactions.iter().any(|k| k == key));
         let r = account.react(id, key, !mine);
         self.messages = account.chat_messages();
@@ -571,6 +579,7 @@ impl Chats {
     }
     /// Take one of my messages back for everyone.
     pub fn delete(&mut self, account: &mut Account, id: i64) -> String {
+        self.sync_main(account);
         let r = account.delete_message(id);
         let words = said(account, r);
         self.messages = account.chat_messages();
@@ -582,6 +591,7 @@ impl Chats {
     }
     /// Read the page before the oldest message held: true when messages were added.
     pub fn older(&mut self, account: &mut Account) -> bool {
+        self.sync_main(account);
         if !self.has_older {
             return false;
         }
@@ -593,18 +603,127 @@ impl Chats {
         self.has_older = account.has_older_messages();
         self.messages.len() > before
     }
+    /// The UI's own handle reads the open conversation again when the worker found news it has not read (before an action on a
+    /// message, which looks the message up in what that handle holds).
+    pub fn sync_main(&mut self, account: &mut Account) {
+        if self.live.stale {
+            self.live.stale = false;
+            let _ = account.poll_chat();
+        }
+    }
+    /// The worker, started on first use; false when there is none (a test's account, no thread, not signed in): the look is
+    /// then done here, on the UI thread.
+    fn worker_ready(&mut self, account: &Account) -> bool {
+        if self.live.off || !account.signed_in() {
+            return false;
+        }
+        // another person signed in since the worker opened its handle: it starts again on the new sign-in
+        let me = account.username();
+        if self.live.worker.is_some() && self.live.user != me {
+            self.live.worker = None;
+            self.live.groups.clear();
+            self.live.sent_query.clear();
+            self.live.waiting = false;
+        }
+        if self.live.worker.is_none() {
+            self.live.user = me;
+            let started = self.live.paths.clone().and_then(|(d, c)| ChatWorker::start(d, c));
+            match started {
+                Some(w) => self.live.worker = Some(w),
+                None => {
+                    self.live.off = true;
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    /// What the worker found since the last frame, applied: true when the conversation shown changed.
+    fn take_answer(&mut self) -> bool {
+        let Some(w) = self.live.worker.as_mut() else { return false };
+        let done = match w.take() {
+            Answer::Came(d) => d,
+            Answer::Waiting => return false,
+            Answer::Gone => {
+                self.live.worker = None;
+                self.live.off = true;
+                return false;
+            }
+        };
+        match done {
+            Done::Failed => {
+                self.live.worker = None;
+                self.live.off = true;
+                self.live.waiting = false;
+                false
+            }
+            Done::Searched { query, hits } => {
+                self.live.waiting = false;
+                if query == self.search.text().trim() {
+                    self.live.groups = group_hits(hits);
+                    self.live.sent_query = query;
+                }
+                false
+            }
+            Done::Looked { key, changed, messages, has_older, peer_typing } => {
+                if key != self.open.key {
+                    return false;
+                }
+                self.peer_typing = peer_typing;
+                if !changed {
+                    return false;
+                }
+                let was_last = self.messages.last().map(|m| m.id);
+                let alone = self.messages.len() <= messages.len();
+                let differs = merge_page(&mut self.messages, messages);
+                if alone {
+                    self.has_older = has_older;
+                }
+                if differs {
+                    self.live.stale = true;
+                    if self.messages.last().map(|m| m.id) != was_last {
+                        self.to_end = 3; // a new message: to the end
+                        self.fresh = false;
+                    }
+                }
+                differs
+            }
+        }
+    }
     /// Every [`POLL_SECS`] while a conversation is open: what changed (true when the conversation shown changed). Sends "typing"
-    /// every [`TYPING_SECS`] while the box has words (a direct chat).
+    /// every [`TYPING_SECS`] while the box has words (a direct chat). The look at the server is the worker's (the frame does
+    /// not wait for it): this asks for one and applies the answer of an earlier one.
     pub fn tick(&mut self, account: &mut Account, now: f64) -> bool {
         if self.open.key.is_empty() || !self.open_fresh {
             return false;
         }
-        if !self.open.group && !self.compose.text().trim().is_empty() && self.editing.is_none() && now - self.typed_at >= TYPING_SECS {
+        let answered = self.take_answer();
+        let typing_due =
+            !self.open.group && !self.compose.text().trim().is_empty() && self.editing.is_none() && now - self.typed_at >= TYPING_SECS;
+        let poll_due = now - self.polled_at >= POLL_SECS;
+        if self.worker_ready(account) {
+            if (poll_due || typing_due) && self.live.worker.as_ref().is_some_and(|w| !w.busy()) {
+                if typing_due {
+                    self.typed_at = now;
+                }
+                if poll_due {
+                    self.polled_at = now;
+                }
+                let key = self.open.key.clone();
+                let sent = self.live.worker.as_mut().is_some_and(|w| w.look(&key, typing_due));
+                if !sent {
+                    self.live.worker = None;
+                    self.live.off = true;
+                }
+            }
+            return answered;
+        }
+        if typing_due {
             self.typed_at = now;
             let _ = account.typing();
         }
-        if now - self.polled_at < POLL_SECS {
-            return false;
+        if !poll_due {
+            return answered;
         }
         self.polled_at = now;
         let changed = account.poll_chat().unwrap_or(false);
@@ -618,8 +737,49 @@ impl Chats {
             }
         }
         self.peer_typing = account.peer_typing();
-        changed
+        changed || answered
     }
+    /// The search over every conversation, for the words in the Messages search box: once they have stood still a moment, they
+    /// go to the worker (or are searched here when there is none) and the answer fills [`ChatLive::groups`].
+    pub fn search_all(&mut self, account: &mut Account, now: f64) {
+        let q = self.search.text().trim().to_string();
+        if !worth_searching(&q) {
+            self.live.groups.clear();
+            self.live.sent_query.clear();
+            self.live.waiting = false;
+            self.live.typing_at = (String::new(), now);
+            return;
+        }
+        if self.live.typing_at.0 != q {
+            self.live.typing_at = (q.clone(), now);
+        }
+        self.take_answer();
+        if q == self.live.sent_query || self.live.waiting || now - self.live.typing_at.1 < SEARCH_WAIT {
+            return;
+        }
+        if self.worker_ready(account) {
+            if self.live.worker.as_ref().is_some_and(|w| w.busy()) {
+                return;
+            }
+            self.live.waiting = self.live.worker.as_mut().is_some_and(|w| w.search(&q));
+            if !self.live.waiting {
+                self.live.worker = None;
+                self.live.off = true;
+            }
+        } else {
+            self.live.groups = group_hits(account.search_chats(&q));
+            self.live.sent_query = q;
+        }
+    }
+    /// Open the conversation a search hit is in, at the message.
+    pub fn open_hit(&mut self, key: &str, id: i64) -> bool {
+        let Some(c) = self.list.iter().find(|c| c.key == key).cloned() else { return false };
+        self.choose(&c);
+        self.live.jump = Some(id);
+        self.live.jump_pages = 0;
+        true
+    }
+
     /// The list as the search box filters it (every word in the name or the last line, any case).
     pub fn shown_list(&self) -> Vec<Chat> {
         let q = self.search.text();
@@ -660,6 +820,7 @@ impl Chats {
     }
     /// Take the picked messages back for everyone (only mine can be); the words of what happened.
     pub fn delete_selected(&mut self, account: &mut Account) -> String {
+        self.sync_main(account);
         let ids: Vec<i64> = self.selected.clone();
         let mine: Vec<i64> = ids.iter().copied().filter(|id| self.messages.iter().any(|m| m.id == *id && m.mine)).collect();
         if mine.is_empty() {
@@ -704,6 +865,7 @@ impl Chats {
     }
     /// Forward the messages waiting in `forwarding` to `to_key`, oldest first; the words of what happened.
     pub fn forward_to(&mut self, account: &mut Account, to_key: &str) -> String {
+        self.sync_main(account);
         let ids: Vec<i64> = self.messages.iter().filter(|m| self.forwarding.contains(&m.id)).map(|m| m.id).collect();
         let mut done = 0;
         let mut last = String::new();
@@ -723,6 +885,7 @@ impl Chats {
     }
     /// Pin or unpin a message for everyone in the chat.
     pub fn pin(&mut self, account: &mut Account, id: i64, on: bool) -> String {
+        self.sync_main(account);
         let r = account.pin_message(id, on);
         let words = said(account, r);
         self.messages = account.chat_messages();
@@ -730,6 +893,7 @@ impl Chats {
     }
     /// Save a message on this device, or forget it.
     pub fn star(&mut self, account: &mut Account, id: i64, on: bool) -> String {
+        self.sync_main(account);
         let r = account.star_message(id, on);
         let words = said(account, r);
         self.messages = account.chat_messages();

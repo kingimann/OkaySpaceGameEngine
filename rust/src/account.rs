@@ -277,28 +277,6 @@ impl Account {
 
     /// Send every request to `f` instead of the network (None = the network again).
     pub fn set_http(&mut self, f: Option<HttpFn>) -> Result<()> {
-        unsafe extern "C" fn tramp(
-            user: *mut c_void,
-            method: *const c_char,
-            url: *const c_char,
-            headers: *const c_char,
-            body: *const c_char,
-            reply: *mut ffi::okay_http_reply,
-        ) {
-            let f = &mut *(user as *mut HttpFn);
-            let s = |p: *const c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
-            let req = HttpRequest {
-                method: s(method),
-                url: s(url),
-                headers: s(headers).split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect(),
-                body: s(body),
-            };
-            // A panic never crosses into the engine: it becomes "not reached".
-            let answer: std::result::Result<_, Box<dyn Any + Send>> = catch_unwind(AssertUnwindSafe(|| f(&req)));
-            if let Ok(Some((status, text))) = answer {
-                ffi::okay_http_reply_set(reply, status, text.as_ptr() as *const c_char, text.len());
-            }
-        }
         match f {
             None => {
                 check(unsafe { ffi::okay_account_set_http(self.ptr, None, std::ptr::null_mut()) })?;
@@ -307,11 +285,42 @@ impl Account {
             Some(f) => {
                 let mut boxed: Box<HttpFn> = Box::new(f);
                 let user = &mut *boxed as *mut HttpFn as *mut c_void;
-                check(unsafe { ffi::okay_account_set_http(self.ptr, Some(tramp), user) })?;
+                check(unsafe { ffi::okay_account_set_http(self.ptr, Some(http_tramp), user) })?;
                 self.http = Some(boxed);
             }
         }
         Ok(())
+    }
+}
+
+/// The C side of an [`HttpFn`] (`user` is a `*mut HttpFn`): okay_account_set_http and the app's updater
+/// (launcher_app/updates.rs) pass it with their boxed function.
+pub(crate) unsafe extern "C" fn http_tramp(
+    user: *mut c_void,
+    method: *const c_char,
+    url: *const c_char,
+    headers: *const c_char,
+    body: *const c_char,
+    reply: *mut ffi::okay_http_reply,
+) {
+    let f = &mut *(user as *mut HttpFn);
+    let s = |p: *const c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
+    let req = HttpRequest {
+        method: s(method),
+        url: s(url),
+        headers: s(headers).split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect(),
+        // the whole body (an uploaded file's bytes can hold NUL), read for its length
+        body: if body.is_null() {
+            String::new()
+        } else {
+            let n = ffi::okay_http_request_body_size(reply);
+            String::from_utf8_lossy(std::slice::from_raw_parts(body as *const u8, n)).into_owned()
+        },
+    };
+    // A panic never crosses into the engine: it becomes "not reached".
+    let answer: std::result::Result<_, Box<dyn Any + Send>> = catch_unwind(AssertUnwindSafe(|| f(&req)));
+    if let Ok(Some((status, text))) = answer {
+        ffi::okay_http_reply_set(reply, status, text.as_ptr() as *const c_char, text.len());
     }
 }
 

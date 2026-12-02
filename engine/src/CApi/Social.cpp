@@ -1,19 +1,15 @@
-// Engine C interface, the social part (okay/CApi/okay.h): Messages (direct chats and group chats with unread counts), the
-// forums (sections, threads, posts, a new thread and a reply), the game server list, and reporting and blocking, for another
-// front end (the Rust app in rust/). Every call goes to the code the launcher already uses: okay::Messages (the messages,
-// group_convos / group_members / group_messages tables and their functions), okay::chat::CountUnread with the launcher's
-// chat_seen_<account>.cfg marks (shared/ChatSeen.hpp, the same file the launcher and OkayConsole read and write), okay::Forums
-// (forum_sections, forum_threads, forum_posts), okay::Matchmaking::BrowseWith (game_sessions, the launcher's Multiplayer >
-// Internet listing) with okay::JoinLink for each server's okay://join link, okayrep (shared/UserReports.hpp: the reports table)
-// and okay::BlockList (the blocks table). Nothing here is a second copy of them: this file only carries their answers across
-// and keeps the people you blocked out of every list. Requests go through the account's transport (okay_account_set_http).
-// Our own code.
+// Engine C interface, the social part (okay/CApi/okay.h): Messages (direct chats and group chats with unread counts), and
+// reporting and blocking, for another front end (the Rust app in rust/); the forums are in Forums.cpp and the game servers in
+// Servers.cpp. Every call goes to the code the launcher already uses: okay::Messages (the messages, group_convos /
+// group_members / group_messages tables and their functions), okay::chat::CountUnread with the launcher's
+// chat_seen_<account>.cfg marks (shared/ChatSeen.hpp, the same file the launcher and OkayConsole read and write), okayrep
+// (shared/UserReports.hpp: the reports table) and okay::BlockList (the blocks table). Nothing here is a second copy of them:
+// this file only carries their answers across and keeps the people you blocked out of every list. Requests go through the
+// account's transport (okay_account_set_http). Our own code.
 #include "AccountState.hpp"
 
 #include "ChatSeen.hpp"       // shared/: which messages were read (chat_seen_<account>.cfg)
 #include "UserReports.hpp"    // shared/: report a player, a message, a forum post or comment
-#include "okay/Net/JoinLink.hpp"
-#include "okay/Net/Matchmaking.hpp"
 #include "okay/Platform/BlockList.hpp"
 #include "okay/Platform/ChatDelivery.hpp"
 #include "okay/Platform/Messages.hpp"
@@ -40,10 +36,12 @@ using okay::capi::Fail;
 using okay::capi::Guard;
 using okay::capi::MemberRow;
 using okay::capi::MessageRow;
-using okay::capi::SectionRow;
-using okay::capi::ServerRow;
 
-namespace {
+using okay::capi::BlockedName;
+using okay::capi::MyId;
+using okay::capi::ReadBlocks;
+
+namespace okay::capi {
 
 /// My account id (okay::Messages::MyUserId: looked up by username once per sign-in).
 const std::string& MyId(okay_account* a) {
@@ -67,6 +65,10 @@ bool BlockedName(const okay_account* a, const std::string& name) {
         if (okay::account::PublicName(kv.second) == name) return true;
     return false;
 }
+
+}  // namespace okay::capi
+
+namespace {
 
 fs::path ChatSeenFile(const okay_account* a) { return okaychat::SeenFile(a->dir, a->username); }
 
@@ -1038,158 +1040,6 @@ int okay_account_is_blocked(okay_account* a, const char* account_id) {
     if (!a || !account_id) return 0;
     Guard([&] { ReadBlocks(a); return 0; });
     return a->blocked.count(account_id) ? 1 : 0;
-}
-
-// ---- forums --------------------------------------------------------------------------------------------------------------
-
-int okay_account_forums_refresh(okay_account* a) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        ReadBlocks(a);
-        okay::Forums f(*a->svc);
-        bool supported = false;
-        const std::vector<okay::ForumSection> secs = f.Sections(&supported);
-        std::vector<okay::ForumThread> threads = f.Threads();
-        const std::map<long, int> replies = f.CommentCounts();
-        a->forumThreads.clear();
-        for (okay::ForumThread& t : threads) {
-            if (BlockedName(a, t.author)) continue;
-            const auto c = replies.find(t.id);
-            t.comments = c == replies.end() ? 0 : c->second;
-            // a thread in a section that is gone (or before forum_sections.sql) is on the general board
-            bool known = t.sectionId == 0;
-            for (const auto& s : secs) known = known || s.id == t.sectionId;
-            if (!known) t.sectionId = 0;
-            a->forumThreads.push_back(t);
-        }
-        a->sections.clear();
-        SectionRow general;
-        general.id = 0;
-        general.name = "General";
-        general.description = "Anything about OkaySpace and its games.";
-        a->sections.push_back(general);
-        for (const okay::ForumSection& s : secs) {
-            SectionRow r;
-            r.id = s.id; r.name = s.name.empty() ? s.slug : s.name; r.description = s.description;
-            r.members = s.members; r.joined = s.myRole.empty() ? 0 : 1; r.banned = s.banned ? 1 : 0;
-            a->sections.push_back(r);
-        }
-        for (SectionRow& r : a->sections) {
-            r.threads = 0;
-            for (const auto& t : a->forumThreads) r.threads += t.sectionId == r.id;
-        }
-        a->threadView.clear();
-        return (int)OKAY_OK;
-    });
-}
-int okay_account_forum_section_count(okay_account* a) { return a ? (int)a->sections.size() : 0; }
-int okay_account_forum_section(okay_account* a, int index, okay_forum_section_info* out) {
-    if (!a || !out || index < 0 || index >= (int)a->sections.size()) return Fail(OKAY_ERR_ARGUMENT, "no such section");
-    const SectionRow& r = a->sections[(std::size_t)index];
-    out->id = r.id; out->name = r.name.c_str(); out->description = r.description.c_str();
-    out->threads = r.threads; out->members = r.members; out->joined = r.joined; out->banned = r.banned;
-    return OKAY_OK;
-}
-
-int okay_account_forum_threads_in(okay_account* a, int64_t section) {
-    if (!a) return 0;
-    a->threadView.clear();
-    for (const auto& t : a->forumThreads)
-        if (t.sectionId == (long)section) a->threadView.push_back(t);
-    // pinned first, then the newest
-    std::stable_sort(a->threadView.begin(), a->threadView.end(), [](const okay::ForumThread& x, const okay::ForumThread& y) {
-        if (x.pinned != y.pinned) return x.pinned;
-        if (x.when != y.when) return x.when > y.when;
-        return x.id > y.id;
-    });
-    return (int)a->threadView.size();
-}
-int okay_account_forum_thread(okay_account* a, int index, okay_forum_thread_info* out) {
-    if (!a || !out || index < 0 || index >= (int)a->threadView.size()) return Fail(OKAY_ERR_ARGUMENT, "no such thread");
-    const okay::ForumThread& t = a->threadView[(std::size_t)index];
-    out->id = t.id; out->section = t.sectionId; out->title = t.title.c_str(); out->author = t.author.c_str();
-    out->body = t.body.c_str(); out->when = t.when; out->replies = t.comments; out->pinned = t.pinned; out->locked = t.locked;
-    return OKAY_OK;
-}
-
-int okay_account_forum_posts_refresh(okay_account* a, int64_t thread) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        if (thread <= 0) return Fail(OKAY_ERR_ARGUMENT, "no such thread");
-        ReadBlocks(a);
-        a->openThread = thread;
-        a->forumPosts.clear();
-        for (const okay::ForumPost& p : okay::Forums(*a->svc).Posts((long)thread))
-            if (!BlockedName(a, p.author)) a->forumPosts.push_back(p);
-        return (int)OKAY_OK;
-    });
-}
-int okay_account_forum_post_count(okay_account* a) { return a ? (int)a->forumPosts.size() : 0; }
-int okay_account_forum_post(okay_account* a, int index, okay_forum_post_info* out) {
-    if (!a || !out || index < 0 || index >= (int)a->forumPosts.size()) return Fail(OKAY_ERR_ARGUMENT, "no such post");
-    const okay::ForumPost& p = a->forumPosts[(std::size_t)index];
-    out->id = p.id; out->author = p.author.c_str(); out->body = p.body.c_str(); out->when = p.when;
-    return OKAY_OK;
-}
-
-int okay_account_forum_start_thread(okay_account* a, int64_t section, const char* title, const char* body) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        std::string err;
-        if (!okay::Forums(*a->svc).StartThread(title ? title : "", body ? body : "", "", &err, (long)section))
-            return a->Say(a->svc->IsLoggedIn() ? OKAY_ERR : OKAY_ERR_REFUSED, err.empty() ? "The post could not be made." : err);
-        okay_account_forums_refresh(a);
-        return a->Say(OKAY_OK, "Posted.");
-    });
-}
-
-int okay_account_forum_reply(okay_account* a, int64_t thread, const char* body) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        std::string err;
-        if (!okay::Forums(*a->svc).Reply((long)thread, body ? body : "", &err))
-            return a->Say(a->svc->IsLoggedIn() ? OKAY_ERR : OKAY_ERR_REFUSED, err.empty() ? "The reply could not be posted." : err);
-        okay_account_forum_posts_refresh(a, thread);
-        for (auto& t : a->forumThreads)
-            if (t.id == (long)thread) t.comments = (int)a->forumPosts.size();
-        return a->Say(OKAY_OK, "Replied.");
-    });
-}
-
-// ---- game servers --------------------------------------------------------------------------------------------------------
-
-int okay_account_servers_refresh(okay_account* a, const char* game) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->servers.clear();
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to see game servers.");
-        ReadBlocks(a);
-        for (const okay::GameSession& g : okay::Matchmaking::BrowseWith(*a->svc, game ? game : "")) {
-            if (!g.hostId.empty() && a->blocked.count(g.hostId)) continue;
-            ServerRow r;
-            r.name = g.name.empty() ? g.hostAddr : g.name;
-            r.game = g.game; r.map = g.map; r.region = g.region; r.host = g.hostId;
-            r.address = g.hostAddr + ":" + std::to_string(g.port);   // as the launcher's list writes it (ServerInfo::Address)
-            r.players = g.players; r.maxPlayers = g.maxPlayers; r.password = g.hasPassword; r.dedicated = g.dedicated;
-            okay::JoinLink l;
-            l.game = g.game; l.addr = r.address; l.room = g.room; l.name = g.name;
-            l.players = g.players; l.maxPlayers = g.maxPlayers;
-            l.needsPassword = g.hasPassword;
-            if (g.dedicated) l.target = "dedicated";
-            r.link = l.Format();
-            a->servers.push_back(r);
-        }
-        return (int)OKAY_OK;
-    });
-}
-int okay_account_server_count(okay_account* a) { return a ? (int)a->servers.size() : 0; }
-int okay_account_server(okay_account* a, int index, okay_game_server_info* out) {
-    if (!a || !out || index < 0 || index >= (int)a->servers.size()) return Fail(OKAY_ERR_ARGUMENT, "no such server");
-    const ServerRow& r = a->servers[(std::size_t)index];
-    out->name = r.name.c_str(); out->game = r.game.c_str(); out->map = r.map.c_str(); out->region = r.region.c_str();
-    out->address = r.address.c_str(); out->join_link = r.link.c_str(); out->host_id = r.host.c_str();
-    out->players = r.players; out->max_players = r.maxPlayers; out->password = r.password; out->dedicated = r.dedicated;
-    return OKAY_OK;
 }
 
 }  // extern "C"

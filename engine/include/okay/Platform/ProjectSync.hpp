@@ -33,6 +33,7 @@
 #include "OfficialGame.hpp"                           // okayofficial::FileSha256, SafeRelPath, ResolveInside (shared/)
 #include "MemberModeration.hpp"                       // okay::modmember::LooksLikeUuid (shared/)
 
+#include <algorithm>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
@@ -93,6 +94,10 @@ struct Options {
     std::vector<std::string> ignoreTop = {".okaysync", ".git", "Temp", "Library", "Builds"};   ///< top-level folders left out
     std::vector<std::string> mergeExtensions = {".okayscene", ".okayprefab"};
     MergeFn merge;                                       ///< empty: no merging, a clash always keeps both copies
+    /// Phones: program files (IsNativeCode) on the server are not downloaded (reported in Report::skipped).
+    bool skipNativeDownloads = false;
+    /// Called after each file that went up or came down: (done, total, path). Empty = no progress. From the syncing thread.
+    std::function<void(int, int, const std::string&)> progress;
 };
 
 /// What one Sync did, in counts and paths.
@@ -161,6 +166,59 @@ inline std::string ConflictName(const std::string& path, const std::string& devi
     return path.substr(0, dot) + ".conflict-" + dev + path.substr(dot);
 }
 
+/// The file a conflict copy was made from: "Assets/Main.conflict-phone.okayscene" -> "Assets/Main.okayscene" (pure; the inverse
+/// of ConflictName). "" when `copy` is not a conflict copy.
+inline std::string OriginalOfConflict(const std::string& copy) {
+    const std::size_t slash = copy.rfind('/');
+    const std::size_t name = slash == std::string::npos ? 0 : slash + 1;
+    const std::size_t mark = copy.find(".conflict-", name);
+    if (mark == std::string::npos || mark == name) return {};
+    const std::size_t devEnd = copy.find('.', mark + 10);   // the device word has no dot: the next dot starts the ending
+    if (mark + 10 == (devEnd == std::string::npos ? copy.size() : devEnd)) return {};   // no device word
+    return copy.substr(0, mark) + (devEnd == std::string::npos ? std::string() : copy.substr(devEnd));
+}
+
+/// A program file: something a device could run as native code, never something a game made with OkaySpace needs (its
+/// scripts run on the engine's own interpreters). By name (.dll .so .dylib .exe .bat .cmd .sh .app .ipa .apk .jar .dex .msi
+/// .com .scr .ps1 .bundle .framework .o .a .lib) or, when `head` (the file's first bytes) is given, by its start: Windows PE
+/// ("MZ" and at least 64 bytes), ELF (7F 'E' 'L' 'F'), Mach-O (FEEDFACE / FEEDFACF either way round, CAFEBABE: a universal
+/// binary or a Java class), Android DEX ("dex\n"). Shared games never carry these, and phones never download them (App
+/// Store 2.5.2 / 4.7: a downloaded game is data and our own interpreted scripts). Pure; written from the file formats'
+/// published headers (PE/COFF, ELF, Mach-O, DEX).
+inline bool IsNativeCode(const std::string& path, const std::string& head = {}) {
+    const std::size_t slash = path.find_last_of("/\\");
+    std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    for (char& c : name) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    static const char* const kEndings[] = {".dll", ".so", ".dylib", ".exe", ".bat", ".cmd", ".sh", ".app", ".ipa", ".apk", ".jar", ".dex",
+                                           ".msi", ".com", ".scr", ".ps1", ".bundle", ".framework", ".o", ".a", ".lib"};
+    for (const char* e : kEndings) {
+        const std::size_t n = std::char_traits<char>::length(e);
+        if (name.size() > n && name.compare(name.size() - n, n, e) == 0) return true;
+    }
+    if (name.find(".so.") != std::string::npos) return true;   // libfoo.so.1
+    // a folder inside an app bundle ("Game.app/...")
+    for (const char* b : {".app/", ".framework/", ".bundle/"}) {
+        std::string low = path;
+        for (char& c : low) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (low.find(b) != std::string::npos) return true;
+    }
+    auto starts = [&](const char* m, std::size_t n) { return head.size() >= n && head.compare(0, n, m, n) == 0; };
+    if (starts("MZ", 2) && head.size() >= 64) return true;
+    if (starts("\x7F" "ELF", 4) || starts("dex\n", 4)) return true;
+    if (starts("\xFE\xED\xFA\xCE", 4) || starts("\xFE\xED\xFA\xCF", 4) || starts("\xCE\xFA\xED\xFE", 4) || starts("\xCF\xFA\xED\xFE", 4) ||
+        starts("\xCA\xFE\xBA\xBE", 4))
+        return true;
+    return false;
+}
+/// The first bytes of a file (for IsNativeCode); "" when it cannot be read.
+inline std::string FileHead(const fs::path& p, std::size_t n = 64) {
+    std::ifstream f(p, std::ios::binary);
+    std::string out(n, '\0');
+    f.read(&out[0], (std::streamsize)n);
+    out.resize((std::size_t)std::max<std::streamsize>(0, f.gcount()));
+    return out;
+}
+
 /// Read a stored content of the private "projects" bucket and check it is the content `sha256` names. Shared by the sync and
 /// test sessions (okay/Platform/TestSessions.hpp). `reached` (optional) is false when the server did not answer.
 inline bool FetchVerified(okay::backend::Storage& storage, const std::string& objectPath, const std::string& sha256,
@@ -207,6 +265,27 @@ inline std::vector<CloudProject> ListProjects(okay::backend::Database& db, bool*
     }
     return out;
 }
+
+/// The bytes the signed-in player's cloud projects hold (every live file of each project's latest revision; a content shared
+/// by two files counts twice, as the project limits count it). False when the server did not answer.
+inline bool UsedBytes(okay::backend::Database& db, long long& bytes) {
+    bytes = 0;
+    for (long long offset = 0;; offset += 1000) {
+        const auto r = db.From("cloud_project_files").Select("size").Eq("deleted", "false").Order("project_id").Order("path")
+                           .Range(offset, offset + 999).Get();
+        okay::json::Value v;
+        if (!r.ok || !okay::json::Parse(r.body, v) || !v.IsArray()) return false;
+        for (const auto& row : v.array) {
+            std::uint64_t n = 0;
+            if (const auto* s = row.Get("size"); s && s->AsIndex(n)) bytes += (long long)n;
+        }
+        if (v.array.size() < 1000) return true;
+    }
+}
+
+/// The server's limits (docs/sql/project_sync.sql): one file, one project, projects per player.
+constexpr long long kMaxFileBytes = 50ll * 1024 * 1024, kMaxProjectBytes = 2048ll * 1024 * 1024;
+constexpr int kMaxProjects = 50;
 
 class ProjectSync {
 public:
@@ -311,6 +390,62 @@ public:
         }
         rep.error = "Another device kept syncing at the same moment; try again.";
         return rep;
+    }
+
+    /// The revision the last sync agreed on (0 = never synced), read from .okaysync/base.txt without asking the server.
+    long long SyncedRevision() const {
+        long long rev = 0;
+        LoadBase(rev);
+        return rev;
+    }
+    /// Changes wait in the offline queue (.okaysync/pending.txt): a sync was cut off or the device was offline.
+    bool HasQueue() const {
+        std::error_code ec;
+        return fs::exists(StateDir() / "pending.txt", ec);
+    }
+    /// The conflict copies in the folder now ("name.conflict-<device>.ext"), sorted.
+    std::vector<std::string> ConflictCopies() {
+        std::vector<std::string> out;
+        for (const auto& kv : Scan()) if (!OriginalOfConflict(kv.first).empty()) out.push_back(kv.first);
+        return out;
+    }
+    /// The program files (IsNativeCode, by name and first bytes) in the folder now: a project that has any cannot be shared.
+    std::vector<std::string> NativeFiles() {
+        std::vector<std::string> out;
+        for (const auto& kv : Scan()) if (IsNativeCode(kv.first, FileHead(root_ / fs::u8path(kv.first)))) out.push_back(kv.first);
+        return out;
+    }
+    /// Settle one conflict copy. `keep` 0: the version under the real name stays and the copy goes; 1: the copy (this device's
+    /// version) takes the real name and the other version goes; 2: both stay, the copy renamed to "name-<device>.ext" (a plain
+    /// file, no longer a conflict). Nothing is deleted: what goes is moved to .okaysync/trash/<time>/. The next sync sends the
+    /// result. False with *err when the copy is not there or a file could not be moved.
+    bool ResolveConflict(const std::string& copy, int keep, std::string* err = nullptr) {
+        const std::string original = OriginalOfConflict(copy);
+        std::error_code ec;
+        if (original.empty() || !okayofficial::SafeRelPath(copy) || !fs::is_regular_file(root_ / fs::u8path(copy), ec)) {
+            if (err) *err = "That conflict copy is not in the project.";
+            return false;
+        }
+        const std::string stamp = std::to_string((long long)std::time(nullptr));
+        auto fail = [&](const char* why) { if (err) *err = why; return false; };
+        if (keep == 0) return MoveToTrash(copy, stamp) || fail("Couldn't move the copy aside.");
+        if (keep == 1) {
+            if (fs::exists(root_ / fs::u8path(original), ec) && !MoveToTrash(original, stamp)) return fail("Couldn't move the other version aside.");
+            fs::rename(root_ / fs::u8path(copy), root_ / fs::u8path(original), ec);
+            return !ec || fail("Couldn't rename the copy.");
+        }
+        if (keep == 2) {
+            // "Main.conflict-phone.okayscene" -> "Main-phone.okayscene" (then -2, -3... when taken)
+            const std::size_t mark = copy.rfind(".conflict-");
+            const std::size_t devEnd = copy.find('.', mark + 10);
+            const std::string stem = copy.substr(0, mark) + "-" + copy.substr(mark + 10, (devEnd == std::string::npos ? copy.size() : devEnd) - mark - 10);
+            const std::string ext = devEnd == std::string::npos ? std::string() : copy.substr(devEnd);
+            std::string name = stem + ext;
+            for (int n = 2; fs::exists(root_ / fs::u8path(name), ec); ++n) name = stem + "-" + std::to_string(n) + ext;
+            fs::rename(root_ / fs::u8path(copy), root_ / fs::u8path(name), ec);
+            return !ec || fail("Couldn't rename the copy.");
+        }
+        return fail("Choose which version to keep.");
     }
 
     /// The object name a content is stored under (pure).
@@ -486,6 +621,10 @@ private:
 
         std::vector<Step> plan = Plan(local, base, remote);
         SavePending(plan, uploaded);
+        int moved = 0, toMove = 0;   // progress: files that go up or come down
+        for (const Step& s : plan) toMove += s.action == Action::Upload ? (remote.count(s.path) && remote.at(s.path).sha256 == s.localSha ? 0 : 1)
+                                           : s.action == Action::Download ? 1 : s.action == Action::Clash ? 2 : 0;
+        auto tick = [&](const std::string& path) { if (opt_.progress) opt_.progress(++moved, std::max(moved, toMove), path); };
         // The agreed list after this sync: path -> (sha, size). Starts from what already agrees.
         std::map<std::string, std::pair<std::string, std::uint64_t>> agreed;
         for (const auto& kv : local) {
@@ -520,6 +659,7 @@ private:
             case Action::Download: {
                 std::string bytes, why;
                 bool got = false;
+                if (opt_.skipNativeDownloads && IsNativeCode(s.path)) { rep.skipped.push_back(s.path + " (a program file: not on phones)"); keepBase(s.path); break; }
                 if (!Unchanged(s.path, s.localSha)) { keepBase(s.path); break; }   // edited meanwhile: next sync decides
                 if (!FetchVerified(st_, ObjectPath(uid_, pid, s.remoteSha), s.remoteSha, bytes, &why, &got)) {
                     if (!got) return Offline(rep, plan, uploaded);
@@ -527,9 +667,15 @@ private:
                     keepBase(s.path);
                     break;
                 }
+                if (opt_.skipNativeDownloads && IsNativeCode(s.path, bytes.substr(0, 64))) {
+                    rep.skipped.push_back(s.path + " (a program file: not on phones)");
+                    keepBase(s.path);
+                    break;
+                }
                 if (!WriteInside(root_, s.path, bytes)) { rep.skipped.push_back(s.path + " (could not write)"); keepBase(s.path); break; }
                 ++rep.downloaded;
                 agreed[s.path] = {s.remoteSha, s.remoteSize};
+                tick(s.path);
                 break;
             }
             case Action::TrashLocal:
@@ -539,6 +685,7 @@ private:
             case Action::Clash: {
                 std::string theirs, why;
                 bool got = false;
+                if (opt_.skipNativeDownloads && IsNativeCode(s.path)) { rep.skipped.push_back(s.path + " (a program file: not on phones)"); keepBase(s.path); break; }
                 if (!FetchVerified(st_, ObjectPath(uid_, pid, s.remoteSha), s.remoteSha, theirs, &why, &got)) {
                     if (!got) return Offline(rep, plan, uploaded);
                     rep.skipped.push_back(s.path + " (" + why + ")");
@@ -570,6 +717,7 @@ private:
                 agreed[s.path] = {s.remoteSha, s.remoteSize};
                 changes.push_back({cname, s.localSha, s.localSize, false, root_ / fs::u8path(cname)});
                 ++rep.downloaded;
+                tick(s.path);
                 break;
             }
             }
@@ -603,6 +751,7 @@ private:
             uploaded.insert(c.sha);
             remoteShas.insert(c.sha);
             SavePending(plan, uploaded);
+            tick(c.path);
         }
 
         long long newRev = remoteRev;
@@ -638,6 +787,7 @@ private:
         }
         if (!SaveBaseCopies(agreed) || !SaveBase(newRev, agreed)) { rep.error = "Couldn't save the sync state in the project folder."; return rep; }
         ClearPending();
+        if (opt_.progress && moved < toMove) opt_.progress(toMove, toMove, "");   // contents the server already had: done
         rep.ok = true;
         rep.revision = newRev;
         return rep;

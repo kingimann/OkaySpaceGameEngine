@@ -6,7 +6,7 @@
 use std::os::raw::{c_char, c_float, c_int, c_void};
 
 /// The header version these declarations match.
-pub const OKAY_CAPI_VERSION: c_int = 6;
+pub const OKAY_CAPI_VERSION: c_int = 7;
 
 pub const OKAY_OK: c_int = 0;
 pub const OKAY_ERR: c_int = 1;
@@ -233,7 +233,20 @@ pub struct okay_forum_section_info {
     pub members: i64,
     pub joined: c_int,
     pub banned: c_int,
+    pub role: c_int,
+    pub can_moderate: c_int,
+    pub latest: i64,
+    pub color: c_int,
 }
+
+/// okay_forum_section_info::role
+pub const OKAY_FORUM_ROLE_MODERATOR: c_int = 2;
+/// okay_account_forum_threads_in: every section's threads.
+pub const OKAY_FORUM_ALL_SECTIONS: i64 = -1;
+/// okay_game_server_info::ping_state
+pub const OKAY_PING_WAITING: c_int = 1;
+pub const OKAY_PING_ANSWERED: c_int = 2;
+pub const OKAY_PING_NO_ANSWER: c_int = 3;
 
 #[repr(C)]
 pub struct okay_forum_thread_info {
@@ -246,6 +259,13 @@ pub struct okay_forum_thread_info {
     pub replies: c_int,
     pub pinned: c_int,
     pub locked: c_int,
+    pub author_id: *const c_char,
+    pub score: i64,
+    pub my_vote: c_int,
+    pub latest: i64,
+    pub mine: c_int,
+    pub edited: c_int,
+    pub can_moderate: c_int,
 }
 
 #[repr(C)]
@@ -254,6 +274,19 @@ pub struct okay_forum_post_info {
     pub author: *const c_char,
     pub body: *const c_char,
     pub when: i64,
+    pub author_id: *const c_char,
+    pub score: i64,
+    pub my_vote: c_int,
+    pub mine: c_int,
+    pub edited: c_int,
+    pub can_remove: c_int,
+}
+
+#[repr(C)]
+pub struct okay_server_player_info {
+    pub name: *const c_char,
+    pub score: c_int,
+    pub seconds: c_float,
 }
 
 #[repr(C)]
@@ -269,6 +302,12 @@ pub struct okay_game_server_info {
     pub max_players: c_int,
     pub password: c_int,
     pub dedicated: c_int,
+    pub ping_ms: c_int,
+    pub ping_state: c_int,
+    pub favorite: c_int,
+    pub last_played: i64,
+    pub listed: c_int,
+    pub auth: c_int,
 }
 
 #[repr(C)]
@@ -301,6 +340,17 @@ pub const OKAY_VIEW_OUTLINE: i32 = 4;
 pub const OKAY_VIEW_HANDLE_X: i32 = 5;
 pub const OKAY_VIEW_TIP_X: i32 = 8;
 pub const OKAY_VIEW_CENTRE: i32 = 11;
+pub const OKAY_VIEW_SHARP: c_int = 1;
+pub const OKAY_VIEW_NEW: c_int = 2;
+
+#[repr(C)]
+pub struct okay_view_picture {
+    pub pixels: *const u32,
+    pub width: c_int,
+    pub height: c_int,
+    pub scale: c_float,
+    pub flags: c_int,
+}
 
 pub type okay_frame_fn = Option<unsafe extern "C" fn(e: *mut okay_engine, dt: c_float, user: *mut c_void) -> c_int>;
 pub type okay_ui_draw_fn = Option<unsafe extern "C" fn(ui: *mut okay_ui, width: c_float, height: c_float, user: *mut c_void)>;
@@ -316,6 +366,15 @@ extern "C" {
     pub fn okay_engine_empty_scene(e: *mut okay_engine, name: *const c_char) -> c_int;
     pub fn okay_editor_open(project_dir: *const c_char, scene: *const c_char) -> *mut okay_engine;
     pub fn okay_view_render(e: *mut okay_engine, width: c_int, height: c_int, mode: c_int) -> *const u32;
+    pub fn okay_view_render_scaled(
+        e: *mut okay_engine,
+        width: c_int,
+        height: c_int,
+        scale: c_float,
+        mode: c_int,
+        out: *mut okay_view_picture,
+    ) -> c_int;
+    pub fn okay_view_quality(e: *mut okay_engine, moving_scale: c_float, settle_seconds: c_float, budget_ms: c_float) -> c_int;
     pub fn okay_view_orbit(e: *mut okay_engine, yaw_degrees: c_float, pitch_degrees: c_float) -> c_int;
     pub fn okay_view_pan(e: *mut okay_engine, dx: c_float, dy: c_float) -> c_int;
     pub fn okay_view_zoom(e: *mut okay_engine, factor: c_float) -> c_int;
@@ -421,6 +480,7 @@ extern "C" {
     pub fn okay_ui_clip_push(x: c_float, y: c_float, w: c_float, h: c_float);
     pub fn okay_ui_clip_pop();
     pub fn okay_ui_time() -> f64;
+    pub fn okay_ui_pixel_scale() -> c_float;
     pub fn okay_ui_pointer(x: *mut c_float, y: *mut c_float) -> c_int;
     pub fn okay_ui_scroll_y() -> c_float;
     pub fn okay_ui_set_scroll_y(y: c_float);
@@ -438,6 +498,7 @@ extern "C" {
     pub fn okay_ui_emoji(key: *const c_char, cx: f32, cy: f32, size: f32);
     pub fn okay_ui_copy_text(text: *const c_char);
     pub fn okay_ui_open_url(url: *const c_char) -> c_int;
+    pub fn okay_ui_share_text(text: *const c_char, subject: *const c_char) -> c_int;
     pub fn okay_ui_pick_photo() -> c_int;
     pub fn okay_ui_picked_photo(ready: *mut c_int) -> *const c_char;
     pub fn okay_ui_write_app_icon_png(path: *const c_char, width: c_int, height: c_int, icon: c_int) -> c_int;
@@ -570,10 +631,29 @@ extern "C" {
     pub fn okay_account_forum_post(a: *mut okay_account, index: c_int, out: *mut okay_forum_post_info) -> c_int;
     pub fn okay_account_forum_start_thread(a: *mut okay_account, section: i64, title: *const c_char, body: *const c_char) -> c_int;
     pub fn okay_account_forum_reply(a: *mut okay_account, thread: i64, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_thread_get(a: *mut okay_account, thread: i64, out: *mut okay_forum_thread_info) -> c_int;
+    pub fn okay_account_forum_vote(a: *mut okay_account, thread: i64, post: i64, value: c_int) -> c_int;
+    pub fn okay_account_forum_join(a: *mut okay_account, section: i64, join: c_int) -> c_int;
+    pub fn okay_account_forum_edit_thread(a: *mut okay_account, thread: i64, title: *const c_char, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_edit_post(a: *mut okay_account, post: i64, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_remove_thread(a: *mut okay_account, thread: i64) -> c_int;
+    pub fn okay_account_forum_remove_post(a: *mut okay_account, post: i64) -> c_int;
+    pub fn okay_account_forum_pin(a: *mut okay_account, thread: i64, on: c_int) -> c_int;
+    pub fn okay_account_forum_lock(a: *mut okay_account, thread: i64, on: c_int) -> c_int;
     pub fn okay_account_servers_refresh(a: *mut okay_account, game: *const c_char) -> c_int;
     pub fn okay_account_server_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_server(a: *mut okay_account, index: c_int, out: *mut okay_game_server_info) -> c_int;
+    pub fn okay_account_servers_ping(a: *mut okay_account) -> c_int;
+    pub fn okay_account_servers_ping_poll(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_favorite(a: *mut okay_account, index: c_int, on: c_int) -> c_int;
+    pub fn okay_account_server_remember(a: *mut okay_account, index: c_int) -> c_int;
+    pub fn okay_account_server_players(a: *mut okay_account, index: c_int) -> c_int;
+    pub fn okay_account_server_players_poll(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_players_state(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_player_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server_player(a: *mut okay_account, index: c_int, out: *mut okay_server_player_info) -> c_int;
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
+    pub fn okay_http_request_body_size(reply: *const okay_http_reply) -> usize;
 }
 
 // ---- the Marketplace and the Community showcase (okay.h okay_market_*, okay_account_market_*) ----
@@ -657,4 +737,56 @@ extern "C" {
     pub fn okay_account_market_review(a: *mut okay_account, index: c_int, out: *mut okay_market_review_info) -> c_int;
     pub fn okay_account_market_review_send(a: *mut okay_account, id: i64, stars: c_int, body: *const c_char) -> c_int;
     pub fn okay_account_market_review_delete(a: *mut okay_account, id: i64) -> c_int;
+}
+
+// ---- 2D in the touch editor (okay.h "2D in the touch editor", engine/src/CApi/Editor2D.cpp) ----
+pub const OKAY_ORDER_BACK: c_int = 0;
+pub const OKAY_ORDER_BACKWARD: c_int = 1;
+pub const OKAY_ORDER_FORWARD: c_int = 2;
+pub const OKAY_ORDER_FRONT: c_int = 3;
+pub const OKAY_MAKE_SOLID: c_int = 1;
+pub const OKAY_MAKE_FALL: c_int = 2;
+pub const OKAY_MAKE_NOT_SOLID: c_int = 3;
+pub const OKAY_MAKE_STILL: c_int = 4;
+pub const OKAY_LAYER_HIDDEN: c_int = 1;
+pub const OKAY_LAYER_LOCKED: c_int = 2;
+pub const OKAY_LAYER_TILE_MAPS: c_int = 1000000;
+
+extern "C" {
+    pub fn okay_picture_size(path: *const c_char, w: *mut c_int, h: *mut c_int) -> c_int;
+    pub fn okay_picture_write_png(path: *const c_char, width: c_int, height: c_int, rgba: *const u8) -> c_int;
+    pub fn okay_sprite_add_picture(e: *mut okay_engine, picture: *const c_char) -> c_int;
+    pub fn okay_sprite_set_picture(e: *mut okay_engine, object: *const c_char, picture: *const c_char) -> c_int;
+    pub fn okay_sprite_order(e: *mut okay_engine, object: *const c_char, how: c_int) -> c_int;
+    pub fn okay_sprite_make(e: *mut okay_engine, object: *const c_char, what: c_int) -> c_int;
+    pub fn okay_sprite_animate(
+        e: *mut okay_engine,
+        object: *const c_char,
+        columns: c_int,
+        rows: c_int,
+        count: c_int,
+        fps: c_float,
+        looped: c_int,
+    ) -> c_int;
+    pub fn okay_view_preview(e: *mut okay_engine, seconds: c_float) -> c_int;
+    pub fn okay_view_layer(e: *mut okay_engine, layer: c_int, flags: c_int) -> c_int;
+    pub fn okay_tilemap_add(e: *mut okay_engine, tileset: *const c_char, columns: c_int, rows: c_int, width: c_int, height: c_int)
+        -> c_int;
+    pub fn okay_tilemap_info(e: *mut okay_engine, object: *const c_char, out: *mut c_int, tile_size: *mut c_float) -> c_int;
+    pub fn okay_tilemap_tiles(e: *mut okay_engine, object: *const c_char, out: *mut c_int, cap: c_int) -> c_int;
+    pub fn okay_tilemap_cell_at(e: *mut okay_engine, object: *const c_char, x: c_float, y: c_float, out: *mut c_int) -> c_int;
+    pub fn okay_tilemap_cell_quad(
+        e: *mut okay_engine,
+        object: *const c_char,
+        x0: c_int,
+        y0: c_int,
+        x1: c_int,
+        y1: c_int,
+        out: *mut c_float,
+    ) -> c_int;
+    pub fn okay_tilemap_paint_begin(e: *mut okay_engine, object: *const c_char) -> c_int;
+    pub fn okay_tilemap_paint(e: *mut okay_engine, cells: *const c_int, count: c_int) -> c_int;
+    pub fn okay_tilemap_paint_end(e: *mut okay_engine, keep: c_int) -> c_int;
+    pub fn okay_tilemap_resize(e: *mut okay_engine, object: *const c_char, width: c_int, height: c_int) -> c_int;
+    pub fn okay_camera2d_bounds(e: *mut okay_engine, on: c_int) -> c_int;
 }

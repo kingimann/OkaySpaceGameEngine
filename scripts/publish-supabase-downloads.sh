@@ -16,8 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { echo "publish-supabase-downloads: $*" >&2; exit 1; }
 . scripts/public-account.sh
-SUPABASE_URL="${SUPABASE_URL:-${OKAY_DEFAULT_ACCOUNT_URL:-$(okay_public_account url)}}"
-SUPABASE_URL="${SUPABASE_URL%/}"
+SUPABASE_URL="$(okay_publish_url)"
 [[ "$SUPABASE_URL" =~ ^https://[a-z0-9]+\.supabase\.co$ ]] || die "SUPABASE_URL must be https://<project>.supabase.co"
 BUCKET="${BUCKET:-releases}"
 VER="${VER:-$(head -n1 build-win-dist/VERSION.txt 2>/dev/null | tr -d '\r ' || true)}"

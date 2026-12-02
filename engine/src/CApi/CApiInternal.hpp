@@ -12,6 +12,7 @@
 #include <string>
 
 namespace okay { class Scene; }
+namespace okay::http { struct Result; }
 namespace okay::automation { class Host; }
 namespace okay::account { class AccountService; }
 namespace okay::editor { class EditorState; }
@@ -49,6 +50,11 @@ std::filesystem::path DataFolder(const char* dataDir);
 std::unique_ptr<okay::account::AccountService> OpenAccountService(const std::filesystem::path& dataDir,
                                                                   const std::filesystem::path& configDir);
 
+/// One request through a caller's okay_http_fn (okay_account_set_http, okay_updates_set_http): the reply the function set with
+/// okay_http_reply_set, or "not reached" (error "no answer") when it set none. `headers` are "Name: value" lines joined by '\n'.
+/// Account.cpp (include okay/Platform/NativeHttp.hpp to use the result).
+okay::http::Result CallHttpFn(okay_http_fn fn, void* user, const std::string& method, const std::string& url, const std::string& headers,
+                              const std::string& body);
 /// Make a project called `name` in the folder `location` from the template titled `templateTitle` ("" = 3D Scene), as the
 /// launcher's Create does, in this process (Editor.cpp). Its folder, or "" with `error` saying why (nothing is left behind).
 std::string CreateProjectIn(const std::string& location, const std::string& name, const std::string& templateTitle, std::string& error);

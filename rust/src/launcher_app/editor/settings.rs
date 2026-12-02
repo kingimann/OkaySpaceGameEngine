@@ -64,6 +64,9 @@ impl App {
             self.editor.rename(&t);
         }
         f.reserve(k.col, space::S);
+        if self.editor.is_2d {
+            self.settings_2d(f, k); // picture, flip, layer, order, Solid and Falls, animation; a tile map's painting
+        }
         // Colour: swatches
         if let Some((path, c)) = fields::main_colour(&o) {
             k.label(f, "Colour");
@@ -145,9 +148,12 @@ impl App {
         // Physics and Shown in the game
         f.reserve(k.col, space::M);
         let (_, physics) = fields::physics(&o, self.editor.is_2d);
-        if let Some(on) = switch_row(f, k, "##physics", "Physics", "Falls, bumps into things and can be pushed", physics) {
-            self.editor.set_physics(on);
-            self.haptic(0);
+        if !self.editor.is_2d {
+            // (2D has Solid and Falls above)
+            if let Some(on) = switch_row(f, k, "##physics", "Physics", "Falls, bumps into things and can be pushed", physics) {
+                self.editor.set_physics(on);
+                self.haptic(0);
+            }
         }
         if let Some(on) = switch_row(f, k, "##active", "Shown in the game", "Off: hidden and not running", o.active) {
             self.editor.set_active(on);

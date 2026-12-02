@@ -11,6 +11,7 @@
 #include "OkayTheme.hpp"
 #include "DesktopNotify.hpp"        // InviteTabKey: one Notifications row per invite record
 #include "JoinPlan.hpp"             // okay::joinplan::PlanJoin: which program a join starts
+#include "SavedServers.hpp"         // servers.cfg: favorites and history (the app reads the same file)
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's own version
 #include "VersionsUI.hpp"           // RequestPage: "Get version X" opens the Versions page
 #include "okay/Platform/Platform.hpp"
@@ -81,49 +82,32 @@ static bool SameTitle(const std::string& a, const std::string& b) {
     return true;
 }
 
-// ---- Favorites + history (<config>/servers.cfg) ----------------------------------
-struct MpSaved { std::string addr, game, name; long when = 0; };
-static std::vector<MpSaved> g_mpFavs, g_mpHist;
+// ---- Favorites + history (<config>/servers.cfg: shared/SavedServers.hpp, the app's list too) -----------------
+using MpSaved = okay::savedservers::Saved;
+static okay::savedservers::Lists g_mpSaved;
+static std::vector<MpSaved>& g_mpFavs = g_mpSaved.favs;
+static std::vector<MpSaved>& g_mpHist = g_mpSaved.hist;
 static bool g_mpSavedLoaded = false;
 static fs::path MpSavedFile() { return fs::path(g_pollCfgDir.empty() ? g_exeDir : g_pollCfgDir) / "servers.cfg"; }
-static std::string MpClean(std::string v) { for (char& c : v) if (c == '\t' || c == '\n' || c == '\r') c = ' '; return v; }
 static void MpLoadSaved() {
     if (g_mpSavedLoaded) return;
     g_mpSavedLoaded = true;
-    std::ifstream f(MpSavedFile());
-    std::string line;
-    while (std::getline(f, line)) {
-        std::vector<std::string> p; std::stringstream ss(line); std::string t;
-        while (std::getline(ss, t, '\t')) p.push_back(t);
-        if (p.size() < 2 || p[1].empty()) continue;
-        MpSaved m; m.addr = p[1]; m.game = p.size() > 2 ? p[2] : ""; m.name = p.size() > 3 ? p[3] : "";
-        m.when = p.size() > 4 ? std::atol(p[4].c_str()) : 0;
-        (p[0] == "fav" ? g_mpFavs : g_mpHist).push_back(m);
-    }
+    g_mpSaved = okay::savedservers::Load(MpSavedFile());
 }
-static void MpSaveSaved() {
-    std::ofstream f(MpSavedFile(), std::ios::trunc);
-    for (const auto& m : g_mpFavs) f << "fav\t" << MpClean(m.addr) << '\t' << MpClean(m.game) << '\t' << MpClean(m.name) << '\t' << m.when << '\n';
-    for (const auto& m : g_mpHist) f << "hist\t" << MpClean(m.addr) << '\t' << MpClean(m.game) << '\t' << MpClean(m.name) << '\t' << m.when << '\n';
-}
+static void MpSaveSaved() { okay::savedservers::Save(MpSavedFile(), g_mpSaved); }
 static bool MpIsFav(const std::string& addr) {
     MpLoadSaved();
-    for (const auto& m : g_mpFavs) if (m.addr == addr) return true;
-    return false;
+    return okay::savedservers::IsFavourite(g_mpSaved, addr);
 }
 static void MpToggleFav(const std::string& addr, const std::string& game, const std::string& name) {
     MpLoadSaved();
-    auto it = std::find_if(g_mpFavs.begin(), g_mpFavs.end(), [&](const MpSaved& m) { return m.addr == addr; });
-    if (it != g_mpFavs.end()) { g_mpFavs.erase(it); Toast("Removed from favorites", 1); }
-    else { g_mpFavs.push_back({addr, game, name, (long)std::time(nullptr)}); Toast("Added to favorites", 1); }
+    Toast(okay::savedservers::ToggleFavourite(g_mpSaved, addr, game, name) ? "Added to favorites" : "Removed from favorites", 1);
     MpSaveSaved();
 }
 static void MpRemember(const okay::JoinLink& l) {   // history: direct servers only (relay codes don't last)
     if (l.addr.empty()) return;
     MpLoadSaved();
-    g_mpHist.erase(std::remove_if(g_mpHist.begin(), g_mpHist.end(), [&](const MpSaved& m) { return m.addr == l.addr; }), g_mpHist.end());
-    g_mpHist.insert(g_mpHist.begin(), {l.addr, l.game, l.name, (long)std::time(nullptr)});
-    if (g_mpHist.size() > 50) g_mpHist.resize(50);
+    okay::savedservers::Remember(g_mpSaved, l.addr, l.game, l.name);
     MpSaveSaved();
 }
 

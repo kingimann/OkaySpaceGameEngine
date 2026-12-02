@@ -43,6 +43,8 @@ pub enum Sheet {
     Actions,
     /// Report something: the reasons to pick from.
     Report,
+    /// The cloud: a project's backup, a conflict, Share to test, Enter a code, a shared game (cloud.rs, share.rs).
+    Cloud(super::cloud::CloudSheet),
     /// A message held down: react, reply, copy, edit, delete, report, block.
     Message,
     /// A conversation's options: search, pin, mute, mark unread, people, rename, leave.
@@ -735,7 +737,7 @@ impl App {
             Page::Friends | Page::Notifications => social,
             Page::Messages => self.signed_in() && !self.chats.fresh,
             Page::Chat => !self.chats.open_fresh,
-            Page::Servers => !self.servers.fresh,
+            Page::Servers | Page::ServerInfo => !self.servers.fresh,
             Page::Forums | Page::ForumSection => !self.forums.fresh,
             Page::ForumThread => !self.forums.posts_fresh,
             _ => false,
@@ -792,6 +794,7 @@ impl App {
             | Page::Notifications
             | Page::Messages
             | Page::Servers
+            | Page::ServerInfo
             | Page::Forums
             | Page::ForumSection
             | Page::ForumThread => true,
@@ -863,8 +866,11 @@ impl App {
         self.forums.fresh = false;
         self.forums.posts_fresh = false;
         self.servers.fresh = false;
+        self.servers.players_asked = false;
         self.profile.loaded = None;
         self.profile.message.clear();
+        self.updates.refresh(); // the app's versions list and content (updates.rs); a waiting content version shows now
+        self.updates.content_apply();
         self.haptic(0);
     }
 
@@ -1367,6 +1373,7 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",
         Sheet::Report => "Report",
+        Sheet::Cloud(c) => c.title(),
         Sheet::Message => "Message",
         Sheet::ChatOptions => "Conversation",
         Sheet::Members => "People",

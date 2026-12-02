@@ -1,6 +1,7 @@
-//! The account's social side through the engine (okay.h's okay_account_chat*, _forum*, _server*, _report, _block): Messages
-//! (direct chats and group chats with unread counts), the forums, the game server list, and reporting and blocking. Every call
-//! is the launcher's own C++ code (engine/src/CApi/Social.cpp); this file only carries values across, as account.rs does.
+//! The account's social side through the engine (okay.h's okay_account_chat*, _report, _block): Messages (direct chats and
+//! group chats with unread counts), and reporting and blocking (the forums are in forums.rs, the game servers in servers.rs).
+//! Every call is the launcher's own C++ code (engine/src/CApi/Social.cpp); this file only carries values across, as account.rs
+//! does.
 //! [`Account::set_http`] answers these requests too (tests answer as a fake server).
 
 use crate::launcher::{list, zeroed_default};
@@ -135,62 +136,6 @@ pub fn parse_reactions(s: &str) -> Vec<(String, i32)> {
     s.split(',').filter_map(|p| p.split_once(':')).filter_map(|(k, n)| n.parse().ok().map(|n| (k.to_string(), n))).collect()
 }
 
-/// A forum section (id 0: the general board).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForumSection {
-    pub id: i64,
-    pub name: String,
-    pub description: String,
-    pub threads: i64,
-    pub members: i64,
-    pub joined: bool,
-    /// I may not post here.
-    pub banned: bool,
-}
-
-/// A thread in a section.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForumThread {
-    pub id: i64,
-    pub section: i64,
-    pub title: String,
-    pub author: String,
-    pub body: String,
-    pub when: i64,
-    pub replies: i32,
-    pub pinned: bool,
-    /// No new replies.
-    pub locked: bool,
-}
-
-/// A reply in a thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForumPost {
-    pub id: i64,
-    pub author: String,
-    pub body: String,
-    pub when: i64,
-}
-
-/// A game server from the public listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameServer {
-    pub name: String,
-    pub game: String,
-    pub map: String,
-    pub region: String,
-    /// "host:port".
-    pub address: String,
-    /// okay://join?... for [`crate::Launcher::join`].
-    pub join_link: String,
-    /// The hosting account's id (for report and block; "" when the server did not say).
-    pub host_id: String,
-    pub players: i32,
-    pub max_players: i32,
-    pub password: bool,
-    pub dedicated: bool,
-}
-
 /// What a report is about (the reports table's target kinds).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReportKind {
@@ -225,16 +170,7 @@ pub fn report_reasons() -> Vec<(String, String)> {
     (0..n).map(|i| unsafe { (text(ffi::okay_report_reason_key(i)), text(ffi::okay_report_reason_label(i))) }).collect()
 }
 
-zeroed_default!(
-    ffi::okay_chat_info,
-    ffi::okay_message_info,
-    ffi::okay_member_info,
-    ffi::okay_starred_info,
-    ffi::okay_forum_section_info,
-    ffi::okay_forum_thread_info,
-    ffi::okay_forum_post_info,
-    ffi::okay_game_server_info
-);
+zeroed_default!(ffi::okay_chat_info, ffi::okay_message_info, ffi::okay_member_info, ffi::okay_starred_info);
 
 impl Account {
     // ---- Messages ----
@@ -465,95 +401,5 @@ impl Account {
     pub fn is_blocked(&mut self, account_id: &str) -> bool {
         let i = cstr(account_id);
         unsafe { ffi::okay_account_is_blocked(self.ptr, i.as_ptr()) == 1 }
-    }
-
-    // ---- forums ----
-
-    /// Read the sections and every thread.
-    pub fn refresh_forums(&mut self) -> Result<()> {
-        check(unsafe { ffi::okay_account_forums_refresh(self.ptr) })
-    }
-    pub fn forum_sections(&self) -> Vec<ForumSection> {
-        let p = self.ptr;
-        list(
-            unsafe { ffi::okay_account_forum_section_count(p) },
-            |i, out: &mut ffi::okay_forum_section_info| unsafe { ffi::okay_account_forum_section(p, i, out) },
-            |s| ForumSection {
-                id: s.id,
-                name: text(s.name),
-                description: text(s.description),
-                threads: s.threads,
-                members: s.members,
-                joined: s.joined != 0,
-                banned: s.banned != 0,
-            },
-        )
-    }
-    /// A section's threads (pinned first, then the newest).
-    pub fn forum_threads(&mut self, section: i64) -> Vec<ForumThread> {
-        let p = self.ptr;
-        list(
-            unsafe { ffi::okay_account_forum_threads_in(p, section) },
-            |i, out: &mut ffi::okay_forum_thread_info| unsafe { ffi::okay_account_forum_thread(p, i, out) },
-            |t| ForumThread {
-                id: t.id,
-                section: t.section,
-                title: text(t.title),
-                author: text(t.author),
-                body: text(t.body),
-                when: t.when,
-                replies: t.replies,
-                pinned: t.pinned != 0,
-                locked: t.locked != 0,
-            },
-        )
-    }
-    /// Read a thread's replies.
-    pub fn refresh_posts(&mut self, thread: i64) -> Result<()> {
-        check(unsafe { ffi::okay_account_forum_posts_refresh(self.ptr, thread) })
-    }
-    pub fn forum_posts(&self) -> Vec<ForumPost> {
-        let p = self.ptr;
-        list(
-            unsafe { ffi::okay_account_forum_post_count(p) },
-            |i, out: &mut ffi::okay_forum_post_info| unsafe { ffi::okay_account_forum_post(p, i, out) },
-            |x| ForumPost { id: x.id, author: text(x.author), body: text(x.body), when: x.when },
-        )
-    }
-    pub fn start_thread(&mut self, section: i64, title: &str, body: &str) -> Result<()> {
-        let (t, b) = (cstr(title), cstr(body));
-        check(unsafe { ffi::okay_account_forum_start_thread(self.ptr, section, t.as_ptr(), b.as_ptr()) })
-    }
-    pub fn reply(&mut self, thread: i64, body: &str) -> Result<()> {
-        let b = cstr(body);
-        check(unsafe { ffi::okay_account_forum_reply(self.ptr, thread, b.as_ptr()) })
-    }
-
-    // ---- game servers ----
-
-    /// Read the public server list ("" = every game).
-    pub fn refresh_servers(&mut self, game: &str) -> Result<()> {
-        let g = cstr(game);
-        check(unsafe { ffi::okay_account_servers_refresh(self.ptr, g.as_ptr()) })
-    }
-    pub fn servers(&self) -> Vec<GameServer> {
-        let p = self.ptr;
-        list(
-            unsafe { ffi::okay_account_server_count(p) },
-            |i, out: &mut ffi::okay_game_server_info| unsafe { ffi::okay_account_server(p, i, out) },
-            |s| GameServer {
-                name: text(s.name),
-                game: text(s.game),
-                map: text(s.map),
-                region: text(s.region),
-                address: text(s.address),
-                join_link: text(s.join_link),
-                host_id: text(s.host_id),
-                players: s.players,
-                max_players: s.max_players,
-                password: s.password != 0,
-                dedicated: s.dedicated != 0,
-            },
-        )
     }
 }

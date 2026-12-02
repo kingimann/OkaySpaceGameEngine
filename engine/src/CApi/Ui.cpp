@@ -479,7 +479,8 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color) {
         HierIconRedo, HierIconTrash, HierIconSave, HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose,
         HierIconSparkle, HierIconArrowUp, HierIconMesh, HierIconSphere, HierIconCamera, HierIconEmpty, HierIconSprite, HierIconLight,
         HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum,
-        HierIconFlag, HierIconBlock, HierIconMenu, HierIconEye, HierIconEyeOff};
+        HierIconFlag, HierIconBlock, HierIconMenu, HierIconEye, HierIconEyeOff, HierIconArrowDown, HierIconStar, HierIconPin,
+        HierIconLock, HierIconLink, HierIconShare};
     if (icon < 0 || icon >= (int)(sizeof(kMap) / sizeof(kMap[0])) || !(size > 0.0f)) return;
     OkayUIPen pen{OkayUI::GetWindowDrawList()};
     HierDrawIcon(pen, kMap[icon], cx - size * 0.5f, cy - size * 0.5f, size, color);
@@ -583,6 +584,12 @@ void okay_ui_clip_pop(void) { OkayUI::GetWindowDrawList()->PopClipRect(); }
 
 double okay_ui_time(void) { return OkayUI::GetTime(); }
 
+float okay_ui_pixel_scale(void) {
+    if (!g_drawing || !g_drawing->loop) return 1.0f;
+    const float k = g_drawing->loop->GetHost().Scale();
+    return k > 0.0f ? k : 1.0f;
+}
+
 int okay_ui_pointer(float* x, float* y) {
     const OkayUI::Vec2 p = OkayUI::GetMousePos();
     if (x) *x = p.x;
@@ -656,6 +663,10 @@ void okay_ui_emoji(const char* key, float cx, float cy, float size) {
 void okay_ui_copy_text(const char* text) { OkayUI::SetClipboardText(text ? text : ""); }
 
 int okay_ui_open_url(const char* url) { return url && okay::mobile::OpenUrl(url) ? 1 : 0; }
+
+int okay_ui_share_text(const char* text, const char* subject) {
+    return okay::mobile::ShareText(text ? text : "", subject ? subject : "") ? 1 : 0;
+}
 
 int okay_ui_pick_photo(void) { return okay::mobile::PickPhoto() ? 1 : 0; }
 

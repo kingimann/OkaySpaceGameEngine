@@ -18,6 +18,9 @@
 #       The same for the OkaySpace app (the `app` executable): no game, bundle id com.okayspace.app, shown name "OkaySpace".
 #
 # Nothing from Xcode or the iOS SDK is copied into the repository; the SDK is the one Xcode installed.
+# Environment (optional): OKAY_APP_VERSION and OKAY_APP_BUILD (the app's version and build number: CFBundleShortVersionString and
+# CFBundleVersion, and what its update check compares; the Rust app reads the same two when cargo builds it), OKAY_UPDATE_TRUSTED_KEYS
+# (the public update key the app's versions list and content must be signed with).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 MODE="${1:-}"; [ $# -gt 0 ] && shift
@@ -42,7 +45,8 @@ GEN=(); command -v ninja >/dev/null && GEN=(-G Ninja)
 build_ios_target() {
   local target="$1" exe="$2"; shift 2
   cmake -S "$ROOT" -B "$BUILD" "${GEN[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
-        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MINOS" -DCMAKE_BUILD_TYPE=Release -DOKAY_USE_SODIUM=OFF "$@"
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MINOS" -DCMAKE_BUILD_TYPE=Release -DOKAY_USE_SODIUM=OFF \
+        ${OKAY_UPDATE_TRUSTED_KEYS:+-DOKAY_UPDATE_TRUSTED_KEYS="$OKAY_UPDATE_TRUSTED_KEYS"} "$@"
   cmake --build "$BUILD" --target "$target" -j "$JOBS" ${GEN:+-- -k 0}   # -k 0: report every compile error in one run
   exe="$BUILD/bin/$exe"
   ls -l "$exe"
@@ -79,7 +83,7 @@ case "$MODE" in
     cmake --build "$BUILD" --target okay-ipa -j "$JOBS"
     if [ "$APP" = 1 ]; then
       args=(ipa --exe "$EXE" --no-game --out "$OUT" --name "OkaySpace" --executable OkaySpace --bundle-id com.okayspace.app
-            --version 1.0.0 --build 1 --orientation portrait)
+            --version "${OKAY_APP_VERSION:-1.0.0}" --build "${OKAY_APP_BUILD:-1}" --orientation portrait)
     else
       args=(ipa --exe "$EXE" --game "$GAME" --out "$OUT" --name "OkaySpace Test" --version 1.0.0 --build 1 --orientation landscape)
     fi

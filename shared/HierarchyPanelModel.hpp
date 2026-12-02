@@ -49,6 +49,7 @@ enum HierIcon : int {
     HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose, HierIconSparkle, HierIconArrowUp, HierIconSphere,
     HierIconEmpty, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum, HierIconFlag,
     HierIconBlock, HierIconMenu, HierIconEye, HierIconEyeOff,
+    HierIconArrowDown, HierIconStar, HierIconPin, HierIconLock, HierIconLink, HierIconShare,
     HierIconCount
 };
 
@@ -510,6 +511,41 @@ void HierDrawAppIcon(Pen& p, int icon, float cx, float cy, float sz, std::uint32
         p.arc(cx, cy - 0.545f * r, 1.095f * r, 0.52f, 2.62f, 12, ic, t);
         p.circleFilled(cx, cy, 0.32f * r, ic, 12);
         if (icon == HierIconEyeOff) p.line(cx - 0.8f * r, cy + 0.8f * r, cx + 0.8f * r, cy - 0.8f * r, ic, t);
+        break;
+    case HierIconArrowDown:   // the up arrow turned over (a down vote)
+        p.line(cx, cy - 0.85f * r, cx, cy + 0.75f * r, ic, t);
+        poly({cx - 0.55f * r, cy + 0.2f * r, cx, cy + 0.8f * r, cx + 0.55f * r, cy + 0.2f * r}, false);
+        break;
+    case HierIconStar: {   // a five-pointed star outline (a favourite): points every 72 degrees, the inner corners at 0.42 r
+        float pts[20];
+        for (int k = 0; k < 10; ++k) {
+            const float a = -0.5f * pi + pi * (float)k / 5.0f, rr = (k % 2 == 0 ? 0.92f : 0.4f) * r;
+            pts[k * 2] = cx + std::cos(a) * rr;
+            pts[k * 2 + 1] = cy + 0.05f * r + std::sin(a) * rr;
+        }
+        p.polyline(pts, 10, ic, true, t);
+        break;
+    }
+    case HierIconPin:   // a push pin: a round head, a collar and the point (pinned on top)
+        p.circle(cx + 0.25f * r, cy - 0.35f * r, 0.45f * r, ic, 16, t);
+        p.line(cx - 0.25f * r, cy - 0.1f * r, cx + 0.5f * r, cy + 0.65f * r, ic, t);
+        p.line(cx - 0.05f * r, cy + 0.15f * r, cx - 0.85f * r, cy + 0.9f * r, ic, t);
+        break;
+    case HierIconLock:   // a padlock: a body and its shackle (locked: no new replies)
+        p.rect(cx - 0.7f * r, cy - 0.1f * r, cx + 0.7f * r, cy + 0.85f * r, ic, 0.15f * r, t);
+        p.arc(cx, cy - 0.1f * r, 0.45f * r, pi, 2.0f * pi, 12, ic, t);
+        p.line(cx - 0.45f * r, cy - 0.1f * r, cx - 0.45f * r, cy - 0.15f * r, ic, t);
+        p.circleFilled(cx, cy + 0.35f * r, 0.12f * r + 0.6f, ic, 8);
+        break;
+    case HierIconLink:   // two links of a chain, slanted (copy a link)
+        p.rect(cx - 0.95f * r, cy - 0.25f * r, cx + 0.15f * r, cy + 0.45f * r, ic, 0.35f * r, t);
+        p.rect(cx - 0.15f * r, cy - 0.45f * r, cx + 0.95f * r, cy + 0.25f * r, ic, 0.35f * r, t);
+        break;
+    case HierIconShare:   // a box open at the top with an arrow rising out of it (share)
+        poly({cx - 0.35f * r, cy - 0.2f * r, cx - 0.8f * r, cy - 0.2f * r, cx - 0.8f * r, cy + 0.9f * r, cx + 0.8f * r, cy + 0.9f * r,
+              cx + 0.8f * r, cy - 0.2f * r, cx + 0.35f * r, cy - 0.2f * r}, false);
+        p.line(cx, cy + 0.35f * r, cx, cy - 0.9f * r, ic, t);
+        poly({cx - 0.4f * r, cy - 0.5f * r, cx, cy - 0.92f * r, cx + 0.4f * r, cy - 0.5f * r}, false);
         break;
     default:
         p.circleFilled(cx, cy, r * 0.3f, ic, 8);

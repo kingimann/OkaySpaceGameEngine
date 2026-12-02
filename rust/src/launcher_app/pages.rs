@@ -37,6 +37,11 @@ fn capitalise(s: &str) -> String {
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        if self.update_required_screen(f) {
+            // this build is no longer supported: only the update (updates.rs)
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         self.watch_achievements(); // a game played in the app unlocked one: a toast (achievements.rs)
         if self.nav.section == Section::Messages && !self.signed_in() {
             // the Messages tab signed out: what it is, and the way in
@@ -120,6 +125,7 @@ impl App {
     pub(super) fn home(&mut self, f: &mut Frame) {
         let k = self.k;
         self.test_version_card(f);
+        self.update_notice(f); // a new app version, the live config's message (updates.rs)
         self.hero(f);
         if self.signed_in() {
             if !self.social_ready() {
@@ -151,6 +157,7 @@ impl App {
         self.community_rows(f);
         self.market_home_rows(f); // the Community showcase and the Marketplace (marketplace.rs)
         k.section(f, "What's new", None);
+        self.content_news(f); // lines that came with the app's content (updates.rs)
         let news = self.launcher.news();
         if news.is_empty() {
             let row = Row::new("No release notes yet").icon(Icon::Sparkle, k.l.accent).sub("They show here after the next update.");
@@ -607,6 +614,7 @@ impl App {
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
+            Sheet::Cloud(c) => self.cloud_sheet(f, c),
             Sheet::Message => self.message_sheet(f),
             Sheet::ChatOptions => self.chat_options_sheet(f),
             Sheet::Members => self.members_sheet(f),

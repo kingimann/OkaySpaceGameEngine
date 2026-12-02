@@ -108,6 +108,12 @@ pub enum Icon {
     Menu,
     Eye,
     EyeOff,
+    ArrowDown,
+    Star,
+    Pin,
+    Lock,
+    Link,
+    Share,
 }
 
 /// What a hit area saw this frame (okay_ui_hit).
@@ -574,6 +580,10 @@ impl Frame {
         body(self);
         unsafe { ffi::okay_ui_clip_pop() };
     }
+    /// The screen's pixels per point this frame (3 on most iPhones, 1 on a desktop).
+    pub fn pixel_scale(&self) -> f32 {
+        unsafe { ffi::okay_ui_pixel_scale() }
+    }
     /// Seconds on OkayUI's clock.
     pub fn time(&self) -> f64 {
         unsafe { ffi::okay_ui_time() }
@@ -636,6 +646,11 @@ impl Frame {
         let t = cstr(text);
         unsafe { ffi::okay_ui_copy_text(t.as_ptr()) }
     }
+    /// The system's share sheet with `text`; false where there is none (a desktop).
+    pub fn share_text(&mut self, text: &str, subject: &str) -> bool {
+        let (t, s) = (cstr(text), cstr(subject));
+        unsafe { ffi::okay_ui_share_text(t.as_ptr(), s.as_ptr()) == 1 }
+    }
     /// Open a web or mail link in the system's browser (http, https, mailto); false when refused or not possible here.
     pub fn open_url(&mut self, url: &str) -> bool {
         let u = cstr(url);
@@ -673,6 +688,7 @@ mod tests {
         assert_eq!(Icon::External as i32, 34);
         assert_eq!(Icon::Block as i32, 39);
         assert_eq!((Icon::Menu as i32, Icon::Eye as i32, Icon::EyeOff as i32), (40, 41, 42));
+        assert_eq!((Icon::ArrowDown as i32, Icon::Share as i32), (43, 48));
         assert_eq!(Icon::Cube as i32, 24);
         assert_eq!(DesignColor::Ink as i32, 19);
     }

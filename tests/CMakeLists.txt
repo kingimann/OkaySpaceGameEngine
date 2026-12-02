@@ -2865,6 +2865,8 @@ if(OKAY_BASH AND OKAY_PYTHON3 AND NOT WIN32)
     add_test(NAME sign_release_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_sign_release.sh)
     # The test builds' publisher (scripts/publish-supabase-dev.sh) against a fake storage server on loopback, and the real publisher's refusals.
     add_test(NAME dev_publish_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_dev_publish.sh)
+    # The OkaySpace app's build publisher (scripts/publish-app-build.sh) against the same fake: file first, list last, never a replaced build.
+    add_test(NAME app_publish_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_app_publish.sh)
     # scripts/s3_storage.py (the publishers' copy to S3 during the move to AWS) against AWS's published SigV4 examples; no network.
     add_test(NAME s3_storage_script COMMAND ${OKAY_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_s3_storage.py)
     # .github/workflows/dev-build.yml read and its shell steps run offline (exit 77 = PyYAML missing: shown as skipped, never as passed).
@@ -3051,6 +3053,9 @@ if(UNIX)
     # docs/sql/public_names.sql (server-filled public names, never an email) on a LOCAL Postgres, same opt-in as above.
     add_test(NAME public_names_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_public_names_sql.sh)
     set_tests_properties(public_names_sql PROPERTIES SKIP_RETURN_CODE 77)
+    # docs/sql/forum_edits.sql (authors edit their own forum posts and replies) on a LOCAL Postgres, same opt-in as above.
+    add_test(NAME forum_edits_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_forum_edits_sql.sh)
+    set_tests_properties(forum_edits_sql PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME reactions_sql_static COMMAND ${OKAY_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_reactions_sql_static.py)
     # docs/sql/reactions_privacy.sql (SEC1 item 4) on a LOCAL Postgres, same opt-in as above.
     add_test(NAME reactions_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_reactions_sql.sh)
@@ -6041,7 +6046,7 @@ endif()
 # Engine C interface (okay/CApi/okay.h, engine/src/CApi, feature map 41.17): every call through the C header, the header
 # compiled as C, the engine headless, Automation by name with JSON, and the launcher's data on a temporary folder.
 if(TARGET okay_c)
-    add_executable(test_capi test_capi.cpp test_capi_profile.cpp test_capi_header.c)
+    add_executable(test_capi test_capi.cpp test_capi_profile.cpp test_capi_2d.cpp test_capi_header.c)
     target_link_libraries(test_capi PRIVATE okay_c)
     target_include_directories(test_capi PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/tests)
     target_compile_definitions(test_capi PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

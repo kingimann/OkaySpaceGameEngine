@@ -17,10 +17,12 @@ pub mod achievements;
 mod chat;
 pub mod chattext;
 mod chrome;
+pub mod cloud;
 mod community;
 mod community_hub;
 pub mod editor;
 pub mod forms;
+pub mod forums;
 pub mod gesture;
 pub mod kit;
 mod login;
@@ -29,16 +31,21 @@ pub mod motion;
 pub mod nav;
 mod pages;
 pub mod profile;
+pub mod servers;
 pub mod settings;
+pub mod share;
 pub mod style;
+pub mod updates;
 
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
-use forms::{Act, Chats, DeleteForm, Forums, ReportTarget, Servers, SignInForm, Social};
+use forms::{Act, Chats, DeleteForm, ReportTarget, SignInForm, Social};
+use forums::Forums;
 use kit::Kit;
 use nav::{BackKey, Device, Nav, Page, Section, Tap, SECTIONS};
 use profile::{People, ProfileForm};
+use servers::Servers;
 use settings::SettingsState;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
@@ -67,6 +74,7 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "section" => (Section::Home, Some(Page::ForumSection)),
         "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
         "newpost" => (Section::Home, Some(Page::NewThread)),
+        "server" => (Section::Games, Some(Page::ServerInfo)),
         "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
         "saved" => (Section::Home, Some(Page::Saved)),
         "person" => (Section::Profile, Some(Page::Person)),
@@ -128,7 +136,7 @@ pub fn usage() -> &'static str {
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
-     \x20      signin, person (your own, as others see it), achievements, security, privacy, alerts, appearance,\n\
+     \x20      server, signin, person (your own, as others see it), achievements, security, privacy, alerts, appearance,\n\
      \x20      storage, licences, saved, marketplace, item (the first listing), community,\n\
      \x20      newscene, add, newchat (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --person USERNAME  --frame-time MS  --go PAGE  --shots N,N,...\n\
@@ -346,6 +354,8 @@ pub struct App {
     report: Option<ReportTarget>,
     delete: DeleteForm,
     editor: EditorView,
+    /// Projects in the cloud and shared games (cloud.rs, share.rs).
+    cloud: cloud::CloudView,
     /// What the last action said; shown as a toast on the next frame.
     status: String,
     /// The design system this frame (colours, the column, the clock).
@@ -412,6 +422,8 @@ pub struct App {
     /// Where the app was left (launcher.cfg's app_place), written when it changes; not kept on runs with --frames.
     place: String,
     remember_place: bool,
+    /// The app's own updates: its versions list and its content (updates.rs).
+    updates: updates::Updates,
     /// `--chat`: what to show once the conversation is read (screenshots).
     chat_demo: Option<String>,
 }
@@ -450,6 +462,7 @@ impl App {
             report: None,
             delete: DeleteForm::default(),
             editor: EditorView::default(),
+            cloud: cloud::CloudView::default(),
             status: String::new(),
             k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false, still: false },
             now: 0.0,
@@ -486,8 +499,10 @@ impl App {
             shelf_moved: false,
             place: String::new(),
             remember_place: false,
+            updates: updates::Updates::off("desktop"),
             chat_demo: None,
         };
+        app.updates = updates::Updates::start(&app.launcher.data_dir(), app.device);
         if let Some(a) = app.account.as_mut() {
             if a.signed_in() {
                 a.keep_alive();
@@ -575,6 +590,7 @@ impl App {
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,
+            Page::ServerInfo => self.servers.players_asked = false,
             Page::Edit => self.profile.loaded = None,
             Page::Main => self.people.mine_read = false,
             Page::Person => self.people.fresh = false,
@@ -609,6 +625,7 @@ impl Running {
     /// One frame. False when the program should end (the window closed, --frames reached, an error).
     pub fn frame(&mut self) -> bool {
         self.app.launcher.pump_downloads();
+        self.app.updates.frame();
         let app = &mut self.app;
         match self.ui.frame(|f| app.draw(f)) {
             Ok(true) => {}

@@ -46,6 +46,70 @@ inline void FitSize(int panelW, int panelH, float scale, int maxEdge, int& w, in
     }
 }
 
+/// How sharp a touch screen's Scene view is drawn (okay_view_quality). A still view is drawn at the screen's own pixels
+/// (`full` pixels per point: 3 on most iPhones), so edges and shadows are as sharp as the screen. While a finger turns,
+/// slides or zooms the camera (and for `settleSeconds` after it stops), or while the game plays, the picture is drawn with
+/// fewer pixels so it keeps up with the finger, then drawn sharp once the camera has been still that long.
+struct ViewQuality {
+    float movingScale = 0.0f;     ///< pixels per point while moving; 0 = automatic: as many as fit `budgetMs`
+    float settleSeconds = 0.15f;  ///< how long the camera must be still before the sharp picture is drawn
+    float budgetMs = 20.0f;       ///< automatic: what a moving frame may cost (about 50 pictures a second)
+};
+
+/// The pixels per point to draw at. `full` is the screen's scale; `moving` is true while the camera moves (or the game
+/// plays); a picture is expected to cost `fixedMs + msPerMpx * millions of pixels` (FitPictureCost; msPerMpx 0 = not known
+/// yet: 1 pixel per point); `wPts` x `hPts` is the view in points; `prev` is the scale the last moving picture had (0 = none).
+/// A still view always gets `full`. A moving one gets `movingScale`, or the largest quarter step whose cost fits the budget,
+/// between min(full, 0.5) and full, and keeps `prev` when the new pick is only a quarter step above it (so a cost that
+/// wobbles does not resize the picture every frame; a pick below `prev` is taken at once, so the budget holds). Written from
+/// the general idea of dynamic resolution (spend a fixed time per frame; change the pixel count, not the frame time).
+inline float PickRenderScale(const ViewQuality& q, float full, bool moving, float fixedMs, float msPerMpx, int wPts, int hPts, float prev) {
+    full = full < 0.25f ? 0.25f : (full > 8.0f ? 8.0f : full);
+    if (!moving) return full;
+    const float lo = full < 0.5f ? full : 0.5f;
+    if (q.movingScale > 0.0f) return q.movingScale < lo ? lo : (q.movingScale > full ? full : q.movingScale);
+    if (!(msPerMpx > 0.0f)) return full < 1.0f ? full : 1.0f;
+    const float mpxPerPt2 = (float)std::max(wPts, 1) * (float)std::max(hPts, 1) * 1e-6f;   // million pixels at 1 pixel per point
+    const float left = q.budgetMs - (fixedMs > 0.0f ? fixedMs : 0.0f);                    // what the pixels may cost
+    float s = left > 0.0f ? std::sqrt(left / (msPerMpx * mpxPerPt2)) : 0.0f;                // pixels grow with scale squared
+    s = std::floor(s * 4.0f) / 4.0f;                                                       // quarter steps
+    s = s < lo ? lo : (s > full ? full : s);
+    if (prev >= lo && prev < s && s - prev <= 0.25f + 1e-4f) s = prev;
+    return s;
+}
+
+/// What a picture costs, from the last few pictures (`mpx[i]` million pixels took `ms[i]`): a straight line, ms = fixedMs +
+/// msPerMpx * mpx, fitted by least squares (part of a frame, such as the shadow maps, does not grow with the pixels). With
+/// too little spread in the sizes to tell the two apart, all of it counts as per pixel (fixedMs 0: the safe guess, it
+/// never picks too many pixels). False when there is nothing to go on.
+inline bool FitPictureCost(const float* mpx, const float* ms, int n, float& fixedMs, float& msPerMpx) {
+    fixedMs = 0.0f; msPerMpx = 0.0f;
+    if (n <= 0) return false;
+    double sx = 0, sy = 0, lo = 1e30, hi = 0;
+    for (int i = 0; i < n; ++i) { sx += mpx[i]; sy += ms[i]; lo = std::min(lo, (double)mpx[i]); hi = std::max(hi, (double)mpx[i]); }
+    const double mx = sx / n, my = sy / n;
+    if (!(mx > 1e-9)) return false;
+    if (n >= 2 && hi > lo * 1.5) {
+        double sxx = 0, sxy = 0;
+        for (int i = 0; i < n; ++i) { sxx += (mpx[i] - mx) * (mpx[i] - mx); sxy += (mpx[i] - mx) * (ms[i] - my); }
+        const double k = sxx > 1e-12 ? sxy / sxx : 0.0, f = my - k * mx;
+        if (k > 1e-6 && f >= 0.0) { fixedMs = (float)f; msPerMpx = (float)k; return true; }
+    }
+    msPerMpx = (float)(my / mx);
+    return true;
+}
+
+/// The picture's pixels for a view of `wPts` x `hPts` points at `scale` pixels per point: each side at least 1, and the
+/// long side at most `maxEdge` (the scale is lowered to fit; the new scale is returned).
+inline float ScaledSize(int wPts, int hPts, float scale, int maxEdge, int& w, int& h) {
+    wPts = std::max(wPts, 1); hPts = std::max(hPts, 1);
+    const int longPts = std::max(wPts, hPts);
+    if (maxEdge > 0 && (float)longPts * scale > (float)maxEdge) scale = (float)maxEdge / (float)longPts;
+    w = std::max(1, (int)std::lround((float)wPts * scale));
+    h = std::max(1, (int)std::lround((float)hPts * scale));
+    return scale;
+}
+
 /// The Scene view's camera: the eye on a sphere of radius `dist` around the target, looking at the target.
 inline Frame EditorFrame(const OrbitCamera& c, int w, int h) {
     const float yawR = c.yawDeg * okay::Mathf::Deg2Rad, pitchR = c.pitchDeg * okay::Mathf::Deg2Rad;

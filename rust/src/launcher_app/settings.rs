@@ -729,6 +729,7 @@ impl App {
             }
             _ => {}
         }
+        self.updates_section(f); // the app's own updates (updates.rs)
     }
 
     /// The assets the app ships and their licences (docs/status/THIRD_PARTY.md); the app's code is all our own.

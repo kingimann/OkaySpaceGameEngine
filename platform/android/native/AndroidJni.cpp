@@ -17,6 +17,8 @@
 #include "../AndroidDevice.hpp"
 #include "okay/Core/StringId.hpp"   // StringId::HashOf (a notification's request code)
 #include <atomic>
+#include <cstdio>
+#include <vector>
 #include <jni.h>
 
 namespace okay::android::jni {
@@ -1023,6 +1025,89 @@ bool OpenUrl(const std::string& url) {
     if (TakeException(e) || !it) return false;
     e->CallVoidMethod(act, start, it);
     return !TakeException(e);   // ActivityNotFoundException: nothing on the phone opens it
+}
+
+// Written from Android's public API reference: MediaStore.Downloads (API 29), ContentResolver.insert / openOutputStream / update,
+// ContentValues, MediaStore.MediaColumns (DISPLAY_NAME, MIME_TYPE, RELATIVE_PATH, IS_PENDING), Intent.setDataAndType / addFlags
+// (FLAG_GRANT_READ_URI_PERMISSION 0x1, FLAG_ACTIVITY_NEW_TASK 0x10000000). Our own code.
+bool InstallApk(const std::string& path) {
+    if (SdkLevel() < 29) return false;
+    std::FILE* in = std::fopen(path.c_str(), "rb");
+    if (!in) return false;
+    struct Closer { std::FILE* f; ~Closer() { std::fclose(f); } } closer{in};
+    ScopedEnv env;
+    JNIEnv* e = env.get();
+    jobject act = Activity();
+    LocalFrame frame(e, 128);
+    if (!e || !act || !frame.ok) return false;
+    jmethodID getCr = Method(e, e->GetObjectClass(act), "getContentResolver", "()Landroid/content/ContentResolver;");
+    jobject cr = getCr ? e->CallObjectMethod(act, getCr) : nullptr;
+    if (TakeException(e) || !cr) return false;
+    jclass crc = e->GetObjectClass(cr);
+    jclass dl = Class(e, "android/provider/MediaStore$Downloads");
+    jfieldID ext = dl ? e->GetStaticFieldID(dl, "EXTERNAL_CONTENT_URI", "Landroid/net/Uri;") : nullptr;
+    if (TakeException(e) || !ext) return false;
+    jobject collection = e->GetStaticObjectField(dl, ext);
+    jclass cvc = Class(e, "android/content/ContentValues");
+    jmethodID cvNew = Method(e, cvc, "<init>", "()V");
+    jmethodID putS = Method(e, cvc, "put", "(Ljava/lang/String;Ljava/lang/String;)V");
+    jmethodID putI = Method(e, cvc, "put", "(Ljava/lang/String;Ljava/lang/Integer;)V");
+    jclass ic = Class(e, "java/lang/Integer");
+    jmethodID valueOf = StaticMethod(e, ic, "valueOf", "(I)Ljava/lang/Integer;");
+    jmethodID insert = Method(e, crc, "insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;");
+    jmethodID openOut = Method(e, crc, "openOutputStream", "(Landroid/net/Uri;)Ljava/io/OutputStream;");
+    jmethodID update = Method(e, crc, "update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I");
+    if (!collection || !cvNew || !putS || !putI || !valueOf || !insert || !openOut || !update) return false;
+    std::string name = path;
+    const std::size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    jobject cv = e->NewObject(cvc, cvNew);
+    if (TakeException(e) || !cv) return false;
+    e->CallVoidMethod(cv, putS, JavaString(e, "_display_name"), JavaString(e, name));
+    e->CallVoidMethod(cv, putS, JavaString(e, "mime_type"), JavaString(e, "application/vnd.android.package-archive"));
+    e->CallVoidMethod(cv, putS, JavaString(e, "relative_path"), JavaString(e, "Download/OkaySpace"));
+    e->CallVoidMethod(cv, putI, JavaString(e, "is_pending"), e->CallStaticObjectMethod(ic, valueOf, (jint)1));
+    if (TakeException(e)) return false;
+    jobject item = e->CallObjectMethod(cr, insert, collection, cv);
+    if (TakeException(e) || !item) return false;
+    jobject out = e->CallObjectMethod(cr, openOut, item);
+    if (TakeException(e) || !out) return false;
+    jclass osc = e->GetObjectClass(out);
+    jmethodID write = Method(e, osc, "write", "([BII)V");
+    jmethodID close = Method(e, osc, "close", "()V");
+    if (!write || !close) return false;
+    const jsize chunk = 256 * 1024;
+    jbyteArray buf = e->NewByteArray(chunk);
+    if (!buf) { e->ExceptionClear(); return false; }
+    std::vector<char> bytes(static_cast<std::size_t>(chunk));
+    bool ok = true;
+    for (;;) {
+        const std::size_t n = std::fread(bytes.data(), 1, bytes.size(), in);
+        if (n == 0) { ok = !std::ferror(in); break; }
+        e->SetByteArrayRegion(buf, 0, (jsize)n, reinterpret_cast<const jbyte*>(bytes.data()));
+        e->CallVoidMethod(out, write, buf, (jint)0, (jint)n);
+        if (TakeException(e)) { ok = false; break; }
+    }
+    e->CallVoidMethod(out, close);
+    if (TakeException(e) || !ok) return false;
+    jobject done = e->NewObject(cvc, cvNew);
+    if (TakeException(e) || !done) return false;
+    e->CallVoidMethod(done, putI, JavaString(e, "is_pending"), e->CallStaticObjectMethod(ic, valueOf, (jint)0));
+    e->CallIntMethod(cr, update, item, done, (jobject)nullptr, (jobject)nullptr);
+    if (TakeException(e)) return false;
+    jclass intentc = Class(e, "android/content/Intent");
+    jmethodID ctor = Method(e, intentc, "<init>", "(Ljava/lang/String;)V");
+    jmethodID setDT = Method(e, intentc, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;");
+    jmethodID addFlags = Method(e, intentc, "addFlags", "(I)Landroid/content/Intent;");
+    jmethodID start = Method(e, e->GetObjectClass(act), "startActivity", "(Landroid/content/Intent;)V");
+    if (!ctor || !setDT || !addFlags || !start) return false;
+    jobject it = e->NewObject(intentc, ctor, e->NewStringUTF("android.intent.action.VIEW"));
+    if (TakeException(e) || !it) return false;
+    e->CallObjectMethod(it, setDT, item, JavaString(e, "application/vnd.android.package-archive"));
+    e->CallObjectMethod(it, addFlags, (jint)(0x1 | 0x10000000));
+    if (TakeException(e)) return false;
+    e->CallVoidMethod(act, start, it);
+    return !TakeException(e);   // ActivityNotFoundException: no installer answers
 }
 
 bool TakeLaunchNotification(std::string& id, std::string& payload) {

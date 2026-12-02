@@ -12,11 +12,20 @@
 #include "OkayUIHost.hpp"            // the touch feed the Rust launcher's window gets on a phone
 #include "AppIcon.hpp"               // okay::AppIconRgba / AppLaunchRgba: the app icon and the launch screen
 #include "okay/CApi/okay.h"
+#include <Okay.hpp>                  // a Scene with a NetworkManager: a real server in this process answers the pings
+#include <algorithm>
+#include "okay/Platform/Account/AccountDetail.hpp"   // Sha256Hex: the fake server names stored contents by it
+#include "fake_cloud_rows.hpp"         // the cloud tables' rows, as the fake answers them
 
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
 #include "okay/Platform/Platform.hpp"    // okay::platform::DelayMs
-#include "okay/Platform/Mobile.hpp"      // okay::mobile::Desktop: the fake phone services (the photo picker)
+#include "okay/Platform/Mobile.hpp"      // okay::mobile::Desktop: the fake phone services (the photo picker, the app updater's installer and links)
+#include "ContentManifest.hpp"           // shared/: the app content's signed manifest (Live Updates)
+#include "ContentPublish.hpp"            // shared/: ScanFolder (a publisher's folder)
+#include "UpdateSignature.hpp"           // shared/: the app versions list's signature (the launcher's format)
+
+#include <map>
 
 #include <algorithm>
 #include <cmath>
@@ -28,12 +37,15 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
 
 extern "C" int okay_capi_c_check(void);
 void TestProfileSettings(const std::filesystem::path& tmp);   // test_capi_profile.cpp
+void TestEditor2D(const std::filesystem::path& tmp);          // test_capi_2d.cpp
 
 namespace fs = std::filesystem;
 
@@ -279,6 +291,47 @@ void TestSceneView(const fs::path& tmp) {
     CHECK(okay_view_zoom(ed, 0.0f) == OKAY_ERR_ARGUMENT && okay_view_zoom(ed, 0.05f) == OKAY_OK);
     CHECK(okay_view_orbit(ed, 30, 10) == OKAY_OK && okay_view_pan(ed, 40, 0) == OKAY_OK);
     CHECK(Px(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR), W, W / 2, H / 2) != mid);
+    // Sharp on a phone (okay_view_render_scaled): W x H points at 3 pixels per point. A still view is drawn at the screen's
+    // pixels; while the camera moves it is drawn with fewer (here a fixed 1 per point) and comes back sharp once it is still;
+    // an unchanged view is not drawn again; picking and the overlay stay in points.
+    {
+        CHECK(okay_view_quality(ed, 0.1f, 0.1f, 20.0f) == OKAY_ERR_ARGUMENT && okay_view_quality(ed, 0.0f, 9.0f, 20.0f) == OKAY_ERR_ARGUMENT);
+        CHECK(okay_view_quality(ed, 1.0f, 0.3f, 20.0f) == OKAY_OK);
+        okay_view_picture p{};
+        CHECK(okay_view_render_scaled(ed, W, H, 0.1f, OKAY_VIEW_EDITOR, &p) == OKAY_ERR_ARGUMENT && p.pixels == nullptr);
+        CHECK(okay_view_frame_selected(ed) == OKAY_OK);   // the cube in the middle again
+        okay::platform::DelayMs(400);   // still for longer than the settle time
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &p) == OKAY_OK);
+        CHECK(p.pixels != nullptr && p.width == W * 3 && p.height == H * 3 && p.scale == 3.0f);
+        CHECK(p.flags == (OKAY_VIEW_SHARP | OKAY_VIEW_NEW));
+        const std::uint32_t* sharp = p.pixels;
+        CHECK(Px(sharp, p.width, p.width / 2, p.height / 2) != Px(sharp, p.width, 3, p.height / 2));   // the cube in the middle
+        okay_view_picture q{};
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &q) == OKAY_OK);
+        CHECK(q.flags == OKAY_VIEW_SHARP && q.pixels == sharp && q.width == W * 3);   // nothing changed: not drawn again
+        CHECK(okay_view_orbit(ed, 4, 0) == OKAY_OK);
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &q) == OKAY_OK);
+        CHECK(q.flags == OKAY_VIEW_NEW && q.width == W && q.height == H && q.scale == 1.0f);   // moving: 1 pixel per point
+        okay_view_picture r{};
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
+        CHECK(r.flags == 0 && r.width == W);   // still settling, nothing moved: the same rough picture, not drawn again
+        okay::platform::DelayMs(400);
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
+        CHECK(r.flags == (OKAY_VIEW_SHARP | OKAY_VIEW_NEW) && r.width == W * 3 && r.height == H * 3);   // refined to full
+        // a command may change the scene: drawn again even though the camera did not move
+        Run(ed, "editor.selection", "{}");
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK && (r.flags & OKAY_VIEW_NEW) != 0);
+        // the sharp picture at 1 pixel per point is the plain one, pixel for pixel
+        okay_view_picture one{};
+        CHECK(okay_view_render_scaled(ed, W, H, 1.0f, OKAY_VIEW_EDITOR, &one) == OKAY_OK && one.width == W);
+        const std::vector<std::uint32_t> a(one.pixels, one.pixels + W * H);
+        const std::uint32_t* plain = okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+        CHECK(plain != nullptr && std::vector<std::uint32_t>(plain, plain + W * H) == a);
+        // picking still measures in points after a 3x picture
+        CHECK(okay_view_render_scaled(ed, W, H, 3.0f, OKAY_VIEW_EDITOR, &r) == OKAY_OK);
+        CHECK(okay_view_pick(ed, W / 2.0f, H / 2.0f) == OKAY_OK && okay_view_pick(ed, 2, 2) == OKAY_ERR_NOT_FOUND);
+        CHECK(okay_view_quality(ed, 0.0f, 0.15f, 20.0f) == OKAY_OK);   // back to the defaults
+    }
     // object.kinds and object.create's add-menu ids: a point light is a Light
     const std::string kinds = Run(ed, "object.kinds", "{}");
     CHECK(kinds.find("\"light:point\"") != std::string::npos && kinds.find("\"mesh:Torus\"") != std::string::npos);
@@ -1809,6 +1862,933 @@ void TestMarketplace(const fs::path& tmp) {
     okay_account_close(a);
 }
 
+// ---- the forums (votes, joining, edits, moderation, a profile) and the servers (pings, favourites), against a fake server --
+
+/// The fake server's answer to maya's sign-in.
+std::string MayaSignedIn() {
+    return std::string("{\"access_token\":\"") + kToken + "\",\"refresh_token\":\"r1\",\"user\":{\"user_metadata\":{\"username\":\"maya\"}}}";
+}
+/// An account on a data folder `name` under `tmp` that names the fake server, its requests answered by `fn`; signed in as maya.
+okay_account* OpenSignedIn(const fs::path& tmp, const char* name, okay_http_fn fn, void* user) {
+    const fs::path data = tmp / name;
+    for (const char* f : {"account_server.txt", "account_apikey.txt"})
+        Write(data / f, std::string(f) == "account_server.txt" ? "https://fake.supabase.test\n" : "anon-key\n");
+    okay_account* a = okay_account_open(data.string().c_str(), (data / "config").string().c_str());
+    if (!a) return nullptr;
+    okay_account_set_http(a, fn, user);
+    if (okay_account_sign_in(a, "maya@example.com", "pw-123") != OKAY_OK) { okay_account_close(a); return nullptr; }
+    return a;
+}
+struct ForumServer {
+    // (id, section, author id, author name, title, pinned, locked)
+    struct Th { long id, section; std::string authorId, author, title; bool pinned, locked; };
+    std::vector<Th> threads = {{1, 0, kSam, "sam", "Welcome", true, false},
+                               {2, 3, kMe, "maya", "Snow map", false, false},
+                               {3, 3, kLee, "lee", "Desert map", false, false}};
+    // (id, thread, author id, author name, body, when)
+    struct Po { long id, thread; std::string authorId, author, body, at; };
+    std::vector<Po> posts = {{10, 3, kSam, "sam", "Nice dunes", "2026-11-30T12:00:00Z"},
+                             {11, 3, kMe, "maya", "Thanks @lee https://example.com/map", "2026-11-30T12:30:00Z"},
+                             {12, 2, kLee, "lee", "Love the snow", "2026-11-30T09:00:00Z"}};
+    std::vector<std::pair<std::string, long>> votes = {{"thread:3", 1}, {"thread:3", 1}, {"thread:2", -1}};   // others' votes
+    std::vector<std::pair<std::string, int>> mine;   // my votes (kind:id, value)
+    std::vector<long> edited;
+    std::string joinedHelp, servers;
+    int edits = 0;
+    bool editsAllowed = true;   // a server with docs/sql/forum_edits.sql
+};
+
+void ForumAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    ForumServer& s = *static_cast<ForumServer*>(user);
+    const std::string m = method, u = url, b = body ? body : "", h = headers ? headers : "";
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    auto has = [&](const std::string& x) { return u.find(x) != std::string::npos; };
+    auto idIn = [&](const std::string& key) { const std::size_t at = u.find(key); return at == std::string::npos ? -1L : std::atol(u.c_str() + at + key.size()); };
+    auto thJson = [&](const ForumServer::Th& t) {
+        return "{\"id\":" + std::to_string(t.id) + ",\"title\":\"" + t.title + "\",\"author\":\"" + t.authorId + "\",\"author_name\":\"" +
+               t.author + "\",\"created_at\":\"2026-11-30T0" + std::to_string(t.id) + ":00:00Z\",\"body\":\"text " + std::to_string(t.id) +
+               "\",\"category\":\"\",\"section_id\":" + (t.section ? std::to_string(t.section) : std::string("null")) +
+               ",\"pinned\":" + (t.pinned ? "true" : "false") + ",\"locked\":" + (t.locked ? "true" : "false") + "}";
+    };
+    if (has("grant_type=password")) return say(200, MayaSignedIn());
+    if (has("/rest/v1/profiles")) {
+        const std::string who = has("username=eq.maya") ? kMe : has("username=eq.lee") ? kLee : "";
+        if (has("select=id&")) return say(200, who.empty() ? std::string("[]") : "[{\"id\":\"" + who + "\"}]");
+        if (has(std::string("id=eq.") + kLee))
+            return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"display_name\":\"Lee\",\"bio\":\"I make maps\","
+                                "\"status\":\"\",\"playing\":\"Star Arena\",\"last_seen\":null,\"created_at\":\"2026-01-02T00:00:00Z\"}]");
+        return say(200, "[]");
+    }
+    if (has("/rest/v1/friendships")) return say(200, has(kLee) ? std::string("[{\"id\":8,\"status\":\"pending\",\"requester\":\"") + kLee + "\",\"addressee\":\"" + kMe + "\"}]" : "[]");
+    if (has("/rest/v1/blocks")) return say(200, "[]");
+    if (has("/rest/v1/rpc/my_role_rank")) return say(200, "0");
+    if (has("/rest/v1/forum_sections")) {
+        auto sec = [](int id, const char* slug, const char* name, int color) {
+            return "{\"id\":" + std::to_string(id) + ",\"slug\":\"" + slug + "\",\"name\":\"" + name + "\",\"description\":\"\",\"color\":" +
+                   std::to_string(color) + ",\"owner\":\"" + kSam + "\"}";
+        };
+        return say(200, "[" + sec(3, "maps", "Maps", 5) + "," + sec(4, "help", "Help", 0) + "]");
+    }
+    if (has("/rest/v1/rpc/forum_section_counts")) return say(200, "[{\"section_id\":3,\"members\":4,\"threads\":2},{\"section_id\":4,\"members\":1,\"threads\":0}]");
+    if (has("/rest/v1/forum_section_members")) {
+        if (m == "POST") { s.joinedHelp = b; return say(201, ""); }
+        if (m == "DELETE") { s.joinedHelp = "left " + u; return say(204, ""); }
+        return say(200, "[{\"section_id\":3,\"role\":\"moderator\"}]");
+    }
+    if (has("/rest/v1/forum_section_bans")) return say(200, "[]");
+    if (has("/rest/v1/forum_votes")) {
+        const std::string kind = has("target_kind=eq.post") || b.find("\"post\"") != std::string::npos ? "post" : "thread";
+        if (m == "DELETE") {
+            const std::string key = kind + ":" + std::to_string(idIn("target_id=eq."));
+            s.mine.erase(std::remove_if(s.mine.begin(), s.mine.end(), [&](const auto& v) { return v.first == key; }), s.mine.end());
+            return say(204, "");
+        }
+        if (m == "POST") {
+            const std::size_t at = b.find("\"target_id\":"), vt = b.find("\"value\":");
+            s.mine.push_back({kind + ":" + std::to_string(std::atol(b.c_str() + at + 12)), (int)std::atol(b.c_str() + vt + 8)});
+            return say(201, "");
+        }
+        std::string o = "[";
+        auto add = [&](const std::string& key, long v) {
+            if (key.rfind(kind + ":", 0) != 0) return;
+            o += (o.size() > 1 ? "," : "") + std::string("{\"target_id\":") + key.substr(kind.size() + 1) + ",\"value\":" + std::to_string(v) + "}";
+        };
+        if (!has("voter=eq.")) for (const auto& v : s.votes) add(v.first, v.second);
+        for (const auto& v : s.mine) add(v.first, v.second);
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/forum_threads")) {
+        const long id = idIn("id=eq.");
+        const bool rows = h.find("return=representation") != std::string::npos;
+        for (auto it = s.threads.begin(); it != s.threads.end(); ++it) {
+            if (it->id != id) continue;
+            const bool mod = it->section == 3, mineT = it->authorId == kMe;   // I moderate Maps; staff nowhere
+            if (m == "DELETE") {
+                if (!(mod || mineT)) return say(200, rows ? "[]" : "");
+                const std::string j = thJson(*it); s.threads.erase(it); return say(200, "[" + j + "]");
+            }
+            if (m == "PATCH") {
+                if (b.find("\"title\"") != std::string::npos) {   // an edit
+                    if (!mineT || !s.editsAllowed) return say(200, "[]");
+                    ++s.edits; s.edited.push_back(id);
+                    const std::size_t at = b.find("\"title\":\"") + 9; it->title = b.substr(at, b.find('"', at) - at);
+                    return say(200, "[" + thJson(*it) + "]");
+                }
+                if (!mod) return say(200, "[]");
+                if (b.find("pinned") != std::string::npos) it->pinned = b.find("true") != std::string::npos;
+                if (b.find("locked") != std::string::npos) it->locked = b.find("true") != std::string::npos;
+                return say(200, "[" + thJson(*it) + "]");
+            }
+        }
+        if (m != "GET") return say(200, "[]");
+        std::string o = "[";
+        if (has("edited_at=not.is.null")) {
+            for (long e : s.edited) o += (o.size() > 1 ? "," : "") + std::string("{\"id\":") + std::to_string(e) + ",\"edited_at\":\"2026-11-30T14:00:00Z\"}";
+            return say(200, o + "]");
+        }
+        for (const auto& t : s.threads) o += (o.size() > 1 ? "," : "") + thJson(t);
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/forum_posts")) {
+        const long id = idIn("id=eq.");
+        if (m == "PATCH" || m == "DELETE") {
+            for (auto it = s.posts.begin(); it != s.posts.end(); ++it)
+                if (it->id == id) {
+                    const bool mineP = it->authorId == kMe;
+                    if (m == "PATCH") {
+                        if (!mineP || !s.editsAllowed) return say(200, "[]");
+                        const std::size_t at = b.find("\"body\":\"") + 8; it->body = b.substr(at, b.find('"', at) - at);
+                        return say(200, "[{\"id\":" + std::to_string(id) + "}]");
+                    }
+                    const bool mod = it->thread == 3 || it->thread == 2;   // both in Maps
+                    if (!(mineP || mod)) return say(200, "[]");
+                    s.posts.erase(it);
+                    return say(200, "[{\"id\":" + std::to_string(id) + "}]");
+                }
+            return say(200, "[]");
+        }
+        if (has("edited_at=not.is.null")) return say(400, "{\"message\":\"column forum_posts.edited_at does not exist\"}");   // before forum_edits.sql
+        std::string o = "[";
+        for (const auto& p : s.posts) {
+            const std::string j = "{\"id\":" + std::to_string(p.id) + ",\"thread_id\":" + std::to_string(p.thread) + ",\"author\":\"" + p.authorId +
+                                  "\",\"author_name\":\"" + p.author + "\",\"body\":\"" + p.body + "\",\"created_at\":\"" + p.at + "\"}";
+            if (has("select=thread_id") || has("thread_id=eq." + std::to_string(p.thread))) o += (o.size() > 1 ? "," : "") + j;
+        }
+        return say(200, o + "]");
+    }
+    if (has("/rest/v1/game_sessions")) return say(200, s.servers);
+    // anything else: no answer
+}
+
+void TestForums(const fs::path& tmp) {
+    RUN_SUITE("account: forums with votes, joining, edits, moderation (fake server)");
+    ForumServer srv;
+    okay_account* a = OpenSignedIn(tmp, "forums", &ForumAnswer, &srv);
+    CHECK(a != nullptr);
+    if (!a) return;
+    CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_section_count(a) == 3);
+
+    // Sections: my role, who may moderate, the newest activity (Desert map's newest reply, 12:30), the colour.
+    okay_forum_section_info sec{};
+    CHECK(okay_account_forum_section(a, 0, &sec) == OKAY_OK && sec.id == 0 && sec.can_moderate == 0);
+    CHECK(okay_account_forum_section(a, 1, &sec) == OKAY_OK && sec.id == 3 && sec.role == OKAY_FORUM_ROLE_MODERATOR &&
+          sec.can_moderate == 1 && sec.joined == 1 && sec.color == 5 && sec.threads == 2);
+    CHECK(sec.latest == 1796041800);   // 2026-11-30T12:30:00Z
+    CHECK(okay_account_forum_section(a, 2, &sec) == OKAY_OK && sec.id == 4 && sec.role == OKAY_FORUM_ROLE_NONE && sec.can_moderate == 0);
+
+    // Threads: scores, my vote, mine, the newest reply, every section at once.
+    CHECK(okay_account_forum_threads_in(a, OKAY_FORUM_ALL_SECTIONS) == 3);
+    CHECK(okay_account_forum_threads_in(a, 3) == 2);
+    okay_forum_thread_info th{};
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 2 && th.my_vote == 0 && th.replies == 2 && th.mine == 0 &&
+          th.can_moderate == 1 && std::string(th.author_id) == kLee && th.latest == 1796041800);
+    CHECK(okay_account_forum_thread_get(a, 2, &th) == OKAY_OK && th.score == -1 && th.mine == 1 && th.edited == 0);
+    CHECK(okay_account_forum_thread_get(a, 1, &th) == OKAY_OK && th.can_moderate == 0 && th.pinned == 1);
+    CHECK(okay_account_forum_thread_get(a, 99, &th) == OKAY_ERR_NOT_FOUND);
+
+    // Votes: up, then taken back; the score follows, and the server has one vote of mine at most.
+    CHECK(okay_account_forum_vote(a, 3, 0, 1) == OKAY_OK);
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 3 && th.my_vote == 1 && srv.mine.size() == 1);
+    CHECK(okay_account_forum_vote(a, 3, 0, -1) == OKAY_OK);
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 1 && th.my_vote == -1 && srv.mine.size() == 1);
+    CHECK(okay_account_forum_vote(a, 3, 0, 0) == OKAY_OK);
+    CHECK(okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 2 && th.my_vote == 0 && srv.mine.empty());
+    CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.score == 2);
+
+    // Replies: votes on a reply, mine, who may remove (I moderate Maps), and "edited" read where the server has it.
+    CHECK(okay_account_forum_posts_refresh(a, 3) == OKAY_OK && okay_account_forum_post_count(a) == 2);
+    okay_forum_post_info po{};
+    CHECK(okay_account_forum_post(a, 1, &po) == OKAY_OK && po.id == 11 && po.mine == 1 && po.can_remove == 1 && po.edited == 0);
+    CHECK(okay_account_forum_post(a, 0, &po) == OKAY_OK && po.mine == 0 && po.can_remove == 1);
+    CHECK(okay_account_forum_vote(a, 3, 10, 1) == OKAY_OK && okay_account_forum_post(a, 0, &po) == OKAY_OK && po.score == 1 && po.my_vote == 1);
+    CHECK(srv.mine.size() == 1 && srv.mine[0].first == "post:10");
+
+    // Edits: mine only; a server without the forum update says so in words.
+    CHECK(okay_account_forum_edit_post(a, 11, "Thanks @lee!") == OKAY_OK && okay_account_forum_post(a, 1, &po) == OKAY_OK &&
+          std::string(po.body) == "Thanks @lee!" && po.edited == 1);
+    CHECK(okay_account_forum_edit_post(a, 10, "not mine") == OKAY_ERR_REFUSED);
+    CHECK(okay_account_forum_edit_post(a, 11, "") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_forum_edit_thread(a, 2, "Snow map v2", "Now with trees") == OKAY_OK && srv.edits == 1);
+    CHECK(okay_account_forum_thread_get(a, 2, &th) == OKAY_OK && std::string(th.title) == "Snow map v2" && th.edited == 1);
+    srv.editsAllowed = false;
+    CHECK(okay_account_forum_edit_thread(a, 2, "Snow map v3", "") == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("forum update") != std::string::npos);
+    CHECK(okay_account_forum_edit_thread(a, 3, "Mine now", "") == OKAY_ERR_REFUSED);
+
+    // Moderation: pin and lock in Maps (a moderator there); the general board says no (not staff).
+    CHECK(okay_account_forum_pin(a, 3, 1) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.pinned == 1);
+    CHECK(okay_account_forum_lock(a, 3, 1) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.locked == 1);
+    CHECK(okay_account_forum_lock(a, 3, 0) == OKAY_OK && okay_account_forum_thread_get(a, 3, &th) == OKAY_OK && th.locked == 0);
+    CHECK(okay_account_forum_pin(a, 1, 0) == OKAY_ERR_REFUSED && okay_account_forum_thread_get(a, 1, &th) == OKAY_OK && th.pinned == 1);
+    CHECK(okay_account_forum_threads_in(a, 3) == 2 && okay_account_forum_thread(a, 0, &th) == OKAY_OK && th.id == 3);   // pinned first
+
+    // Removing: a reply as a moderator, my own post, and someone's post where I am not a moderator.
+    CHECK(okay_account_forum_remove_post(a, 10) == OKAY_OK && okay_account_forum_post_count(a) == 1);
+    CHECK(okay_account_forum_remove_thread(a, 1) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_forum_remove_thread(a, 2) == OKAY_OK && okay_account_forum_thread_get(a, 2, &th) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_account_forum_section(a, 1, &sec) == OKAY_OK && sec.threads == 1);
+
+    // Joining and leaving a section.
+    CHECK(okay_account_forum_join(a, 4, 1) == OKAY_OK && srv.joinedHelp.find("\"section_id\":4") != std::string::npos);
+    CHECK(okay_account_forum_section(a, 2, &sec) == OKAY_OK && sec.joined == 1 && sec.role == OKAY_FORUM_ROLE_MEMBER && sec.members == 2);
+    CHECK(okay_account_forum_join(a, 4, 0) == OKAY_OK && okay_account_forum_section(a, 2, &sec) == OKAY_OK && sec.joined == 0);
+    CHECK(okay_account_forum_join(a, 0, 1) == OKAY_ERR_ARGUMENT);
+
+    okay_account_close(a);
+}
+
+void TestServers(const fs::path& tmp) {
+    RUN_SUITE("account: servers pinged over UDP without waiting, favourites and history in servers.cfg, who is playing");
+    const fs::path config = tmp / "servers" / "config";
+    // a favourite saved by the launcher that is not listed now
+    Write(config / "servers.cfg", "fav\t127.0.0.1:1\tKart Rally\tOld kart server\t100\n");
+    okay::Scene ss("Server");
+    auto* host = ss.CreateGameObject("Net")->AddComponent<okay::NetworkManager>();
+    host->serverName = "Live arena"; host->gameId = "Star Arena"; host->mapName = "Docks"; host->maxPlayers = 6;
+    host->dedicated = true;   // a listen server counts its host as a player too
+    CHECK(host->StartServer(0));
+    ss.Start();
+    const std::string port = std::to_string(host->ServerPort());
+    ForumServer srv;
+    srv.servers = "[{\"id\":\"s1\",\"name\":\"Arena (listed)\",\"room\":\"\",\"host_addr\":\"127.0.0.1\",\"port\":" + port +
+                  ",\"players\":4,\"max_players\":8,\"region\":\"EU\",\"game\":\"Star Arena\",\"map\":\"Old map\",\"has_password\":false,"
+                  "\"dedicated\":false,\"host_id\":\"" + std::string(kSam) + "\"}]";
+    okay_account* a = OpenSignedIn(tmp, "servers", &ForumAnswer, &srv);
+    CHECK(a != nullptr);
+    if (!a) return;
+    CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_OK && okay_account_server_count(a) == 2);
+    okay_game_server_info gs{};
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.listed == 1 && gs.favorite == 0 && gs.ping_state == OKAY_PING_NONE && gs.ping_ms == -1);
+    CHECK(okay_account_server(a, 1, &gs) == OKAY_OK && gs.listed == 0 && gs.favorite == 1 && std::string(gs.name) == "Old kart server" &&
+          std::string(gs.join_link).rfind("okay://join?", 0) == 0);
+
+    // The ping: started, then polled while the server runs (one thread, as the app does it); the live answer replaces the
+    // listing's player count and map; nobody answers at port 1.
+    CHECK(okay_account_servers_ping(a) == OKAY_OK);
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_WAITING);
+    int polls = 0;
+    while (okay_account_servers_ping_poll(a) && polls < 2000) { ss.Update(0.01f); okay::platform::DelayMs(1); ++polls; }
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_ANSWERED && gs.ping_ms >= 0 && gs.ping_ms < 1000);
+    if (!(gs.players == 0 && gs.max_players == 6)) std::printf("ping answer: %d of %d on %s, %d ms\n", gs.players, gs.max_players, gs.map, gs.ping_ms);
+    CHECK(gs.players == 0 && gs.max_players == 6 && std::string(gs.map) == "Docks");
+    CHECK(okay_account_server(a, 1, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_NO_ANSWER && gs.ping_ms == -1);
+    CHECK(okay_account_servers_ping_poll(a) == 0);
+
+    // Who is playing (nobody yet): asked and answered without waiting.
+    CHECK(okay_account_server_players(a, 0) == OKAY_OK && okay_account_server_players_state(a) == OKAY_PING_WAITING);
+    polls = 0;
+    while (okay_account_server_players_poll(a) && polls < 2000) { ss.Update(0.01f); okay::platform::DelayMs(1); ++polls; }
+    CHECK(okay_account_server_players_state(a) == OKAY_PING_ANSWERED && okay_account_server_player_count(a) == 0);
+
+    // Favourites and history: written to servers.cfg, the launcher's file, and read back by the next refresh.
+    CHECK(okay_account_server_favorite(a, 0, 1) == OKAY_OK && okay_account_server_remember(a, 0) == OKAY_OK);
+    CHECK(okay_account_server_favorite(a, 1, 0) == OKAY_OK);
+    std::ifstream f(config / "servers.cfg");
+    const std::string cfg((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    CHECK(cfg.find("fav\t127.0.0.1:" + port + "\tStar Arena") != std::string::npos && cfg.find("hist\t127.0.0.1:" + port) != std::string::npos);
+    CHECK(cfg.find("Old kart server") == std::string::npos);
+    CHECK(okay_account_servers_refresh(a, nullptr) == OKAY_OK && okay_account_server_count(a) == 1);
+    CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.favorite == 1 && gs.last_played > 0);
+    CHECK(okay_account_server_favorite(a, 5, 1) == OKAY_ERR_ARGUMENT);
+    okay_account_close(a);
+}
+
+
+// ---- the cloud: projects backed up and synced between two devices, and a game shared to test (fake server) ---------------
+const char* const kMayaToken = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJleHAiOjQxMDI0NDQ4MDB9.sig";
+const char* const kSamToken = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJleHAiOjQxMDI0NDQ4MDB9.sig";
+
+/// The server of docs/sql/project_sync.sql and test_sessions.sql, as far as the client sees it: projects with a revision and
+/// a file list, contents stored once by SHA-256, commits that refuse a stale revision, test sessions that freeze a revision.
+struct CloudServer {
+    struct File { std::string sha; long long size = 0; bool deleted = false; long long rev = 0; };
+    struct Project { std::string owner, name; long long rev = 0; std::map<std::string, File> files; };
+    struct Session { long long id = 0; std::string owner, project, title, code, access; long long rev = 0; bool revoked = false;
+                     std::map<std::string, File> files; std::set<std::string> joined; };
+    std::map<std::string, Project> projects;
+    std::map<std::string, std::string> blobs;   // "<owner>/<project>/<sha>" -> bytes
+    std::map<long long, Session> sessions;
+    int uploads = 0, reads = 0, commits = 0, nextProject = 1;
+    long long nextSession = 7;
+    bool online = true;
+    std::string lastReport, lastBlock;
+    std::set<std::string> blocked;   // sam's blocks (account ids)
+};
+
+std::string Q(const std::string& url, const std::string& key) {   // a query value ("eq." kept)
+    const std::size_t at = url.find(key + "=");
+    if (at == std::string::npos || (at > 0 && url[at - 1] != '?' && url[at - 1] != '&')) return {};
+    const std::size_t end = url.find('&', at);
+    return url.substr(at + key.size() + 1, end == std::string::npos ? std::string::npos : end - at - key.size() - 1);
+}
+std::string JsonField(const std::string& body, const std::string& key) {
+    char* t = okay_json_text(body.c_str(), key.c_str());
+    return Take(t);
+}
+
+void CloudAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    CloudServer& s = *static_cast<CloudServer*>(user);
+    if (!s.online) return;   // no answer
+    const std::string m = method, u = url, h = headers ? headers : "";
+    const std::string b(body ? body : "", body ? okay_http_request_body_size(reply) : 0);
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    const std::string me = h.find(kSamToken) != std::string::npos ? kSam : h.find(kMayaToken) != std::string::npos ? kMe : "";
+    if (u.find("/auth/v1/token?grant_type=password") != std::string::npos) {
+        const bool sam = b.find("sam@example.com") != std::string::npos;
+        return say(200, std::string("{\"access_token\":\"") + (sam ? kSamToken : kMayaToken) + "\",\"refresh_token\":\"r\",\"user\":{\"user_metadata\":{\"username\":\"" + (sam ? "sam" : "maya") + "\"}}}");
+    }
+    const std::string base = "https://fake.supabase.test";
+    const std::string path = u.substr(base.size(), u.find('?') == std::string::npos ? std::string::npos : u.find('?') - base.size());
+    // ---- Storage
+    const std::string up = "/storage/v1/object/projects/", rd = "/storage/v1/object/authenticated/projects/";
+    if (m == "POST" && path.rfind(up, 0) == 0) {
+        const std::string obj = path.substr(up.size());
+        if (obj.rfind(me + "/", 0) != 0) return say(403, "{\"message\":\"new row violates row-level security policy\"}");
+        s.blobs[obj] = b;
+        ++s.uploads;
+        return say(200, "{\"Key\":\"projects/" + obj + "\"}");
+    }
+    if (m == "GET" && path.rfind(rd, 0) == 0) {
+        const std::string obj = path.substr(rd.size());
+        bool allowed = obj.rfind(me + "/", 0) == 0;
+        for (const auto& kv : s.sessions)
+            if (!kv.second.revoked && kv.second.joined.count(me))
+                for (const auto& f : kv.second.files) allowed = allowed || kv.second.owner + "/" + kv.second.project + "/" + f.second.sha == obj;
+        auto it = s.blobs.find(obj);
+        if (!allowed || it == s.blobs.end()) return say(400, "{\"statusCode\":\"404\",\"error\":\"not_found\"}");
+        ++s.reads;
+        return say(200, it->second);
+    }
+    // ---- tables and functions
+    if (path == "/rest/v1/cloud_projects" && m == "POST") {
+        char id[40];
+        std::snprintf(id, sizeof id, "aaaaaaaa-0000-4000-8000-%012d", s.nextProject++);
+        s.projects[id] = CloudServer::Project{me, JsonField(b, "name"), 0, {}};
+        return say(201, std::string("[{\"id\":\"") + id + "\"}]");
+    }
+    if (path == "/rest/v1/cloud_projects" && m == "GET") {
+        const std::string only = Q(u, "id");
+        std::string out;
+        for (const auto& kv : s.projects) {
+            if (kv.second.owner != me || (!only.empty() && only != "eq." + kv.first)) continue;
+            out += (out.empty() ? "" : ",") + std::string("{\"id\":\"") + kv.first + "\",\"name\":\"" + kv.second.name +
+                   "\",\"revision\":" + std::to_string(kv.second.rev) + ",\"updated_at\":\"2026-12-01T10:00:00Z\"}";
+        }
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/cloud_project_files" && m == "GET") {
+        const std::string pid = Q(u, "project_id").size() > 3 ? Q(u, "project_id").substr(3) : "";
+        const long long offset = std::atoll(Q(u, "offset").c_str());
+        std::string out;
+        long long i = 0;
+        for (const auto& kv : s.projects) {
+            if (kv.second.owner != me || (!pid.empty() && pid != kv.first)) continue;
+            for (const auto& f : kv.second.files) {
+                if (pid.empty() && f.second.deleted) continue;   // the storage total asks for live files only
+                if (i++ < offset) continue;
+                out += (out.empty() ? "" : ",") + fakecloud::FileRow("\"" + f.first + "\"", f.second.sha, (std::uint64_t)f.second.size,
+                                                                     f.second.deleted, f.second.rev, "\"\"");
+            }
+        }
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/rpc/project_commit") {
+        auto it = s.projects.find(JsonField(b, "p_project"));
+        if (it == s.projects.end() || it->second.owner != me) return say(404, "{\"message\":\"okay_rule:no_such_project\"}");
+        double baseRev = -1;
+        okay_json_number(b.c_str(), "p_base_revision", &baseRev);
+        if ((long long)baseRev != it->second.rev) return say(409, "{\"code\":\"PT409\",\"message\":\"okay_rule:stale_revision\"}");
+        const long long next = it->second.rev + 1;
+        for (int i = 0;; ++i) {
+            const std::string at = "p_changes." + std::to_string(i);
+            const std::string p = JsonField(b, at + ".path");
+            if (p.empty()) break;
+            double del = 0;
+            if (okay_json_number(b.c_str(), (at + ".deleted").c_str(), &del) == OKAY_OK && del == 1.0) {
+                it->second.files[p] = CloudServer::File{"", 0, true, next};
+                continue;
+            }
+            const std::string sha = JsonField(b, at + ".sha256");
+            double size = 0;
+            okay_json_number(b.c_str(), (at + ".size").c_str(), &size);
+            if (!s.blobs.count(me + "/" + it->first + "/" + sha)) return say(409, "{\"message\":\"okay_rule:content_missing\"}");
+            it->second.files[p] = CloudServer::File{sha, (long long)size, false, next};
+        }
+        it->second.rev = next;
+        ++s.commits;
+        return say(200, std::to_string(next));
+    }
+    if (path == "/rest/v1/rpc/test_session_publish") {
+        auto it = s.projects.find(JsonField(b, "p_project"));
+        if (it == s.projects.end() || it->second.owner != me) return say(404, "{\"message\":\"okay_rule:no_such_project\"}");
+        if (it->second.rev == 0) return say(409, "{\"message\":\"okay_rule:nothing_synced\"}");
+        CloudServer::Session ss;
+        ss.id = s.nextSession++;
+        ss.owner = me; ss.project = it->first; ss.title = JsonField(b, "p_title"); ss.access = JsonField(b, "p_access");
+        ss.rev = it->second.rev;
+        ss.code = "QWER" + std::to_string(2340 + ss.id).substr(0, 4);
+        for (char& c : ss.code) if (c == '0' || c == '1') c = 'Z';
+        for (const auto& f : it->second.files) if (!f.second.deleted) ss.files[f.first] = f.second;
+        s.sessions[ss.id] = ss;
+        return say(200, "{\"id\":" + std::to_string(ss.id) + ",\"code\":\"" + ss.code + "\",\"revision\":" + std::to_string(ss.rev) +
+                            ",\"expires_at\":\"2099-12-03T10:00:00Z\"}");
+    }
+    if (path == "/rest/v1/rpc/test_session_join") {
+        for (auto& kv : s.sessions)
+            if (kv.second.code == JsonField(b, "p_code") && !kv.second.revoked) {
+                kv.second.joined.insert(me);
+                return say(200, "{\"id\":" + std::to_string(kv.first) + ",\"title\":\"" + kv.second.title + "\",\"revision\":" +
+                                    std::to_string(kv.second.rev) + ",\"expires_at\":\"2099-12-03T10:00:00Z\",\"owner_name\":\"maya\"}");
+            }
+        return say(200, "null");
+    }
+    if (path == "/rest/v1/rpc/test_session_revoke") {
+        double id = 0;
+        okay_json_number(b.c_str(), "p_session", &id);
+        auto it = s.sessions.find((long long)id);
+        if (it == s.sessions.end() || it->second.owner != me || it->second.revoked) return say(200, "false");
+        it->second.revoked = true;
+        return say(200, "true");
+    }
+    if (path == "/rest/v1/test_sessions" && m == "GET") {
+        std::string out;
+        for (auto it = s.sessions.rbegin(); it != s.sessions.rend(); ++it) {
+            const CloudServer::Session& ss = it->second;
+            if (ss.owner != me && !ss.joined.count(me)) continue;
+            out += (out.empty() ? "" : ",") + std::string("{\"id\":") + std::to_string(ss.id) + ",\"owner\":\"" + ss.owner +
+                   "\",\"project_id\":\"" + ss.project + "\",\"revision\":" + std::to_string(ss.rev) + ",\"title\":\"" + ss.title +
+                   "\",\"code\":\"" + ss.code + "\",\"access\":\"" + ss.access + "\",\"created_at\":\"2026-12-01T10:00:00Z\"," +
+                   "\"expires_at\":\"2099-12-03T10:00:00Z\",\"revoked_at\":" + (ss.revoked ? "\"2026-12-02T10:00:00Z\"" : "null") + "}";
+        }
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/test_session_files") {
+        auto it = s.sessions.find(std::atoll(Q(u, "session_id").substr(3).c_str()));
+        if (it == s.sessions.end() || it->second.revoked || (it->second.owner != me && !it->second.joined.count(me))) return say(200, "[]");
+        std::string out;
+        for (const auto& f : it->second.files)
+            out += (out.empty() ? "" : ",") + fakecloud::SessionFileRow("\"" + f.first + "\"", f.second.sha, (std::uint64_t)f.second.size,
+                                                                        it->second.owner + "/" + it->second.project + "/" + f.second.sha);
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/reports" && m == "POST") { s.lastReport = b; return say(201, ""); }
+    if (path == "/rest/v1/blocks") {
+        if (m == "POST") { s.lastBlock = b; s.blocked.insert(JsonField(b, "blocked")); return say(201, ""); }
+        std::string out;
+        for (const std::string& id : s.blocked) out += (out.empty() ? "" : ",") + std::string("{\"blocked\":\"") + id + "\",\"blocked_name\":\"maya\"}";
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/profiles") return say(200, std::string("[{\"id\":\"") + me + "\"}]");
+    say(404, "{\"message\":\"not in the fake server\"}");
+}
+
+okay_account* CloudAccount(const fs::path& data, CloudServer& srv, const char* email) {
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    okay_account* a = okay_account_open(data.string().c_str(), (data / "config").string().c_str());
+    if (!a) return nullptr;
+    okay_account_set_http(a, &CloudAnswer, &srv);
+    if (okay_account_sign_in(a, email, "pw-123") != OKAY_OK) { okay_account_close(a); return nullptr; }
+    return a;
+}
+
+void Progress(void* user, int done, int total, const char* path) {
+    auto& seen = *static_cast<std::vector<std::string>*>(user);
+    seen.push_back(std::to_string(done) + "/" + std::to_string(total) + " " + (path ? path : ""));
+}
+
+void TestCloud(const fs::path& tmp) {
+    RUN_SUITE("cloud: back up, sync only changed files to another device, conflicts keep both, share a game and play it (fake server)");
+    CloudServer srv;
+    // Device A (maya's phone) makes a project from a template.
+    const fs::path dataA = tmp / "cloudA", dataB = tmp / "cloudB", dataSam = tmp / "cloudSam";
+    std::error_code ec;
+    fs::create_directories(dataA, ec);
+    okay_launcher* l = okay_launcher_open(dataA.string().c_str());
+    CHECK(l != nullptr);
+    if (!l) return;
+    const std::string proj = Take(okay_launcher_create_project(l, "Moss Run", "3D Scene"));
+    okay_launcher_close(l);
+    CHECK(!proj.empty());
+    const fs::path dirA = fs::u8path(proj);
+
+    // Signed out: refused, nothing sent.
+    Write(dataA / "account_server.txt", "https://fake.supabase.test\n");
+    Write(dataA / "account_apikey.txt", "anon-key\n");
+    okay_account* out = okay_account_open(dataA.string().c_str(), (dataA / "config").string().c_str());
+    CHECK(out != nullptr);
+    if (out) {
+        okay_account_set_http(out, &CloudAnswer, &srv);
+        okay_cloud_sync_info si{};
+        CHECK(okay_cloud_sync(out, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_ERR_REFUSED && srv.uploads == 0);
+        okay_account_close(out);
+    }
+
+    okay_account* a = CloudAccount(dataA, srv, "maya@example.com");
+    okay_account* b = CloudAccount(dataB, srv, "maya@example.com");
+    okay_account* sam = CloudAccount(dataSam, srv, "sam@example.com");
+    CHECK(a && b && sam);
+    if (!a || !b || !sam) return;
+
+    okay_cloud_status_info st{};
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_NOT_BACKED_UP && std::string(st.project_id).empty());
+    CHECK(okay_cloud_status(a, (tmp / "no-such").string().c_str(), &st) == OKAY_ERR_NOT_FOUND);
+
+    // Back up now: a cloud project is made, every file goes up once, with progress.
+    std::vector<std::string> seen;
+    okay_cloud_sync_info si{};
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, &Progress, &seen, &si) == OKAY_OK);
+    const int files = si.uploaded;
+    CHECK(si.ok == 1 && si.revision == 1 && files >= 2 && srv.commits == 1);
+    CHECK(!seen.empty() && seen.back().rfind(std::to_string(files) + "/", 0) == 0);
+    CHECK(std::string(okay_account_message(a)).find("backed up") != std::string::npos);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && st.revision == 1 && st.changes == 0);
+    const std::string pid = st.project_id;
+    CHECK(srv.projects.count(pid) == 1 && srv.projects[pid].name == "Moss Run");
+    // Nothing changed: nothing goes up again.
+    const int before = srv.uploads;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 0 && srv.uploads == before);
+    CHECK(std::string(okay_account_message(a)) == "Up to date.");
+
+    // A change waits until the next backup; only that file goes up.
+    Write(dirA / "Assets" / "notes.txt", "level ideas\n");
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_CHANGES && st.changes == 1);
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1 && srv.uploads == before + 1);
+
+    // The storage used and the limits.
+    okay_cloud_usage_info us{};
+    CHECK(okay_cloud_usage(a, &us) == OKAY_OK && us.projects == 1 && us.project_limit == 50 && us.bytes > 0);
+    CHECK(us.project_bytes == 2048ll * 1024 * 1024 && us.file_bytes == 50ll * 1024 * 1024);
+
+    // Device B (maya's PC): Get from cloud makes a folder with the same files.
+    CHECK(okay_cloud_projects_refresh(b) == OKAY_OK && okay_cloud_project_count(b) == 1);
+    okay_cloud_project_info cp{};
+    CHECK(okay_cloud_project(b, 0, &cp) == OKAY_OK && std::string(cp.id) == pid && std::string(cp.name) == "Moss Run" && cp.revision == 2);
+    CHECK(okay_cloud_project(b, 1, &cp) == OKAY_ERR_ARGUMENT);
+    const fs::path projectsB = dataB / "Projects";
+    const std::string dirBs = Take(okay_cloud_download(b, pid.c_str(), projectsB.string().c_str(), nullptr, nullptr));
+    CHECK(!dirBs.empty());
+    const fs::path dirB = fs::u8path(dirBs);
+    CHECK(dirB.filename() == "Moss Run" && Read(dirB / "Assets" / "notes.txt") == "level ideas\n");
+    CHECK(fs::exists(dirB / "ProjectSettings" / "project.okayproj", ec));
+    CHECK(okay_cloud_status(b, dirBs.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && std::string(st.project_id) == pid);
+    CHECK(okay_cloud_download(b, "not-a-project", projectsB.string().c_str(), nullptr, nullptr) == nullptr);
+
+    // B edits one file; A receives only that file.
+    Write(dirB / "Assets" / "notes.txt", "level ideas\nboss at the end\n");
+    CHECK(okay_cloud_sync(b, dirBs.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1);
+    const int readsBefore = srv.reads;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.downloaded == 1 && si.uploaded == 0);
+    CHECK(srv.reads == readsBefore + 1 && Read(dirA / "Assets" / "notes.txt") == "level ideas\nboss at the end\n");
+
+    // Both change the same file: both copies are kept, a conflict shows, and the person chooses.
+    Write(dirA / "Assets" / "notes.txt", "phone version\n");
+    Write(dirB / "Assets" / "notes.txt", "pc version\n");
+    CHECK(okay_cloud_sync(b, dirBs.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK);
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.conflicts == 1);
+    CHECK(std::string(okay_account_message(a)).find("both copies are kept") != std::string::npos);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_CONFLICT && st.conflicts == 1);
+    const std::string copy = Take(okay_cloud_conflicts(a, proj.c_str()));
+    CHECK(copy.rfind("Assets/notes.conflict-", 0) == 0 && copy.find('\n') == std::string::npos);
+    CHECK(Read(dirA / "Assets" / "notes.txt") == "pc version\n" && Read(dirA / fs::u8path(copy)) == "phone version\n");
+    CHECK(okay_cloud_resolve(a, proj.c_str(), copy.c_str(), 7) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_cloud_resolve(a, proj.c_str(), "Assets/notes.txt", OKAY_CLOUD_KEEP_MINE) == OKAY_ERR);
+    CHECK(okay_cloud_resolve(a, proj.c_str(), copy.c_str(), OKAY_CLOUD_KEEP_MINE) == OKAY_OK);
+    CHECK(Read(dirA / "Assets" / "notes.txt") == "phone version\n" && !fs::exists(dirA / fs::u8path(copy), ec));
+    bool inTrash = false;
+    for (fs::recursive_directory_iterator it(dirA / ".okaysync" / "trash", ec), end; !ec && it != end; it.increment(ec))
+        inTrash = inTrash || (it->is_regular_file() && Read(it->path()) == "pc version\n");
+    CHECK(inTrash);   // the other version is kept, never deleted
+    CHECK(Take(okay_cloud_conflicts(a, proj.c_str())).empty());
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK);
+    CHECK(okay_cloud_sync(b, dirBs.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && Read(dirB / "Assets" / "notes.txt") == "phone version\n");
+
+    // Offline: nothing lost, the change waits in the queue and goes up later.
+    Write(dirA / "Assets" / "todo.txt", "add coins\n");
+    srv.online = false;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_ERR && si.offline == 1);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_CHANGES && st.queued == 1);
+    srv.online = true;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && st.queued == 0);
+
+    // A project with a program file in it is not shared (App Store 2.5.2): refused before anything is sent.
+    okay_share_info sh{};
+    Write(dirA / "Plugins" / "speed.dll", "MZ not really a dll");
+    const int sessionsBefore = (int)srv.sessions.size();
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("Plugins/speed.dll") != std::string::npos && (int)srv.sessions.size() == sessionsBefore);
+    Write(dirA / "Assets" / "tool.bin", std::string("\x7F" "ELF") + std::string(60, '\0'));   // a program by its first bytes
+    fs::remove(dirA / "Plugins" / "speed.dll", ec);
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("Assets/tool.bin") != std::string::npos);
+    fs::remove(dirA / "Assets" / "tool.bin", ec);
+
+    // Share to test: a code and a link; sam joins with the link, downloads the snapshot and plays it in this process.
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 0, &sh) == OKAY_ERR);   // hours 1..720
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_OK);
+    const std::string code = sh.code;
+    const long long shareId = sh.id;
+    CHECK(code.size() == 8 && std::string(sh.link) == "okay://play?code=" + code && sh.mine == 1 && sh.live == 1);
+    CHECK(std::string(okay_account_message(a)).find(code) != std::string::npos);
+    CHECK(okay_share_refresh(a) == OKAY_OK && okay_share_count(a) == 1);
+    CHECK(okay_share(a, 0, &sh) == OKAY_OK && sh.mine == 1 && std::string(sh.title) == "Moss Run beta");
+    CHECK(Take(okay_share_code_of(("okay://play?code=" + code + "&from=messages").c_str())) == code);
+    CHECK(Take(okay_share_code_of(" qwer 2347 ")) == "QWER2347" && okay_share_code_of("https://example.com/?code=QWER2347") == nullptr);
+    CHECK(okay_share_code_of("ABC") == nullptr && okay_share_code_of(nullptr) == nullptr);
+    // A snapshot that holds program files anyway (put there by another client): they are never written on the tester's device.
+    {
+        CloudServer::Session& live = srv.sessions[shareId];
+        const std::string dll = "MZ" + std::string(80, 'x'), elf = std::string("\x7F" "ELF") + std::string(60, '\0');
+        for (const auto& f : {std::make_pair(std::string("Plugins/speed.dll"), dll), std::make_pair(std::string("Assets/tool.bin"), elf)}) {
+            const std::string sha = okay::account::detail::Sha256Hex(f.second);
+            srv.blobs[live.owner + "/" + live.project + "/" + sha] = f.second;
+            live.files[f.first] = CloudServer::File{sha, (long long)f.second.size(), false, live.rev};
+        }
+    }
+    CHECK(okay_share_join(sam, "ZZZZ9999", (dataSam / "Shared").string().c_str(), nullptr, nullptr, nullptr) == nullptr);
+    CHECK(std::string(okay_account_message(sam)).find("isn't valid") != std::string::npos);
+    std::vector<std::string> got;
+    okay_share_info joined{};
+    const std::string playDir = Take(okay_share_join(sam, ("okay://play?code=" + code).c_str(), (dataSam / "Shared").string().c_str(),
+                                                     &Progress, &got, &joined));
+    CHECK(!playDir.empty() && !got.empty() && joined.id == shareId && joined.mine == 0);
+    CHECK(std::string(joined.owner_name) == "maya" && std::string(joined.owner_id) == kMe);
+    CHECK(Read(fs::u8path(playDir) / "Assets" / "todo.txt") == "add coins\n");
+    CHECK(!fs::exists(fs::u8path(playDir) / "Plugins" / "speed.dll", ec) && !fs::exists(fs::u8path(playDir) / "Assets" / "tool.bin", ec));
+    CHECK(std::string(okay_account_message(sam)).find("2 program files were left out") != std::string::npos);
+    CHECK(!fs::exists(fs::u8path(playDir) / ".okaysync", ec));   // a tester's copy is not linked to maya's project
+    okay_engine* game = okay_editor_open(playDir.c_str(), nullptr);
+    CHECK(game != nullptr);
+    if (game) {
+        CHECK(Run(game, "scene.hierarchy", "{}").find("\"objects\":[{") != std::string::npos);
+        CHECK(Num(Run(game, "play.start", "{}"), "ok") == 1.0);
+        CHECK(Num(Run(game, "play.step", "{\"frames\":3}"), "ok") == 1.0);
+        CHECK(Num(Run(game, "play.stop", "{}"), "ok") == 1.0);
+        okay_engine_destroy(game);
+    }
+    CHECK(okay_share_refresh(sam) == OKAY_OK && okay_share_count(sam) == 1);
+    CHECK(okay_share(sam, 0, &sh) == OKAY_OK && sh.mine == 0 && std::string(sh.owner_id) == kMe);
+
+    // Report and block on a shared game (App Store 1.2): the report names the code; the blocked person's shares leave the list.
+    CHECK(okay_share_report(sam, shareId, "harassment", "rude words in the title") == OKAY_OK);
+    CHECK(srv.lastReport.find(std::string("\"target_id\":\"") + kMe + "\"") != std::string::npos && srv.lastReport.find(code) != std::string::npos);
+    CHECK(okay_share_report(sam, 999, "spam", nullptr) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_share_block(sam, shareId) == OKAY_OK && srv.blocked.count(kMe) == 1 && okay_share_count(sam) == 0);
+    CHECK(okay_share_refresh(sam) == OKAY_OK && okay_share_count(sam) == 0);
+
+    // Stop sharing: the tester can no longer download it.
+    CHECK(okay_share_stop(sam, shareId) == OKAY_ERR);   // not theirs
+    CHECK(okay_share_stop(a, shareId) == OKAY_OK);
+    CHECK(okay_share_refresh(a) == OKAY_OK && okay_share(a, 0, &sh) == OKAY_OK && sh.live == 0);
+    srv.blocked.clear();
+    CHECK(okay_share_join(sam, code.c_str(), (dataSam / "Shared").string().c_str(), nullptr, nullptr, nullptr) == nullptr);
+
+    CHECK(okay_cloud_status(nullptr, proj.c_str(), &st) == OKAY_ERR_ARGUMENT && okay_cloud_sync(a, nullptr, nullptr, nullptr, nullptr, nullptr) == OKAY_ERR_ARGUMENT);
+    okay_account_close(a);
+    okay_account_close(b);
+    okay_account_close(sam);
+}
+
+// ---- the app's own updates, against a fake server (okay_updates_set_http) ---------------------------------------------------
+// The app versions list (releases/app/versions.json, signed like the launcher's list), an Android package downloaded and checked,
+// the iPhone link, the required-update verdict, and the app's content through Live Updates: applied at a safe moment, then a
+// newer version that the app does not start with twice is rolled back.
+struct AppServer {
+    std::string list, listSig, apk;
+    std::map<std::string, std::string> content;   // name under game-content/okayspace-app/ -> bytes
+    int gets = 0;
+};
+const char* const kAppServer = "https://app.supabase.test";
+const std::string kPublic = std::string(kAppServer) + "/storage/v1/object/public/";
+
+void AppAnswer(void* user, const char* method, const char* url, const char*, const char*, okay_http_reply* reply) {
+    AppServer& s = *static_cast<AppServer*>(user);
+    ++s.gets;
+    const std::string u = url;
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    if (std::string(method) != "GET") return say(405, "");
+    if (u == kPublic + "releases/app/versions.json") return say(200, s.list);
+    if (u == kPublic + "releases/app/versions.json.sig") return s.listSig.empty() ? say(404, "") : say(200, s.listSig);
+    if (u == kPublic + "releases/app/android/40/OkaySpace.apk") return say(200, s.apk);
+    const std::string cpre = kPublic + "game-content/okayspace-app/";
+    if (u.compare(0, cpre.size(), cpre) == 0) {
+        auto it = s.content.find(u.substr(cpre.size()));
+        return it == s.content.end() ? say(404, "") : say(200, it->second);
+    }
+    say(404, "");
+}
+
+okayac::ed25519::Seed AppSeed(std::uint8_t tag) {
+    okayac::ed25519::Seed seed{};
+    for (std::size_t i = 0; i < seed.size(); ++i) seed[i] = static_cast<std::uint8_t>(tag * 31u + i * 7u + 5u);
+    return seed;
+}
+std::string AppPub(const okayac::ed25519::Seed& seed) {
+    const auto p = okayac::ed25519::PublicKeyFromSeed(seed);
+    return okayac::ToHex(p.data(), p.size());
+}
+std::string AppList(const std::string& sha, std::uint64_t size, int minimumBuild, const std::string& url = "") {
+    const std::string link = url.empty() ? kPublic + "releases/app/android/40/OkaySpace.apk" : url;
+    return "{\"schema\":1,\"app\":{\"android\":{\"version\":\"1.0.0\",\"build\":40,\"date\":\"2026-12-02\",\"notes\":\"A new look\\nFaster start\","
+           "\"url\":\"" + link + "\",\"size\":" + std::to_string(size) + ",\"sha256\":\"" + sha + "\",\"minimum\":\"1.0.0\",\"minimumBuild\":" +
+           std::to_string(minimumBuild) + "},\"ios-test\":{\"version\":\"1.0.0\",\"build\":41,\"notes\":\"iPhone build\",\"url\":\"" + kPublic +
+           "releases/app/ios-test/41/OkaySpace.ipa\",\"size\":5,\"sha256\":\"" + std::string(64, 'a') + "\"}}}";
+}
+// Publish the folder `dir` as content version `version` of the app into the fake server (signed with `seed`).
+void PublishAppContent(AppServer& s, const fs::path& dir, std::uint64_t version, const okayac::ed25519::Seed& seed) {
+    std::vector<std::string> problems;
+    okaycontent::Manifest m;
+    m.game = "okayspace-app";
+    m.version = version;
+    m.entries = okaycontent::ScanFolder(dir.u8string(), {}, problems);
+    const std::string text = okaycontent::Serialize(m);
+    s.content.clear();
+    for (const okaycontent::Entry& e : m.entries) s.content[e.path] = Read(dir / e.path);
+    s.content[okaycontent::kManifestName] = text;
+    s.content[okaycontent::kSigName] = okaycontent::MakeSignatureFile(text, seed);
+}
+okay_updates* OpenApp(const fs::path& data, const char* platform, int build, AppServer& srv, const std::string& keys) {
+    okay_updates* u = okay_updates_open(data.string().c_str(), platform, "1.0.0", build);
+    if (u) {
+        okay_updates_set_server(u, kAppServer, keys.c_str());
+        okay_updates_set_http(u, &AppAnswer, &srv);
+    }
+    return u;
+}
+
+void TestAppUpdates(const fs::path& tmp) {
+    RUN_SUITE("app updates: the versions list, a checked download, the iPhone link, required, content applied and rolled back (fake server)");
+    const okayac::ed25519::Seed seed = AppSeed(3), other = AppSeed(9);
+    const std::string keys = AppPub(seed);
+    AppServer srv;
+    srv.apk = "PK\x03\x04 the new OkaySpace app";
+    const std::string sha = okaycontent::Sha256Hex(srv.apk);
+    srv.list = AppList(sha, srv.apk.size(), 30);
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, seed);
+    okay::mobile::DesktopServices& desk = okay::mobile::Desktop();
+    desk.ResetLogs();
+
+    // a newer build is listed: found, with its notes, size and checksum
+    const fs::path data = tmp / "app";
+    okay_updates* u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(u != nullptr);
+    okay_app_update_info info{};
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_NONE);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK);
+    CHECK(info.state == OKAY_UPDATE_AVAILABLE && info.listed == 1 && info.build == 40 && info.can_install == 1);
+    CHECK(std::string(info.notes) == "A new look\nFaster start" && std::string(info.sha256) == sha && info.size == (int64_t)srv.apk.size());
+    CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);   // nothing downloaded yet: nothing to install
+
+    // the downloaded file does not match the list's SHA-256: thrown away, nothing installed
+    const std::string good = srv.apk;
+    srv.apk = "PK\x03\x04 the new OkaySpace app!";   // one byte more
+    CHECK(okay_updates_download(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    CHECK(std::strstr(info.message, "not the published one") != nullptr);
+    srv.apk = std::string("PK\x03\x04 the new OkaySpace app").replace(5, 3, "OLD");   // same size, other bytes
+    CHECK(okay_updates_download(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    std::error_code ec;
+    CHECK(fs::is_empty(data / "app-updates", ec));         // no .part and no .apk left behind
+    CHECK(desk.installedPackages.empty());
+    // the right bytes: checked, then handed to the installer (a desktop that says yes, as a phone would)
+    srv.apk = good;
+    CHECK(okay_updates_download(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_READY);
+    CHECK(fs::is_regular_file(fs::u8path(info.file), ec) && Read(fs::u8path(info.file)) == good);
+    desk.canInstallPackages = true;
+    CHECK(okay_updates_install(u) == OKAY_OK);
+    CHECK(desk.installedPackages.size() == 1 && desk.installedPackages[0] == std::string(info.file));
+    desk.canInstallPackages = false;
+    CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);   // the installer did not open: said in words
+    CHECK(std::strstr(okay_last_error(), "Install unknown apps") != nullptr);
+    // the file changed after it was checked: refused at install time
+    Write(fs::u8path(info.file), "tampered");
+    desk.canInstallPackages = true;
+    CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);
+    CHECK(desk.installedPackages.size() == 2);   // the two hand-overs above (one the installer refused); not this one
+    desk.canInstallPackages = false;
+    okay_updates_close(u);
+
+    // the same build: up to date; an older one than the oldest supported: required
+    u = OpenApp(data, "android", 40, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_UP_TO_DATE);
+    okay_updates_close(u);
+    u = OpenApp(data, "android", 20, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_REQUIRED);
+    CHECK(std::strstr(info.message, "no longer supported") != nullptr);
+    okay_updates_close(u);
+
+    // a list signed by another key, or not signed, is refused; a link off our server is never downloaded
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, other);
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    CHECK(std::strstr(info.message, "not signed by our update key") != nullptr && info.listed == 0);
+    okay_updates_close(u);
+    srv.listSig.clear();
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    okay_updates_close(u);
+    srv.list = AppList(sha, good.size(), 0, "https://elsewhere.example/OkaySpace.apk");
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, seed);
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_AVAILABLE);
+    CHECK(okay_updates_download(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    CHECK(std::strstr(info.message, "not on our own update server") != nullptr);
+    okay_updates_close(u);
+    srv.list = AppList(sha, good.size(), 30);
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, seed);
+
+    // the iPhone: no download by the app (Apple's rules); the link opens in Safari
+    u = OpenApp(data, "ios-test", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_AVAILABLE);
+    CHECK(info.can_install == 0 && info.build == 41);
+    CHECK(okay_updates_download(u, 1) == OKAY_ERR_REFUSED);
+    desk.canOpenUrl = true;
+    CHECK(okay_updates_install(u) == OKAY_OK);
+    CHECK(!desk.openedUrls.empty() && desk.openedUrls.back() == kPublic + "releases/app/ios-test/41/OkaySpace.ipa");
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && std::strstr(info.message, "Sideloadly") != nullptr);
+    desk.canOpenUrl = false;
+    okay_updates_close(u);
+    // the browser version updates by itself: off, and nothing is asked
+    const int before = srv.gets;
+    u = OpenApp(data, "web", 1, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_OFF);
+    CHECK(okay_updates_content_start(u) == OKAY_OK && okay_updates_content_check(u, 1) == OKAY_ERR_REFUSED);
+    CHECK(srv.gets == before);
+    okay_updates_close(u);
+    // a background check (no wait): poll takes the answer
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 0) == OKAY_OK);
+    int polls = 0;
+    while (okay_updates_poll(u) == 0 && polls < 500) { okay::platform::DelayMs(2); ++polls; }
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_AVAILABLE);
+    okay_updates_close(u);
+
+    // ---- the app's content: version 1 applied at a safe moment, with its text file and its live config ----
+    const fs::path pub = tmp / "app-content-src";
+    Write(pub / "home" / "whats-new.txt", "Forums are here\n");
+    Write(pub / "live" / "app.okaylive", "okay-live 1\nset\tapp.message\tServers restart at 10:00\t-\t-\nset\tapp.feature.forums\ton\t-\t-\n");
+    PublishAppContent(srv, pub, 1, seed);
+    const fs::path cdata = tmp / "app-c";
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK);
+    okay_content_info ci{};
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 0);
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 1 && ci.version == 0);   // downloaded and checked, not shown yet
+    CHECK(okay_updates_content_apply(u) == 1);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 1 && ci.pending == 0 && ci.rolled_back == 0);
+    const std::string news = Take(okay_updates_content_file(u, "home/whats-new.txt"));
+    CHECK(!news.empty() && Read(fs::u8path(news)) == "Forums are here\n");
+    CHECK(okay_updates_content_file(u, "home/none.txt") == nullptr);
+    CHECK(Take(okay_updates_config(u, "app.message")) == "Servers restart at 10:00");
+    CHECK(Take(okay_updates_config(u, "app.feature.forums")) == "on");
+    CHECK(okay_updates_config(u, "app.nothing") == nullptr);
+    CHECK(okay_updates_content_mark_good(u) == 1);
+    // version 2 has a damaged live config: refused before it is ever shown
+    Write(pub / "live" / "app.okaylive", "okay-live 1\nthis is not a line\n");
+    PublishAppContent(srv, pub, 2, seed);
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_apply(u) == 0);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 1);
+    // version 3 is good; it waits for the next start
+    Write(pub / "live" / "app.okaylive", "okay-live 1\nset\tapp.message\tVersion three\t-\t-\n");
+    PublishAppContent(srv, pub, 3, seed);
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 3 && ci.version == 1);
+    okay_updates_close(u);
+    // start 1: version 3 is shown (start-up is a safe moment); the app "crashes" before it is marked good
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 3 && ci.rolled_back == 0);
+    CHECK(Take(okay_updates_config(u, "app.message")) == "Version three");
+    okay_updates_close(u);
+    // start 2: still version 3, and it fails again
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK && okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 3);
+    okay_updates_close(u);
+    // start 3: it did not start twice, so it is rolled back to version 1 and never downloaded again
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 1 && ci.rolled_back == 1);
+    CHECK(Take(okay_updates_config(u, "app.message")) == "Servers restart at 10:00");
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 0 && ci.version == 1);
+    okay_updates_close(u);
+    // content signed by another key is never shown
+    PublishAppContent(srv, pub, 4, other);
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK && okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 0 && ci.version == 1);
+    okay_updates_close(u);
+    okay_updates_close(nullptr);
+    CHECK(okay_updates_open(cdata.string().c_str(), "", "1", 1) == nullptr);
+    desk.ResetLogs();
+}
+
 }  // namespace
 
 int main() {
@@ -1828,13 +2808,18 @@ int main() {
     TestSceneView(tmp);
     TestLogic(tmp);
     TestSceneViewEasy(tmp);
+    TestEditor2D(tmp);
     TestCreateProject(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);
+    TestForums(tmp);
+    TestServers(tmp);
+    TestCloud(tmp);
     TestChatMore(tmp);
     TestProfileSettings(tmp);
     TestMarketplace(tmp);
+    TestAppUpdates(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

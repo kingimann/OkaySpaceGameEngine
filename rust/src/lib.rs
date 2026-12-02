@@ -2,7 +2,8 @@
 //! (engine/include/okay/CApi/okay.h). Safe types over it: [`Engine`] (a scene in a window or headless, its objects, input and
 //! the frame loop, and Automation commands by name), [`Ui`] (a window drawn by OkayUI, the engine's UI toolkit) and
 //! [`Launcher`] (the launcher's library, projects, versions, news, settings and downloads, with the launcher's own rules), and
-//! [`Account`] (sign-in, the profile, friends, notifications, Messages, the forums and the game server list).
+//! [`Account`] (sign-in, the profile, friends, notifications, Messages, the forums, the game server list, and the cloud:
+//! projects backed up and games shared to test).
 //!
 //! Rust's standard library only (CLAUDE.md rule 19a). Every handle is used from the thread that made it: the types hold raw
 //! pointers, so they are neither `Send` nor `Sync`. Written from the Rust Reference (FFI, `extern "C"`, `#[repr(C)]`), the
@@ -11,16 +12,21 @@
 pub mod ffi;
 
 mod account;
+mod cloud;
 mod engine;
+mod forums;
 mod launcher;
 pub mod launcher_app;
 mod market;
 mod profile;
+mod servers;
 mod social;
 mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
-pub use engine::{json_string, Answer, Engine};
+pub use cloud::{share_code_of, CloudProject, CloudState, CloudStatus, CloudUsage, Keep, SharedGame, SyncReport};
+pub use engine::{json_string, Answer, Engine, TileMapInfo};
+pub use forums::{ForumPost, ForumSection, ForumThread};
 pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use market::{market_kinds, Creator, MarketItem, MarketKind, Review, MARKET_SORTS, SHOWCASE_VIEWS};
 pub use profile::{
@@ -28,9 +34,9 @@ pub use profile::{
     profile_colors, request_notification_permission, set_appearance, unlock_achievement, Activity, Appearance, Blocked, MyAchievements,
     Permission, Person, Playtime, Privacy, Reach, UnlockedAchievement,
 };
+pub use servers::{GameServer, Ping, ServerPlayer};
 pub use social::{
-    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, Member, MessageKind,
-    Receipt, ReportKind, Starred, REACTIONS,
+    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, Member, MessageKind, Receipt, ReportKind, Starred, REACTIONS,
 };
 pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Picture, Rgba, TextBox, TouchPull, Ui};
 

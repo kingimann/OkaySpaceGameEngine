@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 6
+#define OKAY_CAPI_VERSION 7
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -78,6 +78,27 @@ okay_engine* okay_editor_open(const char* project_dir, const char* scene);
 #define OKAY_VIEW_EDITOR 0
 #define OKAY_VIEW_GAME 1
 const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode);
+/* The same picture drawn sharp for a phone or tablet's screen: `width` x `height` are POINTS (what every other okay_view_*
+ * call measures in, as above) and `scale` is the screen's pixels per point (okay_ui_pixel_scale: 3 on most iPhones), so the
+ * picture is about width * scale x height * scale pixels and shows one picture pixel per screen pixel. While the camera
+ * moves (okay_view_orbit / pan / zoom / frame_selected, a handle drag) and for a moment after, and while the game plays, it is
+ * drawn with fewer pixels so it keeps up (okay_view_quality); once the camera is still the next call draws it at `scale`
+ * (OKAY_VIEW_SHARP). A call with nothing changed since the last (the same camera, size and scale, no command run, nothing
+ * moved, the game not playing) draws nothing and gives the last picture again without OKAY_VIEW_NEW. `out` gets the pixels
+ * (the engine's, as above), their size and scale and the flags. Since version 7. */
+#define OKAY_VIEW_SHARP 1   /* drawn at the full scale: it stays as it is until something changes */
+#define OKAY_VIEW_NEW 2     /* new pixels (without it: the same picture as the last call) */
+typedef struct okay_view_picture {
+    const uint32_t* pixels;
+    int width, height; /* the picture's pixels */
+    float scale;       /* its pixels per point */
+    int flags;         /* OKAY_VIEW_SHARP, OKAY_VIEW_NEW */
+} okay_view_picture;
+int okay_view_render_scaled(okay_engine* e, int width, int height, float scale, int mode, okay_view_picture* out);
+/* How okay_view_render_scaled draws a moving view: `moving_scale` pixels per point (0 = automatic: as many as fit
+ * `budget_ms` per picture, from what the last pictures cost), sharp again after `settle_seconds` without a move (0 to 5;
+ * 0 = always sharp). The defaults are 0, 0.15 and 20. Since version 7. */
+int okay_view_quality(okay_engine* e, float moving_scale, float settle_seconds, float budget_ms);
 int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees); /* turn the camera around what it looks at */
 int okay_view_pan(okay_engine* e, float dx, float dy);                       /* slide it: the scene follows (dx, dy) pixels */
 int okay_view_zoom(okay_engine* e, float factor);                            /* > 1 closer, < 1 further */
@@ -126,6 +147,70 @@ int okay_view_drag_end(okay_engine* e, int keep);
 int okay_view_camera(okay_engine* e, float out[6]);
 int okay_view_drop(okay_engine* e);
 int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
+
+/* ---- 2D in the touch editor (engine/src/CApi/Editor2D.cpp; since version 7) ------------------------------------------------------------
+ * okay_view_render draws the tile maps (behind) and the sprites (back to front by sorting layer and order) with their
+ * pictures: a sprite sheet's region, flips and the tint; "Pixel" sprites and tiles crisp (nearest), the rest smooth. In the
+ * editor it also draws the snap grid (snap on, a 2D scene) and the selected tile map's cells. Every change below is one
+ * step of the editor's undo; `object` is an id, a path or a name, NULL for the selection. A picture is a file in the project
+ * (written into the scene relative to the project folder) or a full path. */
+/* A picture file's size in pixels from its header (any format the engine reads, no window needed): 1 when known, else 0. */
+int okay_picture_size(const char* path, int* w, int* h);
+/* `width` x `height` RGBA pixels (rows top to bottom) written as a PNG file by the engine's own writer; folders are made. */
+int okay_picture_write_png(const char* path, int width, int height, const unsigned char* rgba);
+/* A new sprite showing `picture` where the camera looks (on the grid when snapping): 16 picture pixels to a world unit,
+ * its longer side kept between 1 and 4 units; a picture up to 256 pixels is pixel art (crisp). It is selected. */
+int okay_sprite_add_picture(okay_engine* e, const char* picture);
+/* Give a sprite another picture (the whole picture, its shape at the sprite's height; an animation of the old one goes). */
+int okay_sprite_set_picture(okay_engine* e, const char* object, const char* picture);
+/* Drawing order inside the sprite's sorting layer: to the very back, one behind the next sprite behind it, one in front of
+ * the next in front of it, to the very front. Already there: OKAY_OK and no step. */
+#define OKAY_ORDER_BACK 0
+#define OKAY_ORDER_BACKWARD 1
+#define OKAY_ORDER_FORWARD 2
+#define OKAY_ORDER_FRONT 3
+int okay_sprite_order(okay_engine* e, const char* object, int how);
+/* Physics in one tap: SOLID gives a sprite a box the size of its picture (nothing passes through; a tile map gets solid
+ * tiles), FALL also a body that gravity pulls down, NOT_SOLID takes both away, STILL keeps it solid and stops it falling. */
+#define OKAY_MAKE_SOLID 1
+#define OKAY_MAKE_FALL 2
+#define OKAY_MAKE_NOT_SOLID 3
+#define OKAY_MAKE_STILL 4
+int okay_sprite_make(okay_engine* e, const char* object, int what);
+/* Play the sprite's picture as a sprite sheet: `columns` x `rows` frames read row by row from the top-left, the first
+ * `count` of them (0 = all), `fps` frames a second, looping or not. The sprite takes one frame's shape at its height.
+ * `columns` 0 stops animating (the whole picture again). */
+int okay_sprite_animate(okay_engine* e, const char* object, int columns, int rows, int count, float fps, int loop);
+/* The animation preview: sprites with an animation show their frame `seconds` after it starts (< 0: off). Not saved. */
+int okay_view_preview(okay_engine* e, float seconds);
+/* A sorting layer's switches in the editor (not saved, the game shows every layer): OKAY_LAYER_HIDDEN is not drawn,
+ * OKAY_LAYER_LOCKED cannot be tapped; both leave its objects unselected. `flags` < 0 only reads. Returns the flags (-1 on an
+ * error). Tile maps are the layer OKAY_LAYER_TILE_MAPS. */
+#define OKAY_LAYER_HIDDEN 1
+#define OKAY_LAYER_LOCKED 2
+#define OKAY_LAYER_TILE_MAPS 1000000
+int okay_view_layer(okay_engine* e, int layer, int flags);
+/* A tile map `width` x `height` tiles of one world unit, its middle where the camera looks, its tiles cut from `tileset`
+ * (`columns` x `rows` cells, tile 1 the top-left one, row by row; NULL or "": coloured tiles). It is selected. */
+int okay_tilemap_add(okay_engine* e, const char* tileset, int columns, int rows, int width, int height);
+/* out: width, height, the tile set's columns and rows; *tile_size (may be NULL) one tile's size in the world. */
+int okay_tilemap_info(okay_engine* e, const char* object, int out[4], float* tile_size);
+/* The tiles (0 = empty), row 0 at the bottom, into `out` (up to `cap`); returns how many there are (-1 on an error). */
+int okay_tilemap_tiles(okay_engine* e, const char* object, int* out, int cap);
+/* The cell under picture point (x, y) of the last okay_view_render (it may be outside the map); and the screen quad of the
+ * cells from (x0, y0) to (x1, y1): its bottom-left, bottom-right, top-right and top-left corners as x, y pairs. */
+int okay_tilemap_cell_at(okay_engine* e, const char* object, float x, float y, int out[2]);
+int okay_tilemap_cell_quad(okay_engine* e, const char* object, int x0, int y0, int x1, int y1, float out[8]);
+/* A stroke: begin, paint `count` x, y, id triples as often as the finger moves (cells off the map are left out; returns
+ * how many changed, -1 on an error), end: `keep` 1 makes the whole stroke one undo step, 0 puts the cells back. */
+int okay_tilemap_paint_begin(okay_engine* e, const char* object);
+int okay_tilemap_paint(okay_engine* e, const int* cells, int count);
+int okay_tilemap_paint_end(okay_engine* e, int keep);
+/* A new size in tiles; the tiles stay where they are (those off the new edge go). */
+int okay_tilemap_resize(okay_engine* e, const char* object, int width, int height);
+/* The game camera keeps its picture inside the level (every tile map and every sprite that does not move by physics), or
+ * goes free again (on 0). A camera with no Camera Follow gets one that follows the Player. */
+int okay_camera2d_bounds(okay_engine* e, int on);
 
 /* Autosave and recovery, the desktop editor's (editor/AutosaveModel.hpp: rotating copies of the unsaved scene in `dir`, the
  * copies a crashed or closed-unsaved run left offered at the next start; since version 3). okay_editor_autosave_start returns
@@ -344,7 +429,13 @@ float okay_ui_font_size(void);            /* the body text's size */
 #define OKAY_UI_ICON_MENU 40     /* three lines (the side menu) */
 #define OKAY_UI_ICON_EYE 41      /* an eye (show a password) */
 #define OKAY_UI_ICON_EYE_OFF 42  /* an eye struck through (hide it) */
-#define OKAY_UI_ICON_COUNT 43
+#define OKAY_UI_ICON_ARROW_DOWN 43 /* an arrow pointing down (a down vote) */
+#define OKAY_UI_ICON_STAR 44     /* a star outline (a favourite) */
+#define OKAY_UI_ICON_PIN 45      /* a push pin (pinned) */
+#define OKAY_UI_ICON_LOCK 46     /* a padlock (locked) */
+#define OKAY_UI_ICON_LINK 47     /* two chain links (copy a link) */
+#define OKAY_UI_ICON_SHARE 48    /* an arrow rising out of a box (share) */
+#define OKAY_UI_ICON_COUNT 49
 void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
@@ -375,6 +466,7 @@ void okay_ui_gesture_read(okay_ui_gesture* out);
 void okay_ui_clip_push(float x, float y, float w, float h);   /* drawing is cut to this rectangle until okay_ui_clip_pop */
 void okay_ui_clip_pop(void);
 double okay_ui_time(void);                       /* seconds (OkayUI's clock, for motion) */
+float okay_ui_pixel_scale(void);                 /* the screen's pixels per point this frame (3 on most iPhones, 1 on a desktop; since version 7) */
 int okay_ui_pointer(float* x, float* y);         /* the mouse or the first finger; 1 while it is down */
 float okay_ui_scroll_y(void);                    /* the scrolling area being drawn: how far it is scrolled */
 void okay_ui_set_scroll_y(float y);
@@ -421,6 +513,8 @@ int okay_ui_open_url(const char* url);
  * person cancelled); *ready 0 while none came. */
 int okay_ui_pick_photo(void);
 const char* okay_ui_picked_photo(int* ready);
+/* The system's share sheet with `text` (okay::mobile::ShareText): 1 when it was shown, 0 when the platform has none. */
+int okay_ui_share_text(const char* text, const char* subject);
 /* The OkaySpace app icon (icon 1: the ringed planet, square and opaque, width == height, up to 4096; the window icon's drawing,
  * shared/AppIcon.hpp AppIconRgba) or the launch screen (icon 0: the app's page colour with the icon centred, up to 8192) as a
  * width x height PNG, for the iOS and Android packers. OKAY_OK or an error. */
@@ -945,7 +1039,10 @@ int okay_account_block(okay_account* a, const char* account_id, const char* name
 int okay_account_unblock(okay_account* a, const char* account_id);
 int okay_account_is_blocked(okay_account* a, const char* account_id);
 
-/* Forums: the sections (the first is the general board, id 0), each section's threads, a thread's replies. */
+/* Forums (engine/src/CApi/Forums.cpp, okay::Forums): the sections (the first is the general board, id 0), each section's
+ * threads, a thread's replies, votes (forum_votes), joining a section, editing and removing your own posts, and the
+ * moderators' pin, lock and remove (docs/sql/forum_sections.sql: a section's moderators and admin, and staff). The votes,
+ * joining, edits and moderation: since version 7. */
 typedef struct okay_forum_section_info {
     int64_t id;
     const char* name;
@@ -953,8 +1050,13 @@ typedef struct okay_forum_section_info {
     int64_t threads;
     int64_t members;
     int joined;
-    int banned; /* I may not post here */
+    int banned;       /* I may not post here */
+    int role;         /* OKAY_FORUM_ROLE_*: what I am in it */
+    int can_moderate; /* I may pin, lock and remove posts here (its moderators, its admin, staff) */
+    int64_t latest;   /* the newest post or reply in it (unix seconds; 0 = none) */
+    int color;        /* the section's colour number (0..31, forum_sections.color) */
 } okay_forum_section_info;
+enum { OKAY_FORUM_ROLE_NONE = 0, OKAY_FORUM_ROLE_MEMBER = 1, OKAY_FORUM_ROLE_MODERATOR = 2, OKAY_FORUM_ROLE_ADMIN = 3 };
 typedef struct okay_forum_thread_info {
     int64_t id;
     int64_t section;
@@ -964,28 +1066,62 @@ typedef struct okay_forum_thread_info {
     int64_t when;
     int replies;
     int pinned;
-    int locked; /* no new replies */
+    int locked;          /* no new replies */
+    const char* author_id; /* the author's account id ("" when the server did not say) */
+    int64_t score;       /* up votes minus down votes */
+    int my_vote;         /* -1, 0 or 1 */
+    int64_t latest;      /* the newest reply, or the post itself when it has none (unix seconds) */
+    int mine;            /* I wrote it (I may edit and remove it) */
+    int edited;          /* its author changed it (docs/sql/forum_edits.sql) */
+    int can_moderate;    /* I may pin, lock and remove it */
 } okay_forum_thread_info;
 typedef struct okay_forum_post_info {
     int64_t id;
     const char* author;
     const char* body;
     int64_t when;
+    const char* author_id;
+    int64_t score;
+    int my_vote;
+    int mine;
+    int edited;
+    int can_remove;      /* mine, or I moderate its section */
 } okay_forum_post_info;
-int okay_account_forums_refresh(okay_account* a); /* the sections and every thread */
+int okay_account_forums_refresh(okay_account* a); /* the sections, every thread, the votes and reply counts */
 int okay_account_forum_section_count(okay_account* a);
 int okay_account_forum_section(okay_account* a, int index, okay_forum_section_info* out);
-/* Pick a section's threads (pinned first, then the newest); returns how many, for okay_account_forum_thread. */
+/* Pick a section's threads (pinned first, then the newest; OKAY_FORUM_ALL_SECTIONS = every section's); returns how many,
+ * for okay_account_forum_thread. */
+#define OKAY_FORUM_ALL_SECTIONS (-1)
 int okay_account_forum_threads_in(okay_account* a, int64_t section);
 int okay_account_forum_thread(okay_account* a, int index, okay_forum_thread_info* out);
+/* One thread by id as the last refresh read it (its score and vote kept up to date by okay_account_forum_vote). */
+int okay_account_forum_thread_get(okay_account* a, int64_t thread, okay_forum_thread_info* out);
 int okay_account_forum_posts_refresh(okay_account* a, int64_t thread);
 int okay_account_forum_post_count(okay_account* a);
 int okay_account_forum_post(okay_account* a, int index, okay_forum_post_info* out);
 int okay_account_forum_start_thread(okay_account* a, int64_t section, const char* title, const char* body);
 int okay_account_forum_reply(okay_account* a, int64_t thread, const char* body);
+/* Vote on a thread (post = 0) or on one of the open thread's replies: value 1 up, -1 down, 0 takes my vote back
+ * (okay::Forums::Vote). The score and my vote change here when the server took it. */
+int okay_account_forum_vote(okay_account* a, int64_t thread, int64_t post, int value);
+/* Join (1) or leave (0) a section (okay::Forums::Join / Leave). */
+int okay_account_forum_join(okay_account* a, int64_t section, int join);
+/* Change my post's title and text, or my reply's text. OKAY_ERR_REFUSED with the reason in words when the server did not
+ * let it change (a server without docs/sql/forum_edits.sql, or not mine). */
+int okay_account_forum_edit_thread(okay_account* a, int64_t thread, const char* title, const char* body);
+int okay_account_forum_edit_post(okay_account* a, int64_t post, const char* body);
+/* Remove a thread or a reply: mine, or as a moderator. OKAY_ERR_REFUSED when the server removed nothing. */
+int okay_account_forum_remove_thread(okay_account* a, int64_t thread);
+int okay_account_forum_remove_post(okay_account* a, int64_t post);
+/* Moderators: pin (on top of the section) or lock (no new replies) a thread, or undo it. OKAY_ERR_REFUSED when not allowed. */
+int okay_account_forum_pin(okay_account* a, int64_t thread, int on);
+int okay_account_forum_lock(okay_account* a, int64_t thread, int on);
 
-/* Game servers: the public listing (servers heartbeated in the last few minutes, busiest first) for one game (NULL or "" =
- * every game). Join one with okay_launcher_join and its join_link. */
+/* Game servers (engine/src/CApi/Servers.cpp): the public listing (servers heartbeated in the last few minutes, busiest first)
+ * for one game (NULL or "" = every game), then the favourites and servers played before that are not listed now (the
+ * launcher's servers.cfg, shared/SavedServers.hpp). Join one with okay_launcher_join and its join_link. Pings, favourites,
+ * history and who is playing: since version 7. */
 typedef struct okay_game_server_info {
     const char* name;
     const char* game;
@@ -998,10 +1134,38 @@ typedef struct okay_game_server_info {
     int max_players;
     int password; /* it asks for a password */
     int dedicated;
+    int ping_ms;           /* the round trip of the last ping (-1 = none yet) */
+    int ping_state;        /* OKAY_PING_* */
+    int favorite;          /* in my favourites (servers.cfg) */
+    int64_t last_played;   /* when I last joined it from here or the launcher (unix seconds; 0 = never) */
+    int listed;            /* 1 = in the public listing now; 0 = saved only (a favourite or played before) */
+    int auth;              /* only signed-in OkaySpace accounts may join (its answer to the ping says) */
 } okay_game_server_info;
+enum { OKAY_PING_NONE = 0, OKAY_PING_WAITING = 1, OKAY_PING_ANSWERED = 2, OKAY_PING_NO_ANSWER = 3 };
 int okay_account_servers_refresh(okay_account* a, const char* game);
 int okay_account_server_count(okay_account* a);
 int okay_account_server(okay_account* a, int index, okay_game_server_info* out);
+/* Ping every server in the list over UDP (okay::ServerQueryRound, the launcher's server query: a round trip and the server's
+ * own name, map and player count). It never waits: call okay_account_servers_ping_poll once a frame; it returns 1 while
+ * answers are still awaited (about 1.5 seconds at most), 0 when done. OKAY_ERR_REFUSED in the browser (no UDP there). */
+int okay_account_servers_ping(okay_account* a);
+int okay_account_servers_ping_poll(okay_account* a);
+/* Add a server to my favourites (on = 1) or take it off; servers.cfg, the launcher's list too. */
+int okay_account_server_favorite(okay_account* a, int index, int on);
+/* Put a server at the top of the servers played before (call it when joining). */
+int okay_account_server_remember(okay_account* a, int index);
+/* Who is playing on a server (okay::PlayerQueryRound): start it, then okay_account_server_players_poll once a frame (1 while
+ * waiting); okay_account_server_players_state says OKAY_PING_ANSWERED once the list is there. */
+typedef struct okay_server_player_info {
+    const char* name;
+    int score;
+    float seconds; /* how long they have played this session */
+} okay_server_player_info;
+int okay_account_server_players(okay_account* a, int index);
+int okay_account_server_players_poll(okay_account* a);
+int okay_account_server_players_state(okay_account* a);
+int okay_account_server_player_count(okay_account* a);
+int okay_account_server_player(okay_account* a, int index, okay_server_player_info* out);
 
 /* ---- the Marketplace and the Community showcase (engine/src/CApi/Marketplace.cpp) ------------------------------------ */
 
@@ -1091,6 +1255,208 @@ typedef void (*okay_http_fn)(void* user, const char* method, const char* url, co
 int okay_account_set_http(okay_account* a, okay_http_fn fn, void* user);
 /* `status` is the HTTP status (> 0); `body` holds `len` bytes. */
 void okay_http_reply_set(okay_http_reply* reply, int status, const char* body, size_t len);
+/* The request's body length in bytes (inside the function: an upload's body is the file's bytes and can hold NUL bytes, so
+ * `body` is read for this many bytes, not up to the first NUL). */
+size_t okay_http_request_body_size(const okay_http_reply* reply);
+
+/* ---- the cloud: projects backed up to the account, and games shared to test ------------------------------------------ */
+/* Since version 7 (okay_cloud_*, okay_share_*, okay_http_request_body_size). */
+
+/* Project cloud sync through okay::projectsync::ProjectSync (okay/Platform/ProjectSync.hpp, docs/sql/project_sync.sql): a
+ * project folder kept the same on every device of the person signed in, offline first. Only changed files go up or come
+ * down (each file's SHA-256 against the last agreed list); a file changed on two devices keeps both copies (this device's
+ * as "name.conflict-<device>.ext"); nothing is ever deleted (files the server removed go to .okaysync/trash/). Every call is
+ * that code's; this part only carries its answers across (engine/src/CApi/Cloud.cpp). A call that talks to the server
+ * blocks until it is done; `progress` (may be NULL) is called after each file with (user, done, total, path). */
+typedef void (*okay_cloud_progress_fn)(void* user, int done, int total, const char* path);
+
+enum {
+    OKAY_CLOUD_NOT_BACKED_UP = 0, /* the folder is not linked to a cloud project */
+    OKAY_CLOUD_SYNCED = 1,        /* nothing changed here since the last sync */
+    OKAY_CLOUD_CHANGES = 2,       /* changes here wait to go up (or an offline queue waits) */
+    OKAY_CLOUD_CONFLICT = 3       /* conflict copies are in the folder: the person chooses which version to keep */
+};
+/* What the folder says about its sync, without asking the server. */
+typedef struct okay_cloud_status_info {
+    int state;              /* OKAY_CLOUD_* */
+    const char* project_id; /* the cloud project's id ("" when not backed up) */
+    int64_t revision;       /* the revision the last sync agreed on (0 = never synced) */
+    int changes;            /* files changed here since then (new, edited or deleted) */
+    int conflicts;          /* conflict copies in the folder */
+    int queued;             /* 1 = a sync was cut off or the device was offline: the changes wait in the queue */
+} okay_cloud_status_info;
+int okay_cloud_status(okay_account* a, const char* project_dir, okay_cloud_status_info* out);
+
+/* What one sync did. */
+typedef struct okay_cloud_sync_info {
+    int ok;
+    int offline;        /* no answer from the server: nothing was lost, the changes wait for the next sync */
+    int64_t revision;   /* the project's revision afterwards */
+    int uploaded, downloaded, deleted, trashed, merged;
+    int conflicts;      /* conflict copies made by this sync */
+    int skipped;        /* files left out (too big, a name the server cannot store, changed while syncing) */
+} okay_cloud_sync_info;
+/* Back up now: a folder not backed up yet gets a new cloud project called `name` (NULL or "" = the folder's name), then the
+ * folder and the server are brought to the same files. OKAY_ERR with the reason in okay_account_message (offline:
+ * okay_cloud_sync_info.offline is 1 and nothing is lost); OKAY_ERR_REFUSED when signed out. */
+int okay_cloud_sync(okay_account* a, const char* project_dir, const char* name, okay_cloud_progress_fn progress, void* user,
+                    okay_cloud_sync_info* out);
+
+/* My cloud projects, most recently changed first (cloud_projects), for "Get from cloud". */
+typedef struct okay_cloud_project_info {
+    const char* id;
+    const char* name;
+    int64_t revision;
+    int64_t updated; /* unix seconds */
+} okay_cloud_project_info;
+int okay_cloud_projects_refresh(okay_account* a);
+int okay_cloud_project_count(okay_account* a);
+int okay_cloud_project(okay_account* a, int index, okay_cloud_project_info* out);
+/* Get from cloud: a new folder for the project in `parent_dir` (its name, made unique), linked to it and filled with its
+ * files. Returns the folder (free it), or NULL with the reason in okay_account_message (nothing half-made is left behind). */
+char* okay_cloud_download(okay_account* a, const char* project_id, const char* parent_dir, okay_cloud_progress_fn progress,
+                          void* user);
+/* The storage used: bytes in my cloud projects' files (each project's latest revision), and the server's limits. */
+typedef struct okay_cloud_usage_info {
+    int64_t bytes;           /* used */
+    int64_t project_bytes;   /* the limit for one project (2 GB) */
+    int64_t file_bytes;      /* the limit for one file (50 MB) */
+    int projects;            /* cloud projects I have */
+    int project_limit;       /* 50 */
+} okay_cloud_usage_info;
+int okay_cloud_usage(okay_account* a, okay_cloud_usage_info* out);
+/* The conflict copies in a folder, one path per line ("" for none; free it). Then okay_cloud_resolve settles one:
+ * OKAY_CLOUD_KEEP_OTHER keeps the version under the real name, OKAY_CLOUD_KEEP_MINE puts this copy under the real name,
+ * OKAY_CLOUD_KEEP_BOTH keeps both (the copy becomes "name-<device>.ext"). What goes is moved to .okaysync/trash/, never
+ * deleted; the next sync sends the result. */
+enum { OKAY_CLOUD_KEEP_OTHER = 0, OKAY_CLOUD_KEEP_MINE = 1, OKAY_CLOUD_KEEP_BOTH = 2 };
+char* okay_cloud_conflicts(okay_account* a, const char* project_dir);
+int okay_cloud_resolve(okay_account* a, const char* project_dir, const char* copy_path, int keep);
+
+/* Share to test (okay::TestSessions, okay/Platform/TestSessions.hpp, docs/sql/test_sessions.sql): a private 8-character code
+ * (and its okay://play?code=... link) for one synced revision of a project. Friends who enter the code download that
+ * snapshot (every file checked against its SHA-256) and play it in the app. The owner can stop sharing at any time; the
+ * people they blocked never see it. */
+typedef struct okay_share_info {
+    int64_t id;
+    const char* code;       /* "ABCD2345" */
+    const char* link;       /* "okay://play?code=ABCD2345" */
+    const char* title;
+    const char* access;     /* "friends" (friends and people invited) or "code" (anyone with the code) */
+    const char* owner_id;   /* the sharing account (for report and block) */
+    const char* owner_name; /* filled by okay_share_join */
+    int64_t revision;
+    int64_t expires;        /* unix seconds */
+    int live;               /* 1 = neither stopped nor expired */
+    int mine;               /* 1 = I shared it */
+} okay_share_info;
+/* Share a project: it is backed up first (okay_cloud_sync), then that revision is shared. `access` "friends" or "code";
+ * `hours` 1..720. A project holding program files (.dll .so .dylib .exe .apk .jar ..., or a PE / ELF / Mach-O / DEX file by its
+ * first bytes: okay::projectsync::IsNativeCode) is refused with OKAY_ERR_REFUSED: shared games are data and our own scripts. */
+int okay_share_create(okay_account* a, const char* project_dir, const char* title, const char* access, int hours,
+                      okay_share_info* out);
+/* Mine and those shared with me, newest first (people I blocked left out). */
+int okay_share_refresh(okay_account* a);
+int okay_share_count(okay_account* a);
+int okay_share(okay_account* a, int index, okay_share_info* out);
+/* Stop sharing now: the testers lose access to the files at once. */
+int okay_share_stop(okay_account* a, int64_t id);
+/* The code in what a person typed or tapped (a code, "abcd-2345", or an okay://play link): a string to free, NULL when
+ * there is none. Needs no account. */
+char* okay_share_code_of(const char* text);
+/* Join with a code or link and download the game into a new folder in `parent_dir` (program files are never written: they
+ * are left out and okay_account_message says so; a phone's cloud sync skips them too). Returns the folder (free it; play it with
+ * okay_editor_open and play.start, in this process), or NULL with the reason in okay_account_message. `out` (may be NULL)
+ * gets the session. */
+char* okay_share_join(okay_account* a, const char* code_or_link, const char* parent_dir, okay_cloud_progress_fn progress,
+                      void* user, okay_share_info* out);
+/* Report a shared game to the moderators (the reports table: the person who shared it, with the code and title in the note),
+ * `reason` one of okay_report_reason_key; and block the person who shared it (their shares leave the list). */
+int okay_share_report(okay_account* a, int64_t id, const char* reason, const char* note);
+int okay_share_block(okay_account* a, int64_t id);
+
+/* ---- the app's own updates over the internet (engine/src/CApi/Updates.cpp; since version 7) ------------------------------ */
+
+/* Everything comes from our own server, the Supabase project the account uses (never GitHub):
+ *  - the app versions list, releases/app/versions.json with its signature (checked with the update key built in, exactly as
+ *    the launcher checks its own list): per platform ("ios-test", "android", "web") the newest build, its notes, its file with
+ *    size and SHA-256, and the oldest build still supported;
+ *  - the app's content through Live Updates (game id "okayspace-app" in the game-content bucket): text, pictures, templates
+ *    and a live config of switches and messages, signed and checked file by file, downloaded in the background, shown at the
+ *    next start or a safe moment, rolled back when the app does not start twice with it.
+ * The program itself is replaced only by the platform: iOS never lets an app download and run new program code (Apple's
+ * rules), so the app opens the new .ipa's link; on Android the downloaded and checked .apk goes to the system installer,
+ * which asks the person. In the browser ("web") everything is off: the page updates itself.
+ * `version` and `build` are the running app's ("1.0.0", 42). The server: OKAY_APP_UPDATE_SERVER or app_update_server.txt
+ * in the data folder (a "file://" folder for tests), else the account's server. */
+typedef struct okay_updates okay_updates;
+enum {
+    OKAY_UPDATE_NONE = 0,        /* not checked yet */
+    OKAY_UPDATE_CHECKING = 1,
+    OKAY_UPDATE_UP_TO_DATE = 2,
+    OKAY_UPDATE_AVAILABLE = 3,   /* a newer build is listed */
+    OKAY_UPDATE_REQUIRED = 4,    /* this build is older than the oldest one still supported */
+    OKAY_UPDATE_DOWNLOADING = 5,
+    OKAY_UPDATE_READY = 6,       /* downloaded and its size and SHA-256 checked (Android) */
+    OKAY_UPDATE_FAILED = 7,      /* `message` says why, in plain words */
+    OKAY_UPDATE_OFF = 8          /* the browser version, or a build with no update server */
+};
+okay_updates* okay_updates_open(const char* data_dir, const char* platform, const char* version, int build);
+void okay_updates_close(okay_updates* u);
+/* Answer the requests with `fn` instead of the network (tests: a fake server), as okay_account_set_http. With wait = 0 the
+ * function is called on the background thread that does the work. NULL = the network again. */
+int okay_updates_set_http(okay_updates* u, okay_http_fn fn, void* user);
+/* Another server ("https://..." or "file:///folder"; NULL keeps it) and update keys (hex, comma-separated; NULL keeps the
+ * built-in ones, "" = none). Before the first check. */
+int okay_updates_set_server(okay_updates* u, const char* server_url, const char* trusted_keys);
+/* Read the app versions list: in the background (wait = 0; okay_updates_poll once a frame takes the answer) or now. */
+int okay_updates_check(okay_updates* u, int wait);
+int okay_updates_poll(okay_updates* u); /* 1 when a check or a download finished since the last call */
+typedef struct okay_app_update_info {
+    int state;          /* OKAY_UPDATE_* */
+    int listed;         /* the list has a build for this platform (the fields below are about it) */
+    const char* version;
+    int build;
+    const char* date;
+    const char* notes;  /* what is new, plain text */
+    const char* url;    /* the download (or its page) on our server */
+    const char* sha256;
+    int64_t size;
+    const char* minimum;
+    int minimum_build;
+    float progress;     /* 0..1 while downloading */
+    const char* message;
+    const char* file;   /* the downloaded, checked package (READY) */
+    int can_install;    /* 1 = the app downloads and installs it (Android); 0 = open the link (iOS and the rest) */
+} okay_app_update_info;
+int okay_updates_info(okay_updates* u, okay_app_update_info* out); /* strings stay until the next okay_updates_info */
+/* Android: download the listed package into the data folder and check its size and SHA-256 (READY), or refuse it (FAILED). */
+int okay_updates_download(okay_updates* u, int wait);
+/* Android: hand the checked package to the system installer (the person confirms there). Elsewhere: open the download link
+ * in the browser (iOS: Safari downloads the .ipa; it is installed with Sideloadly until the app is on TestFlight). */
+int okay_updates_install(okay_updates* u);
+
+/* The app's content (Live Updates). Start once when the app starts (the start-up guard, a waiting version applied, the
+ * downloaded files and the live config read); tick once a frame (a background check every 30 minutes, the start marked good
+ * after 5 seconds); check now (a pull to refresh); apply at a safe moment. */
+int okay_updates_content_start(okay_updates* u);
+int okay_updates_content_tick(okay_updates* u, float dt); /* 1 when a new content version was just applied */
+int okay_updates_content_check(okay_updates* u, int wait);
+int okay_updates_content_apply(okay_updates* u);          /* 1 when a waiting version was applied now */
+int okay_updates_content_mark_good(okay_updates* u);
+typedef struct okay_content_info {
+    int state;          /* 0 off, 1 up to date, 2 checking, 3 downloading, 4 ready (waiting to apply), 5 offline, 6 failed */
+    int64_t version;    /* the content version shown (0 = none downloaded) */
+    int64_t pending;    /* a version downloaded and checked, waiting to be applied (0 = none) */
+    float progress;
+    int rolled_back;    /* this start rolled a version back (the app did not start with it twice) */
+    const char* message;
+} okay_content_info;
+int okay_updates_content_info(okay_updates* u, okay_content_info* out);
+/* The downloaded file for a content name ("home/whats-new.txt"), or NULL when the shown version has none. Free it. */
+char* okay_updates_content_file(okay_updates* u, const char* name);
+/* A live config value now ("app.message"), or NULL when it is not set. Free it. */
+char* okay_updates_config(okay_updates* u, const char* key);
 
 #ifdef __cplusplus
 }

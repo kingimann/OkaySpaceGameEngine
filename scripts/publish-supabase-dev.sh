@@ -72,11 +72,9 @@ case "$-" in *x*)
         die "refusing to run with 'set -x' while a key is set (the trace would print it)"
     fi;;
 esac
-if [ -n "${OKAY_UPDATE_SIGNING_SEED:-}" ]; then
-    [[ "$OKAY_UPDATE_SIGNING_SEED" =~ ^[0-9a-fA-F]{64}$ ]] || die "OKAY_UPDATE_SIGNING_SEED is not 64 hex digits"
-elif [ "${REQUIRE_SIGNED:-0}" = 1 ]; then
-    die "REQUIRE_SIGNED=1 but OKAY_UPDATE_SIGNING_SEED is not set"
-fi
+. "$(dirname "$0")/storage-bucket.sh"   # the publishers' shared helpers (the seed check, reads, uploads, the bucket limit, the S3 copy)
+seed_problem="$(okay_signing_seed_problem)"
+[ -z "$seed_problem" ] || die "$seed_problem"
 
 DIST_DIR="${DIST_DIR:-build-win-dist}"
 BUCKET="${BUCKET:-releases}"
@@ -92,7 +90,6 @@ MAX_MB="${MAX_MB:-100}"
 MAX_BYTES=$((MAX_MB * 1024 * 1024))
 INSTALLER_MAX_MB="${INSTALLER_MAX_MB:-500}"   # the installer holds every program, so it is allowed to be bigger (owner, 2026-11-30)
 INSTALLER_MAX_BYTES=$((INSTALLER_MAX_MB * 1024 * 1024))
-. "$(dirname "$0")/storage-bucket.sh"
 RETRY_SECONDS="${READ_RETRY_SECONDS:-2}"
 AREA=dev                                   # fixed on purpose: not an option, so no setting can point this script at the real release files
 API="$SUPABASE_URL/storage/v1"
@@ -187,19 +184,7 @@ assert_dev() {   # assert_dev <path in the bucket>
 # ---- Reading the server ------------------------------------------------------------------------------------------------------------
 # get_public <path in bucket> <out file>: 0 = read, 4 = the object is not there, 1 = could not be read (after 3 tries).
 # (Supabase answers a missing object with HTTP 400 and "not_found" in the body, or 404.) The query string and header keep a CDN copy out of it.
-get_public() {
-    local code i
-    for i in 1 2 3; do
-        code="$(curl -sS -o "$2" -w '%{http_code}' --max-time 30 -H 'Cache-Control: no-cache' "$PUBLIC/$1?nocache=$(date +%s)$RANDOM" 2>/dev/null || true)"
-        case "$code" in
-            200) return 0 ;;
-            404) return 4 ;;
-            400) if grep -qiE 'not.?found|does not exist' "$2" 2>/dev/null; then return 4; fi ;;
-        esac
-        [ "$i" = 3 ] || sleep "$RETRY_SECONDS"
-    done
-    return 1
-}
+get_public() { okay_get_public "$PUBLIC" "$1" "$2" "$RETRY_SECONDS"; }
 
 # The release that is published now (VERSION.txt at the bucket root, read only). The build must be on top of it.
 STABLE=""
@@ -305,10 +290,7 @@ fi
 # send <file> <path in bucket> <content-type> <cache seconds> <replace: 1 = may replace what is there, 0 = must be new> : prints the status
 send() {
     assert_dev "$2"
-    local up=()
-    if [ "$5" = 1 ]; then up=(-H "x-upsert: true"); fi
-    curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$API/object/$BUCKET/$2" "${AUTH[@]}" \
-        ${up[@]+"${up[@]}"} -H "Content-Type: $3" -H "cache-control: max-age=$4" --data-binary @"$1" || echo 000
+    okay_storage_post "$API" "$BUCKET" "$2" "$1" "$3" "$4" "$5" "$RESP"
 }
 # upload: the same, and the publish stops if the server does not take it
 upload() {

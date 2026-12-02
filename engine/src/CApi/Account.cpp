@@ -47,7 +47,18 @@ std::unique_ptr<okay::account::AccountService> okay::capi::OpenAccountService(co
 
 struct okay_http_reply {
     okay::http::Result result;
+    size_t requestBodySize = 0;   // the request's body in bytes (an uploaded file can hold NUL bytes)
 };
+
+size_t okay_http_request_body_size(const okay_http_reply* reply) { return reply ? reply->requestBodySize : 0; }
+okay::http::Result okay::capi::CallHttpFn(okay_http_fn fn, void* user, const std::string& method, const std::string& url,
+                                          const std::string& headers, const std::string& body) {
+    okay_http_reply reply;
+    reply.requestBodySize = body.size();
+    fn(user, method.c_str(), url.c_str(), headers.c_str(), body.c_str(), &reply);
+    if (!reply.result.reached) reply.result.error = "no answer";
+    return reply.result;
+}
 
 void okay_http_reply_set(okay_http_reply* reply, int status, const char* body, size_t len) {
     if (!reply || status <= 0) return;
@@ -337,10 +348,7 @@ int okay_account_set_http(okay_account* a, okay_http_fn fn, void* user) {
                                         const std::string& body) {
             std::string h;
             for (const std::string& line : headers) { if (!h.empty()) h += '\n'; h += line; }
-            okay_http_reply reply;
-            fn(user, method.c_str(), url.c_str(), h.c_str(), body.c_str(), &reply);
-            if (!reply.result.reached) reply.result.error = "no answer";
-            return reply.result;
+            return okay::capi::CallHttpFn(fn, user, method, url, h, body);
         });
         return (int)OKAY_OK;
     });

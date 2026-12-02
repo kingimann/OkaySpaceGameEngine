@@ -2394,7 +2394,11 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
     for (auto* cf : go->GetComponents<CameraFollow>()) {
         out << "  camerafollow " << Quote(cf->targetName) << " "
             << cf->offset.x << " " << cf->offset.y << " " << cf->offset.z << " "
-            << cf->smoothing << "\n";
+            << cf->smoothing;
+        // optional (newest): the box the view is kept inside, only when it is on
+        if (cf->keepInside)
+            out << " 1 " << cf->boundsMin.x << " " << cf->boundsMin.y << " " << cf->boundsMax.x << " " << cf->boundsMax.y;
+        out << "\n";
     }
     const VirtualCamera defaultVcam;
     for (auto* vc : go->GetComponents<VirtualCamera>()) {
@@ -2572,6 +2576,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
     for (auto* tm : go->GetComponents<Tilemap>()) {
         out << "  tilemap " << tm->tileSize << " " << tm->Width() << " " << tm->Height();
         for (int t : tm->Tiles()) out << " " << t;
+        // optional (newest): the tile set picture and how it is cut, only when there is one
+        if (!tm->tileset.empty()) out << " " << Quote(tm->tileset) << " " << tm->tileColumns << " " << tm->tileRows;
         out << "\n";
     }
     for (TilemapCollider2D* dupKeep_ : go->GetComponents<TilemapCollider2D>()) { (void)dupKeep_; out << "  tilemapcollider\n"; }

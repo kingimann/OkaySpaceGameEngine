@@ -27,6 +27,10 @@ void note(Image& im, Text text) {
 }
 std::string r64(int reg);     // "rax" .. "r15"
 std::string rbpAt(int disp);  // "[rbp-8]"
+std::string r32(int reg);     // "eax" .. "r15d"
+std::string r16(int reg);     // "ax" .. "r15w"
+std::string r8(int reg);      // "al" .. "r15b" (sil, dil with a REX prefix)
+std::string memAt(int base, int disp);  // "[rbx+8]"
 std::string ccName(int cc);   // the condition of a SETcc or Jcc opcode byte: 0x94 "e", 0x9C "l"
 
 void rexW(Image& im, int reg, int rm);
@@ -34,6 +38,7 @@ int modrm(int mod, int reg, int rm);
 void opReg(Image& im, int opcode, int dstRm, int srcReg);
 void movReg(Image& im, int dst, int src);
 void sext(Image& im, int width, bool uns);
+void sextReg(Image& im, int reg, int width, bool uns);  // sext on any register
 void movImm(Image& im, int dst, std::int64_t v);
 void aluReg(Image& im, int opcode, int dst, int src);
 void aluImm(Image& im, int dst, std::int32_t imm, int ext);
@@ -62,6 +67,19 @@ void xmmMem(Image& im, int xmm, int disp, int width, bool store);
 void movqXmmRax(Image& im, int xmm, bool toXmm);
 void fpBin(Image& im, int width, int opcode);
 void movDisp(Image& im, int disp, int reg, bool store);
+
+// Memory through any base register: the ModRM (and SIB, displacement) of [base + disp], then the forms that use it.
+void memOperand(Image& im, int reg, int base, int disp);
+void loadMem(Image& im, int dst, int base, int disp, int width, bool uns);  // widened like loadMemRax
+void storeMem(Image& im, int base, int disp, int src, int width);
+void storeMemImm(Image& im, int base, int disp, std::int32_t imm, int width);  // C6 / C7 /0 (8 bytes: sign-extended)
+// reg = reg <op> [rbp+disp]: opcode 03 add, 2B sub, 23 and, 0B or, 33 xor, 3B cmp, AF imul (0F AF).
+void aluFrame(Image& im, int opcode, int reg, int disp);
+void shiftImm(Image& im, int dst, int ext, int count);  // C1 /ext ib: SHL /4, SHR /5, SAR /7
+void imulImm(Image& im, int dst, int src, std::int32_t imm);  // 69 /r id
+void jccRel(Image& im, int cc, const std::string& target);  // 0F 80+cc: cc is the condition nibble (or a SETcc byte)
+void leaRbp(Image& im, int dst, std::int32_t disp);
+void setccReg(Image& im, int cc, int reg);  // setcc reg8; movzx reg32, reg8 (the 0/1 of a condition in reg)
 
 // SSE forms with any of xmm0-xmm15 (a REX prefix after the mandatory prefix when a register is xmm8 or above, Intel
 // SDM vol. 2 section 2.2.1). `prefix` is 0 (none), 0x66, 0xF2 or 0xF3; `opcode` the byte after 0F; `name` the

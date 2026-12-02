@@ -17,6 +17,19 @@ name: ios-build
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the OkaySpace app's .ipa to our server and list it in the app versions list (main only)"
+        type: boolean
+        default: false
+      notes:
+        description: "What is new in this app build (shown in the app's update notice)"
+        type: string
+        default: ""
+      minimum_build:
+        description: "Oldest iPhone app build still supported (empty = keep the listed one)"
+        type: string
+        default: ""
   push:
     branches: ['claude/ios-*']
 
@@ -26,6 +39,13 @@ permissions:
 concurrency:
   group: ios-build-${{ github.ref }}
   cancel-in-progress: true
+
+# The app's version and build number (its update check compares them; CFBundleVersion = the build), and the public update key its versions
+# list and content must be signed with (a repository variable, as dev-build.yml builds in).
+env:
+  OKAY_APP_VERSION: "1.0.0"
+  OKAY_APP_BUILD: ${{ github.run_number }}
+  OKAY_UPDATE_TRUSTED_KEYS: ${{ vars.OKAY_UPDATE_TRUSTED_KEYS }}
 
 jobs:
   player:
@@ -235,3 +255,35 @@ jobs:
         with:
           name: OkaySpaceTest-signed-ipa
           path: OkaySpaceTest-signed.ipa
+
+  # Publishing the app build (scripts/publish-app-build.sh): only when the run was started BY HAND on main with "publish" ticked, and only
+  # after the Simulator run passed (installed, launched, no crash). The .ipa goes to releases/app/ios-test/<build>/ (never replacing one),
+  # then the signed app versions list; the app on a phone then shows "Update available" and opens this file's link in Safari (it is still
+  # installed with Sideloadly: iOS apps cannot replace themselves). Secrets as dev-build.yml's publish step uses them; nothing is printed.
+  publish:
+    name: Publish the app's .ipa (by hand, main only)
+    needs: [pack, simulator]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: app-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: OkaySpace-app-ipa
+          path: ipa-publish
+      - name: Publish
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
+          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+          APP_NOTES: ${{ inputs.notes }}
+          APP_MINIMUM_BUILD: ${{ inputs.minimum_build }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$APP_NOTES" > "$RUNNER_TEMP/app-notes.txt"
+          bash scripts/publish-app-build.sh --platform ios-test --file ipa-publish/OkaySpace.ipa --version "$OKAY_APP_VERSION" --build "$OKAY_APP_BUILD" \
+            --notes-file "$RUNNER_TEMP/app-notes.txt" --minimum-build "$APP_MINIMUM_BUILD"

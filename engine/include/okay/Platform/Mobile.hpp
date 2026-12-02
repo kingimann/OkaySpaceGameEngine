@@ -171,6 +171,11 @@ public:
     virtual bool CancelNotification(const std::string& id) { (void)id; return false; }
     /// Open a link (already checked with CheckOpenUrl) in the system's browser or mail app. False when nothing could open it.
     virtual bool OpenUrl(const std::string& url) { (void)url; return false; }
+    /// Hand an app package that was downloaded and checked (its SHA-256 against the signed app versions list) to the system
+    /// installer, which asks the person before anything is installed (Android: the .apk through MediaStore and ACTION_VIEW,
+    /// AndroidJni.cpp InstallApk). False where the OS has no such thing (iOS never installs a downloaded program: Apple's rules;
+    /// a desktop) or it did not work; the caller then offers the download link instead.
+    virtual bool InstallPackage(const std::string& path) { (void)path; return false; }
 };
 
 /// The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
@@ -193,6 +198,7 @@ public:
     bool ScheduleNotification(const Notification& n, int delaySeconds) override { scheduled.emplace_back(n, delaySeconds); return canNotify; }
     bool CancelNotification(const std::string& id) override { cancelledNotifications.push_back(id); return canNotify; }
     bool OpenUrl(const std::string& url) override { openedUrls.push_back(url); return canOpenUrl; }
+    bool InstallPackage(const std::string& path) override { installedPackages.push_back(path); return canInstallPackages; }
 
     std::string name = "desktop";
     bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
@@ -203,6 +209,8 @@ public:
     bool canVibrate = false, canRotate = false, canKeepScreenOn = false, canOpenSettings = false, canShare = false;
     /// A desktop shows no phone notifications and opens no links through this seam (the simulator may say yes).
     bool canNotify = false, canOpenUrl = false;
+    /// A desktop hands no app package to an installer through this seam (tests set it).
+    bool canInstallPackages = false;
     /// False (a desktop): every permission reads Granted. True (the simulator): NotDetermined until asked, then `answers`.
     bool asksPermissions = false;
     /// The answer a permission dialog gives, per permission (used when asksPermissions).
@@ -219,7 +227,7 @@ public:
     std::vector<std::pair<std::string, std::string>> shares;   // text, subject
     std::vector<Notification> notifications;                   // posted now
     std::vector<std::pair<Notification, int>> scheduled;       // and the delay in seconds
-    std::vector<std::string> cancelledNotifications, openedUrls;
+    std::vector<std::string> cancelledNotifications, openedUrls, installedPackages;
     /// Forget what was asked (the simulator's Play stopped).
     void ResetLogs();
 };
@@ -290,6 +298,9 @@ void PostNotificationOpened(const std::string& id, const std::string& payload);
 std::pair<std::string, std::string> LastNotificationOpened();
 /// Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
 bool OpenUrl(const std::string& url);
+/// Hand a downloaded and checked app package (a regular file ending in ".apk") to the system installer (Services::InstallPackage).
+/// False when it is refused or the platform cannot.
+bool InstallPackage(const std::string& path);
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;

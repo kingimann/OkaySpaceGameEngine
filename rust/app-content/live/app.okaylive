@@ -1,0 +1,4 @@
+okay-live 1
+# The app's live config (shared/ContentLiveConfig.hpp): set<TAB>key<TAB>value<TAB>from<TAB>until ("-" = open; Unix seconds).
+# app.message        a note at the top of Home (for example planned maintenance); app.message.kind: info or warning
+# app.feature.<name> a switch: on or off

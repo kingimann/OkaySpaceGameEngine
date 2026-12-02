@@ -1,0 +1,48 @@
+# The OkaySpace app's own content (rust/app-content/: Home's What's new lines, the live config's switches and messages, later tips, templates
+# and pictures), published to our Supabase project through Live Updates (scripts/publish-content.sh, game id "okayspace-app", bucket
+# game-content). The app downloads it in the background, checks the signed manifest and every file's SHA-256, shows it at its next start or
+# a pull to refresh, and rolls it back when the app does not start twice with it (engine/src/CApi/Updates.cpp, docs/design/live_updates.md).
+# Content only: no program code is ever downloaded (Apple's and Google's rules, and Live Updates refuses programs).
+#
+# BY HAND ONLY, from main. The manifest is signed with the update key (OKAY_UPDATE_SIGNING_SEED, the secret the release and test-build
+# publishers use; the content signature has its own domain, "okayspace-content-manifest-v1", so it can never pass as a release list's).
+# The version is this workflow's run number times 10 plus the attempt, so it always goes up.
+name: app-content
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-content-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the app's content
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ ninja-build libsodium-dev   # libsodium signs (CLAUDE.md rule 18)
+      - name: Build okay-content
+        run: |
+          cmake -S . -B build-content -G Ninja -DCMAKE_BUILD_TYPE=Release -DOKAY_BUILD_TESTS=OFF -DOKAY_BUILD_LAUNCHER=OFF -DOKAY_BUILD_SANDBOX=OFF \
+                -DOKAY_BUILD_INSTALLER=OFF
+          cmake --build build-content --target okay-content -j 4
+          echo "OKAY_CONTENT_BIN=$(find "$PWD/build-content" -type f -name okay-content -perm -u+x | head -n1)" >> "$GITHUB_ENV"
+      - name: Publish
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
+          OKAY_CONTENT_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+          CONTENT_VERSION: ${{ github.run_number }}${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [ -n "$OKAY_CONTENT_SIGNING_SEED" ] || { echo "The OKAY_UPDATE_SIGNING_SEED secret is not set: the app refuses unsigned content, so nothing was published."; exit 1; }
+          bash scripts/publish-content.sh rust/app-content --game okayspace-app --version "$CONTENT_VERSION"
+          echo "**The app's content version $CONTENT_VERSION is published.** Apps download it in the background and show it at their next start." >> "$GITHUB_STEP_SUMMARY"

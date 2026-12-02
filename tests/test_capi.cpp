@@ -15,6 +15,12 @@
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
 #include "okay/Platform/Platform.hpp"    // okay::platform::DelayMs
+#include "okay/Platform/Mobile.hpp"      // the desktop's services: what the app updater asked the system to open or install
+#include "ContentManifest.hpp"           // shared/: the app content's signed manifest (Live Updates)
+#include "ContentPublish.hpp"            // shared/: ScanFolder (a publisher's folder)
+#include "UpdateSignature.hpp"           // shared/: the app versions list's signature (the launcher's format)
+
+#include <map>
 
 #include <cstdio>
 #include <cstring>
@@ -979,6 +985,245 @@ void TestDrawing(const fs::path& tmp) {
     CHECK(okay_ui_write_app_icon_png(png.c_str(), 390, 844, 0) == OKAY_OK);
 }
 
+// ---- the app's own updates, against a fake server (okay_updates_set_http) ---------------------------------------------------
+// The app versions list (releases/app/versions.json, signed like the launcher's list), an Android package downloaded and checked,
+// the iPhone link, the required-update verdict, and the app's content through Live Updates: applied at a safe moment, then a
+// newer version that the app does not start with twice is rolled back.
+struct AppServer {
+    std::string list, listSig, apk;
+    std::map<std::string, std::string> content;   // name under game-content/okayspace-app/ -> bytes
+    int gets = 0;
+};
+const char* const kAppServer = "https://app.supabase.test";
+const std::string kPublic = std::string(kAppServer) + "/storage/v1/object/public/";
+
+void AppAnswer(void* user, const char* method, const char* url, const char*, const char*, okay_http_reply* reply) {
+    AppServer& s = *static_cast<AppServer*>(user);
+    ++s.gets;
+    const std::string u = url;
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    if (std::string(method) != "GET") return say(405, "");
+    if (u == kPublic + "releases/app/versions.json") return say(200, s.list);
+    if (u == kPublic + "releases/app/versions.json.sig") return s.listSig.empty() ? say(404, "") : say(200, s.listSig);
+    if (u == kPublic + "releases/app/android/40/OkaySpace.apk") return say(200, s.apk);
+    const std::string cpre = kPublic + "game-content/okayspace-app/";
+    if (u.compare(0, cpre.size(), cpre) == 0) {
+        auto it = s.content.find(u.substr(cpre.size()));
+        return it == s.content.end() ? say(404, "") : say(200, it->second);
+    }
+    say(404, "");
+}
+
+okayac::ed25519::Seed AppSeed(std::uint8_t tag) {
+    okayac::ed25519::Seed seed{};
+    for (std::size_t i = 0; i < seed.size(); ++i) seed[i] = static_cast<std::uint8_t>(tag * 31u + i * 7u + 5u);
+    return seed;
+}
+std::string AppPub(const okayac::ed25519::Seed& seed) {
+    const auto p = okayac::ed25519::PublicKeyFromSeed(seed);
+    return okayac::ToHex(p.data(), p.size());
+}
+std::string AppList(const std::string& sha, std::uint64_t size, int minimumBuild, const std::string& url = "") {
+    const std::string link = url.empty() ? kPublic + "releases/app/android/40/OkaySpace.apk" : url;
+    return "{\"schema\":1,\"app\":{\"android\":{\"version\":\"1.0.0\",\"build\":40,\"date\":\"2026-12-02\",\"notes\":\"A new look\\nFaster start\","
+           "\"url\":\"" + link + "\",\"size\":" + std::to_string(size) + ",\"sha256\":\"" + sha + "\",\"minimum\":\"1.0.0\",\"minimumBuild\":" +
+           std::to_string(minimumBuild) + "},\"ios-test\":{\"version\":\"1.0.0\",\"build\":41,\"notes\":\"iPhone build\",\"url\":\"" + kPublic +
+           "releases/app/ios-test/41/OkaySpace.ipa\",\"size\":5,\"sha256\":\"" + std::string(64, 'a') + "\"}}}";
+}
+// Publish the folder `dir` as content version `version` of the app into the fake server (signed with `seed`).
+void PublishAppContent(AppServer& s, const fs::path& dir, std::uint64_t version, const okayac::ed25519::Seed& seed) {
+    std::vector<std::string> problems;
+    okaycontent::Manifest m;
+    m.game = "okayspace-app";
+    m.version = version;
+    m.entries = okaycontent::ScanFolder(dir.u8string(), {}, problems);
+    const std::string text = okaycontent::Serialize(m);
+    s.content.clear();
+    for (const okaycontent::Entry& e : m.entries) s.content[e.path] = Read(dir / e.path);
+    s.content[okaycontent::kManifestName] = text;
+    s.content[okaycontent::kSigName] = okaycontent::MakeSignatureFile(text, seed);
+}
+okay_updates* OpenApp(const fs::path& data, const char* platform, int build, AppServer& srv, const std::string& keys) {
+    okay_updates* u = okay_updates_open(data.string().c_str(), platform, "1.0.0", build);
+    if (u) {
+        okay_updates_set_server(u, kAppServer, keys.c_str());
+        okay_updates_set_http(u, &AppAnswer, &srv);
+    }
+    return u;
+}
+
+void TestAppUpdates(const fs::path& tmp) {
+    RUN_SUITE("app updates: the versions list, a checked download, the iPhone link, required, content applied and rolled back (fake server)");
+    const okayac::ed25519::Seed seed = AppSeed(3), other = AppSeed(9);
+    const std::string keys = AppPub(seed);
+    AppServer srv;
+    srv.apk = "PK\x03\x04 the new OkaySpace app";
+    const std::string sha = okaycontent::Sha256Hex(srv.apk);
+    srv.list = AppList(sha, srv.apk.size(), 30);
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, seed);
+    okay::mobile::DesktopServices& desk = okay::mobile::Desktop();
+    desk.ResetLogs();
+
+    // a newer build is listed: found, with its notes, size and checksum
+    const fs::path data = tmp / "app";
+    okay_updates* u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(u != nullptr);
+    okay_app_update_info info{};
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_NONE);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK);
+    CHECK(info.state == OKAY_UPDATE_AVAILABLE && info.listed == 1 && info.build == 40 && info.can_install == 1);
+    CHECK(std::string(info.notes) == "A new look\nFaster start" && std::string(info.sha256) == sha && info.size == (int64_t)srv.apk.size());
+    CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);   // nothing downloaded yet: nothing to install
+
+    // the downloaded file does not match the list's SHA-256: thrown away, nothing installed
+    const std::string good = srv.apk;
+    srv.apk = "PK\x03\x04 the new OkaySpace app!";   // one byte more
+    CHECK(okay_updates_download(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    CHECK(std::strstr(info.message, "not the published one") != nullptr);
+    srv.apk = std::string("PK\x03\x04 the new OkaySpace app").replace(5, 3, "OLD");   // same size, other bytes
+    CHECK(okay_updates_download(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    std::error_code ec;
+    CHECK(fs::is_empty(data / "app-updates", ec));         // no .part and no .apk left behind
+    CHECK(desk.installedPackages.empty());
+    // the right bytes: checked, then handed to the installer (a desktop that says yes, as a phone would)
+    srv.apk = good;
+    CHECK(okay_updates_download(u, 1) == OKAY_OK);
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_READY);
+    CHECK(fs::is_regular_file(fs::u8path(info.file), ec) && Read(fs::u8path(info.file)) == good);
+    desk.canInstallPackages = true;
+    CHECK(okay_updates_install(u) == OKAY_OK);
+    CHECK(desk.installedPackages.size() == 1 && desk.installedPackages[0] == std::string(info.file));
+    desk.canInstallPackages = false;
+    CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);   // the installer did not open: said in words
+    CHECK(std::strstr(okay_last_error(), "Install unknown apps") != nullptr);
+    // the file changed after it was checked: refused at install time
+    Write(fs::u8path(info.file), "tampered");
+    desk.canInstallPackages = true;
+    CHECK(okay_updates_install(u) == OKAY_ERR_REFUSED);
+    CHECK(desk.installedPackages.size() == 1);
+    desk.canInstallPackages = false;
+    okay_updates_close(u);
+
+    // the same build: up to date; an older one than the oldest supported: required
+    u = OpenApp(data, "android", 40, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_UP_TO_DATE);
+    okay_updates_close(u);
+    u = OpenApp(data, "android", 20, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_REQUIRED);
+    CHECK(std::strstr(info.message, "no longer supported") != nullptr);
+    okay_updates_close(u);
+
+    // a list signed by another key, or not signed, is refused; a link off our server is never downloaded
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, other);
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    CHECK(std::strstr(info.message, "not signed by our update key") != nullptr && info.listed == 0);
+    okay_updates_close(u);
+    srv.listSig.clear();
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    okay_updates_close(u);
+    srv.list = AppList(sha, good.size(), 0, "https://elsewhere.example/OkaySpace.apk");
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, seed);
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_AVAILABLE);
+    CHECK(okay_updates_download(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_FAILED);
+    CHECK(std::strstr(info.message, "not on our own update server") != nullptr);
+    okay_updates_close(u);
+    srv.list = AppList(sha, good.size(), 30);
+    srv.listSig = okayupdate::MakeSignatureFile(srv.list, seed);
+
+    // the iPhone: no download by the app (Apple's rules); the link opens in Safari
+    u = OpenApp(data, "ios-test", 35, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_REQUIRED);
+    CHECK(info.can_install == 0 && info.build == 41);
+    CHECK(okay_updates_download(u, 1) == OKAY_ERR_REFUSED);
+    desk.canOpenUrl = true;
+    CHECK(okay_updates_install(u) == OKAY_OK);
+    CHECK(!desk.openedUrls.empty() && desk.openedUrls.back() == kPublic + "releases/app/ios-test/41/OkaySpace.ipa");
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && std::strstr(info.message, "Sideloadly") != nullptr);
+    desk.canOpenUrl = false;
+    okay_updates_close(u);
+    // the browser version updates by itself: off, and nothing is asked
+    const int before = srv.gets;
+    u = OpenApp(data, "web", 1, srv, keys);
+    CHECK(okay_updates_check(u, 1) == OKAY_OK && okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_OFF);
+    CHECK(okay_updates_content_start(u) == OKAY_OK && okay_updates_content_check(u, 1) == OKAY_ERR_REFUSED);
+    CHECK(srv.gets == before);
+    okay_updates_close(u);
+    // a background check (no wait): poll takes the answer
+    u = OpenApp(data, "android", 35, srv, keys);
+    CHECK(okay_updates_check(u, 0) == OKAY_OK);
+    int polls = 0;
+    while (okay_updates_poll(u) == 0 && polls < 500) { okay::platform::DelayMs(2); ++polls; }
+    CHECK(okay_updates_info(u, &info) == OKAY_OK && info.state == OKAY_UPDATE_AVAILABLE);
+    okay_updates_close(u);
+
+    // ---- the app's content: version 1 applied at a safe moment, with its text file and its live config ----
+    const fs::path pub = tmp / "app-content-src";
+    Write(pub / "home" / "whats-new.txt", "Forums are here\n");
+    Write(pub / "live" / "app.okaylive", "okay-live 1\nset\tapp.message\tServers restart at 10:00\t-\t-\nset\tapp.feature.forums\ton\t-\t-\n");
+    PublishAppContent(srv, pub, 1, seed);
+    const fs::path cdata = tmp / "app-c";
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK);
+    okay_content_info ci{};
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 0);
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 1 && ci.version == 0);   // downloaded and checked, not shown yet
+    CHECK(okay_updates_content_apply(u) == 1);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 1 && ci.pending == 0 && ci.rolled_back == 0);
+    const std::string news = Take(okay_updates_content_file(u, "home/whats-new.txt"));
+    CHECK(!news.empty() && Read(fs::u8path(news)) == "Forums are here\n");
+    CHECK(okay_updates_content_file(u, "home/none.txt") == nullptr);
+    CHECK(Take(okay_updates_config(u, "app.message")) == "Servers restart at 10:00");
+    CHECK(Take(okay_updates_config(u, "app.feature.forums")) == "on");
+    CHECK(okay_updates_config(u, "app.nothing") == nullptr);
+    CHECK(okay_updates_content_mark_good(u) == 1);
+    // version 2 has a damaged live config: refused before it is ever shown
+    Write(pub / "live" / "app.okaylive", "okay-live 1\nthis is not a line\n");
+    PublishAppContent(srv, pub, 2, seed);
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_apply(u) == 0);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 1);
+    // version 3 is good; it waits for the next start
+    Write(pub / "live" / "app.okaylive", "okay-live 1\nset\tapp.message\tVersion three\t-\t-\n");
+    PublishAppContent(srv, pub, 3, seed);
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 3 && ci.version == 1);
+    okay_updates_close(u);
+    // start 1: version 3 is shown (start-up is a safe moment); the app "crashes" before it is marked good
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 3 && ci.rolled_back == 0);
+    CHECK(Take(okay_updates_config(u, "app.message")) == "Version three");
+    okay_updates_close(u);
+    // start 2: still version 3, and it fails again
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK && okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 3);
+    okay_updates_close(u);
+    // start 3: it did not start twice, so it is rolled back to version 1 and never downloaded again
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.version == 1 && ci.rolled_back == 1);
+    CHECK(Take(okay_updates_config(u, "app.message")) == "Servers restart at 10:00");
+    CHECK(okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 0 && ci.version == 1);
+    okay_updates_close(u);
+    // content signed by another key is never shown
+    PublishAppContent(srv, pub, 4, other);
+    u = OpenApp(cdata, "android", 40, srv, keys);
+    CHECK(okay_updates_content_start(u) == OKAY_OK && okay_updates_content_check(u, 1) == OKAY_OK);
+    CHECK(okay_updates_content_info(u, &ci) == OKAY_OK && ci.pending == 0 && ci.version == 1);
+    okay_updates_close(u);
+    okay_updates_close(nullptr);
+    CHECK(okay_updates_open(cdata.string().c_str(), "", "1", 1) == nullptr);
+    desk.ResetLogs();
+}
+
 }  // namespace
 
 int main() {
@@ -998,6 +1243,7 @@ int main() {
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);
+    TestAppUpdates(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

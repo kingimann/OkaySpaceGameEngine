@@ -8,6 +8,7 @@
 #include "okay/Platform/Platform.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <cstdlib>
 
 namespace okay::mobile {
@@ -159,7 +160,7 @@ bool DesktopServices::SetAllowedOrientations(std::uint32_t mask) { allowedOrient
 bool DesktopServices::SetKeepScreenOn(bool on) { keepScreenOn = on; return canKeepScreenOn; }
 bool DesktopServices::ShareText(const std::string& text, const std::string& subject) { shares.emplace_back(text, subject); return canShare; }
 void DesktopServices::ResetLogs() {
-    vibrations.clear(); shares.clear(); notifications.clear(); scheduled.clear(); cancelledNotifications.clear(); openedUrls.clear(); cancelCount = 0; keyboardVisible = false; keyboardKind = KeyboardKind::Text; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
+    vibrations.clear(); shares.clear(); notifications.clear(); scheduled.clear(); cancelledNotifications.clear(); openedUrls.clear(); installedPackages.clear(); cancelCount = 0; keyboardVisible = false; keyboardKind = KeyboardKind::Text; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
     for (int i = 0; i < (int)Permission::Count; ++i) { asked[i] = false; status[i] = PermissionStatus::NotDetermined; }
 }
 
@@ -298,6 +299,11 @@ void PostNotificationOpened(const std::string& id, const std::string& payload) {
 }
 std::pair<std::string, std::string> LastNotificationOpened() { return S().opened; }
 bool OpenUrl(const std::string& url) { return CheckOpenUrl(url).empty() && ActiveServices().OpenUrl(url); }
+bool InstallPackage(const std::string& path) {
+    std::error_code ec;
+    const bool apk = path.size() > 4 && path.compare(path.size() - 4, 4, ".apk") == 0;
+    return apk && std::filesystem::is_regular_file(std::filesystem::u8path(path), ec) && ActiveServices().InstallPackage(path);
+}
 
 bool OnPlatformEvent(const platform::Event& e) {
     using ET = platform::EventType;

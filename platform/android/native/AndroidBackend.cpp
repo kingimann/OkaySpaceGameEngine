@@ -430,6 +430,7 @@ public:
     bool ScheduleNotification(const mobile::Notification&, int) override { return false; }
     bool CancelNotification(const std::string& id) override { return jni::CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return jni::OpenUrl(url); }
+    bool InstallPackage(const std::string& path) override { return jni::InstallApk(path); }
     /// The game was started from one of our notifications (a cold start: the launcher intent carries its extras): tell it once.
     /// (A tap while the game is still running in the background brings it to the front, but NativeActivity does not pass the new
     /// intent's extras to native code: that needs an onNewIntent override in Java, so the payload is not delivered then.)

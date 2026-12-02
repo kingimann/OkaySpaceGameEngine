@@ -507,6 +507,8 @@ impl App {
         self.servers.fresh = false;
         self.profile.loaded = None;
         self.profile.message.clear();
+        self.updates.refresh(); // the app's versions list and content (updates.rs); a waiting content version shows now
+        self.updates.content_apply();
         self.haptic(0);
     }
 

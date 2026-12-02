@@ -22,6 +22,7 @@ add_library(okay_c STATIC
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
     Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
     Social.cpp      # messages, forums, the game server list, reports and blocks (the launcher's social code)
+    Updates.cpp     # the app's own updates: its versions list on our server and its content through Live Updates
     # The editor's ImGui-free state and Automation commands, as the okay command line builds them for `okay mcp --headless`:
     ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp
@@ -48,6 +49,10 @@ if(_okay_c_installs)   # installed versions and Verify files: a desktop's (OkayI
     target_link_libraries(okay_c PUBLIC okayinstall_core)
 else()
     target_compile_definitions(okay_c PRIVATE OKAY_CAPI_NO_INSTALLS=1)
+endif()
+# The update key(s) the app versions list and the app's content must be signed with (the launcher's key, CMakeLists.txt).
+if(OKAY_UPDATE_TRUSTED_KEYS)
+    target_compile_definitions(okay_c PRIVATE OKAY_UPDATE_TRUSTED_KEYS="${OKAY_UPDATE_TRUSTED_KEYS}")
 endif()
 target_include_directories(okay_c PUBLIC ${CMAKE_SOURCE_DIR}/engine/include)
 target_include_directories(okay_c BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's (shared/CoverArt is in those names)

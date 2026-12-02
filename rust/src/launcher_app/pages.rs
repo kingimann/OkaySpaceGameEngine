@@ -54,6 +54,11 @@ const GREY: Rgba = Rgba::rgb(120, 128, 146);
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        if self.update_required_screen(f) {
+            // this build is no longer supported: only the update (updates.rs)
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         if self.community_page(f) {
             // Messages, a conversation, the servers, the forums (community.rs)
             f.reserve(self.k.col, space::XXL);
@@ -113,6 +118,7 @@ impl App {
     pub(super) fn home(&mut self, f: &mut Frame) {
         let k = self.k;
         self.test_version_card(f);
+        self.update_notice(f); // a new app version, the live config's message (updates.rs)
         self.hero(f);
         if self.signed_in() {
             if !self.social_ready() {
@@ -143,6 +149,7 @@ impl App {
         self.continue_playing(f);
         self.community_rows(f);
         k.section(f, "What's new", None);
+        self.content_news(f); // lines that came with the app's content (updates.rs)
         let news = self.launcher.news();
         if news.is_empty() {
             let row = Row::new("No release notes yet").icon(Icon::Sparkle, k.l.accent).sub("They show here after the next update.");
@@ -1073,6 +1080,7 @@ impl App {
             None => "Not available",
         };
         k.group(f, "##aboutrows", &[Row::new("Account server").icon(Icon::Person, k.l.accent).value(server)]);
+        self.updates_section(f); // updates.rs
         k.section(f, "Data folder", None);
         let dir = self.launcher.data_dir().display().to_string();
         let per_line = ((k.col - 32.0) / 7.5) as usize;

@@ -747,12 +747,23 @@ impl App {
 
     pub(super) fn delete_sheet(&mut self, f: &mut Frame) -> bool {
         let k = self.k;
+        if let Some((ok, words)) = self.delete.result.clone() {
+            k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.danger }, &words);
+            if ok {
+                self.signin.reset();
+                self.social = Default::default();
+                self.profile = Default::default();
+                self.people = Default::default();
+                self.settings = Default::default();
+                return k.button(f, "##deldone", "Done", None, Variant::Secondary);
+            }
+        }
         let who = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
         k.note(
             f,
             Icon::Trash,
             k.l.danger,
-            "This deletes your account and everything in it for good: your profile, friends, messages and posts. It cannot be undone.",
+            "This deletes your account and everything in it: your profile, friends, messages, cloud saves, uploads and sign-in. It cannot be undone.",
         );
         k.label(f, &format!("Type your username ({}) to confirm", who));
         f.next_width(k.col);

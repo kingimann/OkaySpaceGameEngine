@@ -16,6 +16,8 @@
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
 #include "okay/Platform/Platform.hpp"    // okay::platform::DelayMs
 
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -178,6 +180,177 @@ void TestEditor(const fs::path& tmp) {
     okay_engine* again = okay_editor_open(proj.string().c_str(), nullptr);
     CHECK(again != nullptr && Run(again, "scene.hierarchy", "{}").find("Made") != std::string::npos);
     okay_engine_destroy(again);
+}
+
+/// The pixel at (x, y) of a w-wide picture.
+std::uint32_t Px(const std::uint32_t* p, int w, int x, int y) { return p[(std::size_t)y * w + x]; }
+/// How many records of `kind` an overlay holds.
+int CountKind(const std::vector<float>& v, int n, int kind) {
+    int c = 0;
+    for (int i = 0; i + OKAY_VIEW_RECORD <= n; i += OKAY_VIEW_RECORD) if ((int)v[(std::size_t)i] == kind) ++c;
+    return c;
+}
+
+void TestSceneView(const fs::path& tmp) {
+    RUN_SUITE("the editor's Scene view: picture, touch camera, picking, handles that drag as one undo step, Play and back");
+    const fs::path proj = tmp / "ViewProj";
+    std::error_code ec;
+    fs::create_directories(proj / "Assets", ec);
+    Write(proj / "project.okayproj", "engine_version=2.900.0\n");
+    okay_engine* plain = okay_engine_create(nullptr);
+    CHECK(okay_view_render(plain, 32, 32, OKAY_VIEW_EDITOR) == nullptr && std::strstr(okay_last_error(), "editor") != nullptr);
+    CHECK(okay_view_orbit(plain, 1, 1) == OKAY_ERR_ARGUMENT && okay_view_handle_at(plain, 0, 90, 1, 1) == -1);
+    okay_engine_destroy(plain);
+    CHECK(okay_view_zoom(nullptr, 2) == OKAY_ERR_ARGUMENT);
+    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (!ed) return;
+    const int W = 160, H = 120;
+    // an empty scene: sky only, the same colour along a row
+    const std::uint32_t* sky = okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+    CHECK(sky != nullptr);
+    if (!sky) { okay_engine_destroy(ed); return; }
+    CHECK((Px(sky, W, 0, 0) >> 24) == 255u && Px(sky, W, 0, 0) == Px(sky, W, W - 1, 0) && Px(sky, W, 0, 0) != Px(sky, W, 0, H - 1));
+    CHECK(okay_view_render(ed, 0, 10, OKAY_VIEW_EDITOR) == nullptr);
+    // a cube at the middle of the world, the camera on it
+    const std::string made = Run(ed, "object.create", "{\"kind\":\"cube\",\"name\":\"Box\",\"position\":[0,0,0]}");
+    const std::string id = Take(okay_json_text(made.c_str(), "data.id"));
+    CHECK(!id.empty());
+    CHECK(okay_view_frame_selected(ed) == OKAY_OK);
+    const std::uint32_t* px = okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+    CHECK(px != nullptr && Px(px, W, W / 2, H / 2) != Px(px, W, 2, H / 2));   // the cube covers the middle, not the edge
+    // tap the middle: the cube; tap the corner: nothing, and the selection is cleared
+    CHECK(okay_view_pick(ed, 3, 3) == OKAY_ERR_NOT_FOUND);
+    CHECK(Run(ed, "editor.selection", "{}").find(id) == std::string::npos);
+    CHECK(okay_view_pick(ed, W / 2.0f, H / 2.0f) == OKAY_OK);
+    CHECK(Take(okay_json_text(Run(ed, "editor.selection", "{}").c_str(), "data.primary")) == id);
+    // the overlay: the box around the selection, three handles and their ends, the centre
+    std::vector<float> ov(4000);
+    int n = okay_view_overlay(ed, OKAY_TOOL_MOVE, 40.0f, ov.data(), (int)ov.size());
+    CHECK(n > 0 && n % OKAY_VIEW_RECORD == 0 && n <= (int)ov.size());
+    CHECK(CountKind(ov, n, OKAY_VIEW_OUTLINE) == 12);
+    CHECK(CountKind(ov, n, OKAY_VIEW_HANDLE_X) == 1 && CountKind(ov, n, OKAY_VIEW_TIP_Y) == 1 && CountKind(ov, n, OKAY_VIEW_CENTRE) == 1);
+    CHECK(okay_view_overlay(ed, OKAY_TOOL_ROTATE, 40.0f, nullptr, 0) > n);   // rings are many segments
+    // the X handle's end: found there, nothing far away
+    float tx = 0, ty = 0;
+    for (int i = 0; i + OKAY_VIEW_RECORD <= n; i += OKAY_VIEW_RECORD)
+        if ((int)ov[(std::size_t)i] == OKAY_VIEW_TIP_X) { tx = ov[(std::size_t)i + 1]; ty = ov[(std::size_t)i + 2]; }
+    CHECK(okay_view_handle_at(ed, OKAY_TOOL_MOVE, 40.0f, tx, ty) == 0);
+    CHECK(okay_view_handle_at(ed, OKAY_TOOL_MOVE, 40.0f, 1, H - 1) == -1);
+    // drag it to the right: the cube moves along X only; lifting makes one undo step
+    CHECK(okay_view_drag_begin(ed, OKAY_TOOL_MOVE, 0, tx, ty) == OKAY_OK);
+    CHECK(okay_view_drag_move(ed, tx + 30, ty) == OKAY_OK);
+    const double midX = Num(Run(ed, "transform.get", "{\"object\":\"" + id + "\"}"), "data.position.x");
+    CHECK(midX > 0.05);
+    CHECK(okay_view_drag_end(ed, 1) == OKAY_OK);
+    const std::string t1 = Run(ed, "transform.get", "{\"object\":\"" + id + "\"}");
+    CHECK_NEAR(Num(t1, "data.position.x"), midX, 1e-4);
+    CHECK_NEAR(Num(t1, "data.position.y"), 0.0, 1e-4);
+    CHECK_NEAR(Num(t1, "data.position.z"), 0.0, 1e-4);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + id + "\"}"), "data.position.x"), 0.0, 1e-4);
+    CHECK(Num(Run(ed, "undo.redo", "{}"), "ok") == 1.0);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + id + "\"}"), "data.position.x"), midX, 1e-4);
+    // a drag let go of with keep = 0 puts it back and adds no step
+    CHECK(okay_view_drag_begin(ed, OKAY_TOOL_SIZE, 1, tx, ty) == OKAY_OK);
+    okay_view_drag_move(ed, tx, ty - 40);
+    CHECK(okay_view_drag_end(ed, 0) == OKAY_OK);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"" + id + "\"}"), "data.scale.y"), 1.0, 1e-4);
+    CHECK(okay_view_drag_move(ed, 1, 1) == OKAY_ERR_ARGUMENT && okay_view_drag_end(ed, 1) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_view_drag_begin(ed, OKAY_TOOL_MOVE, 5, 1, 1) == OKAY_ERR_ARGUMENT);
+    // turning: the rotate tool's ring turns the cube about Y
+    okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+    n = okay_view_overlay(ed, OKAY_TOOL_ROTATE, 40.0f, ov.data(), (int)ov.size());
+    float rx = 0, ry = 0;
+    for (int i = 0; i + OKAY_VIEW_RECORD <= n; i += OKAY_VIEW_RECORD)
+        if ((int)ov[(std::size_t)i] == OKAY_VIEW_TIP_Y) { rx = ov[(std::size_t)i + 1]; ry = ov[(std::size_t)i + 2]; }
+    CHECK(okay_view_drag_begin(ed, OKAY_TOOL_ROTATE, 1, rx, ry) == OKAY_OK);
+    okay_view_drag_move(ed, rx - 25, ry + 8);
+    CHECK(okay_view_drag_end(ed, 1) == OKAY_OK);
+    CHECK(std::fabs(Num(Run(ed, "transform.get", "{\"object\":\"" + id + "\"}"), "data.rotation.y")) > 1.0);
+    // the camera: orbit, pan and zoom change the picture; zoom refuses a bad factor
+    okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+    const std::uint32_t mid = Px(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR), W, W / 2, H / 2);
+    CHECK(okay_view_zoom(ed, 0.0f) == OKAY_ERR_ARGUMENT && okay_view_zoom(ed, 0.05f) == OKAY_OK);
+    CHECK(okay_view_orbit(ed, 30, 10) == OKAY_OK && okay_view_pan(ed, 40, 0) == OKAY_OK);
+    CHECK(Px(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR), W, W / 2, H / 2) != mid);
+    // object.kinds and object.create's add-menu ids: a point light is a Light
+    const std::string kinds = Run(ed, "object.kinds", "{}");
+    CHECK(kinds.find("\"light:point\"") != std::string::npos && kinds.find("\"mesh:Torus\"") != std::string::npos);
+    const std::string lamp = Run(ed, "object.create", "{\"kind\":\"light:point\"}");
+    CHECK(Num(lamp, "ok") == 1.0 && lamp.find("Light") != std::string::npos);
+    CHECK(Take(okay_json_text(Run(ed, "object.create", "{\"kind\":\"mesh:Nope\"}").c_str(), "error.code")) == "invalid_params");
+    // Play from the game's camera and back: the scene is as it was
+    Run(ed, "object.create", "{\"kind\":\"camera\",\"name\":\"Cam\",\"position\":[0,1,8]}");
+    const std::string before = Run(ed, "scene.hierarchy", "{}");
+    CHECK(Num(Run(ed, "play.start", "{}"), "ok") == 1.0);
+    CHECK(okay_view_render(ed, W, H, OKAY_VIEW_GAME) != nullptr);
+    CHECK(okay_view_pick(ed, 1, 1) == OKAY_ERR_REFUSED);
+    CHECK(Num(Run(ed, "play.step", "{\"frames\":3,\"mouse\":{\"x\":10,\"y\":10,\"buttons\":[0]}}"), "ok") == 1.0);
+    CHECK(Num(Run(ed, "play.stop", "{}"), "ok") == 1.0);
+    CHECK(Run(ed, "scene.hierarchy", "{}") == before);
+    okay_engine_destroy(ed);
+
+    // Autosave: a copy of unsaved work, closed without saving, offered at the next start and brought back
+    const fs::path rec = tmp / "recovery";
+    okay_engine* a = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(okay_editor_autosave_start(a, rec.string().c_str(), 30.0f) == 0);
+    CHECK(okay_editor_autosave_answer(a, 1) == OKAY_ERR_NOT_FOUND);
+    CHECK(Num(Run(a, "object.create", "{\"kind\":\"sphere\",\"name\":\"Keep Me\"}"), "ok") == 1.0);
+    CHECK(okay_editor_autosave_tick(a, 0.1f) == 0);   // not yet: the interval has not passed
+    CHECK(okay_editor_autosave_now(a) == OKAY_OK);
+    okay_engine_destroy(a);   // closed with the work unsaved: the copy stays
+    okay_engine* b = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(Run(b, "scene.hierarchy", "{}").find("Keep Me") == std::string::npos);
+    CHECK(okay_editor_autosave_start(b, rec.string().c_str(), 30.0f) == 1);
+    CHECK(okay_editor_autosave_answer(b, 1) == OKAY_OK);
+    CHECK(Run(b, "scene.hierarchy", "{}").find("Keep Me") != std::string::npos);
+    CHECK(Num(Run(b, "undo.history", "{}"), "data.unsaved") == 1.0);
+    CHECK(okay_editor_autosave_answer(b, 0) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_editor_autosave_start(nullptr, rec.string().c_str(), 30.0f) == -1);
+    okay_engine_destroy(b);
+}
+
+void TestCreateProject(const fs::path& tmp) {
+    RUN_SUITE("a new project from a template, in this program, in the projects folder");
+    CHECK(okay_project_template_count() >= 3);
+    okay_template_info ti{};
+    CHECK(okay_project_template(0, &ti) == OKAY_OK && std::string(ti.title) == "3D Scene" && ti.starter == 1);
+    CHECK(okay_project_template(-1, &ti) == OKAY_ERR_ARGUMENT && okay_project_template(0, nullptr) == OKAY_ERR_ARGUMENT);
+    const fs::path data = tmp / "newproj_data";
+    std::error_code ec;
+    fs::create_directories(data, ec);
+    okay_launcher* l = okay_launcher_open(data.string().c_str());
+    CHECK(l != nullptr);
+    if (!l) return;
+    CHECK(okay_launcher_project_count(l) == 0);
+    char* dir = okay_launcher_create_project(l, "My Game", "3D Scene");
+    const std::string root = dir ? dir : "";
+    okay_string_free(dir);
+    CHECK(!root.empty() && fs::is_directory(fs::u8path(root) / "Assets", ec));
+    CHECK(Read(fs::u8path(root) / "ProjectSettings" / "project.okayproj").find("engine_version=") != std::string::npos);
+    CHECK(fs::exists(fs::u8path(root) / "Assets" / "Scenes" / "My Game.okayscene", ec));
+    CHECK(okay_launcher_project_count(l) == 1);
+    okay_project_info pi{};
+    CHECK(okay_launcher_project(l, 0, &pi) == OKAY_OK && std::string(pi.name) == "My Game");
+    CHECK(std::string(okay_launcher_message(l)).find("My Game") != std::string::npos);
+    // the same name again: a free name next to it
+    char* again = okay_launcher_create_project(l, "My Game", nullptr);
+    CHECK(again != nullptr && std::string(again) != root);
+    okay_string_free(again);
+    // a name that cannot be a folder, and a template that does not exist: refused, nothing made
+    CHECK(okay_launcher_create_project(l, "", "Empty") == nullptr && okay_last_error()[0] != '\0');
+    CHECK(okay_launcher_create_project(l, "Other", "No Such Template") == nullptr && std::strstr(okay_last_error(), "No Such Template") != nullptr);
+    CHECK(!fs::exists(data / "Projects" / "Other", ec));
+    // the editor opens it with the template's objects
+    okay_engine* ed = okay_editor_open(root.c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (ed) {
+        const std::string h = Run(ed, "scene.hierarchy", "{}");
+        CHECK(Num(h, "ok") == 1.0 && h.find("\"objects\":[{") != std::string::npos);
+        okay_engine_destroy(ed);
+    }
+    okay_launcher_close(l);
 }
 
 void TestLauncher(const fs::path& tmp) {
@@ -999,6 +1172,8 @@ int main() {
     TestJson();
     TestEngine(tmp);
     TestEditor(tmp);
+    TestSceneView(tmp);
+    TestCreateProject(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);
     TestSocial(tmp);

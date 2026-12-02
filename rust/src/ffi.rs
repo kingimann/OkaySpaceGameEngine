@@ -6,7 +6,7 @@
 use std::os::raw::{c_char, c_float, c_int, c_void};
 
 /// The header version these declarations match.
-pub const OKAY_CAPI_VERSION: c_int = 2;
+pub const OKAY_CAPI_VERSION: c_int = 3;
 
 pub const OKAY_OK: c_int = 0;
 pub const OKAY_ERR: c_int = 1;
@@ -222,6 +222,37 @@ pub struct okay_game_server_info {
     pub dedicated: c_int,
 }
 
+#[repr(C)]
+pub struct okay_template_info {
+    pub title: *const c_char,
+    pub blurb: *const c_char,
+    pub starter: c_int,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct okay_ui_gesture {
+    pub fingers: c_int,
+    pub pinch: c_int,
+    pub pinch_delta: c_float,
+    pub center_x: c_float,
+    pub center_y: c_float,
+    pub double_tap: c_int,
+    pub wheel: c_float,
+    pub alt_held: c_int,
+}
+
+pub const OKAY_VIEW_EDITOR: c_int = 0;
+pub const OKAY_VIEW_GAME: c_int = 1;
+pub const OKAY_TOOL_MOVE: c_int = 0;
+pub const OKAY_TOOL_ROTATE: c_int = 1;
+pub const OKAY_TOOL_SIZE: c_int = 2;
+pub const OKAY_VIEW_RECORD: usize = 6;
+pub const OKAY_VIEW_OUTLINE: i32 = 4;
+pub const OKAY_VIEW_HANDLE_X: i32 = 5;
+pub const OKAY_VIEW_TIP_X: i32 = 8;
+pub const OKAY_VIEW_CENTRE: i32 = 11;
+
 pub type okay_frame_fn = Option<unsafe extern "C" fn(e: *mut okay_engine, dt: c_float, user: *mut c_void) -> c_int>;
 pub type okay_ui_draw_fn = Option<unsafe extern "C" fn(ui: *mut okay_ui, width: c_float, height: c_float, user: *mut c_void)>;
 
@@ -235,6 +266,23 @@ extern "C" {
     pub fn okay_engine_load_scene(e: *mut okay_engine, path: *const c_char) -> c_int;
     pub fn okay_engine_empty_scene(e: *mut okay_engine, name: *const c_char) -> c_int;
     pub fn okay_editor_open(project_dir: *const c_char, scene: *const c_char) -> *mut okay_engine;
+    pub fn okay_view_render(e: *mut okay_engine, width: c_int, height: c_int, mode: c_int) -> *const u32;
+    pub fn okay_view_orbit(e: *mut okay_engine, yaw_degrees: c_float, pitch_degrees: c_float) -> c_int;
+    pub fn okay_view_pan(e: *mut okay_engine, dx: c_float, dy: c_float) -> c_int;
+    pub fn okay_view_zoom(e: *mut okay_engine, factor: c_float) -> c_int;
+    pub fn okay_view_frame_selected(e: *mut okay_engine) -> c_int;
+    pub fn okay_view_pick(e: *mut okay_engine, x: c_float, y: c_float) -> c_int;
+    pub fn okay_view_overlay(e: *mut okay_engine, tool: c_int, handle_px: c_float, out: *mut c_float, cap: c_int) -> c_int;
+    pub fn okay_view_handle_at(e: *mut okay_engine, tool: c_int, handle_px: c_float, x: c_float, y: c_float) -> c_int;
+    pub fn okay_view_drag_begin(e: *mut okay_engine, tool: c_int, axis: c_int, x: c_float, y: c_float) -> c_int;
+    pub fn okay_view_drag_move(e: *mut okay_engine, x: c_float, y: c_float) -> c_int;
+    pub fn okay_view_drag_end(e: *mut okay_engine, keep: c_int) -> c_int;
+    pub fn okay_editor_autosave_start(e: *mut okay_engine, dir: *const c_char, interval_seconds: c_float) -> c_int;
+    pub fn okay_editor_autosave_tick(e: *mut okay_engine, dt: c_float) -> c_int;
+    pub fn okay_editor_autosave_now(e: *mut okay_engine) -> c_int;
+    pub fn okay_editor_autosave_answer(e: *mut okay_engine, restore: c_int) -> c_int;
+    pub fn okay_project_template_count() -> c_int;
+    pub fn okay_project_template(index: c_int, out: *mut okay_template_info) -> c_int;
     pub fn okay_key_held(e: *mut okay_engine, key: *const c_char) -> c_int;
     pub fn okay_key_pressed(e: *mut okay_engine, key: *const c_char) -> c_int;
     pub fn okay_key_released(e: *mut okay_engine, key: *const c_char) -> c_int;
@@ -304,6 +352,19 @@ extern "C" {
     pub fn okay_ui_icon(icon: c_int, cx: c_float, cy: c_float, size: c_float, color: u32);
     pub fn okay_ui_mark(cx: c_float, cy: c_float, size: c_float);
     pub fn okay_ui_cover(art: *const c_char, title: *const c_char, x: c_float, y: c_float, w: c_float, h: c_float, radius: c_float);
+    #[allow(clippy::too_many_arguments)]
+    pub fn okay_ui_image(
+        key: *const c_char,
+        rgba: *const c_void,
+        width: c_int,
+        height: c_int,
+        version: u32,
+        x: c_float,
+        y: c_float,
+        w: c_float,
+        h: c_float,
+    );
+    pub fn okay_ui_gesture_read(out: *mut okay_ui_gesture);
     pub fn okay_ui_clip_push(x: c_float, y: c_float, w: c_float, h: c_float);
     pub fn okay_ui_clip_pop();
     pub fn okay_ui_time() -> f64;
@@ -333,6 +394,7 @@ extern "C" {
     pub fn okay_launcher_project_count(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_project(l: *mut okay_launcher, index: c_int, out: *mut okay_project_info) -> c_int;
     pub fn okay_launcher_open_project(l: *mut okay_launcher, index: c_int) -> c_int;
+    pub fn okay_launcher_create_project(l: *mut okay_launcher, name: *const c_char, template_title: *const c_char) -> *mut c_char;
     pub fn okay_launcher_version_count(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_version(l: *mut okay_launcher, index: c_int, out: *mut okay_version_info) -> c_int;
     pub fn okay_launcher_verify_version(l: *mut okay_launcher, index: c_int) -> c_int;

@@ -42,6 +42,8 @@ struct IosServiceHost {
     virtual bool PostNotification(const mobile::Notification&, int delaySeconds) { (void)delaySeconds; return false; }
     virtual bool CancelNotification(const std::string&) { return false; }   // remove the pending and the delivered request
     virtual bool OpenUrl(const std::string&) { return false; }              // UIApplication openURL:options:completionHandler:
+    /// PHPickerViewController (one photo); the answer comes later through mobile::PostPickedPhoto, on the main thread.
+    virtual bool PickPhoto() { return false; }
 };
 
 class IosServices : public mobile::Services {
@@ -77,6 +79,7 @@ public:
     bool ScheduleNotification(const mobile::Notification& n, int delaySeconds) override { return delaySeconds > 0 && Notify(n, delaySeconds); }
     bool CancelNotification(const std::string& id) override { return host_->CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return host_->OpenUrl(url); }
+    bool PickPhoto() override { return host_->PickPhoto(); }
 
 private:
     /// iOS shows nothing for an app the player has not allowed: never asked -> ask (the answer comes as

@@ -35,6 +35,7 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp                        # the game library, play history and playtime (shared with OkayConsole)
     ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp                      # the download queue: Marketplace downloads, pause, resume (shared with OkayConsole)
     ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp                           # which messages were read, chat_seen_<account>.cfg (shared with OkayConsole)
+    ${CMAKE_SOURCE_DIR}/shared/ChatEmoji.cpp                          # the emoji drawings and the reaction palette (shared with the Engine C interface)
     ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp                        # one copy of each program and the hand-off with OkayConsole
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp                           # the lock both programs write their shared files under
     ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp                           # cover places, the crop, the no-cover art, NameColor (shared with OkayConsole)

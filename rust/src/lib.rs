@@ -29,8 +29,11 @@ pub use profile::{
     profile_colors, request_notification_permission, set_appearance, unlock_achievement, Activity, Appearance, Blocked, MyAchievements,
     Permission, Person, Playtime, Privacy, Reach, UnlockedAchievement,
 };
-pub use social::{report_reasons, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, ReportKind};
-pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
+pub use social::{
+    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, Member, MessageKind,
+    Receipt, ReportKind, Starred, REACTIONS,
+};
+pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Picture, Rgba, TextBox, TouchPull, Ui};
 
 use std::ffi::{CStr, CString};
 use std::fmt;

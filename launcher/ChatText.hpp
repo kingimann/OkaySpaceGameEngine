@@ -3,6 +3,7 @@
 // markup tokenizer that draws and measures a chat body, and the link-preview cards. Moved out of launcher/main.cpp
 // unchanged (docs/engine/modularization_plan.md, Part C section 5, batch L1).
 #include "okay/UI/OkayUIImGuiNames.hpp"   // OkayUI, in Dear ImGui's names
+#include "ChatEmoji.hpp"                  // shared/: the emoji drawings and the reaction palette
 #include <cstddef>
 #include <string>
 
@@ -20,25 +21,22 @@ static const EmojiDef kEmojis[] = {
     {":laugh:","xD",          6}, {":wow:", ":o",      7}, {":cool:", ":sunglasses:", 8},
     {":thumbsup:",":+1b:",   9},
 };
-static constexpr int kEmojiUnknown = 99;   // a Unicode emoji we have no drawing for
+using okaychat::kEmojiUnknown;               // a Unicode emoji we have no drawing for (shared/ChatEmoji.hpp)
 static constexpr int kEmojiUnicode = 98;   // "<e:1F600>" — a real emoji, drawn from the Twemoji sheet
 static constexpr int kEmojiCustom  = 97;   // "<:name:url>" — a user's custom emoji image
 
-// The quick-reaction palette (Messenger/Telegram-style): a short key stored in
-// message_reactions.emoji, paired with the drawable emoji id it renders as.
-struct ReactionDef { const char* key; int id; };
-static const ReactionDef kReactions[] = {
-    {"heart", 3}, {"thumbsup", 9}, {"laugh", 6}, {"wow", 7}, {"sad", 2}, {"fire", 4},
-};
+// The quick-reaction palette and the emoji drawings: shared/ChatEmoji.hpp (the Engine C interface draws the same ones).
+using okaychat::ReactionDef;
+using okaychat::kReactions;
+using okaychat::ReactionEmojiId;
+using okaychat::DrawEmoji;
+using okaychat::DrawHeart;
 
 // What main.cpp uses from ChatText.cpp.
 int EmojiId(const std::string& t);                               // the drawable id of an emoji token, -1 = not an emoji
 std::string Utf8Encode(unsigned cp);
 std::string NormalizeEmoji(const std::string& in);               // Unicode emoji clusters -> "<e:...>" tokens
-int ReactionEmojiId(const std::string& key);
 bool IsEmojiOnly(const std::string& bodyIn, int& count);         // 1-3 emoji and nothing else (drawn big)
-void DrawEmoji(ImDrawList* dl, ImVec2 c, float s, int id);       // emoji `id` centred at c in a box of side s
-void DrawHeart(ImDrawList* dl, ImVec2 c, float r, ImU32 col);
 void EmojiPicker(const char* id, char* buf, std::size_t cap);    // emoji button + picker for any text box
 extern ImFont* g_fontMono;                                       // JetBrains Mono for `code` (loaded in main)
 void RenderChatBody(const std::string& bodyIn, float maxW = 0.0f);   // a message body with markup, emoji and link cards

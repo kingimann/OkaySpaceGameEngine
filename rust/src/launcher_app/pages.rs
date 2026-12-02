@@ -631,6 +631,14 @@ impl App {
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
             Sheet::Cloud(c) => self.cloud_sheet(f, c),
+            Sheet::Message => self.message_sheet(f),
+            Sheet::ChatOptions => self.chat_options_sheet(f),
+            Sheet::Members => self.members_sheet(f),
+            Sheet::Rename => self.rename_sheet(f),
+            Sheet::NewChat => self.new_chat_sheet(f),
+            Sheet::Attach => self.attach_sheet(f),
+            Sheet::Forward => self.forward_sheet(f),
+            Sheet::MessageInfo => self.message_info_sheet(f),
         }
     }
     // the Delete account sheet: settings.rs

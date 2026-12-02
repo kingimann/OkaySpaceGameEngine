@@ -5,7 +5,8 @@
 //! deletion signs out). The Editor section's model is in tests/editor.rs.
 mod common;
 use common::{field, turn, TOKEN};
-use okay::launcher_app::forms::{DeleteForm, ProfileForm, SignInForm, SignInState, Social};
+use okay::launcher_app::forms::{DeleteForm, SignInForm, SignInState, Social};
+use okay::launcher_app::profile::ProfileForm;
 use okay::{Account, ErrorKind, HttpRequest};
 use std::cell::RefCell;
 use std::fs;

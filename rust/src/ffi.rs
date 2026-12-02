@@ -89,6 +89,7 @@ pub const OKAY_UI_HIT_PRESSED: c_int = 1;
 pub const OKAY_UI_HIT_HOVERED: c_int = 2;
 pub const OKAY_UI_HIT_HELD: c_int = 4;
 pub const OKAY_UI_INPUT_PASSWORD: c_int = 1;
+pub const OKAY_UI_INPUT_EMAIL: c_int = 2;
 
 #[repr(C)]
 pub struct okay_profile_info {
@@ -136,6 +137,78 @@ pub type okay_http_fn = Option<
         reply: *mut okay_http_reply,
     ),
 >;
+
+/// Messages, forums and game servers (okay.h's social part, engine/src/CApi/Social.cpp).
+#[repr(C)]
+pub struct okay_chat_info {
+    pub key: *const c_char,
+    pub title: *const c_char,
+    pub line: *const c_char,
+    pub peer: *const c_char,
+    pub when: i64,
+    pub unread: c_int,
+    pub group: c_int,
+    pub members: c_int,
+    pub online: c_int,
+}
+
+#[repr(C)]
+pub struct okay_message_info {
+    pub id: i64,
+    pub sender: *const c_char,
+    pub sender_id: *const c_char,
+    pub body: *const c_char,
+    pub when: i64,
+    pub mine: c_int,
+    pub edited: c_int,
+}
+
+#[repr(C)]
+pub struct okay_forum_section_info {
+    pub id: i64,
+    pub name: *const c_char,
+    pub description: *const c_char,
+    pub threads: i64,
+    pub members: i64,
+    pub joined: c_int,
+    pub banned: c_int,
+}
+
+#[repr(C)]
+pub struct okay_forum_thread_info {
+    pub id: i64,
+    pub section: i64,
+    pub title: *const c_char,
+    pub author: *const c_char,
+    pub body: *const c_char,
+    pub when: i64,
+    pub replies: c_int,
+    pub pinned: c_int,
+    pub locked: c_int,
+}
+
+#[repr(C)]
+pub struct okay_forum_post_info {
+    pub id: i64,
+    pub author: *const c_char,
+    pub body: *const c_char,
+    pub when: i64,
+}
+
+#[repr(C)]
+pub struct okay_game_server_info {
+    pub name: *const c_char,
+    pub game: *const c_char,
+    pub map: *const c_char,
+    pub region: *const c_char,
+    pub address: *const c_char,
+    pub join_link: *const c_char,
+    pub host_id: *const c_char,
+    pub players: c_int,
+    pub max_players: c_int,
+    pub password: c_int,
+    pub dedicated: c_int,
+}
 
 pub type okay_frame_fn = Option<unsafe extern "C" fn(e: *mut okay_engine, dt: c_float, user: *mut c_void) -> c_int>;
 pub type okay_ui_draw_fn = Option<unsafe extern "C" fn(ui: *mut okay_ui, width: c_float, height: c_float, user: *mut c_void)>;
@@ -225,6 +298,7 @@ extern "C" {
     pub fn okay_ui_pointer(x: *mut c_float, y: *mut c_float) -> c_int;
     pub fn okay_ui_scroll_y() -> c_float;
     pub fn okay_ui_set_scroll_y(y: c_float);
+    pub fn okay_ui_back_pressed() -> c_int;
     pub fn okay_ui_safe_area(left: *mut c_float, top: *mut c_float, right: *mut c_float, bottom: *mut c_float);
     pub fn okay_ui_set_safe_area(left: c_float, top: c_float, right: c_float, bottom: c_float);
     pub fn okay_ui_haptic(kind: c_int) -> c_int;
@@ -292,5 +366,44 @@ extern "C" {
     pub fn okay_account_delete_ready(a: *mut okay_account, typed: *const c_char, password: *const c_char, understood: c_int) -> c_int;
     pub fn okay_account_delete(a: *mut okay_account, typed: *const c_char, password: *const c_char, understood: c_int) -> c_int;
     pub fn okay_account_set_http(a: *mut okay_account, f: okay_http_fn, user: *mut c_void) -> c_int;
+    pub fn okay_launcher_join(l: *mut okay_launcher, link: *const c_char) -> c_int;
+
+    pub fn okay_account_chats_refresh(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat(a: *mut okay_account, index: c_int, out: *mut okay_chat_info) -> c_int;
+    pub fn okay_account_chat_unread(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_open(a: *mut okay_account, key: *const c_char) -> c_int;
+    pub fn okay_account_chat_current(a: *mut okay_account) -> *const c_char;
+    pub fn okay_account_chat_message_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_chat_message(a: *mut okay_account, index: c_int, out: *mut okay_message_info) -> c_int;
+    pub fn okay_account_chat_send(a: *mut okay_account, key: *const c_char, body: *const c_char) -> c_int;
+    pub fn okay_account_chat_start(a: *mut okay_account, friend_row: i64) -> c_int;
+    pub fn okay_account_group_create(a: *mut okay_account, title: *const c_char, friend_rows: *const i64, count: c_int) -> c_int;
+    pub fn okay_report_reason_count() -> c_int;
+    pub fn okay_report_reason_key(index: c_int) -> *const c_char;
+    pub fn okay_report_reason_label(index: c_int) -> *const c_char;
+    pub fn okay_account_report(
+        a: *mut okay_account,
+        kind: *const c_char,
+        id: *const c_char,
+        reason: *const c_char,
+        note: *const c_char,
+    ) -> c_int;
+    pub fn okay_account_block(a: *mut okay_account, account_id: *const c_char, name: *const c_char) -> c_int;
+    pub fn okay_account_unblock(a: *mut okay_account, account_id: *const c_char) -> c_int;
+    pub fn okay_account_is_blocked(a: *mut okay_account, account_id: *const c_char) -> c_int;
+    pub fn okay_account_forums_refresh(a: *mut okay_account) -> c_int;
+    pub fn okay_account_forum_section_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_forum_section(a: *mut okay_account, index: c_int, out: *mut okay_forum_section_info) -> c_int;
+    pub fn okay_account_forum_threads_in(a: *mut okay_account, section: i64) -> c_int;
+    pub fn okay_account_forum_thread(a: *mut okay_account, index: c_int, out: *mut okay_forum_thread_info) -> c_int;
+    pub fn okay_account_forum_posts_refresh(a: *mut okay_account, thread: i64) -> c_int;
+    pub fn okay_account_forum_post_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_forum_post(a: *mut okay_account, index: c_int, out: *mut okay_forum_post_info) -> c_int;
+    pub fn okay_account_forum_start_thread(a: *mut okay_account, section: i64, title: *const c_char, body: *const c_char) -> c_int;
+    pub fn okay_account_forum_reply(a: *mut okay_account, thread: i64, body: *const c_char) -> c_int;
+    pub fn okay_account_servers_refresh(a: *mut okay_account, game: *const c_char) -> c_int;
+    pub fn okay_account_server_count(a: *mut okay_account) -> c_int;
+    pub fn okay_account_server(a: *mut okay_account, index: c_int, out: *mut okay_game_server_info) -> c_int;
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
 }

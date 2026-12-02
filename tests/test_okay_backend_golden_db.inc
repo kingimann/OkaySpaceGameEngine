@@ -266,13 +266,13 @@ Content-Type: application/json
   session id=[s-9] name=[Old] room=[r] addr=[h:1] region=[] players=1/2 game=[] map=[] pw=0 dedicated=0
 => 0
 => 0
-GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200&game=eq.Arena%20Game
+GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated,host_id&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200&game=eq.Arena%20Game
 apikey: test-publishable-key-0000
 Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MyIsImV4cCI6NDEwMjQ0NDgwMH0.sig
 
 
 ---
-GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200
+GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated,host_id&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200
 apikey: test-publishable-key-0000
 Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MyIsImV4cCI6NDEwMjQ0NDgwMH0.sig
 
@@ -284,13 +284,13 @@ Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MyIsImV4cCI6NDEwMjQ0NDgwMH
 
 
 ---
-GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200&game=eq.A%26B%3Dc%20d
+GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated,host_id&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200&game=eq.A%26B%3Dc%20d
 apikey: test-publishable-key-0000
 Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MyIsImV4cCI6NDEwMjQ0NDgwMH0.sig
 
 
 ---
-GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200
+GET https://backend.example.test/rest/v1/game_sessions?select=id,name,room,host_addr,port,players,max_players,region,game,map,has_password,dedicated,host_id&updated_at=gt.<FRESH>&order=players.desc,updated_at.desc&limit=200
 apikey: test-publishable-key-0000
 Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MyIsImV4cCI6NDEwMjQ0NDgwMH0.sig
 

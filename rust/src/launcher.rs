@@ -129,6 +129,12 @@ impl Launcher {
     pub fn play(&mut self, index: usize) -> Result<()> {
         check(unsafe { ffi::okay_launcher_play(self.ptr, index as c_int) })
     }
+    /// Join a game server from its join link (okay://join): the library's game with that title starts and joins it (a
+    /// computer only). The error says why not in words (the game is not in the library, the rules say no).
+    pub fn join(&mut self, link: &str) -> Result<()> {
+        let l = crate::cstr(link);
+        check(unsafe { ffi::okay_launcher_join(self.ptr, l.as_ptr()) })
+    }
 
     pub fn projects(&self) -> Vec<Project> {
         let p = self.ptr;

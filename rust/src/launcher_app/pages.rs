@@ -6,7 +6,7 @@ use super::chrome::{split, Sheet, ToastKind};
 use super::editor::ADD_KINDS;
 use super::forms::SignInState;
 use super::kit::{Row, Variant};
-use super::nav::{settings_rows, Device, ProfilePage, Section};
+use super::nav::{settings_rows, Device, Page, Section};
 use super::style::{self, radius, space, text, NewsKind, BUTTON_H};
 use super::{break_path, play_line, App};
 use crate::{Frame, Icon, Rgba};
@@ -55,6 +55,17 @@ const GREY: Rgba = Rgba::rgb(120, 128, 146);
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        if self.community_page(f) {
+            // Messages, a conversation, the servers, the forums (community.rs)
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
+        if self.nav.page() != Page::Main {
+            // a page the section opened (Profile's pages; Home opens Notifications and Friends in its own stack too)
+            self.profile_page(f);
+            f.reserve(self.k.col, space::XXL);
+            return;
+        }
         match self.nav.section {
             Section::Home => self.home(f),
             Section::Games => self.games(f),
@@ -78,6 +89,7 @@ impl App {
         self.loading_shown = false;
         if let Some(a) = self.account.as_mut() {
             self.social.refresh(a);
+            self.chats.refresh(a); // the unread count on Home's Messages button, Profile and the tab
         }
         true
     }
@@ -119,13 +131,14 @@ impl App {
                         .badge(format!("{}", requests + invites), k.l.danger)
                         .chevron();
                     if k.group(f, "##waiting", &[row]).is_some() {
-                        self.open(ProfilePage::Friends);
+                        self.open(Page::Friends);
                     }
                 }
             }
         } else {
             self.welcome(f);
         }
+        self.community_rows(f);
         self.continue_playing(f);
         k.section(f, "Make something", None);
         match self.shortcut_pair(
@@ -282,6 +295,10 @@ impl App {
 
     pub(super) fn games(&mut self, f: &mut Frame) {
         let k = self.k;
+        let servers = Row::new("Servers").icon(Icon::Server, k.l.success).sub("Join a game someone is hosting").chevron();
+        if k.group(f, "##servers", &[servers]).is_some() {
+            self.open(Page::Servers);
+        }
         let games = self.launcher.games();
         if games.is_empty() {
             let line = if self.device.starts_programs() {
@@ -554,6 +571,7 @@ impl App {
 
     // ---- Profile -------------------------------------------------------------------------------------------------------
 
+    /// Profile's first page, or the page on top of any section's stack (Edit, Friends, Notifications, Settings...).
     pub(super) fn profile_page(&mut self, f: &mut Frame) {
         let k = self.k;
         if self.account.is_none() {
@@ -565,19 +583,20 @@ impl App {
             self.nav.signed_out();
         }
         match self.nav.page() {
-            ProfilePage::Main => {
+            Page::Main => {
                 if self.signed_in() {
                     self.profile_main(f)
                 } else {
                     self.signed_out_page(f)
                 }
             }
-            ProfilePage::Edit => self.edit_page(f),
-            ProfilePage::Friends => self.friends_page(f),
-            ProfilePage::Notifications => self.notifications_page(f),
-            ProfilePage::Settings | ProfilePage::Delete => self.settings_page(f),
-            ProfilePage::Device => self.device_page(f),
-            ProfilePage::About => self.about_page(f),
+            Page::Edit => self.edit_page(f),
+            Page::Friends => self.friends_page(f),
+            Page::Notifications => self.notifications_page(f),
+            Page::Settings | Page::Delete => self.settings_page(f),
+            Page::Device => self.device_page(f),
+            Page::About => self.about_page(f),
+            _ => {} // Messages, the servers and the forums: community.rs (App::community_page)
         }
     }
 
@@ -594,7 +613,7 @@ impl App {
             self.open_sheet(Sheet::SignIn);
         }
         if k.group(f, "##outsettings", &[Row::new("Settings").icon(Icon::Gear, GREY).chevron()]).is_some() {
-            self.open(ProfilePage::Settings);
+            self.open(Page::Settings);
         }
     }
 
@@ -665,7 +684,7 @@ impl App {
         cy += 14.0;
         let bw = 200.0f32.min(w - 48.0);
         if k.button_at(f, "##editprofile", mid - bw * 0.5, cy, bw, 44.0, "Edit profile", Some(Icon::Pencil), Variant::Secondary, true) {
-            self.open(ProfilePage::Edit);
+            self.open(Page::Edit);
         }
         f.reserve(w, h + space::L);
         if !self.profile.message.is_empty() && self.profile.loaded.is_none() {
@@ -683,11 +702,16 @@ impl App {
         if unread > 0 {
             nr = nr.badge(format!("{} new", unread), k.l.danger);
         }
-        let rows = [fr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
+        let mut mr = Row::new("Messages").icon(Icon::Chat, k.l.info).chevron();
+        if self.chats.unread > 0 {
+            mr = mr.badge(format!("{} new", self.chats.unread), k.l.danger);
+        }
+        let rows = [fr, mr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
         match k.group(f, "##profilelinks", &rows) {
-            Some(0) => self.open(ProfilePage::Friends),
-            Some(1) => self.open(ProfilePage::Notifications),
-            Some(2) => self.open(ProfilePage::Settings),
+            Some(0) => self.open(Page::Friends),
+            Some(1) => self.open(Page::Messages),
+            Some(2) => self.open(Page::Notifications),
+            Some(3) => self.open(Page::Settings),
             _ => {}
         }
         if k.group(f, "##signout", &[Row::new("Sign out").icon(Icon::SignOut, k.l.danger).tint(k.l.danger)]).is_some() {
@@ -825,9 +849,24 @@ impl App {
         if friends.is_empty() {
             k.note(f, Icon::Friends, k.l.accent, "No friends yet. Send a request above.");
         } else {
-            let rows: Vec<Row> =
-                friends.iter().map(|fr| Row::new(fr.name.clone()).avatar(fr.name.clone(), Some(fr.online)).sub(fr.line.clone())).collect();
-            k.group(f, "##friends", &rows);
+            // a friend's row opens your chat with them (a request you sent cannot be messaged yet)
+            let rows: Vec<Row> = friends
+                .iter()
+                .map(|fr| {
+                    let r = Row::new(fr.name.clone()).avatar(fr.name.clone(), Some(fr.online)).sub(fr.line.clone());
+                    if fr.pending {
+                        r
+                    } else {
+                        r.chevron()
+                    }
+                })
+                .collect();
+            if let Some(i) = k.group(f, "##friends", &rows) {
+                if !friends[i].pending {
+                    let fr = friends[i].clone();
+                    self.message_friend(&fr);
+                }
+            }
         }
         if let Some(a) = self.account.as_mut() {
             if let Some((row, yes)) = action {
@@ -880,7 +919,7 @@ impl App {
                 if let Some(a) = self.account.as_mut() {
                     let _ = a.mark_read(Some(&n.key));
                 }
-                self.open(ProfilePage::Friends);
+                self.open(Page::Friends);
                 return;
             }
         }
@@ -927,7 +966,7 @@ impl App {
         let rows: Vec<Row> = pages
             .iter()
             .map(|p| match p {
-                ProfilePage::Device => {
+                Page::Device => {
                     Row::new(p.title()).icon(Icon::Device, k.l.info).sub("Editor versions on this computer, and Verify files").chevron()
                 }
                 _ => Row::new(p.title()).icon(Icon::Info, GREY).sub("The app, its data folder and the account server").chevron(),
@@ -1016,6 +1055,8 @@ impl App {
             Sheet::NewScene => self.new_scene_sheet(f),
             Sheet::AddObject => self.add_object_sheet(f),
             Sheet::Delete => self.delete_sheet(f),
+            Sheet::Actions => self.actions_sheet(f),
+            Sheet::Report => self.report_sheet(f),
         }
     }
 
@@ -1034,7 +1075,7 @@ impl App {
         f.reserve(k.col, space::M);
         k.label(f, "Email");
         f.next_width(k.col);
-        f.input("##email", "you@example.com", &mut self.signin.email, false);
+        f.input_email("##email", "you@example.com", &mut self.signin.email);
         f.reserve(k.col, space::M);
         k.label(f, "Password");
         f.next_width(k.col);

@@ -71,7 +71,7 @@ zeroed_default!(ffi::okay_profile_info, ffi::okay_friend_info, ffi::okay_invite_
 
 /// The account. Dropping it closes it (the saved sign-in stays).
 pub struct Account {
-    ptr: *mut ffi::okay_account,
+    pub(crate) ptr: *mut ffi::okay_account,
     // The function set_http gave (boxed twice, so its address stays put while the engine holds it).
     http: Option<Box<HttpFn>>,
 }

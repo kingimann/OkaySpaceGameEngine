@@ -1,7 +1,8 @@
 //! The OkaySpace app (the okay-launcher program): the phone-first front end for OkaySpace, in five sections along the bottom
-//! of a phone (a sidebar on a PC): Home (the sign-in, continue playing, news), Games (the library), Projects, Editor (the
-//! current project's objects, edited through the editor's own commands) and Profile (sign-in, the profile, friends and
-//! requests, invites, notifications, settings, deleting the account, about). It is NOT a second launcher or editor: every list
+//! of a phone (a sidebar on a PC): Home (the sign-in, Messages, the forums, continue playing, news), Games (the library and
+//! the game server list), Projects, Editor (the current project's objects, edited through the editor's own commands) and
+//! Profile (sign-in, the profile, friends and requests, invites, Messages, notifications, settings, deleting the account,
+//! about). It is NOT a second launcher or editor: every list
 //! and every action is the C++ launcher's, account service's or editor's own code, reached through the Engine C interface
 //! on the same data folder, and the window is drawn by OkayUI. The same app runs as a desktop program, on a phone (the
 //! platform's frame loop calls [`okay_rust_app_frame`]) and in a browser (the WebAssembly test version, web/app/).
@@ -13,6 +14,7 @@
 //!   okay-launcher --headless [--data DIR]     the sections as text (tests)
 
 mod chrome;
+mod community;
 pub mod editor;
 pub mod forms;
 pub mod kit;
@@ -23,15 +25,15 @@ pub mod style;
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
-use forms::{DeleteForm, ProfileForm, SignInForm, Social};
+use forms::{Act, Chats, DeleteForm, Forums, ProfileForm, ReportTarget, Servers, SignInForm, Social};
 use kit::Kit;
-use nav::{Device, Nav, ProfilePage, Section, SECTIONS};
+use nav::{BackKey, Device, Nav, Page, Section, Tap, SECTIONS};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::PathBuf;
 
 /// `--page` names: a section, or a Profile page (the old page names still work: library, versions).
-fn page_named(n: &str) -> Option<(Section, Option<ProfilePage>)> {
+fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
     let n = n.to_ascii_lowercase();
     Some(match n.as_str() {
         "home" => (Section::Home, None),
@@ -39,13 +41,21 @@ fn page_named(n: &str) -> Option<(Section, Option<ProfilePage>)> {
         "projects" => (Section::Projects, None),
         "editor" => (Section::Editor, None),
         "profile" | "signin" => (Section::Profile, None),
-        "edit" => (Section::Profile, Some(ProfilePage::Edit)),
-        "friends" => (Section::Profile, Some(ProfilePage::Friends)),
-        "notifications" => (Section::Profile, Some(ProfilePage::Notifications)),
-        "settings" => (Section::Profile, Some(ProfilePage::Settings)),
-        "device" | "versions" => (Section::Profile, Some(ProfilePage::Device)),
-        "delete" => (Section::Profile, Some(ProfilePage::Delete)),
-        "about" => (Section::Profile, Some(ProfilePage::About)),
+        "edit" => (Section::Profile, Some(Page::Edit)),
+        "friends" => (Section::Profile, Some(Page::Friends)),
+        "notifications" => (Section::Profile, Some(Page::Notifications)),
+        "settings" => (Section::Profile, Some(Page::Settings)),
+        "device" | "versions" => (Section::Profile, Some(Page::Device)),
+        "delete" => (Section::Profile, Some(Page::Delete)),
+        "about" => (Section::Profile, Some(Page::About)),
+        "messages" => (Section::Home, Some(Page::Messages)),
+        "chat" => (Section::Home, Some(Page::Chat)),
+        "newgroup" => (Section::Home, Some(Page::NewGroup)),
+        "servers" => (Section::Games, Some(Page::Servers)),
+        "forums" => (Section::Home, Some(Page::Forums)),
+        "section" => (Section::Home, Some(Page::ForumSection)),
+        "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
+        "newpost" => (Section::Home, Some(Page::NewThread)),
         _ => return None,
     })
 }
@@ -59,7 +69,7 @@ struct Args {
     /// A fixed clock step per frame in seconds (screenshots of motion: the same frames every run).
     frame_time: Option<f64>,
     /// After the first frame, go to this page (with its motion): a transition for screenshots.
-    go: Option<(Section, Option<ProfilePage>)>,
+    go: Option<(Section, Option<Page>)>,
     /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
     shots: Vec<i32>,
     /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
@@ -71,7 +81,9 @@ struct Args {
     project: Option<PathBuf>,
     frames: i32,
     screenshot: Option<PathBuf>,
-    page: (Section, Option<ProfilePage>),
+    page: (Section, Option<Page>),
+    /// --page was given (otherwise the app opens where it was left, kept in launcher.cfg).
+    page_set: bool,
     size: (i32, i32),
 }
 
@@ -80,6 +92,7 @@ pub fn usage() -> &'static str {
      \x20      okay-launcher --headless [--data DIR]\n\
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
+     \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
      \x20      signin, newscene, add (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --frame-time MS  --go PAGE  --shots N,N,...\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
@@ -102,6 +115,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         frames: 0,
         screenshot: None,
         page: (Section::Home, None),
+        page_set: false,
         size: (1100, 700),
     };
     while let Some(arg) = it.next() {
@@ -114,6 +128,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--screenshot" => a.screenshot = Some(PathBuf::from(it.next().ok_or("--screenshot needs a file")?)),
             "--page" => {
                 let p = it.next().ok_or("--page needs a name")?;
+                a.page_set = true;
                 match p.to_ascii_lowercase().as_str() {
                     "signin" => a.sheet = Some(Sheet::SignIn),
                     "newscene" => {
@@ -239,6 +254,15 @@ pub struct App {
     signin: SignInForm,
     profile: ProfileForm,
     social: Social,
+    /// Messages, the forums and the game server list.
+    chats: Chats,
+    forums: Forums,
+    servers: Servers,
+    /// The Options sheet's choices (a message, a post, a server or a person tapped) and what they are about.
+    actions: Vec<Act>,
+    actions_about: String,
+    /// What the Report sheet reports.
+    report: Option<ReportTarget>,
     delete: DeleteForm,
     editor: EditorView,
     /// What the last action said; shown as a toast on the next frame.
@@ -260,8 +284,8 @@ pub struct App {
     toast: Option<Toast>,
     /// The pointer was down last frame (a gesture starts on a new press).
     was_down: bool,
-    /// The back swipe from the left edge: where it started, and how far it has gone.
-    swipe: Option<f32>,
+    /// The back swipe from the left edge: where and when it started, and how far it has gone.
+    swipe: Option<(f32, f64)>,
     swipe_dx: f32,
     /// Pull to refresh at the top of a page: where the press started, and how far it pulled.
     pull: Option<f32>,
@@ -286,7 +310,13 @@ pub struct App {
     prev_down: bool,
     /// "Continue playing" moved under the finger since the press (its cards do not open).
     shelf_moved: bool,
+    /// Where the app was left (launcher.cfg's app_place), written when it changes; not kept on runs with --frames.
+    place: String,
+    remember_place: bool,
 }
+
+/// The launcher.cfg key that keeps where the app was left (nav::Nav::place).
+const PLACE_KEY: &str = "app_place";
 
 /// The side margin on a phone (the content never touches the screen's edge).
 const MARGIN: f32 = 16.0;
@@ -307,6 +337,12 @@ impl App {
             signin: SignInForm::default(),
             profile: ProfileForm::default(),
             social: Social::default(),
+            chats: Chats::default(),
+            forums: Forums::default(),
+            servers: Servers::default(),
+            actions: Vec::new(),
+            actions_about: String::new(),
+            report: None,
             delete: DeleteForm::default(),
             editor: EditorView::default(),
             status: String::new(),
@@ -336,6 +372,8 @@ impl App {
             pending_top: false,
             prev_down: false,
             shelf_moved: false,
+            place: String::new(),
+            remember_place: false,
         };
         if let Some(a) = app.account.as_mut() {
             if a.signed_in() {
@@ -349,7 +387,7 @@ impl App {
         self.account.as_ref().is_some_and(|a| a.signed_in())
     }
 
-    /// Go somewhere (and leave what the last page said behind): a short fade between sections.
+    /// Go to a section, on the page it was left on (and leave what the last page said behind): a short fade between sections.
     fn go(&mut self, s: Section) {
         let before = (self.nav.section, self.nav.page());
         self.nav.go(s);
@@ -359,21 +397,51 @@ impl App {
             self.pull_d = 0.0;
         }
     }
-    /// Open a Profile page: it slides in from the right (Delete account opens as a sheet over Settings).
-    fn open(&mut self, p: ProfilePage) {
+    /// A tab or a sidebar row was tapped: another section fades in; the section shown goes back to its first page, or on its
+    /// first page scrolls to the top.
+    fn tap(&mut self, s: Section) {
+        match self.nav.tap(s) {
+            Tap::Switched => {
+                self.motion = Some((Motion::Tab, self.now));
+                self.pull = None;
+                self.pull_d = 0.0;
+            }
+            Tap::ToFirstPage => self.motion = Some((Motion::Pop, self.now)),
+            Tap::ToTop => self.pending_top = true,
+        }
+    }
+    /// Escape or a phone's back button: a sheet closes; else back one page, or from a section's first page to Home.
+    pub(super) fn back_key(&mut self) {
+        if self.active_sheet().is_some() {
+            self.close_sheet();
+            return;
+        }
+        match self.nav.back_key() {
+            BackKey::Popped => self.motion = Some((Motion::Pop, self.now)),
+            BackKey::WentHome => self.motion = Some((Motion::Tab, self.now)),
+            BackKey::Nothing => {}
+        }
+    }
+    /// Open a page in the section shown: it slides in from the right (Delete account opens as a sheet over Settings).
+    fn open(&mut self, p: Page) {
         let before = self.nav.clone();
         self.nav.open(p);
-        if p == ProfilePage::Delete {
+        if p == Page::Delete {
             self.sheet_t0 = self.now;
             self.sheet_closing = None;
         } else if self.nav != before {
-            let pushed = self.nav.can_go_back() && before.section == Section::Profile && before.page() != self.nav.page();
-            self.motion = Some((if pushed { Motion::Push } else { Motion::Tab }, self.now));
+            let pushed = self.nav.depth() > before.depth();
+            self.motion = Some((if pushed { Motion::Push } else { Motion::Pop }, self.now));
         }
         match p {
-            ProfilePage::Friends | ProfilePage::Notifications => self.social.fresh = false,
-            ProfilePage::Edit => self.profile.loaded = None,
-            ProfilePage::Delete => self.delete = DeleteForm::default(),
+            Page::Friends | Page::Notifications => self.social.fresh = false,
+            Page::Messages => self.chats.fresh = false,
+            Page::Servers => self.servers.fresh = false,
+            Page::Forums => self.forums.fresh = false,
+            Page::Chat => self.chats.open_fresh = false,
+            Page::ForumThread => self.forums.posts_fresh = false,
+            Page::Edit => self.profile.loaded = None,
+            Page::Delete => self.delete = DeleteForm::default(),
             _ => {}
         }
     }
@@ -389,7 +457,7 @@ pub struct Running {
     screenshot: Option<PathBuf>,
     /// Pictures at these frames too, and the page to go to after the first frame.
     shots: Vec<i32>,
-    go: Option<(Section, Option<ProfilePage>)>,
+    go: Option<(Section, Option<Page>)>,
     /// The exit code once it ended.
     pub code: i32,
 }
@@ -411,10 +479,19 @@ impl Running {
         self.frames += 1;
         self.app.frames = self.frames as u64;
         if self.frames == 1 {
-            match self.go.take() {
-                Some((sec, None)) => self.app.go(sec),
-                Some((_, Some(p))) => self.app.open(p),
-                None => {}
+            if let Some((sec, page)) = self.go.take() {
+                self.app.go(sec);
+                if let Some(p) = page {
+                    self.app.open(p);
+                }
+            }
+        }
+        // where the app is, kept for the next run (only when it changed)
+        if self.app.remember_place {
+            let place = self.app.nav.place();
+            if place != self.app.place {
+                let _ = self.app.launcher.set_setting(PLACE_KEY, &place);
+                self.app.place = place;
             }
         }
         if self.shots.contains(&self.frames) {
@@ -450,6 +527,16 @@ impl Running {
 /// Start the program from its arguments (without the program name): `Ok(None)` when it already finished (--headless, --help,
 /// another launcher running), `Ok(Some(running))` for the window to drive, `Err(code)` on a failure.
 pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
+    start_with(args, None)
+}
+
+/// [`start`] with an account already opened: tests and screenshots answer its requests as a fake server
+/// ([`Account::set_http`]), so no request leaves the process.
+pub fn start_with_account(args: Vec<String>, account: Account) -> Result<Option<Running>, i32> {
+    start_with(args, Some(account))
+}
+
+fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Running>, i32> {
     let args = match parse_args(args.into_iter()) {
         Ok(a) => a,
         Err(why) => {
@@ -483,7 +570,10 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
             return Err(1);
         }
     };
-    let account = Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message);
+    let account = match given {
+        Some(a) => Ok(a),
+        None => Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message),
+    };
     if args.headless {
         print_text(&launcher, account.as_ref().ok());
         return Ok(None);
@@ -508,18 +598,27 @@ pub fn start(args: Vec<String>) -> Result<Option<Running>, i32> {
     if let Some(sa) = args.safe_area {
         ui.set_safe_area(sa);
     }
+    let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.frame_time = args.frame_time;
-    match args.page {
-        (s, None) => app.go(s),
-        (_, Some(p)) => app.open(p),
+    app.remember_place = args.frames == 0;
+    app.place = saved.clone();
+    app.go(args.page.0);
+    if let Some(p) = args.page.1 {
+        app.open(p);
+    }
+    if !args.page_set && args.project.is_none() && args.sheet.is_none() {
+        // where the app was left last time (a page that needs an account closes on the first frame when signed out)
+        if let Some(n) = Nav::from_place(&saved) {
+            app.nav = n;
+        }
     }
     app.motion = None; // the first page is simply there
     if let Some(sh) = args.sheet {
         app.open_sheet(sh);
         app.sheet_t0 = -10.0; // already open
     }
-    if args.page.1 == Some(ProfilePage::Delete) {
+    if args.page.1 == Some(Page::Delete) {
         app.sheet_t0 = -10.0;
     }
     if let Some(dir) = args.project.as_deref() {
@@ -627,11 +726,11 @@ mod tests {
         let a = parse(&["--headless", "--data", "/x", "--page", "versions", "--frames", "3"]).unwrap();
         assert!(a.headless);
         assert_eq!(a.data, Some(PathBuf::from("/x")));
-        assert_eq!(a.page, (Section::Profile, Some(ProfilePage::Device)));
+        assert_eq!(a.page, (Section::Profile, Some(Page::Device)));
         assert_eq!(a.frames, 3);
         assert_eq!(parse(&["--page", "library"]).unwrap().page, (Section::Games, None));
         assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Editor, None));
-        assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(ProfilePage::Delete)));
+        assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(Page::Delete)));
         let b = parse(&["--project", "/p", "--config", "/c"]).unwrap();
         assert_eq!((b.project, b.config), (Some(PathBuf::from("/p")), Some(PathBuf::from("/c"))));
         assert!(parse(&["--page", "store"]).is_err());
@@ -644,7 +743,7 @@ mod tests {
         assert_eq!((c.page, c.sheet), ((Section::Profile, None), Some(Sheet::SignIn)));
         assert_eq!(c.safe_area, Some([0.0, 47.0, 0.0, 34.0]));
         assert_eq!(c.frame_time, Some(0.016));
-        assert_eq!(c.go, Some((Section::Profile, Some(ProfilePage::Friends))));
+        assert_eq!(c.go, Some((Section::Profile, Some(Page::Friends))));
         assert_eq!(c.shots, [2, 4]);
         assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Projects, None));
         assert_eq!(parse(&["--page", "add"]).unwrap().sheet, Some(Sheet::AddObject));

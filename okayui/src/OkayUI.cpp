@@ -1624,7 +1624,7 @@ float ui_core::g_btnAlignX = 0.5f;   // StyleVar_ButtonTextAlign (x): 0 left, 0.
 // ---- Text field -----------------------------------------------------------------
 namespace {
 // Caret, selection anchor and horizontal scroll of a text field, kept per widget id.
-struct TextSlot { int id = 0; int caret = 0, anchor = 0, first = 0; bool used = false; unsigned long long lastUse = 0; };
+struct TextSlot { int id = 0; int caret = 0, anchor = 0, first = 0; bool used = false; unsigned long long lastUse = 0; unsigned flags = 0; };   // flags: the field's InputTextFlags (FocusedTextFlags)
 TextSlot g_texts[64];
 // The caret state of up to 64 text fields. When the table is full the field drawn longest ago gives its slot up (never the one with
 // the keyboard), so a form with many fields (the 32 layer names) keeps a working caret in the field being typed into.
@@ -1744,6 +1744,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     int len = cstrlen(buf);
     const bool readOnly = (flags & InputText_ReadOnly) != 0;
     TextSlot* ts = textSlot(id);
+    ts->flags = flags;
     // The caret, selection anchor and first shown character are byte offsets kept between frames. Keep them
     // on character boundaries: the text may have changed under them (the caller edits the buffer, or an edit
     // below `first` replaced characters there), and an offset inside a character would let Delete or a click
@@ -4141,6 +4142,11 @@ bool IsItemHovered() {
 }
 
 bool WantsTextInput() { return g_focus != 0; }
+unsigned FocusedTextFlags() {
+    if (g_focus == 0) return 0u;
+    for (const TextSlot& t : g_texts) if (t.used && t.id == g_focus) return t.flags;
+    return 0u;   // the code editor or another widget that takes the keyboard without a text slot
+}
 const Input& GetFrameInput() { return g_in; }
 int GetKeyboardFocusId() { return g_focus; }
 void SetKeyboardFocusId(int id) { g_focus = id; if (id != 0) g_focusClaimed = true; }

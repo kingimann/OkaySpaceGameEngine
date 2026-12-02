@@ -47,7 +47,8 @@ enum HierIcon : int {
     HierIconHome, HierIconGamepad, HierIconPencil, HierIconPerson, HierIconFriends, HierIconPlus, HierIconPlay, HierIconGear,
     HierIconBell, HierIconSearch, HierIconChevronLeft, HierIconChevronRight, HierIconUndo, HierIconRedo, HierIconTrash, HierIconSave,
     HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose, HierIconSparkle, HierIconArrowUp, HierIconSphere,
-    HierIconEmpty, HierIconRefresh, HierIconMore, HierIconExternal,
+    HierIconEmpty, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum, HierIconFlag,
+    HierIconBlock,
     HierIconCount
 };
 
@@ -470,6 +471,34 @@ void HierDrawAppIcon(Pen& p, int icon, float cx, float cy, float sz, std::uint32
         poly({cx + 0.1f * r, cy - 0.75f * r, cx - 0.8f * r, cy - 0.75f * r, cx - 0.8f * r, cy + 0.8f * r, cx + 0.75f * r, cy + 0.8f * r, cx + 0.75f * r, cy - 0.1f * r}, false);
         p.line(cx - 0.1f * r, cy + 0.1f * r, cx + 0.85f * r, cy - 0.85f * r, ic, t);
         poly({cx + 0.3f * r, cy - 0.85f * r, cx + 0.85f * r, cy - 0.85f * r, cx + 0.85f * r, cy - 0.3f * r}, false);
+        break;
+    case HierIconChat:   // a speech bubble: a rounded box with a tail at its bottom left, and three dots of talk
+        p.rect(cx - 0.9f * r, cy - 0.75f * r, cx + 0.9f * r, cy + 0.45f * r, ic, 0.4f * r, t);
+        poly({cx - 0.5f * r, cy + 0.45f * r, cx - 0.62f * r, cy + 0.92f * r, cx - 0.12f * r, cy + 0.45f * r}, false);
+        for (int k = -1; k <= 1; ++k) p.circleFilled(cx + k * 0.4f * r, cy - 0.15f * r, 0.09f * r + 0.6f, ic, 8);
+        break;
+    case HierIconServer:   // two stacked server boxes, each with a light and a slot
+        for (int k = 0; k < 2; ++k) {
+            const float y0 = cy - 0.85f * r + k * 0.95f * r;
+            p.rect(cx - 0.9f * r, y0, cx + 0.9f * r, y0 + 0.75f * r, ic, 0.14f * r, t);
+            p.circleFilled(cx - 0.52f * r, y0 + 0.375f * r, 0.1f * r + 0.6f, ic, 8);
+            p.line(cx - 0.1f * r, y0 + 0.375f * r, cx + 0.6f * r, y0 + 0.375f * r, ic, t);
+        }
+        break;
+    case HierIconForum:   // two speech bubbles, one behind the other (a conversation among many)
+        p.rect(cx - 0.95f * r, cy - 0.85f * r, cx + 0.35f * r, cy + 0.05f * r, ic, 0.3f * r, t);
+        poly({cx - 0.6f * r, cy + 0.05f * r, cx - 0.7f * r, cy + 0.45f * r, cx - 0.3f * r, cy + 0.05f * r}, false);
+        poly({cx + 0.35f * r, cy - 0.35f * r, cx + 0.95f * r, cy - 0.35f * r, cx + 0.95f * r, cy + 0.55f * r, cx + 0.75f * r, cy + 0.55f * r,
+              cx + 0.8f * r, cy + 0.92f * r, cx + 0.4f * r, cy + 0.55f * r, cx - 0.35f * r, cy + 0.55f * r, cx - 0.35f * r, cy + 0.05f * r}, false);
+        break;
+    case HierIconFlag:   // a flag on a pole (report)
+        p.line(cx - 0.7f * r, cy - 0.9f * r, cx - 0.7f * r, cy + 0.92f * r, ic, t);
+        poly({cx - 0.7f * r, cy - 0.82f * r, cx + 0.85f * r, cy - 0.82f * r, cx + 0.45f * r, cy - 0.4f * r, cx + 0.85f * r, cy + 0.02f * r,
+              cx - 0.7f * r, cy + 0.02f * r}, false);
+        break;
+    case HierIconBlock:   // a circle with a slash across it (block)
+        p.circle(cx, cy, 0.85f * r, ic, 24, t);
+        p.line(cx - 0.6f * r, cy + 0.6f * r, cx + 0.6f * r, cy - 0.6f * r, ic, t);
         break;
     default:
         p.circleFilled(cx, cy, r * 0.3f, ic, 8);

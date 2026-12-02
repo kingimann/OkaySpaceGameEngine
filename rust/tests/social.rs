@@ -1,0 +1,534 @@
+//! Messages, the forums and the game server list through the engine's account (the launcher's own social code), against a
+//! fake Supabase server (Account::set_http: no request leaves the process): the conversation list's order and unread counts,
+//! a conversation read (and marked seen) and a message sent, a group made, the forums' sections, threads and replies, a new
+//! post, the server list and its search, a report and a block (the blocked person's messages, posts and servers leave every
+//! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
+mod common;
+use common::{field, turn, TOKEN};
+use okay::launcher_app::forms::{server_line, server_matches, Chats, Forums, Servers};
+use okay::{Account, GameServer, HttpRequest, ReportKind};
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const ME: &str = "11111111-1111-4111-8111-111111111111";
+const SAM: &str = "22222222-2222-4222-8222-222222222222";
+const LEE: &str = "33333333-3333-4333-8333-333333333333";
+const TROLL: &str = "44444444-4444-4444-8444-444444444444";
+
+/// Unix seconds as the server writes them ("2026-12-01T10:00:00Z"): whole years, then whole months, then the day.
+fn iso(t: i64) -> String {
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let (mut days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
+    let mut y = 1970;
+    while days >= if leap(y) { 366 } else { 365 } {
+        days -= if leap(y) { 366 } else { 365 };
+        y += 1;
+    }
+    let lengths = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut m = 0;
+    while days >= lengths[m] {
+        days -= lengths[m];
+        m += 1;
+    }
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m + 1, days + 1, secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// A forum thread: (id, section, title, author, body, when, pinned, locked).
+type ThreadRow = (i64, i64, String, String, String, i64, bool, bool);
+
+#[derive(Default)]
+struct Server {
+    /// (id, from, to, body, when)
+    dms: Vec<(i64, String, String, String, i64)>,
+    /// group 9's messages: (id, sender id, sender name, body, when)
+    group: Vec<(i64, String, String, String, i64)>,
+    /// (id, section, title, author, body, when, pinned, locked)
+    threads: Vec<ThreadRow>,
+    /// (id, thread, author, body, when)
+    posts: Vec<(i64, i64, String, String, i64)>,
+    blocked: Vec<(String, String)>,
+    reports: Vec<String>,
+    next: i64,
+    log: Vec<HttpRequest>,
+}
+
+impl Server {
+    fn sample() -> Server {
+        let t = now();
+        let s = |x: &str| x.to_string();
+        Server {
+            dms: vec![
+                (1, s(SAM), s(ME), s("Are you playing Star Arena tonight?"), t - 3 * 3600),
+                (2, s(ME), s(SAM), s("Yes! After dinner"), t - 3 * 3600 + 120),
+                (3, s(SAM), s(ME), s("Great. I'm hosting on the desert map, bring Lee"), t - 2 * 3600),
+                (4, s(SAM), s(ME), s("Server's up"), t - 300),
+                (5, s(LEE), s(ME), s("Thanks for the level tips!"), t - 26 * 3600),
+                (6, s(TROLL), s(ME), s("cheap coins here"), t - 60),
+            ],
+            group: vec![
+                (38, s(SAM), s("sam"), s("Who's in for Saturday?"), t - 5000),
+                (39, s(TROLL), s("troll"), s("coins"), t - 4900),
+                (40, s(LEE), s("lee"), s("Me! I'll bring the new map"), t - 1800),
+            ],
+            threads: vec![
+                (
+                    1,
+                    0,
+                    s("Welcome to the OkaySpace forums"),
+                    s("sam"),
+                    s("Say hi and tell us what you're making."),
+                    t - 9 * 86400,
+                    true,
+                    false,
+                ),
+                (2, 0, s("How do I light a night scene?"), s("lee"), s("My scene is too dark on phones."), t - 7200, false, false),
+                (3, 3, s("Desert map for Star Arena"), s("sam"), s("Made it in an evening. Feedback welcome."), t - 86400, false, false),
+                (4, 0, s("FREE COINS"), s("troll"), String::new(), t - 600, false, false),
+            ],
+            posts: vec![
+                (10, 2, s("sam"), s("Add a point light near the player and turn up the ambient a little."), t - 6000),
+                (11, 2, s("troll"), s("coins coins"), t - 5000),
+                (12, 2, s("maya"), s("Baking the lights helped me on phones too."), t - 3000),
+                (13, 1, s("lee"), s("Hi all!"), t - 8 * 86400),
+            ],
+            next: 100,
+            ..Default::default()
+        }
+    }
+}
+
+fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
+    s.log.push(r.clone());
+    let u = r.url.as_str();
+    let get = r.method == "GET";
+    if u.contains("/auth/v1/token?grant_type=password") {
+        return Some((
+            200,
+            format!(r#"{{"access_token":"{}","refresh_token":"r1","user":{{"user_metadata":{{"username":"maya"}}}}}}"#, TOKEN),
+        ));
+    }
+    if u.contains("/rest/v1/profiles") {
+        if !get {
+            return Some((201, String::new()));
+        }
+        if u.contains("select=id&") {
+            for (name, id) in [("maya", ME), ("sam", SAM), ("lee", LEE), ("troll", TROLL)] {
+                if u.contains(&format!("username=eq.{}", name)) {
+                    return Some((200, format!(r#"[{{"id":"{}"}}]"#, id)));
+                }
+            }
+            return Some((200, "[]".into()));
+        }
+        let people = [(ME, "maya", "Maya"), (SAM, "sam", "Sam"), (LEE, "lee", "Lee"), (TROLL, "troll", "")];
+        let rows: Vec<String> = people
+            .iter()
+            .filter(|(id, _, _)| u.contains(id))
+            .map(|(id, user, display)| {
+                let seen = if *id == SAM { format!("\"{}\"", iso(now() - 30)) } else { "null".into() };
+                format!(r#"{{"id":"{}","username":"{}","display_name":"{}","friend_code":"X","last_seen":{}}}"#, id, user, display, seen)
+            })
+            .collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/friendships") {
+        return Some((
+            200,
+            format!(
+                r#"[{{"id":5,"requester":"{}","addressee":"{}","status":"accepted"}},{{"id":6,"requester":"{}","addressee":"{}","status":"accepted"}}]"#,
+                ME, SAM, LEE, ME
+            ),
+        ));
+    }
+    if u.contains("/rest/v1/game_invites") {
+        return Some((200, "[]".into()));
+    }
+    if u.contains("/rest/v1/blocks") {
+        if r.method == "POST" {
+            let id = field(&r.body, "blocked").unwrap_or_default();
+            let name = field(&r.body, "blocked_name").unwrap_or_default();
+            s.blocked.push((id, name));
+            return Some((201, String::new()));
+        }
+        let rows: Vec<String> = s.blocked.iter().map(|(id, n)| format!(r#"{{"blocked":"{}","blocked_name":"{}"}}"#, id, n)).collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/messages") {
+        if r.method == "POST" {
+            let to = field(&r.body, "recipient").unwrap_or_default();
+            let body = field(&r.body, "body").unwrap_or_default();
+            s.next += 1;
+            s.dms.push((s.next, ME.into(), to, body, now()));
+            return Some((201, String::new()));
+        }
+        let with = [SAM, LEE, TROLL].into_iter().find(|p| u.contains("or=") && u.contains(p));
+        let mut rows: Vec<&(i64, String, String, String, i64)> =
+            s.dms.iter().filter(|m| with.is_none_or(|p| m.1 == p || m.2 == p)).collect();
+        rows.sort_by_key(|m| std::cmp::Reverse(m.0));
+        let rows: Vec<String> = rows
+            .iter()
+            .map(|m| {
+                format!(
+                    r#"{{"id":{},"sender":"{}","recipient":"{}","body":"{}","created_at":"{}","edited":false,"reply_to":null}}"#,
+                    m.0,
+                    m.1,
+                    m.2,
+                    m.3,
+                    iso(m.4)
+                )
+            })
+            .collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/message_reads") || u.contains("/rest/v1/group_members") {
+        return Some((204, String::new()));
+    }
+    if u.contains("/rest/v1/rpc/my_groups") {
+        let last = s.group.last().unwrap();
+        return Some((
+            200,
+            format!(
+                r#"[{{"convo_id":9,"title":"Saturday crew","owner":"{}","member_count":3,"last_id":{},"last_body":"{}","last_sender":"{}","last_when":"{}","last_read":38}}]"#,
+                SAM,
+                last.0,
+                last.3,
+                last.2,
+                iso(last.4)
+            ),
+        ));
+    }
+    if u.contains("/rest/v1/rpc/create_group") {
+        return Some((200, r#"[{"id":12}]"#.into()));
+    }
+    if u.contains("/rest/v1/group_messages") {
+        if r.method == "POST" {
+            return Some((201, String::new()));
+        }
+        if !u.contains("convo_id=eq.9") {
+            return Some((200, "[]".into()));
+        }
+        let rows: Vec<String> = s
+            .group
+            .iter()
+            .map(|m| format!(r#"{{"id":{},"sender":"{}","sender_name":"{}","body":"{}","created_at":"{}"}}"#, m.0, m.1, m.2, m.3, iso(m.4)))
+            .collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/reports") {
+        s.reports.push(r.body.clone());
+        return Some((201, String::new()));
+    }
+    if u.contains("/rest/v1/forum_sections") {
+        return Some((
+            200,
+            format!(
+                r#"[{{"id":3,"slug":"maps","name":"Maps and levels","description":"Share what you built and get feedback.","rules":"","color":0,"owner":"{}"}},{{"id":4,"slug":"help","name":"Help","description":"Stuck? Ask here.","rules":"","color":0,"owner":"{}"}}]"#,
+                SAM, SAM
+            ),
+        ));
+    }
+    if u.contains("/rest/v1/rpc/forum_section_counts") || u.contains("/rest/v1/forum_section_bans") || u.contains("forum_section_members") {
+        return Some((200, "[]".into()));
+    }
+    if u.contains("/rest/v1/forum_threads") {
+        if r.method == "POST" {
+            let title = field(&r.body, "title").unwrap_or_default();
+            let body = field(&r.body, "body").unwrap_or_default();
+            let section = if r.body.contains("\"section_id\":3") { 3 } else { 0 };
+            s.next += 1;
+            s.threads.push((s.next, section, title, "maya".into(), body, now(), false, false));
+            return Some((201, String::new()));
+        }
+        let rows: Vec<String> = s
+            .threads
+            .iter()
+            .map(|t| {
+                let sec = if t.1 == 0 { "null".to_string() } else { t.1.to_string() };
+                format!(
+                    r#"{{"id":{},"title":"{}","author_name":"{}","created_at":"{}","body":"{}","category":"","section_id":{},"pinned":{},"locked":{}}}"#,
+                    t.0,
+                    t.2,
+                    t.3,
+                    iso(t.5),
+                    t.4,
+                    sec,
+                    t.6,
+                    t.7
+                )
+            })
+            .collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/forum_posts") {
+        if r.method == "POST" {
+            let body = field(&r.body, "body").unwrap_or_default();
+            let thread: i64 =
+                r.body.split("\"thread_id\":").nth(1).and_then(|x| x.split(',').next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+            s.next += 1;
+            s.posts.push((s.next, thread, "maya".into(), body, now()));
+            return Some((201, String::new()));
+        }
+        let rows: Vec<String> = s
+            .posts
+            .iter()
+            .filter(|p| {
+                u.contains("select=thread_id")
+                    || u.contains(&format!("thread_id=eq.{}&", p.1))
+                    || u.ends_with(&format!("thread_id=eq.{}", p.1))
+            })
+            .map(|p| {
+                format!(r#"{{"id":{},"thread_id":{},"author_name":"{}","body":"{}","created_at":"{}"}}"#, p.0, p.1, p.2, p.3, iso(p.4))
+            })
+            .collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/game_sessions") {
+        let row = |name: &str, addr: &str, players: i32, max: i32, game: &str, map: &str, region: &str, pw: bool, ded: bool, host: &str| {
+            format!(
+                r#"{{"id":"x","name":"{}","room":"","host_addr":"{}","port":45000,"players":{},"max_players":{},"region":"{}","game":"{}","map":"{}","has_password":{},"dedicated":{},"host_id":"{}"}}"#,
+                name, addr, players, max, region, game, map, pw, ded, host
+            )
+        };
+        let rows = [
+            row("Sam's desert match", "203.0.113.7", 5, 8, "Star Arena", "Desert", "EU West", false, false, SAM),
+            row("Kart Rally 24/7", "198.51.100.20", 12, 12, "Kart Rally", "Moss Valley", "US East", false, true, LEE),
+            row("Builders only", "198.51.100.31", 2, 6, "Moss Builder", "Island", "EU West", true, false, LEE),
+            row("Free coins!!", "192.0.2.9", 1, 4, "Star Arena", "", "", false, false, TROLL),
+        ];
+        // every server: leaving out the ones whose host is blocked is the app's job
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    Some((404, "{}".into()))
+}
+
+struct Fixture {
+    data: PathBuf,
+    config: PathBuf,
+    server: Rc<RefCell<Server>>,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Fixture {
+        let data = common::data_folder("social", tag);
+        let config = data.join("config");
+        let mut server = Server::sample();
+        server.blocked.push((TROLL.into(), "troll".into()));
+        Fixture { data, config, server: Rc::new(RefCell::new(server)) }
+    }
+    fn signed_in(&self) -> Account {
+        let s = self.server.clone();
+        let mut a = common::open_account(&self.data, &self.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r));
+        common::sign_in(&mut a);
+        a
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.data);
+    }
+}
+
+#[test]
+fn messages_list_conversation_and_send() {
+    let _t = turn();
+    let fx = Fixture::new("chats");
+    let mut a = fx.signed_in();
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    assert!(c.message.is_empty(), "{}", c.message);
+    // newest first: Sam (5 min ago), the group (30 min ago), Lee (yesterday); the blocked person's chat is not there
+    let titles: Vec<&str> = c.list.iter().map(|x| x.title.as_str()).collect();
+    assert_eq!(titles, ["Sam", "Saturday crew", "Lee"]);
+    let unread: Vec<i32> = c.list.iter().map(|x| x.unread).collect();
+    assert_eq!(unread, [3, 1, 1]); // Sam's three, the group's newest (after my last read), Lee's one
+    assert_eq!(c.unread, 5);
+    assert!(c.list[0].online && !c.list[2].online);
+    assert_eq!(c.list[1].line, "lee: Me! I'll bring the new map");
+    // reading Sam's chat marks it seen
+    let sam = c.list[0].clone();
+    c.choose(&sam);
+    c.load_open(&mut a);
+    assert_eq!(c.messages.len(), 4);
+    assert!(c.messages[1].mine && !c.messages[0].mine);
+    assert_eq!(c.messages[3].body, "Server's up");
+    assert_eq!((c.unread, c.open.unread), (2, 0));
+    // sending: an empty box sends nothing; a message goes and the box empties
+    assert!(!c.send(&mut a));
+    c.compose.set("On my way");
+    assert!(c.send(&mut a));
+    assert!(c.compose.is_empty());
+    assert_eq!(c.messages.last().map(|m| (m.mine, m.body.as_str())), Some((true, "On my way")));
+    // the group: the blocked person's message left out
+    let group = c.list.iter().find(|x| x.group).unwrap().clone();
+    c.choose(&group);
+    c.load_open(&mut a);
+    let bodies: Vec<&str> = c.messages.iter().map(|m| m.sender.as_str()).collect();
+    assert_eq!(bodies, ["sam", "lee"]);
+    // a new group with Sam
+    c.toggle_pick(5);
+    c.toggle_pick(6);
+    c.toggle_pick(6);
+    assert_eq!(c.picked, [5]);
+    c.group_name.set("Arena night");
+    assert!(c.create_group(&mut a), "{}", c.message);
+    assert_eq!((c.open.key.as_str(), c.open.title.as_str(), c.picked.is_empty()), ("g:12", "Arena night", true));
+    let made = fx.server.borrow().log.iter().any(|r| r.url.contains("rpc/create_group") && r.body.contains(SAM));
+    assert!(made);
+}
+
+#[test]
+fn report_and_block() {
+    let _t = turn();
+    let fx = Fixture::new("block");
+    let mut a = fx.signed_in();
+    let reasons = okay::report_reasons();
+    assert_eq!(reasons.first().map(|r| r.0.as_str()), Some("spam"));
+    a.report(ReportKind::Message, "3", "harassment", "").unwrap();
+    assert!(a.message().starts_with("Report sent"));
+    assert!(fx.server.borrow().reports[0].contains("\"target_type\":\"message\""));
+    assert!(a.report(ReportKind::Player, ME, "spam", "").is_err()); // yourself
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    assert_eq!(c.list.len(), 3);
+    assert!(a.is_blocked(TROLL) && !a.is_blocked(LEE));
+    a.block(LEE, "lee").unwrap();
+    c.refresh(&mut a);
+    assert_eq!(c.list.len(), 2);
+    // a forum author blocked by name: their posts leave the forums
+    let mut fo = Forums::default();
+    fo.refresh(&mut a);
+    let general = fo.sections[0].clone();
+    assert_eq!((general.id, general.name.as_str(), general.threads), (0, "General", 1)); // Lee's and the troll's are gone
+    a.block("", "sam").unwrap();
+    fo.refresh(&mut a);
+    assert_eq!(fo.sections[0].threads, 0);
+}
+
+#[test]
+fn forums_sections_threads_and_replies() {
+    let _t = turn();
+    let fx = Fixture::new("forums");
+    let mut a = fx.signed_in();
+    let mut fo = Forums::default();
+    fo.refresh(&mut a);
+    let names: Vec<&str> = fo.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["General", "Maps and levels", "Help"]);
+    let counts: Vec<i64> = fo.sections.iter().map(|s| s.threads).collect();
+    assert_eq!(counts, [2, 1, 0]);
+    let general = fo.sections[0].clone();
+    fo.open_section(&mut a, &general);
+    // pinned first, then the newest
+    let titles: Vec<&str> = fo.threads.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["Welcome to the OkaySpace forums", "How do I light a night scene?"]);
+    assert_eq!((fo.threads[0].replies, fo.threads[1].replies), (1, 3));
+    let t = fo.threads[1].clone();
+    fo.open_thread(&t);
+    fo.load_posts(&mut a);
+    let who: Vec<&str> = fo.posts.iter().map(|p| p.author.as_str()).collect();
+    assert_eq!(who, ["sam", "maya"]); // the troll's reply left out
+    fo.reply.set("Thanks, that worked");
+    assert!(fo.send_reply(&mut a));
+    assert_eq!((fo.posts.len(), fo.reply.is_empty()), (3, true));
+    // a new post in Maps and levels
+    let maps = fo.sections[1].clone();
+    fo.open_section(&mut a, &maps);
+    fo.new_title.set("Snow map");
+    assert!(fo.post_thread(&mut a), "{}", fo.message);
+    assert_eq!(fo.threads[0].title, "Snow map");
+    assert_eq!(fo.section.as_ref().map(|s| s.threads), Some(2));
+    fo.new_title.set("");
+    assert!(!fo.post_thread(&mut a)); // a title is needed
+}
+
+#[test]
+fn servers_list_and_search() {
+    let _t = turn();
+    let fx = Fixture::new("servers");
+    let mut a = fx.signed_in();
+    let mut sv = Servers::default();
+    sv.refresh(&mut a);
+    assert_eq!(sv.list.len(), 3); // the blocked host's server is not there
+    assert!(sv.list.iter().all(|s| s.join_link.starts_with("okay://join?game=")));
+    sv.search.set("star");
+    assert_eq!(sv.shown().len(), 1);
+    sv.search.set("eu west");
+    assert_eq!(sv.shown().len(), 2);
+    sv.search.set("island moss");
+    assert_eq!(sv.shown().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Builders only"]);
+    sv.search.set("");
+    assert_eq!(sv.shown().len(), 3);
+}
+
+#[test]
+fn server_lines() {
+    let mut s = GameServer {
+        name: "A".into(),
+        game: "Star Arena".into(),
+        map: "Desert".into(),
+        region: "EU".into(),
+        address: "1.2.3.4:5".into(),
+        join_link: String::new(),
+        host_id: String::new(),
+        players: 3,
+        max_players: 8,
+        password: false,
+        dedicated: false,
+    };
+    assert_eq!(server_line(&s), "3 of 8 players \u{b7} Desert \u{b7} EU");
+    s.players = 8;
+    s.password = true;
+    s.map.clear();
+    assert_eq!(server_line(&s), "Full (8 of 8) \u{b7} EU \u{b7} Password");
+    s.max_players = 0;
+    s.players = 1;
+    s.region.clear();
+    s.password = false;
+    assert_eq!(server_line(&s), "1 player");
+    assert!(server_matches(&s, "") && server_matches(&s, "ARENA") && !server_matches(&s, "kart"));
+}
+
+/// The new pages at iPhone size (390 x 844 points, a notch and a home bar) with the sample data above, into OKAY_SHOT_DIR
+/// (never the repository). Skipped without it.
+#[test]
+fn phone_pictures() {
+    let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
+    let _t = turn();
+    let dir = PathBuf::from(dir);
+    fs::create_dir_all(&dir).unwrap();
+    for page in ["home", "messages", "chat", "newgroup", "games", "servers", "forums", "section", "post", "newpost", "profile"] {
+        let fx = Fixture::new(&format!("shot_{}", page));
+        let a = fx.signed_in();
+        let shot = dir.join(format!("{}.png", page));
+        let args: Vec<String> = [
+            "--data",
+            &fx.data.to_string_lossy(),
+            "--config",
+            &fx.config.to_string_lossy(),
+            "--page",
+            page,
+            "--size",
+            "390x844",
+            "--safe-area",
+            "0,47,0,34",
+            "--frame-time",
+            "16",
+            "--frames",
+            "12",
+            "--screenshot",
+            &shot.to_string_lossy(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
+        while r.frame() {}
+        assert_eq!(r.code, 0);
+        assert!(shot.exists(), "{}", shot.display());
+    }
+}

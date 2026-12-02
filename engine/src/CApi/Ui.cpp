@@ -294,7 +294,8 @@ int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int f
     buf[cap - 1] = '\0';
     OkayUI::SetNextItemWidth(g_nextWidth > 0.0f ? g_nextWidth : OkayUI::GetContentRegionAvail().x);
     g_nextWidth = 0.0f;
-    const unsigned f = (flags & OKAY_UI_INPUT_PASSWORD) ? (unsigned)OkayUI::InputText_Password : 0u;
+    unsigned f = (flags & OKAY_UI_INPUT_PASSWORD) ? (unsigned)OkayUI::InputText_Password : 0u;
+    if (flags & OKAY_UI_INPUT_EMAIL) f |= (unsigned)OkayUI::InputText_Email;   // the phone's email keyboard (mobile::KeyboardKind::Email)
     // A touch-sized field: 12 points inside on the left and right, about 46 points tall, rounder corners.
     OkayUI::PushStyleVar(OkayUI::StyleVar_FramePadding, OkayUI::Vec2(12.0f, 13.0f));
     OkayUI::PushStyleVar(OkayUI::StyleVar_FrameRounding, 10.0f);
@@ -411,7 +412,8 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color) {
         HierIconPlus, HierIconPlay, HierIconGear, HierIconBell, HierIconSearch, HierIconChevronLeft, HierIconChevronRight, HierIconUndo,
         HierIconRedo, HierIconTrash, HierIconSave, HierIconInfo, HierIconSignOut, HierIconDevice, HierIconCheck, HierIconClose,
         HierIconSparkle, HierIconArrowUp, HierIconMesh, HierIconSphere, HierIconCamera, HierIconEmpty, HierIconSprite, HierIconLight,
-        HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal};
+        HierIconAudio, HierIconText, HierIconRefresh, HierIconMore, HierIconExternal, HierIconChat, HierIconServer, HierIconForum,
+        HierIconFlag, HierIconBlock};
     if (icon < 0 || icon >= (int)(sizeof(kMap) / sizeof(kMap[0])) || !(size > 0.0f)) return;
     OkayUIPen pen{OkayUI::GetWindowDrawList()};
     HierDrawIcon(pen, kMap[icon], cx - size * 0.5f, cy - size * 0.5f, size, color);
@@ -476,6 +478,7 @@ int okay_ui_pointer(float* x, float* y) {
 
 float okay_ui_scroll_y(void) { return OkayUI::GetScrollY(); }
 void okay_ui_set_scroll_y(float y) { OkayUI::SetScrollY(y); }
+int okay_ui_back_pressed(void) { return OkayUI::IsKeyPressed(OkayUI::KeyId_Escape, false) && !OkayUI::WantsTextInput() ? 1 : 0; }
 
 void okay_ui_set_safe_area(float left, float top, float right, float bottom) {
     g_safe[0] = left > 0.0f ? left : 0.0f; g_safe[1] = top > 0.0f ? top : 0.0f;

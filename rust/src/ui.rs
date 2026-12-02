@@ -100,6 +100,11 @@ pub enum Icon {
     Refresh,
     More,
     External,
+    Chat,
+    Server,
+    Forum,
+    Flag,
+    Block,
 }
 
 /// What a hit area saw this frame (okay_ui_hit).
@@ -338,6 +343,19 @@ impl Frame {
             ffi::okay_ui_input(i.as_ptr(), h.as_ptr(), b.buf.as_mut_ptr() as *mut std::os::raw::c_char, b.buf.len() as c_int, flags) == 1
         }
     }
+    /// Like [`Frame::input`], for an email address: phones show their email keyboard (with @), no capitals or autocorrect.
+    pub fn input_email(&mut self, id: &str, hint: &str, b: &mut TextBox) -> bool {
+        let (i, h) = (cstr(id), cstr(hint));
+        unsafe {
+            ffi::okay_ui_input(
+                i.as_ptr(),
+                h.as_ptr(),
+                b.buf.as_mut_ptr() as *mut std::os::raw::c_char,
+                b.buf.len() as c_int,
+                ffi::OKAY_UI_INPUT_EMAIL,
+            ) == 1
+        }
+    }
     /// A row that can be selected, the column's width and `h` high, its text moved `indent` right. True when pressed.
     pub fn row(&mut self, label: &str, selected: bool, indent: f32, h: f32) -> bool {
         let l = cstr(label);
@@ -465,6 +483,10 @@ impl Frame {
     pub fn set_scroll_y(&mut self, y: f32) {
         unsafe { ffi::okay_ui_set_scroll_y(y) }
     }
+    /// The person asked to go back this frame: Escape, or a phone's back button (not while typing in a field).
+    pub fn back_pressed(&self) -> bool {
+        unsafe { ffi::okay_ui_back_pressed() == 1 }
+    }
     /// The safe area's insets (left, top, right, bottom) in points.
     pub fn safe_area(&self) -> [f32; 4] {
         let mut v = [0.0f32; 4];
@@ -494,8 +516,9 @@ mod tests {
 
     #[test]
     fn icon_numbers_match_the_header() {
-        // OKAY_UI_ICON_EXTERNAL is 34 and OKAY_UI_ICON_COUNT 35 in okay.h
+        // OKAY_UI_ICON_EXTERNAL is 34, OKAY_UI_ICON_BLOCK 39 and OKAY_UI_ICON_COUNT 40 in okay.h
         assert_eq!(Icon::External as i32, 34);
+        assert_eq!(Icon::Block as i32, 39);
         assert_eq!(Icon::Cube as i32, 24);
         assert_eq!(DesignColor::Ink as i32, 19);
     }

@@ -1,6 +1,7 @@
 // The iOS view controller: a view whose layer is a CAMetalLayer, the CADisplayLink frame loop, UITouch -> finger events,
-// hardware keys (UIPress), the on-screen keyboard (UIKeyInput), layout (size, scale, safe area, orientation) and the
-// orientations the game allows. Objective-C++ with ARC. WRITTEN, NOT COMPILED (no Mac here); never run on a device.
+// hardware keys (UIPress), the on-screen keyboard (UIKeyInput, and its height from UIKeyboardWillChangeFrame / WillHide),
+// layout (size, scale, safe area, orientation) and the orientations the game allows. Objective-C++ with ARC.
+// WRITTEN, NOT COMPILED (no Mac here); never run on a device.
 //
 // Everything it learns goes to the pure backend (IosBackend.hpp, tested on Linux): PushTouch (IosTouch.hpp keeps the
 // UITouch -> finger id table), PushLayout (IosDisplay.hpp turns points, scale and insets into pixels), PushKey / PushText.
@@ -10,7 +11,10 @@
 // supportedInterfaceOrientations, prefersStatusBarHidden, prefersHomeIndicatorAutoHidden,
 // preferredScreenEdgesDeferringSystemGestures, setNeedsUpdateOfSupportedInterfaceOrientations), UIResponder
 // (touchesBegan / Moved / Ended / Cancelled:withEvent:, pressesBegan / Ended:withEvent:, canBecomeFirstResponder), UIKey
-// (keyCode: a USB HID usage), UIKeyInput (hasText, insertText:, deleteBackward), UITextInputTraits, CADisplayLink
+// (keyCode: a USB HID usage), UIKeyInput (hasText, insertText:, deleteBackward), UITextInputTraits (keyboardType,
+// secureTextEntry, autocorrectionType, spellCheckingType, smartQuotesType, returnKeyType), reloadInputViews, NSNotificationCenter and
+// UIKeyboardWillChangeFrameNotification / UIKeyboardWillHideNotification (UIKeyboardFrameEndUserInfoKey), UICoordinateSpace
+// (convertRect:fromCoordinateSpace:), CADisplayLink
 // (displayLinkWithTarget:selector:, preferredFrameRateRange, targetTimestamp, paused), UIWindowScene.interfaceOrientation.
 // No other project's code.
 #import <QuartzCore/CADisplayLink.h>
@@ -30,6 +34,7 @@
     CADisplayLink* _link;
     CFTimeInterval _last;
     BOOL _keyboard;
+    int _kind;   // okay::mobile::KeyboardKind of the field that has the keyboard
 }
 
 - (void)loadView {
@@ -87,6 +92,14 @@
     b->PushLayout((float)sz.width, (float)sz.height, (float)scale, i, o);
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; [self pushLayout]; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    // The on-screen keyboard's height, so the focused text field can scroll above it (IosBackend::PushKeyboard -> UICanvas).
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [nc addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+}
+- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 - (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange]; [self pushLayout]; }
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
@@ -137,6 +150,17 @@
     [self resignFirstResponder];
     return YES;
 }
+// The keyboard's end frame (screen coordinates) in the view's coordinates; the part that covers the view's bottom (KeyboardCoverPt).
+- (void)keyboardWillChange:(NSNotification*)note {
+    okay::ios::IosBackend* b = okay::ios::AppBackend();
+    NSValue* v = note.userInfo[UIKeyboardFrameEndUserInfoKey];
+    if (!b || !v) return;
+    UIScreen* screen = self.view.window.windowScene.screen ?: [UIScreen mainScreen];
+    const CGRect r = [self.view convertRect:v.CGRectValue fromCoordinateSpace:screen.coordinateSpace];
+    const CGRect bounds = self.view.bounds;
+    b->PushKeyboard(okay::ios::KeyboardCoverPt((float)bounds.size.height, (float)(r.origin.y - bounds.origin.y), (float)r.size.height));
+}
+- (void)keyboardWillHide:(NSNotification*)note { (void)note; okay::ios::IosBackend* b = okay::ios::AppBackend(); if (b) b->PushKeyboard(0.0f); }
 - (BOOL)hasText { return YES; }   // so deleteBackward always reaches the game
 - (void)insertText:(NSString*)text {
     okay::ios::IosBackend* b = okay::ios::AppBackend();
@@ -145,7 +169,26 @@
     b->PushText(std::string([text UTF8String]));
 }
 - (void)deleteBackward { okay::ios::IosBackend* b = okay::ios::AppBackend(); if (b) b->PushBackspace(); }
+// UITextInputTraits: what kind of keyboard, read when the view becomes the first responder (and on reloadInputViews).
+// No autocorrection, capitals or spelling marks anywhere: the field's text is ours and is never shown to the keyboard.
+- (void)setKeyboardKind:(int)kind {
+    if (kind == _kind) return;
+    _kind = kind;
+    if (self.isFirstResponder) [self reloadInputViews];   // the keyboard that is up changes to the new kind
+}
+- (UIKeyboardType)keyboardType {
+    switch ((okay::mobile::KeyboardKind)_kind) {
+        case okay::mobile::KeyboardKind::Email: return UIKeyboardTypeEmailAddress;
+        case okay::mobile::KeyboardKind::Number: return UIKeyboardTypeDecimalPad;
+        default: return UIKeyboardTypeDefault;
+    }
+}
+- (BOOL)isSecureTextEntry { return (okay::mobile::KeyboardKind)_kind == okay::mobile::KeyboardKind::Password; }
 - (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
 - (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
+- (UITextSpellCheckingType)spellCheckingType { return UITextSpellCheckingTypeNo; }
+- (UITextSmartQuotesType)smartQuotesType { return UITextSmartQuotesTypeNo; }
+- (UITextSmartDashesType)smartDashesType { return UITextSmartDashesTypeNo; }
+- (UIReturnKeyType)returnKeyType { return UIReturnKeyDone; }
 
 @end

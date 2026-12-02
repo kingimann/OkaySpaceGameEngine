@@ -67,6 +67,8 @@ struct FakeHost : IosHost {
     bool OpenSettings() override { return true; }
     bool ShareText(const std::string& t, const std::string& subj) override { shared = t; sharedSubject = subj; return true; }
     bool ShowKeyboard(bool on) override { keyboard = on; return true; }
+    std::vector<mobile::KeyboardKind> kinds;   // UITextInputTraits asked for, in order
+    bool SetKeyboardKind(mobile::KeyboardKind k) override { kinds.push_back(k); return true; }
     std::vector<std::pair<mobile::Notification, int>> notes;
     std::vector<std::string> cancelled, urls;
     bool PostNotification(const mobile::Notification& n, int delay) override { notes.emplace_back(n, delay); return true; }
@@ -407,6 +409,15 @@ int main() {
         ev = Drain(b);
         CHECK(Count(ev, ET::KeyDown) == 2 && Count(ev, ET::TextInput) == 1);
         b.StopTextInput(); CHECK(!host.keyboard);
+        // The on-screen keyboard's height (app/IosViewController.mm: UIKeyboardWillChangeFrame / WillHide) -> UICanvas, in pixels
+        // here (a view of 844 x 390 points at 3x): a docked keyboard covers from its top to the bottom; a floating one nothing.
+        CHECK(KeyboardCoverPt(390, 390 - 216, 216) == 216.0f && KeyboardCoverPt(390, 100, 80) == 0.0f);
+        CHECK(KeyboardCoverPt(390, -50, 500) == 390.0f && KeyboardCoverPt(390, 390, 0) == 0.0f && KeyboardCoverPt(0, 0, 100) == 0.0f);
+        CHECK(KeyboardCoverPt(390, std::nanf(""), 216) == 0.0f && KeyboardCoverPt(390, 500, 216) == 0.0f);
+        b.PushKeyboard(216.0f); CHECK(UICanvas::KeyboardHeight() == 648.0f);
+        b.PushKeyboard(1.0e9f); CHECK(UICanvas::KeyboardHeight() == 1170.0f);   // never more than the view
+        b.PushKeyboard(std::nanf("")); CHECK(UICanvas::KeyboardHeight() == 0.0f);
+        b.PushKeyboard(216.0f); b.PushKeyboard(0.0f); CHECK(UICanvas::KeyboardHeight() == 0.0f);
         // The OkaySpace app (app/IosAppMain.mm): a window in points; its size, safe area, touches and mouse are in points.
         {
             IosBackend pb(&host);
@@ -432,6 +443,14 @@ int main() {
             CHECK(pb.MouseState(&pmx, &pmy) != 0 && pmx == 100 && pmy == 200);
             auto pev = Drain(pb);
             CHECK(Find(pev, ET::WindowResized) && Find(pev, ET::WindowResized)->width == 390 && Count(pev, ET::FingerDown) == 1);
+            pb.PushKeyboard(291.0f); CHECK(UICanvas::KeyboardHeight() == 291.0f);   // points, as the app's OkayUI measures
+            pb.PushKeyboard(0.0f); CHECK(UICanvas::KeyboardHeight() == 0.0f);
+            // the app's text path: a field took the keyboard (StartTextInput from the frame loop), then UIKeyInput's insertText:
+            // and deleteBackward reach the queue as TextInput and Backspace
+            pb.StartTextInput(); pb.PushText("abc"); pb.PushBackspace();
+            pev = Drain(pb);
+            CHECK(Count(pev, ET::TextInput) == 1 && Find(pev, ET::TextInput)->text == "abc" && Find(pev, ET::KeyDown) && Find(pev, ET::KeyDown)->key == platform::Key::Backspace);
+            pb.StopTextInput(); pb.PushText("x"); CHECK(Drain(pb).empty());
         }
         // The run loop pump (app/IosMain.mm): PollEvent runs it when the queue is empty, DelayMs runs it for the wait, never
         // inside itself; what the pump pushes (a touch, a lifecycle callback) is returned by the same PollEvent.
@@ -515,6 +534,13 @@ int main() {
         CHECK(mobile::ShareText("my score: 10", "OkaySpace") && host.shared == "my score: 10" && host.sharedSubject == "OkaySpace");
         CHECK(!mobile::ShareText(""));
         CHECK(mobile::ShowKeyboard() && host.keyboard && mobile::HideKeyboard() && !host.keyboard);
+        // the keyboard's kind reaches the view controller before it becomes the first responder (secure entry for a password,
+        // the email keyboard), and again for a field of another kind while it is up
+        host.kinds.clear();
+        CHECK(mobile::ShowKeyboard(mobile::KeyboardKind::Email) && host.keyboard && host.kinds.size() == 1 && host.kinds[0] == mobile::KeyboardKind::Email);
+        CHECK(mobile::ShowKeyboard(mobile::KeyboardKind::Password) && host.keyboard && host.kinds.size() == 2 && host.kinds[1] == mobile::KeyboardKind::Password);
+        CHECK(mobile::HideKeyboard() && !host.keyboard && host.kinds.size() == 2);
+        CHECK(mobile::ShowKeyboard() && host.kinds.back() == mobile::KeyboardKind::Text && mobile::HideKeyboard());
         mobile::SetServices(nullptr);
         platform::DisplayInfo di; CHECK(b.DisplayAt(0, di) && di.w == 2532 && !b.DisplayAt(1, di));
         b.PushLifecycle(UiEvent::WillTerminate);

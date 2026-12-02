@@ -1,0 +1,107 @@
+#pragma once
+// Engine C interface: what an okay_account holds (okay/CApi/okay.h okay_account_*), shared by Account.cpp (sign-in, the
+// profile, friends, invites, notifications, deleting the account) and Social.cpp (messages, forums, game servers, reports and
+// blocks). Moved here from Account.cpp so both files read one account; our own code.
+#include "CApiInternal.hpp"
+
+#include "NotificationFeed.hpp"   // shared/: the bell's feed
+#include "okay/Platform/Account/AccountService.hpp"
+#include "okay/Platform/Friends.hpp"
+#include "okay/Platform/Forums.hpp"
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace okay::capi {
+
+struct FriendRow { std::string id, name, username, line; long long row = 0; int pending = 0, incoming = 0, online = 0; };
+struct InviteRow { long long id = 0; std::string text, sub; int canAccept = 0; };
+
+/// A conversation in the Messages list: a direct chat ("d:<their account id>") or a group ("g:<group id>").
+struct ChatRow {
+    std::string key, title, line, peer;
+    long long when = 0, lastId = 0, groupId = 0;
+    int unread = 0, group = 0, members = 0, online = 0;
+};
+/// One message of the open conversation.
+struct MessageRow { long long id = 0, when = 0; std::string sender, senderId, body; int mine = 0, edited = 0; };
+/// A forum section (0 = the general board: threads posted in no section).
+struct SectionRow { long long id = 0, threads = 0, members = 0; std::string name, description; int joined = 0, banned = 0; };
+/// A game server from the server browser's listing (okay::Matchmaking::BrowseWith).
+struct ServerRow {
+    std::string name, game, map, region, address, link, host;
+    int players = 0, maxPlayers = 0, password = 0, dedicated = 0;
+};
+
+}  // namespace okay::capi
+
+struct okay_account {
+    std::filesystem::path dir, config;
+    std::unique_ptr<okay::account::AccountService> svc;
+    std::string message, username;
+    okay_profile_info profileView{};
+    std::string pName, pBio, pAvatar, pCode;
+    std::vector<okay::capi::FriendRow> friends;
+    std::vector<okay::capi::InviteRow> invites;
+    okay::feed::Feed feed;
+
+    // ---- Social.cpp: messages, forums, game servers, blocks ----
+    std::string myId;                                    // my account id (looked up once per sign-in)
+    std::set<std::string> blocked;                       // the people I blocked (account ids)
+    std::map<std::string, std::string> blockedNames;     // and the names saved with the blocks
+    bool blocksRead = false;
+    std::vector<okay::capi::ChatRow> chats;
+    int chatUnread = 0;
+    std::string openChat;                                // the conversation okay_account_chat_open read
+    std::vector<okay::capi::MessageRow> chatMessages;
+    std::vector<okay::capi::SectionRow> sections;
+    std::vector<okay::ForumThread> forumThreads;         // every thread the last forums refresh read
+    std::vector<okay::ForumThread> threadView;           // the ones okay_account_forum_threads_in picked
+    long long openThread = 0;
+    std::vector<okay::ForumPost> forumPosts;
+    std::vector<okay::capi::ServerRow> servers;
+
+    std::filesystem::path SessionFile() const { return config / "session.txt"; }
+    std::filesystem::path FeedFile() const { return dir / "notifications.cfg"; }
+
+    /// After a sign-in, a sign-out or a refresh: the name to show, and in the browser the session copied to the page's storage
+    /// (the page's own files are gone after a reload). Another person (or nobody) signed in: what was read for the last one is
+    /// forgotten. Account.cpp.
+    void Changed();
+    int Say(int code, const std::string& words) {
+        message = words;
+        return code == OKAY_OK ? (int)OKAY_OK : okay::capi::Fail(code, words);
+    }
+    /// Read the friends and requests (okay::Friends::List) into `friends`; false when signed out.
+    bool ReadFriends() {
+        friends.clear();
+        if (!svc->IsLoggedIn()) return false;
+        for (const okay::Friend& f : okay::Friends(*svc).List()) {
+            okay::capi::FriendRow r;
+            r.id = f.id;
+            r.name = f.display.empty() ? f.username : f.display;
+            r.username = f.username;
+            r.row = f.rowId;
+            r.pending = f.status == "pending" ? 1 : 0;
+            r.incoming = f.incoming ? 1 : 0;
+            r.online = f.online ? 1 : 0;
+            if (r.pending) r.line = r.incoming ? "Wants to be your friend" : "Request sent";
+            else if (!f.playing.empty()) r.line = f.playing;
+            else r.line = f.online ? "Online" : "Offline";
+            friends.push_back(r);
+        }
+        return true;
+    }
+    /// Forget everything read for the person signed in (Social.cpp's lists, the block list, my id).
+    void ForgetSocial() {
+        myId.clear();
+        blocked.clear(); blockedNames.clear(); blocksRead = false;
+        chats.clear(); chatUnread = 0; openChat.clear(); chatMessages.clear();
+        sections.clear(); forumThreads.clear(); threadView.clear(); openThread = 0; forumPosts.clear();
+        servers.clear();
+    }
+};

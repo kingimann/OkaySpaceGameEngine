@@ -1,10 +1,10 @@
 //! The app's frame around the pages: on a phone the large title under the safe area (with Back inside Profile and an action at
 //! the right), the page, and the tab bar with icons above the home bar; on a PC a sidebar. And what moves: pages slide in when
-//! pushed and fade between tabs, a swipe from the left edge goes back, a pull at the top refreshes, sheets rise from the bottom
+//! pushed and fade between tabs, a swipe from the left edge (or Escape, or a phone's back button) goes back, a pull at the top refreshes, sheets rise from the bottom
 //! over a dimmed page (a centred card on a PC), and toasts say what happened. Drawn with [`super::kit`] and [`super::style`].
 
 use super::kit::Kit;
-use super::nav::{ProfilePage, Section, SECTIONS};
+use super::nav::{badge_text, swipe_goes_back, Page, Section, SECTIONS};
 use super::style::{ease_out, motion, progress, radius, space, text};
 use super::{App, MARGIN};
 use crate::{Frame, Icon, Rgba};
@@ -28,6 +28,10 @@ pub enum Sheet {
     AddObject,
     /// Profile > Settings > Delete account (the nav's Delete page, drawn as a sheet over Settings).
     Delete,
+    /// What can be done with a message, a post, a server or a person (report, block, join).
+    Actions,
+    /// Report something: the reasons to pick from.
+    Report,
 }
 
 /// A short message near the bottom.
@@ -64,6 +68,11 @@ impl ToastKind {
             "undone",
             "redone",
             "started",
+            "blocked",
+            "posted",
+            "replied",
+            "group made",
+            "report sent",
         ];
         if bad.iter().any(|w| l.starts_with(w) || l.contains(&format!(" {}", w.trim()))) && !good.iter().any(|w| l.starts_with(w)) {
             ToastKind::Problem
@@ -110,7 +119,7 @@ impl App {
 
     pub(super) fn open_sheet(&mut self, s: Sheet) {
         if s == Sheet::Delete {
-            self.open(ProfilePage::Delete);
+            self.open(Page::Delete);
             return;
         }
         self.sheet = Some(s);
@@ -125,7 +134,7 @@ impl App {
     }
     /// The sheet shown: the one opened, or Delete account while that page is on top.
     pub(super) fn active_sheet(&self) -> Option<Sheet> {
-        if self.nav.section == Section::Profile && self.nav.page() == ProfilePage::Delete {
+        if self.nav.page() == Page::Delete {
             Some(Sheet::Delete)
         } else {
             self.sheet
@@ -179,6 +188,9 @@ impl App {
         let mut k = Kit::new(f, self.phone, self.now);
         k.blocked = self.active_sheet().is_some();
         self.k = k;
+        if f.back_pressed() {
+            self.back_key();
+        }
         self.gestures(f, w);
         let current = self.nav.section_index();
         let mut go_to = None;
@@ -241,11 +253,8 @@ impl App {
         self.draw_sheet(f, w, h);
         self.draw_toast(f, w, h);
         if let Some(i) = go_to {
-            if SECTIONS[i].0 == self.nav.section && self.nav.section != Section::Profile {
-                self.pending_top = true; // a tap on the tab shown scrolls its page to the top
-            }
             self.haptic(0);
-            self.go(SECTIONS[i].0);
+            self.tap(SECTIONS[i].0);
         }
     }
 
@@ -255,13 +264,14 @@ impl App {
         self.prev_down = self.was_down;
         let pressed_now = down && !self.was_down;
         if self.phone && self.nav.can_go_back() && self.active_sheet().is_none() && pressed_now && px < EDGE {
-            self.swipe = Some(px);
+            self.swipe = Some((px, self.now));
         }
-        if let Some(sx) = self.swipe {
+        if let Some((sx, t0)) = self.swipe {
             if down {
                 self.swipe_dx = (px - sx).clamp(0.0, w);
             } else {
-                if self.swipe_dx > SWIPE_BACK {
+                // far enough, or a quick flick
+                if swipe_goes_back(self.swipe_dx, self.now - t0, SWIPE_BACK) {
                     self.back();
                     self.haptic(0);
                 }
@@ -278,8 +288,17 @@ impl App {
             f.set_scroll_y(0.0);
             self.pending_top = false;
         }
-        let can_pull = matches!(self.nav.section, Section::Home | Section::Games | Section::Projects)
-            || (self.nav.section == Section::Profile && self.nav.page() == ProfilePage::Main && self.signed_in());
+        let can_pull = match self.nav.page() {
+            Page::Main => self.nav.section != Section::Editor && (self.nav.section != Section::Profile || self.signed_in()),
+            Page::Friends
+            | Page::Notifications
+            | Page::Messages
+            | Page::Servers
+            | Page::Forums
+            | Page::ForumSection
+            | Page::ForumThread => true,
+            _ => false,
+        };
         let (cx, cy) = f.cursor();
         self.child_pad = (cx - self.child_at).clamp(0.0, 40.0); // the scrolling area's own inner margin, taken back next frame
         if can_pull && !self.k.blocked {
@@ -317,6 +336,11 @@ impl App {
     pub(super) fn refresh_all(&mut self) {
         let _ = self.launcher.refresh();
         self.social.fresh = false;
+        self.chats.fresh = false;
+        self.chats.open_fresh = false;
+        self.forums.fresh = false;
+        self.forums.posts_fresh = false;
+        self.servers.fresh = false;
         self.profile.loaded = None;
         self.profile.message.clear();
         self.haptic(0);
@@ -327,8 +351,9 @@ impl App {
     fn header(&mut self, f: &mut Frame, x: f32, y: f32, w: f32) -> f32 {
         let k = self.k;
         let mut h = 0.0;
-        if self.nav.can_go_back() && self.nav.page() != ProfilePage::Delete {
-            let parent = self.nav.parent_title();
+        if self.nav.can_go_back() && self.nav.page() != Page::Delete {
+            let parent_owned = self.nav.parent().map(|p| self.page_title(p)).unwrap_or_default();
+            let parent = parent_owned.as_str();
             let tw = k.width(f, parent, text::HEADLINE);
             let hit = k.hit(f, "##back", x - 8.0, y, tw + 40.0, 44.0);
             let c = if hit.held { k.l.accent_pressed } else { k.l.accent };
@@ -339,19 +364,26 @@ impl App {
             }
             h += 40.0;
         }
-        let title =
-            if self.nav.page() == ProfilePage::Delete && self.nav.section == Section::Profile { "Settings" } else { self.nav.title() };
         let size = if self.phone { text::LARGE_TITLE } else { 28.0 };
-        k.strong(f, x, y + h + 6.0, title, k.l.text, size);
+        let shown = if self.nav.page() == Page::Delete { self.nav.parent().unwrap_or(Page::Main) } else { self.nav.page() };
+        // a name (a person's, a section's) can be long: cut to the room left beside the action at the right
+        let title = super::style::fit(&self.page_title(shown), w - 64.0, |t| f.measure(t, size).0);
+        k.strong(f, x, y + h + 6.0, &title, k.l.text, size);
         // the action at the right, centred on the title
         let cy = y + h + 6.0 + size * 0.62;
         let right = x + w - 20.0;
         match self.nav.section {
-            Section::Home if self.signed_in() => {
+            Section::Home if self.signed_in() && self.nav.page() == Page::Main => {
                 let name = self.display_name();
                 let unread = if self.social.fresh { self.social.unread() } else { 0 };
+                if k.icon_button(f, "##chats", right - 96.0, cy, 44.0, Icon::Chat, k.l.text, None, true) {
+                    self.open(Page::Messages);
+                }
+                if let Some(b) = badge_text(self.chats.unread.max(0) as usize) {
+                    self.badge(f, right - 84.0, cy - 12.0, &b);
+                }
                 if k.icon_button(f, "##bell", right - 48.0, cy, 44.0, Icon::Bell, k.l.text, None, true) {
-                    self.open(ProfilePage::Notifications);
+                    self.open(Page::Notifications);
                 }
                 if unread > 0 {
                     f.fill_circle(right - 38.0, cy - 10.0, 5.0, k.l.danger);
@@ -363,37 +395,67 @@ impl App {
                 }
             }
             Section::Profile
-                if self.nav.page() == ProfilePage::Main
-                    && k.icon_button(f, "##gear", right, cy, 44.0, Icon::Gear, k.l.text, None, true) =>
+                if self.nav.page() == Page::Main && k.icon_button(f, "##gear", right, cy, 44.0, Icon::Gear, k.l.text, None, true) =>
             {
-                self.open(ProfilePage::Settings);
+                self.open(Page::Settings);
             }
-            _ => {}
+            _ => self.page_action(f, right, cy),
         }
         h + 6.0 + size * 1.25 + space::S
     }
 
-    /// The tab bar: an icon over each section's name, the chosen one in the accent; a dot on Profile when something is new.
+    /// How many new things Profile has (unread notifications and friend requests), once they have been read.
+    fn new_count(&self) -> usize {
+        let chats = if self.signed_in() { self.chats.unread.max(0) as usize } else { 0 };
+        if self.social.fresh {
+            self.social.unread() + self.social.incoming().len() + chats
+        } else {
+            chats
+        }
+    }
+
+    /// A small red count (`text`) centred at (cx, cy).
+    pub(super) fn badge(&self, f: &mut Frame, cx: f32, cy: f32, text: &str) {
+        let k = self.k;
+        let size = 11.0;
+        let tw = k.width(f, text, size);
+        let bw = (tw + 10.0).max(18.0);
+        f.fill_rect(cx - bw * 0.5 - 1.5, cy - 10.5, bw + 3.0, 21.0, k.l.elevated, radius::PILL); // a ring so it stands off the icon
+        f.fill_rect(cx - bw * 0.5, cy - 9.0, bw, 18.0, k.l.danger, radius::PILL);
+        k.strong(f, cx - tw * 0.5, cy - size * 0.62, text, Rgba::rgb(255, 255, 255), size);
+    }
+
+    /// The tab bar: an icon over each section's name across the whole bar (each tab is its full width and 58 points tall to
+    /// tap); the chosen one in the accent with a soft pill behind its icon; a count on Profile when something is new.
     fn tab_bar(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, h: f32, current: usize) -> Option<usize> {
         let k = self.k;
         f.fill_rect(x, y, w, h, k.l.elevated, 0.0);
         f.line(x, y, x + w, y, k.l.line, 1.0);
         let tw = w / SECTIONS.len() as f32;
+        let badge = badge_text(self.new_count());
         let mut r = None;
         for (i, (sec, name)) in SECTIONS.iter().enumerate() {
             let tx = x + tw * i as f32;
-            let hit = k.hit(f, &format!("##tab{}", i), tx, y, tw, 54.0);
+            let hit = k.hit(f, &format!("##tab{}", i), tx, y, tw, 58.0);
             let on = i == current;
             let c = if on { k.l.accent } else { k.l.dim };
+            let mid = tx + tw * 0.5;
             let icon_y = y + 20.0 + if hit.held { 1.0 } else { 0.0 };
-            if hit.held {
-                f.fill_circle(tx + tw * 0.5, icon_y, 20.0, k.l.fill);
+            let pill = (tw - 8.0).min(56.0);
+            if on || hit.held {
+                f.fill_rect(mid - pill * 0.5, icon_y - 14.0, pill, 28.0, if on { k.l.tonal } else { k.l.fill }, radius::PILL);
             }
-            f.icon(section_icon(*sec), tx + tw * 0.5, icon_y, 24.0, c);
+            f.icon(section_icon(*sec), mid, icon_y, 22.0, c);
             let lw = k.width(f, name, 11.0);
-            f.draw_text(tx + (tw - lw) * 0.5, y + 37.0, name, c, 11.0);
-            if *sec == Section::Profile && self.social.fresh && (self.social.unread() > 0 || !self.social.incoming().is_empty()) {
-                f.fill_circle(tx + tw * 0.5 + 13.0, y + 10.0, 4.5, k.l.danger);
+            if on {
+                k.strong(f, mid - lw * 0.5, y + 38.0, name, c, 11.0);
+            } else {
+                f.draw_text(mid - lw * 0.5, y + 38.0, name, c, 11.0);
+            }
+            if *sec == Section::Profile {
+                if let Some(b) = badge.as_deref() {
+                    self.badge(f, mid + 14.0, y + 9.0, b);
+                }
             }
             if hit.pressed {
                 r = Some(i);
@@ -422,6 +484,11 @@ impl App {
             let c = if on { k.l.accent } else { k.l.text };
             f.icon(section_icon(*sec), 38.0, y + 22.0, 22.0, if on { k.l.accent } else { k.l.dim });
             k.strong(f, 60.0, y + 12.0, name, c, text::BODY);
+            if *sec == Section::Profile {
+                if let Some(b) = badge_text(self.new_count()) {
+                    self.badge(f, w - 40.0, y + 22.0, &b);
+                }
+            }
             if hit.pressed {
                 r = Some(i);
             }
@@ -569,6 +636,8 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::NewScene => "Start something new",
         Sheet::AddObject => "Add an object",
         Sheet::Delete => "Delete account",
+        Sheet::Actions => "Options",
+        Sheet::Report => "Report",
     }
 }
 
@@ -601,6 +670,9 @@ mod tests {
         assert_eq!(ToastKind::of("Can't play Kart: the file is missing"), ToastKind::Problem);
         assert_eq!(ToastKind::of("Could not open it: no scene"), ToastKind::Problem);
         assert_eq!(ToastKind::of("Starting Kart Rally"), ToastKind::Info);
+        assert_eq!(ToastKind::of("Blocked sam. They can't message you, and you won't see their messages."), ToastKind::Done);
+        assert_eq!(ToastKind::of("Report sent. Thanks, a moderator will look at it."), ToastKind::Done);
+        assert_eq!(ToastKind::of("Couldn't reach the server. Your report was not sent."), ToastKind::Problem);
     }
 
     #[test]

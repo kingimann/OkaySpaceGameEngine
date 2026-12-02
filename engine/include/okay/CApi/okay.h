@@ -160,8 +160,10 @@ int okay_ui_card(const char* id, const char* title, const char* line, const char
 int okay_ui_tab_bar(const char* const* labels, int count, int selected);
 /* A text box the width of the column, about 46 px high (OkayUI::InputTextWithHint) editing the caller's buffer `buf` (capacity `cap` bytes, always
  * NUL-terminated), with `hint` shown dimmed while it is empty and `label` (hidden; "##name" keeps boxes apart) as its id.
- * OKAY_UI_INPUT_PASSWORD shows one dot per byte. Returns 1 on a frame the text changed. */
+ * OKAY_UI_INPUT_PASSWORD shows one dot per byte; OKAY_UI_INPUT_EMAIL asks a phone for its email keyboard. Returns 1 on a frame
+ * the text changed. */
 #define OKAY_UI_INPUT_PASSWORD 1
+#define OKAY_UI_INPUT_EMAIL 2
 /* The next okay_ui_input's width in points (once; 0 = the rest of the column, as without it). */
 void okay_ui_next_width(float w);
 int okay_ui_input(const char* label, const char* hint, char* buf, int cap, int flags);
@@ -248,7 +250,12 @@ float okay_ui_font_size(void);            /* the body text's size */
 #define OKAY_UI_ICON_REFRESH 32
 #define OKAY_UI_ICON_MORE 33
 #define OKAY_UI_ICON_EXTERNAL 34
-#define OKAY_UI_ICON_COUNT 35
+#define OKAY_UI_ICON_CHAT 35    /* a speech bubble (Messages) */
+#define OKAY_UI_ICON_SERVER 36  /* two stacked server boxes (game servers) */
+#define OKAY_UI_ICON_FORUM 37   /* two speech bubbles (forums) */
+#define OKAY_UI_ICON_FLAG 38    /* a flag (report) */
+#define OKAY_UI_ICON_BLOCK 39   /* a circle with a slash (block) */
+#define OKAY_UI_ICON_COUNT 40
 void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
@@ -259,6 +266,9 @@ double okay_ui_time(void);                       /* seconds (OkayUI's clock, for
 int okay_ui_pointer(float* x, float* y);         /* the mouse or the first finger; 1 while it is down */
 float okay_ui_scroll_y(void);                    /* the scrolling area being drawn: how far it is scrolled */
 void okay_ui_set_scroll_y(float y);
+/* 1 on the frame the person asked to go back: the Escape key, or a phone's back button or gesture (Android sends it as
+ * Escape). 0 while a text field is being typed in (Escape then leaves the field) and on every other frame. */
+int okay_ui_back_pressed(void);
 /* The safe area (points): how far the notch, the rounded corners and the home bar reach into each side. Set by the platform
  * (iOS, Android) or by okay_ui_set_safe_area (a phone's layout tried on a desktop: it wins over the platform's from then on). */
 void okay_ui_safe_area(float* left, float* top, float* right, float* bottom);
@@ -305,6 +315,10 @@ int okay_launcher_game(okay_launcher* l, int index, okay_game_info* out);
  * the player started on its own (okaycli::Child::StartDetached), and the play recorded in launcher.cfg
  * (okaygames::RecordPlayInFile). OKAY_ERR_REFUSED with the reason in okay_launcher_message when the rules say no. */
 int okay_launcher_play(okay_launcher* l, int index);
+/* Join a game server from its join link (okay://join, okay/Net/JoinLink.hpp): the game with that title in the library is
+ * started in the player with --join (shared/JoinPlan.hpp, the launcher's rules). OKAY_ERR_NOT_FOUND when the game is not in
+ * the library, OKAY_ERR_REFUSED with the reason in words when the rules say no; a phone or a browser starts no programs. */
+int okay_launcher_join(okay_launcher* l, const char* link);
 
 /* Projects (okayproj::ScanProjects over the projects folder, launcher.cfg's projects_dir or <data>/Projects). */
 typedef struct okay_project_info {
@@ -457,6 +471,123 @@ int okay_account_notification_clear(okay_account* a, const char* key); /* NULL =
  * claimed deleted unless the server said so), and a deleted account is signed out. */
 int okay_account_delete_ready(okay_account* a, const char* typed_username, const char* password, int understood);
 int okay_account_delete(okay_account* a, const char* typed_username, const char* password, int understood);
+
+/* ---- the account's social side: messages, forums, game servers, reports and blocks ----------------------------------- */
+
+/* Every call is the launcher's own code (engine/src/CApi/Social.cpp): okay::Messages for direct and group chats with
+ * okay::chat::CountUnread over the launcher's chat_seen_<account>.cfg marks, okay::Forums, okay::Matchmaking (the server list
+ * of the launcher's Multiplayer > Internet tab) with okay::JoinLink, okayrep (the reports table) and okay::BlockList. The
+ * people you blocked are left out of every list. A call that talks to the server blocks until it answers. Strings belong to
+ * the account until its next call of the same family. */
+
+/* Messages: the conversation list, newest first. */
+typedef struct okay_chat_info {
+    const char* key;   /* "d:<their account id>" (a direct chat) or "g:<group id>": for okay_account_chat_open and _send */
+    const char* title; /* the person's name, or the group's title ("Group of 3" when it has none) */
+    const char* line;  /* the last message ("You: ..." when I sent it; "sam: ..." in a group) */
+    const char* peer;  /* a direct chat: the other person's account id (for report and block); "" for a group */
+    int64_t when;      /* unix seconds of the last message */
+    int unread;        /* a direct chat: their messages I have not seen; a group: 1 when something is new */
+    int group;         /* 1 = a group chat */
+    int members;       /* a group's member count */
+    int online;        /* a direct chat with a friend who is online now */
+} okay_chat_info;
+int okay_account_chats_refresh(okay_account* a);
+int okay_account_chat_count(okay_account* a);
+int okay_account_chat(okay_account* a, int index, okay_chat_info* out);
+int okay_account_chat_unread(okay_account* a); /* the unread count over every conversation */
+/* Read a conversation (the newest 100 messages, oldest first) and mark it seen: in chat_seen_<account>.cfg (the launcher's and
+ * OkayConsole's file) and on the server (the other side's "Seen"). */
+int okay_account_chat_open(okay_account* a, const char* key);
+const char* okay_account_chat_current(okay_account* a); /* the key okay_account_chat_open read ("" for none) */
+typedef struct okay_message_info {
+    int64_t id;
+    const char* sender;    /* the name to show */
+    const char* sender_id; /* their account id (for report and block) */
+    const char* body;
+    int64_t when;
+    int mine;
+    int edited;
+} okay_message_info;
+int okay_account_chat_message_count(okay_account* a);
+int okay_account_chat_message(okay_account* a, int index, okay_message_info* out);
+/* Send a message (refused in words by the text filter or a privacy rule); the open conversation is read again. */
+int okay_account_chat_send(okay_account* a, const char* key, const char* body);
+/* Open the direct chat with a friend (their friendship row, as okay_friend_info gives it). */
+int okay_account_chat_start(okay_account* a, int64_t friend_row);
+/* Make a group chat with friends (their friendship rows) and open it. */
+int okay_account_group_create(okay_account* a, const char* title, const int64_t* friend_rows, int count);
+
+/* Report something to the moderators (the reports table): `kind` "user" (an account id), "message", "group_message",
+ * "forum_thread", "forum_post" or "server" (a number); `reason` one of okay_report_reason_key. okay_account_message says what
+ * happened, honestly ("Report sent ..." only when the server took it). */
+int okay_report_reason_count(void);
+const char* okay_report_reason_key(int index);
+const char* okay_report_reason_label(int index); /* "Spam or advertising" */
+int okay_account_report(okay_account* a, const char* kind, const char* id, const char* reason, const char* note);
+/* Block a player by account id, or by name when `account_id` is NULL or "" (a forum author): they are left out of every list
+ * from then on. */
+int okay_account_block(okay_account* a, const char* account_id, const char* name);
+int okay_account_unblock(okay_account* a, const char* account_id);
+int okay_account_is_blocked(okay_account* a, const char* account_id);
+
+/* Forums: the sections (the first is the general board, id 0), each section's threads, a thread's replies. */
+typedef struct okay_forum_section_info {
+    int64_t id;
+    const char* name;
+    const char* description;
+    int64_t threads;
+    int64_t members;
+    int joined;
+    int banned; /* I may not post here */
+} okay_forum_section_info;
+typedef struct okay_forum_thread_info {
+    int64_t id;
+    int64_t section;
+    const char* title;
+    const char* author;
+    const char* body;
+    int64_t when;
+    int replies;
+    int pinned;
+    int locked; /* no new replies */
+} okay_forum_thread_info;
+typedef struct okay_forum_post_info {
+    int64_t id;
+    const char* author;
+    const char* body;
+    int64_t when;
+} okay_forum_post_info;
+int okay_account_forums_refresh(okay_account* a); /* the sections and every thread */
+int okay_account_forum_section_count(okay_account* a);
+int okay_account_forum_section(okay_account* a, int index, okay_forum_section_info* out);
+/* Pick a section's threads (pinned first, then the newest); returns how many, for okay_account_forum_thread. */
+int okay_account_forum_threads_in(okay_account* a, int64_t section);
+int okay_account_forum_thread(okay_account* a, int index, okay_forum_thread_info* out);
+int okay_account_forum_posts_refresh(okay_account* a, int64_t thread);
+int okay_account_forum_post_count(okay_account* a);
+int okay_account_forum_post(okay_account* a, int index, okay_forum_post_info* out);
+int okay_account_forum_start_thread(okay_account* a, int64_t section, const char* title, const char* body);
+int okay_account_forum_reply(okay_account* a, int64_t thread, const char* body);
+
+/* Game servers: the public listing (servers heartbeated in the last few minutes, busiest first) for one game (NULL or "" =
+ * every game). Join one with okay_launcher_join and its join_link. */
+typedef struct okay_game_server_info {
+    const char* name;
+    const char* game;
+    const char* map;
+    const char* region;
+    const char* address;   /* "host:port" */
+    const char* join_link; /* okay://join?... */
+    const char* host_id;   /* the hosting account's id (for report and block; "" when the server did not say) */
+    int players;
+    int max_players;
+    int password; /* it asks for a password */
+    int dedicated;
+} okay_game_server_info;
+int okay_account_servers_refresh(okay_account* a, const char* game);
+int okay_account_server_count(okay_account* a);
+int okay_account_server(okay_account* a, int index, okay_game_server_info* out);
 
 /* Where the account's requests go. By default the network (the HTTP seam, okay::http::Send; in the browser, the page's own
  * fetch). With `fn` set, every request goes to it instead: tests answer as a fake server, and a platform whose HTTP is its own

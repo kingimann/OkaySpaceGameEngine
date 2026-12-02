@@ -261,6 +261,8 @@ enum InputTextFlags {
     InputText_CallbackHistory = 1024, InputText_CallbackCompletion = 2048,
     // InputTextMultiline: WordWrap breaks long lines at the box's width (no sideways scrolling); NoUndoRedo is accepted (a read-only box has none).
     InputText_NoUndoRedo = 4096, InputText_WordWrap = 8192,
+    // An email address: types like any field; a phone shows its email keyboard (FocusedTextFlags, okay::mobile::KeyboardKind).
+    InputText_Email = 16384,
 };
 bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, unsigned flags = 0);
 
@@ -1060,6 +1062,10 @@ bool IsItemHovered();
 /// True while a text field has keyboard focus: the host should send typed text and key edges
 /// to OkayUI and not to the game (ImGui's io.WantTextInput).
 bool WantsTextInput();
+/// The InputTextFlags of the text field that has the keyboard (0 when none, or when it is not a TextField / InputText): the host
+/// picks a phone's keyboard from it (InputText_Password: the secure one; InputText_Email: the email one; InputText_CharsDecimal:
+/// numbers).
+unsigned FocusedTextFlags();
 
 // ---- Phones and tablets: touch, safe area, on-screen keyboard, display density ----
 // Everything here is off on a desktop (no fingers, no insets, no keyboard area, scale 1), so a desktop program sees no change.

@@ -145,7 +145,10 @@ build_ios.sh pack --app --exe <exe> --out OkaySpace.ipa [--simulator]  # any hos
   `run_simulator.sh` signs it ad hoc for the Simulator. `sign_ipa.sh` signs with a real identity on a Mac (the workflow's
   optional step: secrets `OKAY_IOS_CERT_P12`, `OKAY_IOS_CERT_PASSWORD`, `OKAY_IOS_PROFILE` (base64), `OKAY_IOS_SIGN_IDENTITY`).
 - On iOS the player turns text input on at start, so the backend's `StartTextInput` no longer shows the keyboard (as on
-  Android); a game shows it with `mobile::ShowKeyboard`.
+  Android); a game shows it with `mobile::ShowKeyboard`. OkayUI programs (the OkaySpace app) get it from their frame loop
+  (`shared/OkayUIFrameLoop.hpp`): a focused text field calls `mobile::ShowKeyboard(kind)` (email keyboard, secure entry for a
+  password, numbers), losing the focus hides it. The keyboard's height (UIKeyboardWillChangeFrame / WillHide) goes to
+  `IosBackend::PushKeyboard` -> `UICanvas::KeyboardHeight` -> OkayUI's keyboard inset, so the field scrolls above it.
 
 ## Metal
 

@@ -83,18 +83,33 @@ fn edit_a_project_like_a_finger_would() {
     assert!(v.unsaved && v.can_undo);
     // the picture with the cube in the middle; a tap on empty space clears the selection, a tap on the cube selects it
     v.frame_selected();
-    let (px, ver) = v.picture(120, 90);
-    assert_eq!(px.len(), 120 * 90);
+    // the camera just moved: drawn at 1 pixel per point first, then sharp (2 per point here) once it has been still a moment
+    let (px, w, h, ver) = v.picture(120, 90, 2.0);
+    assert_eq!((px.len(), w, h), (120 * 90, 120, 90));
     assert!(ver > 0);
     assert!(!v.overlay.is_empty());
-    assert_eq!(v.picture(120, 90).0.len(), 0); // nothing changed: no new pixels
+    // until it is sharp, a call gives nothing new (still settling, nothing changed) or the sharp picture (on a busy
+    // machine the first picture can take longer than the settle time itself)
+    let start = std::time::Instant::now();
+    let ver2 = loop {
+        let (px, w, h, ver2) = v.picture(120, 90, 2.0);
+        if !px.is_empty() {
+            assert_eq!((px.len(), w, h), (240 * 180, 240, 180));
+            break ver2;
+        }
+        assert_eq!((w, h), (120, 90));
+        assert!(start.elapsed().as_secs() < 5, "never came back sharp");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(ver2 > ver);
+    assert_eq!(v.picture(120, 90, 2.0).0.len(), 0); // sharp and nothing changed: no new pixels
     v.pick(2.0, 2.0);
     assert_eq!(v.selected, None);
     assert!(v.inspected.is_none());
     v.pick(60.0, 45.0);
     assert_eq!(v.selected.as_deref(), Some(id.as_str()));
     // drag the X handle's end to the right
-    v.picture(120, 90);
+    v.picture(120, 90, 1.0);
     let tip =
         v.overlay.chunks(okay::ffi::OKAY_VIEW_RECORD).find(|r| r[0] as i32 == okay::ffi::OKAY_VIEW_TIP_X).map(|r| (r[1], r[2])).unwrap();
     assert!(v.handle_at(tip.0, tip.1));
@@ -128,7 +143,8 @@ fn edit_a_project_like_a_finger_would() {
     assert!(v.play_start());
     v.held_keys = vec!["w"];
     v.play_frame(1.0 / 60.0, Some((10.0, 10.0, true)));
-    assert_eq!(v.picture(80, 60).0.len(), 80 * 60);
+    let (px, w, h, _) = v.picture(80, 60, 1.0);
+    assert!(w > 0 && h > 0 && w <= 80 && px.len() == (w * h) as usize); // playing: drawn every frame, at most 1 per point here
     v.play_stop();
     assert!(v.play.is_none() && v.held_keys.is_empty());
     assert_eq!(v.rows, before);

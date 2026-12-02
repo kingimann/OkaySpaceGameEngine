@@ -583,6 +583,12 @@ void okay_ui_clip_pop(void) { OkayUI::GetWindowDrawList()->PopClipRect(); }
 
 double okay_ui_time(void) { return OkayUI::GetTime(); }
 
+float okay_ui_pixel_scale(void) {
+    if (!g_drawing || !g_drawing->loop) return 1.0f;
+    const float k = g_drawing->loop->GetHost().Scale();
+    return k > 0.0f ? k : 1.0f;
+}
+
 int okay_ui_pointer(float* x, float* y) {
     const OkayUI::Vec2 p = OkayUI::GetMousePos();
     if (x) *x = p.x;

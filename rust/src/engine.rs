@@ -87,6 +87,17 @@ pub struct Engine {
     ptr: *mut ffi::okay_engine,
 }
 
+/// A picture of the Scene view ([`Engine::view_render_scaled`]).
+pub struct ViewPicture<'a> {
+    pub pixels: &'a [u32],
+    pub width: i32,
+    pub height: i32,
+    /// Drawn at the full scale (it stays until something changes).
+    pub sharp: bool,
+    /// New pixels (false: the same picture as the last call).
+    pub new: bool,
+}
+
 impl Engine {
     /// An engine with no window (tests, tools, servers). `width` x `height` is the size pictures are drawn at.
     pub fn headless(width: i32, height: i32) -> Result<Engine> {
@@ -286,6 +297,25 @@ impl Engine {
             return Err(Error::last(ffi::OKAY_ERR));
         }
         Ok(unsafe { std::slice::from_raw_parts(p, (width.max(1) as usize) * (height.max(1) as usize)) })
+    }
+    /// The scene drawn sharp for a screen of `scale` pixels per point: `width` x `height` are points (what the other view
+    /// calls measure in). While the camera moves it comes with fewer pixels and `sharp` false (ask again on a later frame);
+    /// `new` false means the same picture as the last call. Borrowed until the next call on the engine.
+    pub fn view_render_scaled(&mut self, width: i32, height: i32, scale: f32, game: bool) -> Result<ViewPicture<'_>> {
+        let mode = if game { ffi::OKAY_VIEW_GAME } else { ffi::OKAY_VIEW_EDITOR };
+        let mut p = ffi::okay_view_picture { pixels: std::ptr::null(), width: 0, height: 0, scale: 0.0, flags: 0 };
+        check(unsafe { ffi::okay_view_render_scaled(self.ptr, width, height, scale, mode, &mut p) })?;
+        if p.pixels.is_null() {
+            return Err(Error::last(ffi::OKAY_ERR));
+        }
+        let len = (p.width.max(1) as usize) * (p.height.max(1) as usize);
+        Ok(ViewPicture {
+            pixels: unsafe { std::slice::from_raw_parts(p.pixels, len) },
+            width: p.width,
+            height: p.height,
+            sharp: p.flags & ffi::OKAY_VIEW_SHARP != 0,
+            new: p.flags & ffi::OKAY_VIEW_NEW != 0,
+        })
     }
     /// Turn the editor's camera around what it looks at (degrees).
     pub fn view_orbit(&mut self, yaw: f32, pitch: f32) -> Result<()> {

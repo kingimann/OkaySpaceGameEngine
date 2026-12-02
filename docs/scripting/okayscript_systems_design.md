@@ -833,7 +833,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | 8 | Windows x64 | Windows x64 ABI in `x64/`, COFF from OkayCodegen, PE through OkayLink, `std.os` on `kernel32` | the whole native test set runs on Windows CI with the same outputs |
 | 9 | C interop and libraries | `extern "C"`, `export "C"`, `@c_layout`, static archives, `.so`/`.dll` | an OkayScript program calls okay-cc-compiled C; a C program calls an OkayScript static library and a shared one; struct layouts match okay-cc's on 20 cases |
 | 10 | Threads | `spawn`, `Join`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, Transferable/Shareable checks, atomic IR ops | 15 programs (counters, pipelines) give exact results over 1,000 runs; 15 bad programs (sharing a `class`, sending a borrow) rejected |
-| 11 | Optimizer | SSA, constant propagation, inlining, loop-invariant code motion, bounds-check removal, float registers | all tests give identical output at `-O0` and `-O2`; 10 benchmarks recorded against the VM and against g++ `-O2` (g++ is already on the machine) |
+| 11 | Optimizer | SSA, constant propagation, inlining, loop-invariant code motion, bounds-check removal, float registers | all tests give identical output at `-O0` and `-O2`; 10 benchmarks recorded against the VM and against g++ `-O2` (g++ is already on the machine)  **Part A (the integer optimizer) done 2026-12-02** (section 19); bounds-check removal, float registers and the benchmark set are not. |
 | 12 | Debug and tools | DWARF types and variables, `okayscript debug`, `profile`, `lsp`, `fmt`, `migrate` | debugger tests (break, step, print locals) on 10 programs; LSP request/response tests; `migrate` turns 10 old scripts into module files that compile and print the same |
 | 13 | ARM64 | `arm64/` encoder (from the Arm Architecture Reference Manual, encodings checked against its tables), AAPCS64, ELF AArch64 relocations, `std.arch.linux_arm64` | the whole native test set on a GitHub ARM64 Linux runner with the same outputs |
 | 14 | Async and networking | `async`/`await` state machines, executor, `epoll` and IOCP, `std.net` TCP/UDP | an echo server and client in OkayScript pass 1,000 round trips; timers fire in order |
@@ -1323,3 +1323,49 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   (bitmask) immediates; `__okay_cpuid` and `__okay_xgetbv` are refused (x86 only); Apple and Windows ARM64 variants.
 - **Written from:** the Arm Architecture Reference Manual for A-profile (A64 encodings), AAPCS64, ELF for the Arm
   64-bit Architecture, the Linux arm64 system call numbers (exit 93, write 64, rt_sigreturn 139). IP: none found.
+
+## 19. Stage 11 part A report (2026-12-02): the optimizer
+
+**What changed (all in `tools/okaycodegen/`).** `optimizeModule` (ir/) now calls `opt/`, which has one file per pass and
+an optimization level (0 nothing, 1 the scalar passes, 2 adds inlining and loop-invariant code motion; the one-argument
+`optimizeModule` is level 2, and OkayScript's `--no-opt` still turns it off). okay-cc and the native OkayScript compiler
+are unchanged and get the new passes.
+
+| File | Pass | Written from |
+|---|---|---|
+| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed | Wegman and Zadeck 1991 (the idea), ISO C integer rules |
+| `opt/cfg.cpp` | graph, dominators, removal of unreachable blocks, branches on constants, jump threading, joining blocks that run in a row | Cooper, Harvey, Kennedy 2001 |
+| `opt/dce.cpp` | dead code from liveness (also removes a value that is overwritten before it is read) | Aho, Lam, Sethi, Ullman |
+| `opt/inline.cpp` | inlining of small direct calls (cost: instructions, a call inside counts 8; at most 14, or 26 with a constant argument) | textbook inlining |
+| `opt/licm.cpp` | loop-invariant code motion of pure operations to a preheader (natural loops from back edges) | Aho, Lam, Sethi, Ullman |
+
+**SSA: not built, on purpose.** The IR sets a register more than once, and the register allocator and the selection rely
+on that. The passes use explicit facts that are sound on this form (a cell per register joined at block starts,
+liveness, dominators), so no conversion in and out of SSA (Cytron et al. 1991) was needed. Passes that need it (range
+analysis for bounds-check removal) will bring it.
+
+**Must-not-fold cases (tested):** a division or modulo by a constant 0, `INT64_MIN / -1`, a shift count below 0 or above
+63, a narrowing move of a register (it is not a copy), anything float, a register whose address is taken (the old
+propagation treated one as a constant, a bug found by the new tests), a function that calls setjmp (left alone). A load,
+a division, a call and a store never move or vanish.
+
+**Inlining is refused when** the callee is bigger than the limit, calls itself, has a stack local, takes an address
+(Lea, LeaFrame), has float code, is variadic, calls setjmp, longjmp or alloca, or the call passes memory or float
+arguments or takes a second result. The callee stays defined.
+
+**Tests.** `tools/okaycodegen/tests/test_opt.cpp` (70 checks: each pass, every must-not-fold case, and 600 random
+programs run by a small interpreter before and after at level 1 and 2, `OPT_FUZZ=N` for more; 20,000 were run clean).
+OkayCodegen: 14 suites pass. Native OkayScript: 73 run, 18 panic and 50 bad programs pass with the optimizer, with
+`--no-opt` and under ASan and UBSan. okay-cc: see the numbers in the change's report. Breaking a pass on purpose (LICM
+without the "not live at the loop top" test) turned 3 checks red, among them the random-program one.
+
+**Measured** (5 programs, median CPU time of 15 runs, a loaded machine; old = before this change):
+fib(32) 24.9 ms to 25.9 ms (no change), collatz 343 ms to 173 ms (unsigned `%2` and `/2` became a mask and a shift),
+primes 102 ms to 95 ms, sort 25 ms to 26 ms (no change), matmul 19.4 ms to 16.5 ms. The programs grow by 7 to 10 percent
+(inlined helpers and the code after them). Small honest gains: most time is stack traffic and the overflow checks, which
+this optimizer cannot remove without range analysis.
+
+**Not done:** bounds-check and overflow-check removal (needs ranges), float registers, common subexpression
+elimination, moving panic blocks out of the hot path (needs a hook in `x64/select` that omits the jump to the next block),
+signed divide by 2^k, the 10-benchmark set against g++ `-O2`, the Windows and ARM64 targets run with the optimizer on
+real machines (their program tests pass here).

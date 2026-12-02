@@ -4,18 +4,11 @@
 //! post, the server list and its search, a report and a block (the blocked person's messages, posts and servers leave every
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
-use common::{field, turn, TOKEN};
+use common::{field, turn, LEE, ME, SAM, TROLL};
 use okay::launcher_app::forms::{server_line, server_matches, ChatFilter, Chats, Forums, Servers};
-use okay::{Account, ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
-use std::cell::RefCell;
+use okay::{ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
 use std::fs;
 use std::path::PathBuf;
-use std::rc::Rc;
-
-const ME: &str = "11111111-1111-4111-8111-111111111111";
-const SAM: &str = "22222222-2222-4222-8222-222222222222";
-const LEE: &str = "33333333-3333-4333-8333-333333333333";
-const TROLL: &str = "44444444-4444-4444-8444-444444444444";
 
 /// Unix seconds as the server writes them ("2026-12-01T10:00:00Z"): whole years, then whole months, then the day.
 fn iso(t: i64) -> String {
@@ -117,23 +110,12 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
     s.log.push(r.clone());
     let u = r.url.as_str();
     let get = r.method == "GET";
-    if u.contains("/auth/v1/token?grant_type=password") {
-        return Some((
-            200,
-            format!(r#"{{"access_token":"{}","refresh_token":"r1","user":{{"user_metadata":{{"username":"maya"}}}}}}"#, TOKEN),
-        ));
+    if let Some(reply) = common::sign_in_reply(u).or_else(|| common::id_by_name_reply(u)) {
+        return Some(reply);
     }
     if u.contains("/rest/v1/profiles") {
         if !get {
             return Some((201, String::new()));
-        }
-        if u.contains("select=id&") {
-            for (name, id) in [("maya", ME), ("sam", SAM), ("lee", LEE), ("troll", TROLL)] {
-                if u.contains(&format!("username=eq.{}", name)) {
-                    return Some((200, format!(r#"[{{"id":"{}"}}]"#, id)));
-                }
-            }
-            return Some((200, "[]".into()));
         }
         let people = [(ME, "maya", "Maya"), (SAM, "sam", "Sam"), (LEE, "lee", "Lee"), (TROLL, "troll", "")];
         let rows: Vec<String> = people
@@ -159,14 +141,7 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some((200, "[]".into()));
     }
     if u.contains("/rest/v1/blocks") {
-        if r.method == "POST" {
-            let id = field(&r.body, "blocked").unwrap_or_default();
-            let name = field(&r.body, "blocked_name").unwrap_or_default();
-            s.blocked.push((id, name));
-            return Some((201, String::new()));
-        }
-        let rows: Vec<String> = s.blocked.iter().map(|(id, n)| format!(r#"{{"blocked":"{}","blocked_name":"{}"}}"#, id, n)).collect();
-        return Some((200, format!("[{}]", rows.join(","))));
+        return Some(common::blocks_reply(&mut s.blocked, r));
     }
     let num = |key: &str| -> i64 {
         u.split(key)
@@ -404,38 +379,19 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
     Some((404, "{}".into()))
 }
 
-struct Fixture {
-    data: PathBuf,
-    config: PathBuf,
-    server: Rc<RefCell<Server>>,
-}
+type Fixture = common::Fixture<Server>;
 
-impl Fixture {
-    fn new(tag: &str) -> Fixture {
-        let data = common::data_folder("social", tag);
-        let config = data.join("config");
-        let mut server = Server::sample();
-        server.blocked.push((TROLL.into(), "troll".into()));
-        Fixture { data, config, server: Rc::new(RefCell::new(server)) }
-    }
-    fn signed_in(&self) -> Account {
-        let s = self.server.clone();
-        let mut a = common::open_account(&self.data, &self.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r));
-        common::sign_in(&mut a);
-        a
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.data);
-    }
+/// A fixture with the sample server (troll blocked).
+fn fixture(tag: &str) -> Fixture {
+    let mut server = Server::sample();
+    server.blocked.push((TROLL.into(), "troll".into()));
+    common::Fixture::new("social", tag, server, answer)
 }
 
 #[test]
 fn messages_list_conversation_and_send() {
     let _t = turn();
-    let fx = Fixture::new("chats");
+    let fx = fixture("chats");
     let mut a = fx.signed_in();
     let mut c = Chats::default();
     c.refresh(&mut a);
@@ -483,7 +439,7 @@ fn messages_list_conversation_and_send() {
 #[test]
 fn replies_edits_reactions_receipts_marks_people_and_files() {
     let _t = turn();
-    let fx = Fixture::new("extras");
+    let fx = fixture("extras");
     {
         let mut srv = fx.server.borrow_mut();
         srv.reactions.push((3, "heart".into(), SAM.into()));
@@ -619,7 +575,7 @@ fn replies_edits_reactions_receipts_marks_people_and_files() {
 #[test]
 fn report_and_block() {
     let _t = turn();
-    let fx = Fixture::new("block");
+    let fx = fixture("block");
     let mut a = fx.signed_in();
     let reasons = okay::report_reasons();
     assert_eq!(reasons.first().map(|r| r.0.as_str()), Some("spam"));
@@ -647,7 +603,7 @@ fn report_and_block() {
 #[test]
 fn forums_sections_threads_and_replies() {
     let _t = turn();
-    let fx = Fixture::new("forums");
+    let fx = fixture("forums");
     let mut a = fx.signed_in();
     let mut fo = Forums::default();
     fo.refresh(&mut a);
@@ -683,7 +639,7 @@ fn forums_sections_threads_and_replies() {
 #[test]
 fn servers_list_and_search() {
     let _t = turn();
-    let fx = Fixture::new("servers");
+    let fx = fixture("servers");
     let mut a = fx.signed_in();
     let mut sv = Servers::default();
     sv.refresh(&mut a);
@@ -779,7 +735,7 @@ fn phone_pictures() {
         ("saved", "saved", true, &[]),
     ];
     for (name, page, signed_in, extra) in shots {
-        let fx = Fixture::new(&format!("shot_{}", name));
+        let fx = fixture(&format!("shot_{}", name));
         {
             // a long message of mine (it wraps inside its bubble) and a party invite from the launcher (a card, never its id)
             let t = now();
@@ -826,8 +782,7 @@ fn phone_pictures() {
             }
             a
         } else {
-            let s = fx.server.clone();
-            common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
+            fx.account()
         };
         let shot = dir.join(format!("{}.png", name));
         let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
@@ -862,7 +817,7 @@ fn motion_pictures() {
         ("menu", "messages", &["--menu"], 6, &[]),
     ];
     for (name, page, extra, frames, shots) in runs {
-        let fx = Fixture::new(&format!("motion_{}", name));
+        let fx = fixture(&format!("motion_{}", name));
         let shot = dir.join(format!("{}.png", name));
         let list = shots.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
         let mut args: Vec<&str> = vec!["--page", page];
@@ -882,7 +837,7 @@ fn motion_pictures() {
 fn phone_timing() {
     let Ok(extra) = std::env::var("OKAY_PERF_ARGS") else { return };
     let _t = turn();
-    let fx = Fixture::new("timing");
+    let fx = fixture("timing");
     let a = fx.signed_in();
     let mut args: Vec<String> =
         ["--data", &fx.data.to_string_lossy(), "--config", &fx.config.to_string_lossy(), "--size", "390x844", "--safe-area", "0,47,0,34"]

@@ -78,10 +78,16 @@ pub enum Page {
     Storage,
     /// About > Licences: the fonts and other assets the app ships, with their licences.
     Notices,
+    /// The Marketplace: games, 3D models, textures, art, audio, scripts and templates people share (marketplace.rs).
+    Marketplace,
+    /// One listing (which one: the app's open listing).
+    MarketItem,
+    /// The Community showcase: games and levels people made, and the top creators (community_hub.rs).
+    Community,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 25] = [
+const PAGES: [(Page, &str); 28] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -107,6 +113,9 @@ const PAGES: [(Page, &str); 25] = [
     (Page::Appearance, "appearance"),
     (Page::Storage, "storage"),
     (Page::Notices, "licences"),
+    (Page::Marketplace, "marketplace"),
+    (Page::MarketItem, "item"),
+    (Page::Community, "community"),
 ];
 
 impl Section {
@@ -167,6 +176,9 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Storage => "Storage",
             Page::Notices => "Licences",
+            Page::Marketplace => "Marketplace",
+            Page::MarketItem => "Listing",
+            Page::Community => "Community",
         }
     }
     /// The page needs a signed-in account.
@@ -181,6 +193,9 @@ impl Page {
                 | Page::Chat
                 | Page::NewGroup
                 | Page::NewThread
+                | Page::Marketplace
+                | Page::MarketItem
+                | Page::Community
                 | Page::Saved
                 | Page::Person
                 | Page::Security
@@ -207,6 +222,7 @@ impl Page {
                 | Page::ForumThread
                 | Page::NewThread
                 | Page::SignIn
+                | Page::MarketItem
                 | Page::Person
         )
     }
@@ -223,12 +239,14 @@ pub enum Dest {
 
 /// The side menu's places in order (the PC's sidebar lists the same): the five sections, then the pages people go to often.
 /// One list for both, so the phone and the PC never disagree.
-pub const DESTINATIONS: [Dest; 12] = [
+pub const DESTINATIONS: [Dest; 14] = [
     Dest::Section(Section::Home),
     Dest::Section(Section::Games),
     Dest::Section(Section::Create),
     Dest::Section(Section::Messages),
     Dest::Section(Section::Profile),
+    Dest::Page(Page::Community),
+    Dest::Page(Page::Marketplace),
     Dest::Page(Page::Friends),
     Dest::Page(Page::Forums),
     Dest::Page(Page::Servers),
@@ -253,6 +271,8 @@ impl Dest {
             Dest::Section(Section::Create) => &["projects", "editor", "scenes", "make", "new project", "objects"],
             Dest::Section(Section::Messages) => &["chat", "inbox", "dm", "conversations", "groups"],
             Dest::Section(Section::Profile) => &["account", "me", "sign in", "sign out"],
+            Dest::Page(Page::Community) => &["showcase", "creators", "featured", "levels"],
+            Dest::Page(Page::Marketplace) => &["shop", "assets", "models", "textures", "sounds", "workshop", "get"],
             Dest::Page(Page::Friends) => &["people", "requests", "add friend"],
             Dest::Page(Page::Forums) => &["posts", "community", "discuss"],
             Dest::Page(Page::Servers) => &["multiplayer", "join", "online"],
@@ -278,8 +298,8 @@ impl Page {
         match self {
             Page::Messages | Page::Chat | Page::NewGroup | Page::Saved => Section::Messages,
             Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => Section::Home,
-            Page::Notifications => Section::Home,
-            Page::Servers => Section::Games,
+            Page::Notifications | Page::Community => Section::Home,
+            Page::Servers | Page::Marketplace | Page::MarketItem => Section::Games,
             _ => Section::Profile,
         }
     }
@@ -811,6 +831,9 @@ mod tests {
         assert_eq!(names("pro"), ["Profile", "Create"]); // names first, then other words ("projects" is Create's)
         assert_eq!(names("editor"), ["Create"]);
         assert_eq!(names("delete account"), ["Settings"]);
+        assert_eq!(names("shop"), ["Marketplace"]);
+        assert_eq!(names("showcase"), ["Community"]);
+        assert_eq!(names("community"), ["Community", "Forums"]); // the name first, then Forums' other word
         assert!(names("zzz").is_empty());
         assert_eq!(names("s")[..2], ["Servers", "Settings"]); // names before other words ("sign in" is Profile's)
         assert!(names("s").contains(&"Profile"));
@@ -848,6 +871,8 @@ mod tests {
                 "Create",
                 "Messages",
                 "Profile",
+                "Community",
+                "Marketplace",
                 "Friends",
                 "Forums",
                 "Servers",

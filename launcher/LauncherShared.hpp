@@ -11,6 +11,7 @@
 #include "JoinPlan.hpp"                     // okay::joinplan::Candidate (MpJoinProjects)
 #include "okay/Platform/Messages.hpp"      // okay::Messages (chat helpers)
 #include "okay/Platform/Friends.hpp"       // okay::Friend (the friends list)
+#include "okay/Platform/Workshop.hpp"      // okay::kWorkshopKinds (the Marketplace's kinds)
 #include "ProfileColours.hpp"                // okay::profilecolours (kAccentPresets)
 #include <algorithm>
 #include <cmath>
@@ -110,20 +111,24 @@ void MpLaunch(const okay::JoinLink& in);       // start the game to join a serve
 // Updates and versions (main.cpp).
 void GetNews(std::string& ver, std::string& lines);   // the latest release notes fetched by the update check
 int CompareVersions(const std::string& a, const std::string& b);   // <0, 0, >0 like strcmp
-// Marketplace listing types (workshop_items.kind).
+// Marketplace listing types (workshop_items.kind): the words are okay::kWorkshopKinds (Workshop.hpp, shared with the phone
+// app); the launcher adds a colour to each.
 struct MktKind { const char* key; const char* label; const char* plural; const char* desc; ImVec4 color; };
+#define OKAY_MKT_KIND(i, c) {okay::kWorkshopKinds[i].key, okay::kWorkshopKinds[i].label, okay::kWorkshopKinds[i].plural, okay::kWorkshopKinds[i].desc, c}
 // theme-allow-begin: the listing type colours (filled tiles and chips, with white text)
 static const MktKind kMktKinds[] = {
-    {"game",     "Full game",   "Games",       "A finished, playable game (File > Build Game).",   ImVec4(0.26f, 0.55f, 0.85f, 1)},
-    {"template", "Template",    "Templates",   "A starter project others build on.",               ImVec4(0.58f, 0.45f, 0.82f, 1)},
-    {"model",    "3D model",    "3D models",   "Meshes and characters (.obj, .gltf, .fbx ...).",   ImVec4(0.90f, 0.55f, 0.25f, 1)},
-    {"texture",  "Texture",     "Textures",    "Materials, PBR sets, skyboxes.",                   ImVec4(0.30f, 0.70f, 0.55f, 1)},
-    {"sprite",   "2D art",      "2D art",      "Sprites, tilesets, UI packs.",                     ImVec4(0.92f, 0.42f, 0.62f, 1)},
-    {"audio",    "Audio",       "Audio",       "Music, sound effects, voice.",                     ImVec4(0.95f, 0.75f, 0.25f, 1)},
-    {"script",   "Script",      "Scripts",     "OkayScript code, behaviours, visual graphs.",      ImVec4(0.35f, 0.80f, 0.85f, 1)},
-    {"tool",     "Tool",        "Tools",       "Editor tools, plugins and utilities.",             ImVec4(0.60f, 0.65f, 0.72f, 1)},
-    {"scene",    "Scene",       "Scenes",      "A single scene or level.",                         ImVec4(0.30f, 0.62f, 0.40f, 1)},
+    OKAY_MKT_KIND(0, ImVec4(0.26f, 0.55f, 0.85f, 1)),   // game
+    OKAY_MKT_KIND(1, ImVec4(0.58f, 0.45f, 0.82f, 1)),   // template
+    OKAY_MKT_KIND(2, ImVec4(0.90f, 0.55f, 0.25f, 1)),   // model
+    OKAY_MKT_KIND(3, ImVec4(0.30f, 0.70f, 0.55f, 1)),   // texture
+    OKAY_MKT_KIND(4, ImVec4(0.92f, 0.42f, 0.62f, 1)),   // sprite
+    OKAY_MKT_KIND(5, ImVec4(0.95f, 0.75f, 0.25f, 1)),   // audio
+    OKAY_MKT_KIND(6, ImVec4(0.35f, 0.80f, 0.85f, 1)),   // script
+    OKAY_MKT_KIND(7, ImVec4(0.60f, 0.65f, 0.72f, 1)),   // tool
+    OKAY_MKT_KIND(8, ImVec4(0.30f, 0.62f, 0.40f, 1)),   // scene
 };
+#undef OKAY_MKT_KIND
+static_assert(sizeof(kMktKinds) / sizeof(kMktKinds[0]) == (std::size_t)okay::kWorkshopKindN, "one colour per Workshop kind");
 // theme-allow-end
 static const int kMktKindN = (int)(sizeof(kMktKinds) / sizeof(kMktKinds[0]));
 int MktKindIndex(const std::string& k);       // the kMktKinds row of a kind key (unknown -> game)

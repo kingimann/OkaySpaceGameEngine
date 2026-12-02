@@ -1663,6 +1663,152 @@ void TestDrawing(const fs::path& tmp) {
     CHECK(okay_ui_write_app_icon_png(png.c_str(), 390, 844, 0) == OKAY_OK);
 }
 
+// ---- the Marketplace and the Community showcase, against a fake server -----------------------------------------------
+struct MarketServer {
+    SocialServer social;   // sign-in, blocks, friends and reports answer as in TestSocial
+    std::string lastPatch, lastReview, lastListing, lastReport;
+    int fileGets = 0;
+    bool reviewed = false;
+};
+std::string Listing(long id, const char* title, const char* author, const char* authorId, const char* kind, long downloads,
+                    const char* created, const char* status, bool featured, const std::string& file, const char* extra = "") {
+    return "{\"id\":" + std::to_string(id) + ",\"author\":\"" + authorId + "\",\"author_name\":\"" + author + "\",\"title\":\"" + title +
+           "\",\"description\":\"About " + title + "\",\"kind\":\"" + kind + "\",\"storage_path\":\"" + file + "\",\"downloads\":" +
+           std::to_string(downloads) + ",\"created_at\":\"" + created + "\",\"status\":\"" + status + "\",\"review_note\":\"\",\"reviews_locked\":false,\"featured\":" +
+           (featured ? "true" : "false") + extra + "}";
+}
+void MarketAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    MarketServer& s = *static_cast<MarketServer*>(user);
+    const std::string m = method, u = url, b = body ? body : "";
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    auto has = [&](const std::string& x) { return u.find(x) != std::string::npos; };
+    const std::string bucket = "https://fake.supabase.test/storage/v1/object/public/workshop/";
+    if (has("/rest/v1/workshop_items")) {
+        if (m == "PATCH") { s.lastPatch = u + " " + b; return say(204, ""); }
+        if (m == "POST") { s.lastListing = b; return say(201, ""); }
+        if (m == "DELETE") return say(204, "");
+        if (has("select=status&limit=1")) return say(200, "[{\"status\":\"approved\"}]");
+        return say(200, "[" + Listing(1, "Neon Drift", "sam", kSam, "game", 4210, "2026-11-20T10:00:00Z", "approved", true, bucket + "sam/neon.zip",
+                                      ",\"platforms\":[\"windows\"],\"package_kind\":\"windows_exe\"") + "," +
+                        Listing(2, "Space Props", "lee", kLee, "model", 980, "2026-11-28T10:00:00Z", "approved", false, bucket + "lee/props.zip") + "," +
+                        Listing(3, "Orbit Hopper", "sam", kSam, "game", 3480, "2026-11-29T10:00:00Z", "approved", false, bucket + "sam/orbit.okaygame",
+                                ",\"platforms\":[\"windows\",\"android\",\"ios\",\"web\"],\"package_kind\":\"data\"") + "," +
+                        Listing(4, "Coin Hack", "troll", kTroll, "script", 9999, "2026-11-30T09:00:00Z", "approved", false, bucket + "troll/x.zip") + "," +
+                        Listing(5, "My first game", "maya", kMe, "game", 0, "2026-11-30T10:00:00Z", "pending", false, bucket + "maya/first.zip") + "," +
+                        Listing(6, "Secret pack", "lee", kLee, "texture", 5, "2026-11-30T11:00:00Z", "pending", false, bucket + "lee/s.zip") + "," +
+                        Listing(7, "Jump Script", "lee", kLee, "script", 300, "2026-11-25T10:00:00Z", "approved", false, bucket + "lee/jump.zip") + "]");
+    }
+    if (has("/rest/v1/workshop_reviews")) {
+        if (has("select=item_id,rating")) return say(200, "[{\"item_id\":1,\"rating\":4},{\"item_id\":1,\"rating\":5},{\"item_id\":2,\"rating\":5},{\"item_id\":3,\"rating\":3}]");
+        if (m == "POST") { s.lastReview = b; s.reviewed = true; return say(201, ""); }
+        if (m == "DELETE") { s.reviewed = false; return say(204, ""); }
+        std::string o = "[{\"reviewer_name\":\"sam\",\"rating\":5,\"body\":\"Great\",\"created_at\":\"2026-11-29T10:00:00Z\"},"
+                        "{\"reviewer_name\":\"troll\",\"rating\":1,\"body\":\"bad\",\"created_at\":\"2026-11-29T11:00:00Z\"}";
+        if (s.reviewed) o += ",{\"reviewer_name\":\"maya\",\"rating\":4,\"body\":\"Fun\",\"created_at\":\"2026-11-30T11:00:00Z\"}";
+        return say(200, o + "]");
+    }
+    if (has("/storage/v1/object/public/workshop/")) { ++s.fileGets; return say(200, std::string("PK\x03\x04 fake zip", 14)); }
+    if (has("/rest/v1/profiles_visible")) {   // the friends list's names (Following)
+        if (has(kMe)) return say(200, std::string("[{\"id\":\"") + kMe + "\",\"username\":\"maya\",\"display_name\":\"Maya\"}]");
+        if (has(kSam)) return say(200, std::string("[{\"id\":\"") + kSam + "\",\"username\":\"sam\",\"display_name\":\"Sam Rivers\"}]");
+        return say(200, "[]");
+    }
+    if (has("/rest/v1/reports")) { s.lastReport = b; return say(201, ""); }
+    SocialAnswer(&s.social, method, url, headers, body, reply);
+}
+
+void TestMarketplace(const fs::path& tmp) {
+    RUN_SUITE("account: the Marketplace, the Community showcase, Get, Saved and reviews (fake server)");
+    const fs::path data = tmp / "market", config = data / "config";
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    Write(data / "launcher.cfg", "theme=2\nwish=2\n");
+    okay_account* a = okay_account_open(data.string().c_str(), config.string().c_str());
+    CHECK(a != nullptr);
+    if (!a) return;
+    MarketServer srv;
+    CHECK(okay_account_set_http(a, &MarketAnswer, &srv) == OKAY_OK);
+    CHECK(okay_market_kind_count() == 9 && std::string(okay_market_kind_key(2)) == "model" && std::string(okay_market_kind_plural(2)) == "3D models");
+    CHECK(std::string(okay_market_kind_label(0)) == "Full game" && std::string(okay_market_kind_key(99)).empty());
+    CHECK(okay_account_market_refresh(a) == OKAY_ERR_REFUSED && okay_account_market_loaded(a) == 0);   // signed out
+    CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+    CHECK(okay_account_market_refresh(a) == OKAY_OK && okay_account_market_loaded(a) == 1);
+
+    // Browse: the blocked seller's listing and someone else's in review are left out; mine in review shows (to me).
+    CHECK(okay_account_market_query(a, 0, -1, 0.0f, nullptr, 0) == 5);
+    okay_market_item_info it{};
+    CHECK(okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 1 && it.featured == 1 && std::string(it.kind) == "game");
+    CHECK(it.rating_count == 2 && it.rating > 4.49f && it.rating < 4.51f && std::string(it.file_name) == "neon.zip");
+    CHECK(std::string(it.author_id) == kSam && it.mine == 0 && it.can_get == 1);   // a computer gets everything with a file
+    CHECK(okay_account_market_item(a, 5, &it) == OKAY_ERR_ARGUMENT);
+    // Popular, top rated, a category, a rating floor, a search
+    CHECK(okay_account_market_query(a, 0, -1, 0.0f, "", 1) == 5 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 1);
+    CHECK(okay_account_market_item(a, 1, &it) == OKAY_OK && it.id == 3);
+    CHECK(okay_account_market_query(a, 0, -1, 0.0f, "", 2) == 5 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 2);
+    CHECK(okay_account_market_query(a, 0, 0, 0.0f, "", 0) == 3);    // games: 1, 3 and mine
+    CHECK(okay_account_market_query(a, 0, -1, 4.0f, "", 0) == 2);   // Neon Drift and Space Props
+    CHECK(okay_account_market_query(a, 0, -1, 0.0f, "ORBIT", 0) == 1 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 3);
+    CHECK(okay_account_market_query(a, 0, -1, 0.0f, "lee", 0) == 2);   // the seller's name is searched too
+    CHECK(okay_account_market_kind_total(a, -1) == 5 && okay_account_market_kind_total(a, 6) == 1);
+    // Your listings (mine, in review, with its state) and Saved (launcher.cfg's wish= lines)
+    CHECK(okay_account_market_query(a, 1, -1, 0.0f, "", 0) == 1 && okay_account_market_item(a, 0, &it) == OKAY_OK);
+    CHECK(it.id == 5 && it.mine == 1 && std::string(it.status) == "pending");
+    CHECK(okay_account_market_query(a, 2, -1, 0.0f, "", 0) == 1 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 2 && it.saved == 1);
+    CHECK(okay_account_market_save(a, 3, 1) == OKAY_OK && okay_account_market_save(a, 2, 0) == OKAY_OK);
+    CHECK(okay_account_market_query(a, 2, -1, 0.0f, "", 0) == 1 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 3);
+    const std::string cfg = Read(data / "launcher.cfg");
+    CHECK(cfg.find("theme=2\n") == 0 && cfg.find("wish=3\n") != std::string::npos && cfg.find("wish=2") == std::string::npos);
+    CHECK(okay_account_market_find(a, 4, &it) == OKAY_ERR_NOT_FOUND && okay_account_market_find(a, 6, &it) == OKAY_ERR_NOT_FOUND);
+
+    // Get on a phone: a game made for computers and an iPhone script are refused in words; a phone game and a model download.
+    CHECK(okay_account_market_set_platform(a, "ios") == OKAY_OK && okay_account_market_set_platform(a, "toaster") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_market_find(a, 1, &it) == OKAY_OK && it.can_get == 0 && std::string(it.get_note).find("computer") != std::string::npos);
+    CHECK(okay_account_market_find(a, 7, &it) == OKAY_OK && it.can_get == 0);
+    const int gets = srv.fileGets;
+    CHECK(okay_account_market_get(a, 1) == OKAY_ERR_REFUSED && srv.fileGets == gets);
+    CHECK(okay_account_market_get(a, 3) == OKAY_OK && srv.fileGets == gets + 1);
+    CHECK(fs::exists(data / "downloads" / "orbit.okaygame") && std::string(okay_account_market_got_path(a)).find("orbit.okaygame") != std::string::npos);
+    CHECK(Read(data / "downloads" / "orbit.okaygame.okayasset").find("id=3\n") != std::string::npos);
+    CHECK(srv.lastPatch.find("id=eq.3") != std::string::npos && srv.lastPatch.find("\"downloads\":3481") != std::string::npos);
+    CHECK(okay_account_market_find(a, 3, &it) == OKAY_OK && it.got == 1);
+    CHECK(okay_account_market_set_platform(a, "android") == OKAY_OK && okay_account_market_find(a, 7, &it) == OKAY_OK && it.can_get == 1);
+    CHECK(okay_account_market_set_platform(a, nullptr) == OKAY_OK);
+
+    // The Community showcase: Featured (featured, then rated), New, Popular, Following (friends: sam), Your creations.
+    CHECK(okay_account_market_showcase(a, 0) == 4 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 1);
+    CHECK(okay_account_market_item(a, 1, &it) == OKAY_OK && it.id == 2);
+    CHECK(okay_account_market_showcase(a, 1) == 4 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 3);
+    CHECK(okay_account_market_showcase(a, 3) == 2);
+    CHECK(okay_account_market_showcase(a, 4) == 1 && okay_account_market_item(a, 0, &it) == OKAY_OK && it.id == 5);
+    CHECK(okay_account_market_by(a, kSam, "sam") == 2 && okay_account_market_by(a, kTroll, "troll") == 0);
+    CHECK(okay_account_market_creators(a, 5) == 2);
+    okay_creator_info cr{};
+    CHECK(okay_account_market_creator(a, 0, &cr) == OKAY_OK && std::string(cr.name) == "sam" && cr.creations == 2 && cr.downloads == 7690);
+
+    // Reviews: the blocked person's is left out; mine is written, then deleted.
+    CHECK(okay_account_market_reviews_refresh(a, 1) == OKAY_OK && okay_account_market_review_count(a) == 1);
+    okay_market_review_info rv{};
+    CHECK(okay_account_market_review(a, 0, &rv) == OKAY_OK && std::string(rv.reviewer) == "sam" && rv.rating == 5 && rv.mine == 0);
+    CHECK(okay_account_market_review_send(a, 1, 9, "x") == OKAY_ERR);
+    CHECK(okay_account_market_review_send(a, 1, 4, "Fun") == OKAY_OK && srv.lastReview.find("\"rating\":4") != std::string::npos);
+    CHECK(okay_account_market_review_count(a) == 2 && okay_account_market_review(a, 1, &rv) == OKAY_OK && rv.mine == 1);
+    CHECK(okay_account_market_review_delete(a, 1) == OKAY_OK && okay_account_market_review_count(a) == 1);
+
+    // Report a listing; take down my own (not someone else's).
+    CHECK(okay_account_report(a, "market_item", "2", "spam", "") == OKAY_OK);
+    CHECK(srv.social.lastReport.find("market_item") != std::string::npos || srv.lastReport.find("market_item") != std::string::npos);
+    CHECK(okay_account_market_remove(a, 2) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_market_remove(a, 5) == OKAY_OK && okay_account_market_query(a, 1, -1, 0.0f, "", 0) == 0);
+    // Publishing needs a real file and a known kind before anything is sent.
+    const int calls = srv.social.nextId;
+    CHECK(okay_account_market_publish(a, "Pack", "", "nonsense", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_market_publish(a, "Pack", "", "model", (data / "nothing.zip").string().c_str()) == OKAY_ERR_ARGUMENT);
+    CHECK(srv.social.nextId == calls && srv.lastListing.empty());
+
+    CHECK(okay_account_market_item(nullptr, 0, &it) == OKAY_ERR_ARGUMENT && okay_account_market_query(nullptr, 0, -1, 0, "", 0) == OKAY_ERR_ARGUMENT);
+    okay_account_close(a);
+}
+
 }  // namespace
 
 int main() {
@@ -1688,6 +1834,7 @@ int main() {
     TestSocial(tmp);
     TestChatMore(tmp);
     TestProfileSettings(tmp);
+    TestMarketplace(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

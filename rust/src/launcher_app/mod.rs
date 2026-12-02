@@ -18,11 +18,13 @@ mod chat;
 pub mod chattext;
 mod chrome;
 mod community;
+mod community_hub;
 pub mod editor;
 pub mod forms;
 pub mod gesture;
 pub mod kit;
 mod login;
+mod marketplace;
 pub mod motion;
 pub mod nav;
 mod pages;
@@ -75,6 +77,9 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "appearance" => (Section::Profile, Some(Page::Appearance)),
         "storage" => (Section::Profile, Some(Page::Storage)),
         "licences" => (Section::Profile, Some(Page::Notices)),
+        "marketplace" | "market" => (Section::Games, Some(Page::Marketplace)),
+        "item" | "listing" => (Section::Games, Some(Page::MarketItem)),
+        "community" => (Section::Home, Some(Page::Community)),
         _ => return None,
     })
 }
@@ -124,7 +129,8 @@ pub fn usage() -> &'static str {
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
      \x20      signin, person (your own, as others see it), achievements, security, privacy, alerts, appearance,\n\
-     \x20      storage, licences, saved, newscene, add, newchat (a sheet over its page).\n\
+     \x20      storage, licences, saved, marketplace, item (the first listing), community,\n\
+     \x20      newscene, add, newchat (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --person USERNAME  --frame-time MS  --go PAGE  --shots N,N,...\n\
      \x20      --chat menu|reply|options|search|photo|groupoptions|groupmenu|people|select|forward|info|groupinfo (with --page chat)\n\
      \x20      --drag X0,Y0,X1,Y1,FIRST,LAST (a finger dragged over those frames; --drag-hold keeps it down)  --scroll POINTS\n\
@@ -331,6 +337,8 @@ pub struct App {
     chats: Chats,
     forums: Forums,
     servers: Servers,
+    /// The Marketplace and the Community showcase (marketplace.rs, community_hub.rs).
+    market: marketplace::Market,
     /// The Options sheet's choices (a message, a post, a server or a person tapped) and what they are about.
     actions: Vec<Act>,
     actions_about: String,
@@ -436,6 +444,7 @@ impl App {
             chats: Chats::default(),
             forums: Forums::default(),
             servers: Servers::default(),
+            market: marketplace::Market::default(),
             actions: Vec::new(),
             actions_about: String::new(),
             report: None,
@@ -561,6 +570,8 @@ impl App {
                 }
             }
             Page::Servers => self.servers.fresh = false,
+            Page::Marketplace | Page::Community => self.market.fresh = false,
+            Page::MarketItem => self.market.reviews_for = -1,
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,

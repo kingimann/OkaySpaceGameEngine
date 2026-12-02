@@ -188,7 +188,7 @@ impl Dest {
             Dest::Page(Page::Forums) => &["posts", "community", "discuss"],
             Dest::Page(Page::Servers) => &["multiplayer", "join", "online"],
             Dest::Page(Page::Notifications) => &["alerts", "bell"],
-            Dest::Page(Page::Settings) => &["options", "preferences", "reduce motion", "delete account"],
+            Dest::Page(Page::Settings) => &["options", "preferences", "appearance", "delete account"],
             Dest::Page(Page::About) => &["version", "help", "data folder"],
             Dest::Page(_) => &[],
         }
@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(names("chat"), ["Messages"]); // another word for it
         assert_eq!(names("library"), ["Games"]);
         assert_eq!(names("pro"), ["Projects", "Profile"]); // names first, in the menu's order
-        assert_eq!(names("reduce motion"), ["Settings"]);
+        assert_eq!(names("delete account"), ["Settings"]);
         assert!(names("zzz").is_empty());
         assert_eq!(names("s")[..2], ["Servers", "Settings"]); // names before other words ("sign in" is Profile's)
         assert!(names("s").contains(&"Profile"));

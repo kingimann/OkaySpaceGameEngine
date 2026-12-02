@@ -111,7 +111,7 @@ impl Look {
 
 /// How things move, in one place (seconds unless said). Motions the app starts ease out (fast, then settling); anything a
 /// finger lets go of springs ([`super::motion::Spring`], critically damped: it never bounces back and forth); nothing moves at
-/// an even speed. With Reduce motion on (Settings) slides become short fades and the rest happens at once.
+/// an even speed. With Reduce motion on (the person's appearance) slides become short fades and the rest happens at once.
 pub mod motion {
     /// A page pushed in from the right, or popped back out.
     pub const PUSH: f64 = 0.32;

@@ -47,8 +47,6 @@ pub struct Row {
     pub selected: bool,
     /// A dense list (the Editor's objects): 44 points high, a smaller tile.
     pub compact: bool,
-    /// An on/off switch at the right edge (tapping the row flips it).
-    pub toggle: Option<bool>,
 }
 
 impl Row {
@@ -83,10 +81,6 @@ impl Row {
     }
     pub fn avatar(mut self, name: impl Into<String>, online: Option<bool>) -> Row {
         self.avatar = Some((name.into(), online));
-        self
-    }
-    pub fn toggle(mut self, on: bool) -> Row {
-        self.toggle = Some(on);
         self
     }
     pub fn thumb(mut self, art: impl Into<String>) -> Row {
@@ -458,16 +452,8 @@ impl Kit {
             f.cover(art, &r.title, tx, cy - 21.0, 42.0, 42.0, 10.0);
             tx += 42.0 + space::M;
         }
-        // The right side: a switch, chevron, badge, value.
+        // The right side: chevron, badge, value.
         let mut right = x + w - space::L;
-        if let Some(on) = r.toggle {
-            let (sw, sh) = (51.0, 31.0);
-            let sx = right - sw;
-            f.fill_rect(sx, cy - sh * 0.5, sw, sh, if on { l.success } else { l.fill_pressed }, radius::PILL);
-            let knob = if on { sx + sw - sh * 0.5 } else { sx + sh * 0.5 };
-            f.fill_circle(knob, cy, sh * 0.5 - 2.0, Rgba::rgb(255, 255, 255));
-            right -= sw + space::S;
-        }
         if r.chevron {
             f.icon(Icon::ChevronRight, right - 6.0, cy, 14.0, l.faint);
             right -= 20.0;

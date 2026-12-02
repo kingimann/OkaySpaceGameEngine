@@ -1013,10 +1013,6 @@ impl App {
         if let Some(i) = k.group(f, "##appsettings", &rows) {
             self.open(pages[i]);
         }
-        let motion = Row::new("Reduce motion").icon(Icon::Sparkle, GREY).sub("Pages fade instead of sliding").toggle(self.reduce_motion);
-        if k.group(f, "##motion", &[motion]).is_some() {
-            self.set_reduce_motion(!self.reduce_motion);
-        }
     }
 
     fn device_page(&mut self, f: &mut Frame) {

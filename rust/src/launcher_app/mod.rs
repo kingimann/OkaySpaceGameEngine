@@ -314,7 +314,9 @@ pub struct App {
     was_down: bool,
     /// What moves on a phone: the two pages of a slide, the fingers' drags, each page's scroll position (chrome.rs).
     stage: chrome::Stage,
-    /// Settings > Reduce motion (kept in launcher.cfg): slides become short fades, the rest happens at once.
+    /// Reduce motion (the person's appearance, OkayUI's `reduceMotion`, the one switch the launcher and the editor share):
+    /// slides become short fades, the rest happens at once. Read from `crate::appearance()` each frame once that call is in
+    /// (branch `claude/app-profile`); until then it stays off.
     reduce_motion: bool,
     /// The side menu's search box.
     menu_search: TextBox,
@@ -361,9 +363,6 @@ pub struct App {
 
 /// The launcher.cfg key that keeps where the app was left (nav::Nav::place).
 const PLACE_KEY: &str = "app_place";
-
-/// The launcher.cfg key that keeps Settings > Reduce motion ("1" on).
-const REDUCE_MOTION_KEY: &str = "app_reduce_motion";
 
 /// The side margin on a phone (the content never touches the screen's edge).
 const MARGIN: f32 = 16.0;
@@ -439,12 +438,6 @@ impl App {
 
     fn signed_in(&self) -> bool {
         self.account.as_ref().is_some_and(|a| a.signed_in())
-    }
-
-    /// Settings > Reduce motion flipped: kept for the next run.
-    fn set_reduce_motion(&mut self, on: bool) {
-        self.reduce_motion = on;
-        let _ = self.launcher.set_setting(REDUCE_MOTION_KEY, if on { "1" } else { "0" });
     }
 
     /// Go to a section, on the page it was left on (and leave what the last page said behind): a short fade between sections.
@@ -671,9 +664,7 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     // no keyboard at the start (the inset is OkayUI's, kept between windows of one process), or the one --keyboard tries
     ui.set_keyboard_inset(args.keyboard.unwrap_or(0.0));
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
-    let reduce = launcher.setting(REDUCE_MOTION_KEY).unwrap_or_default() == "1";
     let mut app = App::new(launcher, account);
-    app.reduce_motion = reduce;
     app.drag_script = args.drag;
     app.stage.forced_scroll = args.scroll;
     app.frame_time = args.frame_time;

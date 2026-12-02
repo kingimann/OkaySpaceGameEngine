@@ -6,6 +6,8 @@
 // (`okayscript build --map`) lists everything the executable was made from, one "kind name module" line each; every
 // module must be the program's own module, one it imports ("module NAME" lines), the prelude std.core, or OkayCodegen's start code.
 // Written from the System V ELF gABI (ELF header, program header table, segment types). Our own code.
+#include "reader_util.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -17,17 +19,6 @@
 #include <vector>
 
 namespace {
-
-std::uint64_t le(const std::vector<unsigned char>& b, std::size_t at, int n) {
-    std::uint64_t v = 0;
-    for (int i = n - 1; i >= 0; --i) v = (v << 8) | b[at + static_cast<std::size_t>(i)];
-    return v;
-}
-
-int fail(const std::string& why) {
-    std::fprintf(stderr, "%s\n", why.c_str());
-    return 1;
-}
 
 }  // namespace
 

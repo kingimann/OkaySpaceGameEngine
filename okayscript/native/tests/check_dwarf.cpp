@@ -13,6 +13,8 @@
 // Prints one line "ok: N rows" or a reason on standard error; exit code 1 on a failure.
 // Written from the DWARF Debugging Information Format, version 5, sections 6.2 and 7.22 (the line number program header and
 // opcodes), 7.6 (LEB128), and the System V ELF gABI (section headers). Our own code; it shares nothing with the writer.
+#include "reader_util.hpp"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -26,17 +28,6 @@
 namespace {
 
 using Bytes = std::vector<unsigned char>;
-
-std::uint64_t le(const Bytes& b, std::size_t at, int n) {
-    std::uint64_t v = 0;
-    for (int i = n - 1; i >= 0; --i) v = (v << 8) | b[at + static_cast<std::size_t>(i)];
-    return v;
-}
-
-int fail(const std::string& why) {
-    std::fprintf(stderr, "%s\n", why.c_str());
-    return 1;
-}
 
 struct Cursor {
     const Bytes& b;

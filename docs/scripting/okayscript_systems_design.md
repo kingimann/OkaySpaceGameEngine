@@ -824,7 +824,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | 0 | Inspection and design | This note | Note reviewed; feature map row; `branch_lint`, `gen_feature_map --validate` clean |
 | 1 | **OkayCodegen extracted** | `tools/okaycodegen/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src`  **Done 2026-12-02** (section 14): every okay-cc suite as before (cppdiff's 2 known failures, no new one); 1,112 object, executable and link SHA-256 values identical; `dup_lint` clean. |
 | 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayCodegen | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged  **Done 2026-12-02** (section 15): 42 programs and 25 bad programs pass (also without the optimizer and under ASan/UBSan); every executable is a static ELF with no interpreter, no dynamic section and only our own code in its map; the 9 `okayscript_lang_*` programs and the 40 CLI cases unchanged. Code in `okayscript/native/` and `okayscript/std/core.okay`, outside `okayscript/src` until #1517 merges (15.2). |
-| 3 (3a done, section 16; 3b open) | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
+| 3 (3a done, section 16; 3b done, section 19) | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
 | 4 | Generics, interfaces, enums | generic functions and structs (monomorphized), interfaces with static and dynamic dispatch, `extend`, enums with data, `match` with coverage check, `T?` with `??`/`?.`/`is` | 40 programs, including one generic used with 5 types; 20 bad programs (missing case, unmet constraint, wrong dispatch) with exact diagnostics |
 | 5 | Ownership and the heap | moves and use-after-move errors, `own`/`ref` parameters, exclusive change, `foreach` borrow, `Cleanup`, `Box<T>`, allocator through `extern "C"` to okay-cc's `alloc.c`, `List<T>`, `Map<K, V>`, `String` in `std` | 40 programs end with zero live blocks (debug allocator report); 30 bad programs, one per safety rule (escape, double borrow, use after move...), rejected with the right code |
 | 6 | Errors | `throws`, `throw`, `try` expression, `try`/`catch` blocks, `catch` default; two-result calls in the IR | 25 programs including errors passed up 5 calls with `Cleanup` on every level (zero live blocks); unhandled-error programs rejected |
@@ -1058,7 +1058,8 @@ changed none of `okayscript/src`, `okayscript/include` or `okayscript/cli` and p
   most negative `i64` divided by -1, ends the process with SIGFPE and no message, and a shift count of the width or
   more uses the CPU's count (taken mod 64).
 - **Refused with the stage that brings them** (OS2011; `for`, `foreach`, `break`, `continue`, `switch`, `const`,
-  globals and arrays came in stage 3a, section 16): floats, `char`, arrays, imports of files or other modules, methods, generics, enums, `match`, `ref`/`own`,
+  globals and arrays came in stage 3a, section 16; floats, `char`, `str` methods and imports of other files came in
+  stage 3b, section 19): methods, generics, enums, `match`, `ref`/`own`,
   `String`, `throws`, `class`, `extern`.
 
 Three of the test programs:
@@ -1182,8 +1183,8 @@ note. Everything else is our own code. OkayScript's lexer is called, not copied.
 
 ## 16. Stage 3a report (2026-12-02): control flow, arrays, panics
 
-Stage 3 was split: 3a is this section; 3b (floats, `char`, `str` methods, multi-file modules and `import`) is not
-started and is still refused with OS2011. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not changed.
+Stage 3 was split: 3a is this section; 3b (floats, `char`, `str` methods, multi-file modules and `import`) is
+section 19. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not changed.
 
 ### 16.1 What works
 - **Loops:** `for (init; cond; step)` with every part optional (`for (;;)`), `break`, `continue`. `break` leaves the
@@ -1241,8 +1242,8 @@ interfaces, this note's language rules (sections 1 to 3), and general compiler i
 checks). No code from other compilers. **IP:** none found.
 
 ### 16.6 Unverified and not done
-Unverified: Windows, CMake/CI, panics on any machine but this Linux x86-64 one. Not done: the multi-frame trace and
-DWARF, a jump table for `switch`, floats, `char`, `str` methods, `import` (3b), `do`-`while`, slices in structs or as
+Unverified: Windows, CMake/CI, panics on any machine but this Linux x86-64 one. Not done: a jump table for `switch`,
+`do`-`while`, slices in structs or as
 results (stage 5).
 
 ## 17. Windows x64 (stage 8 part A) report (2026-12-02)
@@ -1322,3 +1323,59 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   (bitmask) immediates; `__okay_cpuid` and `__okay_xgetbv` are refused (x86 only); Apple and Windows ARM64 variants.
 - **Written from:** the Arm Architecture Reference Manual for A-profile (A64 encodings), AAPCS64, ELF for the Arm
   64-bit Architecture, the Linux arm64 system call numbers (exit 93, write 64, rt_sigreturn 139). IP: none found.
+---
+
+## 19. Stage 3b report (2026-12-02): every frame, DWARF lines, floats, `char`, `str`, imports
+
+Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive changes only (`ir`, `x64`, `obj`).
+
+### 17.1 What works
+- **Panics show every frame.** `panic: message`, then `  at function (file:line:col)` for each caller, innermost
+  first, at most 20, then `  ... N more frames`; exit 70. The panic routine walks the frame pointers and looks each
+  return address up in a trace table the linker writes into the program (little-endian: the `_start` address, `OKTR`,
+  a version, counts, then functions `{start,end,name}`, line rows `{address,file,line,col}` and file names). The names
+  are the program's own; the table is read by our own checker too.
+- **DWARF 5 `.debug_line`** (section 6.2 of the DWARF 5 standard) is written into every executable. Our own reader
+  `tests/check_dwarf.cpp` decodes it and compares it with the trace table and with the source rows the compiler
+  reports (`.rows`), for every test program. No other program (gdb, objdump, readelf) was run.
+- **`f32` and `f64`:** literals (`1.5`, `2e3`; the type comes from the context, default `f64`), `+ - * /`, unary `-`,
+  comparisons, `as` to and from integers and between the two floats. An integer becomes a float only with `as`; an
+  `f32` widens to `f64` by itself. Float to integer truncates toward zero, saturates, and gives 0 for NaN. Division by
+  zero gives infinity or NaN and does not panic. SSE2 scalar instructions; System V passes floats in xmm0..7.
+  Printing is the shortest text that reads back to the same value (Burger and Dybvig 1996, on small bignums written in
+  `std.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
+- **`char`:** a 32-bit Unicode scalar value. `'a'`, `'\n'`, `'\u{1F600}'`, and multi-byte literals. `u32 as char` is
+  checked (a surrogate or a value above 0x10FFFF panics with `invalid character value`; a constant is refused with
+  OS2003); `u8 as char` and `char as u32` always work; other `char` conversions are OS2016. `print` writes UTF-8.
+- **`str`:** `s.length` (bytes), `s[i]` (a `u8`, bounds checked), `s[a..b]` (bounds checked and must not cut a
+  character: panic `string slice not on a character boundary`), `==`, `!=`, `startsWith`, `endsWith`, `find` (byte
+  index or -1), and `foreach (char c in s)` with UTF-8 decoding (RFC 3629; the loop index is the byte offset).
+- **Imports.** `import lib` reads `lib.okay` beside the importing file (then beside the main file, then the standard
+  library embedded in the compiler: `std.x` is `okayscript/std/x.okay`); `import a.b as c`; a name is used as `lib.name`
+  for functions, structs (types and `lib.Point { ... }` literals), constants and variables, also in array sizes and
+  `case` labels. Only `public` names can be used from another file. A file's `module` line must equal the name it is
+  imported by. A file imported twice is read once; every file becomes one executable, and the map file gets a
+  `module NAME` line for each imported file.
+
+### 17.2 New error codes
+OS2027 module not found (names the file looked for), OS2028 import cycle (the chain, reported in the file that
+closes it, at the import line), OS2029 module name does not match the import, OS2030 name is private to its module.
+A second import with the same alias is OS2004. Three old messages changed wording because `char` and `str` join the
+list of allowed types: `switch_on_bool`, `foreach_over_integer`, `index_not_an_array`.
+
+### 17.3 Tests
+`bash okayscript/native/build.sh --test`: 104 run programs (73 old, 31 new), 26 panic programs (18 old, 8 new), 81 bad
+programs (50 old, 31 new; the float and string "not yet" ones were replaced). Before the work, with the stage 3a
+compiler, the new test set gave 0 of 104 run, 0 of 26 panic and 52 of 81 bad. The run also passes with `--no-opt`.
+`bash tools/okaycodegen/build.sh --test` is green.
+
+### 17.4 Written from, and IP
+Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), our own code.
+UTF-8: RFC 3629. Line table: DWARF 5 section 6.2. SSE2 encodings: Intel SDM (instruction set reference). No code,
+tables or tests were taken from another project. IP conflicts: none found.
+
+### 17.5 Unverified and not done
+Unverified: Windows, CMake/CI, any machine but this Linux x86-64 one, and the DWARF section with any debugger (only our
+own reader checked it). The shared lexer was not changed, so literals are re-read from the source text inside the
+native parser (`FixLiterals`). Not done: floats in `switch`, `str` concatenation and `String` (stage 5), DWARF types and
+variables (stage 12), package folders and search paths beyond the three places above, `import` of a name list.

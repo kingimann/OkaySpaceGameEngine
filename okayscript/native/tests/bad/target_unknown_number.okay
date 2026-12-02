@@ -1,0 +1,9 @@
+module winnum
+import std.arch.linux_x64 as sys
+
+// A number std.arch.linux_x64 does not name (39 + 1 is not one): windows-x64 cannot turn it into a kernel32 call.
+void main() {
+    unsafe {
+        sys.Syscall0(sys.GETPID + 1)
+    }
+}

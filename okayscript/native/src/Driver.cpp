@@ -1,10 +1,14 @@
-// The `okayscript` command with the native compiler (design note 6.6 and 10):
-//   okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]
-//   okayscript check <file.okay>
+// The `okayscript` command with the native compiler (design note 6.6, 10 and 20):
+//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--no-opt] [--release]
+//   okayscript check <file.okay> [--target <t>]
 //   okayscript run <file.okay> [args...]
 // Anything else goes to the VM command line (okayscript/cli/main.cpp, unchanged), so `okayscript file.okay` runs a
-// script exactly as before. A module file (first line `module name`) becomes a static x86-64 Linux executable made by
-// OkayCodegen; nothing from a C library or the engine is in it.
+// script exactly as before. A module file (first line `module name`) becomes an executable made by OkayCodegen for the
+// target (Target.hpp): a static x86-64 Linux ELF (linux-x64, the default), a static AArch64 Linux ELF (linux-arm64) or
+// a Windows x64 console program (windows-x64, a PE .exe importing only kernel32.dll); nothing from a C library or the
+// engine is in it. `--windows-stand-ins` (for the tests, with --target windows-x64) writes the Windows program's code as
+// a Linux ELF in which each kernel32 function is a stand-in (OkayCodegen x64/windows_pe.hpp, standInElf), so the
+// Windows code path runs here.
 // Exit codes, as the VM command line's: 0 done, 2 the source has a mistake, 64 usage, 66 the file can't be read,
 // 73 the executable can't be written; `run` ends with the program's own exit code.
 // Our own code.
@@ -13,9 +17,13 @@
 #include "Lower.hpp"
 #include "ModuleParser.hpp"
 #include "StdFiles.hpp"
+#include "Target.hpp"
+#include "WindowsOs.hpp"
 
+#include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
 #include "x64/linux_elf.hpp"
+#include "x64/windows_pe.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -44,15 +52,19 @@ struct Options {
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
     bool emitObj = false;  // --emit obj: an ELF relocatable object for a C or C++ program (section 21)
+    Target target = Target::LinuxX64;
+    bool standIns = false;  // --windows-stand-ins
     std::vector<std::string> runArgs;
 };
 
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
-    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]\n"
+    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--no-opt]"
+                 " [--release]\n"
                  "                        [--emit exe|obj]\n"
-                 "       okayscript check <file.okay>\n"
-                 "       okayscript run <file.okay> [args...]\n";
+                 "       okayscript check <file.okay> [--target <t>]\n"
+                 "       okayscript run <file.okay> [args...]\n"
+                 "targets: " << TargetNames() << " (default linux-x64)\n";
     return 64;
 }
 
@@ -216,7 +228,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     }
     std::unique_ptr<Program> p;
     try {
-        p = CheckProgram(std::move(trees), o.emitObj);
+        p = CheckProgram(std::move(trees), o.target, o.emitObj);
     } catch (const CompileError& e) {
         std::size_t at = e.file >= 0 ? static_cast<std::size_t>(e.file) : 0;
         Report(files[at].path, files[at].source, e);
@@ -226,17 +238,27 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     LowerOptions lower;
     lower.overflowChecks = !o.release;
     lower.objectFile = o.emitObj;
+    lower.target = o.target;
     okaycodegen::Module m = LowerProgram(*p, map, lower);
     if (o.optimize) okaycodegen::optimizeModule(m);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     std::string error;
+    okaycodegen::ExecutableOptions xo;
+    xo.debugLine = true;
     if (o.emitObj) {
         okaycodegen::x64::ObjectOptions oo;
         oo.noteGnuStack = true;
         exe = okaycodegen::x64::elfObject(m, error, oo);
+    } else if (o.target == Target::LinuxArm64) {
+        exe = okaycodegen::arm64::elfExecutable(m, error, xo);
+    } else if (o.target == Target::WindowsX64) {
+        // System V inside, kernel32 through adapters (windows_pe.hpp); an 8 MiB stack as Linux gives by default.
+        okaycodegen::x64::PeOptions po;
+        po.systemVInside = true;
+        po.imports = WindowsImports();
+        po.stackReserve = 8u << 20;
+        exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po);
     } else {
-        okaycodegen::x64::ExecutableOptions xo;
-        xo.debugLine = true;
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
     }
     if (exe.empty()) {
@@ -256,10 +278,11 @@ bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& 
     return chmod(path.c_str(), 0755) == 0;
 }
 
-std::string DefaultOutput(const std::string& input) {
+std::string DefaultOutput(const std::string& input, Target target) {
     std::string out = input;
     if (out.size() > 5 && out.compare(out.size() - 5, 5, ".okay") == 0) out.resize(out.size() - 5);
-    else out += ".out";
+    else if (target != Target::WindowsX64) out += ".out";
+    if (target == Target::WindowsX64) out += ".exe";
     return out;
 }
 
@@ -286,6 +309,12 @@ int NativeMain(int argc, char** argv) {
             if (i + 1 >= argc || (std::strcmp(argv[i + 1], "obj") != 0 && std::strcmp(argv[i + 1], "exe") != 0))
                 return Usage("--emit takes exe or obj");
             o.emitObj = std::strcmp(argv[++i], "obj") == 0;
+        } else if (a == "--target") {
+            if (i + 1 >= argc) return Usage("--target needs a target (" + TargetNames() + ")");
+            if (!ParseTarget(argv[++i], o.target))
+                return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
+        } else if (a == "--windows-stand-ins" && o.command == "build") {
+            o.standIns = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else if (o.input.empty()) {
@@ -295,6 +324,12 @@ int NativeMain(int argc, char** argv) {
         }
     }
     if (o.input.empty()) return Usage("no source file");
+    if (o.emitObj && o.target != Target::LinuxX64)
+        return Usage("--emit obj writes linux-x64 objects only so far (section 21)");
+    if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
+    if (o.command == "run" && o.target != Target::LinuxX64)
+        return Usage(std::string("`run` runs linux-x64 programs on this machine; build a ") + TargetName(o.target) +
+                     " program with `okayscript build --target " + TargetName(o.target) + "` and run it there");
     std::vector<unsigned char> exe;
     std::string moduleName;
     std::vector<std::string> moduleNames;
@@ -302,7 +337,7 @@ int NativeMain(int argc, char** argv) {
     int rc = Compile(o, exe, moduleName, moduleNames, map);
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
-        if (o.output.empty()) o.output = DefaultOutput(o.input) + (o.emitObj ? ".o" : "");
+        if (o.output.empty()) o.output = DefaultOutput(o.input, o.target) + (o.emitObj ? ".o" : "");
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
@@ -313,6 +348,8 @@ int NativeMain(int argc, char** argv) {
             for (std::size_t i = 2; i < moduleNames.size(); ++i) mf << "module " << moduleNames[i] << "\n";
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
             if (!o.emitObj) mf << "start _start okaycodegen\n";
+            if (o.target == Target::WindowsX64)
+                for (const std::string& n : WindowsImports()) mf << "import " << n << " kernel32.dll\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;

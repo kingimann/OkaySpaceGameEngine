@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ir/ir.hpp"
+#include "obj/elf.hpp"
 
 #include <string>
 #include <vector>
@@ -25,19 +26,9 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error, const 
 // exits with main's result. Empty with the reason in `error` (no main, a name not defined).
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error);
 
-// What an executable carries beyond its code (additive: elfExecutable(m, error) is the same as options all off).
-//  - A module global named "__okay_trace" (read-only data, 8-byte aligned, with an 8-byte relocation at offset 0 to the
-//    symbol "_start") is filled in with the trace table: the function ranges, the source rows (Inst::pos) and the file
-//    names, as image offsets, so a program can find the function and the line of a return address while it runs (a stack
-//    trace). The layout is kTraceMagic's and is described in docs/scripting/okayscript_systems_design.md section 17.
-//  - debugLine: a DWARF 5 .debug_line section with the same rows, for outside debuggers (obj/elf.hpp writeDebugLine).
-struct ExecutableOptions {
-    bool debugLine = false;
-};
+// What an executable carries beyond its code (obj/elf.hpp ExecutableOptions: the trace table and DWARF .debug_line);
+// elfExecutable(m, error) is the same as all options off.
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options);
-
-// The trace table global's name, and the 4 bytes "OKTR" at offset 8 of it.
-extern const char* const kTraceGlobal;
 
 }  // namespace x64
 }  // namespace okaycodegen

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,9 @@ struct PeImport {
 //
 // Needs tools/okayms/include on the include path and okay-ms's linker objects at link time (the
 // OkayCodegen build keeps them apart from build/obj, which okay-cc links without them).
+// `stackReserve`: the SizeOfStackReserve of the image (bytes); 0 keeps the linker's default.
 std::vector<unsigned char> linkPe(const std::vector<std::vector<unsigned char>>& coffObjects,
-                                  const std::vector<PeImport>& imports, const std::string& entry, std::string& error);
+                                  const std::vector<PeImport>& imports, const std::string& entry, std::string& error,
+                                  std::uint64_t stackReserve = 0);
 
 }  // namespace okaycodegen

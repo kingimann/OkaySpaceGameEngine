@@ -1,3 +1,4 @@
+#include <__okay_sysnum.h>
 /* Files and sscanf for <cstdio> (ISO C 7.21: fopen, fclose, fread, fwrite, fgetc, fgets, fputc, fputs, fseek,
  * ftell, rewind, feof, ferror, clearerr, fflush, fprintf, remove, rename, putchar; puts is in extra.c), on the
  * Linux system calls read 0, write 1, open 2, close 3, lseek 8, rename 82 and unlink 87 (the x86-64
@@ -46,11 +47,11 @@ FILE *fopen(char *path, char *mode) {
     else if (mode[0] == 'w') flags = (plus ? 2 : 1) | 64 | 512;
     else if (mode[0] == 'a') flags = (plus ? 2 : 1) | 64 | 1024;
     else return 0;
-    fd = syscall(2, (long)path, flags, 420); /* mode 0644 */
+    fd = syscall(__NR_open, (long)path, flags, 420); /* mode 0644 */
     if (fd < 0) return 0;
     f = (FILE *)malloc((int)sizeof(FILE));
     if (f == 0) {
-        syscall(3, fd, 0, 0);
+        syscall(__NR_close, fd, 0, 0);
         return 0;
     }
     f->fd = (int)fd;
@@ -64,7 +65,7 @@ FILE *fopen(char *path, char *mode) {
 int fclose(FILE *f) {
     long r;
     if (f == 0) return -1;
-    r = syscall(3, (long)f->fd, 0, 0);
+    r = syscall(__NR_close, (long)f->fd, 0, 0);
     if (f != stdin && f != stdout && f != stderr) free((char *)f);
     return r < 0 ? -1 : 0;
 }
@@ -73,7 +74,7 @@ static int fill(FILE *f) {
     long r;
     f->pos = 0;
     f->len = 0;
-    r = syscall(0, (long)f->fd, (long)f->buf, 4096);
+    r = syscall(__NR_read, (long)f->fd, (long)f->buf, 4096);
     if (r < 0) {
         f->err = 1;
         return 0;
@@ -132,7 +133,7 @@ unsigned long fread(char *p, unsigned long size, unsigned long count, FILE *f) {
         got = got + 1;
     }
     while (got < want) {
-        r = syscall(0, (long)f->fd, (long)(p + got), (long)(want - got));
+        r = syscall(__NR_read, (long)f->fd, (long)(p + got), (long)(want - got));
         if (r < 0) {
             f->err = 1;
             break;
@@ -148,7 +149,7 @@ unsigned long fread(char *p, unsigned long size, unsigned long count, FILE *f) {
 
 /* A write discards what is buffered for reading: the descriptor is moved back to the logical position. */
 static void dropReadBuffer(FILE *f) {
-    if (f->pos < f->len) syscall(8, (long)f->fd, (long)(f->pos - f->len), 1);
+    if (f->pos < f->len) syscall(__NR_lseek, (long)f->fd, (long)(f->pos - f->len), 1);
     f->pos = 0;
     f->len = 0;
 }
@@ -163,7 +164,7 @@ unsigned long fwrite(char *p, unsigned long size, unsigned long count, FILE *f) 
     want = size * count;
     done = 0;
     while (done < want) {
-        r = syscall(1, (long)f->fd, (long)(p + done), (long)(want - done));
+        r = syscall(__NR_write, (long)f->fd, (long)(p + done), (long)(want - done));
         if (r <= 0) {
             f->err = 1;
             break;
@@ -201,7 +202,7 @@ int fseek(FILE *f, long off, int whence) {
     if (whence == 1) off = off - (long)(f->len - f->pos); /* SEEK_CUR from the logical position */
     f->pos = 0;
     f->len = 0;
-    r = syscall(8, (long)f->fd, off, (long)whence);
+    r = syscall(__NR_lseek, (long)f->fd, off, (long)whence);
     if (r < 0) return -1;
     f->eof = 0;
     return 0;
@@ -209,7 +210,7 @@ int fseek(FILE *f, long off, int whence) {
 
 long ftell(FILE *f) {
     long r;
-    r = syscall(8, (long)f->fd, 0, 1);
+    r = syscall(__NR_lseek, (long)f->fd, 0, 1);
     if (r < 0) return -1;
     return r - (long)(f->len - f->pos);
 }
@@ -239,8 +240,8 @@ int fprintf(FILE *f, char *fmt, ...) {
     return n;
 }
 
-int remove(char *path) { return syscall(87, (long)path, 0, 0) < 0 ? -1 : 0; }
-int rename(char *from, char *to) { return syscall(82, (long)from, (long)to, 0) < 0 ? -1 : 0; }
+int remove(char *path) { return syscall(__NR_unlink, (long)path, 0, 0) < 0 ? -1 : 0; }
+int rename(char *from, char *to) { return syscall(__NR_rename, (long)from, (long)to, 0) < 0 ? -1 : 0; }
 
 /* POSIX file descriptors (<fcntl.h>, <unistd.h>): open 2, close 3, read 0, lseek 8, fcntl 72,
  * fsync 74, ftruncate 77, unlink 87, getpid 39, nanosleep 35, access 21 (the x86-64 Linux system
@@ -261,41 +262,41 @@ int open(char *path, int flags, ...) {
         mode = va_arg(ap, int);
         va_end(ap);
     }
-    return (int)sysResult(syscall(2, (long)path, (long)flags, (long)mode));
+    return (int)sysResult(syscall(__NR_open, (long)path, (long)flags, (long)mode));
 }
 int creat(char *path, int mode) { return open(path, 64 | 1 | 512, mode); }
-int close(int fd) { return (int)sysResult(syscall(3, (long)fd, 0, 0)); }
+int close(int fd) { return (int)sysResult(syscall(__NR_close, (long)fd, 0, 0)); }
 /* POSIX pipe: the kernel writes the two descriptors as two ints (system call 22, pipe(2)). */
-int pipe(int *fds) { return (int)sysResult(syscall(22, (long)fds, 0, 0)); }
-long read(int fd, char *buf, long n) { return sysResult(syscall(0, (long)fd, (long)buf, n)); }
-long lseek(int fd, long off, int whence) { return sysResult(syscall(8, (long)fd, off, (long)whence)); }
+int pipe(int *fds) { return (int)sysResult(syscall(__NR_pipe, (long)fds, 0, 0)); }
+long read(int fd, char *buf, long n) { return sysResult(syscall(__NR_read, (long)fd, (long)buf, n)); }
+long lseek(int fd, long off, int whence) { return sysResult(syscall(__NR_lseek, (long)fd, off, (long)whence)); }
 int fcntl(int fd, int cmd, ...) {
     va_list ap;
     long arg;
     va_start(ap, cmd);
     arg = va_arg(ap, long);
     va_end(ap);
-    return (int)sysResult(syscall(72, (long)fd, (long)cmd, arg));
+    return (int)sysResult(syscall(__NR_fcntl, (long)fd, (long)cmd, arg));
 }
-int fsync(int fd) { return (int)sysResult(syscall(74, (long)fd, 0, 0)); }
-int ftruncate(int fd, long len) { return (int)sysResult(syscall(77, (long)fd, len, 0)); }
-int unlink(char *path) { return (int)sysResult(syscall(87, (long)path, 0, 0)); }
-int rmdir(char *path) { return (int)sysResult(syscall(84, (long)path, 0, 0)); }
-long readlink(char *path, char *buf, unsigned long n) { return sysResult(syscall(89, (long)path, (long)buf, (long)n)); }
-int access(char *path, int mode) { return (int)sysResult(syscall(21, (long)path, (long)mode, 0)); }
-int getpid(void) { return (int)syscall(39, 0, 0, 0); }
+int fsync(int fd) { return (int)sysResult(syscall(__NR_fsync, (long)fd, 0, 0)); }
+int ftruncate(int fd, long len) { return (int)sysResult(syscall(__NR_ftruncate, (long)fd, len, 0)); }
+int unlink(char *path) { return (int)sysResult(syscall(__NR_unlink, (long)path, 0, 0)); }
+int rmdir(char *path) { return (int)sysResult(syscall(__NR_rmdir, (long)path, 0, 0)); }
+long readlink(char *path, char *buf, unsigned long n) { return sysResult(syscall(__NR_readlink, (long)path, (long)buf, (long)n)); }
+int access(char *path, int mode) { return (int)sysResult(syscall(__NR_access, (long)path, (long)mode, 0)); }
+int getpid(void) { return (int)syscall(__NR_getpid, 0, 0, 0); }
 
 /* POSIX <sys/stat.h>, <poll.h>, <dirent.h> and <dlfcn.h>: stat 4, fstat 5, lstat 6, poll 7, mkdir 83,
  * chmod 90, fchmod 91, umask 95 and getdents64 217 (the x86-64 Linux system call table). The stat
  * buffer is the kernel's struct stat, as include/sys/stat.h lays it out. */
-int stat(char *path, char *buf) { return (int)sysResult(syscall(4, (long)path, (long)buf, 0)); }
-int fstat(int fd, char *buf) { return (int)sysResult(syscall(5, (long)fd, (long)buf, 0)); }
-int lstat(char *path, char *buf) { return (int)sysResult(syscall(6, (long)path, (long)buf, 0)); }
-int poll(char *fds, unsigned long n, int timeout) { return (int)sysResult(syscall(7, (long)fds, (long)n, (long)timeout)); }
-int mkdir(char *path, unsigned int mode) { return (int)sysResult(syscall(83, (long)path, (long)mode, 0)); }
-int chmod(char *path, unsigned int mode) { return (int)sysResult(syscall(90, (long)path, (long)mode, 0)); }
-int fchmod(int fd, unsigned int mode) { return (int)sysResult(syscall(91, (long)fd, (long)mode, 0)); }
-unsigned int umask(unsigned int mask) { return (unsigned int)syscall(95, (long)mask, 0, 0); }
+int stat(char *path, char *buf) { return (int)sysResult(syscall(__NR_stat, (long)path, (long)buf, 0)); }
+int fstat(int fd, char *buf) { return (int)sysResult(syscall(__NR_fstat, (long)fd, (long)buf, 0)); }
+int lstat(char *path, char *buf) { return (int)sysResult(syscall(__NR_lstat, (long)path, (long)buf, 0)); }
+int poll(char *fds, unsigned long n, int timeout) { return (int)sysResult(syscall(__NR_poll, (long)fds, (long)n, (long)timeout)); }
+int mkdir(char *path, unsigned int mode) { return (int)sysResult(syscall(__NR_mkdir, (long)path, (long)mode, 0)); }
+int chmod(char *path, unsigned int mode) { return (int)sysResult(syscall(__NR_chmod, (long)path, (long)mode, 0)); }
+int fchmod(int fd, unsigned int mode) { return (int)sysResult(syscall(__NR_fchmod, (long)fd, (long)mode, 0)); }
+unsigned int umask(unsigned int mask) { return (unsigned int)syscall(__NR_umask, (long)mask, 0, 0); }
 /* A directory stream: its descriptor and a buffer of getdents64 records (each: inode 8 bytes,
  * offset 8, record length 2, type 1, then the name and its zero), read from at pos up to len. */
 struct __okay_dir {
@@ -307,11 +308,11 @@ struct __okay_dir {
 struct __okay_dir *opendir(char *path) {
     struct __okay_dir *d;
     long fd;
-    fd = sysResult(syscall(2, (long)path, 0200000 | 02000000, 0)); /* O_RDONLY | O_DIRECTORY | O_CLOEXEC */
+    fd = sysResult(syscall(__NR_open, (long)path, 0200000 | 02000000, 0)); /* O_RDONLY | O_DIRECTORY | O_CLOEXEC */
     if (fd < 0) return 0;
     d = (struct __okay_dir *)malloc((int)sizeof(struct __okay_dir));
     if (!d) {
-        syscall(3, fd, 0, 0);
+        syscall(__NR_close, fd, 0, 0);
         return 0;
     }
     d->fd = (int)fd;
@@ -324,7 +325,7 @@ char *readdir(struct __okay_dir *d) {
     unsigned short reclen;
     if (d->pos >= d->len) {
         long n;
-        n = sysResult(syscall(217, (long)d->fd, (long)d->buf, (long)sizeof(d->buf)));
+        n = sysResult(syscall(__NR_getdents64, (long)d->fd, (long)d->buf, (long)sizeof(d->buf)));
         if (n <= 0) return 0;
         d->pos = 0;
         d->len = (int)n;
@@ -336,23 +337,23 @@ char *readdir(struct __okay_dir *d) {
 }
 int closedir(struct __okay_dir *d) {
     int r;
-    r = (int)sysResult(syscall(3, (long)d->fd, 0, 0));
+    r = (int)sysResult(syscall(__NR_close, (long)d->fd, 0, 0));
     free((char *)d);
     return r;
 }
 void rewinddir(struct __okay_dir *d) {
-    syscall(8, (long)d->fd, 0, 0);
+    syscall(__NR_lseek, (long)d->fd, 0, 0);
     d->pos = 0;
     d->len = 0;
 }
 int dirfd(struct __okay_dir *d) { return d->fd; }
 /* Linux inotify (inotify(7)): inotify_init1 294, inotify_add_watch 254, inotify_rm_watch 255. */
-int inotify_init1(int flags) { return (int)sysResult(syscall(294, (long)flags, 0, 0)); }
+int inotify_init1(int flags) { return (int)sysResult(syscall(__NR_inotify_init1, (long)flags, 0, 0)); }
 int inotify_init(void) { return inotify_init1(0); }
 int inotify_add_watch(int fd, char *path, unsigned int mask) {
-    return (int)sysResult(syscall(254, (long)fd, (long)path, (long)mask));
+    return (int)sysResult(syscall(__NR_inotify_add_watch, (long)fd, (long)path, (long)mask));
 }
-int inotify_rm_watch(int fd, int wd) { return (int)sysResult(syscall(255, (long)fd, (long)wd, 0)); }
+int inotify_rm_watch(int fd, int wd) { return (int)sysResult(syscall(__NR_inotify_rm_watch, (long)fd, (long)wd, 0)); }
 /* Static programs have no dynamic loader: dlopen fails and dlerror says so once ([dlopen] in POSIX:
  * a null handle on failure, and dlerror returns null when there is no error to report). */
 static int gDlErr = 0;
@@ -382,7 +383,7 @@ struct __okay_timespec {
     long nsec;
 };
 int nanosleep(struct __okay_timespec *req, struct __okay_timespec *rem) {
-    return (int)sysResult(syscall(35, (long)req, (long)rem, 0));
+    return (int)sysResult(syscall(__NR_nanosleep, (long)req, (long)rem, 0));
 }
 int usleep(unsigned int us) {
     struct __okay_timespec t;

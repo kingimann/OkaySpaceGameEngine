@@ -1,0 +1,1 @@
+bad/target_windows_close.okay:7:22: error OS2031: system call CLOSE is not done yet on target windows-x64 (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT and EXIT_GROUP through kernel32)

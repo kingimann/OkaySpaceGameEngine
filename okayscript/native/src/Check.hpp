@@ -8,6 +8,7 @@
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
 #include "ModuleAst.hpp"
+#include "Target.hpp"
 
 #include <map>
 #include <memory>
@@ -17,7 +18,8 @@
 namespace okayscript {
 namespace native {
 
-// The one module with no file: the Linux x86-64 system call numbers and `syscall`.
+// The one module with no file: the Linux x86-64 system call numbers and `syscall` (on the other targets the compiler
+// turns each call into the target's own, Target.hpp).
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
@@ -143,8 +145,10 @@ struct Program {
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
-// objectMode: the files become an object file for a C or C++ program (`--emit obj`), not an executable.
-std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, bool objectMode = false);
+// `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
+                                      Target target = Target::LinuxX64, bool objectMode = false);
+// objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 }  // namespace native
 }  // namespace okayscript

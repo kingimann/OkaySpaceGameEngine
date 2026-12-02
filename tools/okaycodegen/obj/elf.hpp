@@ -42,7 +42,19 @@ struct ElfExtraSection {
 // writeElfExecutable, plus the extra sections after the loadable segment with a section header table (the null section,
 // each extra section, then .shstrtab) that e_shoff, e_shnum and e_shstrndx point at.
 std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
-                                              const std::vector<ElfExtraSection>& extras);
+                                              const std::vector<ElfExtraSection>& extras, Arch arch = Arch::X64);
+
+// What a target's executable writer (x64/linux_elf.hpp, arm64/linux_elf.hpp, x64/windows_pe.hpp) adds beyond the code:
+//  - always: a module global named kTraceGlobal (obj/image.hpp) is filled in with the trace table.
+//  - debugLine: a DWARF 5 .debug_line section with the same rows, for outside debuggers (writeDebugLine; ELF only).
+struct ExecutableOptions {
+    bool debugLine = false;
+};
+
+// The executable of an Image whose code and data are laid out and resolved (resolveAll), for its machine (im.arch),
+// starting at entryOff; with options.debugLine, plus a .debug_line section of im.lines for the code [0, codeEnd).
+std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
+                                              const std::vector<std::string>& files, const ExecutableOptions& options);
 
 // The DWARF 5 line number program (section 6.2 of the DWARF 5 standard) of the rows of Image::lines, as the bytes of a
 // .debug_line section: one sequence from the first row to `codeEnd` (an offset into Image::bytes), addresses

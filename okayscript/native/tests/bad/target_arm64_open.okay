@@ -1,0 +1,10 @@
+module armopen
+import std.arch.linux_x64 as sys
+
+// linux-arm64 has no open system call (only openat): the compiler says so instead of guessing.
+void main() {
+    str path = "x"
+    unsafe {
+        sys.Syscall3(sys.OPEN, path.Data() as i64, 0, 0)
+    }
+}

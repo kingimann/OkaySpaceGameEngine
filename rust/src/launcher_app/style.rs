@@ -109,7 +109,7 @@ impl Look {
             .map(|i| design_accent.mix(away, i as f32 / 40.0))
             .find(|a| contrast(on_accent, *a) >= 4.5 && contrast(on_accent, a.mix(black, 0.18)) >= 4.5)
             .unwrap_or(away);
-        let accent_text = legible_tinted(design_accent, ink, &surfaces, 0.3);
+        let accent_text = legible_tinted(design_accent, ink, &surfaces, 0.18);
         Look {
             page,
             card,

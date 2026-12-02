@@ -1,0 +1,1 @@
+bad/literal_too_big.okay:4:12: error OS2003: 256 does not fit in u8

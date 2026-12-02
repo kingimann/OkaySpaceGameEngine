@@ -1,0 +1,8 @@
+module nofield
+
+struct Vec2 { i32 x; i32 y }
+
+void main() {
+    var v = Vec2 { x = 1, y = 2 }
+    print(v.z)
+}

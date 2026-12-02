@@ -1,0 +1,19 @@
+module inference
+
+i64 big() { return 5000000000 }
+
+void main() {
+    var a = 5
+    var b = a + 1
+    print(b)
+    var d = 5 as u8
+    d = d + 251
+    print(d)
+    var flag = a > 3
+    print(flag)
+    var g = big()
+    print(g / 1000)
+    var h = g
+    h = h + 1
+    print(h)
+}

@@ -1,0 +1,10 @@
+module deep
+
+i64 sumTo(i64 n) {
+    if (n == 0) { return 0 }
+    return n + sumTo(n - 1)
+}
+
+void main() {
+    print(sumTo(50000))
+}

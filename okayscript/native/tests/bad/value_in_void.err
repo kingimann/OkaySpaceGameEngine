@@ -1,0 +1,1 @@
+bad/value_in_void.okay:4:12: error OS2017: `f` returns nothing: `return` takes no value here

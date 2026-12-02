@@ -1,0 +1,30 @@
+module primes
+
+bool isPrime(i32 n) {
+    if (n < 2) { return false }
+    i32 d = 2
+    while (d * d <= n) {
+        if (n % d == 0) { return false }
+        d++
+    }
+    return true
+}
+
+void main() {
+    i32 shown = 0
+    i32 n = 2
+    while (shown < 10) {
+        if (isPrime(n)) {
+            print(n)
+            shown++
+        }
+        n++
+    }
+    i32 count = 0
+    i32 k = 0
+    while (k < 10000) {
+        if (isPrime(k)) { count++ }
+        k++
+    }
+    print(count)
+}

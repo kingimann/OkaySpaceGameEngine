@@ -1,0 +1,33 @@
+#pragma once
+// Lowering: a checked Program (Check.hpp) to OkayCodegen's IR (tools/okaycodegen/ir/ir.hpp), design note 6.2: the
+// checker's tree goes straight into the shared three-address IR, as okay-cc's lower.cpp does for C and C++. Our own
+// code.
+//
+// How values are kept (OkayScript's own convention between its functions; C's layout and calls are stage 9):
+// - Integers, bool and pointers are one 64-bit virtual register, always sign-extended (signed types) or
+//   zero-extended (unsigned, bool, pointers) from their width, so 64-bit compares, divides and shifts give the
+//   narrow type's answer; after + - * << the result is cut back to the width (two's complement wrapping).
+// - Structs and str live in memory (a Local of the IR) and are handled by their address. A struct argument is the
+//   address of a copy the caller made; a struct result is written through a hidden first argument, the address of
+//   the caller's result space. str is 16 bytes: the address of the bytes, then the length.
+// - A local whose address is taken (`&x`) lives in memory too.
+#include "Check.hpp"
+
+#include "ir/ir.hpp"
+
+#include <string>
+#include <vector>
+
+namespace okayscript {
+namespace native {
+
+struct MapEntry {
+    std::string kind;    // "func" or "data"
+    std::string name;    // the symbol
+    std::string module;  // the module it came from
+};
+
+okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map);
+
+}  // namespace native
+}  // namespace okayscript

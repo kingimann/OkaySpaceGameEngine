@@ -1,0 +1,1 @@
+bad/bad_cast.okay:5:13: error OS2016: cannot convert i32 to bool with `as`

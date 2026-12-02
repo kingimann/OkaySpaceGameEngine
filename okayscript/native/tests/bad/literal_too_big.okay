@@ -1,0 +1,5 @@
+module toobig
+
+void main() {
+    u8 b = 256
+}

@@ -1,0 +1,7 @@
+module assignparam
+
+void f(i32 n) {
+    n = 1
+}
+
+void main() { f(2) }

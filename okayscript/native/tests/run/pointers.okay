@@ -1,0 +1,15 @@
+module pointers
+
+void main() {
+    i32 x = 5
+    unsafe {
+        ptr<i32> p = &x
+        *p = 42
+        print(x)
+        *p += 1
+        print(*p)
+        ptr<ptr<i32>> pp = &p
+        **pp = 7
+    }
+    print(x)
+}

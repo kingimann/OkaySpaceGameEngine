@@ -1,0 +1,1 @@
+bad/unsafe_call.okay:10:5: error OS2009: calling the unsafe function `poke` needs an `unsafe` block

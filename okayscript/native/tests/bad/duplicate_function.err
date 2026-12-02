@@ -1,0 +1,1 @@
+bad/duplicate_function.okay:4:5: error OS2004: `f` is already defined (line 3)

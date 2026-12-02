@@ -1,0 +1,15 @@
+module swap
+
+unsafe void swap(ptr<i64> a, ptr<i64> b) {
+    i64 t = *a
+    *a = *b
+    *b = t
+}
+
+void main() {
+    i64 x = 1
+    i64 y = 2
+    unsafe { swap(&x, &y) }
+    print(x)
+    print(y)
+}

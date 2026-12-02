@@ -1,0 +1,8 @@
+module selfref
+
+struct Node {
+    i32 value
+    Node next
+}
+
+void main() {}

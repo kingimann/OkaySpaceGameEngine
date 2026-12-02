@@ -1,0 +1,24 @@
+module mutual
+
+bool isEven(u32 n) {
+    if (n == 0) { return true }
+    return isOdd(n - 1)
+}
+
+bool isOdd(u32 n) {
+    if (n == 0) { return false }
+    return isEven(n - 1)
+}
+
+i64 gcd(i64 a, i64 b) {
+    if (b == 0) { return a }
+    return gcd(b, a % b)
+}
+
+void main() {
+    print(isEven(10))
+    print(isOdd(7))
+    print(isEven(7))
+    print(gcd(1071, 462))
+    print(gcd(17, 5))
+}

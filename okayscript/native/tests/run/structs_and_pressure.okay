@@ -1,0 +1,78 @@
+module pressure
+
+// Worked by hand: make(n) adds n to a, n*n to b, the new a to c, 1 to d and 7 to e, from all zeros, so make(4) is
+// a 10, b 30, c 20, d 4, e 28 (sum 92). pressure(2, 3, 4): x1..x9 = 3 5 7 6 12 8 8 13 20, y = sum of make(3)
+// (6 + 14 + 10 + 3 + 21 = 54), x10..x12 = 16 39 80; the total is 271. The most negative i64 is -2^63.
+
+struct Big { i64 a; i64 b; i64 c; i32 d; u8 e }
+struct P2 { i32 x; i32 y }
+
+Big make(i64 n) {
+    if (n == 0) { return Big { a = 0, b = 0, c = 0, d = 0, e = 0 } }
+    var prev = make(n - 1)
+    prev.a += n
+    prev.b += n * n
+    prev.c = prev.c + prev.a
+    prev.d++
+    prev.e = (prev.e + 7) as u8
+    return prev
+}
+
+i64 sumBig(Big b) { return b.a + b.b + b.c + b.d + (b.e as i64) }
+i64 passOn(Big b) { return sumBig(b) }
+
+P2 swapP(P2 p) { return P2 { x = p.y, y = p.x } }
+
+i64 pressure(i64 a, i64 b, i64 c) {
+    i64 x1 = a + 1
+    i64 x2 = b + 2
+    i64 x3 = c + 3
+    i64 x4 = a * b
+    i64 x5 = b * c
+    i64 x6 = a * c
+    i64 x7 = x1 + x2
+    i64 x8 = x3 + x4
+    i64 x9 = x5 + x6
+    i64 y = sumBig(make(3))
+    i64 x10 = x7 * 2
+    i64 x11 = x8 * 3
+    i64 x12 = x9 * 4
+    return x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + x11 + x12 + y
+}
+
+void main() {
+    var b = make(4)
+    print(b.a)
+    print(b.b)
+    print(b.c)
+    print(b.d)
+    print(b.e)
+    print(sumBig(b))
+    print(passOn(b))
+    make(2)
+    var p = P2 { x = 1, y = 2 }
+    p = swapP(p)
+    print(p.x)
+    p = swapP(swapP(p))
+    print(p.y)
+    i8 neg = -100
+    if (neg < -50) print(1) else print(2)
+    u8 hi = 200
+    if (hi > 127) print(3)
+    i32 i = 0
+    while (i < 3 && (i != 1 || hi == 200)) i++
+    print(i)
+    print(pressure(2, 3, 4))
+    {
+        i32 inner = 5
+        print(inner)
+    }
+    {
+        i32 inner = 6
+        print(inner)
+    }
+    print(-(-5))
+    i64 m = -9223372036854775807 - 1
+    print(m)
+    print(m / 1)
+}

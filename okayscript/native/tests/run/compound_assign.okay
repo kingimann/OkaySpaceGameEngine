@@ -1,0 +1,26 @@
+module compound
+
+struct Box { i32 v }
+
+void main() {
+    i32 x = 10
+    x += 5
+    x -= 3
+    x *= 4
+    x /= 6
+    x %= 5
+    print(x)
+    var b = Box { v = 7 }
+    b.v *= 3
+    b.v++
+    print(b.v)
+    u8 u = 0
+    u--
+    print(u)
+    unsafe {
+        ptr<i32> p = &b.v
+        *p -= 2
+        (*p)++
+    }
+    print(b.v)
+}

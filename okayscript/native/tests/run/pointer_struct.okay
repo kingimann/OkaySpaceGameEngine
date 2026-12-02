@@ -1,0 +1,19 @@
+module ptrstruct
+
+struct Counter { i32 n; i64 total }
+
+unsafe void bump(ptr<Counter> c, i64 by) {
+    (*c).n = (*c).n + 1
+    (*c).total += by
+}
+
+void main() {
+    var c = Counter { n = 0, total = 0 }
+    unsafe {
+        bump(&c, 10)
+        bump(&c, 20)
+        bump(&c, 30)
+    }
+    print(c.n)
+    print(c.total)
+}

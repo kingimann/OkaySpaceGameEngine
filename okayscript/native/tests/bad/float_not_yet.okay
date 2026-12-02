@@ -1,0 +1,5 @@
+module floats
+
+void main() {
+    f32 x = 1
+}

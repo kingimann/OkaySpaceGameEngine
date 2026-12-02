@@ -39,6 +39,10 @@ pub fn chat_demo_names() -> &'static [&'static str] {
         "info",
         "groupinfo",
         "pinned",
+        "stickers",
+        "later",
+        "mention",
+        "waiting",
     ]
 }
 
@@ -863,6 +867,27 @@ impl App {
             "search" => {
                 self.chats.finding = true;
                 self.chats.find.set("map");
+            }
+            "stickers" => {
+                self.open_sheet(Sheet::Stickers);
+                self.sheet_t0 = -10.0;
+            }
+            "later" => {
+                self.chats.compose.set("Bringing the new desert map tonight");
+                self.open_sheet(Sheet::SendLater);
+                self.sheet_t0 = -10.0;
+            }
+            "mention" => {
+                self.chats.compose.set("Thanks @sa");
+            }
+            "waiting" => {
+                let (dir, user) = (self.launcher.data_dir(), self.account.as_ref().map(|a| a.username()).unwrap_or_default());
+                let chat = self.chats.open.clone();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                self.chats.schedule_message(&dir, &user, &chat, "Bringing the new desert map tonight", now + 3 * 3600);
+                self.chats.schedule_message(&dir, &user, &chat, "Happy birthday!", now + 20 * 3600);
+                self.open_sheet(Sheet::Scheduled);
+                self.sheet_t0 = -10.0;
             }
             "photo" => {
                 self.chats.viewer = self.chats.messages.iter().find(|m| !m.media_path.is_empty()).map(|m| m.media_path.clone());

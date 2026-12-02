@@ -27,9 +27,10 @@ impl Chats {
     /// come back through `take_answer` on a later frame.
     pub fn poll_status(&mut self, account: &mut Account, now: f64) {
         self.take_answer();
-        if self.live.status_wait || now - self.live.status_at < STATUS_SECS || !self.worker_ready(account) {
+        if self.live.status_wait || now - self.live.status_at < STATUS_SECS {
             return;
         }
+        let worker = self.worker_ready(account);
         self.live.status_at = now;
         let asks: Vec<StatusAsk> = chatkinds::ordered(&self.list, |c| !c.archived && !c.group && !c.peer.is_empty())
             .into_iter()
@@ -40,6 +41,11 @@ impl Chats {
             })
             .collect();
         if asks.is_empty() {
+            return;
+        }
+        if !worker {
+            // no worker (a test, the browser): asked here, like every look at the server then
+            self.live.status = asks.into_iter().filter_map(|a| account.chat_status(&a.peer, a.last).map(|(t, r)| (a.key, t, r))).collect();
             return;
         }
         self.live.status_wait = self.live.worker.as_mut().is_some_and(|w| w.status(asks));

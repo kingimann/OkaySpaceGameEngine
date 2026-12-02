@@ -171,6 +171,10 @@ public:
     virtual bool CancelNotification(const std::string& id) { (void)id; return false; }
     /// Open a link (already checked with CheckOpenUrl) in the system's browser or mail app. False when nothing could open it.
     virtual bool OpenUrl(const std::string& url) { (void)url; return false; }
+    /// Show the system's photo picker (iOS PHPickerViewController, Android's photo picker, ACTION_PICK_IMAGES). True when it was
+    /// shown; the photo comes back later through mobile::PostPickedPhoto (a file the app may read, "" when the person cancelled).
+    /// False when this platform has no picker the app can reach (the default: nothing here asks for one yet).
+    virtual bool PickPhoto() { return false; }
 };
 
 /// The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
@@ -193,6 +197,8 @@ public:
     bool ScheduleNotification(const Notification& n, int delaySeconds) override { scheduled.emplace_back(n, delaySeconds); return canNotify; }
     bool CancelNotification(const std::string& id) override { cancelledNotifications.push_back(id); return canNotify; }
     bool OpenUrl(const std::string& url) override { openedUrls.push_back(url); return canOpenUrl; }
+    /// The picker "opens" and at once answers `photoAnswer` (the simulator and tests set it) when canPickPhoto.
+    bool PickPhoto() override;
 
     std::string name = "desktop";
     bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
@@ -203,6 +209,11 @@ public:
     bool canVibrate = false, canRotate = false, canKeepScreenOn = false, canOpenSettings = false, canShare = false;
     /// A desktop shows no phone notifications and opens no links through this seam (the simulator may say yes).
     bool canNotify = false, canOpenUrl = false;
+    /// A photo picker: none on a desktop (a file path is typed there instead); the simulator and tests may say yes and pick
+    /// `photoAnswer` ("" = the person cancelled).
+    bool canPickPhoto = false;
+    std::string photoAnswer;
+    int photoPicks = 0;
     /// False (a desktop): every permission reads Granted. True (the simulator): NotDetermined until asked, then `answers`.
     bool asksPermissions = false;
     /// The answer a permission dialog gives, per permission (used when asksPermissions).
@@ -290,6 +301,13 @@ void PostNotificationOpened(const std::string& id, const std::string& payload);
 std::pair<std::string, std::string> LastNotificationOpened();
 /// Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
 bool OpenUrl(const std::string& url);
+/// Ask for a photo from the phone's library (Services::PickPhoto). False when there is no picker here; else the answer comes
+/// later: TakePickedPhoto gives it once.
+bool PickPhoto();
+/// The platform's answer to PickPhoto: the picked photo as a file the app can read ("" = cancelled). Called on the game thread.
+void PostPickedPhoto(const std::string& path);
+/// The answer once (true and `path` set, "" when cancelled); false while none came since the last take.
+bool TakePickedPhoto(std::string& path);
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;

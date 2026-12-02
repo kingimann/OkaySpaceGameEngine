@@ -1,6 +1,6 @@
 //! [`Ui`]: a window drawn by OkayUI, the engine's own UI toolkit (okay_ui_* in okay.h).
 
-use crate::{check, cstr, ffi, Error, Result};
+use crate::{check, cstr, ffi, text, Error, Result};
 use std::any::Any;
 use std::os::raw::{c_float, c_int, c_void};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -177,6 +177,16 @@ impl TextBox {
     pub fn is_empty(&self) -> bool {
         self.buf[0] == 0
     }
+}
+
+/// What [`Frame::image`] draws.
+#[derive(Clone, Copy, Debug)]
+pub enum Picture<'a> {
+    /// The caller's RGBA pixels (`width` x `height`), kept as a texture under `key` and uploaded again only when `version`
+    /// changes; `rgba` empty = the picture already uploaded at `version`.
+    Pixels { key: &'a str, rgba: &'a [u32], width: i32, height: i32, version: u32 },
+    /// A picture file (PNG, JPEG, ...): its path.
+    File(&'a str),
 }
 
 /// One frame's drawing: the OkayUI calls a page makes. Only valid inside [`Ui::frame`].
@@ -518,19 +528,31 @@ impl Frame {
         let (a, t) = (cstr(art), cstr(title));
         unsafe { ffi::okay_ui_cover(a.as_ptr(), t.as_ptr(), x, y, w, h, radius) }
     }
-    /// A picture of RGBA pixels (`width` x `height`) over (x, y, w, h), kept as a texture under `key` and uploaded again only
-    /// when `version` changes (okay_ui_image); `rgba` empty = the picture already uploaded at `version`.
+    /// A picture over (x, y, w, h) with corners `radius` (okay_ui_image): the caller's pixels (kept under a key, uploaded
+    /// again only when their version changes) or a picture file (decoded once, cropped to fill). False when nothing was drawn.
     #[allow(clippy::too_many_arguments)]
-    pub fn image(&mut self, key: &str, rgba: &[u32], width: i32, height: i32, version: u32, x: f32, y: f32, w: f32, h: f32) {
-        let px = if rgba.is_empty() {
-            std::ptr::null() // unchanged since `version` was uploaded
-        } else if rgba.len() < (width.max(0) as usize) * (height.max(0) as usize) {
-            return;
-        } else {
-            rgba.as_ptr() as *const std::os::raw::c_void
+    pub fn image(&mut self, picture: Picture, x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool {
+        let drawn = match picture {
+            Picture::Pixels { key, rgba, width, height, version } => {
+                if width < 1 || height < 1 {
+                    return false;
+                }
+                let px = if rgba.is_empty() {
+                    std::ptr::null() // unchanged since `version` was uploaded
+                } else if rgba.len() < (width.max(0) as usize) * (height.max(0) as usize) {
+                    return false;
+                } else {
+                    rgba.as_ptr() as *const std::os::raw::c_void
+                };
+                let k = cstr(key);
+                unsafe { ffi::okay_ui_image(k.as_ptr(), px, width, height, version, x, y, w, h, radius) }
+            }
+            Picture::File(path) => {
+                let k = cstr(path);
+                unsafe { ffi::okay_ui_image(k.as_ptr(), std::ptr::null(), 0, 0, 0, x, y, w, h, radius) }
+            }
         };
-        let k = cstr(key);
-        unsafe { ffi::okay_ui_image(k.as_ptr(), px, width, height, version, x, y, w, h) }
+        drawn == 1
     }
     /// This frame's fingers and gestures (okay_ui_gesture_read).
     pub fn gesture(&self) -> Gesture {
@@ -601,6 +623,37 @@ impl Frame {
     /// A short buzz on a phone (0 light, 1 success, 2 warning); false where there is none.
     pub fn haptic(&mut self, kind: i32) -> bool {
         unsafe { ffi::okay_ui_haptic(kind) == 1 }
+    }
+    /// A picture file's size in pixels (None when it does not decode).
+    pub fn image_size(&mut self, path: &str) -> Option<(i32, i32)> {
+        let p = cstr(path);
+        let (mut w, mut h) = (0, 0);
+        (unsafe { ffi::okay_ui_image_size(p.as_ptr(), &mut w, &mut h) } == 1).then_some((w, h))
+    }
+    /// One of the chat's own emoji drawings ("heart", "laugh", ... the reaction keys; "smile", "star", ...) centred at cx, cy.
+    pub fn emoji(&mut self, key: &str, cx: f32, cy: f32, size: f32) {
+        let k = cstr(key);
+        unsafe { ffi::okay_ui_emoji(k.as_ptr(), cx, cy, size) }
+    }
+    /// Copy text to the clipboard.
+    pub fn copy_text(&mut self, text: &str) {
+        let t = cstr(text);
+        unsafe { ffi::okay_ui_copy_text(t.as_ptr()) }
+    }
+    /// Open a web or mail link in the system's browser (http, https, mailto); false when refused or not possible here.
+    pub fn open_url(&mut self, url: &str) -> bool {
+        let u = cstr(url);
+        unsafe { ffi::okay_ui_open_url(u.as_ptr()) == 1 }
+    }
+    /// Ask for a photo from the phone's library: false when this device has no picker the app can reach.
+    pub fn pick_photo(&mut self) -> bool {
+        unsafe { ffi::okay_ui_pick_photo() == 1 }
+    }
+    /// The picker's answer, once: Some(file) ("" when the person cancelled); None while none came.
+    pub fn picked_photo(&mut self) -> Option<String> {
+        let mut ready = 0;
+        let p = unsafe { ffi::okay_ui_picked_photo(&mut ready) };
+        (ready == 1).then(|| text(p))
     }
 }
 

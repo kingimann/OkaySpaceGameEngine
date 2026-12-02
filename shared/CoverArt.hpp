@@ -19,6 +19,9 @@ std::vector<std::filesystem::path> CoverCandidates(const std::string& scenePath)
 /// An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most `maxSide` (0 = as is,
 /// area-averaged down); nullptr on failure.
 unsigned char* LoadRgbaFile(const std::string& path, int* w, int* h, int maxSide = 0);
+/// An image file (PNG, JPEG and the rest okay::DecodeImageFile reads) as a texture of `painter`, at most `maxSide` pixels on
+/// its long side, its size in `w` and `h`; null when it does not decode. A chat photo is drawn from this.
+okay::ui2d::Tex LoadImageTexture(okay::platform::Painter& painter, const std::string& file, int* w, int* h, int maxSide);
 /// A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
 /// `painter`, its size in `w` and `h`; null when it has none. OkayConsole and the Engine C interface cache what it returns.
 okay::ui2d::Tex LoadCoverTexture(okay::platform::Painter& painter, const std::string& scenePath, int* w, int* h);

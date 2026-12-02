@@ -334,7 +334,8 @@ impl App {
         {
             // drawn at the screen's own pixels (sharp), with fewer while a finger moves the camera
             let (pixels, iw, ih, version) = self.editor.picture(pw, ph, f.pixel_scale());
-            f.image("##sceneview", pixels, iw, ih, version, v.x, v.y, v.w, v.h);
+            let pic = crate::Picture::Pixels { key: "##sceneview", rgba: pixels, width: iw, height: ih, version };
+            f.image(pic, v.x, v.y, v.w, v.h, 0.0);
         }
         let overlay = std::mem::take(&mut self.editor.overlay);
         f.clipped(v.x, v.y, v.w, v.h, |f| draw_overlay(f, &overlay, v, sx, sy, self.editor.tool));

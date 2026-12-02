@@ -50,19 +50,23 @@ unsigned char* LoadRgbaFile(const std::string& path, int* w, int* h, int maxSide
     return px;
 }
 
+okay::ui2d::Tex LoadImageTexture(okay::platform::Painter& painter, const std::string& file, int* w, int* h, int maxSide) {
+    int pw = 0, ph = 0;
+    unsigned char* px = LoadRgbaFile(file, &pw, &ph, maxSide);
+    if (!px) return nullptr;
+    okay::platform::TextureDesc d; d.width = pw; d.height = ph; d.scale = okay::platform::ScaleMode::Linear;
+    okay::ui2d::Tex tex = painter.CreateTexture(d, px);
+    std::free(px);
+    if (w) *w = pw;
+    if (h) *h = ph;
+    return tex;
+}
+
 okay::ui2d::Tex LoadCoverTexture(okay::platform::Painter& painter, const std::string& scenePath, int* w, int* h) {
     std::error_code ec;
     for (const std::filesystem::path& p : CoverCandidates(scenePath)) {
         if (!std::filesystem::exists(p, ec)) continue;
-        int pw = 0, ph = 0;
-        unsigned char* px = LoadRgbaFile(p.string(), &pw, &ph, 1024);
-        if (!px) continue;
-        okay::platform::TextureDesc d; d.width = pw; d.height = ph; d.scale = okay::platform::ScaleMode::Linear;
-        okay::ui2d::Tex tex = painter.CreateTexture(d, px);
-        std::free(px);
-        if (w) *w = pw;
-        if (h) *h = ph;
-        return tex;
+        if (okay::ui2d::Tex tex = LoadImageTexture(painter, p.string(), w, h, 1024)) return tex;
     }
     return nullptr;
 }

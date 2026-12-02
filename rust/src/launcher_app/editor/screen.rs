@@ -192,6 +192,8 @@ impl App {
     pub(super) fn editor_leave(&mut self) {
         if self.editor.is_open() {
             self.editor_save_thumbnail();
+            self.editor.projects_version = self.editor.projects_version.wrapping_add(1);
+            // the Projects page reads again
         }
         self.editor.close();
     }
@@ -218,6 +220,8 @@ impl App {
 
     /// The touch editor over the page at (x, y), `w` x `h`; `top` is how far the notch reaches in.
     pub(in crate::launcher_app) fn editor_screen(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, h: f32, top: f32) {
+        let t0 = std::time::Instant::now();
+        self.editor.perf().raster_ms = 0.0;
         let dt = (self.now - self.editor_last_now()).clamp(0.0, 0.1) as f32;
         self.editor.last_now = self.now;
         self.editor.tick(dt);
@@ -261,6 +265,32 @@ impl App {
             self.editor_tips(f, x, y, w, h);
         }
         self.editor_said();
+        if self.editor.perf.on() {
+            let screen = if playing {
+                "play"
+            } else {
+                match panel {
+                    Panel::Objects if !lay.split => "objects",
+                    Panel::Settings if !lay.split => "settings",
+                    _ if lay.split => "tablet",
+                    _ => "scene",
+                }
+            };
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 - self.editor.perf.raster_ms;
+            self.editor.perf.add(screen, ms);
+        }
+    }
+
+    /// Time a sheet's or a page's drawing (OKAY_PERF_DUMP).
+    pub(super) fn timed<T>(&mut self, screen: &str, body: impl FnOnce(&mut App) -> T) -> T {
+        if !self.editor.perf().on() {
+            return body(self);
+        }
+        let t0 = std::time::Instant::now();
+        let r = body(self);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.editor.perf.add(screen, ms);
+        r
     }
 
     fn editor_last_now(&self) -> f64 {
@@ -333,11 +363,9 @@ impl App {
         f.draw_text(tx + 12.0, cy + 4.0, state, l.dim, text::CAPTION);
     }
 
-    /// Save, and keep a fresh picture of the scene for the Projects page.
+    /// Save (the Projects page's picture is kept when the project is left, not on every save: no extra drawing on the frame).
     pub(super) fn editor_save(&mut self) {
-        if self.editor.save() {
-            self.editor_save_thumbnail();
-        }
+        self.editor.save();
     }
 
     // ---- the Scene view ----------------------------------------------------------------------------------------------------
@@ -923,6 +951,10 @@ impl App {
     /// Sheet::AddObject's body: the shapes, characters and players, lights, the camera, sprites and the rest, as big tiles
     /// with a picture of each, by group.
     pub(in crate::launcher_app) fn editor_add_sheet(&mut self, f: &mut Frame) -> bool {
+        self.timed("add", |a| a.editor_add_sheet_body(f))
+    }
+
+    fn editor_add_sheet_body(&mut self, f: &mut Frame) -> bool {
         let k = self.k;
         if !self.editor.is_open() {
             k.note(f, Icon::Info, k.l.info, "Open a project first.");
@@ -939,36 +971,46 @@ impl App {
             3
         };
         let first_shapes = cols * FIRST_SHAPE_ROWS;
-        let mut shapes = 0;
-        let all: Vec<(String, AddItem)> = self
-            .editor
-            .add_items
-            .iter()
-            .map(|i| {
-                let mut g = add_group(i).to_string();
-                if g == "Shapes" {
-                    shapes += 1;
-                    if shapes > first_shapes {
-                        g = "More shapes".into();
+        let ed = &mut self.editor;
+        let src = &ed.add_items;
+        // the groups, worked out once per menu and column count (not every frame)
+        let grouped = ed.add_memo.get((ed.add_version, cols), || {
+            let mut shapes = 0;
+            let all: Vec<(String, AddItem)> = src
+                .iter()
+                .map(|i| {
+                    let mut g = add_group(i).to_string();
+                    if g == "Shapes" {
+                        shapes += 1;
+                        if shapes > first_shapes {
+                            g = "More shapes".into();
+                        }
                     }
+                    (g, i.clone())
+                })
+                .collect();
+            let mut groups: Vec<String> =
+                GROUP_ORDER.iter().filter(|g| all.iter().any(|(ig, _)| ig == *g)).map(|g| g.to_string()).collect();
+            for (g, _) in &all {
+                if !groups.contains(g) {
+                    groups.push(g.clone());
                 }
-                (g, i.clone())
-            })
-            .collect();
+            }
+            groups
+                .into_iter()
+                .map(|g| {
+                    let items = all.iter().filter(|(ig, _)| *ig == g).map(|(_, i)| i.clone()).collect();
+                    (g, items)
+                })
+                .collect()
+        });
         f.draw_text(f.cursor().0 + 4.0, f.cursor().1, "It goes where you are looking, on the ground.", k.l.dim, text::BODY - 1.0);
         f.reserve(k.col, text::BODY * 1.4);
         let tw = split(k.col, cols);
         let th = 104.0;
         let mut chosen: Option<AddItem> = None;
-        let mut groups: Vec<String> = GROUP_ORDER.iter().filter(|g| all.iter().any(|(ig, _)| ig == *g)).map(|g| g.to_string()).collect();
-        for (g, _) in &all {
-            if !groups.contains(g) {
-                groups.push(g.clone());
-            }
-        }
-        for g in &groups {
+        for (g, items) in grouped {
             k.section(f, g, None);
-            let items: Vec<&AddItem> = all.iter().filter(|(ig, _)| ig == g).map(|(_, i)| i).collect();
             let (x, y) = f.cursor();
             for (i, item) in items.iter().enumerate() {
                 let (cx, cy) = (x + (i % cols) as f32 * (tw + space::S), y + (i / cols) as f32 * (th + space::S));
@@ -1010,6 +1052,10 @@ impl App {
     /// Sheet::EditorMore's body: what can be done with the selected object (also what a long press opens), then the scene's
     /// less common jobs (Redo, Save, Snap to grid, the tips again, Close).
     pub(in crate::launcher_app) fn editor_more_sheet(&mut self, f: &mut Frame) -> bool {
+        self.timed("more", |a| a.editor_more_sheet_body(f))
+    }
+
+    fn editor_more_sheet_body(&mut self, f: &mut Frame) -> bool {
         let k = self.k;
         if !self.editor.is_open() {
             k.note(f, Icon::Info, k.l.info, "Open a project first.");
@@ -1142,24 +1188,31 @@ impl App {
                 k.note(f, Icon::Info, l.info, "No objects yet. Tap Add to put one in.");
                 return;
             }
-            let shown: Vec<usize> =
-                (0..n).filter(|i| want.is_empty() || self.editor.rows[*i].name.to_ascii_lowercase().contains(&want)).collect();
+            let key = (self.editor.rows_version, want.clone(), self.editor.selected.clone());
+            let ed = &mut self.editor;
+            let (rows_src, sel) = (&ed.rows, &ed.selected);
+            // built once per list, search and selection (not every frame)
+            let (shown, rows) = ed.objects_memo.get(key, || {
+                let shown: Vec<usize> =
+                    (0..n).filter(|i| want.is_empty() || rows_src[*i].name.to_ascii_lowercase().contains(&want)).collect();
+                let rows = shown
+                    .iter()
+                    .map(|i| {
+                        let o = &rows_src[*i];
+                        let mut row = crate::launcher_app::kit::Row::new(o.name.clone()).icon(o.icon, kind_color(o.icon, &l));
+                        row.indent = if want.is_empty() { 16.0 * o.depth.min(6) as f32 } else { 0.0 };
+                        row.compact = true;
+                        row.selected = sel.as_deref() == Some(o.id.as_str());
+                        row
+                    })
+                    .collect();
+                (shown, rows)
+            });
             if shown.is_empty() {
                 k.note(f, Icon::Search, l.info, "No object has that name.");
                 return;
             }
-            let rows: Vec<crate::launcher_app::kit::Row> = shown
-                .iter()
-                .map(|i| {
-                    let o = &self.editor.rows[*i];
-                    let mut row = crate::launcher_app::kit::Row::new(o.name.clone()).icon(o.icon, kind_color(o.icon, &l));
-                    row.indent = if want.is_empty() { 16.0 * o.depth.min(6) as f32 } else { 0.0 };
-                    row.compact = true;
-                    row.selected = self.editor.selected.as_deref() == Some(o.id.as_str());
-                    row
-                })
-                .collect();
-            tapped = k.group(f, "##objrows", &rows).map(|i| shown[i]);
+            tapped = k.group(f, "##objrows", rows).map(|i| shown[i]);
             f.reserve(k.col, space::L);
         });
         if let Some(i) = tapped {

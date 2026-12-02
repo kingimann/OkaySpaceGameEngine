@@ -118,10 +118,33 @@ impl App {
 
     /// The Projects page.
     pub(in crate::launcher_app) fn projects(&mut self, f: &mut Frame) {
+        self.timed("projects", |a| a.projects_body(f))
+    }
+
+    fn projects_body(&mut self, f: &mut Frame) {
         let k = self.k;
         let l = k.l;
         let data = self.launcher.data_dir();
-        let projects = self.launcher.projects();
+        // the list, each picture's file and "Edited ..." read once every few seconds or after a project was left or made, not
+        // every frame (they are files on the disk)
+        let bucket = (self.now / 5.0).floor() as i64;
+        let launcher = &self.launcher;
+        let listed: Vec<(crate::Project, String, String)> = self
+            .editor
+            .projects_memo
+            .get((self.editor.projects_version, bucket), || {
+                launcher
+                    .projects()
+                    .into_iter()
+                    .map(|p| {
+                        let art = project_art(&data, &p.dir, &p.scene);
+                        let line = edited_line(&p.scene, &p.dir);
+                        (p, art, line)
+                    })
+                    .collect()
+            })
+            .clone();
+        let projects: Vec<crate::Project> = listed.iter().map(|(p, _, _)| p.clone()).collect();
         if self.editor.templates.is_empty() {
             self.editor.templates = crate::templates();
         }
@@ -132,10 +155,10 @@ impl App {
             let h = art_h + 112.0;
             let hit = k.hit(f, "##continue_card", x, y, k.col, art_h);
             k.card(f, x, y, k.col, h, hit.held);
-            f.cover(&project_art(&data, &p.dir, &p.scene), &p.name, x, y, k.col, art_h, radius::LARGE);
+            f.cover(&listed[0].1, &p.name, x, y, k.col, art_h, radius::LARGE);
             let name = style::fit(&p.name, k.col - 32.0, |s| f.measure(s, text::TITLE).0);
             k.strong(f, x + 16.0, y + art_h + 12.0, &name, l.text, text::TITLE);
-            let line = edited_line(&p.scene, &p.dir);
+            let line = listed[0].2.clone();
             f.draw_text(x + 16.0, y + art_h + 42.0, if line.is_empty() { "Your last project" } else { &line }, l.dim, text::BODY - 1.0);
             let go = k.button_at(
                 f,
@@ -204,10 +227,10 @@ impl App {
                 let (cx, cy) = (x + (m % cols) as f32 * (pw + space::S), y + (m / cols) as f32 * (ph + space::S));
                 let hit = k.hit(f, &format!("##proj{}", n), cx, cy, pw, ph);
                 k.card(f, cx, cy, pw, ph, hit.held);
-                f.cover(&project_art(&data, &p.dir, &p.scene), &p.name, cx, cy, pw, ph_art, radius::LARGE);
+                f.cover(&listed[n].1, &p.name, cx, cy, pw, ph_art, radius::LARGE);
                 let name = style::fit(&p.name, pw - 20.0, |s| f.measure(s, text::HEADLINE - 1.0).0);
                 k.strong(f, cx + 12.0, cy + ph_art + 10.0, &name, l.text, text::HEADLINE - 1.0);
-                let line = style::fit(&edited_line(&p.scene, &p.dir), pw - 20.0, |s| f.measure(s, text::CAPTION + 0.5).0);
+                let line = style::fit(&listed[n].2, pw - 20.0, |s| f.measure(s, text::CAPTION + 0.5).0);
                 f.draw_text(cx + 12.0, cy + ph_art + 34.0, &line, l.dim, text::CAPTION + 0.5);
                 if hit.pressed {
                     open = Some(n);
@@ -223,6 +246,10 @@ impl App {
 
     /// Sheet::NewScene's body: the chosen game type's picture and words, a name, one button; the other game types under it.
     pub(in crate::launcher_app) fn new_project_sheet(&mut self, f: &mut Frame) -> bool {
+        self.timed("new-project", |a| a.new_project_sheet_body(f))
+    }
+
+    fn new_project_sheet_body(&mut self, f: &mut Frame) -> bool {
         let k = self.k;
         let l = k.l;
         if self.editor.templates.is_empty() {
@@ -254,6 +281,7 @@ impl App {
         if k.button_ex(f, "##create", "Make the project", Some(Icon::Plus), Variant::Primary, ready) {
             match self.launcher.create_project(wanted.trim(), title.as_deref()) {
                 Ok(dir) => {
+                    self.editor.projects_version = self.editor.projects_version.wrapping_add(1);
                     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| wanted.trim().to_string());
                     self.open_in_editor(Some((name.clone(), dir)));
                     self.status = format!("Made {}.", name);

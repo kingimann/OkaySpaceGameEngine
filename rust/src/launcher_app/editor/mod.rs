@@ -12,6 +12,7 @@ pub mod fields;
 pub mod glyph;
 pub mod guide;
 pub mod layout;
+pub mod perf;
 mod screen;
 mod settings;
 mod start;
@@ -98,6 +99,13 @@ pub struct AddItem {
     /// An Object Template (a prefab file in the project), placed with prefab.instantiate.
     pub template: bool,
 }
+
+/// Objects' list as drawn: which rows show (indexes into the list) and their rows.
+pub type ObjectRows = (Vec<usize>, Vec<crate::launcher_app::kit::Row>);
+/// The Add sheet's groups: each group's title and items.
+pub type AddGroups = Vec<(String, Vec<AddItem>)>;
+/// The Projects page's cards: each project, its picture and its "Edited ..." line.
+pub type ProjectCards = Vec<(crate::Project, String, String)>;
 
 /// A Part type Add Part offers (`component.types`, the addable ones).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,7 +195,7 @@ pub struct EditorView {
     /// The phone's open panel under the Scene view.
     pub panel: Panel,
     /// The selected object as Object Settings shows it.
-    pub inspected: Option<Inspected>,
+    pub inspected: Option<std::rc::Rc<Inspected>>,
     /// The text of Object Settings' fields while they are typed in (by field key); emptied when the object changes some
     /// other way, so they show the new values.
     pub fields: HashMap<String, TextBox>,
@@ -241,6 +249,21 @@ pub struct EditorView {
     pub ctx_rect: Option<layout::R>,
     pub menu_rect: Option<layout::R>,
     pub snack_rect: Option<layout::R>,
+    /// The editor's own time per frame and screen (OKAY_PERF_DUMP); kept when a project closes.
+    pub perf: perf::Perf,
+    perf_checked: bool,
+    /// Bumped when the object list or the Add menu changes: what is built from them is built again.
+    pub rows_version: u32,
+    pub add_version: u32,
+    /// Objects' rows as drawn (by list version, search and selection), the Add sheet's groups (by menu version and columns).
+    pub objects_memo: perf::Memo<(u32, String, Option<String>), ObjectRows>,
+    pub add_memo: perf::Memo<(u32, usize), AddGroups>,
+    /// Autosave's clock (moved on only between drags), and Play's frame count (the log is read now and then).
+    autosave_clock: perf::IdleClock,
+    play_frames: u32,
+    /// The Projects page's list (by its refresh and a time bucket).
+    pub projects_memo: perf::Memo<(u32, i64), ProjectCards>,
+    pub projects_version: u32,
 }
 
 impl EditorView {
@@ -273,7 +296,9 @@ impl EditorView {
 
     pub fn close(&mut self) {
         let tool = self.tool;
-        *self = EditorView { tool, ..Default::default() };
+        let perf = std::mem::take(&mut self.perf);
+        let perf_checked = self.perf_checked;
+        *self = EditorView { tool, perf, perf_checked, ..Default::default() };
     }
 
     fn run(&mut self, command: &str, args: &str) -> Result<crate::Answer> {
@@ -288,7 +313,10 @@ impl EditorView {
         let tree = self.run("scene.hierarchy", "{}")?;
         let mut rows = Vec::new();
         flatten(&tree, "data.objects", 0, &mut rows);
-        self.rows = rows;
+        if rows != self.rows {
+            self.rows = rows;
+            self.rows_version = self.rows_version.wrapping_add(1); // Objects' list is built again
+        }
         let sel = self.run("editor.selection", "{}")?;
         let selected = sel.text("data.primary").filter(|s| !s.is_empty() && s != "null");
         if selected != self.selected {
@@ -326,7 +354,7 @@ impl EditorView {
             }
         }
         let schemas = &self.schemas;
-        self.inspected = fields::read_inspected(&a, |t| schemas.get(t).cloned().unwrap_or_default());
+        self.inspected = fields::read_inspected(&a, |t| schemas.get(t).cloned().unwrap_or_default()).map(std::rc::Rc::new);
     }
 
     fn act(&mut self, command: &str, args: &str, done: &str) -> bool {
@@ -403,7 +431,10 @@ impl EditorView {
             let label = a.text(&format!("{}.label", at)).unwrap_or_else(|| path.clone());
             items.push(AddItem { id: path, label, group: "Object Templates".into(), template: true });
         }
-        self.add_items = items;
+        if items != self.add_items {
+            self.add_items = items;
+            self.add_version = self.add_version.wrapping_add(1);
+        }
     }
     /// Delete the selected object (and what is below it).
     pub fn delete_selected(&mut self) -> bool {
@@ -583,14 +614,24 @@ impl EditorView {
         self.picture_stale = false;
         self.picture_size = (w, h);
         self.picture_version = self.picture_version.wrapping_add(1);
+        let t0 = std::time::Instant::now();
         let pixels = match e.view_render(w, h, playing) {
             Ok(p) => p.as_ptr(),
             Err(_) => return (&[], self.picture_version),
         };
         // the overlay does not draw again, so the pixels stay where they are until the next render
         e.view_overlay(tool, HANDLE_PX, &mut self.overlay);
+        self.perf.raster_ms += t0.elapsed().as_secs_f64() * 1000.0;
         let len = (w.max(1) as usize) * (h.max(1) as usize);
         (unsafe { std::slice::from_raw_parts(pixels, len) }, self.picture_version)
+    }
+    /// The timing (OKAY_PERF_DUMP read the first time).
+    pub fn perf(&mut self) -> &mut perf::Perf {
+        if !self.perf_checked {
+            self.perf = perf::Perf::from_env();
+            self.perf_checked = true;
+        }
+        &mut self.perf
     }
     /// The picture must be drawn again (the camera or the scene changed).
     pub fn stale(&mut self) {
@@ -705,9 +746,15 @@ impl EditorView {
         args.push('}');
         let r = self.run("play.step", &args);
         let quit = r.as_ref().map(|a| a.number("data.quit") == Some(1.0)).unwrap_or(false);
-        // the newest errors (scripts, missing files)
+        // the newest errors (scripts, missing files), read every few frames
         let after = self.play.as_ref().map(|p| p.log_after).unwrap_or(0.0);
-        let log = self.run("log.read", &format!("{{\"after\":{},\"level\":\"error\",\"max\":20}}", fields::fmt_num(after)));
+        let n = self.play_frames;
+        self.play_frames = n.wrapping_add(1);
+        let log = if perf::reads_log(n) || quit {
+            self.run("log.read", &format!("{{\"after\":{},\"level\":\"error\",\"max\":20}}", fields::fmt_num(after)))
+        } else {
+            Err(crate::Error { code: 0, message: String::new() })
+        };
         if let Some(p) = self.play.as_mut() {
             if let Err(e) = &r {
                 if !p.errors.contains(&e.message) {
@@ -826,8 +873,13 @@ impl EditorView {
 
     /// Once a frame: autosave's clock.
     pub fn tick(&mut self, dt: f32) {
-        if let Some(e) = self.engine.as_mut() {
-            e.autosave_tick(dt);
+        let busy = self.touch.busy() || self.scrub.is_some();
+        if let (Some(e), Some(t)) = (self.engine.as_mut(), self.autosave_clock.step(dt, busy)) {
+            let t0 = std::time::Instant::now();
+            // a copy is written between drags, never in the middle of one
+            if e.autosave_tick(t) && self.perf.on() {
+                self.perf.add("autosave-write", t0.elapsed().as_secs_f64() * 1000.0);
+            }
         }
     }
     /// The app goes to the background: a recovery copy now.

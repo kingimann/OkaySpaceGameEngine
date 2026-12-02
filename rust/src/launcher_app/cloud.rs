@@ -219,12 +219,13 @@ impl App {
         if self.cloud.fresh {
             return;
         }
-        self.cloud.fresh = true;
-        if let Some(a) = self.account.as_mut() {
-            self.cloud.remote = a.cloud_projects().unwrap_or_default();
-            self.cloud.usage = a.cloud_usage().ok();
-            self.cloud.shares = a.shares().unwrap_or_default();
-        }
+        // three reads of the server, on the reading thread (work.rs): the lists fill in when they are there
+        self.read_ready(|a| &mut a.cloud, |c, a| {
+            c.fresh = true;
+            c.remote = a.cloud_projects().unwrap_or_default();
+            c.usage = a.cloud_usage().ok();
+            c.shares = a.shares().unwrap_or_default();
+        });
     }
 
     /// Open the cloud sheet on one face.

@@ -316,14 +316,14 @@ impl App {
 
     /// Your public profile (showcase, activity, friend count), read once a visit after the page has shown.
     fn read_mine(&mut self) {
-        if self.people.mine_read || !self.read_now() {
+        if self.people.mine_read {
             return;
         }
-        self.people.mine_read = true;
-        if let Some(a) = self.account.as_mut() {
+        self.read_ready(|a| &mut a.people, |p, a| {
+            p.mine_read = true;
             let me = a.username();
-            self.people.mine = a.open_person(&me, true).ok();
-        }
+            p.mine = a.open_person(&me, true).ok();
+        });
         self.ach_watch.soon(); // your pins are known now
     }
 
@@ -404,9 +404,9 @@ impl App {
         let k = self.k;
         let ready = self.social_ready();
         if self.profile.loaded.is_none() && self.profile.message.is_empty() {
-            if let Some(a) = self.account.as_mut() {
-                self.profile.load(a);
-            }
+            self.read_ready(|a| &mut a.profile, |p, a| {
+                p.load(a);
+            });
         }
         if ready {
             self.read_mine();
@@ -511,10 +511,11 @@ impl App {
 
     fn edit_page(&mut self, f: &mut Frame) {
         let k = self.k;
-        if self.profile.loaded.is_none() {
-            if let Some(a) = self.account.as_mut() {
-                self.profile.load(a);
-            }
+        if self.profile.loaded.is_none() && !self.read_ready(|a| &mut a.profile, |p, a| {
+            p.load(a);
+        }) {
+            k.skeleton_rows(f, 4); // read on the reading thread (work.rs)
+            return;
         }
         if self.profile.loaded.is_none() {
             let m = format!("The profile could not be read: {}", self.profile.message);

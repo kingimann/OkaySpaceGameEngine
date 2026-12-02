@@ -553,13 +553,7 @@ impl App {
         if self.forums.fresh {
             return true;
         }
-        if !self.read_now() {
-            return false;
-        }
-        if let Some(a) = self.account.as_mut() {
-            self.forums.refresh(a);
-        }
-        true
+        self.read_ready(|a| &mut a.forums, |m, a| m.refresh(a))
     }
 
     /// Draw a forum page (Forums, a section, a post, writing); false for any other page.

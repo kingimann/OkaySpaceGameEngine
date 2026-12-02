@@ -291,12 +291,10 @@ impl App {
             return;
         }
         if !self.servers.fresh {
-            if !self.read_now() {
+            let now = self.now;
+            if !self.read_ready(|a| &mut a.servers, move |s, a| s.refresh(a, now)) {
                 k.skeleton_rows(f, 5);
                 return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.servers.refresh(a, self.now);
             }
         } else if self.now - self.servers.read_at > AUTO_REFRESH && self.motion.is_none() && self.sheet.is_none() {
             // a fresh read every 30 seconds while the list is shown (no placeholders: the list stays as it is meanwhile)
@@ -495,12 +493,10 @@ impl App {
     fn server_info_page(&mut self, f: &mut Frame) {
         let k = self.k;
         if !self.servers.fresh {
-            if !self.read_now() {
+            let now = self.now;
+            if !self.read_ready(|a| &mut a.servers, move |s, a| s.refresh(a, now)) {
                 k.skeleton_rows(f, 3);
                 return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.servers.refresh(a, self.now);
             }
         }
         if self.servers.open.is_empty() {

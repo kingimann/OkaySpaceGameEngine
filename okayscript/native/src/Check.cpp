@@ -803,8 +803,11 @@ private:
     // Instances of generics are named after their type arguments, which can repeat across modules (two `Vec2`s): a
     // symbol is made unique with a number.
     std::string UniqueSymbol(const std::string& want) {
-        std::string s = want;
-        for (int n = 2; !symbols.insert(s).second; ++n) s = want + "#" + std::to_string(n);
+        std::string s;
+        for (char c : want)
+            if (c != ' ') s += c;  // "Pair<i32, str>" is "Pair<i32,str>" in the executable: symbols have no spaces
+        const std::string base = s;
+        for (int n = 2; !symbols.insert(s).second; ++n) s = base + "#" + std::to_string(n);
         return s;
     }
 

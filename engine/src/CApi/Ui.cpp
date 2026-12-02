@@ -510,12 +510,20 @@ void okay_ui_cover(const char* art, const char* title, float x, float y, float w
     else okaycover::DrawCoverPlaceholder(dl, title ? title : "", AccentV4(), a, b, radius);
 }
 
-void okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h) {
-    if (!g_drawing || !g_drawing->painter || !key || width < 1 || height < 1) return;
+int okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h,
+                  float radius) {
+    if (!g_drawing || !g_drawing->painter || !key || !*key) return 0;
+    if (width < 1 || height < 1) {   // a picture file: decoded once, cropped to fill the box
+        if (rgba) return 0;
+        const okay_ui::Cover& c = g_drawing->ImageOf(key);
+        if (!c.tex) return 0;
+        okaycover::DrawCoverFill(OkayUI::GetWindowDrawList(), (ImTextureID)c.tex, c.w, c.h, ImVec2(x, y), ImVec2(x + w, y + h), radius);
+        return 1;
+    }
     okay::platform::Painter& painter = *g_drawing->painter;
     okay_ui::Picture& p = g_drawing->pictures[key];
     if (p.tex && (p.w != width || p.h != height)) { painter.DestroyTexture(p.tex); p.tex = nullptr; }
-    if (!rgba && (!p.tex || p.version != version)) return;   // no pixels: only a picture already uploaded at this version shows
+    if (!rgba && (!p.tex || p.version != version)) return 0;   // no pixels: only a picture already uploaded at this version shows
     if (!p.tex) {
         okay::platform::TextureDesc d;
         d.width = width;
@@ -530,7 +538,10 @@ void okay_ui_image(const char* key, const void* rgba, int width, int height, uns
         painter.UpdateTexture(p.tex, nullptr, rgba, width * 4);
         p.version = version;
     }
-    if (p.tex) OkayUI::GetWindowDrawList()->AddImage((ImTextureID)p.tex, OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h));
+    if (!p.tex) return 0;
+    if (radius > 0.0f) okaycover::DrawCoverFill(OkayUI::GetWindowDrawList(), (ImTextureID)p.tex, p.w, p.h, ImVec2(x, y), ImVec2(x + w, y + h), radius);
+    else OkayUI::GetWindowDrawList()->AddImage((ImTextureID)p.tex, OkayUI::Vec2(x, y), OkayUI::Vec2(x + w, y + h));
+    return 1;
 }
 
 void okay_ui_gesture_read(okay_ui_gesture* out) {
@@ -612,14 +623,6 @@ int okay_ui_image_size(const char* path, int* w, int* h) {
     if (!c.tex) return 0;
     if (w) *w = c.w;
     if (h) *h = c.h;
-    return 1;
-}
-
-int okay_ui_image(const char* path, float x, float y, float w, float h, float radius) {
-    if (!g_drawing || !path || !*path) return 0;
-    const okay_ui::Cover& c = g_drawing->ImageOf(path);
-    if (!c.tex) return 0;
-    okaycover::DrawCoverFill(OkayUI::GetWindowDrawList(), (ImTextureID)c.tex, c.w, c.h, ImVec2(x, y), ImVec2(x + w, y + h), radius);
     return 1;
 }
 

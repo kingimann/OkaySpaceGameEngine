@@ -179,6 +179,16 @@ impl TextBox {
     }
 }
 
+/// What [`Frame::image`] draws.
+#[derive(Clone, Copy, Debug)]
+pub enum Picture<'a> {
+    /// The caller's RGBA pixels (`width` x `height`), kept as a texture under `key` and uploaded again only when `version`
+    /// changes; `rgba` empty = the picture already uploaded at `version`.
+    Pixels { key: &'a str, rgba: &'a [u32], width: i32, height: i32, version: u32 },
+    /// A picture file (PNG, JPEG, ...): its path.
+    File(&'a str),
+}
+
 /// One frame's drawing: the OkayUI calls a page makes. Only valid inside [`Ui::frame`].
 pub struct Frame {
     /// The window's size in pixels this frame.
@@ -518,19 +528,31 @@ impl Frame {
         let (a, t) = (cstr(art), cstr(title));
         unsafe { ffi::okay_ui_cover(a.as_ptr(), t.as_ptr(), x, y, w, h, radius) }
     }
-    /// A picture of RGBA pixels (`width` x `height`) over (x, y, w, h), kept as a texture under `key` and uploaded again only
-    /// when `version` changes (okay_ui_image); `rgba` empty = the picture already uploaded at `version`.
+    /// A picture over (x, y, w, h) with corners `radius` (okay_ui_image): the caller's pixels (kept under a key, uploaded
+    /// again only when their version changes) or a picture file (decoded once, cropped to fill). False when nothing was drawn.
     #[allow(clippy::too_many_arguments)]
-    pub fn image(&mut self, key: &str, rgba: &[u32], width: i32, height: i32, version: u32, x: f32, y: f32, w: f32, h: f32) {
-        let px = if rgba.is_empty() {
-            std::ptr::null() // unchanged since `version` was uploaded
-        } else if rgba.len() < (width.max(0) as usize) * (height.max(0) as usize) {
-            return;
-        } else {
-            rgba.as_ptr() as *const std::os::raw::c_void
+    pub fn image(&mut self, picture: Picture, x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool {
+        let drawn = match picture {
+            Picture::Pixels { key, rgba, width, height, version } => {
+                if width < 1 || height < 1 {
+                    return false;
+                }
+                let px = if rgba.is_empty() {
+                    std::ptr::null() // unchanged since `version` was uploaded
+                } else if rgba.len() < (width.max(0) as usize) * (height.max(0) as usize) {
+                    return false;
+                } else {
+                    rgba.as_ptr() as *const std::os::raw::c_void
+                };
+                let k = cstr(key);
+                unsafe { ffi::okay_ui_image(k.as_ptr(), px, width, height, version, x, y, w, h, radius) }
+            }
+            Picture::File(path) => {
+                let k = cstr(path);
+                unsafe { ffi::okay_ui_image(k.as_ptr(), std::ptr::null(), 0, 0, 0, x, y, w, h, radius) }
+            }
         };
-        let k = cstr(key);
-        unsafe { ffi::okay_ui_image(k.as_ptr(), px, width, height, version, x, y, w, h) }
+        drawn == 1
     }
     /// This frame's fingers and gestures (okay_ui_gesture_read).
     pub fn gesture(&self) -> Gesture {
@@ -597,12 +619,6 @@ impl Frame {
     /// A short buzz on a phone (0 light, 1 success, 2 warning); false where there is none.
     pub fn haptic(&mut self, kind: i32) -> bool {
         unsafe { ffi::okay_ui_haptic(kind) == 1 }
-    }
-    /// A picture file drawn to fill x, y, w, h (cropped to keep its shape); false when it does not decode.
-    #[allow(clippy::too_many_arguments)]
-    pub fn image(&mut self, path: &str, x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool {
-        let p = cstr(path);
-        unsafe { ffi::okay_ui_image(p.as_ptr(), x, y, w, h, radius) == 1 }
     }
     /// A picture file's size in pixels (None when it does not decode).
     pub fn image_size(&mut self, path: &str) -> Option<(i32, i32)> {

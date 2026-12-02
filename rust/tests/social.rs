@@ -5,7 +5,7 @@
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
 use common::{field, turn, TOKEN};
-use okay::launcher_app::forms::{server_line, server_matches, Chats, Forums, Servers};
+use okay::launcher_app::forms::{server_line, server_matches, ChatFilter, Chats, Forums, Servers};
 use okay::{Account, ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
 use std::cell::RefCell;
 use std::fs;
@@ -64,6 +64,8 @@ struct Server {
     /// (message, the one it answers), and the messages edited.
     replies: Vec<(i64, i64)>,
     edited: Vec<i64>,
+    /// Pinned direct messages (message_pins).
+    pins: Vec<i64>,
 }
 
 impl Server {
@@ -244,6 +246,25 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         }
         let rows: Vec<String> =
             s.reactions.iter().map(|x| format!(r#"{{"target_id":{},"emoji":"{}","reactor":"{}"}}"#, x.0, x.1, x.2)).collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/message_pins") {
+        if r.method == "POST" {
+            let id =
+                r.body.split("\"target_id\":").nth(1).and_then(|x| x.split([',', '}']).next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+            s.pins.push(id);
+            return Some((201, String::new()));
+        }
+        if r.method == "DELETE" {
+            let id = num("target_id=eq.");
+            s.pins.retain(|x| *x != id);
+            return Some((204, String::new()));
+        }
+        if !u.contains("scope=eq.dm") {
+            return Some((200, "[]".into()));
+        }
+        let rows: Vec<String> =
+            s.pins.iter().map(|id| format!(r#"{{"target_id":{},"pinned_by":"{}","created_at":"{}"}}"#, id, ME, iso(now()))).collect();
         return Some((200, format!("[{}]", rows.join(","))));
     }
     if u.contains("/rest/v1/message_edits") {
@@ -555,6 +576,44 @@ fn replies_edits_reactions_receipts_marks_people_and_files() {
     assert_eq!(names, ["Sam", "Lee", "Maya (you)"]);
     assert!(c.members[0].owner && c.members[2].me && !c.open.owner);
     assert!(c.remove_member(&mut a, LEE).contains("Only the person who made the group"));
+    // pins (for everyone), saved messages (this device), forwarding, choosing several and deleting them, drafts, filters
+    c.choose(&sam);
+    c.load_open(&mut a);
+    assert_eq!(c.pin(&mut a, 3, true), "Pinned for everyone in this chat.");
+    assert!(by(&c, 3).pinned && fx.server.borrow().pins == [3]);
+    assert_eq!(c.star(&mut a, 3, true), "Saved.");
+    c.load_starred(&mut a);
+    assert_eq!((c.starred.len(), c.starred[0].id, c.starred[0].chat.as_str()), (1, 3, "Sam"));
+    c.forwarding = vec![3];
+    assert_eq!(c.forward_to(&mut a, &lee), "Forwarded 1 message.");
+    assert!(fx.server.borrow().dms.iter().any(|m| m.2 == LEE && m.3.starts_with("Great. I'm hosting")));
+    c.compose.set("one");
+    assert!(c.send(&mut a));
+    c.compose.set("two");
+    assert!(c.send(&mut a));
+    let mine: Vec<i64> = c.messages.iter().rev().take(2).map(|m| m.id).collect();
+    c.selecting = true;
+    c.selected = vec![mine[0], mine[1], 3];
+    assert!(c.selected_text().contains("Maya: one") || c.selected_text().contains(": one"));
+    let words = c.delete_selected(&mut a);
+    assert!(words.starts_with("Deleted 2 messages for everyone.") && words.contains("1 from others stayed"), "{}", words);
+    assert!(!c.selecting && c.messages.iter().all(|m| !mine.contains(&m.id)));
+    c.compose.set("half written");
+    let group_chat = c.list.iter().find(|x| x.group).unwrap().clone();
+    c.choose(&group_chat);
+    assert!(c.compose.is_empty());
+    c.choose(&sam);
+    assert_eq!(c.compose.text(), "half written");
+    assert_eq!(c.draft_of(&sam.key), Some("half written"));
+    c.refresh(&mut a);
+    c.filter = ChatFilter::Groups;
+    assert!(c.shown_list().iter().all(|x| x.group));
+    c.set_mark(&mut a, &lee, ChatMark::Archived, true);
+    c.filter = ChatFilter::All;
+    assert!(c.shown_list().iter().all(|x| x.key != lee));
+    c.filter = ChatFilter::Archived;
+    assert_eq!(c.shown_list().iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), [lee.as_str()]);
+    c.filter = ChatFilter::All;
     // Settings > Blocked people
     c.load_blocked(&mut a);
     assert_eq!(c.blocked.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["troll"]);
@@ -718,6 +777,11 @@ fn phone_pictures() {
         ("group_options", "chat", true, &["--chat", "groupoptions"]),
         ("group_people", "chat", true, &["--chat", "people"]),
         ("newchat", "newchat", true, &[]),
+        ("chat_select", "chat", true, &["--chat", "select"]),
+        ("chat_forward", "chat", true, &["--chat", "forward"]),
+        ("chat_info", "chat", true, &["--chat", "info"]),
+        ("group_info", "chat", true, &["--chat", "groupinfo"]),
+        ("saved", "saved", true, &[]),
         ("blocked", "blocked", true, &[]),
     ];
     for (name, page, signed_in, extra) in shots {
@@ -749,6 +813,7 @@ fn phone_pictures() {
             srv.reactions.push((10, "fire".into(), LEE.into()));
             srv.reactions.push((11, "thumbsup".into(), SAM.into()));
             srv.sam_read = 11;
+            srv.pins.push(3);
         }
 
         let a = if *signed_in {
@@ -762,6 +827,8 @@ fn phone_pictures() {
                 c.choose(&sam);
                 c.load_open(&mut a);
                 assert_eq!(c.send_file(&mut a, &pic.to_string_lossy()), "Photo sent.");
+                c.star(&mut a, 10, true); // one saved message for the Saved messages page
+                c.star(&mut a, 3, true);
             }
             a
         } else {

@@ -929,6 +929,8 @@ impl App {
             Sheet::Rename => self.rename_sheet(f),
             Sheet::NewChat => self.new_chat_sheet(f),
             Sheet::Attach => self.attach_sheet(f),
+            Sheet::Forward => self.forward_sheet(f),
+            Sheet::MessageInfo => self.message_info_sheet(f),
         }
     }
 

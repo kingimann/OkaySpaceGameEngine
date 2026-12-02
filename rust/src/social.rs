@@ -33,6 +33,8 @@ pub struct Chat {
     pub marked_unread: bool,
     /// A group I made (I may rename it and add or remove people).
     pub owner: bool,
+    /// Moved out of the list by hand (shown under Archived; its unread messages do not count).
+    pub archived: bool,
 }
 
 /// What [`Account::set_chat_mark`] sets.
@@ -41,6 +43,7 @@ pub enum ChatMark {
     Pinned,
     Muted,
     MarkedUnread,
+    Archived,
 }
 
 /// What a message is.
@@ -75,6 +78,22 @@ pub struct Member {
     pub name: String,
     pub owner: bool,
     pub me: bool,
+    /// The newest message they have read in the group.
+    pub last_read: i64,
+}
+
+/// A message saved on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Starred {
+    /// The conversation it is in.
+    pub key: String,
+    pub id: i64,
+    pub when: i64,
+    /// The conversation's name when it was saved.
+    pub chat: String,
+    pub sender: String,
+    /// Its words on one line ("Photo", "File: name").
+    pub body: String,
 }
 
 /// Someone I blocked.
@@ -113,6 +132,10 @@ pub struct ChatMessage {
     pub file_name: String,
     pub file_size: String,
     pub receipt: Receipt,
+    /// Pinned in this chat, for everyone in it.
+    pub pinned: bool,
+    /// Saved on this device.
+    pub starred: bool,
 }
 
 /// "heart:2,laugh:1" into its parts (a part that does not read is skipped).
@@ -211,6 +234,7 @@ zeroed_default!(
     ffi::okay_chat_info,
     ffi::okay_message_info,
     ffi::okay_member_info,
+    ffi::okay_starred_info,
     ffi::okay_forum_section_info,
     ffi::okay_forum_thread_info,
     ffi::okay_forum_post_info,
@@ -243,6 +267,7 @@ impl Account {
                 muted: c.muted != 0,
                 marked_unread: c.marked_unread != 0,
                 owner: c.owner != 0,
+                archived: c.archived != 0,
             },
         )
     }
@@ -253,6 +278,7 @@ impl Account {
             ChatMark::Pinned => ffi::OKAY_CHAT_PINNED,
             ChatMark::Muted => ffi::OKAY_CHAT_MUTED,
             ChatMark::MarkedUnread => ffi::OKAY_CHAT_MARKED_UNREAD,
+            ChatMark::Archived => ffi::OKAY_CHAT_ARCHIVED,
         };
         check(unsafe { ffi::okay_account_chat_set_flag(self.ptr, k.as_ptr(), flag, on as c_int) })
     }
@@ -305,6 +331,8 @@ impl Account {
                     ffi::OKAY_RECEIPT_SEEN => Receipt::Seen,
                     _ => Receipt::None,
                 },
+                pinned: m.pinned != 0,
+                starred: m.starred != 0,
             },
         )
     }
@@ -360,6 +388,28 @@ impl Account {
         let (k, p) = (cstr(key), cstr(path));
         check(unsafe { ffi::okay_account_chat_send_file(self.ptr, k.as_ptr(), p.as_ptr()) })
     }
+    /// Pin a message of the open conversation for everyone in it, or unpin it.
+    pub fn pin_message(&mut self, id: i64, on: bool) -> Result<()> {
+        check(unsafe { ffi::okay_account_chat_pin(self.ptr, id, on as c_int) })
+    }
+    /// Save a message of the open conversation on this device, or forget it.
+    pub fn star_message(&mut self, id: i64, on: bool) -> Result<()> {
+        check(unsafe { ffi::okay_account_chat_star(self.ptr, id, on as c_int) })
+    }
+    /// The messages saved on this device, the newest saved first.
+    pub fn starred(&mut self) -> Vec<Starred> {
+        let p = self.ptr;
+        list(
+            unsafe { ffi::okay_account_starred_count(p) },
+            |i, out: &mut ffi::okay_starred_info| unsafe { ffi::okay_account_starred(p, i, out) },
+            |x| Starred { key: text(x.key), id: x.id, when: x.when, chat: text(x.chat), sender: text(x.sender), body: text(x.body) },
+        )
+    }
+    /// Send a message of the open conversation again, as it is, to another conversation.
+    pub fn forward_message(&mut self, id: i64, to_key: &str) -> Result<()> {
+        let k = cstr(to_key);
+        check(unsafe { ffi::okay_account_chat_forward(self.ptr, id, k.as_ptr()) })
+    }
     /// Read a group's people.
     pub fn refresh_members(&mut self, key: &str) -> Result<()> {
         let k = cstr(key);
@@ -370,7 +420,7 @@ impl Account {
         list(
             unsafe { ffi::okay_account_group_member_count(p) },
             |i, out: &mut ffi::okay_member_info| unsafe { ffi::okay_account_group_member(p, i, out) },
-            |m| Member { id: text(m.id), name: text(m.name), owner: m.owner != 0, me: m.me != 0 },
+            |m| Member { id: text(m.id), name: text(m.name), owner: m.owner != 0, me: m.me != 0, last_read: m.last_read },
         )
     }
     pub fn rename_group(&mut self, key: &str, title: &str) -> Result<()> {

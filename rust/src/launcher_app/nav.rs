@@ -57,10 +57,12 @@ pub enum Page {
     SignIn,
     /// Settings > Blocked people: who I blocked, to unblock them.
     Blocked,
+    /// Messages > Saved messages: the messages saved on this device.
+    Saved,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 17] = [
+const PAGES: [(Page, &str); 18] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -78,6 +80,7 @@ const PAGES: [(Page, &str); 17] = [
     (Page::NewThread, "newpost"),
     (Page::SignIn, "signin"),
     (Page::Blocked, "blocked"),
+    (Page::Saved, "saved"),
 ];
 
 impl Section {
@@ -114,6 +117,7 @@ impl Page {
             Page::NewThread => "New post",
             Page::SignIn => "Sign in",
             Page::Blocked => "Blocked people",
+            Page::Saved => "Saved messages",
         }
     }
     /// The page needs a signed-in account.
@@ -129,6 +133,7 @@ impl Page {
                 | Page::NewGroup
                 | Page::NewThread
                 | Page::Blocked
+                | Page::Saved
         )
     }
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
@@ -185,9 +190,14 @@ impl Page {
     /// the account's pages on Profile).
     pub fn home(self) -> Section {
         match self {
-            Page::Messages | Page::Chat | Page::NewGroup | Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => {
-                Section::Home
-            }
+            Page::Messages
+            | Page::Chat
+            | Page::NewGroup
+            | Page::Saved
+            | Page::Forums
+            | Page::ForumSection
+            | Page::ForumThread
+            | Page::NewThread => Section::Home,
             Page::Notifications => Section::Home,
             Page::Servers => Section::Games,
             _ => Section::Profile,

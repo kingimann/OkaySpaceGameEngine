@@ -80,10 +80,11 @@ void SortChats(std::vector<ChatRow>& rows) {
     });
 }
 
-// ---- this device's marks on conversations: pinned, muted, marked unread ----
+// ---- this device's marks on conversations: pinned, muted, marked unread, archived ----
 // chat_flags_<account>.cfg beside the seen marks (shared/ChatSeen.hpp): one line per mark, "pin <key>", "mute <key>",
-// "unread <key>". The launcher keeps its pins and mutes in launcher.cfg (pinchat=, mutechat=); a phone has no launcher.
-struct ChatFlags { std::set<std::string> pin, mute, unread; };
+// "unread <key>", "archive <key>". The launcher keeps its pins, mutes and archive in launcher.cfg (pinchat=, mutechat=,
+// archivechat=); a phone has no launcher.
+struct ChatFlags { std::set<std::string> pin, mute, unread, archive; };
 fs::path ChatFlagsFile(const okay_account* a) { return a->dir / ("chat_flags_" + okaychat::SafeUserFileName(a->username) + ".cfg"); }
 ChatFlags ReadFlags(const okay_account* a) {
     ChatFlags f;
@@ -93,23 +94,31 @@ ChatFlags ReadFlags(const okay_account* a) {
         if (word == "pin") f.pin.insert(key);
         else if (word == "mute") f.mute.insert(key);
         else if (word == "unread") f.unread.insert(key);
+        else if (word == "archive") f.archive.insert(key);
     }
     return f;
 }
-bool WriteFlags(const okay_account* a, const ChatFlags& f) {
+/// Write `text` to `file` through a temporary file renamed over it.
+bool WriteWhole(const okay_account* a, const fs::path& file, const std::string& text) {
     std::error_code ec;
     fs::create_directories(a->dir, ec);
-    const fs::path file = ChatFlagsFile(a), tmp = file.string() + ".tmp";
+    const fs::path tmp = file.string() + ".tmp";
     {
-        std::ofstream out(tmp, std::ios::trunc);
+        std::ofstream out(tmp, std::ios::trunc | std::ios::binary);
         if (!out) return false;
-        for (const auto& k : f.pin) out << "pin " << k << "\n";
-        for (const auto& k : f.mute) out << "mute " << k << "\n";
-        for (const auto& k : f.unread) out << "unread " << k << "\n";
+        out << text;
         if (!out) return false;
     }
     fs::rename(tmp, file, ec);
     return !ec;
+}
+bool WriteFlags(const okay_account* a, const ChatFlags& f) {
+    std::string t;
+    for (const auto& k : f.pin) t += "pin " + k + "\n";
+    for (const auto& k : f.mute) t += "mute " + k + "\n";
+    for (const auto& k : f.unread) t += "unread " + k + "\n";
+    for (const auto& k : f.archive) t += "archive " + k + "\n";
+    return WriteWhole(a, ChatFlagsFile(a), t);
 }
 void ApplyFlags(okay_account* a) {
     const ChatFlags f = ReadFlags(a);
@@ -117,7 +126,45 @@ void ApplyFlags(okay_account* a) {
         r.pinned = f.pin.count(r.key) ? 1 : 0;
         r.muted = f.mute.count(r.key) ? 1 : 0;
         r.markedUnread = f.unread.count(r.key) ? 1 : 0;
+        r.archived = f.archive.count(r.key) ? 1 : 0;
     }
+}
+
+// ---- starred (saved) messages, kept on this device ----
+// chat_starred_<account>.cfg: one tab-separated line per message, "<chat key>\t<id>\t<when>\t<chat title>\t<sender>\t<words>"
+// (tabs and line breaks in the words become spaces). The launcher keeps its own in launcher.cfg (star=); a phone has none.
+fs::path StarFile(const okay_account* a) { return a->dir / ("chat_starred_" + okaychat::SafeUserFileName(a->username) + ".cfg"); }
+std::string OneLine(std::string s) {
+    for (char& c : s) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+    return s;
+}
+std::vector<okay::capi::StarRow> ReadStars(const okay_account* a) {
+    std::vector<okay::capi::StarRow> out;
+    std::ifstream in(StarFile(a));
+    std::string line;
+    while (std::getline(in, line)) {
+        std::vector<std::string> p;
+        std::size_t at = 0;
+        for (int i = 0; i < 5; ++i) {
+            const std::size_t t = line.find('\t', at);
+            if (t == std::string::npos) break;
+            p.push_back(line.substr(at, t - at));
+            at = t + 1;
+        }
+        if (p.size() < 5) continue;
+        okay::capi::StarRow r;
+        r.key = p[0]; r.id = std::atoll(p[1].c_str()); r.when = std::atoll(p[2].c_str()); r.chat = p[3]; r.sender = p[4];
+        r.body = line.substr(at);
+        if (r.id > 0) out.push_back(r);
+    }
+    return out;
+}
+bool WriteStars(const okay_account* a, const std::vector<okay::capi::StarRow>& rows) {
+    std::string t;
+    for (const auto& r : rows)
+        t += OneLine(r.key) + "\t" + std::to_string(r.id) + "\t" + std::to_string(r.when) + "\t" + OneLine(r.chat) + "\t" +
+             OneLine(r.sender) + "\t" + OneLine(r.body) + "\n";
+    return WriteWhole(a, StarFile(a), t);
 }
 
 /// "d:<id>" / "g:<id>" into its parts; false for anything else.
@@ -135,11 +182,11 @@ bool ParseKey(const char* key, bool& group, std::string& peer, long& groupId) {
     return false;
 }
 
-/// Add up the unread numbers of the list: a muted conversation does not count; one marked unread by hand counts one.
+/// Add up the unread numbers of the list: a muted or archived conversation does not count; one marked unread by hand counts one.
 void Total(okay_account* a) {
     a->chatUnread = 0;
     for (const ChatRow& r : a->chats)
-        if (!r.muted) a->chatUnread += std::max(r.unread, r.markedUnread);
+        if (!r.muted && !r.archived) a->chatUnread += std::max(r.unread, r.markedUnread);
 }
 
 /// A message's kind and the words it shows: a party invite (okay::Parties::InviteBody) shows as "Party invite" with who sent it,
@@ -254,6 +301,13 @@ void Decorate(okay_account* a, bool group, const std::string& peer) {
         if (my != mine.end())
             for (const auto& k : my->second) r.myReactions += (r.myReactions.empty() ? "" : ",") + k;
     }
+    // pinned in this chat (message_pins, shared by everyone in it; chat_extras.sql) and starred on this device
+    std::set<long long> pinned, starred;
+    bool pinsKnown = true;
+    for (const auto& p : m.Pins(group ? "group" : "dm", &pinsKnown)) pinned.insert(p.id);
+    for (const auto& st : ReadStars(a))
+        if (st.key == a->openChat) starred.insert(st.id);
+    for (MessageRow& r : a->chatMessages) { r.pinned = pinned.count(r.id) ? 1 : 0; r.starred = starred.count(r.id) ? 1 : 0; }
     FetchImages(a);
     a->peerTyping = 0;
     if (group || peer.empty()) {
@@ -326,7 +380,7 @@ void MarkSeen(okay_account* a, bool group, const std::string& peer, long gid, lo
 std::string Signature(const okay_account* a) {
     std::string s = std::to_string(a->peerTyping);
     for (const MessageRow& r : a->chatMessages)
-        s += "|" + std::to_string(r.id) + ":" + std::to_string(r.edited) + ":" + std::to_string(r.receipt) + ":" + r.reactions + ":" +
+        s += "|" + std::to_string(r.id) + ":" + std::to_string(r.edited) + ":" + std::to_string(r.receipt) + ":" + std::to_string(r.pinned) + ":" + r.reactions + ":" +
              r.myReactions + ":" + std::to_string(r.raw.size()) + r.raw.substr(0, 32) + ":" + (r.mediaPath.empty() ? "" : "p");
     return s;
 }
@@ -368,7 +422,13 @@ ChatRow* ChatOf(okay_account* a, const std::string& key) {
 /// The words for a chat's last line: "You: ..." when I sent it, "sam: ..." in a group (a party invite as "Party invite").
 std::string LastLine(const std::string& who, const std::string& body) {
     std::string party, from;
-    const std::string shown = okay::Parties::ParseInvite(body, party, from) ? std::string("Party invite") : body;
+    okay::chat::FileMessage file;
+    std::string t = body;
+    while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
+    const std::string shown = okay::Parties::ParseInvite(body, party, from) ? std::string("Party invite")
+                            : okay::chat::ParseFileMessage(t, file)        ? "File: " + file.name
+                            : (!t.empty() && okay::chat::FirstImageUrl(t) == t) ? std::string("Photo")
+                                                                            : body;
     return who.empty() ? shown : who + ": " + shown;
 }
 
@@ -459,6 +519,7 @@ int okay_account_chat(okay_account* a, int index, okay_chat_info* out) {
     out->key = r.key.c_str(); out->title = r.title.c_str(); out->line = r.line.c_str(); out->peer = r.peer.c_str();
     out->when = r.when; out->unread = r.unread; out->group = r.group; out->members = r.members; out->online = r.online;
     out->pinned = r.pinned; out->muted = r.muted; out->marked_unread = r.markedUnread; out->owner = r.mine;
+    out->archived = r.archived;
     return OKAY_OK;
 }
 int okay_account_chat_unread(okay_account* a) { return a ? a->chatUnread : 0; }
@@ -468,10 +529,12 @@ int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int o
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         bool group = false; std::string peer; long gid = 0;
         if (!ParseKey(key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
-        if (flag != OKAY_CHAT_PINNED && flag != OKAY_CHAT_MUTED && flag != OKAY_CHAT_MARKED_UNREAD) return Fail(OKAY_ERR_ARGUMENT, "no such mark");
+        if (flag != OKAY_CHAT_PINNED && flag != OKAY_CHAT_MUTED && flag != OKAY_CHAT_MARKED_UNREAD && flag != OKAY_CHAT_ARCHIVED)
+            return Fail(OKAY_ERR_ARGUMENT, "no such mark");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         ChatFlags f = ReadFlags(a);
-        std::set<std::string>& set = flag == OKAY_CHAT_PINNED ? f.pin : flag == OKAY_CHAT_MUTED ? f.mute : f.unread;
+        std::set<std::string>& set = flag == OKAY_CHAT_PINNED ? f.pin : flag == OKAY_CHAT_MUTED ? f.mute
+                                   : flag == OKAY_CHAT_ARCHIVED ? f.archive : f.unread;
         if (on) set.insert(key); else set.erase(key);
         if (!WriteFlags(a, f)) return a->Say(OKAY_ERR, "That could not be saved on this device.");
         ApplyFlags(a);
@@ -479,6 +542,7 @@ int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int o
         Total(a);
         const char* words = flag == OKAY_CHAT_PINNED ? (on ? "Pinned." : "Unpinned.")
                           : flag == OKAY_CHAT_MUTED  ? (on ? "Muted." : "Unmuted.")
+                          : flag == OKAY_CHAT_ARCHIVED ? (on ? "Archived." : "Moved back to your chats.")
                                                      : (on ? "Marked unread." : "Marked read.");
         return a->Say(OKAY_OK, words);
     });
@@ -524,7 +588,79 @@ int okay_account_chat_message(okay_account* a, int index, okay_message_info* out
     out->media_url = r.mediaUrl.c_str(); out->media_path = r.mediaPath.c_str();
     out->file_name = r.fileName.c_str(); out->file_size = r.fileSize.c_str();
     out->receipt = r.receipt;
+    out->pinned = r.pinned; out->starred = r.starred;
     return OKAY_OK;
+}
+
+int okay_account_chat_pin(okay_account* a, int64_t id, int on) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        MessageRow* r = HeldMessage(a, id);
+        if (!r) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
+        okay::Messages m(*a->svc);
+        if (!m.Pin(ScopeOf(a), (long)id, on != 0)) {
+            bool known = true;
+            m.Pins(ScopeOf(a), &known);
+            return a->Say(OKAY_ERR, known ? "The pin could not be saved. Check the connection and try again."
+                                           : "Pinned messages aren't set up on the server yet (docs/sql/chat_extras.sql).");
+        }
+        r->pinned = on ? 1 : 0;
+        return a->Say(OKAY_OK, on ? "Pinned for everyone in this chat." : "Unpinned.");
+    });
+}
+
+int okay_account_chat_star(okay_account* a, int64_t id, int on) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        MessageRow* r = HeldMessage(a, id);
+        if (!r) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
+        std::vector<okay::capi::StarRow> rows = ReadStars(a);
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const okay::capi::StarRow& x) { return x.key == a->openChat && x.id == id; }),
+                   rows.end());
+        if (on) {
+            okay::capi::StarRow x;
+            x.key = a->openChat; x.id = id; x.when = r->when; x.sender = r->sender; x.body = QuoteOf(*r);
+            const ChatRow* c = ChatOf(a, a->openChat);
+            x.chat = c ? c->title : r->sender;
+            rows.insert(rows.begin(), x);   // the newest saved first
+        }
+        if (!WriteStars(a, rows)) return a->Say(OKAY_ERR, "That could not be saved on this device.");
+        r->starred = on ? 1 : 0;
+        return a->Say(OKAY_OK, on ? "Saved." : "Removed from saved messages.");
+    });
+}
+
+int okay_account_starred_count(okay_account* a) {
+    if (!a) return 0;
+    a->stars = ReadStars(a);
+    return (int)a->stars.size();
+}
+int okay_account_starred(okay_account* a, int index, okay_starred_info* out) {
+    if (!a || !out || index < 0 || index >= (int)a->stars.size()) return Fail(OKAY_ERR_ARGUMENT, "no such saved message");
+    const okay::capi::StarRow& r = a->stars[(std::size_t)index];
+    out->key = r.key.c_str(); out->id = r.id; out->when = r.when; out->chat = r.chat.c_str(); out->sender = r.sender.c_str();
+    out->body = r.body.c_str();
+    return OKAY_OK;
+}
+
+int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        bool group = false; std::string peer; long gid = 0;
+        if (!ParseKey(to_key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        const MessageRow* r = HeldMessage(a, id);
+        if (!r) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
+        if (r->kind == OKAY_MESSAGE_PARTY_INVITE) return a->Say(OKAY_ERR_REFUSED, "A party invite can't be forwarded.");
+        const std::string body = r->raw;   // the words, the picture's or the file's address as they were sent
+        okay::Messages m(*a->svc);
+        const bool ok = group ? m.SendGroup(gid, body, 0, okay::chat::MakeClientId()) : m.Send(peer, body, 0, okay::chat::MakeClientId());
+        if (!ok) return a->Say(OKAY_ERR, m.LastSendError().empty() ? "The message could not be forwarded. Check the connection and try again." : m.LastSendError());
+        if (a->openChat == to_key) Reload(a);
+        return a->Say(OKAY_OK, "Forwarded.");
+    });
 }
 
 int okay_account_chat_older(okay_account* a) {
@@ -739,6 +875,7 @@ int okay_account_group_members_refresh(okay_account* a, const char* key) {
             r.name = !x.name.empty() ? x.name : !x.username.empty() ? x.username : std::string("Someone");
             r.owner = (x.uid == owner || x.role == "owner") ? 1 : 0;
             r.me = x.uid == me ? 1 : 0;
+            r.lastRead = x.lastRead;
             if (r.me) r.name += " (you)";
             a->members.push_back(r);
         }
@@ -754,7 +891,7 @@ int okay_account_group_member_count(okay_account* a) { return a ? (int)a->member
 int okay_account_group_member(okay_account* a, int index, okay_member_info* out) {
     if (!a || !out || index < 0 || index >= (int)a->members.size()) return Fail(OKAY_ERR_ARGUMENT, "no such member");
     const MemberRow& r = a->members[(std::size_t)index];
-    out->id = r.id.c_str(); out->name = r.name.c_str(); out->owner = r.owner; out->me = r.me;
+    out->id = r.id.c_str(); out->name = r.name.c_str(); out->owner = r.owner; out->me = r.me; out->last_read = r.lastRead;
     return OKAY_OK;
 }
 

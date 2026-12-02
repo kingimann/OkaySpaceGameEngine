@@ -4,8 +4,45 @@
 
 use crate::{
     Account, Blocked, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, Friend, GameServer, Invite, Member, MessageKind,
-    Notification, Profile, ReportKind, TextBox,
+    Notification, Profile, ReportKind, Starred, TextBox,
 };
+use std::collections::HashMap;
+
+/// Which conversations the list shows (the chips over it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatFilter {
+    /// Every conversation that is not archived.
+    All,
+    Unread,
+    Groups,
+    /// Chats with one person.
+    Direct,
+    Archived,
+}
+
+impl ChatFilter {
+    pub const ALL: [ChatFilter; 5] = [ChatFilter::All, ChatFilter::Unread, ChatFilter::Groups, ChatFilter::Direct, ChatFilter::Archived];
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatFilter::All => "All",
+            ChatFilter::Unread => "Unread",
+            ChatFilter::Groups => "Groups",
+            ChatFilter::Direct => "One to one",
+            ChatFilter::Archived => "Archived",
+        }
+    }
+    /// Does the list show `c` under this filter?
+    pub fn shows(self, c: &Chat) -> bool {
+        match self {
+            ChatFilter::Archived => c.archived,
+            _ if c.archived => false,
+            ChatFilter::All => true,
+            ChatFilter::Unread => c.unread > 0 || c.marked_unread,
+            ChatFilter::Groups => c.group,
+            ChatFilter::Direct => !c.group,
+        }
+    }
+}
 
 /// Where the sign-in form is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,6 +452,19 @@ pub struct Chats {
     pub chat_h: f32,
     pub older_from: Option<f32>,
     pub older_armed: bool,
+    /// The list's filter chip.
+    pub filter: ChatFilter,
+    /// What was written in each conversation's box and not sent (kept while the app runs; the box is filled again on return).
+    pub drafts: HashMap<String, String>,
+    /// Choosing messages (a tap picks or unpicks one); the ones picked, by id.
+    pub selecting: bool,
+    pub selected: Vec<i64>,
+    /// The messages to forward (the Forward sheet picks where to).
+    pub forwarding: Vec<i64>,
+    /// The message whose details the Info sheet shows.
+    pub info: Option<ChatMessage>,
+    /// Saved messages (on this device).
+    pub starred: Vec<Starred>,
 }
 
 /// How often an open conversation is looked at for new messages, typing and Seen (seconds).
@@ -456,6 +506,13 @@ impl Default for Chats {
             chat_h: 0.0,
             older_from: None,
             older_armed: false,
+            filter: ChatFilter::All,
+            drafts: HashMap::new(),
+            selecting: false,
+            selected: Vec::new(),
+            forwarding: Vec::new(),
+            info: None,
+            starred: Vec::new(),
         }
     }
 }
@@ -475,6 +532,7 @@ fn empty_chat() -> Chat {
         muted: false,
         marked_unread: false,
         owner: false,
+        archived: false,
     }
 }
 
@@ -500,7 +558,13 @@ impl Chats {
     /// Choose a conversation to show (it is read on the page's next frame).
     pub fn choose(&mut self, chat: &Chat) {
         if self.open.key != chat.key {
+            self.keep_draft();
             self.compose.clear();
+            if let Some(d) = self.drafts.get(&chat.key) {
+                self.compose.set(d);
+            }
+            self.selecting = false;
+            self.selected.clear();
             self.messages.clear();
             self.reply = None;
             self.editing = None;
@@ -647,7 +711,121 @@ impl Chats {
     /// The list as the search box filters it (every word in the name or the last line, any case).
     pub fn shown_list(&self) -> Vec<Chat> {
         let q = self.search.text();
-        self.list.iter().filter(|c| super::chattext::matches(&format!("{} {}", c.title, c.line), "", &q)).cloned().collect()
+        self.list
+            .iter()
+            .filter(|c| self.filter.shows(c) && super::chattext::matches(&format!("{} {}", c.title, c.line), "", &q))
+            .cloned()
+            .collect()
+    }
+    /// Keep what is in the box as the open conversation's draft (an empty box forgets it; a message being changed is not one).
+    pub fn keep_draft(&mut self) {
+        if self.open.key.is_empty() || self.editing.is_some() {
+            return;
+        }
+        let t = self.compose.text();
+        if t.trim().is_empty() {
+            self.drafts.remove(&self.open.key);
+        } else {
+            self.drafts.insert(self.open.key.clone(), t);
+        }
+    }
+    /// The draft of a conversation, if any.
+    pub fn draft_of(&self, key: &str) -> Option<&str> {
+        self.drafts.get(key).map(|s| s.as_str()).filter(|s| !s.trim().is_empty())
+    }
+    /// Pick or unpick a message while choosing several.
+    pub fn toggle_selected(&mut self, id: i64) {
+        if let Some(i) = self.selected.iter().position(|x| *x == id) {
+            self.selected.remove(i);
+        } else {
+            self.selected.push(id);
+        }
+    }
+    /// Stop choosing messages.
+    pub fn end_selecting(&mut self) {
+        self.selecting = false;
+        self.selected.clear();
+    }
+    /// Take the picked messages back for everyone (only mine can be); the words of what happened.
+    pub fn delete_selected(&mut self, account: &mut Account) -> String {
+        let ids: Vec<i64> = self.selected.clone();
+        let mine: Vec<i64> = ids.iter().copied().filter(|id| self.messages.iter().any(|m| m.id == *id && m.mine)).collect();
+        if mine.is_empty() {
+            return "Only your own messages can be deleted for everyone.".into();
+        }
+        let mut done = 0;
+        let mut last = String::new();
+        for id in &mine {
+            match account.delete_message(*id) {
+                Ok(()) => done += 1,
+                Err(e) => last = e.message,
+            }
+        }
+        self.messages = account.chat_messages();
+        self.end_selecting();
+        self.fresh = false;
+        let skipped = ids.len() - mine.len();
+        let mut words = format!("Deleted {} message{} for everyone.", done, if done == 1 { "" } else { "s" });
+        if skipped > 0 {
+            words += &format!(" {} from others stayed (only your own can be deleted).", skipped);
+        }
+        if !last.is_empty() {
+            words = format!("{} {}", words, last);
+        }
+        words
+    }
+    /// Copy text of the picked messages, oldest first, one per line ("sender: words").
+    pub fn selected_text(&self) -> String {
+        self.messages
+            .iter()
+            .filter(|m| self.selected.contains(&m.id))
+            .map(|m| {
+                let words = match m.kind {
+                    MessageKind::Image => m.media_url.clone(),
+                    MessageKind::File => format!("{} {}", m.file_name, m.media_url),
+                    _ => m.body.clone(),
+                };
+                format!("{}: {}", m.sender, words)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    /// Forward the messages waiting in `forwarding` to `to_key`, oldest first; the words of what happened.
+    pub fn forward_to(&mut self, account: &mut Account, to_key: &str) -> String {
+        let ids: Vec<i64> = self.messages.iter().filter(|m| self.forwarding.contains(&m.id)).map(|m| m.id).collect();
+        let mut done = 0;
+        let mut last = String::new();
+        for id in ids {
+            match account.forward_message(id, to_key) {
+                Ok(()) => done += 1,
+                Err(e) => last = e.message,
+            }
+        }
+        self.forwarding.clear();
+        self.end_selecting();
+        self.fresh = false;
+        if done == 0 {
+            return if last.is_empty() { "Nothing was forwarded.".into() } else { last };
+        }
+        format!("Forwarded {} message{}.", done, if done == 1 { "" } else { "s" })
+    }
+    /// Pin or unpin a message for everyone in the chat.
+    pub fn pin(&mut self, account: &mut Account, id: i64, on: bool) -> String {
+        let r = account.pin_message(id, on);
+        let words = said(account, r);
+        self.messages = account.chat_messages();
+        words
+    }
+    /// Save a message on this device, or forget it.
+    pub fn star(&mut self, account: &mut Account, id: i64, on: bool) -> String {
+        let r = account.star_message(id, on);
+        let words = said(account, r);
+        self.messages = account.chat_messages();
+        words
+    }
+    /// Read the saved messages.
+    pub fn load_starred(&mut self, account: &mut Account) {
+        self.starred = account.starred();
     }
     /// The open conversation's messages as its search filters them (all while it is not searching).
     pub fn shown_messages(&self) -> Vec<ChatMessage> {

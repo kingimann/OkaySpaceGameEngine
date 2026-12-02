@@ -62,6 +62,7 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "newpost" => (Section::Home, Some(Page::NewThread)),
         "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
         "blocked" => (Section::Profile, Some(Page::Blocked)),
+        "saved" => (Section::Home, Some(Page::Saved)),
         _ => return None,
     })
 }
@@ -497,6 +498,11 @@ impl App {
             Page::Friends | Page::Notifications => self.social.fresh = false,
             Page::Messages => self.chats.fresh = false,
             Page::Blocked => self.chats.blocked_fresh = false,
+            Page::Saved => {
+                if let Some(a) = self.account.as_mut() {
+                    self.chats.load_starred(a);
+                }
+            }
             Page::Servers => self.servers.fresh = false,
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,

@@ -10,12 +10,12 @@
 use super::chattext::{self, Piece, Style};
 use super::chrome::Sheet;
 use super::community::{ago_of, name_shown, time_breaks, COMPOSER_H};
-use super::forms::{Act, ReportTarget};
+use super::forms::{Act, ChatFilter, ReportTarget};
 use super::kit::{Row, Variant};
 use super::nav::Page;
 use super::style::{self, radius, space, text};
 use super::App;
-use crate::{ChatMark, ChatMessage, Frame, Friend, Icon, MessageKind, Receipt, ReportKind, Rgba, REACTIONS};
+use crate::{ChatMark, ChatMessage, Frame, Friend, Icon, MessageKind, Picture, Receipt, ReportKind, Rgba, REACTIONS};
 
 /// The room the quote of the message being answered (or changed) takes over the box.
 pub const QUOTE_H: f32 = 46.0;
@@ -26,8 +26,25 @@ const HOLD_SLOP: f32 = 10.0;
 /// What the screenshots set up once a conversation is read (`--chat NAME`): its menu, a reply, its options, its search, a
 /// photo full screen; "group..." opens the group first.
 pub fn chat_demo_names() -> &'static [&'static str] {
-    &["menu", "reply", "options", "search", "photo", "groupoptions", "groupmenu", "people"]
+    &[
+        "menu",
+        "reply",
+        "options",
+        "search",
+        "photo",
+        "groupoptions",
+        "groupmenu",
+        "people",
+        "select",
+        "forward",
+        "info",
+        "groupinfo",
+        "pinned",
+    ]
 }
+
+/// The grey of tiles that are neither an action nor a warning.
+const GREY: Rgba = Rgba::rgb(120, 128, 146);
 
 /// The words under my last message in a direct chat.
 pub fn receipt_words(r: Receipt) -> &'static str {
@@ -90,15 +107,56 @@ impl App {
         f.next_width(k.col);
         f.input("##chatsearch", "Search people and messages", &mut self.chats.search, false);
         f.reserve(k.col, space::S);
+        // the filter chips: All, Unread, Groups, One to one, Archived
+        {
+            let (mut cx, cy) = f.cursor();
+            for flt in ChatFilter::ALL {
+                let label = flt.label();
+                let w = k.width(f, label, text::CAPTION + 1.0) + 24.0;
+                let on = self.chats.filter == flt;
+                let hit = k.hit(f, &format!("##filter{}", label), cx, cy, w, 32.0);
+                f.fill_rect(
+                    cx,
+                    cy,
+                    w,
+                    32.0,
+                    if on {
+                        k.l.accent
+                    } else if hit.held {
+                        k.l.fill_pressed
+                    } else {
+                        k.l.fill
+                    },
+                    radius::PILL,
+                );
+                f.draw_text(cx + 12.0, cy + 8.0, label, if on { k.l.on_accent } else { k.l.text }, text::CAPTION + 1.0);
+                if hit.pressed {
+                    self.chats.filter = flt;
+                }
+                cx += w + 6.0;
+            }
+            f.reserve(k.col, 32.0 + space::M);
+        }
         let list = self.chats.shown_list();
         if list.is_empty() {
-            k.para(f, "No conversation matches that.", text::BODY, k.l.dim, 0.0);
-            return;
+            let words = if !self.chats.search.text().trim().is_empty() {
+                "No conversation matches that."
+            } else if self.chats.filter == ChatFilter::Archived {
+                "Nothing is archived. A conversation's ... > Archive moves it here."
+            } else {
+                "No conversation here."
+            };
+            k.para(f, words, text::BODY, k.l.dim, 0.0);
+            f.reserve(k.col, space::M);
         }
         let rows: Vec<Row> = list
             .iter()
             .map(|c| {
-                let line = if c.line.is_empty() { "No messages yet".to_string() } else { c.line.clone() };
+                let line = match self.chats.draft_of(&c.key) {
+                    Some(d) => format!("Draft: {}", d.replace('\n', " ")),
+                    None if c.line.is_empty() => "No messages yet".to_string(),
+                    None => c.line.clone(),
+                };
                 let mut r = Row::new(c.title.clone()).sub(if c.pinned { format!("Pinned \u{b7} {}", line) } else { line });
                 r = if c.group { r.icon(Icon::Friends, k.l.accent) } else { r.avatar(c.title.clone(), Some(c.online)) };
                 if c.unread > 0 {
@@ -113,9 +171,16 @@ impl App {
                 r
             })
             .collect();
-        if let Some(i) = k.group(f, "##chats", &rows) {
-            self.chats.choose(&list[i]);
-            self.open(Page::Chat);
+        if !rows.is_empty() {
+            if let Some(i) = k.group(f, "##chats", &rows) {
+                self.chats.choose(&list[i]);
+                self.open(Page::Chat);
+            }
+        }
+        f.reserve(k.col, space::S);
+        let saved = Row::new("Saved messages").icon(Icon::Save, k.l.warning).sub("Messages you saved, on this device").chevron();
+        if k.group(f, "##savedrow", &[saved]).is_some() {
+            self.open(Page::Saved);
         }
     }
 
@@ -190,6 +255,29 @@ impl App {
                 }
             }
         }
+        // the newest pinned message, over the conversation (a tap opens its menu)
+        if let Some(p) = self.chats.messages.iter().rev().find(|m| m.pinned).cloned() {
+            let (x, y) = f.cursor();
+            let h = 46.0;
+            let hit = k.hit(f, "##pinnedbar", x, y, k.col, h);
+            f.fill_rect(x, y, k.col, h, if hit.held { k.l.fill_pressed } else { k.l.fill }, radius::MEDIUM);
+            f.fill_rect(x + 10.0, y + 9.0, 3.0, h - 18.0, k.l.accent, 1.5);
+            let n = self.chats.messages.iter().filter(|m| m.pinned).count();
+            let title = if n > 1 { format!("Pinned message ({} pinned)", n) } else { "Pinned message".to_string() };
+            k.strong(f, x + 22.0, y + 6.0, &title, k.l.accent, text::CAPTION);
+            let what = match p.kind {
+                MessageKind::Image => "Photo".to_string(),
+                MessageKind::File => format!("File: {}", p.file_name),
+                _ => p.body.replace('\n', " "),
+            };
+            let line = style::fit(&format!("{}: {}", p.sender, what), k.col - 34.0, |t| f.measure(t, text::CAPTION).0);
+            f.draw_text(x + 22.0, y + 24.0, &line, k.l.dim, text::CAPTION);
+            f.reserve(k.col, h + space::S);
+            if hit.pressed {
+                self.chats.pressed = Some(p);
+                self.open_sheet(Sheet::Message);
+            }
+        }
         let msgs = self.chats.shown_messages();
         let group = self.chats.open.group;
         if msgs.is_empty() {
@@ -225,7 +313,22 @@ impl App {
             let (bx, bw, bh) = self.draw_message(f, x, top, m);
             // a tap opens the message's menu (a photo opens full screen); holding it opens the menu too, with a buzz
             let hit = k.hit(f, &format!("##msg{}", m.id), bx, top, bw, bh);
-            if self.held(f, m.id, hit.held) {
+            if self.chats.selecting {
+                // choosing several: a ring beside the bubble, filled when picked; a tap picks or unpicks
+                let on = self.chats.selected.contains(&m.id);
+                let cx = if m.mine { bx - 20.0 } else { bx + bw + 20.0 };
+                let cy = top + bh * 0.5;
+                if on {
+                    f.fill_circle(cx, cy, 11.0, k.l.accent);
+                    f.icon(Icon::Check, cx, cy, 13.0, k.l.on_accent);
+                    f.stroke_rect(bx - 1.0, top - 1.0, bw + 2.0, bh + 2.0, k.l.accent, radius::LARGE, 2.0);
+                } else {
+                    f.stroke_circle(cx, cy, 11.0, k.l.faint, 1.5);
+                }
+                if hit.pressed {
+                    self.chats.toggle_selected(m.id);
+                }
+            } else if self.held(f, m.id, hit.held) {
                 menu = Some(m.clone());
             } else if hit.pressed && !self.chats.hold.is_some_and(|h| h.0 == m.id && h.4) {
                 if m.kind == MessageKind::Image && !m.media_path.is_empty() {
@@ -401,7 +504,7 @@ impl App {
                     draw_quote(f, bx, w);
                 }
                 let iy = top + quote_h;
-                if size.is_none() || !f.image(&m.media_path, bx, iy, w, h, radius::LARGE) {
+                if size.is_none() || !f.image(Picture::File(&m.media_path), bx, iy, w, h, radius::LARGE) {
                     // not on this device (a picture somewhere else is never fetched) or not readable: a card with its address
                     f.fill_rect(bx, iy, w, h, k.l.fill, radius::LARGE);
                     f.icon(Icon::Camera, bx + w * 0.5, iy + h * 0.5 - 14.0, 28.0, k.l.dim);
@@ -491,6 +594,11 @@ impl App {
     /// sends a photo or a file. Its height is [`App::composer_height`].
     pub(super) fn chat_composer(&mut self, f: &mut Frame, x: f32, y: f32, w: f32) {
         let k = self.k;
+        if self.chats.selecting {
+            self.selection_bar(f, x, y, w);
+            return;
+        }
+        self.chats.keep_draft();
         let mut y = y;
         let quote = match (&self.chats.editing, &self.chats.reply) {
             (Some(m), _) => Some(("Editing your message".to_string(), quote_line(m))),
@@ -547,7 +655,7 @@ impl App {
                 let room_h = h - top - self.safe[3] - 60.0;
                 let s = (w / iw.max(1) as f32).min(room_h / ih.max(1) as f32);
                 let (dw, dh) = (iw as f32 * s, ih as f32 * s);
-                f.image(&path, (w - dw) * 0.5, top + 52.0 + (room_h - dh) * 0.5, dw, dh, 0.0);
+                f.image(Picture::File(&path), (w - dw) * 0.5, top + 52.0 + (room_h - dh) * 0.5, dw, dh, 0.0);
             }
             if f.hit("##viewerhit", 0.0, 0.0, w, h).pressed {
                 close = true;
@@ -595,6 +703,35 @@ impl App {
             }
             "photo" => {
                 self.chats.viewer = self.chats.messages.iter().find(|m| !m.media_path.is_empty()).map(|m| m.media_path.clone());
+            }
+            "select" => {
+                self.chats.selecting = true;
+                self.chats.selected =
+                    self.chats.messages.iter().rev().filter(|m| m.kind == MessageKind::Text).take(2).map(|m| m.id).collect();
+            }
+            "forward" => {
+                if let Some(m) = pick {
+                    self.chats.forwarding = vec![m.id];
+                    self.open_sheet(Sheet::Forward);
+                    self.sheet_t0 = -10.0;
+                }
+            }
+            "info" | "groupinfo" => {
+                let m = if d == "info" {
+                    self.chats.messages.iter().rev().find(|m| m.mine).cloned()
+                } else {
+                    self.chats.messages.first().cloned()
+                };
+                if let Some(m) = m {
+                    if d == "groupinfo" {
+                        if let Some(a) = self.account.as_mut() {
+                            self.chats.load_members(a);
+                        }
+                    }
+                    self.chats.info = Some(m);
+                    self.open_sheet(Sheet::MessageInfo);
+                    self.sheet_t0 = -10.0;
+                }
             }
             _ => {}
         }
@@ -660,6 +797,13 @@ impl App {
         let link = chattext::first_link(&m.body);
         let text_msg = m.kind == MessageKind::Text;
         let mut acts: Vec<(&str, Row)> = vec![("reply", Row::new("Reply").icon(Icon::Undo, k.l.accent))];
+        if !m.party_invite {
+            acts.push(("forward", Row::new("Forward").icon(Icon::External, k.l.accent).chevron()));
+        }
+        acts.push(("pin", Row::new(if m.pinned { "Unpin" } else { "Pin in this chat" }).icon(Icon::ArrowUp, k.l.accent)));
+        acts.push(("star", Row::new(if m.starred { "Remove from saved" } else { "Save" }).icon(Icon::Save, k.l.warning)));
+        acts.push(("select", Row::new("Select messages").icon(Icon::Check, k.l.info)));
+        acts.push(("info", Row::new("Details").icon(Icon::Info, k.l.info).chevron()));
         if text_msg {
             acts.push(("copy", Row::new("Copy text").icon(Icon::Text, k.l.info)));
         }
@@ -689,6 +833,35 @@ impl App {
             close = true;
             match acts[i].0 {
                 "reply" => self.chats.start_reply(&m),
+                "forward" => {
+                    self.chats.forwarding = vec![m.id];
+                    self.sheet = Some(Sheet::Forward);
+                    return false;
+                }
+                "pin" => {
+                    if let Some(a) = self.account.as_mut() {
+                        self.status = self.chats.pin(a, m.id, !m.pinned);
+                    }
+                }
+                "star" => {
+                    if let Some(a) = self.account.as_mut() {
+                        self.status = self.chats.star(a, m.id, !m.starred);
+                    }
+                }
+                "select" => {
+                    self.chats.selecting = true;
+                    self.chats.selected = vec![m.id];
+                }
+                "info" => {
+                    if self.chats.open.group {
+                        if let Some(a) = self.account.as_mut() {
+                            self.chats.load_members(a);
+                        }
+                    }
+                    self.chats.info = Some(m.clone());
+                    self.sheet = Some(Sheet::MessageInfo);
+                    return false;
+                }
                 "copy" => {
                     f.copy_text(&m.body);
                     self.status = "Copied.".into();
@@ -750,6 +923,14 @@ impl App {
                 }),
             ),
             ("unread", Row::new("Mark as unread").icon(Icon::Chat, k.l.accent)),
+            (
+                "archive",
+                Row::new(if c.archived { "Move back to your chats" } else { "Archive" }).icon(Icon::Folder, GREY).sub(if c.archived {
+                    ""
+                } else {
+                    "Out of the list, under Archived; its unread messages stop counting"
+                }),
+            ),
         ];
         if c.group {
             acts.push(("people", Row::new("People").icon(Icon::Friends, k.l.accent).value(c.members.to_string()).chevron()));
@@ -773,6 +954,13 @@ impl App {
             }
             "pin" => self.status = self.chats.set_mark(a, &c.key, ChatMark::Pinned, !c.pinned),
             "mute" => self.status = self.chats.set_mark(a, &c.key, ChatMark::Muted, !c.muted),
+            "archive" => {
+                self.status = self.chats.set_mark(a, &c.key, ChatMark::Archived, !c.archived);
+                self.chats.fresh = false;
+                if !c.archived {
+                    self.nav.back();
+                }
+            }
             "unread" => {
                 self.status = self.chats.set_mark(a, &c.key, ChatMark::MarkedUnread, true);
                 self.chats.fresh = false;
@@ -953,6 +1141,161 @@ impl App {
             return true;
         }
         k.button(f, "##attachcancel", "Cancel", None, Variant::Plain)
+    }
+
+    /// While choosing messages: how many are picked, Copy, Forward, Delete and Done, in place of the box.
+    fn selection_bar(&mut self, f: &mut Frame, x: f32, y: f32, w: f32) {
+        let k = self.k;
+        let n = self.chats.selected.len();
+        let label = if n == 1 { "1 picked".to_string() } else { format!("{} picked", n) };
+        k.strong(f, x + 4.0, y + 22.0, &label, k.l.text, text::BODY);
+        let any = n > 0;
+        let mut cx = x + w - 22.0;
+        if k.icon_button(f, "##seldone", cx, y + 31.0, 44.0, Icon::Close, k.l.dim, Some(k.l.fill), true) {
+            self.chats.end_selecting();
+            return;
+        }
+        cx -= 52.0;
+        if k.icon_button(f, "##seldelete", cx, y + 31.0, 44.0, Icon::Trash, k.l.danger, Some(k.l.fill), any) {
+            if let Some(a) = self.account.as_mut() {
+                self.status = self.chats.delete_selected(a);
+            }
+            return;
+        }
+        cx -= 52.0;
+        if k.icon_button(f, "##selforward", cx, y + 31.0, 44.0, Icon::External, k.l.accent, Some(k.l.fill), any) {
+            self.chats.forwarding = self.chats.selected.clone();
+            self.open_sheet(Sheet::Forward);
+            return;
+        }
+        cx -= 52.0;
+        if k.icon_button(f, "##selcopy", cx, y + 31.0, 44.0, Icon::Text, k.l.info, Some(k.l.fill), any) {
+            let t = self.chats.selected_text();
+            f.copy_text(&t);
+            self.status = "Copied.".into();
+            self.chats.end_selecting();
+        }
+    }
+
+    /// Forward: the conversations to send the picked messages to (the one open first is left out).
+    pub(super) fn forward_sheet(&mut self, f: &mut Frame) -> bool {
+        let k = self.k;
+        let n = self.chats.forwarding.len();
+        if n == 0 {
+            return true;
+        }
+        k.para(
+            f,
+            &format!(
+                "Send {} again, as {}, to:",
+                if n == 1 { "this message" } else { "these messages" },
+                if n == 1 { "it is" } else { "they are" }
+            ),
+            text::BODY,
+            k.l.dim,
+            0.0,
+        );
+        f.reserve(k.col, space::M);
+        let chats: Vec<crate::Chat> = self.chats.list.iter().filter(|c| c.key != self.chats.open.key && !c.archived).cloned().collect();
+        if chats.is_empty() {
+            k.para(f, "No other conversation yet. Start one from Messages > +.", text::BODY, k.l.faint, 0.0);
+            return k.button(f, "##fwdcancel", "Cancel", None, Variant::Plain);
+        }
+        let rows: Vec<Row> = chats
+            .iter()
+            .map(|c| {
+                let r = Row::new(c.title.clone());
+                if c.group {
+                    r.icon(Icon::Friends, k.l.accent)
+                } else {
+                    r.avatar(c.title.clone(), Some(c.online))
+                }
+            })
+            .collect();
+        if let Some(i) = k.group(f, "##fwdto", &rows) {
+            if let Some(a) = self.account.as_mut() {
+                self.status = self.chats.forward_to(a, &chats[i].key);
+            }
+            return true;
+        }
+        if k.button(f, "##fwdcancel", "Cancel", None, Variant::Plain) {
+            self.chats.forwarding.clear();
+            return true;
+        }
+        false
+    }
+
+    /// A message's details: when it was sent and edited; in a direct chat how far it got, in a group who has read it (each
+    /// person's last-read mark: the server keeps no per-message receipts).
+    pub(super) fn message_info_sheet(&mut self, f: &mut Frame) -> bool {
+        let k = self.k;
+        let Some(m) = self.chats.info.clone() else { return true };
+        let mut rows = vec![Row::new("Sent").icon(Icon::ArrowUp, k.l.accent).value(ago_of(m.when))];
+        if m.edited {
+            rows.push(Row::new("Edited").icon(Icon::Pencil, k.l.accent));
+        }
+        if m.pinned {
+            rows.push(Row::new("Pinned in this chat").icon(Icon::ArrowUp, k.l.accent));
+        }
+        if !self.chats.open.group && m.mine {
+            let (words, sub) = match m.receipt {
+                Receipt::Seen => ("Seen", "They have read it"),
+                Receipt::Delivered => ("Delivered", "Their app was online after you sent it"),
+                _ => ("Sent", "On the server; not read yet"),
+            };
+            rows.push(Row::new(words).icon(Icon::Check, k.l.success).sub(sub));
+        }
+        k.group(f, "##infosent", &rows);
+        if self.chats.open.group {
+            let others: Vec<crate::Member> = self.chats.members.iter().filter(|p| !p.me && p.id != m.sender_id).cloned().collect();
+            let (read, not): (Vec<_>, Vec<_>) = others.iter().partition(|p| p.last_read >= m.id);
+            k.section(f, &format!("Read by {}", read.len()), None);
+            if !read.is_empty() {
+                let r: Vec<Row> = read.iter().map(|p| Row::new(p.name.clone()).avatar(p.name.clone(), None)).collect();
+                k.group(f, "##inforead", &r);
+            }
+            if !not.is_empty() {
+                k.section(f, &format!("Not read yet ({})", not.len()), None);
+                let r: Vec<Row> = not.iter().map(|p| Row::new(p.name.clone()).avatar(p.name.clone(), None)).collect();
+                k.group(f, "##infonot", &r);
+            }
+        }
+        k.button(f, "##infodone", "Done", None, Variant::Plain)
+    }
+
+    // ---- Messages > Saved messages -------------------------------------------------------------------------------------
+
+    pub(super) fn saved_page(&mut self, f: &mut Frame) {
+        let k = self.k;
+        let list = self.chats.starred.clone();
+        if list.is_empty() {
+            k.empty(
+                f,
+                "##nosaved",
+                Icon::Save,
+                "No saved messages",
+                "Hold a message and tap Save to keep it here. Saved messages stay on this device.",
+                None,
+                None,
+            );
+            return;
+        }
+        let rows: Vec<Row> = list
+            .iter()
+            .map(|s| {
+                let title = if s.sender == s.chat { s.sender.clone() } else { format!("{} in {}", s.sender, s.chat) };
+                Row::new(title).sub(s.body.clone()).value(ago_of(s.when)).chevron()
+            })
+            .collect();
+        if let Some(i) = k.group(f, "##saved", &rows) {
+            let key = list[i].key.clone();
+            if let Some(c) = self.chats.list.iter().find(|c| c.key == key).cloned() {
+                self.chats.choose(&c);
+                self.open(Page::Chat);
+            } else {
+                self.status = "That conversation isn't in your list any more.".into();
+            }
+        }
     }
 
     // ---- Settings > Blocked people ---------------------------------------------------------------------------------------

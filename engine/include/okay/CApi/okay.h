@@ -334,10 +334,16 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
 void okay_ui_cover(const char* art, const char* title, float x, float y, float w, float h, float radius);
-/* A picture of the caller's: `width` x `height` RGBA bytes drawn over (x, y, w, h). It is kept as a texture under `key` and
- * uploaded again only when `version` changes (or its size does), so an unchanged picture costs nothing: `rgba` may then be
- * NULL. Since version 3. */
-void okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h);
+/* A picture drawn over (x, y, w, h) with corners `radius` (0 = square); 1 when drawn, 0 when there is nothing to draw (draw a
+ * placeholder then). Two kinds, one call:
+ *  - the caller's pixels (`width` and `height` > 0): `width` x `height` RGBA bytes, stretched over the box. They are kept as a
+ *    texture under `key` and uploaded again only when `version` changes (or the size does), so an unchanged picture costs
+ *    nothing: `rgba` may then be NULL (the Editor's scene view);
+ *  - a picture file (`width` or `height` 0, `rgba` NULL): `key` is its path (PNG, JPEG, ...), decoded once and kept (at most
+ *    1024 pixels on its long side), cropped to fill the box keeping its shape (a chat photo); `version` is not used.
+ * okay_ui_image_size gives a picture file's size in pixels (1 when known). Since version 4. */
+int okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h,
+                  float radius);
 /* This frame's fingers and the gestures OkayUI saw (okay/UI/OkayUI.hpp: touch, GetPinch): with two fingers down `pinch` is 1,
  * `pinch_delta` their spread now over the last frame's and (center_x, center_y) the point between them (it moves when they
  * slide together). A desktop's stand-ins: the mouse wheel, and the right or middle button held (`alt_held`). Since version 3. */
@@ -385,9 +391,7 @@ int okay_ui_scroll_bars(void);
 #define OKAY_UI_HAPTIC_SUCCESS 1
 #define OKAY_UI_HAPTIC_WARNING 2
 int okay_ui_haptic(int kind);
-/* A picture file (PNG, JPEG, ...) drawn to fill x, y, w, h (cropped to keep its shape, corners `radius`), loaded once per file:
- * 1 when drawn, 0 when it does not decode (draw a placeholder then). okay_ui_image_size gives its size in pixels (1 when known). */
-int okay_ui_image(const char* path, float x, float y, float w, float h, float radius);
+/* A picture file's size in pixels, decoded once as okay_ui_image draws it: 1 when known, 0 when it does not decode. */
 int okay_ui_image_size(const char* path, int* w, int* h);
 /* One of the chat's own emoji drawings (the font has none), centred at cx, cy in a box `size` wide: "smile", "grin", "sad",
  * "heart", "fire", "star", "laugh", "wow", "cool", "thumbsup" (the reaction keys); anything else a plain tile. */
@@ -634,6 +638,7 @@ typedef struct okay_chat_info {
     int muted;         /* its unread messages do not count in okay_account_chat_unread (OKAY_CHAT_MUTED) */
     int marked_unread; /* marked unread by hand (OKAY_CHAT_MARKED_UNREAD): shown as unread until it is opened */
     int owner;         /* a group I made (I may rename it and add or remove people) */
+    int archived;      /* moved out of the list by hand (OKAY_CHAT_ARCHIVED); its unread messages do not count */
 } okay_chat_info;
 int okay_account_chats_refresh(okay_account* a);
 int okay_account_chat_count(okay_account* a);
@@ -644,6 +649,7 @@ int okay_account_chat_unread(okay_account* a); /* the unread count over every co
 #define OKAY_CHAT_PINNED 1
 #define OKAY_CHAT_MUTED 2
 #define OKAY_CHAT_MARKED_UNREAD 4
+#define OKAY_CHAT_ARCHIVED 8
 int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int on);
 /* Read a conversation (the newest 100 messages, oldest first) and mark it seen: in chat_seen_<account>.cfg (the launcher's and
  * OkayConsole's file) and on the server (the other side's "Seen"). */
@@ -669,6 +675,8 @@ typedef struct okay_message_info {
     const char* file_name;    /* OKAY_MESSAGE_FILE: its name and size ("2.5 MB") */
     const char* file_size;
     int receipt;              /* a message of mine in a direct chat: OKAY_RECEIPT_SENT, _DELIVERED or _SEEN; else 0 */
+    int pinned;               /* pinned in this chat, for everyone in it (docs/sql/chat_extras.sql message_pins) */
+    int starred;              /* saved on this device (okay_account_chat_star) */
 } okay_message_info;
 enum { OKAY_MESSAGE_TEXT = 0, OKAY_MESSAGE_PARTY_INVITE = 1, OKAY_MESSAGE_IMAGE = 2, OKAY_MESSAGE_FILE = 3 };
 /* Sent: the server has it. Delivered: the other person's app was online after it. Seen: they read up to it
@@ -702,6 +710,22 @@ int okay_account_chat_peer_typing(okay_account* a);
 /* Send a picture or another file from this device (`path`): uploaded to the server's chat files (docs/sql/chat_media.sql),
  * then a picture is sent as its address (shown as the picture) and any other file as "[File] name (size) address". */
 int okay_account_chat_send_file(okay_account* a, const char* key, const char* path);
+/* Pin a message of the open conversation for everyone in it (on 1) or unpin it (on 0): the server's message_pins. */
+int okay_account_chat_pin(okay_account* a, int64_t id, int on);
+/* Save a message of the open conversation on this device (on 1) or forget it (on 0); the saved ones, newest saved first. */
+int okay_account_chat_star(okay_account* a, int64_t id, int on);
+typedef struct okay_starred_info {
+    const char* key;    /* the conversation it is in */
+    int64_t id;
+    int64_t when;
+    const char* chat;   /* the conversation's name when it was saved */
+    const char* sender;
+    const char* body;   /* its words on one line ("Photo", "File: name") */
+} okay_starred_info;
+int okay_account_starred_count(okay_account* a);   /* reads the saved list */
+int okay_account_starred(okay_account* a, int index, okay_starred_info* out);
+/* Send a message of the open conversation again, as it is, to another conversation (`to_key`). */
+int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key);
 /* Open the direct chat with a friend (their friendship row, as okay_friend_info gives it). */
 int okay_account_chat_start(okay_account* a, int64_t friend_row);
 /* Make a group chat with friends (their friendship rows) and open it. */
@@ -712,6 +736,7 @@ typedef struct okay_member_info {
     const char* name;
     int owner;        /* made the group */
     int me;
+    int64_t last_read;   /* the newest message they have read in the group (a message is Seen by them when its id is at most this) */
 } okay_member_info;
 int okay_account_group_members_refresh(okay_account* a, const char* key);
 int okay_account_group_member_count(okay_account* a);

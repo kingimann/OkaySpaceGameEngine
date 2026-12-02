@@ -46,6 +46,10 @@ pub enum Sheet {
     NewChat,
     /// Send a photo or a file.
     Attach,
+    /// Forward messages: pick the conversation.
+    Forward,
+    /// A message's details: when it was sent, and who has read it.
+    MessageInfo,
 }
 
 /// A short message near the bottom.
@@ -954,6 +958,8 @@ pub fn sheet_title(s: Sheet) -> &'static str {
         Sheet::Rename => "Rename group",
         Sheet::NewChat => "New message",
         Sheet::Attach => "Send a photo or file",
+        Sheet::Forward => "Forward to",
+        Sheet::MessageInfo => "Message details",
     }
 }
 

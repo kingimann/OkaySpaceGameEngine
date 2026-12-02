@@ -638,6 +638,7 @@ struct SocialServer {
     bool samTyping = false;
     std::string lastEdit, lastHistory, lastKick, lastRename, lastAdd, lastTyping;
     int uploads = 0, downloads = 0;
+    std::vector<long> pins;   // message_pins (scope dm)
 };
 
 std::string Dms(const SocialServer& s, const std::string& onlyWith) {
@@ -750,6 +751,14 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
         return say(200, o + "]");
     }
     if (has("/rest/v1/message_edits")) { s.lastHistory = b; return say(201, ""); }
+    if (has("/rest/v1/message_pins")) {
+        if (m == "POST") { s.pins.push_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12)); return say(201, ""); }
+        if (m == "DELETE") { const long id = number("target_id=eq."); s.pins.erase(std::remove(s.pins.begin(), s.pins.end(), id), s.pins.end()); return say(204, ""); }
+        if (!has("scope=eq.dm")) return say(200, "[]");
+        std::string o = "[";
+        for (long id : s.pins) o += (o.size() > 1 ? "," : "") + std::string("{\"target_id\":") + std::to_string(id) + ",\"pinned_by\":\"" + kMe + "\",\"created_at\":\"2026-11-30T13:00:00Z\"}";
+        return say(200, o + "]");
+    }
     if (has("/rest/v1/group_convos")) { s.lastRename = u + " " + b; return say(204, ""); }
     if (has("/rest/v1/rpc/add_group_member")) { s.lastAdd = b; return say(200, "true"); }
     if (has("/storage/v1/object/public/chat/")) { ++s.downloads; return say(200, "PICTURE-BYTES"); }
@@ -1037,6 +1046,8 @@ void TestChatMore(const fs::path& tmp) {
     Write(data / "photo.png", "MY-PHOTO");
     CHECK(okay_account_chat_send_file(a, sam.c_str(), (data / "photo.png").string().c_str()) == OKAY_OK && srv.uploads == 1);
     CHECK(std::string(okay_account_message(a)) == "Photo sent.");
+    okay_chat_info newest{};
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat(a, 0, &newest) == OKAY_OK && std::string(newest.line) == "You: Photo");
     CHECK(okay_account_chat_message(a, okay_account_chat_message_count(a) - 1, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_IMAGE && Read(msg.media_path) == "MY-PHOTO");
     CHECK(okay_account_chat_send_file(a, sam.c_str(), (data / "none.png").string().c_str()) == OKAY_ERR_NOT_FOUND);
 
@@ -1058,7 +1069,7 @@ void TestChatMore(const fs::path& tmp) {
     // A group's people: the owner first, me marked; only the owner renames, adds and removes; anyone leaves.
     CHECK(okay_account_group_members_refresh(a, "g:9") == OKAY_OK && okay_account_group_member_count(a) == 3);
     okay_member_info mem{};
-    CHECK(okay_account_group_member(a, 0, &mem) == OKAY_OK && std::string(mem.name) == "Sam" && mem.owner == 1);
+    CHECK(okay_account_group_member(a, 0, &mem) == OKAY_OK && std::string(mem.name) == "Sam" && mem.owner == 1 && mem.last_read == 40);
     CHECK(okay_account_group_member(a, 2, &mem) == OKAY_OK && std::string(mem.name) == "Maya (you)" && mem.me == 1);
     CHECK(okay_account_group_rename(a, "g:9", "New name") == OKAY_ERR_REFUSED && srv.lastRename.empty());
     CHECK(okay_account_group_remove(a, "g:9", kLee) == OKAY_ERR_REFUSED && okay_account_group_add(a, "g:9", 5) == OKAY_ERR_REFUSED);
@@ -1066,6 +1077,32 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chats_refresh(a) == OKAY_OK);
     CHECK(okay_account_group_leave(a, "g:9") == OKAY_OK && srv.lastKick.find("convo_id=eq.9") != std::string::npos && srv.lastKick.find(kMe) != std::string::npos);
     CHECK(okay_account_group_members_refresh(a, "abc") == OKAY_ERR_ARGUMENT);
+
+    // Pins (for everyone, the server's message_pins), saved messages (this device), forwarding, archiving.
+    CHECK(okay_account_chat_open(a, sam.c_str()) == OKAY_OK);
+    CHECK(okay_account_chat_pin(a, 259, 1) == OKAY_OK && srv.pins.size() == 1);
+    const int lastNow = okay_account_chat_message_count(a) - 1;
+    int at259 = -1;
+    for (int i = 0; i <= lastNow; ++i) if (okay_account_chat_message(a, i, &msg) == OKAY_OK && msg.id == 259) at259 = i;
+    CHECK(at259 >= 0 && okay_account_chat_message(a, at259, &msg) == OKAY_OK && msg.pinned == 1);
+    CHECK(okay_account_chat_poll(a) == 0 && okay_account_chat_message(a, at259, &msg) == OKAY_OK && msg.pinned == 1);   // read back
+    CHECK(okay_account_chat_star(a, 259, 1) == OKAY_OK && okay_account_chat_message(a, at259, &msg) == OKAY_OK && msg.starred == 1);
+    CHECK(okay_account_starred_count(a) == 1);
+    okay_starred_info st{};
+    CHECK(okay_account_starred(a, 0, &st) == OKAY_OK && st.id == 259 && std::string(st.key) == sam && std::string(st.body) == "line 59");
+    CHECK(okay_account_chat_star(a, 259, 0) == OKAY_OK && okay_account_starred_count(a) == 0);
+    CHECK(okay_account_chat_pin(a, 259, 0) == OKAY_OK && srv.pins.empty());
+    CHECK(okay_account_chat_pin(a, 9999, 1) == OKAY_ERR_NOT_FOUND && okay_account_chat_star(a, 9999, 1) == OKAY_ERR_NOT_FOUND);
+    const std::string leeKey = std::string("d:") + kLee;
+    const std::size_t dmsBefore = srv.dms.size();
+    CHECK(okay_account_chat_forward(a, 258, leeKey.c_str()) == OKAY_OK && srv.dms.size() == dmsBefore + 1);
+    CHECK(srv.dms.back().to == kLee && srv.dms.back().body == "line 58");
+    CHECK(okay_account_chat_forward(a, 258, "nope") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 1) == OKAY_OK);
+    CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+    for (int i = 0; i < okay_account_chat_count(a); ++i)
+        if (okay_account_chat(a, i, &c) == OKAY_OK && std::string(c.key) == leeKey) CHECK(c.archived == 1);
+    CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 0) == OKAY_OK);
 
     // The blocked list, for Settings > Blocked people; unblocking takes them off it.
     CHECK(okay_account_blocked_count(a) == 1);

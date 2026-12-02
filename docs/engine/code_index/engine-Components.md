@@ -893,7 +893,7 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 ## `engine/include/okay/Components/SpriteAnimator.hpp`
 
 - `SpriteClip` struct, line 14: One named animation for a SpriteAnimator ("idle", "run", "jump", ...). It plays
-- `SpriteAnimator` class, line 27: Flip-book sprite animation: cycles a SpriteRenderer's texture through a list
+- `SpriteAnimator` class, line 29: Flip-book sprite animation: cycles a SpriteRenderer's texture through a list
 
 ## `engine/include/okay/Components/SpriteRenderer.hpp`
 

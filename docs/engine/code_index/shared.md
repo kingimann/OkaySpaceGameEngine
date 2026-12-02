@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 84 headers, 1135 names.
+Back to the [code index](../code_index.md). 85 headers, 1138 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -1043,6 +1043,11 @@ Back to the [code index](../code_index.md). 84 headers, 1135 names.
 - `ListMonitors` function, line 12: Every connected monitor of 'b' (the default backend when null) and the video modes it lists. Empty when the
 - `Apply` function, line 16: Put 'want' on a window: windowed size, borderless desktop fullscreen, or exclusive fullscreen at a listed mode on the
 
+## `shared/ProfileColours.hpp`
+
+- `Colour` struct, line 9
+- `At` function, line 29: The colour for a saved index (anything out of range is the default, as the launcher's clamp has it).
+
 ## `shared/ProgramLink.hpp`
 
 - `Program` enum, line 35
@@ -1193,22 +1198,23 @@ Back to the [code index](../code_index.md). 84 headers, 1135 names.
 - `FindStampInText` function, line 362: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
 - `SetKeyInText` function, line 368: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
 - `SetStampInText` function, line 396: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
-- `KeepUnknownLines` function, line 402: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
-- `Stamp` struct, line 447: What <project>/project.okayproj says about the version.
-- `ProjectFile` function, line 461
-- `ReadProjectStamp` function, line 463
-- `ReadProjectFormat` function, line 480: The project's format, as ReadProjectStamp works it out.
-- `ReadProjectVersion` function, line 484: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
-- `RefreshStamp` function, line 490: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
-- `WriteProjectVersion` function, line 516: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
-- `WriteProjectFormat` function, line 522: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
-- `LauncherDirOf` function, line 536: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
-- `VersionsDir` function, line 544: <launcher dir>/Versions
-- `InstalledEditorPath` function, line 546: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
-- `IsInstalled` function, line 552: True when that editor is there as a file.
-- `HasOpenChange` function, line 562: True when a change to the version folder 'dir' is still open: OkayInstaller's journal is there (an install that a crash or
-- `InstalledVersions` function, line 570: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-- `KeepVersionArgs` function, line 587: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+- `ProjectFileTextForCreate` function, line 400: A new project's project.okayproj text: 'generated' (the settings writer's text) stamped with 'engineVersion' (normalized;
+- `KeepUnknownLines` function, line 410: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
+- `Stamp` struct, line 455: What <project>/project.okayproj says about the version.
+- `ProjectFile` function, line 469
+- `ReadProjectStamp` function, line 471
+- `ReadProjectFormat` function, line 488: The project's format, as ReadProjectStamp works it out.
+- `ReadProjectVersion` function, line 492: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
+- `RefreshStamp` function, line 498: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
+- `WriteProjectVersion` function, line 524: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
+- `WriteProjectFormat` function, line 530: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
+- `LauncherDirOf` function, line 544: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
+- `VersionsDir` function, line 552: <launcher dir>/Versions
+- `InstalledEditorPath` function, line 554: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
+- `IsInstalled` function, line 560: True when that editor is there as a file.
+- `HasOpenChange` function, line 570: True when a change to the version folder 'dir' is still open: OkayInstaller's journal is there (an install that a crash or
+- `InstalledVersions` function, line 578: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
+- `KeepVersionArgs` function, line 595: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
 
 ## `shared/SavedSecret.hpp`
 

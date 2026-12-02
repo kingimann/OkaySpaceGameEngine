@@ -205,6 +205,7 @@ pub fn dest_icon(d: Dest) -> Icon {
         Dest::Page(Page::Servers) => Icon::Server,
         Dest::Page(Page::Notifications) => Icon::Bell,
         Dest::Page(Page::Settings) => Icon::Gear,
+        Dest::Page(Page::Achievements) => Icon::Sparkle,
         Dest::Page(_) => Icon::Info,
     }
 }
@@ -316,6 +317,7 @@ impl App {
         self.safe = f.safe_area();
         self.keyboard = f.keyboard_inset();
         f.set_phone_scroll_bars(self.phone);
+        self.reduce_motion = crate::appearance().reduce_motion;
         let mut k = Kit::new(f, self.phone, self.now);
         k.still = self.reduce_motion;
         self.drawer.still = self.reduce_motion;
@@ -372,6 +374,10 @@ impl App {
             let col = (w - side - 2.0 * 32.0).min(760.0);
             f.panel("##page", side + dx, 0.0, w - side, h, false, |f| {
                 self.k.col = col;
+                if self.editor_takes_page() {
+                    self.editor_screen(f, side + dx, 0.0, w - side, h, 8.0);
+                    return;
+                }
                 let x = side + dx + 32.0;
                 let head = self.header(f, x, 16.0, col, 1.0);
                 let pad = self.child_pad;
@@ -527,6 +533,12 @@ impl App {
             f.fill_rect(x, 0.0, w, lay.page_h, self.k.l.page, 0.0);
             let col = w - 2.0 * MARGIN;
             self.k.col = col;
+            if self.editor_takes_page() {
+                // the touch editor fills the page (editor/screen.rs), ending on the keyboard while one is up so the box
+                // being typed in (Object Settings) stays above it
+                self.editor_screen(f, x, 0.0, w, lay.body_bottom, lay.top);
+                return;
+            }
             let scroll = self.stage.scroll.get(&key);
             let fold = if large { collapse(scroll, LARGE_H) } else { 1.0 };
             let head = self.header(f, x + MARGIN, lay.top, col, fold);
@@ -616,13 +628,14 @@ impl App {
 
     /// The swipes from the left edge on a phone: on a page that has Back the page follows the finger, the one under it showing,
     /// and goes back when let go past half way or flicked (else it springs back); on a section's first page it pulls the side
-    /// menu out (and a drag on the open menu pushes it back).
+    /// menu out (and a drag on the open menu pushes it back). None while the touch editor fills the page.
     fn gestures(&mut self, f: &mut Frame, w: f32) {
         let (px, _py, down) = self.pointer(f);
         self.prev_down = self.was_down;
         let pressed_now = down && !self.was_down;
         let now = self.now;
-        let free = self.phone && self.active_sheet().is_none();
+        // no edge swipe inside the touch editor: its Scene view owns the fingers (it has its own Back)
+        let free = self.phone && self.active_sheet().is_none() && (self.drawer.open || !self.editor_takes_page());
         if free && pressed_now && self.stage.swipe.is_none() && self.stage.drawer_swipe.is_none() {
             if self.drawer.open && !self.drawer.busy(now) {
                 self.stage.drawer_swipe = Some((px, Tracker::start(now, px), true));
@@ -1314,7 +1327,7 @@ pub fn section_icon(s: Section) -> Icon {
 
 pub fn sheet_title(s: Sheet) -> &'static str {
     match s {
-        Sheet::NewScene => "Start something new",
+        Sheet::NewScene => "New project",
         Sheet::AddObject => "Add an object",
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",

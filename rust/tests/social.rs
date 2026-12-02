@@ -531,64 +531,30 @@ fn phone_pictures() {
         ("newscene_keyboard", "newscene", true, &["--keyboard", "336"]),
     ];
     for (name, page, signed_in, extra) in shots {
-        picture_run(&dir, name, page, *signed_in, extra, 14, &[]);
+        let fx = Fixture::new(&format!("shot_{}", name));
+        {
+            // a long message of mine (it wraps inside its bubble) and a party invite from the launcher (a card, never its id)
+            let t = now();
+            let mut srv = fx.server.borrow_mut();
+            srv.dms.push((
+                7,
+                ME.to_string(),
+                SAM.to_string(),
+                "Bringing Lee and the new desert map, and I fixed the spawn points so nobody starts inside a rock this time".into(),
+                t - 200,
+            ));
+            srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
+        }
+        let a = if *signed_in {
+            fx.signed_in()
+        } else {
+            let s = fx.server.clone();
+            common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
+        };
+        let shot = dir.join(format!("{}.png", name));
+        let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
+        common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
     }
-}
-
-/// One run of the app at 390 x 844 with the fake server's people and messages: `page`, signed in or not, `extra` arguments, for
-/// `frames` frames; the last frame is `dir/name.png` and each of `shots` `dir/name-N.png`.
-fn picture_run(dir: &std::path::Path, name: &str, page: &str, signed_in: bool, extra: &[&str], frames: i32, shots: &[i32]) {
-    let fx = Fixture::new(&format!("shot_{}", name));
-    {
-        // a long message of mine (it wraps inside its bubble) and a party invite from the launcher (a card, never its id)
-        let t = now();
-        let mut srv = fx.server.borrow_mut();
-        srv.dms.push((
-            7,
-            ME.to_string(),
-            SAM.to_string(),
-            "Bringing Lee and the new desert map, and I fixed the spawn points so nobody starts inside a rock this time".into(),
-            t - 200,
-        ));
-        srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
-    }
-    let a = if signed_in {
-        fx.signed_in()
-    } else {
-        let s = fx.server.clone();
-        common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
-    };
-    let shot = dir.join(format!("{}.png", name));
-    let mut args: Vec<String> = [
-        "--data",
-        &fx.data.to_string_lossy(),
-        "--config",
-        &fx.config.to_string_lossy(),
-        "--page",
-        page,
-        "--size",
-        "390x844",
-        "--safe-area",
-        "0,47,0,34",
-        "--frame-time",
-        "16",
-        "--frames",
-        &frames.to_string(),
-        "--screenshot",
-        &shot.to_string_lossy(),
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    args.extend(extra.iter().map(|s| s.to_string()));
-    if !shots.is_empty() {
-        args.push("--shots".into());
-        args.push(shots.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(","));
-    }
-    let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
-    while r.frame() {}
-    assert_eq!(r.code, 0);
-    assert!(shot.exists(), "{}", shot.display());
 }
 
 /// Pictures of the app's motion part way through, frame by frame (OKAY_SHOT_DIR; nothing without it): a page pushed, a back
@@ -618,6 +584,14 @@ fn motion_pictures() {
         ("menu", "messages", &["--menu"], 6, &[]),
     ];
     for (name, page, extra, frames, shots) in runs {
-        picture_run(&dir, name, page, true, extra, *frames, shots);
+        let fx = Fixture::new(&format!("motion_{}", name));
+        let shot = dir.join(format!("{}.png", name));
+        let list = shots.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let mut args: Vec<&str> = vec!["--page", page];
+        args.extend(extra.iter().copied());
+        if !shots.is_empty() {
+            args.extend(["--shots", list.as_str()]);
+        }
+        common::phone_shot(fx.signed_in(), &fx.data, &fx.config, &shot, *frames as u32, &args);
     }
 }

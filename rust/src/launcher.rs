@@ -144,6 +144,18 @@ impl Launcher {
             |x: &ffi::okay_project_info| Project { name: text(x.name), scene: text(x.scene), version: text(x.version), dir: text(x.dir) },
         )
     }
+    /// Make a new project called `name` in the projects folder from the template titled `template` (None = "3D Scene"), in this
+    /// program (okay_launcher_create_project): its folder, and the projects are read again. `Err` says why in words.
+    pub fn create_project(&mut self, name: &str, template: Option<&str>) -> Result<PathBuf> {
+        let n = cstr(name);
+        let t = template.map(cstr);
+        let r = unsafe { ffi::okay_launcher_create_project(self.ptr, n.as_ptr(), t.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())) };
+        match take(r) {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Err(Error::last(ffi::OKAY_ERR_REFUSED)),
+        }
+    }
+
     /// Open project `index` in the editor beside the launcher.
     pub fn open_project(&mut self, index: usize) -> Result<()> {
         check(unsafe { ffi::okay_launcher_open_project(self.ptr, index as c_int) })
@@ -235,4 +247,28 @@ impl Drop for Launcher {
     fn drop(&mut self) {
         unsafe { ffi::okay_launcher_close(self.ptr) }
     }
+}
+
+/// A template a new project starts from (okayproj::Templates, the launcher's and the editor's list).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub title: String,
+    pub blurb: String,
+    /// One of the few shown first (3D Scene, 2D Scene, Empty).
+    pub starter: bool,
+}
+
+/// Every template, in the launcher's order.
+pub fn templates() -> Vec<Template> {
+    let n = unsafe { ffi::okay_project_template_count() };
+    (0..n)
+        .filter_map(|i| {
+            let mut t = ffi::okay_template_info { title: std::ptr::null(), blurb: std::ptr::null(), starter: 0 };
+            if unsafe { ffi::okay_project_template(i, &mut t) } == ffi::OKAY_OK {
+                Some(Template { title: text(t.title), blurb: text(t.blurb), starter: t.starter != 0 })
+            } else {
+                None
+            }
+        })
+        .collect()
 }

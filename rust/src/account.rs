@@ -11,13 +11,38 @@ use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
-/// The profile others see.
+/// The profile others see: every field the launcher's Account page edits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
     pub display_name: String,
     pub bio: String,
     pub avatar_url: String,
     pub friend_code: String,
+    /// The one-line status under the name.
+    pub status: String,
+    pub favorite_game: String,
+    pub location: String,
+    /// The profile colour (an index of [`crate::profile_colors`]).
+    pub accent: i32,
+}
+
+/// What to change in the profile: each `Some` field is saved, the others are left as they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileChanges {
+    pub display_name: Option<String>,
+    pub bio: Option<String>,
+    pub avatar_url: Option<String>,
+    pub status: Option<String>,
+    pub favorite_game: Option<String>,
+    pub location: Option<String>,
+    pub accent: Option<i32>,
+}
+
+impl ProfileChanges {
+    /// Nothing to save.
+    pub fn is_empty(&self) -> bool {
+        *self == ProfileChanges::default()
+    }
 }
 
 /// A friend, or a friend request.
@@ -76,7 +101,7 @@ pub struct Account {
     http: Option<Box<HttpFn>>,
 }
 
-fn opt(p: Option<&std::ffi::CString>) -> *const c_char {
+pub(crate) fn opt(p: Option<&std::ffi::CString>) -> *const c_char {
     p.map_or(std::ptr::null(), |c| c.as_ptr())
 }
 
@@ -145,12 +170,27 @@ impl Account {
             bio: text(i.bio),
             avatar_url: text(i.avatar_url),
             friend_code: text(i.friend_code),
+            status: text(i.status),
+            favorite_game: text(i.favorite_game),
+            location: text(i.location),
+            accent: i.accent,
         })
     }
     /// Save the fields given (None = leave it as it is).
-    pub fn set_profile(&mut self, display_name: Option<&str>, bio: Option<&str>, avatar_url: Option<&str>) -> Result<()> {
-        let (n, b, a) = (display_name.map(cstr), bio.map(cstr), avatar_url.map(cstr));
-        check(unsafe { ffi::okay_account_set_profile(self.ptr, opt(n.as_ref()), opt(b.as_ref()), opt(a.as_ref())) })
+    pub fn set_profile(&mut self, c: &ProfileChanges) -> Result<()> {
+        let s = |v: &Option<String>| v.as_deref().map(cstr);
+        let (n, b, a, st, g, l) = (s(&c.display_name), s(&c.bio), s(&c.avatar_url), s(&c.status), s(&c.favorite_game), s(&c.location));
+        let info = ffi::okay_profile_info {
+            display_name: opt(n.as_ref()),
+            bio: opt(b.as_ref()),
+            avatar_url: opt(a.as_ref()),
+            friend_code: std::ptr::null(),
+            status: opt(st.as_ref()),
+            favorite_game: opt(g.as_ref()),
+            location: opt(l.as_ref()),
+            accent: c.accent.unwrap_or(-1),
+        };
+        check(unsafe { ffi::okay_account_set_profile(self.ptr, &info) })
     }
 
     /// Read the friends and requests from the server.

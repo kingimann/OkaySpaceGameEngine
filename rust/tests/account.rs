@@ -6,7 +6,8 @@
 mod common;
 use common::{field, turn, TOKEN};
 use okay::launcher_app::editor::EditorView;
-use okay::launcher_app::forms::{DeleteForm, ProfileForm, SignInForm, SignInState, Social};
+use okay::launcher_app::forms::{DeleteForm, SignInForm, SignInState, Social};
+use okay::launcher_app::profile::ProfileForm;
 use okay::{Account, ErrorKind, HttpRequest};
 use std::cell::RefCell;
 use std::fs;

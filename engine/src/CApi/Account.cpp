@@ -176,34 +176,7 @@ int okay_account_keep_alive(okay_account* a) {
     });
 }
 
-int okay_account_profile(okay_account* a, okay_profile_info* out) {
-    return Guard([&] {
-        if (!a || !out) return Fail(OKAY_ERR_ARGUMENT, "null account or out");
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
-        okay::Friends f(*a->svc);
-        const okay::Friend me = f.MyProfile();
-        if (me.id.empty()) return a->Say(OKAY_ERR, "The profile could not be read from the server.");
-        a->pName = me.display; a->pBio = me.bio; a->pAvatar = me.avatar; a->pCode = f.MyCode();
-        out->display_name = a->pName.c_str();
-        out->bio = a->pBio.c_str();
-        out->avatar_url = a->pAvatar.c_str();
-        out->friend_code = a->pCode.c_str();
-        return (int)OKAY_OK;
-    });
-}
-
-int okay_account_set_profile(okay_account* a, const char* display_name, const char* bio, const char* avatar_url) {
-    return Guard([&] {
-        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
-        okay::Friends f(*a->svc);
-        bool ok = true;
-        if (display_name) ok = f.SetDisplayName(display_name) && ok;
-        if (bio) ok = f.SetBio(bio) && ok;
-        if (avatar_url) ok = f.SetAvatar(avatar_url) && ok;
-        return ok ? a->Say(OKAY_OK, "Profile saved.") : a->Say(OKAY_ERR, "The profile could not be saved. Check the connection and try again.");
-    });
-}
+// okay_account_profile and okay_account_set_profile: Profile.cpp (with the rest of the profile).
 
 int okay_account_friends_refresh(okay_account* a) {
     return Guard([&] {

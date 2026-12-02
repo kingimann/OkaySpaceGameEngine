@@ -168,6 +168,7 @@ impl App {
             if menu_button(f, k, "##pm0", x + k.col - 30.0, y + 30.0) {
                 menu = Some(0);
             }
+            self.cloud_card_badge(f, &p.dir, x + 12.0, y + 12.0); // cloud.rs
             let go = k.button_at(
                 f,
                 "##continue",
@@ -245,6 +246,7 @@ impl App {
                 } else if hit.pressed {
                     open = Some(n);
                 }
+                self.cloud_card_badge(f, &p.dir, cx + 10.0, cy + 10.0); // cloud.rs
             }
             f.reserve(k.col, (projects.len() - 1).div_ceil(cols) as f32 * (ph + space::S));
             if let Some(n) = open {
@@ -253,6 +255,7 @@ impl App {
                 return;
             }
         }
+        self.cloud_sections(f); // the storage used, In the cloud, Shared by me / with me (cloud.rs, share.rs)
         if let Some(n) = menu {
             let p = &projects[n];
             self.editor.project_menu =
@@ -280,6 +283,11 @@ impl App {
             self.editor.project_menu = None;
             self.open_in_editor(Some((m.name.clone(), PathBuf::from(&m.dir))));
             return true;
+        }
+        if self.cloud_menu_buttons(f, &m.name, &m.dir) {
+            // Back up now, Share to test, Choose a version (cloud.rs): the cloud sheet takes this sheet's place
+            self.editor.project_menu = None;
+            return false;
         }
         if m.renaming.is_none() {
             if k.button(f, "##pmrename", "Rename", Some(Icon::Pencil), Variant::Secondary) {

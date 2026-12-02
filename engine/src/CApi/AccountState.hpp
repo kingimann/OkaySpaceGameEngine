@@ -60,6 +60,13 @@ struct ServerRow {
     int pingMs = -1, pingState = 0;   // pingState: OKAY_PING_* (okay.h)
 };
 
+/// Cloud.cpp: a cloud project ("Get from cloud") and a shared game, as okay_cloud_project / okay_share hand them out.
+struct CloudRow { std::string id, name; long long revision = 0, updated = 0; };
+struct ShareRow {
+    long long id = 0, revision = 0, expires = 0;
+    std::string code, link, title, access, ownerId, ownerName;
+    int live = 0, mine = 0;
+};
 /// The achievement ids pinned to my profile's showcase, as the last read of my own profile had them (Profile.cpp keeps it;
 /// Achievements.cpp marks okay_achievement's rows with it).
 std::vector<std::string>& PinnedAchievements();
@@ -120,6 +127,12 @@ struct okay_account {
     int playersState = 0;                                // OKAY_PING_* for that question
     std::vector<okay::ServerPlayer> serverPlayers;
 
+    // ---- Cloud.cpp: cloud projects and shared games ----
+    std::string cloudStatusId;                           // okay_cloud_status's project id
+    std::vector<okay::capi::CloudRow> cloudProjects;
+    std::vector<okay::capi::ShareRow> shares;
+    okay::capi::ShareRow lastShare;                      // okay_share_create's / okay_share_join's answer
+
     std::filesystem::path SessionFile() const { return config / "session.txt"; }
     std::filesystem::path FeedFile() const { return dir / "notifications.cfg"; }
 
@@ -161,6 +174,7 @@ struct okay_account {
         servers.clear();
         forumStaff = false;
         ping.reset(); pingRows.clear(); playersAsk.reset(); playersOf.clear(); playersState = 0; serverPlayers.clear();
+        cloudStatusId.clear(); cloudProjects.clear(); shares.clear(); lastShare = {};
         person = okay::ProfileBundle(); personTarget.clear();
         blockedView.clear();
     }

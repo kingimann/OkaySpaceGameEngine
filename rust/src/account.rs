@@ -291,7 +291,13 @@ impl Account {
                 method: s(method),
                 url: s(url),
                 headers: s(headers).split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect(),
-                body: s(body),
+                // the whole body (an uploaded file's bytes can hold NUL), read for its length
+                body: if body.is_null() {
+                    String::new()
+                } else {
+                    let n = ffi::okay_http_request_body_size(reply);
+                    String::from_utf8_lossy(std::slice::from_raw_parts(body as *const u8, n)).into_owned()
+                },
             };
             // A panic never crosses into the engine: it becomes "not reached".
             let answer: std::result::Result<_, Box<dyn Any + Send>> = catch_unwind(AssertUnwindSafe(|| f(&req)));

@@ -607,6 +607,7 @@ impl App {
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
+            Sheet::Cloud(c) => self.cloud_sheet(f, c),
             Sheet::Message => self.message_sheet(f),
             Sheet::ChatOptions => self.chat_options_sheet(f),
             Sheet::Members => self.members_sheet(f),

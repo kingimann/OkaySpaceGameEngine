@@ -25,6 +25,7 @@ add_library(okay_c STATIC
     Forums.cpp      # the forums: sections, threads, replies, votes, joining, edits, moderation
     Servers.cpp     # the game server list, favourites and history (servers.cfg), pings and who is playing
     Marketplace.cpp # the Marketplace, the Community showcase and public profiles (okay::Workshop, okay::Profiles)
+    Cloud.cpp       # projects backed up to the account (ProjectSync) and games shared to test (TestSessions)
     Profile.cpp     # your profile, profile colours, online status, public profiles, the showcase (okay::Friends, okay::Profiles)
     Settings.cpp    # privacy, blocked people, password/email/username, Download my data, appearance, notification permission
     Achievements.cpp   # your achievements on this device, points and level (okay::Achievements)

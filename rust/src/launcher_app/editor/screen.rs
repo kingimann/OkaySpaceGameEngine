@@ -1086,6 +1086,19 @@ impl App {
             self.editor_save();
             close = true;
         }
+        if sheet_row(
+            f,
+            k,
+            "##moshare",
+            Sym::I(Icon::Friends),
+            "Share to test",
+            Some("A private code"),
+            false,
+            self.editor.project.is_some(),
+        ) {
+            self.share_from_editor(); // the cloud sheet takes this sheet's place (share.rs)
+            return false;
+        }
         let snap = if self.editor.snap { "On" } else { "Off" };
         if sheet_row(f, k, "##mosnap", Sym::G(Glyph::Grid), "Snap to grid", Some(snap), false, true) {
             let on = !self.editor.snap;

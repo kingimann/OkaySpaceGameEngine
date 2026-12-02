@@ -13,6 +13,8 @@
 #include "okay/CApi/okay.h"
 #include <Okay.hpp>                  // a Scene with a NetworkManager: a real server in this process answers the pings
 #include <algorithm>
+#include "okay/Platform/Account/AccountDetail.hpp"   // Sha256Hex: the fake server names stored contents by it
+#include "fake_cloud_rows.hpp"         // the cloud tables' rows, as the fake answers them
 
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
@@ -29,6 +31,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -2022,6 +2026,402 @@ void TestServers(const fs::path& tmp) {
     okay_account_close(a);
 }
 
+
+// ---- the cloud: projects backed up and synced between two devices, and a game shared to test (fake server) ---------------
+const char* const kMayaToken = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJleHAiOjQxMDI0NDQ4MDB9.sig";
+const char* const kSamToken = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJleHAiOjQxMDI0NDQ4MDB9.sig";
+
+/// The server of docs/sql/project_sync.sql and test_sessions.sql, as far as the client sees it: projects with a revision and
+/// a file list, contents stored once by SHA-256, commits that refuse a stale revision, test sessions that freeze a revision.
+struct CloudServer {
+    struct File { std::string sha; long long size = 0; bool deleted = false; long long rev = 0; };
+    struct Project { std::string owner, name; long long rev = 0; std::map<std::string, File> files; };
+    struct Session { long long id = 0; std::string owner, project, title, code, access; long long rev = 0; bool revoked = false;
+                     std::map<std::string, File> files; std::set<std::string> joined; };
+    std::map<std::string, Project> projects;
+    std::map<std::string, std::string> blobs;   // "<owner>/<project>/<sha>" -> bytes
+    std::map<long long, Session> sessions;
+    int uploads = 0, reads = 0, commits = 0, nextProject = 1;
+    long long nextSession = 7;
+    bool online = true;
+    std::string lastReport, lastBlock;
+    std::set<std::string> blocked;   // sam's blocks (account ids)
+};
+
+std::string Q(const std::string& url, const std::string& key) {   // a query value ("eq." kept)
+    const std::size_t at = url.find(key + "=");
+    if (at == std::string::npos || (at > 0 && url[at - 1] != '?' && url[at - 1] != '&')) return {};
+    const std::size_t end = url.find('&', at);
+    return url.substr(at + key.size() + 1, end == std::string::npos ? std::string::npos : end - at - key.size() - 1);
+}
+std::string JsonField(const std::string& body, const std::string& key) {
+    char* t = okay_json_text(body.c_str(), key.c_str());
+    return Take(t);
+}
+
+void CloudAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    CloudServer& s = *static_cast<CloudServer*>(user);
+    if (!s.online) return;   // no answer
+    const std::string m = method, u = url, h = headers ? headers : "";
+    const std::string b(body ? body : "", body ? okay_http_request_body_size(reply) : 0);
+    auto say = [&](int status, const std::string& text) { okay_http_reply_set(reply, status, text.data(), text.size()); };
+    const std::string me = h.find(kSamToken) != std::string::npos ? kSam : h.find(kMayaToken) != std::string::npos ? kMe : "";
+    if (u.find("/auth/v1/token?grant_type=password") != std::string::npos) {
+        const bool sam = b.find("sam@example.com") != std::string::npos;
+        return say(200, std::string("{\"access_token\":\"") + (sam ? kSamToken : kMayaToken) + "\",\"refresh_token\":\"r\",\"user\":{\"user_metadata\":{\"username\":\"" + (sam ? "sam" : "maya") + "\"}}}");
+    }
+    const std::string base = "https://fake.supabase.test";
+    const std::string path = u.substr(base.size(), u.find('?') == std::string::npos ? std::string::npos : u.find('?') - base.size());
+    // ---- Storage
+    const std::string up = "/storage/v1/object/projects/", rd = "/storage/v1/object/authenticated/projects/";
+    if (m == "POST" && path.rfind(up, 0) == 0) {
+        const std::string obj = path.substr(up.size());
+        if (obj.rfind(me + "/", 0) != 0) return say(403, "{\"message\":\"new row violates row-level security policy\"}");
+        s.blobs[obj] = b;
+        ++s.uploads;
+        return say(200, "{\"Key\":\"projects/" + obj + "\"}");
+    }
+    if (m == "GET" && path.rfind(rd, 0) == 0) {
+        const std::string obj = path.substr(rd.size());
+        bool allowed = obj.rfind(me + "/", 0) == 0;
+        for (const auto& kv : s.sessions)
+            if (!kv.second.revoked && kv.second.joined.count(me))
+                for (const auto& f : kv.second.files) allowed = allowed || kv.second.owner + "/" + kv.second.project + "/" + f.second.sha == obj;
+        auto it = s.blobs.find(obj);
+        if (!allowed || it == s.blobs.end()) return say(400, "{\"statusCode\":\"404\",\"error\":\"not_found\"}");
+        ++s.reads;
+        return say(200, it->second);
+    }
+    // ---- tables and functions
+    if (path == "/rest/v1/cloud_projects" && m == "POST") {
+        char id[40];
+        std::snprintf(id, sizeof id, "aaaaaaaa-0000-4000-8000-%012d", s.nextProject++);
+        s.projects[id] = CloudServer::Project{me, JsonField(b, "name"), 0, {}};
+        return say(201, std::string("[{\"id\":\"") + id + "\"}]");
+    }
+    if (path == "/rest/v1/cloud_projects" && m == "GET") {
+        const std::string only = Q(u, "id");
+        std::string out;
+        for (const auto& kv : s.projects) {
+            if (kv.second.owner != me || (!only.empty() && only != "eq." + kv.first)) continue;
+            out += (out.empty() ? "" : ",") + std::string("{\"id\":\"") + kv.first + "\",\"name\":\"" + kv.second.name +
+                   "\",\"revision\":" + std::to_string(kv.second.rev) + ",\"updated_at\":\"2026-12-01T10:00:00Z\"}";
+        }
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/cloud_project_files" && m == "GET") {
+        const std::string pid = Q(u, "project_id").size() > 3 ? Q(u, "project_id").substr(3) : "";
+        const long long offset = std::atoll(Q(u, "offset").c_str());
+        std::string out;
+        long long i = 0;
+        for (const auto& kv : s.projects) {
+            if (kv.second.owner != me || (!pid.empty() && pid != kv.first)) continue;
+            for (const auto& f : kv.second.files) {
+                if (pid.empty() && f.second.deleted) continue;   // the storage total asks for live files only
+                if (i++ < offset) continue;
+                out += (out.empty() ? "" : ",") + fakecloud::FileRow("\"" + f.first + "\"", f.second.sha, (std::uint64_t)f.second.size,
+                                                                     f.second.deleted, f.second.rev, "\"\"");
+            }
+        }
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/rpc/project_commit") {
+        auto it = s.projects.find(JsonField(b, "p_project"));
+        if (it == s.projects.end() || it->second.owner != me) return say(404, "{\"message\":\"okay_rule:no_such_project\"}");
+        double baseRev = -1;
+        okay_json_number(b.c_str(), "p_base_revision", &baseRev);
+        if ((long long)baseRev != it->second.rev) return say(409, "{\"code\":\"PT409\",\"message\":\"okay_rule:stale_revision\"}");
+        const long long next = it->second.rev + 1;
+        for (int i = 0;; ++i) {
+            const std::string at = "p_changes." + std::to_string(i);
+            const std::string p = JsonField(b, at + ".path");
+            if (p.empty()) break;
+            double del = 0;
+            if (okay_json_number(b.c_str(), (at + ".deleted").c_str(), &del) == OKAY_OK && del == 1.0) {
+                it->second.files[p] = CloudServer::File{"", 0, true, next};
+                continue;
+            }
+            const std::string sha = JsonField(b, at + ".sha256");
+            double size = 0;
+            okay_json_number(b.c_str(), (at + ".size").c_str(), &size);
+            if (!s.blobs.count(me + "/" + it->first + "/" + sha)) return say(409, "{\"message\":\"okay_rule:content_missing\"}");
+            it->second.files[p] = CloudServer::File{sha, (long long)size, false, next};
+        }
+        it->second.rev = next;
+        ++s.commits;
+        return say(200, std::to_string(next));
+    }
+    if (path == "/rest/v1/rpc/test_session_publish") {
+        auto it = s.projects.find(JsonField(b, "p_project"));
+        if (it == s.projects.end() || it->second.owner != me) return say(404, "{\"message\":\"okay_rule:no_such_project\"}");
+        if (it->second.rev == 0) return say(409, "{\"message\":\"okay_rule:nothing_synced\"}");
+        CloudServer::Session ss;
+        ss.id = s.nextSession++;
+        ss.owner = me; ss.project = it->first; ss.title = JsonField(b, "p_title"); ss.access = JsonField(b, "p_access");
+        ss.rev = it->second.rev;
+        ss.code = "QWER" + std::to_string(2340 + ss.id).substr(0, 4);
+        for (char& c : ss.code) if (c == '0' || c == '1') c = 'Z';
+        for (const auto& f : it->second.files) if (!f.second.deleted) ss.files[f.first] = f.second;
+        s.sessions[ss.id] = ss;
+        return say(200, "{\"id\":" + std::to_string(ss.id) + ",\"code\":\"" + ss.code + "\",\"revision\":" + std::to_string(ss.rev) +
+                            ",\"expires_at\":\"2099-12-03T10:00:00Z\"}");
+    }
+    if (path == "/rest/v1/rpc/test_session_join") {
+        for (auto& kv : s.sessions)
+            if (kv.second.code == JsonField(b, "p_code") && !kv.second.revoked) {
+                kv.second.joined.insert(me);
+                return say(200, "{\"id\":" + std::to_string(kv.first) + ",\"title\":\"" + kv.second.title + "\",\"revision\":" +
+                                    std::to_string(kv.second.rev) + ",\"expires_at\":\"2099-12-03T10:00:00Z\",\"owner_name\":\"maya\"}");
+            }
+        return say(200, "null");
+    }
+    if (path == "/rest/v1/rpc/test_session_revoke") {
+        double id = 0;
+        okay_json_number(b.c_str(), "p_session", &id);
+        auto it = s.sessions.find((long long)id);
+        if (it == s.sessions.end() || it->second.owner != me || it->second.revoked) return say(200, "false");
+        it->second.revoked = true;
+        return say(200, "true");
+    }
+    if (path == "/rest/v1/test_sessions" && m == "GET") {
+        std::string out;
+        for (auto it = s.sessions.rbegin(); it != s.sessions.rend(); ++it) {
+            const CloudServer::Session& ss = it->second;
+            if (ss.owner != me && !ss.joined.count(me)) continue;
+            out += (out.empty() ? "" : ",") + std::string("{\"id\":") + std::to_string(ss.id) + ",\"owner\":\"" + ss.owner +
+                   "\",\"project_id\":\"" + ss.project + "\",\"revision\":" + std::to_string(ss.rev) + ",\"title\":\"" + ss.title +
+                   "\",\"code\":\"" + ss.code + "\",\"access\":\"" + ss.access + "\",\"created_at\":\"2026-12-01T10:00:00Z\"," +
+                   "\"expires_at\":\"2099-12-03T10:00:00Z\",\"revoked_at\":" + (ss.revoked ? "\"2026-12-02T10:00:00Z\"" : "null") + "}";
+        }
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/test_session_files") {
+        auto it = s.sessions.find(std::atoll(Q(u, "session_id").substr(3).c_str()));
+        if (it == s.sessions.end() || it->second.revoked || (it->second.owner != me && !it->second.joined.count(me))) return say(200, "[]");
+        std::string out;
+        for (const auto& f : it->second.files)
+            out += (out.empty() ? "" : ",") + fakecloud::SessionFileRow("\"" + f.first + "\"", f.second.sha, (std::uint64_t)f.second.size,
+                                                                        it->second.owner + "/" + it->second.project + "/" + f.second.sha);
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/reports" && m == "POST") { s.lastReport = b; return say(201, ""); }
+    if (path == "/rest/v1/blocks") {
+        if (m == "POST") { s.lastBlock = b; s.blocked.insert(JsonField(b, "blocked")); return say(201, ""); }
+        std::string out;
+        for (const std::string& id : s.blocked) out += (out.empty() ? "" : ",") + std::string("{\"blocked\":\"") + id + "\",\"blocked_name\":\"maya\"}";
+        return say(200, "[" + out + "]");
+    }
+    if (path == "/rest/v1/profiles") return say(200, std::string("[{\"id\":\"") + me + "\"}]");
+    say(404, "{\"message\":\"not in the fake server\"}");
+}
+
+okay_account* CloudAccount(const fs::path& data, CloudServer& srv, const char* email) {
+    Write(data / "account_server.txt", "https://fake.supabase.test\n");
+    Write(data / "account_apikey.txt", "anon-key\n");
+    okay_account* a = okay_account_open(data.string().c_str(), (data / "config").string().c_str());
+    if (!a) return nullptr;
+    okay_account_set_http(a, &CloudAnswer, &srv);
+    if (okay_account_sign_in(a, email, "pw-123") != OKAY_OK) { okay_account_close(a); return nullptr; }
+    return a;
+}
+
+void Progress(void* user, int done, int total, const char* path) {
+    auto& seen = *static_cast<std::vector<std::string>*>(user);
+    seen.push_back(std::to_string(done) + "/" + std::to_string(total) + " " + (path ? path : ""));
+}
+
+void TestCloud(const fs::path& tmp) {
+    RUN_SUITE("cloud: back up, sync only changed files to another device, conflicts keep both, share a game and play it (fake server)");
+    CloudServer srv;
+    // Device A (maya's phone) makes a project from a template.
+    const fs::path dataA = tmp / "cloudA", dataB = tmp / "cloudB", dataSam = tmp / "cloudSam";
+    std::error_code ec;
+    fs::create_directories(dataA, ec);
+    okay_launcher* l = okay_launcher_open(dataA.string().c_str());
+    CHECK(l != nullptr);
+    if (!l) return;
+    const std::string proj = Take(okay_launcher_create_project(l, "Moss Run", "3D Scene"));
+    okay_launcher_close(l);
+    CHECK(!proj.empty());
+    const fs::path dirA = fs::u8path(proj);
+
+    // Signed out: refused, nothing sent.
+    Write(dataA / "account_server.txt", "https://fake.supabase.test\n");
+    Write(dataA / "account_apikey.txt", "anon-key\n");
+    okay_account* out = okay_account_open(dataA.string().c_str(), (dataA / "config").string().c_str());
+    CHECK(out != nullptr);
+    if (out) {
+        okay_account_set_http(out, &CloudAnswer, &srv);
+        okay_cloud_sync_info si{};
+        CHECK(okay_cloud_sync(out, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_ERR_REFUSED && srv.uploads == 0);
+        okay_account_close(out);
+    }
+
+    okay_account* a = CloudAccount(dataA, srv, "maya@example.com");
+    okay_account* b = CloudAccount(dataB, srv, "maya@example.com");
+    okay_account* sam = CloudAccount(dataSam, srv, "sam@example.com");
+    CHECK(a && b && sam);
+    if (!a || !b || !sam) return;
+
+    okay_cloud_status_info st{};
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_NOT_BACKED_UP && std::string(st.project_id).empty());
+    CHECK(okay_cloud_status(a, (tmp / "no-such").string().c_str(), &st) == OKAY_ERR_NOT_FOUND);
+
+    // Back up now: a cloud project is made, every file goes up once, with progress.
+    std::vector<std::string> seen;
+    okay_cloud_sync_info si{};
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, &Progress, &seen, &si) == OKAY_OK);
+    const int files = si.uploaded;
+    CHECK(si.ok == 1 && si.revision == 1 && files >= 2 && srv.commits == 1);
+    CHECK(!seen.empty() && seen.back().rfind(std::to_string(files) + "/", 0) == 0);
+    CHECK(std::string(okay_account_message(a)).find("backed up") != std::string::npos);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && st.revision == 1 && st.changes == 0);
+    const std::string pid = st.project_id;
+    CHECK(srv.projects.count(pid) == 1 && srv.projects[pid].name == "Moss Run");
+    // Nothing changed: nothing goes up again.
+    const int before = srv.uploads;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 0 && srv.uploads == before);
+    CHECK(std::string(okay_account_message(a)) == "Up to date.");
+
+    // A change waits until the next backup; only that file goes up.
+    Write(dirA / "Assets" / "notes.txt", "level ideas\n");
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_CHANGES && st.changes == 1);
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1 && srv.uploads == before + 1);
+
+    // The storage used and the limits.
+    okay_cloud_usage_info us{};
+    CHECK(okay_cloud_usage(a, &us) == OKAY_OK && us.projects == 1 && us.project_limit == 50 && us.bytes > 0);
+    CHECK(us.project_bytes == 2048ll * 1024 * 1024 && us.file_bytes == 50ll * 1024 * 1024);
+
+    // Device B (maya's PC): Get from cloud makes a folder with the same files.
+    CHECK(okay_cloud_projects_refresh(b) == OKAY_OK && okay_cloud_project_count(b) == 1);
+    okay_cloud_project_info cp{};
+    CHECK(okay_cloud_project(b, 0, &cp) == OKAY_OK && std::string(cp.id) == pid && std::string(cp.name) == "Moss Run" && cp.revision == 2);
+    CHECK(okay_cloud_project(b, 1, &cp) == OKAY_ERR_ARGUMENT);
+    const fs::path projectsB = dataB / "Projects";
+    const std::string dirBs = Take(okay_cloud_download(b, pid.c_str(), projectsB.string().c_str(), nullptr, nullptr));
+    CHECK(!dirBs.empty());
+    const fs::path dirB = fs::u8path(dirBs);
+    CHECK(dirB.filename() == "Moss Run" && Read(dirB / "Assets" / "notes.txt") == "level ideas\n");
+    CHECK(fs::exists(dirB / "ProjectSettings" / "project.okayproj", ec));
+    CHECK(okay_cloud_status(b, dirBs.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && std::string(st.project_id) == pid);
+    CHECK(okay_cloud_download(b, "not-a-project", projectsB.string().c_str(), nullptr, nullptr) == nullptr);
+
+    // B edits one file; A receives only that file.
+    Write(dirB / "Assets" / "notes.txt", "level ideas\nboss at the end\n");
+    CHECK(okay_cloud_sync(b, dirBs.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1);
+    const int readsBefore = srv.reads;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.downloaded == 1 && si.uploaded == 0);
+    CHECK(srv.reads == readsBefore + 1 && Read(dirA / "Assets" / "notes.txt") == "level ideas\nboss at the end\n");
+
+    // Both change the same file: both copies are kept, a conflict shows, and the person chooses.
+    Write(dirA / "Assets" / "notes.txt", "phone version\n");
+    Write(dirB / "Assets" / "notes.txt", "pc version\n");
+    CHECK(okay_cloud_sync(b, dirBs.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK);
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.conflicts == 1);
+    CHECK(std::string(okay_account_message(a)).find("both copies are kept") != std::string::npos);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_CONFLICT && st.conflicts == 1);
+    const std::string copy = Take(okay_cloud_conflicts(a, proj.c_str()));
+    CHECK(copy.rfind("Assets/notes.conflict-", 0) == 0 && copy.find('\n') == std::string::npos);
+    CHECK(Read(dirA / "Assets" / "notes.txt") == "pc version\n" && Read(dirA / fs::u8path(copy)) == "phone version\n");
+    CHECK(okay_cloud_resolve(a, proj.c_str(), copy.c_str(), 7) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_cloud_resolve(a, proj.c_str(), "Assets/notes.txt", OKAY_CLOUD_KEEP_MINE) == OKAY_ERR);
+    CHECK(okay_cloud_resolve(a, proj.c_str(), copy.c_str(), OKAY_CLOUD_KEEP_MINE) == OKAY_OK);
+    CHECK(Read(dirA / "Assets" / "notes.txt") == "phone version\n" && !fs::exists(dirA / fs::u8path(copy), ec));
+    bool inTrash = false;
+    for (fs::recursive_directory_iterator it(dirA / ".okaysync" / "trash", ec), end; !ec && it != end; it.increment(ec))
+        inTrash = inTrash || (it->is_regular_file() && Read(it->path()) == "pc version\n");
+    CHECK(inTrash);   // the other version is kept, never deleted
+    CHECK(Take(okay_cloud_conflicts(a, proj.c_str())).empty());
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK);
+    CHECK(okay_cloud_sync(b, dirBs.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && Read(dirB / "Assets" / "notes.txt") == "phone version\n");
+
+    // Offline: nothing lost, the change waits in the queue and goes up later.
+    Write(dirA / "Assets" / "todo.txt", "add coins\n");
+    srv.online = false;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_ERR && si.offline == 1);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_CHANGES && st.queued == 1);
+    srv.online = true;
+    CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1);
+    CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && st.queued == 0);
+
+    // A project with a program file in it is not shared (App Store 2.5.2): refused before anything is sent.
+    okay_share_info sh{};
+    Write(dirA / "Plugins" / "speed.dll", "MZ not really a dll");
+    const int sessionsBefore = (int)srv.sessions.size();
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("Plugins/speed.dll") != std::string::npos && (int)srv.sessions.size() == sessionsBefore);
+    Write(dirA / "Assets" / "tool.bin", std::string("\x7F" "ELF") + std::string(60, '\0'));   // a program by its first bytes
+    fs::remove(dirA / "Plugins" / "speed.dll", ec);
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("Assets/tool.bin") != std::string::npos);
+    fs::remove(dirA / "Assets" / "tool.bin", ec);
+
+    // Share to test: a code and a link; sam joins with the link, downloads the snapshot and plays it in this process.
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 0, &sh) == OKAY_ERR);   // hours 1..720
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_OK);
+    const std::string code = sh.code;
+    const long long shareId = sh.id;
+    CHECK(code.size() == 8 && std::string(sh.link) == "okay://play?code=" + code && sh.mine == 1 && sh.live == 1);
+    CHECK(std::string(okay_account_message(a)).find(code) != std::string::npos);
+    CHECK(okay_share_refresh(a) == OKAY_OK && okay_share_count(a) == 1);
+    CHECK(okay_share(a, 0, &sh) == OKAY_OK && sh.mine == 1 && std::string(sh.title) == "Moss Run beta");
+    CHECK(Take(okay_share_code_of(("okay://play?code=" + code + "&from=messages").c_str())) == code);
+    CHECK(Take(okay_share_code_of(" qwer 2347 ")) == "QWER2347" && okay_share_code_of("https://example.com/?code=QWER2347") == nullptr);
+    CHECK(okay_share_code_of("ABC") == nullptr && okay_share_code_of(nullptr) == nullptr);
+    // A snapshot that holds program files anyway (put there by another client): they are never written on the tester's device.
+    {
+        CloudServer::Session& live = srv.sessions[shareId];
+        const std::string dll = "MZ" + std::string(80, 'x'), elf = std::string("\x7F" "ELF") + std::string(60, '\0');
+        for (const auto& f : {std::make_pair(std::string("Plugins/speed.dll"), dll), std::make_pair(std::string("Assets/tool.bin"), elf)}) {
+            const std::string sha = okay::account::detail::Sha256Hex(f.second);
+            srv.blobs[live.owner + "/" + live.project + "/" + sha] = f.second;
+            live.files[f.first] = CloudServer::File{sha, (long long)f.second.size(), false, live.rev};
+        }
+    }
+    CHECK(okay_share_join(sam, "ZZZZ9999", (dataSam / "Shared").string().c_str(), nullptr, nullptr, nullptr) == nullptr);
+    CHECK(std::string(okay_account_message(sam)).find("isn't valid") != std::string::npos);
+    std::vector<std::string> got;
+    okay_share_info joined{};
+    const std::string playDir = Take(okay_share_join(sam, ("okay://play?code=" + code).c_str(), (dataSam / "Shared").string().c_str(),
+                                                     &Progress, &got, &joined));
+    CHECK(!playDir.empty() && !got.empty() && joined.id == shareId && joined.mine == 0);
+    CHECK(std::string(joined.owner_name) == "maya" && std::string(joined.owner_id) == kMe);
+    CHECK(Read(fs::u8path(playDir) / "Assets" / "todo.txt") == "add coins\n");
+    CHECK(!fs::exists(fs::u8path(playDir) / "Plugins" / "speed.dll", ec) && !fs::exists(fs::u8path(playDir) / "Assets" / "tool.bin", ec));
+    CHECK(std::string(okay_account_message(sam)).find("2 program files were left out") != std::string::npos);
+    CHECK(!fs::exists(fs::u8path(playDir) / ".okaysync", ec));   // a tester's copy is not linked to maya's project
+    okay_engine* game = okay_editor_open(playDir.c_str(), nullptr);
+    CHECK(game != nullptr);
+    if (game) {
+        CHECK(Run(game, "scene.hierarchy", "{}").find("\"objects\":[{") != std::string::npos);
+        CHECK(Num(Run(game, "play.start", "{}"), "ok") == 1.0);
+        CHECK(Num(Run(game, "play.step", "{\"frames\":3}"), "ok") == 1.0);
+        CHECK(Num(Run(game, "play.stop", "{}"), "ok") == 1.0);
+        okay_engine_destroy(game);
+    }
+    CHECK(okay_share_refresh(sam) == OKAY_OK && okay_share_count(sam) == 1);
+    CHECK(okay_share(sam, 0, &sh) == OKAY_OK && sh.mine == 0 && std::string(sh.owner_id) == kMe);
+
+    // Report and block on a shared game (App Store 1.2): the report names the code; the blocked person's shares leave the list.
+    CHECK(okay_share_report(sam, shareId, "harassment", "rude words in the title") == OKAY_OK);
+    CHECK(srv.lastReport.find(std::string("\"target_id\":\"") + kMe + "\"") != std::string::npos && srv.lastReport.find(code) != std::string::npos);
+    CHECK(okay_share_report(sam, 999, "spam", nullptr) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_share_block(sam, shareId) == OKAY_OK && srv.blocked.count(kMe) == 1 && okay_share_count(sam) == 0);
+    CHECK(okay_share_refresh(sam) == OKAY_OK && okay_share_count(sam) == 0);
+
+    // Stop sharing: the tester can no longer download it.
+    CHECK(okay_share_stop(sam, shareId) == OKAY_ERR);   // not theirs
+    CHECK(okay_share_stop(a, shareId) == OKAY_OK);
+    CHECK(okay_share_refresh(a) == OKAY_OK && okay_share(a, 0, &sh) == OKAY_OK && sh.live == 0);
+    srv.blocked.clear();
+    CHECK(okay_share_join(sam, code.c_str(), (dataSam / "Shared").string().c_str(), nullptr, nullptr, nullptr) == nullptr);
+
+    CHECK(okay_cloud_status(nullptr, proj.c_str(), &st) == OKAY_ERR_ARGUMENT && okay_cloud_sync(a, nullptr, nullptr, nullptr, nullptr, nullptr) == OKAY_ERR_ARGUMENT);
+    okay_account_close(a);
+    okay_account_close(b);
+    okay_account_close(sam);
+}
 }  // namespace
 
 int main() {
@@ -2046,6 +2446,7 @@ int main() {
     TestSocial(tmp);
     TestForums(tmp);
     TestServers(tmp);
+    TestCloud(tmp);
     TestChatMore(tmp);
     TestProfileSettings(tmp);
     TestMarketplace(tmp);

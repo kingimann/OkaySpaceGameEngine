@@ -653,6 +653,7 @@ extern "C" {
     pub fn okay_account_server_player_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_server_player(a: *mut okay_account, index: c_int, out: *mut okay_server_player_info) -> c_int;
     pub fn okay_http_reply_set(reply: *mut okay_http_reply, status: c_int, body: *const c_char, len: usize);
+    pub fn okay_http_request_body_size(reply: *const okay_http_reply) -> usize;
 }
 
 // ---- the Marketplace and the Community showcase (okay.h okay_market_*, okay_account_market_*) ----

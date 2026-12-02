@@ -17,6 +17,7 @@ pub mod achievements;
 mod chat;
 pub mod chattext;
 mod chrome;
+pub mod cloud;
 mod community;
 mod community_hub;
 pub mod editor;
@@ -32,6 +33,7 @@ mod pages;
 pub mod profile;
 pub mod servers;
 pub mod settings;
+pub mod share;
 pub mod style;
 
 use crate::{Account, Launcher, TextBox, Ui};
@@ -351,6 +353,8 @@ pub struct App {
     report: Option<ReportTarget>,
     delete: DeleteForm,
     editor: EditorView,
+    /// Projects in the cloud and shared games (cloud.rs, share.rs).
+    cloud: cloud::CloudView,
     /// What the last action said; shown as a toast on the next frame.
     status: String,
     /// The design system this frame (colours, the column, the clock).
@@ -455,6 +459,7 @@ impl App {
             report: None,
             delete: DeleteForm::default(),
             editor: EditorView::default(),
+            cloud: cloud::CloudView::default(),
             status: String::new(),
             k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false, still: false },
             now: 0.0,

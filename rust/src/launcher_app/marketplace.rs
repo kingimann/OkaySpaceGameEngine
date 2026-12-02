@@ -301,8 +301,9 @@ impl App {
         let kinds = market_kinds();
         let label = kinds.get(it.kind_index.max(0) as usize).map(|k| k.label.clone()).unwrap_or_default();
         let kw = self.k.width(f, &label, text::CAPTION) + 14.0;
-        f.fill_rect(x + 8.0, y + h - 30.0, kw, 22.0, Rgba::rgba(0, 0, 0, 120), radius::PILL);
-        f.draw_text(x + 15.0, y + h - 26.5, &label, white, text::CAPTION);
+        // the category's chip at the top left (a card's body covers the picture's bottom edge)
+        f.fill_rect(x + 10.0, y + 10.0, kw, 22.0, Rgba::rgba(0, 0, 0, 120), radius::PILL);
+        f.draw_text(x + 17.0, y + 13.5, &label, white, text::CAPTION);
     }
 
     /// Five stars `size` points across each at (x, y): filled to the rating, outlined beyond it. Returns their width.
@@ -367,7 +368,7 @@ impl App {
         if items.is_empty() {
             let (title, line) = match self.market.view {
                 1 => ("No listings yet", "Things you list from the OkaySpace launcher on a computer show here, with their review state."),
-                2 => ("Nothing saved", "Tap Save on a listing to keep it here for later."),
+                2 => ("Nothing saved", "Tap + on a listing, or Save on its page, to keep it here for later."),
                 _ if !self.market.search.text().trim().is_empty() => ("No matches", "Nothing on the Marketplace matches that search."),
                 _ => ("Nothing here yet", "When people share games and assets, they show here."),
             };
@@ -472,7 +473,7 @@ impl App {
                 tx + tw - 24.0,
                 ty + 24.0,
                 40.0,
-                Icon::Save,
+                if it.saved { Icon::Check } else { Icon::Plus },
                 hc,
                 Some(Rgba::rgba(0, 0, 0, 110)),
                 true,
@@ -614,7 +615,12 @@ impl App {
         } else {
             ("Report", Some(Icon::Flag), Variant::Secondary)
         };
-        match k.button_pair(f, "##itemacts", (save, Some(Icon::Save), if it.saved { Variant::Tonal } else { Variant::Secondary }), other) {
+        match k.button_pair(
+            f,
+            "##itemacts",
+            (save, Some(if it.saved { Icon::Check } else { Icon::Plus }), if it.saved { Variant::Tonal } else { Variant::Secondary }),
+            other,
+        ) {
             Some(0) => {
                 if let Some(a) = self.account.as_mut() {
                     self.status = match a.market_save(it.id, !it.saved) {

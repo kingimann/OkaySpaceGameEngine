@@ -1198,7 +1198,8 @@ void MarketAnswer(void* user, const char* method, const char* url, const char* h
     }
     if (has("/storage/v1/object/public/workshop/")) { ++s.fileGets; return say(200, std::string("PK\x03\x04 fake zip", 14)); }
     if (has("/rest/v1/profiles_visible")) {
-        if (has(std::string("id=eq.") + kSam))
+        if (has(kMe)) return say(200, std::string("[{\"id\":\"") + kMe + "\",\"username\":\"maya\",\"display_name\":\"Maya\"}]");
+        if (has(kSam))   // id=eq. (a person's page) or id=in. (the friends list's names)
             return say(200, std::string("[{\"id\":\"") + kSam + "\",\"username\":\"sam\",\"display_name\":\"Sam Rivers\",\"bio\":\"I make racing games\","
                             "\"status\":\"Building\",\"location\":\"Somewhere\",\"playing\":\"Neon Drift\",\"created_at\":\"2026-01-02T00:00:00Z\"}]");
         if (has(std::string("id=eq.") + kLee)) return say(200, std::string("[{\"id\":\"") + kLee + "\",\"username\":\"lee\",\"bio\":\"\"}]");

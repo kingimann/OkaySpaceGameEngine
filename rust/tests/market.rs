@@ -107,6 +107,9 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some((200, "PK fake zip".into()));
     }
     if u.contains("/rest/v1/profiles_visible") {
+        if u.contains(ME) {
+            return Some((200, format!(r#"[{{"id":"{}","username":"maya","display_name":"Maya"}}]"#, ME)));
+        }
         if u.contains(SAM) {
             return Some((
                 200,

@@ -391,6 +391,7 @@ int okay_account_market_remove(okay_account* a, int64_t id) {
 }
 
 // Upload `file`, list it with `publish` (Workshop::Publish or PublishFor), and say how it went: the steps both listing calls share.
+extern "C++" {   // a template cannot have C linkage (this file's calls are inside extern "C")
 template <class PublishFn>
 static int UploadAndList(okay_account* a, const char* file, PublishFn publish) {
     okay::Workshop ws(*a->svc);
@@ -402,6 +403,7 @@ static int UploadAndList(okay_account* a, const char* file, PublishFn publish) {
     const bool reviewed = a->svc->Api("/rest/v1/workshop_items?select=status&limit=1", "GET").ok;
     return a->Say(OKAY_OK, reviewed ? "Sent in: it goes live once a moderator approves it." : "Listed on the Marketplace.");
 }
+}   // extern "C++"
 
 int okay_account_market_publish(okay_account* a, const char* title, const char* description, const char* kind, const char* file) {
     return Guard([&] {

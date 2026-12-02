@@ -1,8 +1,7 @@
-#include "codegen.hpp"
 #include "diag.hpp"
-#include "elf.hpp"
+#include "compile.hpp"
 #include "files.hpp"
-#include "ir.hpp"
+#include "lower.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "preproc.hpp"
@@ -33,7 +32,7 @@ void usage(std::ostream& out) {
         << "okay-cc --obj outfile [file]\n"
         << "  -I dir adds an include folder; -D name[=value] and -U name define and undefine a macro\n"
         << "  --lex tokens, --pp preprocessor, --ast tree, --check types,\n"
-        << "  --ir three-address code, --asm System V x86-64 assembly,\n"
+        << "  --ir three-address code, --asm a listing of the x86-64 machine code (not assembler input),\n"
         << "  --elf a static executable, --obj a relocatable object.\n"
         << "  With no file, read standard input.\n";
 }
@@ -155,7 +154,7 @@ int main(int argc, char** argv) {
             out.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
         }
     } else if (asmm) {
-        std::cout << okaycc::compileToAssembly(src, diags, name, includes);
+        std::cout << okaycc::compileToListing(src, diags, name, includes);
     } else if (ir) {
         std::cout << okaycc::irText(src, diags, name, includes);
     } else if (check) {

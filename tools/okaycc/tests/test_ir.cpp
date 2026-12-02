@@ -1,5 +1,5 @@
 #include "diag.hpp"
-#include "ir.hpp"
+#include "lower.hpp"
 #include "harness.hpp"
 
 #include <string>

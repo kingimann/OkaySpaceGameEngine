@@ -1,17 +1,26 @@
 #pragma once
 
-#include "diag.hpp"
-
 #include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace okaycc {
+namespace okaycodegen {
 
-// Three-address intermediate form. The shape follows the textbook idea of a
-// result, an operation, and operands (Aho, Lam, Sethi, Ullman). The operations
-// are ours.
+// OkayCodegen's IR: a three-address intermediate form shared by every front end
+// (okay-cc today, OkayScript's native compiler later). The shape follows the
+// textbook idea of a result, an operation, and operands (Aho, Lam, Sethi,
+// Ullman). The operations are ours. Moved here from okay-cc's ir.hpp
+// (docs/scripting/okayscript_systems_design.md 6.3, stage 1).
+
+// Where an instruction came from in the source: an index into Module::files, the
+// line and the column (1-based; line 0 when unknown). Front ends fill it; the
+// code is the same with or without it (stack traces and debug lines later).
+struct SrcPos {
+    int file = -1;
+    int line = 0;
+    int col = 0;
+};
 
 struct Operand {
     enum class Kind { None, Reg, Imm } kind = Kind::None;
@@ -50,11 +59,14 @@ struct Inst {
     std::string label;
     std::string label2;
     std::string func;
-    std::vector<Operand> args;
-    std::vector<Operand> stack;  // outgoing stack image, low address first, 8-byte chunks
-    std::vector<Operand> xmm;    // SSE arguments, xmm0 onward
-    std::vector<int> xmmW;       // 4 or 8 for each SSE argument
-    bool va = false;             // variadic call: the caller sets al to the xmm count
+    // A call's arguments, by class, as the target's calling convention placed them while the
+    // front end lowered the call (ir/abi.hpp; x64/abi_sysv for x86-64 System V):
+    std::vector<Operand> args;      // integer class, in register order
+    std::vector<Operand> memArgs;   // memory class: the outgoing argument area, low address first, 8-byte words
+    std::vector<Operand> fpArgs;    // float class, in float register order
+    std::vector<int> fpWidths;      // 4 or 8 for each float argument
+    bool variadic = false;          // the callee takes "..." (System V: al holds the float register count)
+    SrcPos pos;
 };
 
 struct Block {
@@ -64,13 +76,13 @@ struct Block {
 
 struct Function {
     std::string name;
-    int params = 0;
-    int vaNamed = -1;  // named general registers before "...", or -1 when the function is not variadic
-    int vaXmm = 0;     // named xmm registers before "..."
+    int params = 0;      // integer-class parameters that arrive in registers (vregs 0..params-1)
+    int varIntNamed = -1;  // named integer registers before "...", or -1 when the function is not variadic
+    int varFpNamed = 0;    // named float registers before "..."
     bool localSym = false;
     bool weakSym = false;  // an inline function: every file may define it, the linker keeps one
-    std::vector<int> xmmSlot;   // vreg that receives xmm0, xmm1, ...
-    std::vector<int> xmmWidth;  // 4 or 8 for each of those
+    std::vector<int> fpParams;       // vreg that receives float parameter register 0, 1, ...
+    std::vector<int> fpParamWidths;  // 4 or 8 for each of those
     std::vector<Block> blocks;
 };
 
@@ -88,9 +100,12 @@ struct Global {
 struct Module {
     std::vector<Function> funcs;
     std::vector<Global> globals;
+    std::vector<std::string> files;  // the source files SrcPos::file indexes
 };
 
-std::string printModule(const Module& m);
+// The IR as text (okay-cc --ir). With positions, each instruction that has one ends
+// with "  @file:line:col".
+std::string printModule(const Module& m, bool positions = false);
 
 // Constant folding, cross-block constant and copy propagation, and dead-code
 // elimination. A value that is changed in a loop is not treated as a constant.
@@ -114,10 +129,4 @@ RegHomes assignRegs(const Function& f);
 // Tests turn this off to count stack traffic with every value in its slot.
 void setAllocateRegisters(bool on);
 
-// Lower a C subset program: integers, pointers, arrays, globals, strings, and structs.
-Module lowerSource(const std::string& source, Diagnostics& diags, const std::string& file = "t.c",
-                   const std::vector<std::string>& includes = {});
-std::string irText(const std::string& source, Diagnostics& diags, const std::string& file = "t.c",
-                   const std::vector<std::string>& includes = {});
-
-}  // namespace okaycc
+}  // namespace okaycodegen

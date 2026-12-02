@@ -34,7 +34,7 @@ std::string cstr(const Bytes& b, std::size_t at) {
     return s;
 }
 
-std::string lower(std::string s) {
+std::string lower(std::string s) {  // dup-allow: OkayCodegen's tests are standalone and do not link the engine (okay::str)
     for (char& c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return s;

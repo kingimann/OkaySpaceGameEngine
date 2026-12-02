@@ -163,8 +163,7 @@ int main() {
     }
     {
         // A value that stays in rsi (home 5) must be saved by the prologue on Windows: rsi is callee-saved there.
-        Function f = func("k", 1, {block("entry", {op(Inst::Op::Add, 1, v(0), n(1)), op(Inst::Op::Add, 2, v(1), v(0)),
-                                                    op(Inst::Op::Add, 3, v(2), v(1)), ret(v(3))})});
+        Function f = keepsFunction();
         RegHomes h = assignRegs(f);
         bool usesRsi = false;
         for (int home : h.home)

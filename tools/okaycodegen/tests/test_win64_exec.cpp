@@ -130,8 +130,7 @@ int main() {
     }
     {
         // rsi and rdi (and the rest of the callee-saved registers) come back as they were.
-        Function f = func("keeps", 1, {block("entry", {op(Inst::Op::Add, 1, v(0), n(1)), op(Inst::Op::Add, 2, v(1), v(0)),
-                                                        op(Inst::Op::Add, 3, v(2), v(1)), ret(v(3))})});
+        Function f = keepsFunction();
         Image im;
         x64::selectFunction(im, f, x64::Target::Win64);
         std::size_t size = 0;

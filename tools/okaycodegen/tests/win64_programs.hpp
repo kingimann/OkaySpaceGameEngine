@@ -14,6 +14,13 @@ using okaycodegen::Inst;
 using okaycodegen::Module;
 using okaycodegen::Operand;
 
+// keeps(a) { b = a + 1; c = b + a; return c + b; }: three values live at once, so the register allocator gives some
+// of them rsi or rdi (callee-saved on Windows only). keeps(5) = 17.
+inline Function keepsFunction() {
+    return func("keeps", 1, {block("entry", {op(Inst::Op::Add, 1, v(0), n(1)), op(Inst::Op::Add, 2, v(1), v(0)),
+                                             op(Inst::Op::Add, 3, v(2), v(1)), ret(v(3))})});
+}
+
 // main() { return 42; }
 inline Module exit42() {
     Module m;

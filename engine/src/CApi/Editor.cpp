@@ -417,6 +417,11 @@ int RenderView(okay_engine* e, int width, int height, float scale, int mode, boo
         float fixedMs = 0.0f, msPerMpx = 0.0f;
         if (adaptive) sv::FitPictureCost(v.costMpx, v.costMs, v.costN, fixedMs, msPerMpx);
         float use = adaptive ? sv::PickRenderScale(v.quality, scale, moving, fixedMs, msPerMpx, width, height, v.movingScale) : scale;
+        // settling with nothing moved or changed since the last picture: keep its scale (it is shown already; the next
+        // picture is the sharp one), rather than drawing the same view again at a new moving scale
+        if (adaptive && moving && !s->ed.isPlaying() && v.haveKey && v.key.moves == v.moves && v.key.touched == s->touched &&
+            v.key.mode == mode && !(v.scale > scale))
+            use = v.scale;
         int pw = 0, ph = 0;
         use = sv::ScaledSize(width, height, use, adaptive ? 4096 : 8192, pw, ph);
         const sv::Frame f = FrameOf(*s, mode, pw, ph);

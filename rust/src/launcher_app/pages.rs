@@ -408,6 +408,7 @@ impl App {
             {
                 self.open_sheet(Sheet::NewScene);
             }
+            self.cloud_sections(f); // a new device: Get from cloud and Shared with me
             return;
         }
         if k.button(f, "##newscene", "New project", Some(Icon::Plus), Variant::Primary) {

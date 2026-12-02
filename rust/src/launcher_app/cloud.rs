@@ -239,6 +239,11 @@ impl App {
     pub(super) fn cloud_sections(&mut self, f: &mut crate::Frame) {
         let k = self.k;
         if !self.signed_in() {
+            // what was read for the last person is forgotten
+            self.cloud.fresh = false;
+            self.cloud.remote.clear();
+            self.cloud.shares.clear();
+            self.cloud.usage = None;
             k.section(f, "Cloud", None);
             k.note(f, Icon::Info, k.l.info, "Sign in to back up your projects, open them on your other devices and share games to test.");
             return;

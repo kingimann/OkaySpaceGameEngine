@@ -1647,6 +1647,11 @@ are unchanged and get the new passes.
 | `opt/inline.cpp` | inlining of small direct calls (cost: instructions, a call inside counts 8; at most 14, or 26 with a constant argument) | textbook inlining |
 | `opt/licm.cpp` | loop-invariant code motion of pure operations to a preheader (natural loops from back edges) | Aho, Lam, Sethi, Ullman |
 
+**Levels in `okayscript build`.** A normal build uses level 1 (no inlining, no loop-invariant code motion), so a
+panic's stack trace still lists every frame; with level 2 two panic tests lost the frame of the small function they
+panic in (`panic/in_a_called_function`, `panic/char_invalid_value`). `--release` uses level 2: faster, and an inlined
+call has no line of its own in a trace. okay-cc uses level 2.
+
 **SSA: not built, on purpose.** The IR sets a register more than once, and the register allocator and the selection rely
 on that. The passes use explicit facts that are sound on this form (a cell per register joined at block starts,
 liveness, dominators), so no conversion in and out of SSA (Cytron et al. 1991) was needed. Passes that need it (range

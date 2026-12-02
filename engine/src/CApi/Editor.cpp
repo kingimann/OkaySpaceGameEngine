@@ -22,8 +22,10 @@
 #include "ProjectVersion.hpp"     // shared/: the engine_version stamp of a new project
 #include "SceneViewCore.hpp"      // editor/: the Scene view's renderer, grid, picking and gizmo maths
 #include "TemplateTable.hpp"      // editor/: a template's title -> the EditorState builder of its scene
+#include "ToolbarModel.hpp"       // editor/: the Scene view tools' snap switch and grid step (editor.tools), the desktop toolbar's
 #include "okay/Automation/Automation.hpp"
 #include "okay/Core/BuildInfo.hpp"
+#include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Json.hpp"
 #include "okay/Input/InputAsset.hpp"
 
@@ -282,6 +284,62 @@ void Push(std::vector<float>& v, std::initializer_list<float> rec) {
     v.insert(v.end(), r, r + OKAY_VIEW_RECORD);
 }
 
+/// `go`'s own box in the world (its mesh's eight corners, or its sprite's four), or false when it shows nothing.
+bool WorldBox(const okay::GameObject& go, okay::Vec3& lo, okay::Vec3& hi) {
+    if (!go.active || !go.transform) return false;
+    okay::Vec3 c[8];
+    int corners = 0;
+    okay::Vec3 blo, bhi;
+    if (sv::MeshLocalBounds(go, blo, bhi)) {
+        const okay::Mat4 M = go.transform->LocalToWorldMatrix();
+        for (int i = 0; i < 8; ++i) {
+            const okay::Vec4 w = M * okay::Vec4((i & 1) ? bhi.x : blo.x, (i & 2) ? bhi.y : blo.y, (i & 4) ? bhi.z : blo.z, 1.0f);
+            c[corners++] = {w.x, w.y, w.z};
+        }
+    } else if (SpriteCorners(go, c)) {
+        corners = 4;
+    }
+    if (!corners) return false;
+    lo = hi = c[0];
+    for (int i = 1; i < corners; ++i) {
+        lo = {std::min(lo.x, c[i].x), std::min(lo.y, c[i].y), std::min(lo.z, c[i].z)};
+        hi = {std::max(hi.x, c[i].x), std::max(hi.y, c[i].y), std::max(hi.z, c[i].z)};
+    }
+    return true;
+}
+
+/// The box of `root` and everything under it (an Object Template's root often shows nothing itself), or false.
+bool TreeBox(const okay::Scene& scene, const okay::GameObject& root, okay::Vec3& lo, okay::Vec3& hi) {
+    bool any = false;
+    for (const auto& up : scene.Objects()) {
+        if (!up || !up->IsSelfOrDescendantOf(&root)) continue;
+        okay::Vec3 a, b;
+        if (!WorldBox(*up, a, b)) continue;
+        if (!any) { lo = a; hi = b; any = true; continue; }
+        lo = {std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z)};
+        hi = {std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z)};
+    }
+    return any;
+}
+
+/// Where a box from `lo` to `hi` (the moving object `self`) comes to rest when it drops straight down: the highest top of the
+/// objects under it (their boxes overlap it from above, their tops at or below its bottom), else the ground (y = 0).
+float RestHeight(const okay::Scene& scene, const okay::GameObject& self, const okay::Vec3& lo, const okay::Vec3& hi) {
+    const float eps = 1e-3f;
+    float best = -1e30f;
+    for (const auto& up : scene.Objects()) {
+        if (!up || up->IsSelfOrDescendantOf(&self)) continue;
+        okay::Vec3 a, b;
+        if (!WorldBox(*up, a, b)) continue;
+        const bool over = a.x < hi.x - eps && b.x > lo.x + eps && a.z < hi.z - eps && b.z > lo.z + eps;
+        if (over && b.y <= lo.y + eps) best = std::max(best, b.y);
+    }
+    return best > -1e29f ? best : 0.0f;
+}
+
+/// `v` on the nearest step of `step` (no step: as it is).
+float Snapped(float v, float step) { return step > 0.0f ? std::round(v / step) * step : v; }
+
 /// Where the camera looks to show `go` whole, and from how far: its mesh's (or sprite's) size, at least 3 units away.
 bool FrameTarget(const okay::GameObject& go, okay::Vec3& centre, float& dist) {
     if (!go.transform) return false;
@@ -451,24 +509,11 @@ int okay_view_frame_selected(okay_engine* e) {
             okay::Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
             int n = 0;
             for (const auto& up : s->ed.scene().Objects()) {
-                if (!up || !up->active || !up->transform) continue;
-                okay::Vec3 c[8];
-                int corners = 0;
                 okay::Vec3 blo, bhi;
-                if (sv::MeshLocalBounds(*up, blo, bhi)) {   // the mesh's box, its eight corners in the world
-                    const okay::Mat4 M = up->transform->LocalToWorldMatrix();
-                    for (int i = 0; i < 8; ++i) {
-                        const okay::Vec4 w = M * okay::Vec4((i & 1) ? bhi.x : blo.x, (i & 2) ? bhi.y : blo.y, (i & 4) ? bhi.z : blo.z, 1.0f);
-                        c[corners++] = {w.x, w.y, w.z};
-                    }
-                } else if (SpriteCorners(*up, c)) {
-                    corners = 4;
-                }
-                for (int i = 0; i < corners; ++i) {
-                    lo = {std::min(lo.x, c[i].x), std::min(lo.y, c[i].y), std::min(lo.z, c[i].z)};
-                    hi = {std::max(hi.x, c[i].x), std::max(hi.y, c[i].y), std::max(hi.z, c[i].z)};
-                }
-                if (corners) ++n;
+                if (!up || !WorldBox(*up, blo, bhi)) continue;
+                lo = {std::min(lo.x, blo.x), std::min(lo.y, blo.y), std::min(lo.z, blo.z)};
+                hi = {std::max(hi.x, bhi.x), std::max(hi.y, bhi.y), std::max(hi.z, bhi.z)};
+                ++n;
             }
             if (n > 0) {
                 centre = (lo + hi) * 0.5f;
@@ -582,21 +627,29 @@ int okay_view_drag_move(okay_engine* e, float x, float y) {
         if (!sv::PixelRay(f, x, y, ray)) return (int)OKAY_OK;
         okay::Transform& t = *go->transform;
         const sv::Axis axis = (sv::Axis)v.axis;
+        const oked::toolbar::State& snap = oked::toolbar::Current();
         if (v.tool == OKAY_TOOL_MOVE) {
             float now = 0.0f;
             if (!sv::ClosestOnAxis(v.centre, sv::AxisDir(axis), ray, now)) return (int)OKAY_OK;
             t.localPosition = v.startPos;
-            t.SetPosition(sv::MoveAlong(v.centre, axis, v.grabT, now));
+            okay::Vec3 to = sv::MoveAlong(v.centre, axis, v.grabT, now);
+            if (snap.snap) {   // the dragged axis lands on the grid (the others stay where they are)
+                if (v.axis == 0) to.x = Snapped(to.x, snap.snapSize); else if (v.axis == 1) to.y = Snapped(to.y, snap.snapSize); else to.z = Snapped(to.z, snap.snapSize);
+            }
+            t.SetPosition(to);
         } else if (v.tool == OKAY_TOOL_SIZE) {
             float now = 0.0f;
             if (!sv::ClosestOnAxis(v.centre, sv::AxisDir(axis), ray, now)) return (int)OKAY_OK;
             okay::Vec3 sc = v.startScale;
             const float k = sv::ScaleFactor(v.grabT, now);
-            if (v.axis == 0) sc.x *= k; else if (v.axis == 1) sc.y *= k; else sc.z *= k;
+            float& c = v.axis == 0 ? sc.x : v.axis == 1 ? sc.y : sc.z;
+            c *= k;
+            if (snap.snap) c = std::max(0.25f, Snapped(c, 0.25f));   // quarters, never flat
             t.localScale = sc;
         } else {
             float deg = 0.0f;
             if (!sv::RotateAngle(v.centre, axis, v.grabRay, ray, deg)) return (int)OKAY_OK;
+            if (snap.snap) deg = Snapped(deg, 15.0f);
             t.localRotation = v.startRot;
             t.SetRotation(okay::Quat::AngleAxis(deg, sv::AxisDir(axis)) * t.Rotation());
         }
@@ -627,6 +680,69 @@ int okay_view_drag_end(okay_engine* e, int keep) {
         else args.Set("rotation", okay::automation::Vec3Json(rot.x, rot.y, rot.z));
         const okay::automation::Result r = okay::automation::Commands().Run(s->host(), "transform.set", args);
         if (!r.ok) return Fail(OKAY_ERR, r.error.message);
+        return (int)OKAY_OK;
+    });
+}
+
+// ---- the touch editor's helpers -------------------------------------------------------------------------------------------
+
+int okay_view_camera(okay_engine* e, float out[6]) {
+    return Guard([&] {
+        EditorSource* s = EditorOf(e);
+        if (!s) return NoEditor(e);
+        if (!out) return Fail(OKAY_ERR_ARGUMENT, "null out");
+        out[0] = s->ed.camTarget.x;
+        out[1] = s->ed.camTarget.y;
+        out[2] = s->ed.camTarget.z;
+        out[3] = s->ed.camYaw;
+        out[4] = s->ed.camPitch;
+        out[5] = s->ed.camDist;
+        return (int)OKAY_OK;
+    });
+}
+
+int okay_view_drop(okay_engine* e) {
+    return Guard([&] {
+        EditorSource* s = EditorOf(e);
+        if (!s) return NoEditor(e);
+        if (s->ed.isPlaying()) return Fail(OKAY_ERR_REFUSED, "the game is playing");
+        okay::GameObject* go = s->ed.selected();
+        if (!go || !go->transform) return Fail(OKAY_ERR_NOT_FOUND, "nothing is selected");
+        if (okay::SceneLooks2D(s->ed.scene())) return Fail(OKAY_ERR_REFUSED, "a 2D scene has no ground to drop onto");
+        const okay::Vec3 p = go->transform->Position();
+        okay::Vec3 lo = p, hi = p;   // an object that shows nothing drops its own point
+        TreeBox(s->ed.scene(), *go, lo, hi);
+        const float dy = RestHeight(s->ed.scene(), *go, lo, hi) - lo.y;
+        if (std::fabs(dy) < 1e-4f) return (int)OKAY_OK;   // already resting there
+        okay::json::Value args = okay::json::Value::Obj();
+        args.Set("object", okay::json::Value::Str(go->Guid()));
+        args.Set("position", okay::automation::Vec3Json(p.x, p.y + dy, p.z));
+        args.Set("space", okay::json::Value::Str("world"));
+        const okay::automation::Result r = okay::automation::Commands().Run(s->host(), "transform.set", args);
+        return r.ok ? (int)OKAY_OK : Fail(OKAY_ERR, r.error.message);
+    });
+}
+
+int okay_view_save_png(okay_engine* e, const char* path, int width, int height) {
+    return Guard([&] {
+        EditorSource* s = EditorOf(e);
+        if (!s) return NoEditor(e);
+        if (!path || !*path) return Fail(OKAY_ERR_ARGUMENT, "null path");
+        if (width < 1 || height < 1 || width > 4096 || height > 4096) return Fail(OKAY_ERR_ARGUMENT, "the picture must be 1 to 4096 pixels on each side");
+        ViewState& v = s->view;
+        const int keepW = v.w, keepH = v.h, keepMode = v.mode;
+        const std::uint32_t* px = okay_view_render(e, width, height, OKAY_VIEW_EDITOR);
+        std::vector<std::uint32_t> copy;
+        if (px) copy.assign(px, px + (std::size_t)width * height);
+        v.w = keepW;   // the taps and handles go on using the view's own size
+        v.h = keepH;
+        v.mode = keepMode;
+        if (!px) return (int)OKAY_ERR;
+        std::error_code ec;
+        const std::filesystem::path out = std::filesystem::u8path(path);
+        if (out.has_parent_path()) std::filesystem::create_directories(out.parent_path(), ec);
+        if (!okay::ImageWrite::WritePNG(path, width, height, 4, reinterpret_cast<const std::uint8_t*>(copy.data())))
+            return Fail(OKAY_ERR, std::string("could not write ") + path);
         return (int)OKAY_OK;
     });
 }

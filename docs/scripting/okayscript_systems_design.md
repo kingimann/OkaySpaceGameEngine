@@ -88,8 +88,7 @@ About 37,500 lines of compiler sources and `lib/`. Linux x86-64 only. Off by def
 | COFF | `coff.cpp` | 81 | A COFF object writer, not wired to the code generator. |
 | C library | `lib/*.c` | about 4,200 | Our own libc on Linux system calls: `alloc.c` (malloc/free), `sys.c`, `stdio.c`, `printf.c`, `m.c` (maths), `net.c`, `time.c`, `eh.c` (our exception runtime, not the Itanium one). |
 
-**Run for this note:** `bash tools/okaycc/build.sh` (`-O0`, one compile at a time). Results are in the stage 0 report
-(section 13).
+**Run for this note:** `bash tools/okaycc/build.sh` (`-O0`, one compile at a time). Results are in section 13.
 
 There is **no ARM64 code** anywhere in the repository, no Mach-O writer, and no DWARF writer in okay-cc.
 
@@ -911,6 +910,10 @@ What was run for this note, on Linux x86-64 in the worktree, no engine build:
 
 - `okayscript/`: the 9 library sources, the CLI and `okayscript/tests/test_vm.cpp` compiled by hand with g++ `-O1`;
   `test_vm`: `503 checks, 0 failures`. The typing probe in A.1 printed `7`, `16777216`, `16777217`, `2`.
-- `tools/okaycc/build.sh`: see the stage 0 report for its result lines.
+- `tools/okaycc/build.sh` (`-O0`): lexer 69, preproc 77, parser 18, typecheck 32, ir 7, codegen 88, elf 70, diff 53
+  passed, 0 failed; cppdiff 484 passed, **2 failed**: `tests/test_chat_json.cpp` and `tests/test_blocks_privacy.cpp`, both
+  `engine/include/okay/Platform/NativeFetch.hpp:259:66: error: struct has no field 'concat'` (okay-cc cannot compile that
+  engine header yet; not caused by this note). The script stops there, so test_link, test_libc, test_var and test_coff
+  did not run. Stage 1's "same bytes" baseline must be taken with these two known failures listed.
 
 Not run: the CMake build, the engine, any Windows build, okay-ms, okay-build.

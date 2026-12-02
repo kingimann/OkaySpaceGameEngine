@@ -1379,3 +1379,134 @@ Unverified: Windows, CMake/CI, any machine but this Linux x86-64 one, and the DW
 own reader checked it). The shared lexer was not changed, so literals are re-read from the source text inside the
 native parser (`FixLiterals`). Not done: floats in `switch`, `str` concatenation and `String` (stage 5), DWARF types and
 variables (stage 12), package folders and search paths beyond the three places above, `import` of a name list.
+
+## 23. Engine migration audit (2026-12-02)
+
+The owner asked (2026-12-02) for a review of the whole engine against compiled OkayScript, to move the engine from
+C++ to OkayScript step by step "without sacrificing functionality, performance, stability or platform
+compatibility", first building the language parts the engine needs and proving each one against the C++ code it
+would replace. No engine rewrite starts before that. Temporary C interop is allowed during the move; a permanent C++
+wrapper standing in for a missing OkayScript feature is not. The end goal is that OkayScript builds the engine, its own
+compiler and the tools. Three read-only reviews covered every area of the feature map; their full notes (with
+file:line for every claim) were working files, summed up here. Line counts are `wc -l` and include comments.
+
+### 23.1 Classes
+
+READY: can be written in compiled OkayScript today. PARTIAL: needs only stages already planned in section 11.
+UNSUPPORTED: needs language features no stage had planned (now planned in 23.4). PLATFORM: needs OS, GPU or vendor
+APIs, so it moves only with C interop (stage 9) and the OS layer, and keeps calling those APIs through it.
+
+| Area | System | Lines | Class | Blocking it most |
+|---|---|---|---|---|
+| 01 | Scenes and Objects, Scene Files, Property Registry | 39,400 | UNSUPPORTED | interfaces with dynamic dispatch, downcasts (63 `dynamic_cast`), closures, heap, `List`/`Map`/`String` |
+| 01 | Core (loop, time, assets, saves, utilities) | 50,200 | UNSUPPORTED | heap, `String`, closures, errors, `std.fs` |
+| 36 | Math | 3,300 | PARTIAL | methods, `std.math` (sqrt, sin...), operator overloading (73 lines), wrapping arithmetic |
+| - | Memory (OkayMemory) | 1,500 | UNSUPPORTED | generics, heap, `thread_local` |
+| - | Jobs (OkayJobs) | 1,500 | UNSUPPORTED | threads, atomics, closures, `thread_local` |
+| 37 | Platform Layer, windowing | 23,300 | PLATFORM | C interop, callbacks (WndProc), dynamic library loading |
+| 08 | Input | 13,900 | UNSUPPORTED | classes, `String`, containers (OS parts PLATFORM) |
+| 17 | Launcher | 42,500 | PLATFORM | everything above plus sockets and processes |
+| 16 | Networking | 18,100 | PLATFORM | sockets through C interop, threads |
+| 39 | OkayGuard | 9,000 | PLATFORM | OS APIs |
+| 39 | okay::crypto | 2,400 | not moved | rule 18: libsodium stays the default |
+| 18 | Export, installer, live updates | 25,200 | PLATFORM | processes, `std.fs`, C interop |
+| 02 | Rendering (world) | 27,700 | UNSUPPORTED | methods, heap, containers, `std.math`, interfaces |
+| 38 | Render backends (GL, D3D11, D3D12, software) | 17,200 | PLATFORM | GL function tables, COM calls, threads, SIMD (software rasterizer) |
+| 03 | Modeling and import (37,000 of it file readers) | 52,600 | UNSUPPORTED | heap, containers, errors, `std.fs`; CRC32/Adler32 inside it are READY |
+| 04 | Characters and cameras | 11,700 | UNSUPPORTED | methods, interfaces, `std.math` |
+| 05 | Animation and IK | 12,100 | UNSUPPORTED | `std.math`, containers; easing and IK maths PARTIAL |
+| 06 | Physics (and ragdolls) | 13,900 | UNSUPPORTED | containers, operator overloading, threads; AABB and ray tests PARTIAL |
+| 07 | Audio | 7,200 | PLATFORM | WASAPI COM, ALSA through `dlopen`, threads; WAV/PCM decoding PARTIAL |
+| 09 | AI and navigation | 7,300 | UNSUPPORTED | generics, heap, closures; grid A* PARTIAL |
+| 10 | Story and cinematics | 4,800 | UNSUPPORTED | `dynamic` values, containers |
+| 11 | Gameplay systems | 9,300 | UNSUPPORTED | methods, containers, interfaces |
+| 15 | Editor | 126,000 | PLATFORM | everything, plus processes, files and OkayUI |
+| 12 | Game UI | 7,900 | PLATFORM | the painter interface and renderer; layout and focus maths PARTIAL |
+| 40 | OkayUI | 62,100 | PLATFORM | GPU back ends; `okayui/soft/` and the layout core PARTIAL |
+| 13 | OkayScript language library (VM, parser) | 5,500 | PARTIAL | heap, enums, `Map`, errors |
+| 13 | Script hosts and the OkayEngine API (VM bindings, C#, Lua, JavaScript) | 61,800 | PLATFORM | the engine API itself, the .NET host |
+| 14 | Visual Scripting | 21,500 | PLATFORM | the engine, `dynamic` values |
+| 41 | okay-build | 9,500 | PARTIAL | processes, directories, threads |
+| 41 | okay-cc | 56,800 | PARTIAL | heap, enums, `Map`, operator overloading (101 lines) |
+| 41 | OkayCodegen | 9,100 | PARTIAL | heap, interfaces (`CallConv`), closures |
+| 41 | okay-ms | 79,600 | PARTIAL | as okay-cc (not checked in depth) |
+| 19 | Test harness | 41 (+ 335,000 lines of tests) | PARTIAL | an assert intrinsic with expression text and position; tests move with the code they test |
+| 13 | The native OkayScript compiler itself | 5,400 + 826 std | PARTIAL | heap, enums, `Map`, `String`, errors, `std.fs`/`std.os`, C interop to the C++ back end until it is ported |
+
+No system is READY as a whole. Small READY or PARTIAL pieces inside them are the first ports (23.3).
+
+### 23.2 What compiled OkayScript lacks, in the order it is built
+
+Merged from the three reviews: priority is how many systems it blocks, then how early it can be built. "Who" is
+the work in progress on 2026-12-02 (agents report into sections 20 to 22).
+
+| # | Capability | Stage | Needed by | Who / state |
+|---|---|---|---|---|
+| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
+| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | being built (section 20) |
+| 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | sqrt with section 21; the rest next |
+| 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
+| 5 | Methods on structs, and field starting values | 4 | all | being built (section 22) |
+| 6 | Enums, enums with data, `match` with coverage check | 4 | all | being built (section 22) |
+| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | being built (section 22) |
+| 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | being built (section 22) |
+| 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | being built (section 22) |
+| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | next |
+| 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
+| 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | after 8 |
+| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
+| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | after 13 |
+| 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
+| 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | after 14 |
+| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
+| 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | after 7 |
+| 19 | Default argument values | new (23.4) | most engine APIs | with 5 |
+| 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | with 2 |
+| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
+| 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
+| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | with 9 |
+| 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
+| 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
+
+### 23.3 First comparative ports
+
+Each is real engine code with an existing C++ test. A port is linked into one test program with the C++ original and
+both are run on the same inputs: same results (bit for bit for integers; for floats bit for bit when the order of
+operations is the same), and the time of each is reported. The engine keeps its C++ copy until the port has matched
+it and the switch is made in the same change that deletes the C++ copy (rules 17, 19c).
+
+| Order | Code | Lines | Needs | C++ test |
+|---|---|---|---|---|
+| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) or PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp` |
+| 2 | CRC32 and Adler32 (`Core/Inflate.hpp:525-556`) | 32 | C interop | `tests/test_brotli.cpp:50-68` |
+| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp` |
+| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208` |
+| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp` |
+| 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp` |
+
+### 23.4 Decisions taken (defaults; the owner can change them)
+
+Features no stage had planned. Picked by rule 1 (safe default, said, carried on):
+
+- **Operator overloading: yes, limited.** Only on value structs, only arithmetic, comparison and indexing operators,
+  each declared as a method with a fixed name; no overloading of `&&`, `||`, `=` or calls. Without it the Math API
+  would change shape (`a.Add(b)`) in 73 engine lines and every caller.
+- **Function overloading: no.** Different names instead, so a call always has one meaning. **Default argument values:
+  yes**, which covers most of today's overloads.
+- **Compile-time choices: `when` blocks on build constants** (`when os == windows { ... }`), checked and evaluated by
+  the compiler; no text preprocessor.
+- **Downcasts:** `x is T` and `x as T` (giving `T?`) on interface values.
+- **Thread-local storage:** a `threadlocal` global, with threads (stage 10).
+- **SIMD:** built-in vector types (`f32x4`, `i32x4`...) with element-wise operators, lowered to SSE2 and NEON, after
+  threads. No copies of C intrinsic names.
+- **Compile-time tables:** functions the compiler can run at compile time, after the optimizer; until then a table is
+  filled once at start.
+
+### 23.5 Side findings
+
+- CRC32 is written at least four times in C++ (`Core/Inflate.hpp:538`, `ImageWrite.cpp:220`,
+  `tests/test_image_hostile.cpp:111`, `shared/OkfDecode.hpp`): a duplicate to merge (rule 19c) before or with its port.
+- UTF-8 decoding exists in `core.okay` (`Utf8Decode`) and in the engine (`utf8::Next`): the port must leave one.
+- In debug builds an unsigned `+ - *` that wraps panics; code that wraps on purpose needs the operations of 23.2 item 4.
+- `BehaviorTree.cpp:1073` uses `std::mutex` in a `.cpp` (rule 21a is about headers; not checked on the Windows build).
+- There is no Vulkan backend (the feature map should not suggest one).

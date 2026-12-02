@@ -32,6 +32,7 @@ option(OKAY_BUILD_SANDBOX  "Build the sandbox demo game"       ON)
 option(OKAY_BUILD_TESTS    "Build the unit tests"              ON)
 option(OKAY_BUILD_LAUNCHER "Build the self-updating launcher"  ON)
 option(OKAY_BUILD_EDITOR   "Build the desktop GUI editor" OFF)
+option(OKAY_BUILD_INSTALLER "Build OkayInstaller's installation core (installer/core: a library and its tests; no engine link; docs/engine/okayinstaller_plan.md)" ON)
 option(OKAY_ENABLE_TEST_HOOKS "Compile scripted input and screenshots (OKAY_TEST_SCRIPT, shared/TestHooks.hpp) into the launcher and editor for headless test runs. Never for a release." OFF)
 option(OKAY_BUILD_PLAYER   "Build the standalone game player runtime" OFF)
 option(OKAY_USE_SODIUM     "Authenticated packet encryption via libsodium"     ON)
@@ -97,6 +98,31 @@ option(OKAY_OWN_GLTF1    "Read glTF 1.0 files (.gltf / .glb of version 1) with o
 option(OKAY_OWN_LWS      "Read .lws / .mot (LightWave scenes and motions) with our own LWS reader (OFF: the format is not read; run-time env OKAY_OWN_LWS=0/1 and SetImportBackend override the build value)" ON)
 option(OKAY_BUILD_PLATFORM_SELFTEST "Build okay-platform-selftest: tries the own okay::platform backend (window, input, audio, pad, clipboard) and prints what worked. OFF by default" OFF)
 option(OKAY_BUILD_TOOLS    "Build developer tools (texture generator, ...)"    OFF)
+option(OKAY_BUILD_ANDROID "Android (platform/android, docs/platform/android.md): the APK packer okay-apk and its tests on the host; with the NDK's toolchain file (CMAKE_SYSTEM_NAME Android) the game library libokayplayer.so. Needs the Android SDK and NDK only for that; OFF by default" OFF)
+if(ANDROID)
+    # The NDK's toolchain: build only what goes into the APK (the engine, OkayUI's software painter, the player as a library).
+    set(OKAY_BUILD_ANDROID ON CACHE BOOL "" FORCE)
+    foreach(_okay_off OKAY_BUILD_TESTS OKAY_BUILD_LAUNCHER OKAY_BUILD_SANDBOX OKAY_BUILD_EDITOR OKAY_BUILD_PLAYER OKAY_BUILD_CLI
+                      OKAY_BUILD_CONTENT_TOOL OKAY_BUILD_ACRULES_TOOL OKAY_BUILD_TOOLS OKAY_BUILD_XBOX_UWP OKAY_BUILD_PLATFORM_SELFTEST)
+        set(${_okay_off} OFF CACHE BOOL "" FORCE)
+    endforeach()
+endif()
+option(OKAY_BUILD_IOS "iOS (platform/ios, docs/platform/ios.md): on the host the IPA packer okay-ipa and the pure headers' tests; with CMake's iOS toolchain (CMAKE_SYSTEM_NAME iOS, Xcode on a Mac or a GitHub macOS runner) the app library and the player as an iOS app executable. OFF by default" OFF)
+# CMake's own iOS support (-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos|iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64;
+# platform/ios/tools/build_ios.sh): build only what goes into the app (the engine, OkayUI's software painter, the player), as on
+# Android. libsodium is off there too (no iOS build of it here). OKAY_PLATFORM_IOS tells the engine (Paths, the GL header) it is iOS.
+set(OKAY_IOS FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(OKAY_IOS TRUE)
+    set(OKAY_BUILD_IOS ON CACHE BOOL "" FORCE)
+    set(CMAKE_MACOSX_BUNDLE OFF)   # CMake makes every iOS executable a bundle by default; okay-ipa builds the .app itself
+    foreach(_okay_off OKAY_BUILD_TESTS OKAY_BUILD_LAUNCHER OKAY_BUILD_SANDBOX OKAY_BUILD_EDITOR OKAY_BUILD_PLAYER OKAY_BUILD_CLI
+                      OKAY_BUILD_CONTENT_TOOL OKAY_BUILD_ACRULES_TOOL OKAY_BUILD_TOOLS OKAY_BUILD_XBOX_UWP OKAY_BUILD_PLATFORM_SELFTEST
+                      OKAY_BUILD_INSTALLER OKAY_BUILD_OKAYUI_TESTS OKAY_USE_SODIUM)
+        set(${_okay_off} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    add_compile_definitions(OKAY_PLATFORM_IOS=1)
+endif()
 option(OKAY_BUILD_XBOX_UWP "EXPERIMENTAL, UNVERIFIED Xbox One Developer Mode (UWP) export: its tests, the editor entry and (on a UWP toolchain) the app. platform/xbox_uwp, docs/platform/xbox_uwp.md" OFF)
 
 # ---- One switch to dogfood the whole own stack (docs/status/own_stack_rollout.md) -------------------------------------
@@ -146,6 +172,32 @@ set(OKAY_SANITIZE "" CACHE STRING "Build with -fsanitize=<list> (e.g. address,un
 if(OKAY_SANITIZE AND NOT MSVC)
     add_compile_options(-fsanitize=${OKAY_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)
     add_link_options(-fsanitize=${OKAY_SANITIZE} -fno-sanitize-recover=all)
+endif()
+
+# ---- OkayLink: our own linker for the MinGW cross build (opt-in, OFF; releases refuse it) ------------------------------
+# -DOKAY_USE_OKAYLINK=ON links every program of a MinGW cross build with okay-link (tools/okayms, docs/platform/okaylink.md)
+# instead of GNU ld: g++ is given -B<build>/okaylink-driver/, where a link named collect2 points at okay-link, and okay-link
+# takes GNU ld's command line under that name. A developer test switch only, until the owner approves the switch (CLAUDE.md
+# rules 17 and 19): a release build (OKAY_REQUIRE_SODIUM=ON) stops here, and scripts/check_release_own_stack.sh refuses it.
+# Build okay-link first: sh tools/okayms/build.sh (or point OKAY_OKAYLINK_PATH at one).
+option(OKAY_USE_OKAYLINK "MinGW cross build: link with our own linker OkayLink instead of GNU ld (developer test; releases refuse it)" OFF)
+set(OKAY_OKAYLINK_PATH "${CMAKE_SOURCE_DIR}/tools/okayms/build/okay-link" CACHE FILEPATH "The okay-link program OKAY_USE_OKAYLINK uses")
+if(OKAY_USE_OKAYLINK)
+    if(NOT MINGW)
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK works only in the MinGW cross build (cmake/mingw-w64-x86_64.toolchain.cmake)")
+    endif()
+    if(OKAY_REQUIRE_SODIUM)
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK must never be on in a release build (OKAY_REQUIRE_SODIUM marks one): releases link with GNU ld")
+    endif()
+    if(NOT EXISTS "${OKAY_OKAYLINK_PATH}")
+        message(FATAL_ERROR "OKAY_USE_OKAYLINK: ${OKAY_OKAYLINK_PATH} does not exist; build it with: sh tools/okayms/build.sh")
+    endif()
+    set(_okay_okaylink_dir "${CMAKE_BINARY_DIR}/okaylink-driver")
+    file(MAKE_DIRECTORY "${_okay_okaylink_dir}")
+    file(REMOVE "${_okay_okaylink_dir}/collect2")
+    file(CREATE_LINK "${OKAY_OKAYLINK_PATH}" "${_okay_okaylink_dir}/collect2" SYMBOLIC)
+    add_link_options("-B${_okay_okaylink_dir}/")
+    message(WARNING "OkaySpace: OKAY_USE_OKAYLINK=ON links with our own linker (${OKAY_OKAYLINK_PATH}). Developer test build only: do not ship it")
 endif()
 
 # Enable testing up front so subdirectories (editor, tests) can register tests.
@@ -211,6 +263,32 @@ if(OKAY_REQUIRE_SODIUM AND NOT OKAY_DEFAULT_ACCOUNT_URL MATCHES "^https://[a-z0-
     message(FATAL_ERROR "No update server for this release build: OKAY_DEFAULT_ACCOUNT_URL must be the https://<project>.supabase.co address "
                         "(config/public-account.json or the OKAY_DEFAULT_ACCOUNT_URL variable). Without it the programs could never update.")
 endif()
+# ---- Backend services switch (the move to AWS, docs/platform/okay_backend.md section 20) --------------------------
+# config/backend.json says where each online service is served from ("supabase", "aws" or "both") and holds the PUBLIC AWS
+# addresses (region, bucket names, the CloudFront address; never a key, config/README.md). Its values are baked in as one text,
+# OKAY_DEFAULT_BACKEND_SERVICES ("storage=both;region=...;cdn=..."), read by okay::backend::LoadServices. Only plain characters
+# are accepted (letters, digits, - . _ : /). Nothing is baked while every service is "supabase" and no AWS value is set, so the
+# programs are exactly as before until the owner flips a switch.
+set(_okay_backend_file "${CMAKE_CURRENT_SOURCE_DIR}/config/backend.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_okay_backend_file}")
+set(_okay_backend_text "")
+if(EXISTS "${_okay_backend_file}")
+    file(READ "${_okay_backend_file}" _okay_backend_json)
+    foreach(_k storage functions database auth region publicBucket privateBucket avatarsBucket cdn presignFunction)
+        if(_okay_backend_json MATCHES "\"${_k}\"[ \t\r\n]*:[ \t\r\n]*\"([A-Za-z0-9._:/-]*)\"")
+            set(_v "${CMAKE_MATCH_1}")
+            if(NOT _v STREQUAL "" AND NOT _v STREQUAL "supabase")
+                string(APPEND _okay_backend_text "${_k}=${_v};")
+            endif()
+        endif()
+    endforeach()
+endif()
+if(_okay_backend_text)
+    add_compile_definitions(OKAY_DEFAULT_BACKEND_SERVICES="${_okay_backend_text}")
+    message(STATUS "Backend services baked in from config/backend.json: ${_okay_backend_text}")
+else()
+    message(STATUS "Backend services: every service on Supabase (config/backend.json)")
+endif()
 # Hosted password-reset page (supabase/auth-pages/reset-password, docs/online/password-reset.md).
 # Empty = not configured; the launcher then says so when it sends a reset email.
 set(OKAY_DEFAULT_PASSWORD_RESET_URL "" CACHE STRING "URL of the hosted password-reset page, sent to Supabase as redirect_to")
@@ -236,6 +314,11 @@ set(OKAY_AC_PLAYER_TRUSTED_KEYS "" CACHE STRING "Anti-cheat: the player's truste
 include(${CMAKE_SOURCE_DIR}/cmake/OkayAntiCheatKeys.cmake)
 okay_ac_check_trusted_keys("${OKAY_AC_TRUSTED_KEYS}")          # exactly 64 hex digits per key, or configure fails
 okay_ac_check_trusted_keys("${OKAY_AC_PLAYER_TRUSTED_KEYS}")
+# OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2): the ed25519 PUBLIC keys a remotely updated rule pack
+# must be signed with. Empty = none built in: every pack is refused (the built-in rules stay), except that a build with none
+# takes OKAY_AC_RULES_KEY from the environment (a developer build). Release: the repository variable OKAY_AC_RULES_KEYS.
+set(OKAY_AC_RULES_KEYS "" CACHE STRING "Anti-cheat: ed25519 public keys (hex, comma-separated) that rule packs must be signed with")
+okay_ac_check_trusted_keys("${OKAY_AC_RULES_KEYS}")
 # Signed releases (docs/release/updater.md): the ed25519 PUBLIC keys that must have signed
 # the release index (versions.json.sig) before the launcher or editor will install
 # anything from it: the current key, and during a rotation the next one too.
@@ -243,7 +326,7 @@ okay_ac_check_trusted_keys("${OKAY_AC_PLAYER_TRUSTED_KEYS}")
 # nobody has signed yet; set it once the first signed publish is out).
 set(OKAY_UPDATE_TRUSTED_KEYS "" CACHE STRING "Updater: ed25519 public keys (hex, comma-separated) that must sign versions.json (empty = unsigned feeds still accepted)")
 okay_ac_check_trusted_keys("${OKAY_UPDATE_TRUSTED_KEYS}")      # same rule: exactly 64 hex digits per key, or configure fails
-# The salt of the anti-cheat hardware hash (shared/AntiCheatHardware.hpp): give your
+# The salt of the anti-cheat hardware hash (engine/include/okay/AntiCheat/AntiCheatHardware.hpp): give your
 # deployment its own so its hashes can't be matched with another's. Not a secret.
 set(OKAY_AC_HW_SALT "" CACHE STRING "Anti-cheat: hardware hash salt (empty = the built-in default)")
 if(OKAY_AC_HW_SALT)
@@ -263,17 +346,62 @@ endif()
 # Test shards (-DOKAY_TEST_SHARD=K/N, CI only): included before the first folder that adds tests. Empty (default): does nothing.
 include(${CMAKE_SOURCE_DIR}/cmake/OkayTestShard.cmake)
 add_subdirectory(okayscript)
+# ---- OkayInstaller: the installation core (manifest, journal and transactions, detection, preflight, downloads) ----
+# Independent of the engine, launcher and editor (docs/engine/okayinstaller_plan.md).
+if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)   # (the web build has no installs)
+    add_subdirectory(installer/core)
+    # The Windows backend (stage 2): pure decisions on every platform, Win32 calls on Windows only.
+    add_subdirectory(installer/windows)
+    # The SDK and dependency manager (stage 5): providers that detect development tools and point to their official pages.
+    add_subdirectory(installer/sdk)
+    # OkayConsole's system services (docs/platform/okayconsole.md "System services"): power, start at sign-in, the
+    # boot-loop guard, the escape holds and notifications. Builds on the installer's registry and command-line code.
+    add_subdirectory(console/system)
+endif()
 
+# ---- OkayInput core: the input library with no engine link (docs/engine/input_plan.md section 7, stage 4) ----
+# Before the engine: okay_engine links okay_input PUBLIC and fills in its seams (storage, accessibility, controllers).
+add_subdirectory(okayinput)
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 okay_modules_read()
 add_subdirectory(engine)
+# OkayInput's test tool okay-input-cli (stage 6): needs okay_platform, which engine/ makes.
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
+    add_subdirectory(tools/okay-input-cli)
+endif()
 
 # ---- OkayUI (our own immediate-mode UI toolkit) -----------------------
 # Added before the editor and tests so both can link okay::ui.
 # Skip OkayUI on Emscripten/WebGL: the web player links only okay::engine, and the
 # toolkit includes a Direct3D 11 backend that can't compile to WASM.
-if((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS) AND NOT EMSCRIPTEN)
+# The OkaySpace app's browser test version (OKAY_BUILD_WEB_APP, Emscripten only; web/app/, scripts/build-web-app.sh) is the one
+# web build that takes OkayUI: its Direct3D 11 files compile to nothing off Windows, and it draws with the OpenGL painter on
+# WebGL 2.
+option(OKAY_BUILD_WEB_APP "Emscripten: build OkayUI and the Engine C interface (okay_c) for the app's browser test version" OFF)
+if(((OKAY_BUILD_EDITOR OR OKAY_BUILD_PLAYER OR OKAY_BUILD_LAUNCHER OR OKAY_BUILD_TESTS OR ANDROID OR OKAY_IOS) AND NOT EMSCRIPTEN)
+   OR (EMSCRIPTEN AND OKAY_BUILD_WEB_APP))
     add_subdirectory(okayui)
+endif()
+
+# ---- okay_editor_core: the editor's model without a window or ImGui (docs/feature_map/09-editor.md) ----
+# One library for the editor's state and the code around it that draws nothing: the scene, selection, undo, Play and Stop,
+# prefab mode, the editor's automation commands, the menus' shared actions, the Inspector's model, the Project panel's
+# file operations, the project upgrade, autosave and recovery. The desktop editor, the okay program, the tests and (later)
+# the mobile app link it instead of each listing the files. No ImGui, no <thread>/<mutex> in its headers, and nothing that
+# starts another program: the Claude Code backend (AutomationClaudeCode.cpp), Build Game, Git and the Android build stay
+# with the programs that use them. A host that shows file dialogs hands EditorState::onObjectsRebuilt their cancel.
+add_library(okay_editor_core STATIC
+    editor/EditorState.cpp editor/AutomationEditor.cpp editor/AutomationVs.cpp editor/AutomationOps.cpp
+    editor/MenuActions.cpp editor/InspectorModel.cpp editor/PrefabEdit.cpp editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp
+    # header-only parts, listed so they show with the library: the template table, the Visual Script model, the Scene
+    # view's maths, the toolbar, the scene's undo commands, recovery, autosave
+    editor/TemplateTable.hpp editor/VisualScriptModel.hpp editor/SceneViewCore.hpp editor/ToolbarModel.hpp
+    editor/SceneUndo.hpp editor/DocRecovery.hpp editor/AutosaveModel.hpp)
+target_include_directories(okay_editor_core PUBLIC ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
+target_link_libraries(okay_editor_core PUBLIC okay::engine okayscript::lang)
+target_compile_features(okay_editor_core PUBLIC cxx_std_17)
+if(EMSCRIPTEN OR ANDROID)   # nothing links it there yet (the mobile app will): not built by default, so those builds stay as they were
+    set_target_properties(okay_editor_core PROPERTIES EXCLUDE_FROM_ALL ON)
 endif()
 
 # ---- Sample game ------------------------------------------------------
@@ -284,6 +412,7 @@ endif()
 # ---- Self-updating launcher ------------------------------------------
 if(OKAY_BUILD_LAUNCHER)
     add_subdirectory(launcher)
+    add_subdirectory(console)   # OkayConsole: the fullscreen, controller-first home for a TV, shipped beside the launcher
     if(OKAY_AC_TRUSTED_KEYS AND TARGET okayspace-launcher)
         target_compile_definitions(okayspace-launcher PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_TRUSTED_KEYS}")
     endif()
@@ -297,6 +426,14 @@ if(OKAY_BUILD_SANDBOX)
     add_subdirectory(examples)
 endif()
 
+# ---- OkayInstaller, the program ----------------------------------------
+# OkayInstaller.exe (docs/engine/okayinstaller_plan.md stage 3): the window on OkayUI and the unattended command line, over the
+# core and the Windows backend above. After OkayUI, which its window needs (without OkayUI only its library and tests build), and
+# before the editor, whose File > Game Installer... builds games' installers with it (stage 4).
+if(OKAY_BUILD_INSTALLER AND NOT EMSCRIPTEN)
+    add_subdirectory(installer/app)
+endif()
+
 # ---- Desktop GUI editor ----------------------------------------------
 if(OKAY_BUILD_EDITOR)
     add_subdirectory(editor)
@@ -308,7 +445,7 @@ endif()
 # ---- Browser program --------------------------------------------------
 # Our own browser (system "Browser", docs/platform/browser_plan.md): pages with our page engine and OkaySpace web games
 # run natively by the player. On whenever OkayUI is built (it returns quietly otherwise).
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(browser)
     add_subdirectory(tools/sitecheck)   # Site check (okay-sitecheck): real sites through our own browser, failures ranked
 endif()
@@ -316,14 +453,14 @@ endif()
 # ---- Script Editor program --------------------------------------------
 # The script editor in a window of its own (system "Script Editor", shared/ScriptIdeApp: the editor shows the same one). On
 # whenever OkayUI is built (it returns quietly otherwise).
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(scripteditor)
 endif()
 
 # ---- Visual Script program --------------------------------------------
 # The Visual Script editor in a window of its own (system "Visual Script", shared/VisualScriptApp: the editor shows the same one).
 # On whenever OkayUI is built (it returns quietly otherwise).
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(visualscript)
 endif()
 
@@ -331,7 +468,9 @@ endif()
 # The editor's "Build Game" ships this runtime, so build it alongside the editor.
 if(OKAY_BUILD_PLAYER OR OKAY_BUILD_EDITOR)
     add_subdirectory(player)
-    if(OKAY_AC_PLAYER_TRUSTED_KEYS AND TARGET okay-player)
+    if(OKAY_AC_PLAYER_TRUSTED_KEYS AND TARGET okay_player_run)   # the game run (player/PlayerRun.cpp) checks the keys
+        target_compile_definitions(okay_player_run PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_PLAYER_TRUSTED_KEYS}")
+    elseif(OKAY_AC_PLAYER_TRUSTED_KEYS AND TARGET okay-player)   # the web player compiles it into itself
         target_compile_definitions(okay-player PRIVATE OKAY_AC_TRUSTED_KEYS="${OKAY_AC_PLAYER_TRUSTED_KEYS}")
     endif()
 endif()
@@ -355,6 +494,17 @@ if(OKAY_BUILD_CONTENT_TOOL AND NOT EMSCRIPTEN)
     set_target_properties(okay-content PROPERTIES OUTPUT_NAME "okay-content")
 endif()
 
+# ---- okayac-rules: build, sign and check OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2) ----
+# Linked to the engine only for its Ed25519 (libsodium in every release, rule 18); the rest is header-only.
+option(OKAY_BUILD_ACRULES_TOOL "Build the okayac-rules command-line tool" ON)
+if(OKAY_BUILD_ACRULES_TOOL AND NOT EMSCRIPTEN)
+    add_executable(okayac-rules tools/okayac-rules/main.cpp)
+    target_compile_features(okayac-rules PRIVATE cxx_std_17)
+    target_include_directories(okayac-rules PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(okayac-rules PRIVATE okay::engine)
+    set_target_properties(okayac-rules PROPERTIES OUTPUT_NAME "okayac-rules")
+endif()
+
 # ---- okay: the engine's command line (tools/okay-cli) -------------------------
 # new / open / play / run / build / export / test / info / doctor, project / scene / script / vs / asset (wrapping the
 # engine's and editor's own code: Content.cpp), completion, okay engine build (the editor, launcher and player from an
@@ -364,26 +514,25 @@ endif()
 option(OKAY_BUILD_CLI "Build the okay command-line program" ON)
 if(OKAY_BUILD_CLI AND NOT EMSCRIPTEN)
     add_library(okay_cli_lib STATIC tools/okay-cli/Cli.cpp tools/okay-cli/CommandTable.cpp tools/okay-cli/Vc.cpp tools/okay-cli/Engine.cpp tools/okay-cli/Content.cpp
+                tools/okay-cli/Backend.cpp   # okay backend status / migrate (OkayBackend's provider switch, the move to AWS)
                 tools/okay-cli/Git.cpp tools/okay-cli/Process.cpp
                 tools/okay-cli/CommandInput.cpp tools/okay-cli/CommandJob.cpp   # typed lines (shared with the launcher's page) and okay run inside a window
-                tools/okay-cli/AutomationCli.cpp   # the automation commands that are okay commands (project, assets, checks, build)
-                editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp)   # the editor's own import and project upgrade, no copy
+                tools/okay-cli/AutomationCli.cpp)   # the automation commands that are okay commands (project, assets, checks, build)
     target_include_directories(okay_cli_lib PUBLIC ${CMAKE_SOURCE_DIR}/tools/okay-cli
                                PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
-    target_link_libraries(okay_cli_lib PUBLIC okay::engine)
+    target_link_libraries(okay_cli_lib PUBLIC okay_editor_core okay::engine)   # the editor's own import and project upgrade, no copy
     target_compile_definitions(okay_cli_lib PRIVATE ${OKAY_VERSION_DEFINE})
     # okay mcp / okay automation (tools/okay-cli/Automation.cpp) run the automation commands on the editor's own state with
     # no window, so the program also builds the editor's EditorState and its automation commands (the editor links them itself).
     add_executable(okay_cli tools/okay-cli/main.cpp tools/okay-cli/Automation.cpp
-                   editor/AutomationEditor.cpp editor/AutomationVs.cpp editor/AutomationOps.cpp editor/MenuActions.cpp
-                   editor/InspectorModel.cpp editor/EditorState.cpp shared/FileDialog.cpp)
+                   editor/AutomationClaudeCode.cpp)   # the AI agent's Claude Code backend (starts a program: not in okay_editor_core)
     target_include_directories(okay_cli PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
-    target_link_libraries(okay_cli PRIVATE okay_cli_lib)
+    target_link_libraries(okay_cli PRIVATE okay_cli_lib okay_editor_core)
     if(WIN32)
-        target_link_libraries(okay_cli PRIVATE shell32 comdlg32 ole32 user32)   # shared/FileDialog.cpp, as the editor links it
         okay_win_version(okay_cli "OkaySpace command line" "okay.exe")
     endif()
-    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay")
+    # bin/: beside the editor and the player, where build-windows-dist.sh copies it from and the editor's Connect to Claude looks.
+    set_target_properties(okay_cli PROPERTIES OUTPUT_NAME "okay" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     # The Command Line panel (shared/CommandLinePanel.hpp): okay typed into a window, run inside the program (CommandJob.hpp),
     # drawn with OkayUI. The editor links it (View > Panels > Command Line); tests/test_command_line_panel.cpp checks it.
     if(TARGET okay_ui)
@@ -405,19 +554,35 @@ endif()
 # ---- Reference relay (NAT traversal) ---------------------------------
 # A tiny console UDP forwarder; no graphics deps, always built — except on
 # Emscripten/WebGL, where raw UDP sockets don't exist in the browser sandbox.
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(relay)
 endif()
 
 # ---- okay-texture: command line texture tool (mips, atlas, compress), no graphics deps -----
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(tools/okaytexture)
 endif()
 
 # ---- Xbox One Developer Mode export (experimental, OFF by default) -----
+# iOS: always added so its pure, Apple-free headers are tested on Linux; the Objective-C++ app and the player only on an iOS toolchain.
+add_subdirectory(platform/ios)
 if(OKAY_BUILD_XBOX_UWP)
     add_subdirectory(platform/xbox_uwp)
 endif()
+
+# ---- Android (OFF by default; on with the NDK's toolchain file) -----------
+if(OKAY_BUILD_ANDROID)
+    add_subdirectory(platform/android)
+    # The Android game library compiles player/main.cpp (main renamed to okay_player_main); the game run it calls is
+    # player/PlayerRun.cpp (split out of main.cpp), so it is compiled into the library here too.
+    if(TARGET okay-android-player)
+        target_sources(okay-android-player PRIVATE ${CMAKE_SOURCE_DIR}/player/PlayerRun.cpp)
+    endif()
+endif()
+
+# ---- Engine C interface (okay_c: okay/CApi/okay.h) -----------------------
+# What programs in other languages link to run on the engine (the Rust library in rust/). Built whenever its parts are.
+add_subdirectory(engine/src/CApi)
 
 # ---- Tests ------------------------------------------------------------
 if(OKAY_BUILD_TESTS)

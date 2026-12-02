@@ -74,7 +74,9 @@ struct FakeAuthServer {
     }
 };
 static std::vector<std::string> SavedSessionLines(const fs::path& d) {
-    std::vector<std::string> v; std::ifstream f(d / "session.txt"); std::string l;
+    std::vector<std::string> v; std::string text;   // decoded: session.txt is DPAPI-protected on Windows
+    if (!acc::detail::ReadSecretFile(d / "session.txt", text)) return v;
+    std::istringstream f(text); std::string l;
     while (std::getline(f, l)) v.push_back(l);
     return v;
 }
@@ -147,7 +149,7 @@ int main() {
         // game ships) has no sign-in gate in it.
         CHECK(GateAppliesTo(App::Editor));
         CHECK(!GateAppliesTo(App::Player) && !GateAppliesTo(App::ExportedGame) && !GateAppliesTo(App::DedicatedServer) && !GateAppliesTo(App::Launcher));
-        const std::string player = ReadText(fs::path(OKAY_SOURCE_DIR) / "player" / "main.cpp");
+        const std::string player = ReadText(fs::path(OKAY_SOURCE_DIR) / "player" / "PlayerRun.cpp");
         CHECK(!player.empty());
         CHECK(player.find("SignInGate") == std::string::npos);
         CHECK(player.find("CheckSession") == std::string::npos);

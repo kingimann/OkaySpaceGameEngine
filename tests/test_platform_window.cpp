@@ -310,6 +310,52 @@ int main(int argc, char** argv) {
     Inject(*b, "keyup a", 100);
     CHECK(!b->IsKeyDown(Key::A));
 
+    // ---- focus loss: nothing stays held (OkayInput stage 1) ------------------------------------------------
+    // Keys and buttons held when another program takes the focus are released at once, with KeyUp / MouseButtonUp events;
+    // keys pressed while the other program has the focus never read as held here. (IsKeyDown used to ask the X server for
+    // the whole keyboard with XQueryKeymap, and the Windows backend GetAsyncKeyState: both see keys typed into any window.)
+#if defined(__linux__)
+    if (kind == BackendKind::Own) {
+        (void)win->SetInputFocus();
+        Pump(*b, 150);
+        Inject(*b, "keydown d", 100);
+        Inject(*b, "mousedown 3", 100);
+        CHECK(b->IsKeyDown(Key::D) && (b->MouseState(nullptr, nullptr) & MouseMask(MouseRight)) != 0);
+        CHECK((b->ModState() & ModShift) == 0);
+        std::unique_ptr<Backend> other = okay::platform::CreateOwnBackend();   // a second client: "another program"
+        CHECK(other && other->Init(InitFlags{true, false, false}));
+        WindowDesc od; od.title = "other program"; od.width = 80; od.height = 60; od.x = 600; od.y = 400;
+        auto ow = other ? other->MakeWindow(od) : nullptr;
+        CHECK(ow != nullptr);
+        if (ow) {
+            Pump(*other, 200);
+            CHECK(ow->SetInputFocus());
+            Pump(*other, 50);
+            ev = Pump(*b, 250);
+            CHECK(Find(ev, EventType::WindowFocusLost) != nullptr);
+            CHECK(Find(ev, EventType::KeyUp, [](const Event& e) { return e.key == Key::D; }) != nullptr);
+            CHECK(Find(ev, EventType::MouseButtonUp, [](const Event& e) { return e.button == MouseRight; }) != nullptr);
+            CHECK(!b->IsKeyDown(Key::D) && (b->MouseState(nullptr, nullptr) & MouseMask(MouseRight)) == 0);
+            std::cout << "  focus moved to another client: D and the right button released\n";
+            Inject(*b, "keyup d", 80);
+            Inject(*b, "mouseup 3", 80);
+            ev = Inject(*b, "keydown e", 120);   // typed into the other program's window
+            CHECK(!b->IsKeyDown(Key::E));
+            CHECK(Find(ev, EventType::KeyDown) == nullptr);
+            Inject(*b, "keyup e", 80);
+            Pump(*other, 50);
+            ow.reset();
+        }
+        if (other) other->Shutdown();
+        (void)win->SetInputFocus();
+        Pump(*b, 150);
+        Inject(*b, "keydown f", 100);   // ours again
+        CHECK(b->IsKeyDown(Key::F));
+        Inject(*b, "keyup f", 100);
+        CHECK(!b->IsKeyDown(Key::F));
+    }
+#endif
+
     // ---- text input ------------------------------------------------------------------------
     b->StartTextInput();
     ev = Inject(*b, "type 'Hi 1!'", 400);
@@ -368,6 +414,17 @@ int main(int argc, char** argv) {
     CHECK(b->IsCursorShown());
     b->ShowCursor(false);
     CHECK(!b->IsCursorShown());
+    b->ShowCursor(true);
+    CHECK(b->IsCursorShown());
+    // The editor's Play > Stop sequence: hide the pointer, lock it (relative mode, sometimes asked for twice), then
+    // unlock and show it again. Afterwards the pointer must be visible and unlocked. (On Windows the same sequence used
+    // to leave the pointer hidden, because relative mode changed Win32's ShowCursor counter on every call.)
+    b->ShowCursor(false);
+    if (b->SetRelativeMouse(true)) {
+        b->SetRelativeMouse(true);
+        b->SetRelativeMouse(false);
+        CHECK(!b->IsRelativeMouse());
+    }
     b->ShowCursor(true);
     CHECK(b->IsCursorShown());
 

@@ -15,7 +15,7 @@
 --            appeal.
 --
 -- Hardware hashes are salted HMAC-SHA256 values made on the player's machine
--- (shared/AntiCheatHardware.hpp): the raw hardware IDs never reach this database.
+-- (engine/include/okay/AntiCheat/AntiCheatHardware.hpp): the raw hardware IDs never reach this database.
 -- A machine without a real machine id sends no hash at all, so a machine ban
 -- always names one machine (never "every PC with this CPU").
 --
@@ -292,8 +292,10 @@ begin
   if auth.uid() is not null and old.user_id = auth.uid() then
     raise exception 'You can''t change a ban on your own account' using errcode = 'insufficient_privilege';
   end if;
-  -- Otherwise who and what stay; lifting is stamped once, and a lifted ban stays lifted.
-  new.user_id := old.user_id; new.hw_hash := old.hw_hash; new.banned_by := old.banned_by;
+  -- Otherwise who and what stay; lifting is stamped once, and a lifted ban stays lifted. The one change to the issuer: the
+  -- service key (no auth.uid()) may clear it, which the delete-account Edge function does when that admin deletes their account.
+  new.user_id := old.user_id; new.hw_hash := old.hw_hash;
+  new.banned_by := case when auth.uid() is null and new.banned_by is null then null else old.banned_by end;
   new.created_at := old.created_at; new.report_id := old.report_id;
   if old.lifted then
     new.lifted := true; new.lifted_at := old.lifted_at; new.lifted_by := old.lifted_by;

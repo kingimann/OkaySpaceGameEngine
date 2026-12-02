@@ -15,7 +15,7 @@ using namespace ui_core;
 
 
 bool Button(int id, float x, float y, float w, float h, const char* label) {
-    const bool inside = hit(x, y, w, h);
+    const bool inside = hitTouch(x, y, w, h);
     g_lastId = id; if (inside) g_hot = id;
 
     // Hot/active (Casey-style) interaction: arm on press-inside, fire on
@@ -68,7 +68,7 @@ void Panel(float x, float y, float w, float h) { panelColored(x, y, w, h, pick(C
 bool Checkbox(int id, float x, float y, float size, const char* label, bool* value) {
     if (!value) return false;
     // The label is part of the target (clicking the text toggles, like every desktop toolkit).
-    const bool inside = hit(x, y, size + (label && *label ? 8.0f + visW(label) : 0.0f), size);
+    const bool inside = hitTouch(x, y, size + (label && *label ? 8.0f + visW(label) : 0.0f), size);
     g_lastId = id; if (inside) g_hot = id;
 
     bool changed = false;
@@ -122,7 +122,7 @@ bool Checkbox(int id, float x, float y, float size, const char* label, bool* val
 
 bool ToggleSwitch(int id, float x, float y, float w, float h, const char* label, bool* value) {
     if (!value || w <= 0.0f || h <= 0.0f) return false;
-    const bool inside = hit(x, y, w + (label && *label ? 8.0f + visW(label) : 0.0f), h);
+    const bool inside = hitTouch(x, y, w + (label && *label ? 8.0f + visW(label) : 0.0f), h);
     g_lastId = id; if (inside) g_hot = id;
 
     bool changed = false;
@@ -215,7 +215,7 @@ void ProgressBar(float x, float y, float w, float h, float t) {
 
 bool RadioButton(int id, float x, float y, float size, const char* label, int* value, int option) {
     if (!value) return false;
-    const bool inside = hit(x, y, size + (label && *label ? 8.0f + visW(label) : 0.0f), size);
+    const bool inside = hitTouch(x, y, size + (label && *label ? 8.0f + visW(label) : 0.0f), size);
     g_lastId = id; if (inside) g_hot = id;
 
     bool changed = false;

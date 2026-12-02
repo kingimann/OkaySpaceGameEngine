@@ -8,14 +8,19 @@
 // and the hand-off file are launcher/VersionsNet.cpp. See docs/release/launcher_versions.md.
 //
 //   <launcher dir>/Versions/<version>/Tools/OkayEngine.exe, OkaySpacePlayer.exe, SDL2.dll     a complete copy of one release
-//                                          (and OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe when it has them)
+//                                          (and OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe,
+//                                           OkayConsole.exe, okay.exe when it has them)
 //   <launcher dir>/Versions/<version>/install.txt                                              how it got there (kept / installed)
+//   <launcher dir>/Versions/<version>/.okayinstall/record.json                                 every file with its SHA-256 (Verify files reads it)
 //   <launcher dir>/Versions/.partial-*  and  .removing-*                                       scratch folders, never listed
 //
 // Rules the code keeps (and the tests check):
-//  * A version folder appears whole or not at all: files are downloaded, checked and assembled in a scratch folder next
-//    to it, and that folder is renamed into place as the very last step. A failed, cancelled or full-disk install removes
-//    its scratch folder and leaves every other version alone.
+//  * A version folder appears whole or not at all. Installing goes through OkayInstaller's core (installer/core,
+//    launcher/VersionsInstall.cpp): files are downloaded and checked into <v>/.okayinstall/staging, then put in place by one
+//    journaled transaction with the editor last and the install record (<v>/.okayinstall/record.json) after it. A failed,
+//    cancelled or full-disk install is rolled back and its folder removed; a crash or a power cut is rolled back when the
+//    Versions page next opens (CleanStale) or by the next install of that version, and until then ListInstalled skips it. Every other version
+//    is left alone. Removing still renames the folder away first (one step: the version is gone at once or not at all).
 //  * A download is only ever run (moved into place) after its size and SHA-256 match versions.json. Without a checksum
 //    (no index) the size must match the server's and the person must confirm.
 //  * Nothing here touches a project folder, and nothing writes outside <launcher dir>/Versions.
@@ -32,6 +37,7 @@
 
 #include "ProjectVersion.hpp"
 #include "UpdateGuard.hpp"
+#include "ProgramLink.hpp"   // shared/: the note file the --versions hand-off is written in (okaylink::Note)
 
 namespace okayversions {
 namespace fs = std::filesystem;
@@ -41,6 +47,7 @@ constexpr std::uint64_t kMaxIndexBytes = 4 * kMiB;            ///< a bigger vers
 constexpr std::uint64_t kMaxFileBytes = 4096 * kMiB;          ///< no single release file is this big
 constexpr std::size_t kMaxIndexVersions = 500;                ///< entries read from the index
 constexpr std::uint64_t kSpaceReserve = 256 * kMiB;           ///< free space that must stay free after a copy ("nearly full")
+constexpr std::uint64_t kInstallMargin = 16 * kMiB;           ///< Install needs this much more free space than it downloads (CheckSpace says it first)
 constexpr int kMaxKeepPrevious = 9;
 constexpr int kDefaultKeepPrevious = 1;
 
@@ -52,13 +59,19 @@ constexpr int kDefaultKeepPrevious = 1;
 /// Browser, ScriptEditor and VisualScript are the programs of their own (OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe,
 /// OkaySpaceVisualScript.exe; the launcher's Create and Browser pages start them, launcher/CommandLine.cpp ToolPrograms). Releases and test
 /// builds list them in versions.json since 2026-11-28; an older list does not, and then they are simply not installed (never an error).
-enum class Asset { Editor, Player, Sdl, Browser, ScriptEditor, VisualScript };
+/// Console is OkayConsole.exe (console/, the launcher's "Console mode"), listed by test builds and releases since 2026-11-30; the same rules.
+/// CommandLine is okay.exe (tools/okay-cli, the engine's command line; the editor's "Connect to Claude" and Claude Code start `okay mcp` from
+/// it), listed by test builds and releases since 2026-12-01; the same rules.
+enum class Asset { Editor, Player, Sdl, Browser, ScriptEditor, VisualScript, Console, CommandLine };
 /// The tool programs above, in the order they are downloaded. Optional: installed only when the version list has them with a checksum.
-inline constexpr Asset kToolAssets[] = {Asset::Browser, Asset::ScriptEditor, Asset::VisualScript};
+inline constexpr Asset kToolAssets[] = {Asset::Browser, Asset::ScriptEditor, Asset::VisualScript, Asset::Console, Asset::CommandLine};
 /// Every file a release can have, in plan order (the editor and the player first, then SDL2.dll, then the tools).
-inline constexpr Asset kReleaseAssets[] = {Asset::Editor, Asset::Player, Asset::Sdl, Asset::Browser, Asset::ScriptEditor, Asset::VisualScript};
+inline constexpr Asset kReleaseAssets[] = {Asset::Editor, Asset::Player, Asset::Sdl, Asset::Browser, Asset::ScriptEditor, Asset::VisualScript,
+                                           Asset::Console, Asset::CommandLine};
 /// True for the tool programs (kToolAssets).
-constexpr bool IsToolAsset(Asset a) { return a == Asset::Browser || a == Asset::ScriptEditor || a == Asset::VisualScript; }
+constexpr bool IsToolAsset(Asset a) {
+    return a == Asset::Browser || a == Asset::ScriptEditor || a == Asset::VisualScript || a == Asset::Console || a == Asset::CommandLine;
+}
 const char* IndexName(Asset a);          ///< the name in versions.json and on the server ("OkayEngine.exe")
 std::string DiskName(Asset a);           ///< the name inside Versions/<v>/Tools (the editor uses okayver::EditorExeName())
 /// Whether a version without SDL2.dll is refused. No longer: the current programs have none, and an older version's copy comes
@@ -182,6 +195,8 @@ struct AvailableRow {
     bool downloadable = false;           ///< in the bucket: the Install button can be pressed (the plan still checks the checksums)
     bool checkable = false;              ///< the editor has a SHA-256 in the list
     std::string detail;                  ///< the grey line under the version: date, size, where from, what is missing
+    bool older = false;                  ///< older than the running version (a release while a release runs): installed next to it, never instead of it
+    std::uint64_t bytes = 0;             ///< what installing it downloads (the programs the list names), 0 = not known
 };
 /// How many of each list can be installed side by side (owner, 2026-11-26: "only allow 3 versions of release and 3 versions of test builds to
 /// install"): the newest 3 releases and the newest 3 test builds (okay::testbuild::kKept, also how many the bucket keeps). Versions already
@@ -274,6 +289,9 @@ struct IO {
     std::function<void(const Progress&)> progress;
     std::function<std::uintmax_t(const fs::path&, std::error_code&)> availableSpace;   ///< default: fs::space
     std::function<bool(const std::string& step)> fail;                 ///< tests only: true = this step fails (as a full disk would)
+    /// Tests only: true = stop at this point of OkayInstaller's journal ("op3:mid", "commit", "committed", ...) as a power cut would, leaving
+    /// the folder as it is for the next start's recovery (CleanStale). The install then answers Failed.
+    std::function<bool(const std::string& point)> crash;
 };
 struct InstallOptions {
     bool markKept = false;               ///< install.txt says "kept" (used by KeepCurrent) rather than "installed"
@@ -301,6 +319,7 @@ struct Installed {
     std::uint64_t bytes = 0;
     std::string source;                  ///< "kept" (copied when the launcher updated), "installed" (by the person) or "" (put there by hand)
     std::string date;
+    long long lastUsed = 0;              ///< when its editor was last started from the launcher (seconds since 1970; 0 = not recorded): Versions/<v>/.last-used
 };
 /// Every version with an editor under Versions/, newest first, with its size and where it came from.
 std::vector<Installed> ListInstalled(const fs::path& launcherDir);
@@ -308,12 +327,41 @@ std::vector<Installed> ListInstalled(const fs::path& launcherDir);
 std::uint64_t DiskUsage(const fs::path& launcherDir);
 /// The sum of every file under `dir` (0 when it is not there); stops counting after 200000 entries.
 std::uint64_t DirectorySize(const fs::path& dir);
-/// Remove scratch folders (.partial-*, .removing-*) left by a crash or a failed delete. Returns how many were removed. A .partial- folder in
+/// Remove scratch folders (.partial-*, .removing-*) left by a crash or a failed delete, and roll back a version whose install was cut off
+/// (its journal is still in <v>/.okayinstall; a version folder left without an editor is then removed). Returns how many were removed. A .partial- folder in
 /// which something was written less than `busyFor` ago is left alone: it may be an install, or the update's copy of the current editor
 /// (KeepCurrent, on the update thread), still at work (the page's start-up clean-up used to delete those, and the kept copy never appeared).
 /// `now` is the time "ago" counts from (tests pass a later time instead of back-dating folders: Windows cannot set a folder's time).
 int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor = std::chrono::seconds(0),
                fs::file_time_type now = fs::file_time_type::clock::now());
+
+/// The version folders whose install was cut off (OkayInstaller's journal is in <v>/.okayinstall/txn). One file check per folder.
+std::vector<fs::path> CutOffInstalls(const fs::path& launcherDir);
+/// Roll back (or finish, when it had committed) each of them; a folder left without an editor is removed, one another install holds is
+/// left alone, one with a damaged journal is left as it is (VersionsNeedingCheck). Returns how many folders were removed. CleanStale
+/// runs this too.
+int RecoverCutOffInstalls(const fs::path& launcherDir);
+
+/// A version folder that only a full check can make usable again (stage 7, follow-up 13): its journal is damaged beyond reading, or a
+/// damaged journal was set aside and the full check has not finished. No list shows it (okayver::HasOpenChange); the Versions page
+/// shows it with "Set the damaged journal aside and check all files" (or "Check all files").
+struct NeedsCheck {
+    std::string version;
+    fs::path dir;
+    bool damagedJournal = false;         ///< true: the journal is still there and damaged; false: it was set aside already
+    fs::path journalFile;
+    std::string why;                     ///< plain words
+};
+std::vector<NeedsCheck> VersionsNeedingCheck(const fs::path& launcherDir);
+
+/// Recovery at launcher start (stage 7, follow-up 14): before the editor's "Open with" or any list can show a half-installed version, the
+/// launcher calls StartStartupRecovery once. When no version folder has a journal (the usual case) it does nothing and returns null;
+/// otherwise RecoverCutOffInstalls runs on a worker thread (it may hash and move many files). The lists skip those folders meanwhile
+/// (okayver::InstalledVersions and ListInstalled check for an open journal). FinishStartupRecovery waits for it and frees it.
+struct StartupRecovery;
+StartupRecovery* StartStartupRecovery(const fs::path& launcherDir);
+bool StartupRecoveryDone(StartupRecovery* r);          ///< true for null
+int FinishStartupRecovery(StartupRecovery* r);         ///< waits; returns how many folders were removed (0 for null)
 
 struct RemoveGuards {
     std::string running;                 ///< the version of the editor/launcher in use (the one in Tools/): never removed
@@ -324,6 +372,79 @@ struct RemoveGuards {
 /// Remove one installed version (the confirmation is the caller's). The folder is renamed away first, so the version
 /// disappears at once or not at all; what could not be deleted after that is a scratch folder CleanStale retries.
 Result Remove(const fs::path& launcherDir, const std::string& version, const RemoveGuards& guards, const IO& io = {});
+
+// ---- each installed version, for the Versions page (owner, 2026-11-30: "upgrade verify files and version to work better") ------------
+
+/// When a version's editor was last started from the launcher: Versions/<v>/.last-used holds the time (seconds since 1970). A dot-file, so
+/// Verify files treats it as the person's data (never "extra", never repaired) and the install record never lists it.
+inline constexpr const char* kLastUsedFile = ".last-used";
+/// Write the time `version`'s editor was started. False (nothing written, no folder made) when that version is not installed.
+bool MarkUsed(const fs::path& launcherDir, const std::string& version, long long unixSeconds);
+/// The time MarkUsed wrote in `versionDir` (0 = not recorded).
+long long ReadLastUsed(const fs::path& versionDir);
+/// "Last used today" / "Last used yesterday" / "Last used 5 days ago" / "Last used: not recorded yet".
+std::string LastUsedText(long long then, long long now);
+
+/// A project in the launcher's list and the version it was saved with ("" = none recorded).
+struct ProjectStamp {
+    std::string name, version;
+};
+/// The projects saved with `version`'s line (v2.904.x), in list order.
+std::vector<std::string> ProjectsMadeWith(const std::string& version, const std::vector<ProjectStamp>& projects);
+/// "Projects saved with v2.904.x: Boat, Racer, Cave and 2 more" / "No projects saved with v2.904.x in your project list".
+std::string ProjectsLine(const std::string& version, const std::vector<std::string>& names, std::size_t max = 3);
+
+/// Whether the Remove button may remove `version`, asked before the confirmation opens.
+struct RemoveCheck {
+    enum Kind {
+        Allowed,           ///< ask "Remove vX? This frees N" and remove
+        NeedsNewDefault,   ///< it is the default editor: the confirmation first asks which editor becomes the default
+        Blocked,           ///< it can't be removed now: `reason` says why and what to do
+    } kind = Allowed;
+    std::string reason;
+    std::vector<std::string> newDefaults;   ///< NeedsNewDefault: "" (this version's editor) then the other installed versions, newest first
+};
+RemoveCheck CheckRemove(const std::string& version, const RemoveGuards& guards, const std::string& defaultEditor,
+                        const std::vector<std::string>& installed);
+
+enum class Channel { Latest, Lts };   ///< the update channel (see "the channel" below)
+
+/// The one status at the top of the Versions page (coordinator, 2026-11-30: one clear card with one main button).
+struct TopStatus {
+    enum Kind {
+        UpToDate,          ///< nothing newer on the followed channel
+        UpdateAvailable,   ///< `version` is newer: "Update now" (the launcher's own update, with its checks)
+        NeedsRepair,       ///< the editor or the player is not this version, or a program is missing: "Repair"
+        Checking,          ///< the version list is being read
+        Unknown,           ///< the list could not be read: `sentence` says why
+        DevBuild,          ///< a development build: nothing published to compare with
+    } kind = Checking;
+    std::string version;   ///< UpdateAvailable: the version
+    std::string label;     ///< the short status ("Up to date", "Update available: v2.906.0", "Needs a repair")
+    std::string sentence;  ///< one short sentence under it
+};
+/// `needsRepair`: the launcher found programs of another version or missing (Host::programsNote). `testHead`: TestBuildHead of the test builds'
+/// list ("" = none or test builds off). `skipped`: the version the person skipped is never offered here (the skipped line says it).
+TopStatus DescribeTop(const std::string& current, bool needsRepair, bool listReady, const Index& releases, Channel channel,
+                      const std::string& testHead, const std::string& skipped);
+/// What an available version's button does next to the running one: "Install beside" for every row (it is put next to this version, the
+/// running one stays), except the update the top card offers ("Update to vX", the launcher's own update). Never "Roll back": the launcher
+/// is never changed to an older version in place.
+std::string AvailableAction(const std::string& rowVersion, const TopStatus& top);
+
+/// Free disk space against what an install needs (plus kInstallMargin: the rule Install itself keeps, so the page never blocks an install that would work).
+struct SpaceCheck {
+    bool fits = true;
+    std::string text;   ///< "" when it fits; else the plain sentence
+};
+/// `freeKnown` false: the free space could not be read; never blocks (Install checks again).
+SpaceCheck CheckSpace(std::uint64_t needBytes, std::uint64_t freeBytes, bool freeKnown);
+/// "Installed versions use 3.0 GB (3 versions). 45.0 GB is free on this drive."
+std::string DiskSummaryText(std::uint64_t versionsBytes, std::size_t count, std::uint64_t freeBytes, bool freeKnown);
+/// The What's New lines of a release (the launcher's notes history: version label -> lines, newest first). Only that version's own notes:
+/// another version's are never shown under it. Empty when none are known.
+std::vector<std::string> ReleaseNotesFor(const std::string& version,
+                                         const std::vector<std::pair<std::string, std::vector<std::string>>>& history);
 
 // ---- keeping the current editor when the launcher updates -----------------------------------------------------------------
 
@@ -355,7 +476,6 @@ void DiscardKept(const fs::path& launcherDir, const std::string& version);
 
 // ---- the channel -----------------------------------------------------------------------------------------------------------
 
-enum class Channel { Latest, Lts };
 const char* ChannelName(Channel c);                  ///< "latest" / "lts" (what launcher.cfg stores)
 Channel ParseChannel(std::string_view text);         ///< anything but "lts" is Latest
 struct ChannelDecision {
@@ -433,13 +553,17 @@ bool MustCloseEditorFirst(bool editorRunning, const std::string& runningVersion,
 struct LauncherArgs {
     bool versions = false;     ///< --versions [<version>]: open the Versions page
     std::string version;       ///< the version to highlight (normalized), "" = none
+    bool verify = false;       ///< --verify-files [<version>]: also check that install's files (the editor's Help > Verify Files); implies versions
+    bool console = false;      ///< --console: start in console mode (launcher/ConsoleMode.hpp)
 };
 LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args);
 /// A second launcher cannot open a page in the first, so it leaves a note in this file and exits; the first one polls it.
 fs::path HandoffFile();
 bool WriteHandoff(const fs::path& file, const LauncherArgs& args, long long nowSeconds);
-/// Read and delete the note. Notes older than two minutes (a crash left them) are deleted and ignored.
+/// Read and delete the notes; true with the first "versions" one. Notes older than two minutes (a crash left them) are ignored.
 bool TakeHandoff(const fs::path& file, long long nowSeconds, LauncherArgs* out);
+/// A note taken with okaylink::TakeNotes that is a "versions" request, as LauncherArgs.
+bool HandoffFromNote(const okaylink::Note& n, LauncherArgs* out);
 
 // ---- words -----------------------------------------------------------------------------------------------------------------
 

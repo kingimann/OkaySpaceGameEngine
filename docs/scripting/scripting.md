@@ -6,6 +6,9 @@
 >
 > **Last checked:** 2026-11-29 (the "Standalone OkayScript" section against `okayscript/` and `tests/CMakeLists.txt`; the language guide text was not re-checked).
 
+> Other script languages, each on our own interpreter: real C# (`.cs`, a MonoBehaviour class) in
+> [csharp.md](csharp.md), Lua in [lua.md](lua.md), JavaScript in [javascript.md](javascript.md).
+
 ## Contents
 
 - [OkayScript](#okayscript-1) (was `docs/scripting.md`)
@@ -1779,6 +1782,11 @@ function on_trigger()   { /* entered a trigger volume */ }
   clamped to 0..255. Errors on stderr as `file:line: message`. The CLI turns the loop limit off; the recursion limit
   (200 calls deep) stays. Text is capped at 64 Mi characters (`s + s` in a loop is a runtime error, not a crash), and
   blocks, lambdas and namespaces nest at most 200 deep (a parse error).
+- **Bytecode files (VM1, VM2):** `okayscript --compile file.okay [-o file.okbc]` saves the compiled program;
+  `okayscript file.okbc` runs it (checked by the verifier first; errors name the source it came from);
+  `--verify` and `--disasm` show what a file holds; `--max-instructions N`, `--max-memory N[K|M|G]` and `--max-depth N`
+  stop a runaway script with a plain error. Exit 2 also for a bytecode file that can't be read. Shipped as
+  `Tools\okayscript.exe`. Format, instruction set, verifier and limits: [okayscript_bytecode.md](okayscript_bytecode.md).
 - **Builtins:** the maths and conversion builtins (`CoreBuiltins.hpp`) are one set the engine and the CLI both
   register, with the engine's rules (`len(x, y)` is a 2D vector's length; `sqrt(-4)` is nan; `num("12abc")` is 12).
   The CLI adds only input and output: print, println, write, input, exit.

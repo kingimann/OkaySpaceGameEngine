@@ -43,6 +43,16 @@ int g_fields = 0, g_values = 0;
         CHECK(same_);                                                   \
     } while (0)
 
+// A member that is deliberately NOT in the project files (a secret, kept per user: editor/BuildSecrets.hpp): changed by the
+// test, and it must read back as the default (test_saved_secrets checks where it is kept instead).
+#define COVERED_NOT_SAVED(a, b, d, field)                               \
+    do {                                                                \
+        g_covered.insert(#field);                                       \
+        ++g_fields;                                                     \
+        CHECK(!Same((a).field, (d).field));                             \
+        CHECK(Same((b).field, (d).field));                              \
+    } while (0)
+
 // The member names a struct declares, read from the header text (so the test cannot fall behind it).
 std::set<std::string> DeclaredFields(const std::string& src, const std::string& structName) {
     std::set<std::string> out;
@@ -161,7 +171,7 @@ int main() {
         if (g_covered != DeclaredFields(header, "ProjectSettings")) {
             for (const auto& f : DeclaredFields(header, "ProjectSettings")) if (!g_covered.count(f)) std::cerr << "    ProjectSettings." << f << " has no line in this test\n";
         }
-        CHECK(sizeof(ProjectSettings) == 544);   // 508 bytes of fixed fields, padded to 512, + std::string modules (32, libstdc++). A new field changes this: add it to the writer, the reader and this test
+        CHECK(sizeof(ProjectSettings) == 544 + sizeof(okay::mobile::Settings));   // 508 bytes of fixed fields, padded to 512, + std::string modules (32, libstdc++), + the Mobile settings (round-tripped in tests/test_mobile.cpp). A new field changes this: add it to the writer, the reader and this test
 
         // The lists came back too.
         CHECK(Tags::Custom().size() == tagsBefore && Tags::Contains("Boss") && Tags::Contains("Pickup Spot"));
@@ -247,9 +257,11 @@ int main() {
         Put(a.defaultLanguage, "de"); Put(a.logLevel, "warn"); a.logToFile = true; Put(a.envVars, "A=1;B=two words");
         Put(a.description, "A = tricky | description"); a.allowBuildCommands = true;
         Put(a.preBuildCommand, "echo pre = 1"); Put(a.postBuildCommand, "echo post | cat");
-        a.renderer = 2; a.particleCap = 150; a.gamepadDeadzone = 0.3f; a.sampleRate = 48000; Put(a.excludeList, "Assets/a b.png;Assets/Old/");
+        a.renderer = 2; a.particleCap = 150; a.gamepadDeadzone = 0.3f; a.sampleRate = 48000; a.autoQuality = false; Put(a.excludeList, "Assets/a b.png;Assets/Old/");
         Put(a.liveUrl, "https://cdn.example/live=1|x"); Put(a.liveGame, "acme.game-1");
         Put(a.liveKeys, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); a.liveApply = 3; a.liveCheckMinutes = 45;
+        Put(a.androidPermissions, "VIBRATE;INTERNET"); a.androidArm64 = false; a.androidX86_64 = true;
+        Put(a.androidSdk, "D:/Android/sdk"); Put(a.androidDevice, "emulator-5554");
 
         const std::string text = WriteBuildProfiles({pa});
         const std::vector<BuildProfile> back = ParseBuildProfiles(text);
@@ -273,20 +285,22 @@ int main() {
             COVER(a, b, d, layout); COVER(a, b, d, stripAssets); COVER(a, b, d, compress); COVER(a, b, d, buildNumber);
             COVER(a, b, d, autoBuildNumber); COVER(a, b, d, archiveName);
             COVER(a, b, d, srvTarget); COVER(a, b, d, srvName); COVER(a, b, d, srvPort); COVER(a, b, d, srvMaxPlayers);
-            COVER(a, b, d, srvTick); COVER(a, b, d, srvPassword); COVER(a, b, d, srvAuth); COVER(a, b, d, srvAdvertise);
+            COVER(a, b, d, srvTick); COVERED_NOT_SAVED(a, b, d, srvPassword); COVER(a, b, d, srvAuth); COVER(a, b, d, srvAdvertise);
             COVER(a, b, d, srvPublicAddr); COVER(a, b, d, srvRegion); COVER(a, b, d, srvMaxSpeed); COVER(a, b, d, srvRateLimit);
             COVER(a, b, d, srvKickAfter);
             COVER(a, b, d, timeScale); COVER(a, b, d, maxFixedSteps); COVER(a, b, d, musicVolume); COVER(a, b, d, sfxVolume);
             COVER(a, b, d, defaultLanguage); COVER(a, b, d, logLevel); COVER(a, b, d, logToFile); COVER(a, b, d, envVars);
             COVER(a, b, d, description); COVER(a, b, d, allowBuildCommands); COVER(a, b, d, preBuildCommand); COVER(a, b, d, postBuildCommand);
-            COVER(a, b, d, renderer); COVER(a, b, d, particleCap); COVER(a, b, d, gamepadDeadzone); COVER(a, b, d, sampleRate); COVER(a, b, d, excludeList);
+            COVER(a, b, d, renderer); COVER(a, b, d, particleCap); COVER(a, b, d, gamepadDeadzone); COVER(a, b, d, sampleRate); COVER(a, b, d, autoQuality); COVER(a, b, d, excludeList);
             COVER(a, b, d, liveUrl); COVER(a, b, d, liveGame); COVER(a, b, d, liveKeys); COVER(a, b, d, liveApply); COVER(a, b, d, liveCheckMinutes);
-            g_values += 90 - 1 + 3 + 4;   // scenes count as three entries, plus the profile's own four fields
+            COVER(a, b, d, androidPermissions); COVER(a, b, d, androidArm64); COVER(a, b, d, androidX86_64);
+            COVER(a, b, d, androidSdk); COVER(a, b, d, androidDevice);
+            g_values += 96 - 1 + 3 + 4;   // scenes count as three entries, plus the profile's own four fields
             const std::set<std::string> declared = DeclaredFields(header, "BuildSettings");
             CHECK(g_covered == declared);
             for (const auto& f : declared) if (!g_covered.count(f)) std::cerr << "    BuildSettings." << f << " has no line in this test\n";
             for (const auto& f : g_covered) if (!declared.count(f)) std::cerr << "    " << f << " is not a BuildSettings member\n";
-            CHECK(declared.size() == 90);
+            CHECK(declared.size() == 96);
             CHECK(WriteBuildProfiles(back) == text);                      // stable
         }
         {   // the profile's own members

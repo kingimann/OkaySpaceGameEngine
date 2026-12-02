@@ -4,6 +4,8 @@
 #include "token.hpp"
 
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <deque>
 #include <initializer_list>
 #include <limits>
@@ -370,6 +372,13 @@ public:
         // has none of GCC's extensions.
         for (const char* name : {"__x86_64__", "__x86_64", "__linux__", "__linux", "__LP64__", "__ELF__"})
             define(name, 1);
+        // The byte order, in the common spelling code tests with #if __BYTE_ORDER__ ==
+        // __ORDER_LITTLE_ENDIAN__ (x86-64 is little-endian; the three orders are told apart by the
+        // digits of 1234 as they lie in memory).
+        define("__ORDER_LITTLE_ENDIAN__", 1234);
+        define("__ORDER_BIG_ENDIAN__", 4321);
+        define("__ORDER_PDP_ENDIAN__", 3412);
+        define("__BYTE_ORDER__", 1234);
     }
     void define(const char* name, unsigned long value) {
         Macro m;
@@ -381,6 +390,21 @@ public:
         m.body.push_back(t);
         macros_[name] = std::move(m);
     }
+
+    // -D name=value: the value's tokens, read as a #define's replacement list (C 6.10.3).
+    void defineText(const std::string& name, const std::string& value) {
+        Macro m;
+        m.name = name;
+        m.file = "<command line>";
+        Lexer lx("<command line>", value, diags_);
+        for (;;) {
+            Token t = lx.next();
+            if (t.kind == Tok::End || t.kind == Tok::Newline) break;
+            m.body.push_back(std::move(t));
+        }
+        macros_[name] = std::move(m);
+    }
+    void undefine(const std::string& name) { macros_.erase(name); }
 
     std::vector<Token> run(const std::string& path) {
         auto ends = [&](const char* sfx) {
@@ -446,10 +470,11 @@ private:
     int nest_ = 0;
     Token directiveAt_;
 
+    std::time_t stamp_ = 0;  // when __DATE__ or __TIME__ was first read
     bool active() const { return conds_.empty() || conds_.back().active; }
 
     bool isDefinedName(const std::string& name) const {
-        if (name == "__LINE__" || name == "__FILE__") return true;
+        if (name == "__LINE__" || name == "__FILE__" || name == "__DATE__" || name == "__TIME__") return true;
         return macros_.find(name) != macros_.end();
     }
 
@@ -944,6 +969,27 @@ private:
 
     Token expandSpecial(const Token& t) {
         if (t.text == "__LINE__") return makeNum(static_cast<std::uint64_t>(t.line), t);
+        if (t.text == "__DATE__" || t.text == "__TIME__") {
+            // The date and time of translation (C 6.10.8.1): "Mmm dd yyyy" (the day padded with a
+            // space) and "hh:mm:ss", in UTC, the same for the whole file.
+            static const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            if (stamp_ == 0) stamp_ = std::time(nullptr);
+            std::tm parts{};
+            gmtime_r(&stamp_, &parts);
+            char buf[32];
+            if (t.text == "__DATE__")
+                std::snprintf(buf, sizeof buf, "%s %2d %04d", kMonths[parts.tm_mon % 12], parts.tm_mday, parts.tm_year + 1900);
+            else
+                std::snprintf(buf, sizeof buf, "%02d:%02d:%02d", parts.tm_hour, parts.tm_min, parts.tm_sec);
+            Token n = t;
+            n.kind = Tok::StringLit;
+            n.text = std::string("\"") + buf + "\"";
+            n.decoded = buf;
+            n.rawInside = buf;
+            n.fromExpansion = true;
+            return n;
+        }
         std::string body;
         for (char c : t.file.str()) {
             if (c == '\\' || c == '"') body.push_back('\\');
@@ -965,7 +1011,8 @@ private:
             }
             if (!t.isName()) return t;
             if (hidden(t, t.text)) return t;
-            if (t.text == "__LINE__" || t.text == "__FILE__") return expandSpecial(t);
+            if (t.text == "__LINE__" || t.text == "__FILE__" || t.text == "__DATE__" || t.text == "__TIME__")
+                return expandSpecial(t);
             auto it = macros_.find(t.text);
             if (it == macros_.end()) return t;
             const Macro& m = it->second;
@@ -1302,9 +1349,28 @@ private:
 
 }  // namespace
 
+namespace {
+std::vector<std::pair<std::string, std::string>>& cmdDefines() {
+    static std::vector<std::pair<std::string, std::string>> d;
+    return d;
+}
+std::vector<std::string>& cmdUndefines() {
+    static std::vector<std::string> u;
+    return u;
+}
+}  // namespace
+
+void setCommandLineMacros(const std::vector<std::pair<std::string, std::string>>& defines,
+                          const std::vector<std::string>& undefines) {
+    cmdDefines() = defines;
+    cmdUndefines() = undefines;
+}
+
 std::vector<Token> preprocessTokens(FileStore& files, const std::string& path,
                                     const std::vector<std::string>& includePaths, Diagnostics& diags) {
     Preprocessor pp(files, diags, includePaths);
+    for (const auto& d : cmdDefines()) pp.defineText(d.first, d.second);
+    for (const auto& u : cmdUndefines()) pp.undefine(u);
     return pp.run(path);
 }
 

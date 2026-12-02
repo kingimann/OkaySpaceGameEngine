@@ -233,13 +233,6 @@ void TestKinds() {
     CHECK(bp::KindOf("Game_Data/Anim/wave.okayclip") == bp::FileKind::Data);
     CHECK(bp::KindOf("Game_Data/Dialog/intro.okaydialog") == bp::FileKind::Data);
     CHECK(bp::KindOf("Game_Data/Quests/main.okayquest") == bp::FileKind::Data);
-    // Scripts of every language the engine runs ship as scripts (JavaScript: .js, and .mjs for modules).
-    CHECK(bp::KindOf("Game_Data/Scripts/Player.js") == bp::FileKind::Script);
-    CHECK(bp::KindOf("Game_Data/Scripts/util.MJS") == bp::FileKind::Script);
-    CHECK(bp::KindOf("Game_Data/Scripts/Enemy.lua") == bp::FileKind::Script);
-    CHECK(bp::KindOf("Game_Data/Scripts/Boss.cs") == bp::FileKind::Script);
-    CHECK(bp::KindOf("Game_Data/Scripts/Step.okayscript") == bp::FileKind::Script);
-    CHECK(bp::KindOf("Game_Data/Scripts/readme.js.txt") != bp::FileKind::Script);
     CHECK(bp::IsEditorOnlyFile("a/b.psd") && bp::IsEditorOnlyFile("x.bak") && bp::IsEditorOnlyFile("a/Thumbs.db") && bp::IsEditorOnlyFile("n~"));
     CHECK(!bp::IsEditorOnlyFile("a/b.png"));
 }

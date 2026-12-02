@@ -31,6 +31,7 @@ void usage(std::ostream& out) {
         << "okay-cc --asm [file]\n"
         << "okay-cc --elf outfile [file]\n"
         << "okay-cc --obj outfile [file]\n"
+        << "  -I dir adds an include folder; -D name[=value] and -U name define and undefine a macro\n"
         << "  --lex tokens, --pp preprocessor, --ast tree, --check types,\n"
         << "  --ir three-address code, --asm System V x86-64 assembly,\n"
         << "  --elf a static executable, --obj a relocatable object.\n"
@@ -51,6 +52,8 @@ int main(int argc, char** argv) {
     std::string elfOut;
     std::string path;
     std::vector<std::string> includes;
+    std::vector<std::pair<std::string, std::string>> defines;
+    std::vector<std::string> undefines;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--lex") {
@@ -89,6 +92,23 @@ int main(int argc, char** argv) {
             includes.push_back(argv[++i]);
         } else if (a.size() > 2 && a[0] == '-' && a[1] == 'I') {
             includes.push_back(a.substr(2));
+        } else if (a == "-D" || a == "-U" || (a.size() > 2 && a[0] == '-' && (a[1] == 'D' || a[1] == 'U'))) {
+            // -D name, -D name=value, -U name (also written -Dname=value, -Uname)
+            std::string text = a.size() > 2 ? a.substr(2) : "";
+            if (text.empty()) {
+                if (i + 1 >= argc) {
+                    std::cerr << a << " needs a macro name\n";
+                    return 2;
+                }
+                text = argv[++i];
+            }
+            if (a[1] == 'U') {
+                undefines.push_back(text);
+            } else {
+                std::size_t eq = text.find('=');
+                if (eq == std::string::npos) defines.emplace_back(text, "1");
+                else defines.emplace_back(text.substr(0, eq), text.substr(eq + 1));
+            }
         } else if (a == "-h" || a == "--help") {
             usage(std::cout);
             return 0;
@@ -100,6 +120,7 @@ int main(int argc, char** argv) {
             path = a;
         }
     }
+    okaycc::setCommandLineMacros(defines, undefines);
     int modes = static_cast<int>(lex) + static_cast<int>(pp) + static_cast<int>(ast) + static_cast<int>(check) +
                 static_cast<int>(ir) + static_cast<int>(asmm) + static_cast<int>(elf) + static_cast<int>(obj);
     if (modes != 1) {

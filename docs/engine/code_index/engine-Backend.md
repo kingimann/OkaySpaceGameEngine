@@ -2,7 +2,7 @@
 
 # Code index: engine-Backend
 
-Back to the [code index](../code_index.md). 8 headers, 39 names.
+Back to the [code index](../code_index.md). 10 headers, 80 names.
 
 ## `engine/include/okay/Backend/Auth.hpp`
 
@@ -11,13 +11,48 @@ Back to the [code index](../code_index.md). 8 headers, 39 names.
 - `TokenClaim` function, line 41: A claim from a JSON web token's payload ("sub", "exp", ...), read without checking the signature: the programs only
 - `Auth` class, line 62: The Auth calls. Tokens are passed in: the provider keeps no session of its own (AccountService owns it, because the
 
+## `engine/include/okay/Backend/Aws.hpp`
+
+- `Credentials` struct, line 55: An access key pair (and a session token for temporary keys). Only ever from the environment of a tool or a CI job
+- `HmacName` function, line 71: Which HMAC-SHA256 signs ("libsodium" in every release; "okay::crypto" where libsodium is not built).
+- `Hmac` function, line 79
+- `Hex` function, line 93
+- `Sha256Hex` function, line 96: Lowercase hex SHA-256 of 's' (the "hashed payload" and the hash of the canonical request).
+- `Sha256FileHex` function, line 102: Lowercase hex SHA-256 of a file's bytes, read in pieces; "" when it cannot be read.
+- `EmptyHash` function, line 118: The hash of an empty body (the documented value e3b0c442...b855).
+- `UriEncode` function, line 122: AWS's UriEncode: every byte but A-Z a-z 0-9 - . _ ~ as %XX with capital hex digits; "/" kept unless 'encodeSlash'
+- `PercentDecode` function, line 135: Undo %XX (a "%" not followed by two hex digits stays as written). "+" is left as it is (it is not a space in a path).
+- `AmzDate` function, line 149: "20130524T000000Z" for unix seconds (UTC). Counted by hand (the Gregorian leap rule), so it is the same on every platform
+- `Url` struct, line 166: The parts of an http(s) address: "https://host:port/path?query" -> scheme, host header value ("host:port" when a port is
+- `SplitUrl` function, line 169
+- `CanonicalQuery` function, line 186: The canonical query string: every parameter's name and value URI-encoded (after undoing any encoding they already had),
+- `SignedHeaderValue` function, line 207: A header value as signed: spaces around it trimmed (okay::str::Trim), runs of spaces inside made one.
+- `Scope` function, line 244: "<date>/<region>/<service>/aws4_request".
+- `StringToSign` function, line 257: "AWS4-HMAC-SHA256\n<amz date>\n<scope>\n<hex SHA-256 of the canonical request>".
+- `S3Config` struct, line 331: Where the files are on AWS (config/backend.json "aws"; public values only, never a key).
+- `PresignAsk` struct, line 372: What a program asks the server for when it holds no key: a presigned URL for one request.
+- `Signer` class, line 382: How S3 requests get signed. Keys: tools and CI, from the environment. Presign: the programs, which ask a server function
+- `FunctionPresigner` function, line 427: A presigner that asks a server function: POST {"method","bucket","path","query","contentType"} to 'invoke' (a Functions
+- `ListEntry` struct, line 485: One entry of a listing, as S3 gives it.
+- `Storage` class, line 494: The Storage calls on S3. Answers have the Supabase provider's shapes (an upload's {"Key":...}, a listing's JSON array with
+
 ## `engine/include/okay/Backend/Backend.hpp`
 
-- `ProviderKind` enum, line 37: Which provider serves the programs.
-- `ProviderKindName` function, line 39
-- `ParseProviderKind` function, line 49: "supabase", "local" or "auto" in any letter case, spaces and line ends around it ignored. Anything else is Auto, so a
-- `Config` struct, line 61: The backend configuration in force, and where the choice came from ("OKAY_BACKEND", "backend.json" or "default").
-- `LoadConfig` function, line 68: Read the configuration: 'envValue' (the OKAY_BACKEND variable, null when unset) wins; then "provider" in
+- `ProviderKind` enum, line 46: Which provider serves the programs.
+- `ProviderKindName` function, line 48
+- `ParseProviderKind` function, line 58: "supabase", "local" or "auto" in any letter case, spaces and line ends around it ignored. Anything else is Auto, so a
+- `Config` struct, line 66: The backend configuration in force, and where the choice came from ("OKAY_BACKEND", "backend.json" or "default").
+- `LoadConfig` function, line 73: Read the configuration: 'envValue' (the OKAY_BACKEND variable, null when unset) wins; then "provider" in
+- `ServiceMode` enum, line 103: Where one service is served from. Both: the migration mode (writes go to both, reads try AWS first and fall back to Supabase).
+- `ServiceModeName` function, line 105
+- `ParseServiceMode` function, line 114: "supabase", "aws" or "both" in any letter case (spaces around ignored); false for anything else, which leaves the service
+- `Services` struct, line 123: The four services' switches and the public AWS addresses (config/backend.json; never a key).
+- `ApplyServicesJson` function, line 175: Apply the JSON text of a backend.json ({"storage":"both", ..., "aws":{"region":..., "publicBucket":..., "cdn":...}}) over
+- `ApplyServicesText` function, line 193: Apply the built-in text CMake makes from config/backend.json ("storage=both;region=us-east-1;publicBucket=...;cdn=...").
+- `BuiltInServices` function, line 210: The built-in services text (config/backend.json at configure time), "" when the build has none.
+- `LoadServices` function, line 246: LoadServices with the built-in text and the real environment.
+- `MirrorReport` struct, line 251: What happened to the second copy of a write in "both" mode (shared by copies of one StorageSwitch).
+- `StorageSwitch` class, line 265: Storage that follows the storage switch. "supabase" and "aws" send every call to that one provider. "both" is the safe
 
 ## `engine/include/okay/Backend/Database.hpp`
 
@@ -33,11 +68,19 @@ Back to the [code index](../code_index.md). 8 headers, 39 names.
 - `FunctionCall` struct, line 20: A call to make: the function's name and its JSON body. The request-building code (AccountData, AntiCheatBackend) returns
 - `Functions` class, line 26: The Functions calls every provider answers. A function the server does not have answers 404.
 
+## `engine/include/okay/Backend/Migrate.hpp`
+
+- `Object` struct, line 31: One object found in a listing.
+- `Options` struct, line 78
+- `Report` struct, line 85
+- `ReadJournal` function, line 92: The objects the journal says were copied and checked ("<bucket>/<path>").
+- `CopyStorage` function, line 104: Copy every object of 'opt.buckets' from 'from' to 'to' (see the file comment). 'say' gets one line per object and step.
+
 ## `engine/include/okay/Backend/Storage.hpp`
 
-- `UploadOptions` struct, line 24: How an upload is stored.
-- `ListOptions` struct, line 30: One page of a listing: the objects and folders directly under 'prefix' (a folder path ending in "/", or ""), sorted.
-- `Storage` class, line 39: The Storage calls every provider answers.
+- `UploadOptions` struct, line 25: How an upload is stored.
+- `ListOptions` struct, line 31: One page of a listing: the objects and folders directly under 'prefix' (a folder path ending in "/", or ""), sorted.
+- `Storage` class, line 40: The Storage calls every provider answers.
 
 ## `engine/include/okay/Backend/Supabase.hpp`
 
@@ -46,23 +89,27 @@ Back to the [code index](../code_index.md). 8 headers, 39 names.
 - `DirectSend` struct, line 220: The Database calls on Supabase (PostgREST): a table request goes to "/rest/v1/<table>?<query>", a function to
 - `Database` class, line 233
 - `Storage` class, line 263: The Storage calls on Supabase: an object at "/storage/v1/object/<bucket>/<path>", its public read under
-- `Functions` class, line 332: The Functions calls on Supabase: POST "/functions/v1/<name>" with the JSON body. AccountService passes its ApiTimed (the
+- `Functions` class, line 335: The Functions calls on Supabase: POST "/functions/v1/<name>" with the JSON body. AccountService passes its ApiTimed (the
 
 ## `engine/include/okay/Backend/SupabaseRoutes.hpp`
 
-- `StorageObjectRoot` function, line 19: The start every Storage object route shares ("/storage/v1/object/"). Also how the launcher recognises a link to a stored
-- `StorageObject` function, line 21: One object, for an upload or a single removal: "/storage/v1/object/<bucket>/<path>".
-- `StorageBucket` function, line 25: The bucket itself, for removing several objects in one request: "/storage/v1/object/<bucket>".
-- `StoragePublic` function, line 27: A public read: "/storage/v1/object/public/<bucket>/<path>" (with 'path' "", the bucket's public folder, ending in "/").
-- `StorageList` function, line 31: A listing: "/storage/v1/object/list/<bucket>".
-- `Function` function, line 33: An Edge Function: "/functions/v1/<name>".
+- `StorageObjectRoot` function, line 21: The start every Storage object route shares ("/storage/v1/object/"). Also how the launcher recognises a link to a stored
+- `StorageObject` function, line 23: One object, for an upload or a single removal: "/storage/v1/object/<bucket>/<path>".
+- `StorageBucket` function, line 27: The bucket itself, for removing several objects in one request: "/storage/v1/object/<bucket>".
+- `StoragePublic` function, line 29: A public read: "/storage/v1/object/public/<bucket>/<path>" (with 'path' "", the bucket's public folder, ending in "/").
+- `StorageAuthenticated` function, line 34: A signed-in read of an object in a PRIVATE bucket (the storage rules decide who may): "/storage/v1/object/authenticated
+- `IsServerPublicObjectUrl` function, line 40: Is 'url' a public object in 'bucket' on our own server 'serverUrl' ("<serverUrl>/storage/v1/object/public/<bucket>/<path>",
+- `StorageList` function, line 50: A listing: "/storage/v1/object/list/<bucket>".
+- `Function` function, line 52: An Edge Function: "/functions/v1/<name>".
+- `Gateway` function, line 55: OkayGateway, our own API gateway function (docs/online/okay_gateway.md): "/functions/v1/okay-gateway/v1/<route>",
+- `GatewayMissing` function, line 58: A 404 from Supabase itself (the gateway is not deployed on this server yet), not from the gateway: every answer the
 
 ## `engine/include/okay/Backend/Transport.hpp`
 
-- `Request` struct, line 23: One request as it goes on the wire: the method, the full address, the header lines in the order they are sent
-- `Response` struct, line 35: The answer. 'ok' is a 2xx status; 'reached' is false when no HTTP answer came (offline, DNS, TLS, timeout), and then
-- `FromHttp` function, line 45: The seam's answer as a Response: any status is an answer; no answer keeps the reason ("no answer" when it gave none).
-- `Transport` class, line 60: Where requests go. Send never sends a request twice by itself.
-- `HttpTransport` class, line 67: The network, through okay::http::Send. A body file is sent as the body when one is given.
-- `HookTransport` class, line 77: A test function (method, url, header lines, body) answers instead of the network while one is set; with none, the
-- `RecordingTransport` class, line 100: Tests: every request is kept in 'sent' (in order) and answered by 'answer' (no answer when it is empty). Nothing
+- `Request` struct, line 25: One request as it goes on the wire: the method, the full address, the header lines in the order they are sent
+- `Response` struct, line 37: The answer. 'ok' is a 2xx status; 'reached' is false when no HTTP answer came (offline, DNS, TLS, timeout), and then
+- `FromHttp` function, line 47: The seam's answer as a Response: any status is an answer; no answer keeps the reason ("no answer" when it gave none).
+- `Transport` class, line 62: Where requests go. Send never sends a request twice by itself.
+- `HttpTransport` class, line 69: The network, through okay::http::Send. A body file is sent as the body when one is given.
+- `HookTransport` class, line 81: A function (method, url, header lines, body) answers instead of the network while one is set; with none, the network.
+- `RecordingTransport` class, line 112: Tests: every request is kept in 'sent' (in order) and answered by 'answer' (no answer when it is empty). Nothing

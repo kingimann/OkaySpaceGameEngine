@@ -8,6 +8,11 @@ static int EarlyLambda() {
 }
 #include "inline_shared.hpp"
 
+int Declared::count = 10;
+int Declared::table[4] = {1, 2, 3, 4};
+std::string Declared::label = "declared";
+const char* const Declared::kName = "decl";
+
 namespace part {
 int AddFromPart(const char* name) {
     Registry::Names().push_back(name);
@@ -26,6 +31,21 @@ int InlineVarsFromPart() {
 std::string GreetingFromPart() {
     Greeting() += "!";
     return Greeting();
+}
+// Round 41: the out-of-class inline static members are the main file's objects.
+int LogLikeFromPart() {
+    LogLike::level += 4;
+    LogLike::tag += "-part";
+    return LogLike::level;
+}
+// Round 42: the one definition of Declared's members; PerType<int>'s members and MakeBox are the main file's too.
+int DeclaredFromPart() {
+    Declared::count += 5;
+    Declared::table[3] = 44;
+    Declared::label += "-part";
+    PerType<int>::seen += 1;
+    PerType<int>::zero += 2;
+    return Declared::count + MakeBox(4).v;
 }
 // Round 38: the startup values were made once, by whichever file started first.
 int StartupFromPart() {

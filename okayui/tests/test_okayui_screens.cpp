@@ -6,7 +6,9 @@
 #include "OkayUIScreens.hpp"
 #include "ConsoleScriptLink.hpp"
 
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -36,12 +38,11 @@ struct NewsRig {
     float H;
     Sim sim;
     S::WhatsNewModel model = News();
-    S::WhatsNewState state;
     S::WhatsNewResult res;
     explicit NewsRig(float h = 560) : H(h), sim(760, h) { Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false; }
     ~NewsRig() { UI::UseLauncherLook(false); }
     // inset like the launcher page, whose own window has padding
-    void Frame() { sim.Frame([&] { res = S::DrawWhatsNew(model, state, 16, 12, 760 - 32, H - 24); }); }
+    void Frame() { sim.Frame([&] { res = S::DrawWhatsNew(model, 16, 12, 760 - 32, H - 24); }); }
     void Frames(int n) { for (int i = 0; i < n; ++i) Frame(); }
     // Click the centre of a rectangle; the result of the frame the click is released in is returned.
     S::WhatsNewResult Click(const UI::Rect& r) {
@@ -50,7 +51,39 @@ struct NewsRig {
     }
 };
 
+// OKAY_SHOT_DIR=<folder> and OKAY_SHOT_NOTES=<a NOTES-DEV.txt>: draw What's New with those notes as the newest test build's (read
+// the way the launcher's FetchNotesLines reads them: blank lines skipped, leading "- " dropped, at most 60 lines) and with the same
+// lines as a release card, and save whatsnew_test_build.png and whatsnew_release.png there. Pictures for a person, never goldens.
+static int NotesShotRun(const std::string& out, const char* notesPath) {
+    std::vector<std::string> notes;
+    std::ifstream f(notesPath ? notesPath : "");
+    for (std::string ln; notes.size() < 60 && std::getline(f, ln);) {
+        while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.pop_back();
+        const std::size_t a = ln.find_first_not_of(" \t-*");
+        if (a != std::string::npos) notes.push_back(ln.substr(a));
+    }
+    const float W = 760, H = 1700;   // (NewsRig's width)
+    NewsRig r(H);
+    r.model.showSections = true; r.model.section = 1; r.model.testView = S::WhatsNewModel::TestView::List;
+    r.model.currentVersion = "2.904.0.700";
+    r.model.testBuilds = {{"v2.904.0.700", "2026-12-01", "main", notes.size() > 1 ? notes[1] : "", true}};
+    r.model.testNotes = notes;
+    auto frame = [&] { r.sim.Frame([&] { r.res = S::DrawWhatsNew(r.model, 16, 12, W - 32, H - 24); }); };
+    for (int i = 0; i < 4; ++i) frame();
+    bool ok = WritePng(out + "/whatsnew_test_build.png", r.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2]));
+    const int testHeadings = r.res.headingsDrawn;
+    r.model.section = 0;
+    std::vector<std::string> rel;
+    for (std::size_t i = 3; i < notes.size(); ++i) rel.push_back(notes[i]);   // the change lines only (no title, note or built-on line)
+    r.model.releases = {{"v2.905.0", rel}, {"v2.904.0", {"Older release note."}}};
+    for (int i = 0; i < 4; ++i) frame();
+    ok = WritePng(out + "/whatsnew_release.png", r.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2])) && ok;
+    std::printf("shots %s in %s (%d notes, %d headings on the test build card)\n", ok ? "written" : "NOT written", out.c_str(), (int)notes.size(), testHeadings);
+    return ok ? 0 : 1;
+}
+
 int main() {
+    if (const char* shots = std::getenv("OKAY_SHOT_DIR"); shots && *shots) return NotesShotRun(shots, std::getenv("OKAY_SHOT_NOTES"));
     RUN_SUITE("okayui screens");
     {   // library additions the screens rely on: a bare window, scroll accessors, a header that starts open
         Reset();
@@ -97,6 +130,22 @@ int main() {
             CHECK(verts("##hidden", combo) < verts("Name", combo));
             CHECK(verts("##hidden", combo) == verts("", combo));
         }
+    }
+    {   // What's New: notes grouped New / Improved / Fixed (scripts/fast_release.py grouped_lines) draw their headings as headings
+        CHECK(S::NotesHeading("New:") == "New" && S::NotesHeading("Improved:") == "Improved" && S::NotesHeading("Fixed:") == "Fixed");
+        CHECK(S::NotesHeading("A dark theme").empty() && S::NotesHeading(":").empty() && S::NotesHeading("").empty());
+        CHECK(S::NotesHeading("Launcher: a long note that happens to end with a colon:").empty());
+        NewsRig g;
+        g.Frames(2);
+        CHECK(g.res.headingsDrawn == 0);   // old notes have no headings: every line is a bullet, as before
+        g.model.releases[0].notes = {"New:", "A dark theme", "Fixed:", "Crash on start"};
+        g.Frames(2);
+        CHECK(g.res.headingsDrawn == 2);
+        g.model.showSections = true; g.model.section = 1; g.model.testView = S::WhatsNewModel::TestView::List;
+        g.model.testBuilds = {{"v2.904.0.3", "2026-12-01", "main", "main: x", false}};
+        g.model.testNotes = {"Test build of main (abc1234)", "Built on release 2.904.0.", "Improved:", "Saves are faster", "And 3 more changes."};
+        g.Frames(2);
+        CHECK(g.res.headingsDrawn == 1);
     }
     {   // What's New: the idle page; each state offers the right button and it does what the ImGui page does
         NewsRig r;
@@ -157,80 +206,15 @@ int main() {
             CHECK(r.Click(r.res.updateButton).checkForUpdates);
         }
     }
-    {   // earlier releases: folded to start with (one line each), a click opens one (more shapes), a click again folds it
+    {   // earlier releases: the first starts open, a click folds it (fewer shapes), a click again opens it
         NewsRig r(900);
         r.Frames(3);
-        const int folded = UI::GetDrawData().vertexCount;
-        CHECK(r.res.openedVersions.size() == 1 && r.res.openedVersions[0] == "v2.860.0");   // only the newest shows its notes
-        r.Click(r.res.firstEarlierHeader);
         const int open = UI::GetDrawData().vertexCount;
-        CHECK(open > folded);
-        CHECK(r.res.openedVersions.size() == 2 && r.res.openedVersions[1] == "v2.859.0");
         r.Click(r.res.firstEarlierHeader);
-        CHECK(UI::GetDrawData().vertexCount == folded);
-    }
-    {   // the New badge: a release not opened yet carries one (the picture differs from the same page without it)
-        NewsRig a, b;
-        b.model.releases[0].isNew = true;
-        a.Frames(3); b.Frames(3);
-        CHECK(UI::DroppedGeometry() == 0);
-        const Bitmap pa = a.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2]);
-        const Bitmap pb = b.sim.Draw(kHostBg[0], kHostBg[1], kHostBg[2]);
-        CHECK(pa.rgba != pb.rgba);
-    }
-    {   // a date shows under the version; the page keeps the full text of every bullet (nothing is dropped from a long list)
-        NewsRig r(900);
-        r.model.releases[0].date = "2026-11-24";
-        r.model.releases[0].notes.clear();
-        for (int i = 0; i < 40; ++i) r.model.releases[0].notes.push_back("Note number " + std::to_string(i));
-        r.Frames(3);
-        CHECK(r.res.bulletsShown == 40);
-        CHECK(UI::DroppedGeometry() == 0);
-    }
-    {   // the search: typing narrows the page to the releases and bullets that match, opens them, and clearing it brings everything back
-        NewsRig r(900);
-        r.Frames(3);
-        CHECK(r.res.searchField.w > 0 && r.res.releasesListed == 3);
-        r.sim.Move(CenterX(r.res.searchField), CenterY(r.res.searchField)); r.Frame(); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frame();
-        r.sim.Type("delete"); r.Frames(3);
-        CHECK(std::strcmp(r.state.search, "delete") == 0);
-        CHECK(r.res.releasesListed == 1 && r.res.bulletsShown == 1);   // "Account: delete my account", in v2.859.0, opened for the search
-        CHECK(r.res.openedVersions.size() == 1 && r.res.openedVersions[0] == "v2.859.0");
-        r.state.search[0] = '\0'; r.Frames(3);
-        CHECK(r.res.releasesListed == 3);
-        CHECK(r.res.openedVersions.size() == 1);   // folded again
-        std::strcpy(r.state.search, "zzzz"); r.Frames(3);
-        CHECK(r.res.releasesListed == 0 && r.res.bulletsShown == 0);
-        std::strcpy(r.state.search, "v2.858"); r.Frames(3);
-        CHECK(r.res.releasesListed == 1 && r.res.bulletsShown == 1);   // the version matched: all its notes show
-    }
-    {   // the built-in highlights (no fetched notes) offer no search box
-        NewsRig r;
-        r.model.releases.clear(); r.model.releases.push_back({"Highlights", {"One"}}); r.model.placeholder = true;
-        r.Frames(3);
-        CHECK(r.res.searchField.w == 0);
-    }
-    {   // sections inside a release's notes read as headings ("New", "Fixed") and every bullet still shows
-        NewsRig r(900);
-        r.model.releases[0].notes = {"New: a dark theme", "Fixed a crash", "Browser: tabs"};
-        r.Frames(3);
-        CHECK(r.res.bulletsShown == 3);
-    }
-    {   // test builds: the list, the search over it, and the empty result
-        NewsRig r(900);
-        r.model.showSections = true; r.model.section = 1; r.model.testView = S::WhatsNewModel::TestView::List;
-        r.model.testBuilds.push_back({"v2.904.0.3", "2026-11-25", "claude/launcher-ui-1", "Marketplace redone", false});
-        r.model.testBuilds.push_back({"v2.904.0.2", "2026-11-24", "claude2/work", "Ragdoll joints", true});
-        r.model.testNotes = {"Launcher: Marketplace cards", "Launcher: Community toolbar"};
-        r.Frames(3);
-        CHECK(r.res.releasesListed == 2 && r.res.bulletsShown == 2 && r.res.searchField.w > 0);
-        std::strcpy(r.state.search, "ragdoll"); r.Frames(3);
-        CHECK(r.res.releasesListed == 1);
-        std::strcpy(r.state.search, "community"); r.Frames(3);
-        CHECK(r.res.releasesListed == 1 && r.res.bulletsShown == 1);   // the newest build's change list matched
-        std::strcpy(r.state.search, "nothing like it"); r.Frames(3);
-        CHECK(r.res.releasesListed == 0);
-        CHECK(UI::DroppedGeometry() == 0);
+        const int closed = UI::GetDrawData().vertexCount;
+        CHECK(closed < open);
+        r.Click(r.res.firstEarlierHeader);
+        CHECK(UI::GetDrawData().vertexCount == open);
     }
     {   // many releases and long notes: no geometry dropped, the page scrolls instead of growing past its area
         NewsRig r;
@@ -245,8 +229,7 @@ int main() {
     {   // the page is a real window of the app: a hosted rectangle smaller than the page still clips to itself
         Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
         Sim sim(760, 560);
-        S::WhatsNewState hostedState;
-        sim.Frames(3, [&] { S::DrawWhatsNew(News(), hostedState, 100, 80, 400, 300); });
+        sim.Frames(3, [&] { S::DrawWhatsNew(News(), 100, 80, 400, 300); });
         const Bitmap b = sim.Draw(12, 14, 20);
         CHECK(CountNot(b, 0, 0, 760, 79, Rgba(12, 14, 20)) == 0);            // nothing above the rectangle
         CHECK(CountNot(b, 0, 0, 99, 560, Rgba(12, 14, 20)) == 0);            // nothing left of it
@@ -271,8 +254,6 @@ int main() {
         CHECK(okayconsole::ScriptLink(e, path, line) && path == "Assets/player.okay" && line == 12);
         e.message = "Couldn't load 'Assets/ai.lua' (bad header)";
         CHECK(okayconsole::ScriptLink(e, path, line) && path == "Assets/ai.lua" && line == 0);
-        e.message = "Door.okayvs was saved outside the editor and loaded again."; line = 0;   // a graph is not a ".okay" script
-        CHECK(!okayconsole::ScriptLink(e, path, line));
         e.message = "Saved everything"; line = 5;
         CHECK(!okayconsole::ScriptLink(e, path, line) && path.empty() && line == 0);
         e.message = "x"; e.source.kind = okay::ConsoleSource::Kind::Script; e.source.path = "Scripts/a.cs"; e.source.line = 40;

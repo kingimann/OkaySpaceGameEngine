@@ -40,6 +40,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include "LongPathForm.hpp"   // SysPath: the Versions folder and its versions past 260 characters on Windows (stage 8)
 #include "ProjectCreate.hpp"
 
 namespace okayver {
@@ -393,6 +394,14 @@ inline std::string SetKeyInText(const std::string& text, const std::string& key,
 }
 /// SetKeyInText for the `engine_version` line. `version` is written as given: pass NormalizeVersion's result.
 inline std::string SetStampInText(const std::string& text, const std::string& version) { return SetKeyInText(text, StampKey(), version); }
+/// A new project's project.okayproj text: `generated` (the settings writer's text) stamped with `engineVersion` (normalized;
+/// nothing when it does not parse) and marked as in this build's project format. The okay program's `okay new` and the app's
+/// New project (Engine C interface) write it.
+inline std::string ProjectFileTextForCreate(std::string generated, const std::string& engineVersion) {
+    const std::string stamp = NormalizeVersion(engineVersion);
+    if (!stamp.empty()) generated = SetStampInText(generated, stamp);
+    return SetKeyInText(generated, FormatKey(), std::to_string(kProjectFormat));
+}
 
 /// The lines of `existing` that a writer does not know, to be appended to the text it is about to write so a newer
 /// editor's keys (and a person's comments) survive a save by this one. `known(key)` says whether the writer owns a
@@ -551,19 +560,31 @@ inline fs::path InstalledEditorPath(const fs::path& launcherDir, const std::stri
 inline bool IsInstalled(const fs::path& launcherDir, const std::string& version) {
     const fs::path p = InstalledEditorPath(launcherDir, version);
     std::error_code ec;
-    return !p.empty() && fs::is_regular_file(p, ec);
+    return !p.empty() && fs::is_regular_file(okaylongpath::SysPath(p), ec);
+}
+/// True when a change to the version folder `dir` is still open: OkayInstaller's journal is there (an install that a crash or
+/// a power cut cut off, not yet recovered), or a damaged journal was set aside and the full check of the folder has not
+/// finished (installer/core Transaction.hpp: .okayinstall/txn/plan.json, txn/state.json, full-check-owed; the launcher's
+/// launcher_versions test checks these names against the core's). Such a folder may hold a half-installed version, so no list
+/// shows it (stage 7, follow-up 14). Three file checks, no read: cheap enough for every list.
+inline bool HasOpenChange(const fs::path& dir) {
+    std::error_code ec;
+    const fs::path meta = dir / ".okayinstall";
+    return fs::exists(okaylongpath::SysPath(meta / "txn" / "plan.json"), ec) || fs::exists(okaylongpath::SysPath(meta / "txn" / "state.json"), ec) ||
+           fs::exists(okaylongpath::SysPath(meta / "full-check-owed"), ec);
 }
 /// The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-/// or that has no editor in it, is not listed).
+/// that has no editor in it, or whose install is not finished (HasOpenChange), is not listed).
 inline std::vector<std::string> InstalledVersions(const fs::path& launcherDir) {
     std::vector<std::string> out;
     std::error_code ec;
-    for (fs::directory_iterator it(VersionsDir(launcherDir), ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code e2;
-        if (!it->is_directory(e2)) continue;
-        const std::string name = it->path().filename().string();
+    std::vector<okaylongpath::DirEntry> entries;   // listed safely past MAX_PATH (LongPathForm.hpp)
+    okaylongpath::ListDir(VersionsDir(launcherDir), entries, ec);
+    for (const okaylongpath::DirEntry& d : entries) {
+        if (!d.directory) continue;
+        const std::string name = d.path.filename().string();
         const std::string v = NormalizeVersion(name);
-        if (v.empty() || v != name || !IsInstalled(launcherDir, v)) continue;
+        if (v.empty() || v != name || !IsInstalled(launcherDir, v) || HasOpenChange(d.path)) continue;
         out.push_back(v);
     }
     std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) { return CompareVersions(a, b) > 0; });

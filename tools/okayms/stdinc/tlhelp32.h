@@ -28,3 +28,17 @@ typedef struct tagMODULEENTRY32W {
 OKAY_WIN32_IMPORT HANDLE CreateToolhelp32Snapshot(DWORD flags, DWORD process_id);
 OKAY_WIN32_IMPORT BOOL Module32FirstW(HANDLE snapshot, LPMODULEENTRY32W entry);
 OKAY_WIN32_IMPORT BOOL Module32NextW(HANDLE snapshot, LPMODULEENTRY32W entry);
+
+// Round 44 (engine/include/okay/AntiCheat/ClientDetectors.hpp lists its own threads): THREADENTRY32 in the order its
+// reference page lists the members, Thread32First and Thread32Next.
+typedef struct tagTHREADENTRY32 {
+    DWORD dwSize;  // set to sizeof(THREADENTRY32) before the first call
+    DWORD cntUsage;
+    DWORD th32ThreadID;
+    DWORD th32OwnerProcessID;
+    LONG tpBasePri;
+    LONG tpDeltaPri;
+    DWORD dwFlags;
+} THREADENTRY32, *PTHREADENTRY32, *LPTHREADENTRY32;
+OKAY_WIN32_IMPORT BOOL Thread32First(HANDLE snapshot, LPTHREADENTRY32 entry);
+OKAY_WIN32_IMPORT BOOL Thread32Next(HANDLE snapshot, LPTHREADENTRY32 entry);

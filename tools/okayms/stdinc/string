@@ -10,9 +10,14 @@
 #include <utility>
 #include <iterator>
 #include <cwchar>
+#include <new>  // ::operator new and delete hold the text (Round 42)
 // <cctype> too: engine files call std::toupper with only <string> included (JsLibNumber.cpp; Round 33), as MSVC's
 // <string> makes it visible.
 #include <cctype>
+// <cstdio> too (Round 44), as MSVC's <string> makes std::sscanf and the other <cstdio> names visible (its <iosfwd>
+// part includes <cstdio>). okay/Platform/Messages.hpp's unqualified `sscanf` still needs the global names, which
+// okay-ms's <cstdio> does not declare yet (see own_msvc_plan.md, Round 44).
+#include <cstdio>
 namespace std {
 // The character operations the string classes are described with ([char.traits]): length, compare, copy, move,
 // assign, find, eq, lt, and the int conversions with eof() = -1. Characters compare as unsigned values
@@ -203,14 +208,27 @@ class string {
         while (s[n] != 0) ++n;
         return n;
     }
+    // The text of every string with no storage of its own (Round 46): an empty string, one moved from, does not allocate.
+    // [basic.string] declares the default constructor, the move constructor and the move assignment noexcept; before,
+    // each allocated 16 bytes, so with a replaced operator new that fails (tests/test_jobs.cpp's fault injection) a
+    // `std::string text;` member threw where no real library throws, and Core/Jobs.cpp's inline pool lost a job.
+    // cap_ is 0 exactly when data_ is this byte; only a zero is ever written to it.
+    static char* no_text() {
+        static char zero = 0;
+        return &zero;
+    }
     void reserve_exact(size_t want) {
-        if (want <= cap_ && data_ != 0) return;
+        if (want <= cap_ && cap_ != 0) return;
+        if (want == 0) {
+            if (cap_ == 0) data_ = no_text();
+            return;
+        }
         size_t cap = cap_ < 15 ? 15 : cap_;
         while (cap < want) cap = cap * 2;
-        char* fresh = (char*)malloc(cap + 1);
+        char* fresh = (char*)::operator new(cap + 1);
         for (size_t i = 0; i < size_; ++i) fresh[i] = data_[i];
         fresh[size_] = 0;
-        if (data_) free(data_);
+        if (cap_ != 0) ::operator delete(data_);
         data_ = fresh;
         cap_ = cap;
     }
@@ -222,7 +240,7 @@ public:
     typedef const char* const_iterator;
     static const size_t npos = (size_t)-1;
 
-    string() : data_(0), size_(0), cap_(0) { reserve_exact(0); }
+    string() : data_(no_text()), size_(0), cap_(0) {}
     string(const char* s) : data_(0), size_(0), cap_(0) { assign(s, length_of(s)); }
     string(const char* s, size_t n) : data_(0), size_(0), cap_(0) { assign(s, n); }
     string(size_t n, char c) : data_(0), size_(0), cap_(0) {
@@ -239,20 +257,25 @@ public:
     // [string.cons] 4: the part [pos, pos + n) of a string_view (Round 35: with `explicit` constructors left out of
     // implicit conversions, these string_view members are needed where a string_view was made into a string before).
     string(string_view v, size_t pos, size_t n) : data_(0), size_(0), cap_(0) { assign(v, pos, n); }
-    // The characters of [first, last) for any input iterator ([string.cons] 12), e.g. istreambuf_iterator.
+    // The characters of [first, last) for any input iterator ([string.cons] 12), e.g. istreambuf_iterator. Two numbers are
+    // a count and a character (Round 45; [string.cons] 12 with [container.reqmts]: a type that is not an iterator does not
+    // take this constructor). Before, `std::string(100, 'a' + i)` took it with It = int and pushed *100, *101, ...).
     template <typename It>
     string(It first, It last) : data_(0), size_(0), cap_(0) {
         reserve_exact(0);
-        for (; first != last; ++first) push_back(*first);
+        if constexpr (is_arithmetic<It>::value) {
+            for (size_t i = 0; i < (size_t)first; ++i) push_back((char)last);
+        } else {
+            for (; first != last; ++first) push_back(*first);
+        }
     }
     string(string&& other) : data_(other.data_), size_(other.size_), cap_(other.cap_) {
-        other.data_ = 0;
+        other.data_ = no_text();
         other.size_ = 0;
         other.cap_ = 0;
-        other.reserve_exact(0);
     }
     ~string() {
-        if (data_) free(data_);
+        if (cap_ != 0) ::operator delete(data_);
     }
     string& operator=(const string& other) {
         if (this != &other) assign(other.data_, other.size_);
@@ -260,14 +283,13 @@ public:
     }
     string& operator=(string&& other) {
         if (this == &other) return *this;
-        if (data_) free(data_);
+        if (cap_ != 0) ::operator delete(data_);
         data_ = other.data_;
         size_ = other.size_;
         cap_ = other.cap_;
-        other.data_ = 0;
+        other.data_ = no_text();
         other.size_ = 0;
         other.cap_ = 0;
-        other.reserve_exact(0);
         return *this;
     }
     string& operator=(const char* s) {
@@ -281,13 +303,18 @@ public:
 
     string& assign(const char* s, size_t n) {
         // `s` may point into this string: copy forwards into the same or new storage.
-        if (n > cap_ || data_ == 0) {
+        if (n == 0 && cap_ == 0) {
+            data_ = no_text();
+            size_ = 0;
+            return *this;
+        }
+        if (n > cap_ || cap_ == 0) {
             size_t cap = cap_ < 15 ? 15 : cap_;
             while (cap < n) cap = cap * 2;
-            char* fresh = (char*)malloc(cap + 1);
+            char* fresh = (char*)::operator new(cap + 1);
             for (size_t i = 0; i < n; ++i) fresh[i] = s[i];
             fresh[n] = 0;
-            if (data_) free(data_);
+            if (cap_ != 0) ::operator delete(data_);
             data_ = fresh;
             cap_ = cap;
         } else {
@@ -352,7 +379,7 @@ public:
     void shrink_to_fit() {}  // a non-binding request ([string.capacity]); kept as it is (Round 34)
     void clear() {
         size_ = 0;
-        data_[0] = 0;
+        if (cap_ != 0) data_[0] = 0;
     }
     void resize(size_t n, char c) {
         if (n < size_) {
@@ -430,8 +457,9 @@ public:
         return npos;
     }
     size_t find(char c) const { return find(c, 0); }
-    size_t find(const char* s, size_t pos) const {
-        const size_t n = length_of(s);
+    // The first n characters of s as the text to look for ([string.find] 2; Round 42): a string's own size is used, so a
+    // text with zero bytes in it is found as a whole (before, a string argument was read up to its first zero byte).
+    size_t find(const char* s, size_t pos, size_t n) const {
         if (n > size_) return npos;
         for (size_t i = pos; i + n <= size_; ++i) {
             size_t k = 0;
@@ -440,9 +468,10 @@ public:
         }
         return npos;
     }
+    size_t find(const char* s, size_t pos) const { return find(s, pos, length_of(s)); }
     size_t find(const char* s) const { return find(s, 0); }
-    size_t find(const string& s, size_t pos) const { return find(s.data_, pos); }
-    size_t find(const string& s) const { return find(s.data_, 0); }
+    size_t find(const string& s, size_t pos) const { return find(s.data_, pos, s.size_); }
+    size_t find(const string& s) const { return find(s.data_, 0, s.size_); }
     size_t rfind(char c, size_t pos) const {
         size_t i = pos < size_ ? pos + 1 : size_;
         while (i > 0) {
@@ -453,8 +482,7 @@ public:
     }
     size_t rfind(char c) const { return rfind(c, npos); }
     // The last place at or before pos where s starts ([string.rfind]).
-    size_t rfind(const char* s, size_t pos) const {
-        const size_t n = length_of(s);
+    size_t rfind(const char* s, size_t pos, size_t n) const {
         if (n > size_) return npos;
         size_t i = size_ - n < pos ? size_ - n : pos;
         while (true) {
@@ -465,9 +493,10 @@ public:
             --i;
         }
     }
+    size_t rfind(const char* s, size_t pos) const { return rfind(s, pos, length_of(s)); }
     size_t rfind(const char* s) const { return rfind(s, npos); }
-    size_t rfind(const string& s, size_t pos) const { return rfind(s.data_, pos); }
-    size_t rfind(const string& s) const { return rfind(s.data_, npos); }
+    size_t rfind(const string& s, size_t pos) const { return rfind(s.data_, pos, s.size_); }
+    size_t rfind(const string& s) const { return rfind(s.data_, npos, s.size_); }
     size_t find_first_of(const char* set, size_t pos) const {
         for (size_t i = pos; i < size_; ++i)
             for (size_t k = 0; set[k] != 0; ++k)
@@ -544,6 +573,24 @@ public:
         return *this;
     }
     string& erase(size_t pos) { return erase(pos, npos); }
+    string& erase() { return erase(0, npos); }
+    // A position written as a literal (`s.erase(0)`) is a position, not a null iterator: these match it exactly.
+    string& erase(int pos) { return erase((size_t)pos, npos); }
+    string& erase(unsigned pos) { return erase((size_t)pos, npos); }
+    // The character at p, and the characters of [first, last) ([string.erase] 4 and 7; Round 45: before, there were no
+    // iterator forms, and `s.erase(s.begin())` (Account/AccountDetail.hpp's PublicName) took erase(size_t) with the
+    // pointer as the position: nothing was erased and the loop around it never ended). They return where the erased
+    // characters were.
+    char* erase(const char* p) {
+        const size_t at = (size_t)(p - data_);
+        erase(at, 1);
+        return data_ + at;
+    }
+    char* erase(const char* first, const char* last) {
+        const size_t at = (size_t)(first - data_);
+        erase(at, (size_t)(last - first));
+        return data_ + at;
+    }
     string& insert(size_t pos, const char* s, size_t n) {
         if (pos > size_) pos = size_;
         string tail(data_ + pos, size_ - pos);
@@ -569,6 +616,16 @@ public:
         run.append(n, c);
         return insert(pos, run.data_, run.size_);
     }
+    // insert(p, n, c) ([string.insert] 12; Round 46, okayscript/CoreBuiltins.hpp's `s.insert(s.begin(), k, fill)`, which
+    // took insert(size_t, size_t, char) with the iterator as the position until okay-cl refused a pointer for a number):
+    // n copies of c before the character p points at; the result points at the first one. A position written as an int
+    // (`s.insert(0, 3, 'x')`) stays a position (the int overload is the exact match, not the null iterator).
+    char* insert(const char* p, size_t n, char c) {
+        const size_t pos = (size_t)(p - data_);
+        insert(pos, n, c);
+        return data_ + pos;
+    }
+    string& insert(int pos, size_t n, char c) { return insert((size_t)pos, n, c); }
 
     // replace(pos, n, s) ([string.replace]): the n characters at pos (fewer at the end) become s. s may point into
     // this string, so it is copied first.
@@ -602,9 +659,20 @@ public:
         if (s[i] != 0) return -1;
         return 0;
     }
-    int compare(const string& other) const { return compare(other.data_); }
+    // Two strings compare by their sizes, not up to a zero byte ([string.compare] 1: traits::compare over the shorter
+    // length, then the lengths). Round 42: before, other's text was read up to its first zero, so "a\0b" == "a\0c" and a
+    // string with a zero byte never equalled itself read back from a file (tests/test_backup.cpp's binary backup).
+    int compare(const string& other) const {
+        const size_t n = size_ < other.size_ ? size_ : other.size_;
+        for (size_t i = 0; i < n; ++i) {
+            const unsigned char a = (unsigned char)data_[i];
+            const unsigned char b = (unsigned char)other.data_[i];
+            if (a != b) return a < b ? -1 : 1;
+        }
+        return size_ == other.size_ ? 0 : (size_ < other.size_ ? -1 : 1);
+    }
     int compare(size_t pos, size_t n, const char* s) const { return substr(pos, n).compare(s); }
-    int compare(size_t pos, size_t n, const string& other) const { return substr(pos, n).compare(other.data_); }
+    int compare(size_t pos, size_t n, const string& other) const { return substr(pos, n).compare(other); }
     void swap(string& other) {
         char* d = data_; data_ = other.data_; other.data_ = d;
         size_t s = size_; size_ = other.size_; other.size_ = s;

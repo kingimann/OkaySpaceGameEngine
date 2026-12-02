@@ -40,7 +40,7 @@ Put it online from your own PC:
 ```
 
 Building a Linux server on Windows (or the other way round) downloads the
-matching runtime from the release server (`okay-server-linux-x64`) and checks its SHA-256 against `versions.json` first; a file that does not match is deleted and not used.
+matching runtime from the latest OkaySpace release (`okay-server-linux-x64`).
 Each release attaches that file.
 
 To list the server in the browsers, sign the server machine in once, then set

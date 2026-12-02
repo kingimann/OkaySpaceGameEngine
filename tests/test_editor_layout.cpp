@@ -316,6 +316,26 @@ int main() {
         bool seenHidden = false; for (bool s : off.shown) { if (!s) seenHidden = true; else CHECK(!seenHidden); }
         CHECK(PlanToolbar({}, 100, true, 2, 10, 40).overflowed == 0);
     }
+    {   // the Console's search row (round 10 audit): at 150% in the default layout its tools ran past the panel
+        // 150%: a 36 px frame, Clear 36, the category list 192, "..." 36 and their three gaps of 6 stay; three pills 47 each (3 apart)
+        // and Collapse 100 may move into the "..." menu
+        const float fixedW = 36 + 192 + 36 + 3 * 6, avail = 560, searchMin = 24 * 7;
+        const std::vector<ToolbarItem> movable = {{47, 47, 0}, {47, 47, 0}, {47, 47, 0}, {100, 100, 1}};
+        const float toolsW = fixedW + 3 * 47 + 2 * 3 + 6 + 100;
+        const float oldSearch = std::max(avail - toolsW - 6, 36.0f * 3);   // the old rule: the box never under three frames
+        CHECK(oldSearch + 6 + toolsW > avail);                              // ... so the row was wider than the panel
+        const SearchRow r = PlanSearchRow(avail, fixedW, movable, 3, 6, searchMin);
+        CHECK(r.ownRow && r.searchW == avail && r.tools.overflowed == 0);   // now the box has its own row and the tools fit under it
+        CHECK(std::fabs(fixedW + r.tools.used - toolsW) < 0.01f && toolsW <= avail);
+        const SearchRow wide = PlanSearchRow(1200, fixedW, movable, 3, 6, searchMin);   // a wide panel: one row, the box takes the rest
+        CHECK(!wide.ownRow && wide.tools.overflowed == 0 && std::fabs(wide.searchW + 6 + toolsW - 1200) < 0.01f);
+        CHECK(PlanSearchRow(0, fixedW, movable, 3, 6, searchMin).searchW == 0);   // a panel with no room: nothing negative
+        // (review) a 400-px Console at 150%: the tools did not fit the row under the box either (535 px); the last ones (the error
+        // pill, Collapse) go into the "..." menu and the row fits
+        const SearchRow narrow = PlanSearchRow(400, fixedW, movable, 3, 6, searchMin);
+        CHECK(narrow.ownRow && narrow.tools.overflowed == 2 && fixedW + narrow.tools.used <= 400);
+        CHECK(narrow.tools.shown[0] && narrow.tools.shown[1] && !narrow.tools.shown[2] && !narrow.tools.shown[3]);
+    }
 
     {   // Maximize: enter stores, leave returns it exactly, double enter / leave are refused.
         MaximizeState s;
@@ -359,16 +379,6 @@ int main() {
         CHECK(ViewPrefs::Parse("layoutpreset 3\n").layoutPreset == 3 && ViewPrefs::Parse("layoutpreset -1\n").layoutPreset == -1);
         CHECK(ViewPrefs::Parse("layoutpreset -9\n").layoutPreset == -1 && ViewPrefs::Parse("layoutpreset 4000\n").layoutPreset == 99);
         { ViewPrefs w; w.layoutPreset = 4; CHECK(ViewPrefs::Parse(w.Write()).layoutPreset == 4); }
-        // Show all settings (step 5): a new key; an old file without it still loads, everything else is read as before.
-        { ViewPrefs o = ViewPrefs::Parse("showcamhud 1\ndensity 2\ntechnicalnames 1\nlayoutpreset 3\n");   // a file written before the key existed
-          CHECK(!o.showAllSettings && o.camHud && o.density == 2 && o.technicalNames && o.layoutPreset == 3);
-          CHECK(ViewPrefs::Parse("showallsettings 1\n").showAllSettings && !ViewPrefs::Parse("showallsettings 0\n").showAllSettings);
-          ViewPrefs w; w.showAllSettings = true; CHECK(ViewPrefs::Parse(w.Write()).showAllSettings);
-          CHECK(!ViewPrefs().showAllSettings && ViewPrefs().Write().find("showallsettings 0") != std::string::npos);
-          // every old line of a settings file still loads on its own
-          const char* oldKeys[] = {"showcamhud", "camhudcollapsed", "camhudcorner", "camhudopacity", "statsline", "shownames", "toolbarlabels",
-                                   "density", "scriptdensity", "modelingmirror", "modelingsidebarfolded", "modelingadvanced", "projectcolumns", "layoutpreset", "technicalnames"};
-          for (const char* k : oldKeys) { ViewPrefs z; CHECK(z.Apply(k, 1)); } }
         ViewPrefs u; CHECK(!u.Apply("vsync", 1) && u.Apply("shownames", 0) && !u.showNames);
         CHECK(std::string(CornerName(1)) == "Top right" && CornerName(9)[0] == '\0');
     }

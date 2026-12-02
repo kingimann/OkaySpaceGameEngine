@@ -9,7 +9,10 @@
 #include "VersionsNet.hpp"
 #include "UpdaterCore.hpp"   // the self-updater rules: checksum required, stage then swap, reasons
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the same one the launcher checks downloads with)
-#include "versions_list_fixture.hpp"   // version lists for the Versions page tests (shared with okayui/tests/test_okayui_port_versions.cpp)
+#include "versions_list_fixture.hpp"
+#include "okayinstall/Manifest.hpp"      // the install record OkayInstaller's core keeps for each version
+#include "okayinstall/Transaction.hpp"   // HasPending, InspectJournal, SetAsideDamagedJournal (stage 7)
+#include "ProjectVersion.hpp"   // okayver::HasOpenChange: a journal that a crash left   // version lists for the Versions page tests (shared with okayui/tests/test_okayui_port_versions.cpp)
 
 #include <algorithm>
 #include <chrono>
@@ -187,6 +190,19 @@ fs::path MakeLauncher(const fs::path& root, const std::string& ver, bool withSdl
 /// The Install plan for `ver` out of `index`, with the launcher's own SDL2.dll as the local copy.
 InstallPlan PlanFor(const Index& idx, const std::string& ver, const fs::path& launcher, bool bucket = true) {
     return PlanInstall(idx, ver, bucket ? kBucket : "", launcher / "Tools" / "SDL2.dll", true);
+}
+
+/// versions.json with 2.850.1 (LTS) and 2.850.0, and a server that has both in the bucket only (one address per file).
+struct TwoReleases {
+    Index idx;
+    Server srv;
+};
+TwoReleases MakeTwoReleases() {
+    TwoReleases r;
+    r.idx = ParseIndex(IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.850.0", "latest", true)}, "2.856.0", "2.850.1"));
+    r.srv.AddRelease("2.850.1", true, false);
+    r.srv.AddRelease("2.850.0", true, false);
+    return r;
 }
 
 bool Complete(const fs::path& launcher, const std::string& ver) {
@@ -637,10 +653,9 @@ int main() {
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
-        const Index idx = ParseIndex(IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.850.0", "latest", true)}, "2.856.0", "2.850.1"));   // the bucket: one address per file
-        Server srv;
-        srv.AddRelease("2.850.1", true, false);
-        srv.AddRelease("2.850.0", true, false);
+        TwoReleases rel = MakeTwoReleases();   // the bucket: one address per file
+        const Index& idx = rel.idx;
+        Server& srv = rel.srv;
         CHECK(Install(launcher, PlanFor(idx, "2.850.0", launcher), {}, MakeIO(srv)).ok());
         const auto others = Snapshot(okayver::VersionsDir(launcher) / "2.850.0");
         auto Untouched = [&]() {
@@ -730,6 +745,36 @@ int main() {
         plan.files[0].sha256 = Sha("something else"); plan.files[0].size = 0;
         r = Install(launcher, plan, {}, MakeIO(srv));
         CHECK(r.outcome == Outcome::Refused && srv.requested.empty());
+    }
+
+    // ---- stage 8, follow-up 15: an install folder of more than 300 characters: Versions install, list, remove, self-update ---------
+    {
+        TempDir t;
+        const fs::path deep = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
+        const fs::path launcher = MakeLauncher(deep, "2.856.0");
+        CHECK(launcher.u8string().size() > 300);
+        const Index idx = ParseIndex(IndexJson({EntryJson("2.856.0", "latest", true), EntryJson("2.850.1", "lts", true)}, "2.856.0", "2.850.1"));
+        Server srv;
+        srv.AddRelease("2.850.1", true, true);
+        IO io = MakeIO(srv);
+        const Result r = Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io);
+        CHECK(r.ok() && Complete(launcher, "2.850.1") && NoScratch(launcher) && NoPartFiles(launcher));
+        CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.1"});
+        const std::vector<Installed> list = ListInstalled(launcher);
+        CHECK(list.size() == 1 && list[0].bytes > 2000 && list[0].source == "installed");
+        CHECK(VersionsNeedingCheck(launcher).empty() && CutOffInstalls(launcher).empty());
+        RemoveGuards g;
+        g.running = g.launcher = "2.856.0";
+        CHECK(Remove(launcher, "2.850.1", g).ok() && okayver::InstalledVersions(launcher).empty() && NoScratch(launcher));
+        // The self-updater's stage and swap in the same folder.
+        const fs::path dest = launcher / "Tools" / "OkayEngine.exe";
+        Put(dest, std::string(200, 'O'));
+        const std::string newBody(300, 'N');
+        FileInfo good; good.size = newBody.size(); good.sha256 = Sha(newBody);
+        okayupdater::FetchFn fetch = [&](const std::string&, const fs::path& to, std::string&) { Put(to, newBody); return true; };
+        CHECK(okayupdater::Stage("OkayEngine.exe", "https://example.invalid/OkayEngine.exe", dest, &good, fetch).ok);
+        CHECK(okayupdater::CommitAll({{"OkayEngine.exe", dest, true}}, 1).ok && Get(dest) == newBody);
+        CHECK(fs::exists(fs::path(dest.string() + ".old")));
     }
 
     // ---- removing ----------------------------------------------------------------------------------------------------------------
@@ -1608,44 +1653,80 @@ int main() {
     // ---- the Browser, Script Editor and Visual Script programs (owner, 2026-11-28: "Browser is not installed") ---------------------------
     // Updates and the Versions page install them when the version list has them with a checksum; an older list without them is no error.
     {
-        const char* kTools[] = {"OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe"};
+        // OkayConsole.exe (the launcher's Console mode, owner 2026-11-30: "OkayConsole is missing") is the fourth, by the same rules.
+        // okay.exe (the engine's command line, tools/okay-cli; owner 2026-12-01: the editor's "Connect to Claude" said "okay program: (not
+        // found)" on an updater-made install) is the fifth: the editor's Automation Link and Claude Code start `okay mcp` from Tools/.
+        const char* kTools[] = {"OkaySpaceBrowser.exe", "OkaySpaceScriptEditor.exe", "OkaySpaceVisualScript.exe", "OkayConsole.exe", "okay.exe"};
+        constexpr std::size_t kNumTools = sizeof(kTools) / sizeof(kTools[0]);
         CHECK(std::string(IndexName(Asset::Browser)) == kTools[0] && std::string(IndexName(Asset::ScriptEditor)) == kTools[1] &&
-              std::string(IndexName(Asset::VisualScript)) == kTools[2]);
-        CHECK(DiskName(Asset::Browser) == kTools[0] && IsToolAsset(Asset::VisualScript) && !IsToolAsset(Asset::Player) && !IsToolAsset(Asset::Sdl));
-        auto entryWithTools = [&](const std::string& ver, bool tools, const char* badShaFor = nullptr) {
+              std::string(IndexName(Asset::VisualScript)) == kTools[2] && std::string(IndexName(Asset::Console)) == kTools[3] &&
+              std::string(IndexName(Asset::CommandLine)) == kTools[4]);
+        CHECK(DiskName(Asset::CommandLine) == kTools[4] && IsToolAsset(Asset::CommandLine) && IsSafeFileName(kTools[4]));
+        CHECK(okayupdater::ToolLabel(kTools[4]) == "the okay command line");
+        CHECK(DiskName(Asset::Browser) == kTools[0] && DiskName(Asset::Console) == kTools[3] && IsToolAsset(Asset::VisualScript) &&
+              IsToolAsset(Asset::Console) && !IsToolAsset(Asset::Player) && !IsToolAsset(Asset::Sdl));
+        CHECK(std::size(kToolAssets) == kNumTools);
+        for (std::size_t i = 0; i < kNumTools; ++i) CHECK(std::string(IndexName(kToolAssets[i])) == kTools[i]);
+        // `upTo`: how many of kTools the version lists (3 = a version made before OkayConsole shipped, 4 = one made before okay.exe shipped).
+        auto entryWithTools = [&](const std::string& ver, bool tools, const char* badShaFor = nullptr, std::size_t upTo = 5) {
             std::string files = FileJson(ver, "OkayEngine.exe") + ", " + FileJson(ver, "OkaySpacePlayer.exe") + ", " + FileJson(ver, "OkaySpace.exe");
             if (tools)
-                for (const char* n : kTools) {
+                for (std::size_t i = 0; i < upTo && i < kNumTools; ++i) {
+                    const char* n = kTools[i];
                     if (badShaFor && std::string(badShaFor) == n) files += std::string(", \"") + n + "\": {\"size\": 5, \"sha256\": \"\"}";
                     else files += ", " + FileJson(ver, n);
                 }
             return "{\"version\": \"" + ver + "\", \"channel\": \"latest\", \"date\": \"2026-11-28\", \"inBucket\": true, \"files\": {" + files + "}}";
         };
-        const Index withTools = ParseIndex(IndexJson({entryWithTools("2.910.0", true), entryWithTools("2.909.0", false)}, "2.910.0", ""));
+        const Index withTools = ParseIndex(IndexJson({entryWithTools("2.910.0", true), entryWithTools("2.909.8", true, nullptr, 4),
+                                                      entryWithTools("2.909.5", true, nullptr, 3), entryWithTools("2.909.0", false)}, "2.910.0", ""));
         const Index oneBad = ParseIndex(IndexJson({entryWithTools("2.910.0", true, "OkaySpaceScriptEditor.exe")}, "2.910.0", ""));
-        CHECK(withTools.ok && withTools.Find("2.910.0") && withTools.Find("2.909.0") && oneBad.ok);
+        CHECK(withTools.ok && withTools.Find("2.910.0") && withTools.Find("2.909.8") && withTools.Find("2.909.5") && withTools.Find("2.909.0") && oneBad.ok);
 
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.909.0", false);
+        // None of the tools is there yet: all five are missing; a version without them cannot give them, one with them can.
+        CHECK(okayupdater::MissingTools(launcher).size() == kNumTools);
+        CHECK(okayupdater::ToolsNotInVersion(withTools.Find("2.909.0"), launcher).size() == kNumTools);
+        CHECK(okayupdater::ToolsNotInVersion(nullptr, launcher).size() == kNumTools);
+        CHECK(okayupdater::ToolsNotInVersion(withTools.Find("2.910.0"), launcher).empty());
+        {
+            const std::vector<std::string> notIn = okayupdater::ToolsNotInVersion(withTools.Find("2.909.8"), launcher);   // made before okay.exe
+            CHECK(notIn.size() == 1 && notIn[0] == "okay.exe");
+            CHECK(Has(okayupdater::NotInVersionSentence("2.909.8", notIn), "v2.909.8 doesn't include the okay command line"));
+            CHECK(Has(okayupdater::MissingToolsSentence("2.909.8", notIn), "Not in this install: the okay command line."));
+            // An update to it plans its four tools and no okay.exe (never an error); the Versions page installs it without okay.exe.
+            const std::vector<okayupdater::ToolDownload> four = okayupdater::PlanTools(withTools.Find("2.909.8"), launcher, false);
+            CHECK(four.size() == 4 && four[3].name == kTools[3]);
+            const InstallPlan ip8 = PlanInstall(withTools, "2.909.8", kBucket, fs::path(), false);
+            int tools8 = 0;
+            for (const PlanFile& f : ip8.files) { if (IsToolAsset(f.asset)) ++tools8; CHECK(f.asset != Asset::CommandLine); }
+            CHECK(ip8.ok && tools8 == 4);
+        }
+        {
+            const std::vector<std::string> notIn = okayupdater::ToolsNotInVersion(withTools.Find("2.909.5"), launcher);   // made before OkayConsole
+            CHECK(notIn.size() == 2 && notIn[0] == "OkayConsole.exe" && notIn[1] == "okay.exe");
+            const std::string say = okayupdater::NotInVersionSentence("2.909.5", notIn);
+            CHECK(Has(say, "v2.909.5 doesn't include OkayConsole") && Has(say, "newer test build"));
+            CHECK(okayupdater::NotInVersionSentence("2.909.5", {}).empty() && okayupdater::MissingToolsSentence("2.909.5", {}).empty());
+            const std::string note = okayupdater::MissingToolsSentence("2.909.5", {"OkayConsole.exe"});
+            CHECK(Has(note, "Not in this install: OkayConsole.") && Has(note, "Repair downloads it") && Has(note, "newer test build"));
+            CHECK(Has(okayupdater::MissingToolsSentence("2.909.5", {"OkaySpaceBrowser.exe", "OkayConsole.exe"}), "the Browser and OkayConsole. Repair downloads them"));
+            // An update to that older version plans its three tools and no OkayConsole or okay.exe (never an error).
+            const std::vector<okayupdater::ToolDownload> old = okayupdater::PlanTools(withTools.Find("2.909.5"), launcher, false);
+            CHECK(old.size() == 3 && old[2].name == kTools[2]);
+        }
 
         // The update: an older list (no tools) plans none; a new one plans all three into Tools/; a repair only the missing ones.
         CHECK(okayupdater::PlanTools(nullptr, launcher, false).empty());
         CHECK(okayupdater::PlanTools(withTools.Find("2.909.0"), launcher, false).empty());
         CHECK(okayupdater::PlanTools(withTools.Find("2.909.0"), launcher, true).empty());
         std::vector<okayupdater::ToolDownload> plan = okayupdater::PlanTools(withTools.Find("2.910.0"), launcher, false);
-        CHECK(plan.size() == 3);
-        for (std::size_t i = 0; i < plan.size() && i < 3; ++i)
+        CHECK(plan.size() == kNumTools);
+        for (std::size_t i = 0; i < plan.size() && i < kNumTools; ++i)
             CHECK(plan[i].name == kTools[i] && plan[i].dest == launcher / "Tools" / kTools[i] && plan[i].check && plan[i].check->sha256.size() == 64);
         const std::vector<okayupdater::ToolDownload> bad = okayupdater::PlanTools(oneBad.Find("2.910.0"), launcher, false);
-        CHECK(bad.size() == 2 && bad[0].name == kTools[0] && bad[1].name == kTools[2]);   // no usable checksum: that tool is left out, never fetched unchecked
-        // The "what changes" list: every file the update replaces, in download order, with the published size; a file that is not there is "changed".
-        {
-            const auto items = okayupdater::PlanItems(withTools.Find("2.910.0"), launcher / "OkayEngine.exe", launcher / "OkaySpacePlayer.exe", plan, launcher / "OkaySpace.exe");
-            CHECK(items.size() == 6 && items[0].file == "OkayEngine.exe" && items[1].file == "OkaySpacePlayer.exe" && items[2].file == kTools[0] && items[5].file == "OkaySpace.exe");
-            for (const auto& it : items) CHECK(it.changed && it.size > 0);
-            CHECK(okayupdater::PlanItems(nullptr, {}, {}, {}, {}).empty());
-            CHECK(okayupdater::PlanItems(withTools.Find("2.910.0"), {}, {}, {}, {}).size() == 2);   // no launcher file given: it is not part of it
-        }
+        CHECK(bad.size() == kNumTools - 1 && bad[0].name == kTools[0] && bad[1].name == kTools[2] && bad[2].name == kTools[3] && bad[3].name == kTools[4]);   // no usable checksum: that tool is left out, never fetched unchecked
 
         // Stage every planned tool from a fake server and commit them (the player's rules): they land in Tools/, checked.
         Server srv;
@@ -1664,6 +1745,7 @@ int main() {
         }
         CHECK(okayupdater::CommitAll(items, 1).ok);
         for (const char* n : kTools) CHECK(Get(launcher / "Tools" / n) == Body("2.910.0", n) && !fs::exists(launcher / "Tools" / (std::string(n) + ".new")));
+        CHECK(okayupdater::MissingTools(launcher).empty() && okayupdater::ToolsNotInVersion(withTools.Find("2.909.0"), launcher).empty());
         // A damaged download is refused and nothing is replaced.
         srv.files[kBucket + std::string("v2.910.0/") + kTools[0]] = "MZ not the published file";
         CHECK(!okayupdater::Stage(kTools[0], kBucket + std::string("v2.910.0/") + kTools[0], plan[0].dest, plan[0].check, fetch).ok);
@@ -1675,13 +1757,15 @@ int main() {
         plan = okayupdater::PlanTools(withTools.Find("2.910.0"), launcher, true);
         CHECK(plan.size() == 1 && plan[0].name == kTools[1] && plan[0].dest == launcher / "Tools" / kTools[1]);
         plan = okayupdater::PlanTools(withTools.Find("2.910.0"), launcher, false);
-        CHECK(plan.size() == 3 && plan[2].dest == launcher / kTools[2]);
+        CHECK(plan.size() == kNumTools && plan[2].dest == launcher / kTools[2]);
+        // The one beside the launcher counts as there; only the removed one is missing.
+        CHECK(okayupdater::MissingTools(launcher) == std::vector<std::string>{kTools[1]});
 
         // The Versions page: a version that lists them installs them into Versions/<v>/Tools; one that does not installs without them.
         InstallPlan ip = PlanInstall(withTools, "2.910.0", kBucket, fs::path(), false);
         int toolFiles = 0;
         for (const PlanFile& f : ip.files) if (IsToolAsset(f.asset)) { ++toolFiles; CHECK(f.verified && f.sha256.size() == 64 && f.urls.size() == 1); }
-        CHECK(ip.ok && toolFiles == 3);
+        CHECK(ip.ok && toolFiles == (int)kNumTools);
         Server vs;
         vs.AddRelease("2.910.0", true, false);
         for (const char* n : kTools) vs.files[kBucket + std::string("v2.910.0/") + n] = Body("2.910.0", n);
@@ -1693,16 +1777,270 @@ int main() {
         ip = PlanInstall(oneBad, "2.910.0", kBucket, fs::path(), false);
         toolFiles = 0;
         for (const PlanFile& f : ip.files) if (IsToolAsset(f.asset)) ++toolFiles;
-        CHECK(ip.ok && toolFiles == 2);         // a tool without a usable checksum is left out, the version still installs
+        CHECK(ip.ok && toolFiles == (int)kNumTools - 1);   // a tool without a usable checksum is left out, the version still installs
+        ip = PlanInstall(withTools, "2.909.5", kBucket, fs::path(), false);
+        toolFiles = 0;
+        for (const PlanFile& f : ip.files) { if (IsToolAsset(f.asset)) ++toolFiles; CHECK(f.asset != Asset::Console && f.asset != Asset::CommandLine); }
+        CHECK(ip.ok && toolFiles == 3);         // a version made before OkayConsole installs without it
 
         // Keeping the current version on update copies the tools that are there (optional).
         const CurrentInstall cur = FindCurrentInstall(launcher);
-        CHECK(cur.tools.size() == 2 && cur.tools[0].first == Asset::Browser && cur.tools[1].first == Asset::VisualScript && cur.tools[1].second == launcher / kTools[2]);
+        CHECK(cur.tools.size() == 4 && cur.tools[0].first == Asset::Browser && cur.tools[1].first == Asset::VisualScript && cur.tools[1].second == launcher / kTools[2] &&
+              cur.tools[2].first == Asset::Console && cur.tools[3].first == Asset::CommandLine);
         IO io = MakeIO(vs);
         CHECK(KeepCurrent(launcher, "2.909.0", cur, 1, false, io).outcome == Outcome::Installed);
         const fs::path kept = okayver::VersionsDir(launcher) / "2.909.0" / "Tools";
-        CHECK(fs::is_regular_file(kept / kTools[0]) && !fs::exists(kept / kTools[1]) && fs::is_regular_file(kept / kTools[2]));
+        CHECK(fs::is_regular_file(kept / kTools[0]) && !fs::exists(kept / kTools[1]) && fs::is_regular_file(kept / kTools[2]) && fs::is_regular_file(kept / kTools[3]) &&
+              fs::is_regular_file(kept / kTools[4]));
         CHECK(FindCurrentInstall(t.path / "none").tools.empty());
+    }
+
+    // ---- installing through OkayInstaller's core: the record, a crash at every point, the next start's recovery -------------------
+    {
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.856.0");
+        TwoReleases rel = MakeTwoReleases();
+        const Index& idx = rel.idx;
+        Server& srv = rel.srv;
+        CHECK(Install(launcher, PlanFor(idx, "2.850.0", launcher), {}, MakeIO(srv)).ok());
+        const fs::path v0 = okayver::VersionsDir(launcher) / "2.850.0";
+        // The record lists every file with its size, SHA-256 and the name it is published under; the editor is put in place last.
+        okayinstall::Record rec;
+        std::string err;
+        CHECK(okayinstall::ParseRecord(Get(v0 / ".okayinstall" / "record.json"), rec, err));
+        CHECK(rec.manifest.version == "2.850.0" && rec.manifest.files.size() == 3 && rec.manifest.product == "okayspace-editor");
+        CHECK(!rec.manifest.files.empty() && rec.manifest.files.back().path == std::string("Tools/") + okayver::EditorExeName() &&
+              rec.manifest.files.back().source == "OkayEngine.exe" && rec.manifest.files.back().sha256 == Sha(EditorOf("2.850.0")));
+        CHECK(!okayinstall::HasPending(v0) && !fs::exists(v0 / ".okayinstall" / "staging") && !fs::exists(v0 / ".okayinstall" / "txn"));
+        const auto others = Snapshot(v0);
+
+        // Every point of the journal where a power cut can land, and then the next start.
+        std::vector<std::string> points;
+        {
+            TempDir t2;
+            const fs::path l2 = MakeLauncher(t2.path, "2.856.0");
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { points.push_back(p); return false; };
+            CHECK(Install(l2, PlanFor(idx, "2.850.1", l2), {}, io).ok());
+        }
+        CHECK(points.size() > 10);
+        int rolledBack = 0, finished = 0, editorInPlace = 0, atStart = 0;
+        for (std::size_t k = 0; k < points.size(); ++k) {
+            const std::string& at = points[k];
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { return p == at; };
+            const Result r = Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io);
+            CHECK(!r.ok());
+            const fs::path v1 = okayver::VersionsDir(launcher) / "2.850.1";
+            CHECK(okayinstall::HasPending(v1));
+            // Until the next start the cut-off version is not listed, even when its editor is already in place: not by the Versions page,
+            // and not by okayver::InstalledVersions, which the editor's "Open with" reads (stage 7, follow-up 14).
+            for (const Installed& i : ListInstalled(launcher)) CHECK(i.version != "2.850.1");
+            if (okayver::IsInstalled(launcher, "2.850.1")) ++editorInPlace;
+            CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
+            CHECK(okayver::HasOpenChange(v1));
+            CHECK(CutOffInstalls(launcher) == std::vector<fs::path>{v1});
+            if (k % 2 == 0) {
+                CleanStale(launcher);   // the Versions page opens again
+            } else {                    // the launcher starts: the recovery runs on its own thread before any list is shown
+                ++atStart;
+                StartupRecovery* sr = StartStartupRecovery(launcher);
+                CHECK(sr != nullptr);
+                FinishStartupRecovery(sr);
+                CHECK(StartupRecoveryDone(nullptr));
+            }
+            CHECK(!okayinstall::HasPending(v1) && NoScratch(launcher));
+            if (Complete(launcher, "2.850.1")) {   // the crash came after the commit: finished
+                ++finished;
+                CHECK(fs::exists(v1 / ".okayinstall" / "record.json"));
+                CHECK(Remove(launcher, "2.850.1", RemoveGuards{}).ok());
+            } else {                               // rolled back: nothing is left of it
+                ++rolledBack;
+                CHECK(!fs::exists(v1));
+            }
+            CHECK(Snapshot(v0) == others && okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
+            if (!(Snapshot(v0) == others)) std::cerr << "    (crash at " << at << ")\n";
+        }
+        CHECK(rolledBack > 0 && finished > 0 && editorInPlace > 0 && atStart > 0);
+        // With nothing cut off, the start-up recovery does nothing at all (no thread).
+        CHECK(StartStartupRecovery(launcher) == nullptr && CutOffInstalls(launcher).empty() && FinishStartupRecovery(nullptr) == 0);
+        // An install of 2.850.1 cut off half-way by a power cut (used twice below).
+        auto crashMidInstall = [&]() {
+            Server s2 = srv.Clone();
+            IO io = MakeIO(s2);
+            io.crash = [&](const std::string& p) { return p == points[points.size() / 2]; };
+            return !Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, io).ok();
+        };
+        // okayver::HasOpenChange (header-only, used by the editor) names the core's own files.
+        {
+            const fs::path vx = okayver::VersionsDir(launcher) / "9.9.9";
+            CHECK(okayinstall::JournalPath(vx) == vx / ".okayinstall" / "txn" / "plan.json");
+            CHECK(okayinstall::TxnFolder(vx) == vx / ".okayinstall" / "txn");
+            CHECK(okayinstall::FullCheckMarker(vx) == vx / ".okayinstall" / "full-check-owed");
+        }
+        // A version whose journal is damaged beyond reading (stage 7, follow-up 13): the start-up recovery and CleanStale leave it as it is;
+        // no list shows it; VersionsNeedingCheck does, until it is set aside and fully checked.
+        {
+            CHECK(crashMidInstall());
+            const fs::path v1 = okayver::VersionsDir(launcher) / "2.850.1";
+            Put(okayinstall::JournalPath(v1), "{\"id\": broken");
+            const auto before = Snapshot(v1);
+            FinishStartupRecovery(StartStartupRecovery(launcher));
+            CleanStale(launcher);
+            CHECK(Snapshot(v1) == before && okayinstall::HasPending(v1));
+            CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});
+            std::vector<NeedsCheck> nc = VersionsNeedingCheck(launcher);
+            CHECK(nc.size() == 1 && nc[0].version == "2.850.1" && nc[0].damagedJournal && nc[0].journalFile == okayinstall::JournalPath(v1));
+            const okayinstall::SetAsideResult sa = okayinstall::SetAsideDamagedJournal(v1);
+            CHECK(sa.ok && !okayinstall::HasPending(v1) && okayinstall::FullCheckOwed(v1));
+            nc = VersionsNeedingCheck(launcher);
+            CHECK(nc.size() == 1 && !nc[0].damagedJournal);
+            CHECK(okayver::InstalledVersions(launcher) == std::vector<std::string>{"2.850.0"});   // still not listed: the check is owed
+            CHECK(okayinstall::ClearFullCheckOwed(v1) && VersionsNeedingCheck(launcher).empty());
+            fs::remove_all(v1);
+        }
+        // A crash, then the same install again without a restart in between: it recovers first and goes through.
+        {
+            CHECK(crashMidInstall());
+            CHECK(Install(launcher, PlanFor(idx, "2.850.1", launcher), {}, MakeIO(srv)).ok() && Complete(launcher, "2.850.1"));
+            CHECK(!okayinstall::HasPending(okayver::VersionsDir(launcher) / "2.850.1"));
+        }
+        // Keeping the current editor goes through the core too: its copy has a record, and a crash in it is recovered the same way.
+        TempDir t3;
+        const fs::path l3 = MakeLauncher(t3.path, "2.855.0");
+        IO kio;
+        kio.availableSpace = [](const fs::path&, std::error_code& ec) { ec.clear(); return (std::uintmax_t)64 * 1024 * kMiB; };
+        kio.crash = [](const std::string& p) { return p == "op2:mid"; };
+        CHECK(!KeepCurrent(l3, "2.855.0", FindCurrentInstall(l3), 1, true, kio).ok());
+        CHECK(ListInstalled(l3).empty());
+        CHECK(CleanStale(l3) == 1 && !fs::exists(okayver::VersionsDir(l3) / "2.855.0"));
+        kio.crash = {};
+        CHECK(KeepCurrent(l3, "2.855.0", FindCurrentInstall(l3), 1, true, kio).outcome == Outcome::Installed);
+        CHECK(fs::exists(okayver::VersionsDir(l3) / "2.855.0" / ".okayinstall" / "record.json") && ListInstalled(l3).size() == 1);
+        // A copy cut short (the source changes while it is copied, as a full disk would cut it): refused by the core's check, nothing kept.
+        TempDir t4;
+        const fs::path l4 = MakeLauncher(t4.path, "2.855.0");
+        IO cut = kio;
+        cut.fail = [&](const std::string& s) {
+            if (s == "keep-copy:OkaySpacePlayer.exe") Put(l4 / "Tools" / "OkaySpacePlayer.exe", "changed under the copy");
+            return false;
+        };
+        const Result kr = KeepCurrent(l4, "2.855.0", FindCurrentInstall(l4), 1, true, cut);
+        CHECK(!kr.ok() && !fs::exists(okayver::VersionsDir(l4) / "2.855.0") && ListInstalled(l4).empty());
+    }
+
+    // ---- a test build's list names its installer and its file list (2026-11-30): both are read, and neither is ever installed as a program ----
+    {
+        const std::string ver = "2.904.0.540";
+        std::string entry = EntryJson(ver, "", true);
+        entry.insert(entry.size() - 2, ", " + FileJson(ver, "OkaySpace-Setup.exe") + ", " + FileJson(ver, "install-manifest.json"));
+        const Index dev = ParseIndex(IndexJson({entry}, "", ""), IndexKind::TestBuilds);
+        CHECK(dev.ok && dev.Find(ver));
+        if (const Entry* e = dev.Find(ver)) {
+            const auto it = e->files.find("OkaySpace-Setup.exe");
+            CHECK(it != e->files.end() && it->second.sha256.size() == 64 && it->second.size > 0);
+            CHECK(e->files.count("install-manifest.json") == 1);
+        }
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.904.0");
+        const InstallPlan plan = PlanInstall(Index{}, dev, ver, kBucket, launcher / "Tools" / "SDL2.dll", false);
+        CHECK(plan.ok);
+        for (const PlanFile& f : plan.files) CHECK(f.indexName != "OkaySpace-Setup.exe" && f.indexName != "install-manifest.json");
+    }
+
+    // ---- the Versions page, each installed version and each available one (owner, 2026-11-30: "upgrade verify files and version to work better") ----
+    {
+        // Last used: written when the launcher starts that version's editor, read back with the list; a dot-file, so Verify files never lists it as extra.
+        TempDir t;
+        const fs::path launcher = MakeLauncher(t.path, "2.905.0");
+        for (const char* v : {"2.904.0", "2.903.0"}) Put(okayver::InstalledEditorPath(launcher, v), EditorOf(v));
+        CHECK(MarkUsed(launcher, "2.904.0", 1800000000));
+        CHECK(!MarkUsed(launcher, "2.902.0", 1800000000));                       // not installed: nothing written, no folder made
+        CHECK(!fs::exists(okayver::VersionsDir(launcher) / "2.902.0"));
+        CHECK(!MarkUsed(launcher, "../evil", 1800000000));
+        const std::vector<Installed> inst = ListInstalled(launcher);
+        CHECK(inst.size() == 2);
+        for (const Installed& i : inst) CHECK(i.lastUsed == (i.version == "2.904.0" ? 1800000000 : 0));
+        CHECK(std::string(kLastUsedFile)[0] == '.');
+        CHECK(LastUsedText(0, 1800000000) == "Last used: not recorded yet");
+        CHECK(LastUsedText(1800000000 - 600, 1800000000) == "Last used today");
+        CHECK(LastUsedText(1800000000 - 86400 - 60, 1800000000) == "Last used yesterday");
+        CHECK(LastUsedText(1800000000 - 5 * 86400, 1800000000) == "Last used 5 days ago");
+        CHECK(LastUsedText(1800000000 + 999, 1800000000) == "Last used today");   // a clock that moved back is not "in the future"
+
+        // Which projects were saved with a version's line.
+        const std::vector<ProjectStamp> projects = {{"Boat", "2.904.0"}, {"Racer", "2.904.1"}, {"Old", "2.850.2"}, {"Fresh", ""}, {"Cave", "2.904.0"}};
+        CHECK((ProjectsMadeWith("2.904.0", projects) == std::vector<std::string>{"Boat", "Racer", "Cave"}));
+        CHECK(ProjectsMadeWith("2.903.0", projects).empty());
+        CHECK(ProjectsLine("2.904.0", {"Boat", "Racer", "Cave", "Lake", "Sky"}) == "Projects saved with v2.904.x: Boat, Racer, Cave and 2 more");
+        CHECK(ProjectsLine("2.904.0", {"Boat"}) == "Projects saved with v2.904.x: Boat");
+        CHECK(ProjectsLine("2.903.0", {}) == "No projects saved with v2.903.x in your project list");
+
+        // Remove: the running version never; an open editor's version not now; the default editor only after a new default is chosen.
+        RemoveGuards g;
+        g.running = "2.905.0";
+        g.launcher = "2.905.0";
+        g.inUse = [](const std::string& v) { return v == "2.903.0"; };
+        const std::vector<std::string> installed = {"2.904.0", "2.903.0", "2.902.0"};
+        RemoveCheck rc = CheckRemove("2.905.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Blocked && Has(rc.reason, "running"));
+        rc = CheckRemove("2.903.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Blocked && Has(rc.reason, "Close it"));
+        rc = CheckRemove("2.904.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Allowed && rc.reason.empty());
+        rc = CheckRemove("2.904.0", g, "2.904.0", installed);
+        CHECK(rc.kind == RemoveCheck::NeedsNewDefault && Has(rc.reason, "default editor"));
+        CHECK((rc.newDefaults == std::vector<std::string>{"", "2.903.0", "2.902.0"}));   // this version's editor first, never the one being removed
+        g.keep.push_back({"2.902.0", "it is the long-term-support copy."});
+        rc = CheckRemove("2.902.0", g, "", installed);
+        CHECK(rc.kind == RemoveCheck::Blocked && Has(rc.reason, "long-term-support"));
+
+        // Disk space: an install that will not fit (with the space the launcher keeps free) is said before it starts.
+        SpaceCheck sc = CheckSpace(120 * kMiB, 80 * kMiB, true);
+        CHECK(!sc.fits && Has(sc.text, "136.0 MB") && Has(sc.text, "80.0 MB"));   // (120 MB + the 16 MB margin Install keeps)
+        sc = CheckSpace(120 * kMiB, 120 * kMiB + kInstallMargin - 1, true);
+        CHECK(!sc.fits);                                                          // the margin counts, the same one Install uses
+        sc = CheckSpace(120 * kMiB, 120 * kMiB + kInstallMargin, true);
+        CHECK(sc.fits && sc.text.empty());
+        sc = CheckSpace(120 * kMiB, 0, false);
+        CHECK(sc.fits && sc.text.empty());                                        // free space not known: not blocked (the install checks again)
+        CHECK(DiskSummaryText(3ull * 1024 * kMiB, 3, 45ull * 1024 * kMiB, true) == "Installed versions use 3.0 GB (3 versions). 45.0 GB is free on this drive.");
+        CHECK(DiskSummaryText(0, 0, 45ull * 1024 * kMiB, true) == "No other versions are installed. 45.0 GB is free on this drive.");
+        CHECK(DiskSummaryText(2 * kMiB, 1, 0, false) == "Installed versions use 2.0 MB (1 version).");
+
+        // The status at the top: one of a few states, one short sentence; the matching row's button is "Update to", every other one "Install beside".
+        {
+            using namespace okaytestlists;
+            const std::string s1(64, 'a');
+            const Index list = ParseIndex(List({ListEntry("2.906.0", "2026-12-02", true, Files(s1)), ListEntry("2.905.0", "2026-11-30", true, Files(s1))}, "2.906.0"));
+            TopStatus top = DescribeTop("2.905.0", false, true, list, Channel::Latest, "", "");
+            CHECK(top.kind == TopStatus::UpdateAvailable && top.version == "2.906.0" && top.label == "Update available: v2.906.0");
+            CHECK(AvailableAction("2.906.0", top) == "Update to v2.906.0" && AvailableAction("2.904.0", top) == "Install beside");
+            CHECK(DescribeTop("2.905.0", false, true, list, Channel::Latest, "", "2.906.0").kind == TopStatus::UpToDate);   // skipped: not offered here
+            CHECK(DescribeTop("2.906.0", false, true, list, Channel::Latest, "", "").kind == TopStatus::UpToDate);
+            CHECK(DescribeTop("2.906.0", true, true, list, Channel::Latest, "", "").kind == TopStatus::NeedsRepair);       // a repair comes first
+            CHECK(DescribeTop("2.906.0", false, false, list, Channel::Latest, "", "").kind == TopStatus::Checking);
+            CHECK(DescribeTop("2.906.0", false, true, Index{}, Channel::Latest, "", "").kind == TopStatus::Unknown);
+            CHECK(DescribeTop("", false, true, list, Channel::Latest, "", "").kind == TopStatus::DevBuild);
+            top = DescribeTop("2.906.0", false, true, list, Channel::Latest, "2.906.0.12", "");                            // a newer main test build
+            CHECK(top.kind == TopStatus::UpdateAvailable && top.version == "2.906.0.12" && Has(top.label, "(test build)"));
+            CHECK(AvailableAction("2.906.0", DescribeTop("2.906.0", false, true, list, Channel::Latest, "", "")) == "Install beside");
+        }
+        // Available rows say how big a download is, and an older release than the running one says so.
+        using namespace okaytestlists;
+        const std::string e1(64, 'a');
+        const Index rel = ParseIndex(List({ListEntry("2.906.0", "2026-12-02", true, Files(e1)), ListEntry("2.905.0", "2026-11-30", true, Files(e1)),
+                                           ListEntry("2.904.0", "2026-11-28", true, Files(e1))}, "2.906.0"));
+        const std::vector<AvailableRow> rows = AvailableRows(rel, Index{}, "2.905.0", {});
+        CHECK(rows.size() == 2 && !rows[0].older && rows[1].older && Has(rows[1].detail, "older than the version you're running"));
+        CHECK(rows.size() == 2 && rows[0].bytes == 1500);   // editor 1000 + player 500 (the launcher is not installed next to this one)
+        // What's New for a row: a release's own notes (never another version's), a test build's one-line note.
+        const std::vector<std::pair<std::string, std::vector<std::string>>> history = {{"v2.906.0", {"New: a thing."}}, {"v2.904", {"Old notes."}}};
+        CHECK((ReleaseNotesFor("2.906.0", history) == std::vector<std::string>{"New: a thing."}));
+        CHECK((ReleaseNotesFor("2.904.0", history) == std::vector<std::string>{"Old notes."}));
+        CHECK(ReleaseNotesFor("2.905.0", history).empty());
     }
 
     TEST_MAIN_RESULT();

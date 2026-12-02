@@ -62,23 +62,7 @@ int VisualScriptApp::Impl::menuBox(const std::string& id, float px, float py, co
 
 // ---- the running game -----------------------------------------------------------------------------------------------------------
 
-// The program has no game of its own: the editor sends a trace of its run (Config::pollTrace), kept here as run counts and the blocks
-// that ran since the canvas last looked.
-void VisualScriptApp::Impl::pollTraceLink() {
-    const double now = UI::GetTime();
-    if (cfg.pollTrace && (tracePolledAt < 0 || now - tracePolledAt >= 0.04)) {
-        tracePolledAt = now;
-        okay::vstrace::Frame f;
-        if (cfg.pollTrace(f)) {
-            const std::set<int> ran = tracker.Apply(f, now);
-            tracePending.insert(ran.begin(), ran.end());
-        }
-    }
-    if (!tracker.Fresh(now)) { tracePending.clear(); pulses.Clear(); }
-}
-
 void VisualScriptApp::Impl::refreshLive() {
-    pollTraceLink();
     const vsed::VsEditState& s = st();
     live = cfg.liveGraph && !s.g.path.empty() ? cfg.liveGraph(s.g.path) : nullptr;
     liveName.clear();
@@ -515,7 +499,7 @@ void VisualScriptApp::Impl::drawConnectMenu() {
 
 void VisualScriptApp::Impl::drawOutline(float X, float Y, float W, float H, bool modal) {
     if (okayuiapp::BeginFilled(cfg.idPrefix + "_outline", X, Y, W, H, kPanel)) {
-        UI::GetWindowDrawList()->AddLine(UI::Vec2(X + W - 1, Y), UI::Vec2(X + W - 1, Y + H), kLine);
+        UI::GetWindowDrawList()->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         vsed::VsEditState& s = st();
         const vsed::VsEditGraph& g = s.g;
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 8));

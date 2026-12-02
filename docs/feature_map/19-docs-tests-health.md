@@ -1,11 +1,11 @@
-# 19. Docs, tests & code health
+# 19. Docs, tests & code health (OkayTest)
 
 The written docs (`docs/`, `README.md`, `ROADMAP.md`), the test suite (`tests/`: 407 test files and 415 `add_test` lines in one
 `tests/CMakeLists.txt`), the developer and QA working loop, and the housekeeping that keeps the repository healthy (file sizes,
 stray files, warnings, sanitizers). 19.1 holds the index of every docs file; 19.2 explains how the tests are organised and how to
 run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs pages: #571 (core wave 4), #572 (undo, recovery, play-tests, save framework), #574, #575 and #578, the loop and time passes #579, #581 and #585 (`docs/engine/loop_and_time.md`), the scene graph wave #586 and the timers and tweens wave #587 are all merged. Nothing else is moving here.
 
-## 19. Docs, tests & code health
+## 19. Docs, tests & code health (OkayTest)
 
 ### 19.1 README and docs
 - **System:** Documentation - Our written records (feature map, roadmap, plans and audits), the generated code reference, and the tips and help shown inside the editor.
@@ -125,7 +125,7 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 
 ### 19.2 Test suite
 - **System:** Tests and Code Health - The automated tests run after every change, compiler warnings, memory checkers and splitting big files.
-  Home: `tests/`. Entry: `tests/test_framework.hpp`. Also called: tests, ctest, test framework, sanitizers, PlayTest.
+  Home: `tests/`. Entry: `tests/test_framework.hpp`. Also called: OkayTest, tests, ctest, test framework, sanitizers, PlayTest.
 - **What:** Over a thousand tests (1,063 `add_test` lines on 2026-11-29, some inside loops that register several) in `tests/CMakeLists.txt`, plus a few in `okayui/`, `visualscript/`, `scripteditor/`, `editor/`, `tools/sitecheck/` and `platform/xbox_uwp/`; almost all of them a small program that prints `FAIL` lines and returns non-zero. Plus a few shell, SQL and CMake checks. This sub-area is how it is organised; each test belongs to the area it tests.
 - **Parts:**
   - 19.2.1 Layout of `tests/CMakeLists.txt` - `tests/CMakeLists.txt` - about 5,700 lines, roughly in the order tests were added (no grouping by area): each test is `add_executable(test_x test_x.cpp)`, a link to `okay::engine` and `add_test(NAME x COMMAND test_x)` under a `#` comment. ctest names drop `test_` except `remove_component` (`test_remove`), `physics_layers` (`test_layers`), `physics_queries` (`test_queries`)
@@ -205,7 +205,7 @@ run one. Since 2.848.0 the suite grew by about 65 `add_test` lines and 13 docs p
 - **Docs:** `docs/engine/modularization_plan.md`, `docs/engine/architecture.md`
 - **Tests:** `tests/scripts/test_check_pure_move.py`
 - **Status:** Partial - audit and plan written (2026-11-23); editor move 1 done; no other batch has moved yet
-- **Open:** batches 1-5 next (editor self-updater, editor script completion, network manager, launcher chat text, base-layer cycle breakers); the CI checks of the plan's section 7 (include direction in `scripts/check_modules.py` from PR #1158, platform-code lint, file and function size warnings, frozen-name list) are described, not built; owner decisions listed in the plan's section 8 (`.hpp` kept, `m_` only on private members, frozen vague names, forwarding headers for one release); `player/main.cpp` (`main` 1,936 lines) is batch X1
+- **Open:** batches 1-5 next (editor self-updater, editor script completion, network manager, launcher chat text, base-layer cycle breakers); the CI checks of the plan's section 7 (include direction in `scripts/check_modules.py` from PR #1158, platform-code lint, file and function size warnings, frozen-name list) are described, not built; owner decisions listed in the plan's section 8 (`.hpp` kept, `m_` only on private members, frozen vague names, forwarding headers for one release); `player/PlayerRun.cpp` (`main` 1,936 lines) is batch X1
 - **Related:** 15.10, 17.1, 13.1, 1.5, 16.2, 41
 - **Words:** split, refactor, large file, main.cpp, file size, god file, OkayScriptVM, SceneSerializer, modularization, architecture, layers, subsystems, include cycle, circular dependency, naming convention, m_ prefix, frozen names, module boundaries
 - **Seen as:** slow builds when one file changes; merge conflicts in `launcher/main.cpp` or `editor/main.cpp`; a change in one subsystem rebuilds everything; vague one-letter names

@@ -2,7 +2,11 @@
 
 # Code index: engine-Scripting
 
-Back to the [code index](../code_index.md). 7 headers, 89 names.
+Back to the [code index](../code_index.md). 8 headers, 92 names.
+
+## `engine/include/okay/Scripting/CSharpScriptVM.hpp`
+
+- `CSharpScriptVM` class, line 20: C# game scripts on our own interpreter (language "csharp", files ".cs"; "cs" is an alias).
 
 ## `engine/include/okay/Scripting/NextScriptVM.hpp`
 
@@ -14,16 +18,18 @@ Back to the [code index](../code_index.md). 7 headers, 89 names.
 
 ## `engine/include/okay/Scripting/ScriptApiRegistry.hpp`
 
-- `ScriptApiError` struct, line 33: What a shared function reports to the script that called it (wrong object, unknown name, ...).
-- `ScriptApiType` enum, line 35
-- `ScriptApiKind` enum, line 37
-- `ScriptApiParam` struct, line 43
-- `ScriptApiEntry` struct, line 50
-- `AddScriptApi` function, line 75: Add an OkayScript-only function (the form engine modules use).
-- `ScriptApis` function, line 79: Every shared function, in registration order (the engine's own come first).
-- `FindScriptApi` function, line 81: The entry with this OkayScript name or alias, or null.
-- `ScriptApiDuplicateCount` function, line 96: How many times a language tried to define a function the shared table already has (a second copy).
-- `NoteScriptApiDuplicate` function, line 97
+- `ScriptApiError` struct, line 34: What a shared function reports to the script that called it (wrong object, unknown name, ...).
+- `ScriptApiType` enum, line 36
+- `ScriptApiKind` enum, line 38
+- `ScriptApiParam` struct, line 44
+- `ApiParam` function, line 53: A required parameter, and an optional one with its default: the builders every table of entries uses (ScriptApiCore.cpp, a
+- `ApiOptParam` function, line 54
+- `ScriptApiEntry` struct, line 58
+- `AddScriptApi` function, line 83: Add an OkayScript-only function (the form engine modules use).
+- `ScriptApis` function, line 87: Every shared function, in registration order (the engine's own come first).
+- `FindScriptApi` function, line 89: The entry with this OkayScript name or alias, or null.
+- `ScriptApiDuplicateCount` function, line 104: How many times a language tried to define a function the shared table already has (a second copy).
+- `NoteScriptApiDuplicate` function, line 105
 
 ## `engine/include/okay/Scripting/ScriptBindings.hpp`
 
@@ -105,10 +111,10 @@ Back to the [code index](../code_index.md). 7 headers, 89 names.
 - `GetGlobal` function, line 125
 - `SetGlobal` function, line 126
 - `GlobalNames` function, line 127
-- `AvailableScriptLanguages` function, line 131: Names of the script backends in this build: "okayscript" (our own VM), "lua"
-- `CreateScriptVM` function, line 134: Create a VM for the given language, or nullptr if unsupported in this build.
-- `RemovedScriptLanguageMessage` function, line 140: Old scenes and projects may still name the removed third-party Mono backend
-- `ScriptLanguageForExtension` function, line 145: The language id for a script file's extension (".lua" -> "lua", ".js" -> "javascript", ".cs" -> "cs",
+- `AvailableScriptLanguages` function, line 132: Names of the script backends in this build: "okayscript" (our own VM), "lua"
+- `CreateScriptVM` function, line 135: Create a VM for the given language, or nullptr if unsupported in this build.
+- `RemovedScriptLanguageMessage` function, line 140: A clear "no longer supported" message for a script language that was removed, or an empty
+- `ScriptLanguageForExtension` function, line 145: The language id for a script file's extension (".lua" -> "lua", ".js" -> "javascript", ".cs" -> "csharp",
 
 ## `engine/include/okay/Scripting/StarterScripts.hpp`
 

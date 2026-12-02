@@ -38,32 +38,27 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <thread>
+#include "okay/Core/Jobs.hpp"   // ParallelRows: the engine's job system (no <thread> in a header, rule 21a)
 
 namespace okay {
 
-/// Run `fn(rowStart, rowEnd)` over [y0, y1) split across hardware threads. Used to
-/// parallelize the embarrassingly-parallel full-screen passes (post-processing and
-/// downsample), where each row writes independent pixels. Falls back to a single
-/// call for small ranges so tiny images don't pay thread-spawn overhead.
+/// Run `fn(rowStart, rowEnd)` over [y0, y1) split into bands of rows on the engine's job system (EngineJobs(): a pool
+/// made once, so a frame starts no threads; the calling thread takes bands too). Used for the rasterizer and the
+/// full-screen passes, where each row writes its own pixels. There are about two bands per thread, so a core that
+/// finishes early (its rows were sky) takes another band instead of waiting. A pixel's value does not depend on which
+/// band drew it: any split gives the same picture as one band (test software_renderer, "bands equal one thread").
+/// Small ranges run in one call, and with no worker threads (a browser build) everything runs on the caller.
 template <class Fn>
 inline void ParallelRows(int y0, int y1, Fn&& fn) {
-    int rows = y1 - y0;
+    const int rows = y1 - y0;
     if (rows <= 0) return;
-    unsigned hc = std::thread::hardware_concurrency();
-    int n = (int)(hc == 0 ? 1 : hc);
-    if (n > 8) n = 8;
-    if (n <= 1 || rows < 64) { fn(y0, y1); return; }
-    std::vector<std::thread> ts; ts.reserve(n - 1);
-    int chunk = (rows + n - 1) / n;
-    for (int t = 1; t < n; ++t) {
-        int a = y0 + t * chunk, b = a + chunk; if (b > y1) b = y1;
-        if (a >= b) break;
-        ts.emplace_back([&fn, a, b] { fn(a, b); });
-    }
-    int firstEnd = y0 + chunk; if (firstEnd > y1) firstEnd = y1;
-    fn(y0, firstEnd);                 // this thread does the first chunk
-    for (auto& th : ts) th.join();
+    JobSystem& js = EngineJobs();
+    const int threads = js.WorkerCount() + 1;
+    if (threads <= 1 || rows < 64) { fn(y0, y1); return; }
+    int bands = threads * 2;
+    if (rows / bands < 16) bands = rows / 16 > 1 ? rows / 16 : 1;
+    const std::size_t grain = (std::size_t)((rows + bands - 1) / bands);
+    js.ParallelFor((std::size_t)y0, (std::size_t)y1, grain, [&fn](std::size_t a, std::size_t b) { fn((int)a, (int)b); });
 }
 
 // Directional shadow map (depth from the light). Defined up here so the Raster's

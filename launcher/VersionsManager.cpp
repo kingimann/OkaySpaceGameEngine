@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "OfficialGame.hpp"   // the strict JSON reader and the bundled SHA-256
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "TestBuild.hpp"      // test builds (four-number versions): the real list ignores them, the dev list keeps only them
 #include "okay/Backend/SupabaseRoutes.hpp"   // the releases bucket's public route (the updater's address; never follows a provider switch)
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
@@ -46,79 +47,6 @@ bool Contains(const std::string& s, const char* part) { return s.find(part) != s
 
 std::string Num(std::uint64_t n) { return std::to_string((unsigned long long)n); }
 
-/// The scratch folder names are unique per process run, so two jobs never share one.
-std::string ScratchName(const char* prefix, const std::string& version) {
-    static std::atomic<unsigned> counter{0};
-    return std::string(prefix) + version + "-" + std::to_string(++counter);
-}
-
-/// Removes a folder when it goes out of scope, unless released: every early return of an install cleans up after itself.
-struct ScratchGuard {
-    fs::path path;
-    ~ScratchGuard() { Drop(); }
-    void Drop() {
-        if (path.empty()) return;
-        std::error_code ec;
-        fs::remove_all(path, ec);
-        path.clear();
-    }
-    void Release() { path.clear(); }
-};
-
-bool NoSpace(const std::error_code& ec) {
-    return ec == std::errc::no_space_on_device || ec == std::errc::file_too_large;
-}
-
-bool Hook(const IO& io, const std::string& step) { return io.fail && io.fail(step); }
-
-std::uintmax_t Available(const IO& io, const fs::path& where) {
-    std::error_code ec;
-    if (io.availableSpace) {
-        const std::uintmax_t a = io.availableSpace(where, ec);
-        return ec ? 0 : a;
-    }
-    const fs::space_info si = fs::space(where, ec);
-    return ec ? 0 : si.available;
-}
-
-fs::path VersionsRoot(const fs::path& launcherDir) { return okayver::VersionsDir(launcherDir); }
-
-std::string TodayText() {
-    const std::time_t t = std::time(nullptr);
-    std::tm tmv{};
-#if defined(_WIN32)
-    localtime_s(&tmv, &t);
-#else
-    localtime_r(&t, &tmv);
-#endif
-    char buf[16];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tmv);
-    return buf;
-}
-
-bool WriteMarker(const fs::path& versionDir, const std::string& version, const std::string& source) {
-    std::ofstream f(versionDir / "install.txt", std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << "okayspace install 1\nversion=" << version << "\nsource=" << source << "\ndate=" << TodayText() << "\n";
-    f.flush();
-    return (bool)f;
-}
-void ReadMarker(const fs::path& versionDir, std::string* source, std::string* date) {
-    std::ifstream f(versionDir / "install.txt", std::ios::binary);
-    std::string line;
-    int n = 0;
-    while (n++ < 16 && std::getline(f, line)) {
-        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-        if (line.rfind("source=", 0) == 0 && source) { *source = line.substr(7); if (*source != "kept" && *source != "installed") source->clear(); }
-        else if (line.rfind("date=", 0) == 0 && date) *date = line.substr(5, 32);
-    }
-}
-
-void SetExecutable(const fs::path& p) {
-    std::error_code ec;
-    fs::permissions(p, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
-}
-
 }  // namespace
 
 // ---- the files of a release ----------------------------------------------------------------------------------------------
@@ -131,6 +59,8 @@ const char* IndexName(Asset a) {
         case Asset::Browser: return "OkaySpaceBrowser.exe";
         case Asset::ScriptEditor: return "OkaySpaceScriptEditor.exe";
         case Asset::VisualScript: return "OkaySpaceVisualScript.exe";
+        case Asset::Console: return "OkayConsole.exe";
+        case Asset::CommandLine: return "okay.exe";
     }
     return "";
 }
@@ -560,6 +490,7 @@ std::vector<AvailableRow> AvailableRows(const Index& releases, const Index& test
                 const auto it = e.files.find(IndexName(a));
                 if (it != e.files.end()) bytes += it->second.size;
             }
+            r.bytes = bytes;
             if (bytes) part("about " + HumanSize(bytes));
             if (test) part(okay::testbuild::Title(e.branch, e.sha));
             if (!e.inBucket) part(test ? "no longer on the download server: can't be downloaded any more"
@@ -569,6 +500,10 @@ std::vector<AvailableRow> AvailableRows(const Index& releases, const Index& test
             if (!test && !idx.lts.empty() && e.version == idx.lts) part("only gets fixes");
             if (!test && onTestBuild && okay::testbuild::ContentAhead(e.mainCount, runningMainCount) == okay::testbuild::Ahead::No)
                 part("older than your test build");   // its place on main is not after the running test build's (both known)
+            if (!test && !onTestBuild && !cur.empty() && okayver::CompareVersions(e.version, cur) < 0) {
+                r.older = true;
+                part("older than the version you're running");
+            }
             if (!skip.empty() && e.version == skip) part("skipped");
             rows.push_back(std::move(r));
         }
@@ -615,10 +550,10 @@ InstallPlan PlanInstall(const Index& index, const std::string& versionIn, const 
         f.verified = listed && f.sha256.size() == 64;
         if (a == Asset::Sdl && !listed) {                       // not in the index: the launcher's own copy (same SDL 2.x)
             std::error_code ec;
-            if (!localSdl.empty() && fs::is_regular_file(localSdl, ec)) {
+            if (!localSdl.empty() && fs::is_regular_file(okaylongpath::SysPath(localSdl), ec)) {
                 f.localCopy = localSdl;
                 f.verified = true;
-                const std::uintmax_t sz = fs::file_size(localSdl, ec);
+                const std::uintmax_t sz = fs::file_size(okaylongpath::SysPath(localSdl), ec);
                 f.size = ec ? 0 : (std::uint64_t)sz;
                 p.files.push_back(f);
             } else if (requireSdl) {
@@ -693,341 +628,184 @@ const char* OutcomeName(Outcome o) {
 
 std::string VerifyFile(const fs::path& path, std::uint64_t size, const std::string& sha256) {
     std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) return "the file is missing";
-    const std::uintmax_t got = fs::file_size(path, ec);
+    if (!fs::is_regular_file(okaylongpath::SysPath(path), ec)) return "the file is missing";
+    const std::uintmax_t got = fs::file_size(okaylongpath::SysPath(path), ec);
     if (ec) return "its size can't be read";
     if (size != 0 && got != size) return "it is " + Num(got) + " bytes, not the " + Num(size) + " it should be";
     if (!sha256.empty()) {
-        const std::string h = okayofficial::FileSha256(path);
+        const std::string h = okayofficial::FileSha256(okaylongpath::SysPath(path));
         if (h.empty()) return "it can't be read to check it";
         if (h != sha256) return "its checksum does not match";
     }
     return {};
 }
 
-Result Install(const fs::path& launcherDir, const InstallPlan& plan, const InstallOptions& opt, const IO& io) {
-    Result r;
-    auto done = [&](Outcome o, const std::string& m) { r.outcome = o; r.message = m; return r; };
-    try {
-        if (!plan.ok || plan.files.empty()) return done(Outcome::Failed, plan.error.empty() ? "There is nothing to install." : plan.error);
-        const std::string v = okayver::NormalizeVersion(plan.version);
-        if (v.empty() || v != plan.version) return done(Outcome::Failed, "\"" + plan.version + "\" is not a version number.");
-        for (const PlanFile& f : plan.files)
-            if (!IsSafeFileName(f.indexName) || !IsSafeFileName(f.diskName)) return done(Outcome::Failed, "The version list names a file that is not allowed.");
-        if (okayver::IsInstalled(launcherDir, v)) { r.path = VersionsRoot(launcherDir) / v; return done(Outcome::AlreadyInstalled, "v" + v + " is already installed."); }
-        for (const PlanFile& f : plan.files) {
-            // Defence in depth: PlanInstall never plans a downloaded file without a checksum, but a plan is a plain struct.
-            if (f.localCopy.empty() && (!f.verified || f.sha256.size() != 64 || f.size == 0))
-                return done(Outcome::Refused, f.indexName + " has no checksum in the version list, so it can't be checked and nothing was downloaded. Updates are never installed unchecked.");
-            if (f.localCopy.empty() && !io.download) return done(Outcome::Failed, "Downloading is not available.");
-        }
-        const std::uint64_t need = plan.totalBytes();
-        const fs::path versions = VersionsRoot(launcherDir);
-        std::error_code ec;
-        if (Hook(io, "create-versions")) return done(Outcome::Failed, "Couldn't create the Versions folder.");
-        fs::create_directories(versions, ec);
-        if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't create the Versions folder (" + ec.message() + ").");
-        if (Hook(io, "space")) return done(Outcome::NotEnoughSpace, "Not enough free disk space.");
-        const std::uint64_t avail = Available(io, versions);
-        if (need > 0 && avail < need + 16 * kMiB)
-            return done(Outcome::NotEnoughSpace, "Not enough free disk space for v" + v + ": it needs " + HumanSize(need) + " and " + HumanSize(avail) + " is free.");
 
-        ScratchGuard scratch;
-        scratch.path = versions / ScratchName(".partial-", v);
-        const fs::path tools = scratch.path / okayver::ToolsDirName();
-        if (Hook(io, "create-scratch")) { scratch.path.clear(); return done(Outcome::Failed, "Couldn't create a folder to download into."); }
-        fs::create_directories(tools, ec);
-        if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't create a folder to download into (" + ec.message() + ").");
+// ---- each installed version, for the Versions page ------------------------------------------------------------------------------
 
-        Progress prog;
-        prog.fileCount = (int)plan.files.size();
-        prog.totalBytes = need;
-        std::uint64_t doneBytes = 0;
-        auto cancelled = [&]() { return io.cancelled && io.cancelled(); };
-        auto report = [&]() { if (io.progress) io.progress(prog); };
-
-        int index = 0;
-        for (const PlanFile& f : plan.files) {
-            prog.fileIndex = ++index;
-            prog.file = f.indexName;
-            prog.fileBytes = 0;
-            prog.fileTotal = f.size;
-            prog.doneBytes = doneBytes;
-            report();
-            if (cancelled()) return done(Outcome::Cancelled, "Cancelled. Nothing was installed.");
-            const fs::path tmp = tools / (f.diskName + ".part");
-            const fs::path finalPath = tools / f.diskName;
-
-            if (!f.localCopy.empty()) {                              // the launcher's own SDL2.dll
-                if (Hook(io, "copy:" + f.indexName)) return done(Outcome::Failed, "Couldn't copy " + f.indexName + ".");
-                okay::CopyFileOver(f.localCopy, tmp, ec);   // a .part left by a cancelled install is replaced
-                if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't copy " + f.indexName + " (" + ec.message() + ").");
-            } else {
-                std::string lastError = "no download address", verifyError;   // a file that did not check out is what to report, not a later "no connection"
-                bool got = false;
-                for (const std::string& url : f.urls) {
-                    fs::remove(tmp, ec);
-                    if (Hook(io, "download:" + f.indexName)) { lastError = "the download failed"; continue; }
-                    const DownloadResult dr = io.download(url, tmp, f.size ? f.size + 64 * 1024 : kMaxFileBytes,
-                        [&](std::uint64_t b) { prog.fileBytes = b; prog.doneBytes = doneBytes + b; report(); }, cancelled);
-                    if (dr.status == DownloadStatus::Cancelled) return done(Outcome::Cancelled, "Cancelled. Nothing was installed.");
-                    if (dr.status == DownloadStatus::DiskFull) return done(Outcome::NotEnoughSpace, "The disk filled up while downloading " + f.indexName + ".");
-                    if (dr.status != DownloadStatus::Ok) { lastError = "Couldn't download " + f.indexName + ": " + (dr.error.empty() ? std::string("the download failed") : dr.error); continue; }
-                    if (cancelled()) return done(Outcome::Cancelled, "Cancelled. Nothing was installed.");
-                    if (Hook(io, "verify:" + f.indexName)) { lastError = "it could not be checked"; continue; }
-                    std::string why = VerifyFile(tmp, f.size, f.sha256);
-                    if (!why.empty()) {
-                        lastError = verifyError = why == "its checksum does not match"
-                                        ? f.indexName + " did not match its checksum, so it was not installed. The download may be damaged: try again."
-                                        : f.indexName + ": " + why + ".";
-                        continue;
-                    }
-                    got = true;
-                    break;
-                }
-                if (!got) return done(Outcome::Failed, verifyError.empty() ? lastError : verifyError);
-            }
-            if (Hook(io, "move:" + f.indexName)) return done(Outcome::Failed, "Couldn't put " + f.indexName + " in place.");
-            fs::rename(tmp, finalPath, ec);
-            if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't put " + f.indexName + " in place (" + ec.message() + ").");
-            if (f.asset != Asset::Sdl) SetExecutable(finalPath);
-            const std::uintmax_t sz = fs::file_size(finalPath, ec);
-            doneBytes += ec ? f.size : (std::uint64_t)sz;
-        }
-        if (cancelled()) return done(Outcome::Cancelled, "Cancelled. Nothing was installed.");
-        if (Hook(io, "marker") || !WriteMarker(scratch.path, v, opt.markKept ? "kept" : "installed"))
-            return done(Outcome::Failed, "Couldn't finish writing the new version's folder.");
-        prog.file.clear();
-        prog.doneBytes = doneBytes;
-        report();
-
-        const fs::path finalDir = versions / v;
-        if (Hook(io, "commit")) return done(Outcome::Failed, "Couldn't move the new version into place.");
-        fs::remove_all(finalDir, ec);                              // an incomplete folder of that name (no editor in it) is in the way
-        ec.clear();
-        fs::rename(scratch.path, finalDir, ec);
-        if (ec) return done(NoSpace(ec) ? Outcome::NotEnoughSpace : Outcome::Failed, "Couldn't move the new version into place (" + ec.message() + ").");
-        scratch.Release();
-        r.path = finalDir;
-        return done(Outcome::Installed, "Installed v" + v + ".");
-    } catch (const std::exception& ex) {
-        return done(Outcome::Failed, std::string("The install stopped: ") + ex.what());
-    }
-}
-
-// ---- the store -------------------------------------------------------------------------------------------------------------
-
-std::uint64_t DirectorySize(const fs::path& dir) {
-    std::uint64_t total = 0;
-    std::error_code ec;
-    int n = 0;
-    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end && n < 200000; it.increment(ec), ++n) {
-        std::error_code e2;
-        if (it->is_regular_file(e2) && !e2) {
-            const std::uintmax_t s = it->file_size(e2);
-            if (!e2) total += s;
-        }
-    }
-    return total;
-}
-
-std::uint64_t DiskUsage(const fs::path& launcherDir) { return DirectorySize(VersionsRoot(launcherDir)); }
-
-std::vector<Installed> ListInstalled(const fs::path& launcherDir) {
-    std::vector<Installed> out;
-    for (const std::string& v : okayver::InstalledVersions(launcherDir)) {
-        Installed i;
-        i.version = v;
-        i.dir = VersionsRoot(launcherDir) / v;
-        i.bytes = DirectorySize(i.dir);
-        ReadMarker(i.dir, &i.source, &i.date);
-        out.push_back(std::move(i));
-    }
-    return out;
-}
-
-int CleanStale(const fs::path& launcherDir, std::chrono::seconds busyFor, fs::file_time_type now) {
-    int removed = 0;
-    std::error_code ec;
-    std::vector<fs::path> stale;
-    auto busy = [&](const fs::path& dir) {                         // anything in it (the folder itself included) written within `busyFor`
-        if (busyFor.count() <= 0) return false;
-        std::error_code e;
-        auto recent = [&](const fs::path& p) { const auto t = fs::last_write_time(p, e); return !e && now - t < busyFor; };
-        if (recent(dir)) return true;
-        int n = 0;
-        for (fs::recursive_directory_iterator it(dir, e), end; !e && it != end && n < 1000; it.increment(e), ++n)
-            if (recent(it->path())) return true;
-        return false;
-    };
-    for (fs::directory_iterator it(VersionsRoot(launcherDir), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (name.rfind(".partial-", 0) == 0 && busy(it->path())) continue;
-        if (name.rfind(".partial-", 0) == 0 || name.rfind(".removing-", 0) == 0) stale.push_back(it->path());
-    }
-    for (const fs::path& p : stale) {
-        std::error_code e2;
-        fs::remove_all(p, e2);
-        if (!e2) ++removed;
-    }
-    return removed;
-}
-
-Result Remove(const fs::path& launcherDir, const std::string& versionIn, const RemoveGuards& g, const IO& io) {
-    Result r;
-    auto done = [&](Outcome o, const std::string& m) { r.outcome = o; r.message = m; return r; };
-    try {
-        const std::string v = okayver::NormalizeVersion(versionIn);
-        if (v.empty()) return done(Outcome::Refused, "\"" + versionIn + "\" is not a version number.");
-        if (!okayver::IsInstalled(launcherDir, v)) return done(Outcome::Refused, "v" + v + " is not installed.");
-        if (!g.running.empty() && okayver::NormalizeVersion(g.running) == v)
-            return done(Outcome::Refused, "v" + v + " is the version you are running, so it can't be removed.");
-        if (!g.launcher.empty() && okayver::NormalizeVersion(g.launcher) == v)
-            return done(Outcome::Refused, "v" + v + " is the version of this launcher, so it can't be removed.");
-        for (const auto& k : g.keep)
-            if (okayver::NormalizeVersion(k.first) == v) return done(Outcome::Refused, "v" + v + " can't be removed: " + k.second);
-        if (g.inUse && g.inUse(v)) return done(Outcome::Refused, "An editor of v" + v + " is open. Close it first.");
-        const fs::path dir = VersionsRoot(launcherDir) / v;
-        const fs::path trash = VersionsRoot(launcherDir) / ScratchName(".removing-", v);
-        std::error_code ec;
-        if (Hook(io, "remove-rename")) return done(Outcome::Failed, "Couldn't remove v" + v + ". Is one of its files in use?");
-        fs::rename(dir, trash, ec);
-        if (ec) return done(Outcome::Failed, "Couldn't remove v" + v + " (" + ec.message() + "). Is one of its files in use?");
-        std::error_code e2;
-        if (Hook(io, "remove-delete")) e2 = std::make_error_code(std::errc::io_error);
-        else fs::remove_all(trash, e2);
-        if (e2) return done(Outcome::Removed, "Removed v" + v + ". Some of its files could not be deleted yet; they are deleted the next time the launcher starts.");
-        return done(Outcome::Removed, "Removed v" + v + ".");
-    } catch (const std::exception& ex) {
-        return done(Outcome::Failed, std::string("The removal stopped: ") + ex.what());
-    }
-}
-
-void DiscardKept(const fs::path& launcherDir, const std::string& versionIn) {
+bool MarkUsed(const fs::path& launcherDir, const std::string& versionIn, long long unixSeconds) {
     const std::string v = okayver::NormalizeVersion(versionIn);
-    if (v.empty()) return;
-    std::string source;
-    ReadMarker(VersionsRoot(launcherDir) / v, &source, nullptr);
-    if (source != "kept") return;                                   // only ever a copy the update itself made
-    std::error_code ec;
-    const fs::path trash = VersionsRoot(launcherDir) / ScratchName(".removing-", v);
-    fs::rename(VersionsRoot(launcherDir) / v, trash, ec);
-    if (!ec) fs::remove_all(trash, ec);
+    if (v.empty() || unixSeconds <= 0) return false;
+    bool installed = false;
+    for (const std::string& i : okayver::InstalledVersions(launcherDir)) if (i == v) installed = true;
+    if (!installed) return false;
+    const fs::path file = okayver::VersionsDir(launcherDir) / v / kLastUsedFile;
+    std::ofstream out(okaylongpath::SysPath(file), std::ios::binary | std::ios::trunc);   // (a long path works on Windows too)
+    out << unixSeconds << "\n";
+    out.flush();
+    return (bool)out;
 }
 
-// ---- keeping the current editor --------------------------------------------------------------------------------------------
-
-CurrentInstall FindCurrentInstall(const fs::path& launcherDir) {
-    CurrentInstall c;
-    std::error_code ec;
-    auto find = [&](const std::string& name) -> fs::path {
-        for (const fs::path& d : {launcherDir / okayver::ToolsDirName(), launcherDir}) {
-            const fs::path p = d / name;
-            if (fs::is_regular_file(p, ec)) return p;
-        }
-        return {};
-    };
-    c.editor = find(DiskName(Asset::Editor));
-    if (c.editor.empty() && DiskName(Asset::Editor) != IndexName(Asset::Editor)) c.editor = find(IndexName(Asset::Editor));
-    c.player = find(DiskName(Asset::Player));
-    c.sdl = find(DiskName(Asset::Sdl));
-    for (Asset a : kToolAssets) {
-        const fs::path p = find(DiskName(a));
-        if (!p.empty()) c.tools.push_back({a, p});
+long long ReadLastUsed(const fs::path& versionDir) {
+    std::ifstream in(okaylongpath::SysPath(versionDir / kLastUsedFile), std::ios::binary);
+    std::string line;
+    if (!in || !std::getline(in, line) || line.empty() || line.size() > 18) return 0;
+    long long n = 0;
+    for (char c : line) {
+        if (c == '\r') break;
+        if (c < '0' || c > '9') return 0;
+        n = n * 10 + (c - '0');
     }
-    return c;
+    return n;
 }
 
-Result KeepCurrent(const fs::path& launcherDir, const std::string& currentVersion, const CurrentInstall& cur, int keepPrevious,
-                   bool requireSdl, const IO& io) {
-    Result r;
-    auto done = [&](Outcome o, const std::string& m) { r.outcome = o; r.message = m; return r; };
-    try {
-        if (keepPrevious <= 0) return done(Outcome::Skipped, "Keeping previous versions is turned off.");
-        const std::string v = okayver::NormalizeVersion(currentVersion);
-        if (v.empty()) return done(Outcome::Skipped, "This is a development build; it has no version to keep.");
-        if (okayver::IsInstalled(launcherDir, v)) { r.path = VersionsRoot(launcherDir) / v; return done(Outcome::AlreadyInstalled, "v" + v + " is already kept."); }
-        std::error_code ec;
-        if (cur.editor.empty() || !fs::is_regular_file(cur.editor, ec)) return done(Outcome::Skipped, "The current editor was not found, so there is nothing to keep.");
-        const bool havePlayer = !cur.player.empty() && fs::is_regular_file(cur.player, ec);
-        const bool haveSdl = !cur.sdl.empty() && fs::is_regular_file(cur.sdl, ec);
-        if (requireSdl && !haveSdl) return done(Outcome::Skipped, "SDL2.dll was not found next to the current editor, so v" + v + " was not kept.");
-
-        struct Item { fs::path from; std::string name; bool exec; };
-        std::vector<Item> items{{cur.editor, DiskName(Asset::Editor), true}};
-        if (havePlayer) items.push_back({cur.player, DiskName(Asset::Player), true});
-        if (haveSdl) items.push_back({cur.sdl, DiskName(Asset::Sdl), false});
-        for (const auto& t : cur.tools)                                 // the tool programs that are there (optional: an older install has none)
-            if (!t.second.empty() && fs::is_regular_file(t.second, ec)) items.push_back({t.second, DiskName(t.first), true});
-        std::uint64_t need = 0;
-        for (const Item& it : items) { const std::uintmax_t s = fs::file_size(it.from, ec); if (!ec) need += s; }
-
-        const fs::path versions = VersionsRoot(launcherDir);
-        fs::create_directories(versions, ec);
-        if (ec) return done(Outcome::Failed, "Couldn't keep v" + v + ": the Versions folder could not be made (" + ec.message() + ").");
-        const std::uint64_t avail = Hook(io, "keep-space") ? 0 : Available(io, versions);
-        if (avail < need + kSpaceReserve)
-            return done(Outcome::Skipped, "Not enough free disk space to keep v" + v + " (it needs " + HumanSize(need) + " and " + HumanSize(avail) +
-                                              " is free; the launcher leaves " + HumanSize(kSpaceReserve) + " free). The update goes on without keeping it.");
-
-        ScratchGuard scratch;
-        scratch.path = versions / ScratchName(".partial-", v);
-        const fs::path tools = scratch.path / okayver::ToolsDirName();
-        if (Hook(io, "keep-create")) { scratch.path.clear(); return done(Outcome::Failed, "Couldn't keep v" + v + ": no folder to copy into."); }
-        fs::create_directories(tools, ec);
-        if (ec) return done(Outcome::Failed, "Couldn't keep v" + v + " (" + ec.message() + ").");
-        for (const Item& it : items) {
-            if (Hook(io, "keep-copy:" + it.name)) return done(Outcome::Failed, "Couldn't keep v" + v + ": copying " + it.name + " failed.");
-            okay::CopyFileOver(it.from, tools / it.name, ec);
-            if (ec) return done(Outcome::Failed, "Couldn't keep v" + v + ": copying " + it.name + " failed (" + ec.message() + ").");
-            if (it.exec) SetExecutable(tools / it.name);
-            const std::string why = VerifyFile(tools / it.name, (std::uint64_t)fs::file_size(it.from, ec), {});
-            if (!why.empty()) return done(Outcome::Failed, "Couldn't keep v" + v + ": " + it.name + " was not copied whole.");
-        }
-        if (Hook(io, "keep-marker") || !WriteMarker(scratch.path, v, "kept")) return done(Outcome::Failed, "Couldn't keep v" + v + ": its folder could not be finished.");
-        if (Hook(io, "keep-commit")) return done(Outcome::Failed, "Couldn't keep v" + v + ": it could not be moved into place.");
-        const fs::path finalDir = versions / v;
-        fs::remove_all(finalDir, ec);
-        ec.clear();
-        fs::rename(scratch.path, finalDir, ec);
-        if (ec) return done(Outcome::Failed, "Couldn't keep v" + v + " (" + ec.message() + ").");
-        scratch.Release();
-        r.path = finalDir;
-        return done(Outcome::Installed, "Kept v" + v + " so projects made with it can still be opened.");
-    } catch (const std::exception& ex) {
-        return done(Outcome::Failed, std::string("Couldn't keep the current version: ") + ex.what());
-    }
+std::string LastUsedText(long long then, long long now) {
+    if (then <= 0) return "Last used: not recorded yet";
+    const long long days = now > then ? (now - then) / 86400 : 0;
+    if (days == 0) return "Last used today";
+    if (days == 1) return "Last used yesterday";
+    return "Last used " + std::to_string(days) + " days ago";
 }
 
-std::vector<std::string> PlanPrune(const std::vector<Installed>& installed, int keepPrevious, const std::string& ltsVersion,
-                                   const std::vector<std::string>& keep) {
-    std::vector<Installed> sorted = installed;
-    std::stable_sort(sorted.begin(), sorted.end(), [](const Installed& a, const Installed& b) { return okayver::CompareVersions(a.version, b.version) > 0; });
-    std::set<std::string> protect;
-    for (const std::string& k : keep) { const std::string n = okayver::NormalizeVersion(k); if (!n.empty()) protect.insert(n); }
-    if (!okayver::LineOf(ltsVersion).empty())                       // the newest installed patch of the LTS line stays
-        for (const Installed& i : sorted)
-            if (okayver::SameLine(i.version, ltsVersion)) { protect.insert(i.version); break; }
+std::vector<std::string> ProjectsMadeWith(const std::string& version, const std::vector<ProjectStamp>& projects) {
     std::vector<std::string> out;
-    int keptSoFar = 0;
-    for (const Installed& i : sorted) {
-        if (i.source != "kept") continue;                           // what the person installed (or put there) is theirs to remove
-        if (keptSoFar < (std::max)(0, keepPrevious)) { ++keptSoFar; continue; }
-        if (protect.count(i.version)) continue;
-        out.push_back(i.version);
+    const std::string v = okayver::NormalizeVersion(version);
+    if (v.empty()) return out;
+    for (const ProjectStamp& p : projects) {
+        const std::string pv = okayver::NormalizeVersion(p.version);
+        if (!pv.empty() && okayver::SameLine(pv, v)) out.push_back(p.name);
     }
     return out;
 }
 
-PruneResult Prune(const fs::path& launcherDir, int keepPrevious, const std::string& ltsVersion, const RemoveGuards& guards, const IO& io) {
-    PruneResult pr;
-    std::vector<std::string> keep;
-    for (const auto& k : guards.keep) keep.push_back(k.first);
-    for (const std::string& v : PlanPrune(ListInstalled(launcherDir), keepPrevious, ltsVersion, keep)) {
-        const Result r = Remove(launcherDir, v, guards, io);
-        (r.ok() ? pr.removed : pr.failed).push_back(v);
+std::string ProjectsLine(const std::string& version, const std::vector<std::string>& names, std::size_t max) {
+    const std::string line = okayver::LineLabel(version);
+    if (names.empty()) return "No projects saved with " + line + " in your project list";
+    std::string s = "Projects saved with " + line + ": ";
+    const std::size_t n = std::min(names.size(), std::max<std::size_t>(max, 1));
+    for (std::size_t i = 0; i < n; ++i) s += (i ? ", " : "") + names[i];
+    if (names.size() > n) s += " and " + std::to_string(names.size() - n) + " more";
+    return s;
+}
+
+RemoveCheck CheckRemove(const std::string& versionIn, const RemoveGuards& g, const std::string& defaultEditor,
+                        const std::vector<std::string>& installed) {
+    RemoveCheck rc;
+    const std::string v = okayver::NormalizeVersion(versionIn);
+    const std::string shown = okay::testbuild::DisplayVersion(v);
+    if (v == okayver::NormalizeVersion(g.running) || v == okayver::NormalizeVersion(g.launcher)) {
+        rc.kind = RemoveCheck::Blocked;
+        rc.reason = shown + " is the version you're running, so it can't be removed.";
+        return rc;
     }
-    return pr;
+    if (g.inUse && g.inUse(v)) {
+        rc.kind = RemoveCheck::Blocked;
+        rc.reason = "An editor of " + shown + " is open. Close it, then remove this version.";
+        return rc;
+    }
+    const std::string def = okayver::NormalizeVersion(defaultEditor);
+    for (const auto& k : g.keep) {
+        const std::string kv = okayver::NormalizeVersion(k.first);
+        if (kv != v || kv == def) continue;
+        rc.kind = RemoveCheck::Blocked;
+        rc.reason = shown + " can't be removed: " + k.second;
+        return rc;
+    }
+    if (!def.empty() && def == v) {
+        rc.kind = RemoveCheck::NeedsNewDefault;
+        rc.reason = shown + " is your default editor (it opens projects that have no version yet). Choose the new default editor first.";
+        rc.newDefaults.push_back("");
+        std::vector<std::string> others;
+        for (const std::string& i : installed) {
+            const std::string iv = okayver::NormalizeVersion(i);
+            if (!iv.empty() && iv != v) others.push_back(iv);
+        }
+        std::stable_sort(others.begin(), others.end(), [](const std::string& a, const std::string& b) { return okayver::CompareVersions(a, b) > 0; });
+        for (const std::string& o : others) rc.newDefaults.push_back(o);
+    }
+    return rc;
+}
+
+TopStatus DescribeTop(const std::string& currentIn, bool needsRepair, bool listReady, const Index& releases, Channel channel,
+                      const std::string& testHead, const std::string& skippedIn) {
+    TopStatus t;
+    const std::string cur = okayver::NormalizeVersion(currentIn), skipped = okayver::NormalizeVersion(skippedIn);
+    if (cur.empty()) {
+        t.kind = TopStatus::DevBuild;
+        t.label = "Development build";
+        t.sentence = "This build was not published, so there is nothing to compare it with or check its files against.";
+        return t;
+    }
+    if (needsRepair) {
+        t.kind = TopStatus::NeedsRepair;
+        t.label = "Needs a repair";
+        t.sentence = "Some programs are missing or another version. Repair downloads them again.";
+        return t;
+    }
+    if (!listReady) { t.kind = TopStatus::Checking; t.label = "Checking for updates\xE2\x80\xA6"; return t; }
+    if (!releases.ok) {
+        t.kind = TopStatus::Unknown;
+        t.label = "Couldn't check for updates";
+        t.sentence = releases.error.empty() ? std::string("The version list could not be read.") : releases.error;
+        return t;
+    }
+    std::string next;
+    const ChannelDecision d = DecideChannel(channel, cur, releases.latest, releases.lts, {});
+    if (d.kind == ChannelDecision::UpdateInPlace) next = d.version;
+    const std::string th = okayver::NormalizeVersion(testHead);
+    if (!th.empty() && okayver::CompareVersions(th, cur) > 0 && (next.empty() || okayver::CompareVersions(th, next) > 0)) next = th;
+    if (!next.empty() && next != skipped) {
+        t.kind = TopStatus::UpdateAvailable;
+        t.version = next;
+        t.label = "Update available: " + okay::testbuild::DisplayVersion(next);
+        t.sentence = "Update now replaces this version. Your projects and settings stay.";
+        return t;
+    }
+    t.kind = TopStatus::UpToDate;
+    t.label = "Up to date";
+    t.sentence = channel == Channel::Lts ? "You're on the newest version of the long-term-support line you follow." : "You have the newest version.";
+    return t;
+}
+
+std::string AvailableAction(const std::string& rowVersion, const TopStatus& top) {
+    const std::string v = okayver::NormalizeVersion(rowVersion);
+    if (top.kind == TopStatus::UpdateAvailable && v == top.version) return "Update to " + okay::testbuild::DisplayVersion(v);
+    return "Install beside";
+}
+
+SpaceCheck CheckSpace(std::uint64_t need, std::uint64_t freeBytes, bool freeKnown) {
+    SpaceCheck s;
+    if (!freeKnown || need == 0) return s;
+    if (freeBytes >= need + kInstallMargin) return s;
+    s.fits = false;
+    s.text = "Not enough free space: this needs " + HumanSize(need + kInstallMargin) + " and only " + HumanSize(freeBytes) +
+             " is free on this drive. Free some space, or remove a version you don't use.";
+    return s;
+}
+
+std::string DiskSummaryText(std::uint64_t versionsBytes, std::size_t count, std::uint64_t freeBytes, bool freeKnown) {
+    std::string s = count == 0 ? std::string("No other versions are installed.")
+                               : "Installed versions use " + HumanSize(versionsBytes) + " (" + std::to_string(count) + (count == 1 ? " version)." : " versions).");
+    if (freeKnown) s += " " + HumanSize(freeBytes) + " is free on this drive.";
+    return s;
+}
+
+std::vector<std::string> ReleaseNotesFor(const std::string& version, const std::vector<std::pair<std::string, std::vector<std::string>>>& history) {
+    const std::string v = okayver::NormalizeVersion(version);
+    if (v.empty()) return {};
+    for (const auto& h : history)
+        if (okayver::NormalizeVersion(h.first) == v) return h.second;
+    return {};
 }
 
 // ---- the channel -----------------------------------------------------------------------------------------------------------
@@ -1206,43 +984,39 @@ LauncherArgs ParseLauncherArgs(const std::vector<std::string>& args) {
         } else if (a.rfind("--versions=", 0) == 0) {
             out.versions = true;
             out.version = okayver::NormalizeVersion(a.substr(11));
+        } else if (a == "--console") {   // start in console mode (the fullscreen home screen for a controller)
+            out.console = true;
+        } else if (a == "--verify-files") {   // the editor's Help > Verify Files: the Versions page, checking that install's files
+            out.versions = out.verify = true;
+            if (i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0) out.version = okayver::NormalizeVersion(args[i + 1]);
         }
     }
     return out;
 }
 
-fs::path HandoffFile() {
-    std::error_code ec;
-    return fs::temp_directory_path(ec) / "okayspace_launcher_open.txt";
-}
+// The note file and its lines are the program link's (shared/ProgramLink.hpp), which OkayConsole uses too; a "versions" line
+// reads as it always did ("versions <version or -> <time> [verify]").
+fs::path HandoffFile() { return okaylink::NoteFile(okaylink::Program::Launcher); }
 
 bool WriteHandoff(const fs::path& file, const LauncherArgs& args, long long nowSeconds) {
-    std::ofstream f(file, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << "versions " << (args.version.empty() ? "-" : args.version) << " " << nowSeconds << "\n";
-    f.flush();
-    return (bool)f;
+    okaylink::Note n; n.kind = "versions"; n.arg = args.version; n.when = nowSeconds; n.extra = args.verify ? "verify" : "";
+    return okaylink::AppendNote(file, n);
+}
+
+bool HandoffFromNote(const okaylink::Note& n, LauncherArgs* out) {
+    if (n.kind != "versions") return false;
+    if (out) {
+        out->versions = true;
+        out->version = n.arg.empty() ? std::string() : okayver::NormalizeVersion(n.arg);
+        out->verify = n.extra == "verify";
+    }
+    return true;
 }
 
 bool TakeHandoff(const fs::path& file, long long nowSeconds, LauncherArgs* out) {
-    std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return false;
-    std::string line;
-    {
-        std::ifstream f(file, std::ios::binary);
-        std::getline(f, line);
-    }
-    fs::remove(file, ec);
-    std::istringstream ss(line);
-    std::string kind, ver;
-    long long when = 0;
-    if (!(ss >> kind >> ver >> when) || kind != "versions") return false;
-    if (when < nowSeconds - 120 || when > nowSeconds + 120) return false;    // stale (a crash left it) or from a wrong clock
-    if (out) {
-        out->versions = true;
-        out->version = ver == "-" ? std::string() : okayver::NormalizeVersion(ver);
-    }
-    return true;
+    for (const okaylink::Note& n : okaylink::TakeNotes(file, nowSeconds))
+        if (HandoffFromNote(n, out)) return true;
+    return false;
 }
 
 // ---- words -----------------------------------------------------------------------------------------------------------------

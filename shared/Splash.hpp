@@ -21,6 +21,7 @@
 #include "okay/UI/UIRenderer.hpp"       // ui2d::DrawTtfText / UIMeasureText
 #include "HierarchyPanelModel.hpp"      // okaypanels::HierEllipsize: long names cut with an ellipsis
 #include "PainterBridge.hpp"
+#include "SplashSteps.hpp"   // SplashSteps, SplashFinish: the steps and the fade (no drawing; OkayConsole's loading screen uses them too)
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -47,7 +48,6 @@ struct SplashStyle {
 struct SplashProgress {
     std::string title;          // the big line under the logo: the project's name (empty = no title)
     std::string status;         // what is loading now ("Opening project Space Game"); in the failed state, the step's message
-    std::string sub;            // a small second line under the status: the file being read ("Assets/Art/wall.png"), empty = none
     std::string detail;         // right end of the status line (empty = "42%" while the progress is known)
     std::string footer;         // bottom line: product and version ("OkaySpace Editor  v1.2.3")
     float progress = -1.0f;     // 0..1 = a determinate bar; below 0 = the indeterminate sweep (a step that cannot measure itself)
@@ -65,8 +65,7 @@ struct SplashLayout {
     float barX = 0, barY = 0, barW = 0, barH = 0;
     float fillW = 0;                          // the determinate fill (0 for the sweep)
     float statusY = 0, statusPx = 0;          // status line: top, text height
-    float subY = 0, subPx = 0;                // the small second line (the file being read)
-    float noteY = 0;                          // the failure note under the status line (and the second line)
+    float noteY = 0;                          // the failure note under the status line
     float footerY = 0, footerPx = 0;
     bool  text = false;                       // any text to draw
 };
@@ -93,8 +92,7 @@ inline SplashLayout ComputeSplashLayout(int w, int h, const SplashProgress* st) 
         L.barY = L.titleY + (st->title.empty() ? 0.0f : 46.0f);
         L.statusPx = 15.0f;
         L.statusY = L.barY + L.barH + 12.0f;
-        L.subY = L.statusY + 21.0f; L.subPx = 13.0f;
-        L.noteY = L.statusY + 22.0f + (st->sub.empty() ? 0.0f : 19.0f);
+        L.noteY = L.statusY + 22.0f;
         L.footerPx = 13.0f;
         L.footerY = h - 34.0f;
     }
@@ -194,11 +192,10 @@ inline void DrawSplashStyled(okay::platform::Painter* r, int w, int h, const Spl
         }
     } else if (style.showCube) {
         // ---- Isometric cube logo mark ------------------------------------
-        const float S = 100.0f;
-        const float hw = S * 0.42f, hh = S * 0.24f, vh = S * 0.34f;
-        ui2d::FPoint top{cx, ccy - hh - vh * 0.5f}, left{cx - hw, ccy - vh * 0.5f},
-                   right{cx + hw, ccy - vh * 0.5f}, mid{cx, ccy + hh - vh * 0.5f};
-        ui2d::FPoint lb{left.x, left.y + vh}, rb{right.x, right.y + vh}, mb{mid.x, mid.y + vh};
+        const SplashCubeMark k = SplashCube(cx, ccy, 100.0f);   // the mark's corners (SplashSteps.hpp; OkayConsole draws the same mark)
+        auto pt = [](const SplashCubeMark::P& p) { return ui2d::FPoint{p.x, p.y}; };
+        ui2d::FPoint top = pt(k.top), left = pt(k.left), right = pt(k.right), mid = pt(k.mid);
+        ui2d::FPoint lb = pt(k.leftBottom), rb = pt(k.rightBottom), mb = pt(k.midBottom);
         auto shade = [&](float m) -> ui2d::RGBA { return {U8(ar*m), U8(ag*m), U8(ab*m), U8(op)}; };
         auto quad = [&](ui2d::FPoint a, ui2d::FPoint b, ui2d::FPoint c2, ui2d::FPoint d, ui2d::RGBA col) {
             ui2d::Vertex v[4] = { {a, col, {0, 0}}, {b, col, {0, 0}}, {c2, col, {0, 0}}, {d, col, {0, 0}} };
@@ -292,8 +289,6 @@ inline void DrawSplashStyled(okay::platform::Painter* r, int w, int h, const Spl
             if (!detail.empty())
                 text(detail, std::floor(L.barX + L.barW - detailW), L.statusY, L.statusPx,
                      ar + (1 - ar) * 0.45f, ag + (1 - ag) * 0.45f, ab + (1 - ab) * 0.45f, 1.0f);
-            if (!state->sub.empty())
-                text(fit(state->sub, L.subPx, L.barW), L.barX, L.subY, L.subPx, 0.50f, 0.51f, 0.55f, 1.0f);
             if (failed && !state->failNote.empty())
                 text(fit(state->failNote, L.statusPx, L.barW), L.barX, L.noteY, L.statusPx, 0.55f, 0.56f, 0.60f, 1.0f);
             if (!state->footer.empty()) {
@@ -311,117 +306,5 @@ inline void DrawSplash(okay::platform::Painter* r, int w, int h, float ar, float
     SplashStyle s; s.ar = ar; s.ag = ag; s.ab = ab;
     DrawSplashStyled(r, w, h, s);
 }
-
-// A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
-// and the status line. Begin(name) starts a step: every step before it counts as done, so the bar shows the
-// work finished so far while the step runs. The bar never goes back: beginning an earlier step again keeps the
-// progress where it is. An unknown name is added at the end.
-class SplashSteps {
-public:
-    void Add(const std::string& name, float weight = 1.0f) {
-        m_steps.push_back({name, weight > 0.0f ? weight : 0.0f});
-    }
-    /// Start step `name` (the steps before it count as done). Beginning the step that is already running again only
-    /// changes its status; a new step starts with no count and no second line.
-    void Begin(const std::string& name, const std::string& status = std::string()) {
-        int i = Find(name);
-        if (i < 0) { Add(name); i = (int)m_steps.size() - 1; }
-        if (i > m_cur) { m_cur = i; m_done = m_total = 0; m_unit.clear(); m_detail.clear(); }
-        m_active = i;
-        m_base = status.empty() ? name : status;
-    }
-    /// A count the code really knows, inside the running step: "<status>: 12 of 40" (`unit` after it: "objects"). The bar
-    /// moves through the step by it (never past the step's end). total <= 0 clears the count.
-    void Count(int done, int total, const std::string& unit = std::string()) {
-        if (total <= 0 || m_active != m_cur) { m_done = m_total = 0; m_unit.clear(); return; }   // (a count belongs to the step running)
-        m_total = total; m_done = done < 0 ? 0 : (done > total ? total : done); m_unit = unit;
-    }
-    /// The small second line: what the step is reading now (a file name). Empty clears it.
-    void Detail(const std::string& line) { m_detail = line; }
-    /// Everything is done (the bar is full): the host is ready.
-    void Finish(const std::string& status = "Ready") { m_cur = (int)m_steps.size(); m_base = status; m_failMsg = status; m_done = m_total = 0; m_unit.clear(); m_detail.clear(); }
-    /// The step running now failed: `message` is what the splash says (plain words).
-    void Fail(const std::string& message) { m_failed = true; m_failMsg = message; }
-    /// The running step made no progress for the time limit (SplashFinish::TimedOut): the splash names it.
-    void FailTimedOut() { if (!m_failed) Fail("Taking too long: " + Status()); }
-    float Fraction() const {
-        float total = 0.0f, done = 0.0f;
-        for (int i = 0; i < (int)m_steps.size(); ++i) {
-            const float w = m_steps[(std::size_t)i].weight;
-            total += w;
-            if (i < m_cur) done += w;
-            else if (i == m_cur && m_total > 0) done += w * (float)m_done / (float)m_total;
-        }
-        if (m_cur >= (int)m_steps.size()) return 1.0f;
-        return total > 0.0f ? done / total : 0.0f;
-    }
-    int  Index() const { return m_cur; }
-    int  Count() const { return (int)m_steps.size(); }
-    int  Done() const { return m_done; }   // the running step's count so far (0 = no count)
-    bool Failed() const { return m_failed; }
-    /// Every step is done and none failed: the host is ready, the splash may fade.
-    bool Ready() const { return !m_failed && m_cur >= (int)m_steps.size(); }
-    /// The status line: the step's words, with its count when it has one ("Loading textures: 12 of 40").
-    std::string Status() const {
-        if (m_failed) return m_failMsg;
-        if (m_total <= 0) return m_base;
-        return m_base + ": " + std::to_string(m_done) + " of " + std::to_string(m_total) + (m_unit.empty() ? std::string() : " " + m_unit);
-    }
-    const std::string& Sub() const { return m_detail; }
-    /// A number that changes whenever the start-up moves (a new step, a count): SplashFinish uses it to tell a slow
-    /// step that keeps working from a stuck one.
-    long Mark() const { return (long)m_cur * 100003L + (long)m_done; }
-    /// Put the progress, the status, the second line and the failure into `s`.
-    void Apply(SplashProgress& s) const { s.progress = Fraction(); s.status = Status(); s.sub = m_detail; s.failed = m_failed; }
-
-private:
-    struct Step { std::string name; float weight = 1.0f; };
-    int Find(const std::string& name) const {
-        for (int i = 0; i < (int)m_steps.size(); ++i) if (m_steps[(std::size_t)i].name == name) return i;
-        return -1;
-    }
-    std::vector<Step> m_steps;
-    int m_cur = -1, m_active = -1;
-    int m_done = 0, m_total = 0;
-    bool m_failed = false;
-    std::string m_base, m_unit, m_detail, m_failMsg;
-};
-
-// The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
-// step still running), up for `errorHoldMs` after a step failed so the message can be read, then a `fadeMs` fade
-// into the host's own frame (no black frame in between). Update once per frame.
-// A step that makes no progress for `maxHoldMs` (the `mark` argument did not change: SplashSteps::Mark) is stuck:
-// TimedOut() turns true and the splash is held like a failure; the host then calls SplashSteps::FailTimedOut() so
-// the splash names the step. A slow step that keeps moving never times out.
-class SplashFinish {
-public:
-    double fadeMs = 280.0, errorHoldMs = 1800.0, maxHoldMs = 15000.0;
-    /// The splash's opacity for this frame (1 = fully up, 0 = gone; Done() from then on).
-    float Update(double nowMs, bool holding, bool failed, long mark = 0) {
-        if (m_done) return 0.0f;
-        if (m_t0 < 0.0) { m_t0 = nowMs; m_mark = mark; }
-        if (mark != m_mark) { m_mark = mark; m_t0 = nowMs; }   // the start-up moved: the stall clock starts again
-        if (failed && m_failAt < 0.0) m_failAt = nowMs;
-        if (holding && m_failAt < 0.0 && nowMs - m_t0 >= maxHoldMs) { m_timedOut = true; m_failAt = nowMs; }
-        if (m_fadeAt < 0.0) {
-            const bool hold = m_failAt >= 0.0 ? (nowMs - m_failAt < errorHoldMs) : holding;
-            if (hold) return 1.0f;
-            m_fadeAt = nowMs;
-        }
-        const float t = fadeMs > 0.0 ? (float)((nowMs - m_fadeAt) / fadeMs) : 1.0f;
-        if (t >= 1.0f) { m_done = true; return 0.0f; }
-        const float k = 1.0f - (t < 0.0f ? 0.0f : t);
-        return k * k * (3.0f - 2.0f * k);   // smoothstep: eases out of full and into the frame
-    }
-    bool Done() const { return m_done; }
-    bool Fading() const { return m_fadeAt >= 0.0 && !m_done; }
-    /// A step made no progress for `maxHoldMs` (the host should name it with SplashSteps::FailTimedOut).
-    bool TimedOut() const { return m_timedOut; }
-
-private:
-    double m_t0 = -1.0, m_failAt = -1.0, m_fadeAt = -1.0;
-    long m_mark = 0;
-    bool m_done = false, m_timedOut = false;
-};
 
 } // namespace okay

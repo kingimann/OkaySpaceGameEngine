@@ -67,6 +67,8 @@ jobs:
       OKAY_AC_TRUSTED_KEYS: ${{ vars.OKAY_AC_TRUSTED_KEYS }}
       # The updater's trusted signing keys (public; docs/release/updater.md "Signed releases"). Empty = unsigned feeds still accepted.
       OKAY_UPDATE_TRUSTED_KEYS: ${{ vars.OKAY_UPDATE_TRUSTED_KEYS }}
+      # OkayAntiCheat rule-pack keys (public; docs/online/okay_anticheat.md 12.2). Empty = remote rule packs are refused.
+      OKAY_AC_RULES_KEYS: ${{ vars.OKAY_AC_RULES_KEYS }}
       # The account/update server baked into the programs comes from config/public-account.json (docs/online/accounts.md); these
       # optional repository variables override it (empty = use the file).
       # OKAY_REQUIRE_ACCOUNT=1 makes build-windows-dist.sh stop if neither the file nor the variables give both values, so a release never ships offline.
@@ -225,13 +227,17 @@ jobs:
           WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
           scripts/sign-windows.sh build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
-            build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe
+            build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe build-win-dist/Tools/OkaySpaceVisualScript.exe build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe
 
       - name: Package zip
         id: pkg
         run: |
           VER=$(cat build-win-dist/VERSION.txt 2>/dev/null || echo dev)
           NAME="OkaySpace-windows-v${VER}"
+          # The per-file list for the launcher's "Verify files": every file of exactly what goes into the zip and the installer (after
+          # signing), published by publish-supabase.sh beside the programs and covered by the signed versions.json.
+          python3 -I scripts/install_manifest.py make --dist build-win-dist --version "$VER" \
+            --package "${NAME}.zip" --package-root "${NAME}/" --out install-manifest.json
           mkdir -p "$NAME"
           cp -r build-win-dist/* "$NAME"/
           zip -r "${NAME}.zip" "$NAME"
@@ -311,6 +317,8 @@ jobs:
             build-win-dist/Tools/OkaySpaceBrowser.exe
             build-win-dist/Tools/OkaySpaceScriptEditor.exe
             build-win-dist/Tools/OkaySpaceVisualScript.exe
+            build-win-dist/Tools/OkayConsole.exe
+            build-win-dist/Tools/okay.exe
             build-win-dist/VERSION.txt
             build-win-symbols/OkayEngine.debug
             dist/CHANGELOG.txt
@@ -332,13 +340,36 @@ jobs:
           # checksums are published.
           make_latest: false
 
+      # Also publish to the Supabase "releases" bucket (launchers check it first),
+      # when the repo has a SUPABASE_SERVICE_KEY secret. Without it this is skipped.
+      # The seed must make a public key the programs just built trust (OKAY_UPDATE_TRUSTED_KEYS), or every launcher would refuse this release.
+      # Skipped when the secret is absent. (set -x is never on: the script refuses it while the seed is in scope.)
+      - name: Check the update signing key
+        env:
+          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+        if: env.UPDATE_SIGNING == 'true' && env.SUPABASE_PUBLISH == 'true'
+        run: scripts/sign-release.sh check-key
+
+      - name: Publish to Supabase
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          # publish-supabase.sh signs versions.json with this (scripts/sign_index.py) when it is set, and verifies the published pair.
+          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
+          CHANNEL: ${{ inputs.channel || 'latest' }}
+          # The move to AWS (docs/platform/okay_backend.md section 20): with these two secrets set, every uploaded file is also copied to Amazon S3
+          # (region and bucket from config/backend.json, or the OKAY_S3_REGION / OKAY_S3_BUCKET variables). Unset = Supabase only, as before.
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          OKAY_S3_REGION: ${{ vars.OKAY_S3_REGION }}
+          OKAY_S3_BUCKET: ${{ vars.OKAY_S3_BUCKET }}
+        if: env.SUPABASE_PUBLISH == 'true'
+        run: scripts/publish-supabase.sh
+
       # FINALIZE (was the separate job "Make the release visible"; folded in so it does not wait for another runner: on v2.881.0 that
       # 13 s job queued 10.7 min). Nothing changed about WHEN a release becomes latest: only after (1) the Linux server build
       # passed and its file is attached, and (2) the checksums of all three programs are in versions.json. Any failure here leaves the
       # release hidden (make_latest is false everywhere else), exactly as the old job's failure did.
-      # Since 2026-11-29 this wait runs BEFORE "Publish to Supabase": publish-supabase.sh lists okay-server-linux-x64 (from linux-server-dl/)
-      # in versions.json with its SHA-256, which the editor's server export requires (editor/BuildGame.cpp). A failed Linux build now also
-      # stops the Supabase publish, so launchers are never offered a version whose server is missing.
       - name: Wait for the Linux server build, attach okay-server-linux-x64
         env:
           GH_TOKEN: ${{ github.token }}
@@ -367,26 +398,6 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx okay-server-linux-x64
           echo "okay-server-linux-x64 is attached to $TAG."
 
-      # Also publish to the Supabase "releases" bucket (launchers check it first),
-      # when the repo has a SUPABASE_SERVICE_KEY secret. Without it this is skipped.
-      # The seed must make a public key the programs just built trust (OKAY_UPDATE_TRUSTED_KEYS), or every launcher would refuse this release.
-      # Skipped when the secret is absent. (set -x is never on: the script refuses it while the seed is in scope.)
-      - name: Check the update signing key
-        env:
-          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
-        if: env.UPDATE_SIGNING == 'true' && env.SUPABASE_PUBLISH == 'true'
-        run: scripts/sign-release.sh check-key
-
-      - name: Publish to Supabase
-        env:
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          # publish-supabase.sh signs versions.json with this (scripts/sign_index.py) when it is set, and verifies the published pair.
-          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
-          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
-          CHANNEL: ${{ inputs.channel || 'latest' }}
-        if: env.SUPABASE_PUBLISH == 'true'
-        run: scripts/publish-supabase.sh
-
       - name: Check the checksums are published, then mark the release latest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -410,7 +421,7 @@ jobs:
           import sys, json
           d = json.load(sys.stdin)
           v = [x for x in d.get('versions', []) if x.get('version') == '$VER']
-          ok = bool(v) and all((v[0].get('files', {}).get(n) or {}).get('sha256') for n in ('OkaySpace.exe', 'OkayEngine.exe', 'OkaySpacePlayer.exe', 'OkaySpaceBrowser.exe', 'OkaySpaceScriptEditor.exe', 'OkaySpaceVisualScript.exe', 'okay-server-linux-x64'))
+          ok = bool(v) and all((v[0].get('files', {}).get(n) or {}).get('sha256') for n in ('OkaySpace.exe', 'OkayEngine.exe', 'OkaySpacePlayer.exe', 'OkaySpaceBrowser.exe', 'OkaySpaceScriptEditor.exe', 'OkaySpaceVisualScript.exe'))
           sys.exit(0 if ok else 1)"; then ok=1; break; fi
             echo "versions.json has no checksums for v$VER yet (attempt $i)"; sleep 10
           done
@@ -431,6 +442,12 @@ jobs:
           SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
           VER: ${{ steps.pkg.outputs.ver }}
           CHANNEL: ${{ inputs.channel || 'latest' }}
+          # The move to AWS (docs/platform/okay_backend.md section 20): with these two secrets set, every uploaded file is also copied to Amazon S3
+          # (region and bucket from config/backend.json, or the OKAY_S3_REGION / OKAY_S3_BUCKET variables). Unset = Supabase only, as before.
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          OKAY_S3_REGION: ${{ vars.OKAY_S3_REGION }}
+          OKAY_S3_BUCKET: ${{ vars.OKAY_S3_BUCKET }}
         if: env.SUPABASE_PUBLISH == 'true'
         run: scripts/publish-supabase-downloads.sh
 

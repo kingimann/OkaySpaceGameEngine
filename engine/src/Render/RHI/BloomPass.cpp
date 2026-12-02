@@ -1,5 +1,5 @@
 // The bloom pass on the RHI: one description of the pass, GLSL for the OpenGL backend, HLSL for
-// the Direct3D 11 backend and the same maths as C++ functions for the Software backend. Moved here from the OpenGL
+// the Direct3D 11 backend, MSL for the Metal backend and the same maths as C++ functions for the Software backend. Moved here from the OpenGL
 // renderer's own bloom (GLRenderer.cpp, kBrightFrag / kAddFrag, deleted in the same
 // change). The 9-tap gaussian uses 5 linear-filtered taps: offsets 1.384615 and 3.230769
 // texels with weights 0.227027, 0.316216 and 0.070270 (binomial weights merged in pairs; derived in SsaoMath.hpp).
@@ -26,6 +26,24 @@ const char* const kGaussianBlurGlsl =
     "  gl_FragColor = vec4(s, 1.0);\n"
     "}\n";
 
+const char* const kFullscreenVertHlsl =
+    "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "VOut VSMain(float2 aPos : TEXCOORD0) {\n"
+    "  VOut o; o.uv = aPos * 0.5 + 0.5; o.pos = rhiClip(float4(aPos, 0.0, 1.0)); return o;\n"
+    "}\n";
+
+const char* const kFullscreenVertMsl =
+    "struct VIn { float2 aPos [[attribute(0)]]; };\n"
+    "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "vertex VOut rhiVertex(VIn i [[stage_in]]) {\n"
+    "  VOut o; o.uv = i.aPos * 0.5 + 0.5; o.pos = rhiClip(float4(i.aPos, 0.0, 1.0)); return o;\n"
+    "}\n";
+
+void FullscreenVertCpu(const float (*attr)[4], const void*, const void*, float clip[4], float* var) {
+    clip[0] = attr[0][0]; clip[1] = attr[0][1]; clip[2] = 0.0f; clip[3] = 1.0f;
+    var[0] = attr[0][0] * 0.5f + 0.5f; var[1] = attr[0][1] * 0.5f + 0.5f;
+}
+
 namespace {
 
 const char* const kBrightGlsl =
@@ -45,11 +63,6 @@ const char* const kAddGlsl =
 
 // ---- The same programs in HLSL for the Direct3D 11 backend (RHI rules: TEXCOORDn inputs, cbuffer b0,
 // texture slot i at t i / s i, rhiClip for the position). Each pixel shader is the GLSL above, line for line.
-const char* const kFullscreenVertHlsl =
-    "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
-    "VOut VSMain(float2 aPos : TEXCOORD0) {\n"
-    "  VOut o; o.uv = aPos * 0.5 + 0.5; o.pos = rhiClip(float4(aPos, 0.0, 1.0)); return o;\n"
-    "}\n";
 
 const char* const kBrightHlsl =
     "cbuffer U : register(b0) { float uThresh; };\n"   // dup-allow: an RHI pass shader; its HLSL lives with its GLSL and C++ twins (docs/rendering/rhi.md)
@@ -78,11 +91,39 @@ const char* const kAddHlsl =
     "  return float4(uSrc.Sample(uSrcS, vUV).rgb * uStrength, 0.0);\n"
     "}\n";
 
+// ---- The same programs in MSL for the Metal backend (RHI rules: [[attribute(i)]] in the [[stage_in]] struct, the
+// uniforms at [[buffer(0)]], texture slot i at [[texture(i)]] / [[sampler(i)]], rhiClip for the position; kMslPrelude
+// comes first). Each fragment function is the GLSL above, line for line. Written from Apple's Metal Shading Language
+// Specification; checked by ValidateMslDesc, never compiled by Apple's compiler here (no Mac).
+
+const char* const kBrightMsl =
+    "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "struct U { float uThresh; };\n"
+    "fragment float4 rhiFragment(VOut i [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> uSrc [[texture(0)]], sampler uSrcS [[sampler(0)]]) {\n"
+    "  float3 c = uSrc.sample(uSrcS, i.uv).rgb;\n"
+    "  float l = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
+    "  float k = max(l - u.uThresh, 0.0) / max(l, 1e-4);\n"
+    "  return float4(c * k, 1.0);\n"
+    "}\n";
+
+const char* const kBlurMsl =
+    "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "struct U { float2 uDir; };\n"
+    "fragment float4 rhiFragment(VOut i [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> uSrc [[texture(0)]], sampler uSrcS [[sampler(0)]]) {\n"
+    "  float3 s = uSrc.sample(uSrcS, i.uv).rgb * 0.227027;\n"
+    "  s += (uSrc.sample(uSrcS, i.uv + u.uDir * 1.384615).rgb + uSrc.sample(uSrcS, i.uv - u.uDir * 1.384615).rgb) * 0.316216;\n"
+    "  s += (uSrc.sample(uSrcS, i.uv + u.uDir * 3.230769).rgb + uSrc.sample(uSrcS, i.uv - u.uDir * 3.230769).rgb) * 0.070270;\n"
+    "  return float4(s, 1.0);\n"
+    "}\n";
+
+const char* const kAddMsl =
+    "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "struct U { float uStrength; };\n"
+    "fragment float4 rhiFragment(VOut i [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> uSrc [[texture(0)]], sampler uSrcS [[sampler(0)]]) {\n"
+    "  return float4(uSrc.sample(uSrcS, i.uv).rgb * u.uStrength, 0.0);\n"
+    "}\n";
+
 // ---- The same programs for the Software backend ----
-void FullscreenVert(const float (*attr)[4], const void*, const void*, float clip[4], float* var) {
-    clip[0] = attr[0][0]; clip[1] = attr[0][1]; clip[2] = 0.0f; clip[3] = 1.0f;
-    var[0] = attr[0][0] * 0.5f + 0.5f; var[1] = attr[0][1] * 0.5f + 0.5f;
-}
 bool BrightFrag(const float* v, const FragmentContext& ctx, float out[4]) {
     const float thresh = *static_cast<const float*>(ctx.uniforms);
     float c[4]; ctx.Sample(0, v[0], v[1], c);
@@ -112,7 +153,7 @@ bool AddFrag(const float* v, const FragmentContext& ctx, float out[4]) {
     return true;
 }
 
-ShaderDesc QuadShader(const char* name, const char* frag, const char* hlsl, CpuFragmentFn cpu, const char* uniform, UniformType type) {
+ShaderDesc QuadShader(const char* name, const char* frag, const char* hlsl, const char* msl, CpuFragmentFn cpu, const char* uniform, UniformType type) {
     ShaderDesc d;
     d.debugName = name;
     d.attributes = {"aPos"};
@@ -123,7 +164,9 @@ ShaderDesc QuadShader(const char* name, const char* frag, const char* hlsl, CpuF
     d.glslFragment = frag;
     d.hlslVertex = kFullscreenVertHlsl;
     d.hlslFragment = hlsl;
-    d.cpuVertex = &FullscreenVert;
+    d.mslVertex = kFullscreenVertMsl;
+    d.mslFragment = msl;
+    d.cpuVertex = &FullscreenVertCpu;
     d.cpuFragment = cpu;
     d.cpuVaryings = 2;
     return d;
@@ -131,11 +174,18 @@ ShaderDesc QuadShader(const char* name, const char* frag, const char* hlsl, CpuF
 
 } // namespace
 
+std::vector<ShaderDesc> BloomPassShaderDescs() {
+    return {QuadShader("bloom bright", kBrightGlsl, kBrightHlsl, kBrightMsl, &BrightFrag, "uThresh", UniformType::Float),
+            QuadShader("bloom blur", kGaussianBlurGlsl, kBlurHlsl, kBlurMsl, &BlurFrag, "uDir", UniformType::Vec2),
+            QuadShader("bloom add", kAddGlsl, kAddHlsl, kAddMsl, &AddFrag, "uStrength", UniformType::Float)};
+}
+
 bool BloomPass::Init(Device& dev) {
     Shutdown();
-    m_brightSh = dev.CreateShader(QuadShader("bloom bright", kBrightGlsl, kBrightHlsl, &BrightFrag, "uThresh", UniformType::Float));
-    m_blurSh = dev.CreateShader(QuadShader("bloom blur", kGaussianBlurGlsl, kBlurHlsl, &BlurFrag, "uDir", UniformType::Vec2));
-    m_addSh = dev.CreateShader(QuadShader("bloom add", kAddGlsl, kAddHlsl, &AddFrag, "uStrength", UniformType::Float));
+    const std::vector<ShaderDesc> sh = BloomPassShaderDescs();
+    m_brightSh = dev.CreateShader(sh[0]);
+    m_blurSh = dev.CreateShader(sh[1]);
+    m_addSh = dev.CreateShader(sh[2]);
     static const float quad[12] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};   // two triangles, counter-clockwise
     BufferDesc bd; bd.size = sizeof(quad); bd.initialData = quad; bd.debugName = "bloom quad";
     m_quad = dev.CreateBuffer(bd);

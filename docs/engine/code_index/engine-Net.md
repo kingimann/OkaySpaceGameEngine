@@ -2,82 +2,20 @@
 
 # Code index: engine-Net
 
-Back to the [code index](../code_index.md). 34 headers, 167 names.
-
-## `engine/include/okay/Net/AntiCheat.hpp`
-
-- `SpawnMessage` struct, line 37: The "__spawn" message, "<path>/x/y/z[/<netId>]", read exactly the way a
-- `ParseSpawnMessage` function, line 38
-- `AntiCheatSettings` struct, line 41: What the server enforces (set in code or parsed from .okayac text).
-- `CheatKind` enum, line 168
-- `CheatKindName` function, line 182
-- `HitClaim` struct, line 186: A client's claim that its shot hit a networked object (NetworkManager::ClaimHit),
-- `CheatReport` struct, line 196
-- `AntiCheat` class, line 202
-
-## `engine/include/okay/Net/AntiCheatLog.hpp`
-
-- `BanEntry` struct, line 27
-- `BanList` class, line 34
-- `AuditLog` class, line 68
-- `UtcTimeText` function, line 94: "2026-11-16T18:31:28Z" for a unix time.
-
-## `engine/include/okay/Net/CheatDetect.hpp`
-
-- `DetectKind` enum, line 43
-- `DetectKindName` function, line 58
-- `DetectKindFromName` function, line 59
-- `DetectAction` enum, line 63: Graduated responses, in order. Each is reached when risk crosses its
-- `DetectActionName` function, line 64
-- `WeaponDef` struct, line 67: A weapon the server knows: how fast it may fire and how hard it may hit.
-- `AbilityDef` struct, line 75: An ability with a cooldown the server knows.
-- `EconomyDef` struct, line 77: A state counter (currency, ammo, a stack size) and the fastest it may rise.
-- `DetectSettings` struct, line 79
-- `StateSnap` struct, line 193: One server-side sample of a player, kept in a ring buffer.
-- `Evidence` struct, line 200
-- `DetectResponse` struct, line 211
-- `DetectHooks` struct, line 219: What a game may hand over about the world (all optional).
-- `ShotEvent` struct, line 227: What the server knows about a shot a client claimed.
-- `CheatDetector` class, line 245
-- `BundleOptions` struct, line 424: Evidence bundle: what a server attaches to a report.
-- `EvidenceBundle` struct, line 434
-
-## `engine/include/okay/Net/CheatSim.hpp`
-
-- `CheatSimOptions` struct, line 26
-- `CheatSimResult` struct, line 38
-- `CheatSimReport` struct, line 46
-- `RunCheatSim` function, line 56
-- `CheatSimDefaultRules` function, line 59: The built-in rules the simulator's servers use.
-
-## `engine/include/okay/Net/ClockCheck.hpp`
-
-- `ClockCheck` class, line 17: The server's side of the anti-cheat clock heartbeat, over the network: the
+Back to the [code index](../code_index.md). 28 headers, 125 names.
 
 ## `engine/include/okay/Net/DedicatedServer.hpp`
 
-- `DedicatedServerOptions` struct, line 29
-- `KickReporter` class, line 88: What --report-kicks files: an ac_reports "player" row from the server's
-- `ParseDedicatedServerArgs` function, line 119: Read '--server' and its flags (plus OKAY_SERVER_* environment variables, which
-- `LoadDedicatedServerConfig` function, line 126: Read a server.cfg ("key = value" lines, # comments) into 'out': port, name,
-- `DedicatedServerConfigPath` function, line 128: Where the config came from ("" = none) after ParseDedicatedServerArgs.
-- `DedicatedServerUsage` function, line 130: The usage text for --help.
-- `AsyncTokenCheck` class, line 136: Token checks that never block the caller: the first Check() for a token
-- `RunDedicatedServer` function, line 158: Run 'scene' as a dedicated server until stopped. Returns a process exit code
-- `RequestDedicatedServerStop` function, line 160: Ask a running RunDedicatedServer loop to stop (also what SIGINT/SIGTERM do).
-
-## `engine/include/okay/Net/DetectInspector.hpp`
-
-- `Field` struct, line 25: One number the inspector shows. Exactly one of 'f' / 'i' is set.
-- `Fields` function, line 36
-- `FindField` function, line 80: The field for a key ("" / unknown: nullptr).
-- `FieldValueText` function, line 86: A field's current value as the text a ".okayac" line carries.
-- `SetField` function, line 92: Set a field the same way a ".okayac" line would (same validation). False + error on a bad value.
-- `IsObserveMode` function, line 100: ---- observe mode ---------------------------------------------------------------
-- `ObserveMemory` struct, line 104: What was there before observe mode was switched on, so switching it off restores it.
-- `SetObserveMode` function, line 107
-- `ToText` function, line 124: ---- text round trip ---------------------------------------------------------------
-- `FromText` function, line 138: Apply text written by ToText (or by hand: "#" comments, blank lines, "detect." optional
+- `DedicatedServerOptions` struct, line 30
+- `KickReporter` class, line 101: What --report-kicks files: an ac_reports "player" row from the server's
+- `ParseDedicatedServerArgs` function, line 136: Read '--server' and its flags (plus OKAY_SERVER_* environment variables, which
+- `LoadDedicatedServerConfig` function, line 143: Read a server.cfg ("key = value" lines, # comments) into 'out': port, name,
+- `DedicatedServerConfigPath` function, line 145: Where the config came from ("" = none) after ParseDedicatedServerArgs.
+- `DedicatedServerUsage` function, line 147: The usage text for --help.
+- `AsyncTokenCheck` class, line 153: Token checks that never block the caller: the first Check() for a token
+- `RunBanTool` function, line 177: Run 'scene' as a dedicated server until stopped. Returns a process exit code
+- `RunDedicatedServer` function, line 178
+- `RequestDedicatedServerStop` function, line 180: Ask a running RunDedicatedServer loop to stop (also what SIGINT/SIGTERM do).
 
 ## `engine/include/okay/Net/JoinLink.hpp`
 
@@ -105,7 +43,7 @@ Back to the [code index](../code_index.md). 34 headers, 167 names.
 ## `engine/include/okay/Net/Matchmaking.hpp`
 
 - `GameSession` struct, line 14: One advertised multiplayer session in the Supabase 'game_sessions' table — the
-- `Matchmaking` class, line 42: Supabase-backed matchmaking / server browser. A host advertises its session in
+- `Matchmaking` class, line 43: Supabase-backed matchmaking / server browser. A host advertises its session in
 
 ## `engine/include/okay/Net/Net.hpp`
 
@@ -250,11 +188,13 @@ Back to the [code index](../code_index.md). 34 headers, 167 names.
 
 ## `engine/include/okay/Net/ServerQuery.hpp`
 
-- `ServerInfo` struct, line 34: One server's answer to a query.
-- `QueryTarget` struct, line 46
-- `ServerPlayer` struct, line 55: One player on a server (server browser's player list).
-- `QueryPlayers` function, line 58: Ask a server who's playing (a two-step challenge, like Steam's A2S_PLAYER).
-- `LocalNetworkAddress` function, line 66: This machine's address on the local network ("" if unknown) — what a LAN
+- `ServerInfo` struct, line 37: One server's answer to a query.
+- `QueryTarget` struct, line 49
+- `ServerQueryRound` class, line 62: One round of QueryServers that never blocks: Start() sends the queries,
+- `ServerPlayer` struct, line 81: One player on a server (server browser's player list).
+- `QueryPlayers` function, line 84: Ask a server who's playing (a two-step challenge, like Steam's A2S_PLAYER).
+- `PlayerQueryRound` class, line 88: QueryPlayers without blocking: Start(), then Poll() once a frame until it
+- `LocalNetworkAddress` function, line 109: This machine's address on the local network ("" if unknown) — what a LAN
 
 ## `engine/include/okay/Net/SessionPresence.hpp`
 

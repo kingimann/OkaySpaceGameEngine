@@ -1158,6 +1158,11 @@ static const std::map<std::string, std::pair<std::string, PropertyValue>>& Compa
         {"VehicleController.bodyLean", {"VehicleController.suspension", PropertyValue::MakeBool(true)}},
         {"VehicleController.maxTilt", {"VehicleController.suspension", PropertyValue::MakeBool(true)}},
         {"VehicleController.tiltSmooth", {"VehicleController.suspension", PropertyValue::MakeBool(true)}},
+        // a tile map's tile set cut is written with its picture; a camera follow's box only while it is on
+        {"Tilemap.tileColumns", {"Tilemap.tileset", PropertyValue::MakeAssetPath("t.png")}},
+        {"Tilemap.tileRows", {"Tilemap.tileset", PropertyValue::MakeAssetPath("t.png")}},
+        {"CameraFollow.boundsMin", {"CameraFollow.keepInside", PropertyValue::MakeBool(true)}},
+        {"CameraFollow.boundsMax", {"CameraFollow.keepInside", PropertyValue::MakeBool(true)}},
     };
     return companion;
 }

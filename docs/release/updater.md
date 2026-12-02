@@ -39,6 +39,11 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
    `okay_update.log`, and counted per target version in `okay_selfupdate.state`. The automatic check at launch stops trying a version after
    2 failures ("failed 2 times, so it is not tried again automatically. Use Retry"); a click on Retry always tries once more. A
    newer release is a new chance. After a rollback `VERSION.txt` is reset so the next check still sees the update.
+7. **The tool programs come with the update when the list has them.** `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`,
+   `OkaySpaceVisualScript.exe`, `OkayConsole.exe` (since 2026-11-30) and `okay.exe`, the engine's command line (since 2026-12-01;
+   the editor's "Connect to Claude" and Claude Code start `okay mcp` from it) go into `Tools/` by the same rules
+   (`okayversions::kToolAssets`, `okayupdater::PlanTools`). A version whose list does not name one (made before it shipped) installs
+   without it, never as a failure; the Versions page names it as missing and says Repair cannot get it, only a newer version.
 
 ## What the person sees
 
@@ -51,23 +56,6 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
 | New file does not start / is another version | At the next start: "The update to v2.856.0 was not installed: The new version did not pass its start-up check: the new file could not be started (...). The previous version was put back. Your current version still works. Close any security software that may be blocking the file, then use Retry in the update dialog. If it keeps failing, download the full installer from the release page." (dialog the first time, sidebar note afterwards) |
 | Swapped, but the old version came up | "The update to v2.856.0 did not apply. After the restart the launcher is still v2.855.0, not v2.856.0. ..." |
 | Failed twice | "The update to v2.856.0 failed 2 times, so it is not tried again automatically. Use Retry to try once more." |
-
-### What the update dialog shows (2026-11-29)
-
-The launcher's Software Update dialog and the editor's Engine Update window draw the same model (`launcher/UpdateView.hpp` `Evaluate`, with
-`launcher/UpdateReport.hpp`; tests `tests/test_update_view.cpp`, `PlanItems` in `tests/test_launcher_versions.cpp`). Only the drawing differs.
-
-- **Before installing:** "Update from vX to vY", every file the update replaces (editor, player, tool programs, launcher) with its size from
-  `versions.json` and "Changed" / "Unchanged" (the installed file is compared with the published size and SHA-256 by `okayupdater::PlanItems`;
-  reading only, nothing is decided by it), and the What's New of every version after X up to Y, newest first. The text is the published
-  `v<ver>/CHANGELOG.txt` (the whole changelog; `ParseChangelog`, `BlocksBetween`). Without it the dialog shows the one NOTES.txt list as before.
-- **During:** one row per file: Waiting, Downloading (MB and speed), Checking fingerprint (SHA-256), Fingerprint OK, Installing, Done or Failed,
-  and the overall bar. The launcher still downloads every listed file (unchanged ones too); skipping them is not done.
-- **After:** a summary (what was updated, from and to, "All N fingerprints (SHA-256) were checked", restart needed or not). On a failure it names the
-  file, says why in plain words and that the old version is still installed and works, and how many other files were downloaded and checked but
-  not installed; Try again and Details (the technical text and Copy) stay.
-- The editor shows the same rows for its one download (OkayEngine); it has no size or Changed/Unchanged list because only the launcher loads the full list.
-- Not changed: checksums, signatures, the swap and rollback. The model only shows their result.
 
 ## Audit: what was already there, what was missing
 
@@ -89,7 +77,7 @@ The launcher's Software Update dialog and the editor's Engine Update window draw
 | Hostile index inputs | `ParseIndex` is tolerant and strict (schema, sizes, hex) | Not tested against an attacker's index for the updater's invariant | Test: any text, `PlanInstall` ok implies a checksum and size for every download |
 | Windows CI | `windows-restart` job runs `app_restart` | New process-level cases are inside `app_restart`; the job also builds and runs `self_update` now | **Not run by the author** (no Windows runner here); CI will be the first run |
 | Signing | none | `versions.json` is plain JSON from the same bucket | **Built** (ed25519, [Signed releases](#signed-releases)); off until the owner creates a key, so today's feed is still unsigned |
-| Editor: server and cross-OS export runtimes | none | `okay-server-linux-x64` and `SDL2.dll` were fetched from GitHub's latest release with a size check only; they are not in `versions.json` | Done (2026-11-29): they come from the releases bucket (never GitHub) and `SDL2.dll` is no longer used (2026-11-27). `publish-supabase.sh` lists `okay-server-linux-x64` in `versions.json` with its size and SHA-256 (release.yml now downloads it before that step, and refuses to mark a release latest without its checksum). The export uses `updater::FetchVerifiedInto` (`okayupdater::FindListedFile` + `FetchListedTo`): the editor's version, else the newest release that lists the file; a runtime left from an earlier export is checked again and kept only if it matches; a mismatch deletes the bad file; no checksum = refused. Releases published before this have no server checksum, so the Linux server export is refused until a release lists one. Test: `self_update` ("export runtimes"), `publish_supabase_checks` |
+| Editor: server and cross-OS export runtimes | none | `okay-server-linux-x64` and `SDL2.dll` were fetched from GitHub's latest release with a size check only; they are not in `versions.json` | Partly: they now come from the releases bucket (`updater::RawUrl`, never GitHub; the server through `publish-supabase-downloads.sh`), and `SDL2.dll` is no longer used (2026-11-27). Still a size check only: open until they are published with checksums |
 | Release on GitHub only | launcher says it cannot update in place | no `versions.json` there | Unchanged by design (refusal is the safe behaviour) |
 
 ## Known gaps
@@ -124,7 +112,7 @@ update all go through it) are built with `-DOKAY_UPDATE_TRUSTED_KEYS=<hex>[,<hex
   list (versions.json) was not signed by the publisher's key. Nothing was installed and your current version is unchanged..."* It never
   falls back to the unsigned `VERSION.txt` heads, which carry no checksums and so could not be installed anyway;
 - a bad key list (malformed, weak key) refuses everything: it never becomes "no keys, so accept";
-- the verify code is `shared/UpdateSignature.hpp` on the repository's own ed25519 (`shared/AntiCheatCrypto.hpp`, libsodium when present,
+- the verify code is `shared/UpdateSignature.hpp` on the repository's own ed25519 (`engine/include/okay/AntiCheat/AntiCheatCrypto.hpp`, libsodium when present,
   its portable code otherwise), and tests/test_update_signature.cpp checks that the publish tool and the C++ verifier agree.
 
 The channel heads (`VERSION.txt`, `LTS.txt`) and notes are not signed and are not trusted: a version can only be installed from the signed
@@ -202,6 +190,83 @@ when **Settings > Behavior > Get test builds** is on (off by default). What it i
 **Not verified:** the whole flow was never run on Windows or against the real release server (only the pure rules, the list reader, the publisher against a
 fake storage server, and a syntax-only compile of the launcher and editor). The restart, the self-check and the rollback of a real test build are the same
 code as for releases, but nobody has watched them do it for a four-number version.
+
+## Verify files
+
+Owner, 2026-11-29: "for launcher and editor can you add verify files". Like a game store's "verify integrity of game files": a button
+checks every installed file, says what is missing or changed, and downloads only those files again, from the same version.
+
+**Where.** The launcher's Versions page: "Verify files" in the THIS VERSION card (the whole install: `OkaySpace.exe`, `Tools/` with the
+editor, the player and the other programs, the examples, the starter assets) and on every row under "Installed next to this version" (that
+editor version's programs under `Versions/<v>/Tools`). The editor's Help > Verify Files... starts the launcher with
+`--verify-files <its version>` (a running launcher gets it through the same hand-off note as `--versions`), which shows the page and starts
+the check: a kept editor checks its own `Versions/<v>` folder, the main editor the whole install.
+
+**Against what.**
+- `install-manifest.json`, the per-file list of a release (schema 1: `version`, `package` = the release zip, `packageRoot` = its folder in
+  the zip, and `files[]` with `path`, `size`, `sha256`, `part` = `launcher` or `editor`, and `source` for the six programs that are
+  published on their own). `scripts/install_manifest.py` writes it in release.yml's "Package zip" step, after the programs are signed and
+  before the zip is made, so it lists exactly the zip's and the installer's bytes. `scripts/publish-supabase.sh` uploads it as
+  `v<version>/install-manifest.json` and puts its size and SHA-256 in `versions.json`, so the signed index covers it the same way it covers
+  the programs. The launcher downloads it, refuses it unless its SHA-256 matches `versions.json` and every program in it matches
+  `versions.json` too, then checks every file.
+- Test builds (since 2026-11-30) get the list too: dev-build.yml makes it without a zip (no `package`), so a damaged program is downloaded
+  again on its own and any other damaged file is put back by reinstalling.
+- Without it (every release before the first one made with this change, and test builds before 2026-11-30), only the programs
+  are checked, from `versions.json`. The result is never green then: "The 6 programs are OK." in plain text, with a line saying the other
+  files (examples, starter assets, fonts) could not be checked and why, and a **Download the 6 programs again** button (each program
+  downloaded again with its checksum, then checked again). There is no "reinstall it" dead end any more (owner, 2026-11-30).
+- **The installer** (`OkaySpace-Setup.exe`, NSIS) is offered ("Download the installer") only when a damaged file cannot be repaired file
+  by file (no download of its own and no release zip), and only when the version's entry in `versions.json` / `dev/versions.json` lists
+  `OkaySpace-Setup.exe` with a size and SHA-256 (`okayverify::InstallerUrl`): `publish-supabase.sh` and `publish-supabase-dev.sh` list it
+  when they upload it. Otherwise the page says there is no installer for this version and that Repair downloads its programs again; it never
+  shows an address that does not exist (owner, v2.904.0.540: the button opened a "not found" page because test builds had no installer).
+- An editor version under `Versions/<v>/` holds only its programs. One the Versions page installed (from the release after this change on)
+  has an install record, `Versions/<v>/.okayinstall/record.json`, with every file it put there and its SHA-256: it is checked against the
+  record (SDL2.dll included), when the record agrees with `versions.json`. Older ones are checked against `versions.json`'s programs.
+
+**One repair, not two.** Since stage 6 of OkayInstaller ([okayinstaller_plan.md](../engine/okayinstaller_plan.md), follow-ups 2 and 3)
+the list is read, the files checked and the bad ones repaired by OkayInstaller's core (`installer/core`: `okayinstall::ParseManifest`,
+`CheckFiles` and `RepairFiles` in `Verify.hpp`), the same core the installer program uses. `launcher/InstallVerify.cpp` keeps the launcher's
+own rules (user data, where a program lives, what to check against, the words).
+
+**Rules** (`launcher/InstallVerify.cpp` over `installer/core/src/Verify.cpp`, tests `install_verify` and `installer_hardening`): sizes first, then SHA-256 in pieces, on a worker thread with progress and
+Cancel. Missing, changed and unreadable files are listed; extra files (in the folders the release has files in, never in user data) are only
+listed and never deleted, except our own `<file>.verify-new` left by a repair that did not finish. User data is never read as extra and never
+written, whatever a list says: `Versions/`, `Games/`, `Projects/`, saves, logs, dot-folders, and `.cfg`, `.ini`, `.log`, `.db`, `.sav` files.
+Repair downloads each bad file to `<file>.verify-new`, checks size and SHA-256 against the list, then puts it in place through the core's
+journal (`<install>/.okayinstall/txn`): the old file goes into the journal's backup and is deleted when the step is done, and a failure, a
+crash or a power cut half-way is rolled back (the next Verify files puts back a cut-off repair before it checks anything). If that journal is
+damaged and cannot be read (stage 7), Verify files says so with its path and offers **Set the damaged journal aside and check all files**:
+the journal is renamed to `.okayinstall/txn-<date>.damaged` (kept, never deleted), every file is checked, and the repair of the wrong ones
+starts by itself; nothing is ever undone from a damaged journal. An editor version in that state is shown under **Needs a full check** on
+the Versions page, with the same button, and no list or "Open with" shows it until its check is done. An install folder longer
+than 260 characters works too (OkayInstaller stage 8): Verify files, its repair, Versions installs and removals and the self-updater's
+stage and swap hand such paths to Windows in the `\\?\` form, with no Windows setting needed (not yet tried on Windows). One small
+transaction per file, so a file that cannot be replaced does not undo the others. A bad download is deleted and the installed file left
+alone. The installer's folder `.okayinstall` is removed again when the repair ends (this install has no record). The six programs
+come from `v<version>/<name>`; every other file comes out of the release zip `v<version>/OkaySpace-windows-v<version>.zip` (published by
+`publish-supabase-downloads.sh`), downloaded once per repair and read with the engine's own zip reader. A file of the editor is not replaced
+while that editor is open ("Close the editor first"); no repair while the launcher's own update runs. A repaired `OkaySpace.exe` (the
+running launcher) keeps its previous file as `OkaySpace.exe.old` (a journaled step of its own, so a crash puts it back) and restarts through the self-update path (same helper, same start-up
+check and rollback).
+
+**What the page shows** (owner, 2026-11-30: "upgrade verify files and version to work better"): while it runs, a progress bar with "File 3
+of 214" and the bytes, and Cancel (the work is on a worker thread; the window never waits). Then one headline (`okayverify::DescribeScan`):
+"All 214 files are OK." (green, only for a complete check), "The 6 programs are OK." (plain, when only the programs could be checked), or
+"3 of 214 files need repair: 2 missing, 1 changed." with one line per file saying what is wrong and what Repair does with it ("Repair
+downloads it again", or "It can't be repaired on its own" when there is no download for it). One **Repair N files** button repairs them
+all, with a progress bar over all their bytes, and then checks the same files again: "3 files were repaired. Checked again: all 214 files
+are OK." A check of a version next to this one opens right under its row. Every file is also on its own line in `okay_update.log` (lines
+start with `verify files:`), including any file still bad after the repair.
+
+**Note.** The in-app update replaces only the programs, so after an update the examples, the starter assets and `Tools/VERSION.txt` are
+still the older release's: Verify files reports them as changed and Repair brings them to the installed version. That is expected.
+
+**Not verified:** nothing ran on Windows or against the real release server (the core's journal on Windows, `MoveFileExW` and the lock,
+is compiled with MinGW and runs in the nightly Windows tests' `install_verify` and `launcher_versions` (`windows-tests.yml`), never on the owner's PC); no release has published a per-file list yet (the first one
+is the next release made with release.yml). The Versions page buttons were compiled, not clicked. Tested on Linux: the rules with a fake
+install folder and a fake download source, the generator's self-test, and the publish script's refusal of a list for another version.
 
 ## The start-up update screen
 

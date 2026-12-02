@@ -29,6 +29,9 @@ struct ExtraConfig {
     int   particleCap = 0;           // most particles any one particle system keeps alive; 0 = no extra limit
     float gamepadDeadzone = 0.18f;   // the part of a stick's throw that reads 0 (0..0.95); 0.18 is the engine's own default
     int   sampleRate = 0;            // sound output rate in Hz (22050, 44100, 48000); 0 = 44100
+    // ---- hardware detection round H3 (docs/engine/hardware_detection.md) ----
+    bool  autoQuality = true;        // first run: apply the quality level picked for this PC (Low / Medium / High) until
+                                     // the player chooses one; off = the game's own render settings stay (auto_quality=0)
 };
 
 inline bool IsValidEnvName(const std::string& n) {
@@ -100,6 +103,7 @@ inline bool ApplyExtraKey(ExtraConfig& c, const std::string& k, const std::strin
     else if (k == "particle_cap")      { const int n = std::atoi(v.c_str()); c.particleCap = n < 0 ? 0 : (n > 100000 ? 100000 : n); }
     else if (k == "gamepad_deadzone")  c.gamepadDeadzone = F(0.0f, 0.95f);
     else if (k == "sample_rate")       { const int n = std::atoi(v.c_str()); c.sampleRate = (n == 22050 || n == 44100 || n == 48000) ? n : 0; }
+    else if (k == "auto_quality")      c.autoQuality = !(v == "0" || v == "false" || v == "off" || v == "no");
     else if (k == "env") {
         const auto items = ParseEnvList(v);
         for (const auto& kv : items) c.env.push_back(kv);
@@ -124,6 +128,7 @@ inline std::string WriteExtraConfig(const ExtraConfig& c) {
     if (c.particleCap != d.particleCap)     o << "particle_cap=" << c.particleCap << "\n";
     if (c.gamepadDeadzone != d.gamepadDeadzone) o << "gamepad_deadzone=" << c.gamepadDeadzone << "\n";
     if (c.sampleRate != d.sampleRate)       o << "sample_rate=" << c.sampleRate << "\n";
+    if (c.autoQuality != d.autoQuality)     o << "auto_quality=" << (c.autoQuality ? 1 : 0) << "\n";
     for (const auto& kv : c.env)            o << "env=" << kv.first << "=" << kv.second << "\n";
     return o.str();
 }

@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 84 headers, 545 names.
+Back to the [code index](../code_index.md). 86 headers, 557 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -77,13 +77,13 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 ## `engine/include/okay/Core/BuildConfigExtra.hpp`
 
 - `ExtraConfig` struct, line 17
-- `IsValidEnvName` function, line 34
-- `IsBlockedEnvName` function, line 42: Variables a game may not set: they change which programs or libraries the system loads.
-- `ParseEnvList` function, line 51: Read "KEY=VALUE;KEY2=VALUE2" (what the window stores). Bad or blocked names are skipped; 'bad' (optional)
-- `NormalizeLogLevel` function, line 73: "warn" / "warning" / "info" / "trace" / "error" in any case -> the word the engine's Log::Configure reads; "" if not a level.
-- `CleanLogFileName` function, line 82: A log file name inside the save folder: no folders, no "..", at most 64 characters, else "".
-- `ApplyExtraKey` function, line 89: One key=value line of game.okayconfig. Returns true if the key is one of ours.
-- `WriteExtraConfig` function, line 112: The game.okayconfig lines for these settings: only the ones that differ from the defaults.
+- `IsValidEnvName` function, line 37
+- `IsBlockedEnvName` function, line 45: Variables a game may not set: they change which programs or libraries the system loads.
+- `ParseEnvList` function, line 54: Read "KEY=VALUE;KEY2=VALUE2" (what the window stores). Bad or blocked names are skipped; 'bad' (optional)
+- `NormalizeLogLevel` function, line 76: "warn" / "warning" / "info" / "trace" / "error" in any case -> the word the engine's Log::Configure reads; "" if not a level.
+- `CleanLogFileName` function, line 85: A log file name inside the save folder: no folders, no "..", at most 64 characters, else "".
+- `ApplyExtraKey` function, line 92: One key=value line of game.okayconfig. Returns true if the key is one of ours.
+- `WriteExtraConfig` function, line 116: The game.okayconfig lines for these settings: only the ones that differ from the defaults.
 
 ## `engine/include/okay/Core/BuildInfo.hpp`
 
@@ -131,9 +131,9 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 - `HumanBytes` function, line 187
 - `ZipStats` struct, line 197
 - `WriteZip` function, line 201: Pack every file under 'rootDir' into 'zipPath' (paths relative to rootDir, '/' separators, sorted, so the
-- `ZipInput` struct, line 204: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
-- `ZipEntry` struct, line 211
-- `ReadZipDirectory` function, line 213: The central directory of a zip (what 'unzip -l' lists).
+- `ZipInput` struct, line 206: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
+- `ZipEntry` struct, line 213
+- `ReadZipDirectory` function, line 215: The central directory of a zip (what 'unzip -l' lists).
 
 ## `engine/include/okay/Core/Clipboard.hpp`
 
@@ -201,6 +201,15 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 
 - `DebugOverlay` class, line 20: Builds the text lines of an in-game debug overlay (FPS, frame time, object count,
 
+## `engine/include/okay/Core/DeviceStatus.hpp`
+
+- `Status` struct, line 16
+- `Current` function, line 31: The values now (the host writes them; scripts read them).
+- `Reset` function, line 33: Back to "unknown" (the simulator turned off); pending events are dropped.
+- `Event` struct, line 37: An event for the game's scripts: 'name' is the script handler ("on_application_pause"), 'arg' its argument as text
+- `Post` function, line 38
+- `TakeEvents` function, line 40: The events posted since the last call, oldest first.
+
 ## `engine/include/okay/Core/DisplayModes.hpp`
 
 - `WindowMode` enum, line 12: How the game window is shown. A host maps it onto its windowing library.
@@ -225,7 +234,7 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
 - `QualityPreset` struct, line 11: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 36: The values the Settings screen drives: window mode, resolution, vsync and the
+- `DisplaySettings` struct, line 37: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 
@@ -289,6 +298,12 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 - `GameSaveConfig` struct, line 20: What SaveConfig sets for the running game.
 - `GameSaves` class, line 26
 - `SaveConfig` class, line 68: One per scene: when and how often the game saves by itself. Nothing else to set up.
+
+## `engine/include/okay/Core/HardwareStartup.hpp`
+
+- `NoteRenderer` function, line 30: The renderer that started (or the software fallback): kept in hw::Current(), logged, and the pick redone (the
+- `Resolved` function, line 33: The profile resolved by the last Begin / NoteRenderer (Medium, source Auto, before Begin).
+- `ProfileText` function, line 36: "High (auto)", "Low (OKAY_QUALITY)", "Medium (saved; auto would pick High)": for the overlay and the editor.
 
 ## `engine/include/okay/Core/ImageDecode.hpp`
 
@@ -375,10 +390,11 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 - `Type` enum, line 32
 - `Value` struct, line 34
 - `Limits` struct, line 84
-- `Parse` function, line 232: Read 'text' as one JSON value. False (and 'out' left as Null) with a reason in 'error' for anything RFC 8259 does not
-- `Escape` function, line 249: Append 's' (UTF-8) to 'out' as a JSON string, with its quotes: '"' and '\\' escaped, \n, \r and \t, other control characters
-- `WriteNumber` function, line 270: Append a number as RFC 8259 section 6 writes it: a whole number below 2^53 without a fraction ("3", "-12"), anything
-- `Write` function, line 293: Append 'v' as compact JSON text (no white space; object keys in their stored order). Parse reads it back to an equal
+- `Parse` function, line 238: Read 'text' as one JSON value. False (and 'out' left as Null) with a reason in 'error' for anything RFC 8259 does not
+- `Escape` function, line 255: Append 's' (UTF-8) to 'out' as a JSON string, with its quotes: '"' and '\\' escaped, \n, \r and \t, other control characters
+- `Quoted` function, line 275: 's' as a JSON string with its quotes, in a new string (the same text Escape appends).
+- `WriteNumber` function, line 279: Append a number as RFC 8259 section 6 writes it: a whole number below 2^53 without a fraction ("3", "-12"), anything
+- `Write` function, line 302: Append 'v' as compact JSON text (no white space; object keys in their stored order). Parse reads it back to an equal
 
 ## `engine/include/okay/Core/LiveUpdates.hpp`
 
@@ -501,7 +517,7 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 
 ## `engine/include/okay/Core/Paths.hpp`
 
-- `Paths` class, line 19: Where a game keeps its files, in one place: the per-user data / config / cache
+- `Paths` class, line 24: Where a game keeps its files, in one place: the per-user data / config / cache
 
 ## `engine/include/okay/Core/Prefs.hpp`
 
@@ -663,11 +679,13 @@ Back to the [code index](../code_index.md). 84 headers, 545 names.
 
 - `LowerAscii` function, line 12: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
 - `UpperAscii` function, line 19: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
-- `LowerAsciiChar` function, line 26: One byte of LowerAscii (for readers that fold as they scan).
-- `EqualsNoCaseAscii` function, line 29: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
-- `Trim` function, line 41: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
-- `SplitTrimmed` function, line 50: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
-- `HexDigitValue` function, line 64: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
+- `XmlEscape` function, line 29: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
+- `LowerAsciiChar` function, line 48: One byte of LowerAscii (for readers that fold as they scan).
+- `EqualsNoCaseAscii` function, line 51: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
+- `Trim` function, line 63: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
+- `SplitTrimmed` function, line 72: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
+- `SplitExact` function, line 87: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
+- `HexDigitValue` function, line 96: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 
 ## `engine/include/okay/Core/Subtitles.hpp`
 

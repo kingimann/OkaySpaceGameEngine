@@ -15,6 +15,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"          // the bound names and members for Lua scripts' completion
 #include "okay/JavaScript/JavaScriptVM.hpp"   // the same for JavaScript
+#include "okay/Scripting/CSharpScriptVM.hpp"  // the same for C# (our own interpreter)
 
 #include <algorithm>
 #include <cctype>
@@ -140,6 +141,7 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
     const std::size_t ws = caret >= prefix.size() ? caret - prefix.size() : 0;
     auto isWord = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
     const bool lua = language == okay::LuaScriptVM::kLanguage, js = language == okay::JavaScriptVM::kLanguage;
+    const bool cs = language == okay::CSharpScriptVM::kLanguage;
     // the receiver: the plain name before the dot and the whole expression (a.b.c, GetComponent<T>(), xs[0])
     std::string receiver, expr;
     if (ws > 0 && (text[ws - 1] == '.' || (lua && text[ws - 1] == ':'))) {
@@ -173,11 +175,13 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
     if (!expr.empty() || !receiver.empty()) {
         if (lua) members = okay::LuaScriptVM::CompletionMembers(expr);
         else if (js) members = okay::JavaScriptVM::CompletionMembers(expr);
-        else {
+        if (cs) members = okay::CSharpScriptVM::CompletionMembers(expr.empty() ? receiver : expr);
+        if (cs && members.empty()) members = okay::CSharpScriptVM::CompletionMembers(receiver);
+        if (!lua && !js && members.empty()) {
             members = ScriptMembers(receiver);
             if (members.empty() || expr.find_first_of(".<") != std::string::npos) {
-                const std::vector<std::string> cs = CsMembersFor(text, expr);
-                if (!cs.empty()) members = cs;
+                const std::vector<std::string> csm = CsMembersFor(text, expr);
+                if (!csm.empty()) members = csm;
             }
         }
         memberMode = !members.empty();
@@ -185,7 +189,8 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
     static const std::unordered_set<std::string> kConstants = {"PI", "Deg2Rad", "Rad2Deg", "Epsilon", "Infinity"};
     std::vector<std::string> pool;
     if (!memberMode) {
-        pool = lua ? okay::LuaScriptVM::CompletionNames() : js ? okay::JavaScriptVM::CompletionNames() : ScriptCompletions();
+        pool = lua ? okay::LuaScriptVM::CompletionNames() : js ? okay::JavaScriptVM::CompletionNames()
+             : cs ? okay::CSharpScriptVM::CompletionNames() : ScriptCompletions();
         AddBufferIdentifiers(text.c_str(), pool);
         pluginreg::DocContext ctx;
         ctx.language = language; ctx.text = text; ctx.line = line; ctx.col = col; ctx.word = prefix;
@@ -247,6 +252,11 @@ std::vector<scriptide::CompletionItem> CompleteAt(const std::string& language, c
         if (help && help->example) it.example = help->example;
         if (lua) { const std::string d = okay::LuaScriptVM::CompletionDoc(n); if (!d.empty() && it.doc.empty()) it.doc = d; }
         if (js) { const std::string d = okay::JavaScriptVM::CompletionDoc(n); if (!d.empty() && it.doc.empty()) it.doc = d; }
+        if (cs) {
+            const std::string d = okay::CSharpScriptVM::CompletionDoc(receiver.empty() ? n : receiver + "." + n);
+            if (!d.empty()) it.doc = d;
+            else if (it.doc.empty()) it.doc = okay::CSharpScriptVM::CompletionDoc(n);
+        }
         out.push_back(std::move(it));
     }
     return out;
@@ -282,9 +292,11 @@ scriptide::ScriptIdeApp& App() {
         cfg.sceneScripts = [] { return SceneScripts(); };
         cfg.complete = CompleteAt;
         cfg.signature = [](const std::string& language, const std::string& name, std::string& doc) {
-            if (language == okay::LuaScriptVM::kLanguage || language == okay::JavaScriptVM::kLanguage) {
+            if (language == okay::LuaScriptVM::kLanguage || language == okay::JavaScriptVM::kLanguage ||
+                language == okay::CSharpScriptVM::kLanguage) {
                 const std::string d = language == okay::LuaScriptVM::kLanguage ? okay::LuaScriptVM::CompletionDoc(name)
-                                                                              : okay::JavaScriptVM::CompletionDoc(name);
+                                    : language == okay::JavaScriptVM::kLanguage ? okay::JavaScriptVM::CompletionDoc(name)
+                                                                               : okay::CSharpScriptVM::CompletionDoc(name);
                 const std::size_t nl = d.find('\n');
                 const std::string first = d.substr(0, nl);
                 if (first.find('(') == std::string::npos) return std::string();
@@ -306,12 +318,14 @@ scriptide::ScriptIdeApp& App() {
         };
         cfg.api = [](const std::string& language) {   // OkayScript: the signature table; Lua and JavaScript: the app's own list
             std::vector<scriptide::ApiEntry> out;
-            if (language == okay::LuaScriptVM::kLanguage || language == okay::JavaScriptVM::kLanguage) {
-                const bool lua = language == okay::LuaScriptVM::kLanguage;
-                for (const std::string& n : lua ? okay::LuaScriptVM::CompletionNames() : okay::JavaScriptVM::CompletionNames()) {
+            if (language == okay::LuaScriptVM::kLanguage || language == okay::JavaScriptVM::kLanguage ||
+                language == okay::CSharpScriptVM::kLanguage) {
+                const bool lua = language == okay::LuaScriptVM::kLanguage, js = language == okay::JavaScriptVM::kLanguage;
+                for (const std::string& n : lua ? okay::LuaScriptVM::CompletionNames() : js ? okay::JavaScriptVM::CompletionNames()
+                                                                                            : okay::CSharpScriptVM::CompletionNames()) {
                     scriptide::ApiEntry a;
                     a.name = n;
-                    a.doc = lua ? okay::LuaScriptVM::CompletionDoc(n) : okay::JavaScriptVM::CompletionDoc(n);
+                    a.doc = lua ? okay::LuaScriptVM::CompletionDoc(n) : js ? okay::JavaScriptVM::CompletionDoc(n) : okay::CSharpScriptVM::CompletionDoc(n);
                     const std::string first = a.doc.substr(0, a.doc.find('\n'));
                     a.signature = first.find('(') != std::string::npos ? first : n;
                     out.push_back(std::move(a));

@@ -670,7 +670,10 @@ void RegisterSimpleBehaviours() {
         PropertyBuilder<CameraFollow> b("CameraFollow", "camerafollow", "Camera");
         b.AddString("targetName", &CameraFollow::targetName).Tooltip("Name of the object to follow")
          .AddVec3("offset", &CameraFollow::offset).Range(-kBig, kBig, 0.1).Tooltip("Position relative to the target")
-         .AddFloat("smoothing", &CameraFollow::smoothing).Range(0, 1000, 0.1).Tooltip("Higher is snappier; 0 snaps at once");
+         .AddFloat("smoothing", &CameraFollow::smoothing).Range(0, 1000, 0.1).Tooltip("Higher is snappier; 0 snaps at once")
+         .AddBool("keepInside", &CameraFollow::keepInside).Tooltip("Keep the picture inside the box below (a 2D level's edges)")
+         .AddVec2("boundsMin", &CameraFollow::boundsMin).Range(-kBig, kBig, 0.5).Tooltip("The box's lower left corner")
+         .AddVec2("boundsMax", &CameraFollow::boundsMax).Range(-kBig, kBig, 0.5).Tooltip("The box's upper right corner");
         b.Commit();
     }
 }
@@ -680,8 +683,10 @@ void RegisterSimpleBehaviours() {
 
 void RegisterCanvas() {
     PropertyBuilder<Canvas> b("Canvas", "canvas", "UI");
-    b.AddEnum("scaleMode", &Canvas::scaleMode, {"ConstantPixelSize", "ScaleWithScreenSize"})
+    b.AddEnum("scaleMode", &Canvas::scaleMode, {"ConstantPixelSize", "ScaleWithScreenSize", "ConstantPhysicalSize"})
      .AddVec2("referenceResolution", &Canvas::referenceResolution).Range(1, 100000, 1).Tooltip("The resolution the layout was designed at")
+     .AddFloat("referenceDpi", &Canvas::referenceDpi).Range(1, 2000, 1)
+         .Tooltip("Constant Physical Size: design pixels per inch (160 = Android's dp, about an iOS point)")
      .AddEnum("screenMatch", &Canvas::screenMatch, {"MatchWidthOrHeight", "Expand", "Shrink"})
      .AddFloat("matchWidthOrHeight", &Canvas::matchWidthOrHeight).Range(0, 1, 0.01).Tooltip("0 follows the width, 1 the height")
      .AddFloat("scaleFactor", &Canvas::scaleFactor).Range(0.01, 100, 0.05).Tooltip("An extra UI zoom")

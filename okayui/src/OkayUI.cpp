@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUIDock.hpp"
+#include "okay/UI/OkayUIGamepadNav.hpp"
 #include "okay/UI/OkayUIInternals.hpp"
 #include "OkayUIInternal.hpp"
 #include "okay/UI/OkayUICompat.hpp"   // BeginTooltip, GetStyle, ListClipper (defined here: they need the private layout state)
@@ -58,16 +59,19 @@ Tex g_defTex = nullptr;                    // texture for flat geometry (nullptr
 float g_whiteU = 0.0f, g_whiteV = 0.0f;             // uv of an opaque texel for flat geometry
 // Engine fonts drawing text the atlas lacks (fontatlas::FallbackFont). Their spans
 // carry the font's address as a placeholder; EndFrame binds the font's atlas.
-// (32: a font drawn sharp is one face per drawn size, okay::TtfFont::ForDeviceSize, so the UI font takes a few of them.)
+// A font drawn sharp is one face per drawn size (okay::TtfFont::ForDeviceSize), and faces live as long as their font, so the list keeps
+// every face text was drawn with in this run (it is not cleared per frame: a renderer may still ask about last frame's textures).
 okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 int            g_nfb = 0;
+int            g_fbLast = 0;   // the slot found last: text mostly comes in runs of one face
 OverlaySpan g_ovSpans[kMaxOvSpans];
 int g_clipBase = 0;
 int         g_novSpans = 0;
 Tex fallbackTex(okay::TtfFont* f) {
-    for (int i = 0; i < g_nfb; ++i) if (g_fbFonts[i] == f) return (Tex)(void*)f;
+    if (g_fbLast < g_nfb && g_fbFonts[g_fbLast] == f) return (Tex)(void*)f;
+    for (int i = g_nfb - 1; i >= 0; --i) if (g_fbFonts[i] == f) { g_fbLast = i; return (Tex)(void*)f; }
     if (g_nfb == kMaxFallbackFonts) return nullptr;
-    g_fbFonts[g_nfb++] = f;
+    g_fbLast = g_nfb; g_fbFonts[g_nfb++] = f;
     return (Tex)(void*)f;
 }
 // Text drawn with a TrueType face divides its glyphs' pixel corners by the face's atlas size at that moment; a later string in the
@@ -90,6 +94,11 @@ void fontRunsRewind(bool overlay, int nv) {   // vertices from `nv` on were take
     g_nFontRuns = k;
 }
 void fontRunsReset() { g_nFontRuns = 0; }
+int fontRunsCount() { return g_nFontRuns; }
+void fontRunAt(int i, const okay::TtfFont*& face, int& v0, int& v1, float& aw, float& ah, bool& overlay) {
+    const FontRun& r = g_fontRuns[i];
+    face = r.face; v0 = r.v0; v1 = r.v1; aw = r.aw; ah = r.ah; overlay = r.overlay;
+}
 namespace {
 void noteFontRun(const okay::TtfFont* face, int v0, int v1, float aw, float ah, bool overlay) {
     if (v1 <= v0) return;
@@ -124,12 +133,27 @@ PxRect     g_curClipRect = { 0, 0, 0, 0 };
 Tex g_curTex = nullptr;
 // Record a span at the current index position (coalescing if no geometry was added
 // since the previous span).
-void pushSpan() {
+int g_spanLostAt = -1;
+void pushSpan(int cap) {
     if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == g_ni) {   // overwrite empty span
         g_spans[g_nspans - 1].on = g_curClipOn; g_spans[g_nspans - 1].rect = g_curClipRect;
         g_spans[g_nspans - 1].tex = g_curTex; return;
     }
-    if (g_nspans < kMaxSpans) g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex };
+    if (g_nspans < cap) { g_spans[g_nspans++] = DrawSpan{ g_ni, g_curClipOn, g_curClipRect, g_curTex }; return; }
+    // The table is full: what follows can only be drawn right if it has the last span's clip and texture.
+    const DrawSpan& l = g_spans[g_nspans - 1];
+    const bool same = l.tex == g_curTex && l.on == g_curClipOn && (!l.on || (l.rect.x == g_curClipRect.x && l.rect.y == g_curClipRect.y &&
+                      l.rect.w == g_curClipRect.w && l.rect.h == g_curClipRect.h));
+    if (!same) noteSpanLost(g_ni);
+}
+// Drop what was drawn after the span table ran out (it would show with the wrong texture or clip), before the windows are reordered.
+void dropLostSpans() {
+    if (g_spanLostAt < 0 || g_spanLostAt >= g_ni) { g_spanLostAt = -1; return; }
+    g_dropped += (g_ni - g_spanLostAt) / 3 > 0 ? (g_ni - g_spanLostAt) / 3 : 1;
+    g_ni = g_spanLostAt;
+    while (g_nspans > 0 && g_spans[g_nspans - 1].startIdx >= g_ni) --g_nspans;
+    for (int i = 0; i < g_nwrec; ++i) { if (g_wrec[i].i0 > g_ni) g_wrec[i].i0 = g_ni; if (g_wrec[i].i1 > g_ni) g_wrec[i].i1 = g_ni; }
+    g_spanLostAt = -1;
 }
 // Backwards-compatible helper used by the clip API.
 void pushClipSpan(bool on, PxRect rect) { g_curClipOn = on; g_curClipRect = rect; pushSpan(); }
@@ -644,7 +668,8 @@ void gradQuad(float x, float y, float w, float h,
 }
 
 // ---- Edge anti-aliasing -------------------------------------------------------------------------------------------------
-// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp:
+// Every curved or slanted edge (circles, rounded corners, slanted lines, triangles, polygons, strokes) gets a one-pixel ramp (one
+// SCREEN pixel: 1 / SetDisplayScale points, so a phone at 3x has edges as sharp as its screen, not a 3-pixel blur; 2026-12-01):
 // the shape is drawn half a pixel smaller than its true outline in the full colour, and a fringe of triangles runs from there
 // to half a pixel outside it with the alpha going from full to nothing. Sampled at pixel centres, which is what every backend
 // does, the ramp is a box filter one pixel wide: each edge pixel gets the share of it the shape covers, so a diagonal is a
@@ -671,10 +696,12 @@ struct Mesh {
 };
 }
 
-// A convex polygon (either winding), filled, with the ramp. A sharp corner is mitred and the mitre is limited, so a thin sliver
-// stays inside its own tip.
-void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) {
-    if (n < 3 || n > 256) return;
+// A polygon (either winding), filled, with the ramp on its outline only: the inside is the triangles `tris` (ntri x 3 corner numbers;
+// null = a fan from corner 0, for a convex outline) filled to half a pixel inside the outline in the full colour, and one ring from
+// there to half a pixel outside falls to nothing. Triangles of one outline meet with no ramp between them, so a shape cut into
+// triangles (a star) has no lighter seams. A sharp corner is mitred and the mitre is limited, so a thin sliver stays inside its tip.
+void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned char c[4]) {
+    if (n < 3 || n > 256 || (tris && ntri < 1)) return;
     float area2 = 0.0f;
     for (int i = 0; i < n; ++i) { const Vec2& a = p[i]; const Vec2& b = p[(i + 1) % n]; area2 += a.x * b.y - b.x * a.y; }
     if (std::fabs(area2) < 1.0e-6f) return;
@@ -690,22 +717,26 @@ void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) {
         if (k < 0.2f) k = 0.2f;
         m[i] = Vec2{ (n0x + n1x) / k, (n0y + n1y) / k };
     }
-    Mesh M; if (!M.open(2 * n, 3 * (n - 2) + 6 * n, c)) return;
-    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * 0.5f, p[i].y - m[i].y * 0.5f, 1.0f);
-    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * 0.5f, p[i].y + m[i].y * 0.5f, 0.0f);
-    for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
+    Mesh M; if (!M.open(2 * n, 3 * (tris ? ntri : n - 2) + 6 * n, c)) return;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    for (int i = 0; i < n; ++i) M.vert(p[i].x - m[i].x * hp, p[i].y - m[i].y * hp, 1.0f);
+    for (int i = 0; i < n; ++i) M.vert(p[i].x + m[i].x * hp, p[i].y + m[i].y * hp, 0.0f);
+    if (tris) for (int t = 0; t < ntri; ++t) M.tri(tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
+    else for (int i = 1; i + 1 < n; ++i) M.tri(0, i, i + 1);
     for (int i = 0; i < n; ++i) {
         const int j = (i + 1) % n;
         M.tri(i, j, n + j); M.tri(i, n + j, n + i);
     }
 }
+void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]) { fillPolyAA(p, n, nullptr, 0, c); }
 
 // A polyline as a strip with mitred joins and the ramp on both sides. A stroke of width th covers the pixel centres within th / 2
 // of its line: the strip is full from `plateau` either side of the line and falls to nothing at `outer`; a stroke thinner than a
 // pixel keeps one pixel's width and loses alpha instead (the coverage a thin line really has). `p` has no repeated points.
 void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]) {
     if (m < 2 || m > 256) return;
-    const float plateau = std::fabs(th - 1.0f) * 0.5f, outer = (th + 1.0f) * 0.5f, peak = th < 1.0f ? th : 1.0f;
+    const float px = 1.0f / displayScale();   // one screen pixel, in points
+    const float plateau = std::fabs(th - px) * 0.5f, outer = (th + px) * 0.5f, peak = th < px ? th / px : 1.0f;
     Vec2 off[256];
     auto segNormal = [&](int a, int b) {
         const float dx = p[b].x - p[a].x, dy = p[b].y - p[a].y, l = std::sqrt(dx * dx + dy * dy);
@@ -738,14 +769,19 @@ void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned ch
     }
 }
 
-// A straight line of thickness `th` between two points. A line along the pixel grid with its edges on whole pixels is a plain
-// rectangle (a separator stays crisp); any other line has the ramp on its long edges.
+// A straight line of thickness `th` between two points. A line along the pixel grid with a whole-pixel thickness is a plain
+// rectangle on whole pixels: its edges are rounded to the grid, so a 1-px line at y = 10 is the one row from 10 to 11 at full
+// strength, not two rows at half (round 10 review); a separator or a grid line stays crisp. Any other line has the ramp on its
+// long edges.
 void line(float x0, float y0, float x1, float y1, float th, const unsigned char c[4]) {
     const float dx = x1 - x0, dy = y1 - y0;
     if (dx * dx + dy * dy <= 0.0001f) { quad(x0 - th * 0.5f, y0 - th * 0.5f, th, th, c); return; }
-    auto whole = [](float v) { return std::fabs(v - std::floor(v + 0.5f)) < 0.02f; };
-    if (dy == 0.0f && whole(y0 - th * 0.5f) && whole(y0 + th * 0.5f)) { quad(std::min(x0, x1), y0 - th * 0.5f, std::fabs(dx), th, c); return; }
-    if (dx == 0.0f && whole(x0 - th * 0.5f) && whole(x0 + th * 0.5f)) { quad(x0 - th * 0.5f, std::min(y0, y1), th, std::fabs(dy), c); return; }
+    const float tw = std::floor(th + 0.5f);
+    if (tw >= 1.0f && std::fabs(th - tw) < 0.02f && (dx == 0.0f || dy == 0.0f)) {
+        if (dy == 0.0f) quad(std::min(x0, x1), std::floor(y0 - tw * 0.5f + 0.5f), std::fabs(dx), tw, c);
+        else quad(std::floor(x0 - tw * 0.5f + 0.5f), std::min(y0, y1), tw, std::fabs(dy), c);
+        return;
+    }
     const Vec2 pts[2] = { Vec2{x0, y0}, Vec2{x1, y1} };
     strokePathAA(pts, 2, false, th, c);
 }
@@ -768,20 +804,27 @@ const float* unitCircle(int n) {
     }
     return table[n];
 }
+// The wedges a circle of `radius` needs so its rim sags no more than 0.2 px (a 28-gon sags 0.2 px on a 30 px radius): at least
+// `segments`, at most 128.
+int smoothSegments(float radius, int segments) {
+    // Capped while still a float: a huge or infinite radius (a fuzzer's Knob size) must not reach the int conversion, which
+    // is undefined behaviour out of range. A NaN or negative radius asks for no extra wedges.
+    const float w = std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
+    const int want = w >= 128.0f ? 128 : (w > 0.0f ? (int)w : 0);
+    return std::min(128, std::max(segments, want));
+}
 // A filled circle: a fan out to a ring half a pixel inside the rim in the full colour, and the ramp ring half a pixel outside it.
-// A circle too coarse for its size gets more wedges (the rim of a 28-gon sags 0.2 px on a 30 px radius); under 8 wedges it is a
-// deliberate polygon and is left alone.
-void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments) {
+// With `smooth`, a circle too coarse for its size gets more wedges (smoothSegments); under 8 wedges it is a deliberate polygon and is
+// left alone. Without it (a count a draw-list caller chose) the count is kept: an octagon stays an octagon.
+void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments, bool smooth) {
     if (!(radius > 0.0f)) return;
     if (segments < 3) segments = 3;
-    if (segments >= 8) {
-        const int want = (int)std::ceil(3.14159265f * std::sqrt(radius / 0.2f));
-        if (segments < want) segments = want;
-    }
+    if (smooth && segments >= 8) segments = smoothSegments(radius * displayScale(), segments);   // the sag is measured in screen pixels
     if (segments > 128) segments = 128;
     Mesh M; if (!M.open(2 * segments + 1, 9 * segments, c)) return;
     const float* u = unitCircle(segments);
-    const float ri = radius > 0.5f ? radius - 0.5f : 0.0f, ro = radius + 0.5f, peak = radius >= 0.5f ? 1.0f : radius * 2.0f;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    const float ri = radius > hp ? radius - hp : 0.0f, ro = radius + hp, peak = radius >= hp ? 1.0f : radius / hp;
     M.vert(cx, cy, peak);
     for (int i = 0; i < segments; ++i) M.vert(cx + ri * u[i * 2], cy + ri * u[i * 2 + 1], peak);
     for (int i = 0; i < segments; ++i) M.vert(cx + ro * u[i * 2], cy + ro * u[i * 2 + 1], 0.0f);
@@ -810,7 +853,8 @@ struct CornerTable {
 void cornerFan(float cx, float cy, float r, int q, const unsigned char c[4]) {
     static const CornerTable T;
     Mesh M; if (!M.open(13, 45, c)) return;
-    const float ri = r > 0.5f ? r - 0.5f : 0.0f, ro = r + 0.5f;
+    const float hp = 0.5f / displayScale();   // half a screen pixel, in points
+    const float ri = r > hp ? r - hp : 0.0f, ro = r + hp;
     M.vert(cx, cy, 1.0f);
     for (int i = 0; i <= 5; ++i) M.vert(cx + ri * T.c[q][i], cy + ri * T.s[q][i], 1.0f);
     for (int i = 0; i <= 5; ++i) M.vert(cx + ro * T.c[q][i], cy + ro * T.s[q][i], 0.0f);
@@ -870,9 +914,12 @@ void overlayClipToStack() {
 // Without it (a fallback font for a script, which can be megabytes) the glyphs are its bake, scaled.
 void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, const unsigned char c[4], bool sharp) {
     if (g_cullRow && !g_toOverlay) return;
-    const float px = fH() * s;
+    // The display scale (SetDisplayScale): the glyphs are baked at the size they cover on the screen (points times the scale) and placed
+    // on whole screen pixels; positions are worked out in screen pixels and divided back into points (ds = 1 is the old path exactly).
+    const float ds = displayScale();
+    const float px = fH() * s * ds;
     okay::TtfFont* face = f;
-    if (sharp && px >= 4.0f && px <= 256.0f) {
+    if (sharp && px >= 4.0f && px <= 256.0f * ds) {
         okay::TtfFont* d = f->ForDeviceSize(px, true);   // true: the stem darkening the engine's own UI text has (thin strokes at 9 to 14 px are not washed out)
         if (d && d->Valid()) face = d;
     }
@@ -885,7 +932,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     if (snap)   // the quarter-pixel copies too, before the atlas size is read (baking one can make the atlas bigger)
         for (const char* p = str; *p;) { const unsigned cp = fontatlas::NextCodepoint(&p); if (cp > ' ') for (int ph = 1; ph < okay::TtfFont::kPhases; ++ph) face->GlyphForPhase(cp, ph); }
     const float aw = (float)face->Atlas().Width(), ah = (float)face->Atlas().Height();
-    const float base = snap ? std::floor(y + face->Ascent(px) + 0.5f) : y + face->Ascent(px);
+    const float base = snap ? std::floor(y * ds + face->Ascent(px) + 0.5f) : y * ds + face->Ascent(px);   // screen pixels
     const VtxColor sc = toColor(c);
     BatchVertex* V = g_toOverlay ? g_ovVerts : g_verts;
     int*        I = g_toOverlay ? g_ovIdx   : g_idx;
@@ -893,7 +940,8 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
     int&        ni = g_toOverlay ? g_oni : g_ni;
     bindTexture(tex);
     const int runStart = nv;
-    float pen = x;
+    float pen = x * ds;   // screen pixels
+    const float inv = 1.0f / ds;
     for (const char* p = str; *p;) {
         const unsigned cp = fontatlas::NextCodepoint(&p);
         const okay::TtfFont::Glyph* g = face->GlyphFor(cp);
@@ -913,6 +961,7 @@ void drawTextWith(okay::TtfFont* f, float x, float y, const char* str, float s, 
                 x0 = pen + g->xoff * k; y0 = base + g->yoff * k;
                 x1 = x0 + (g->x1 - g->x0) * k; y1 = y0 + (g->y1 - g->y0) * k;
             }
+            x0 *= inv; y0 *= inv; x1 *= inv; y1 *= inv;   // back to points
             const float u0 = q->x0 / aw, v0 = q->y0 / ah, u1 = q->x1 / aw, v1 = q->y1 / ah;
             const int b0 = nv;
             BatchVertex v; v.color = sc;
@@ -1103,12 +1152,13 @@ void navReveal(float y, float h) {
 }
 // Shared by every kind: is this control in the Tab order here (not disabled, not in a window or child that keeps the keys), and its entry.
 // One the keys just moved to is brought into view (navReveal).
-bool navEntry(int id, NavKind kind, NavEntry& e, float y, float h) {
+bool navEntry(int id, NavKind kind, NavEntry& e, float x, float y, float w, float h) {
     if (!id || g_disCount > 0 || !g_lay.active) return false;
     if (g_popupTop == 0 && g_curWin.valid && g_curWin.noNav) return false;            // a window that keeps the keys for itself
     const int childBase = g_popupTop > 0 ? g_popupStack[g_popupTop - 1].childTop : 0;   // (a popup opened from such a child is not one)
     for (int i = childBase; i < g_childTop && i < 8; ++i) if (g_nav.childOff[i]) return false;   // ... or a child region of one
     e.id = id; e.kind = kind; e.text = kind == NavKind::Text;
+    e.x = x; e.y = y; e.w = w; e.h = h;
     if (g_popupTop > 0) {   // inside a popup or a modal: its own Tab order
         const PopupCtx& c = g_popupStack[g_popupTop - 1];
         e.win = c.id; e.wx = c.x; e.wy = c.y; e.ww = c.w; e.wh = (c.hSlot ? *c.hSlot : 0.0f) + 2.0f * c.padY; e.popup = true;
@@ -1128,17 +1178,68 @@ bool navKeyRepeat(int k) {
     if (g_clock >= g_keyNextRepeat[k]) { g_keyNextRepeat[k] = g_clock + 0.05; return true; }
     return false;
 }
+// Gamepad navigation (okay/UI/OkayUIGamepadNav.hpp): move the focus to the nearest control in a direction. The candidates are
+// last frame's controls in the popup in front, or every control when no popup is open. "Nearest" is our own measure: the gap
+// along the direction plus three times the sideways gap (a control straight ahead wins over a closer one off to the side),
+// with the centre distance as a small tie-break; a control must lie past the focused one's centre in that direction.
+void padNavigate(NavState& n, int cur) {
+    const bool up = n.padNow[0], down = n.padNow[1], left = n.padNow[2], right = n.padNow[3];
+    if (!(up || down || left || right)) return;
+    int front = -1;
+    for (int i = n.nPrev - 1; i >= 0 && front < 0; --i) if (n.prev[i].popup) front = i;
+    const int scopeWin = front >= 0 ? n.prev[front].win : 0;
+    auto inScope = [&](const NavEntry& e) { return front < 0 || (e.popup && e.win == scopeWin); };
+    auto focus = [&](int i) {
+        n.id = n.prev[i].id; n.visible = true; n.reveal = n.id;
+        if (g_focus != 0 && g_focus != n.id) { g_focusLostEnd = g_focus; g_focus = 0; }   // a text field that had the keyboard lets go
+    };
+    if (cur >= 0 && n.visible && inScope(n.prev[cur]) && (left || right) &&
+        (n.prev[cur].kind == NavKind::Value || n.prev[cur].kind == NavKind::Tree)) { n.step = left ? -1 : 1; return; }
+    if (cur < 0 || !inScope(n.prev[cur])) {   // nothing focused here yet: the top-left control
+        int pick = -1;
+        for (int i = 0; i < n.nPrev; ++i) {
+            if (!inScope(n.prev[i])) continue;
+            if (pick < 0 || n.prev[i].y < n.prev[pick].y - 0.5f || (std::fabs(n.prev[i].y - n.prev[pick].y) <= 0.5f && n.prev[i].x < n.prev[pick].x)) pick = i;
+        }
+        if (pick >= 0) focus(pick);
+        return;
+    }
+    if (!n.visible) { n.visible = true; n.reveal = n.id; return; }   // the ring was hidden: show it where it was first
+    const NavEntry& c = n.prev[cur];
+    const float cx = c.x + c.w * 0.5f, cy = c.y + c.h * 0.5f;
+    int best = -1; float bestScore = 0.0f;
+    for (int i = 0; i < n.nPrev; ++i) {
+        const NavEntry& e = n.prev[i];
+        if (i == cur || e.id == c.id || !inScope(e)) continue;
+        const float ex = e.x + e.w * 0.5f, ey = e.y + e.h * 0.5f;
+        float along, side, centre;
+        if (up || down) {
+            if (up ? !(ey < cy - 0.5f) : !(ey > cy + 0.5f)) continue;
+            along = up ? c.y - (e.y + e.h) : e.y - (c.y + c.h);
+            side = std::max(0.0f, std::max(e.x - (c.x + c.w), c.x - (e.x + e.w)));
+            centre = std::fabs(ey - cy);
+        } else {
+            if (left ? !(ex < cx - 0.5f) : !(ex > cx + 0.5f)) continue;
+            along = left ? c.x - (e.x + e.w) : e.x - (c.x + c.w);
+            side = std::max(0.0f, std::max(e.y - (c.y + c.h), c.y - (e.y + e.h)));
+            centre = std::fabs(ex - cx);
+        }
+        const float score = std::max(0.0f, along) + 3.0f * side + 0.05f * centre;
+        if (best < 0 || score < bestScore) { best = i; bestScore = score; }
+    }
+    if (best >= 0) focus(best);
+}
 }   // namespace
 bool navItem(int id, float x, float y, float w, float h, float rad, bool text) {
     NavEntry e;
-    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e, y, h)) return false;
+    if (!navEntry(id, text ? NavKind::Text : NavKind::Control, e, x, y, w, h)) return false;
     const NavState& n = g_nav;
-    if (n.visible && n.id == id && !text) focusRing(x, y, w, h, rad);   // (a text field draws its own ring while it has the keyboard)
+    if (n.visible && n.id == id && (!text || (n.padOn && g_focus != id))) focusRing(x, y, w, h, rad);   // (a text field draws its own ring while it has the keyboard)
     return n.activate == id && !text;
 }
 int navValue(int id, float x, float y, float w, float h, float rad) {
     NavEntry e;
-    if (!navEntry(id, NavKind::Value, e, y, h)) return 0;
+    if (!navEntry(id, NavKind::Value, e, x, y, w, h)) return 0;
     const NavState& n = g_nav;
     if (!(n.visible && n.id == id)) return 0;
     if (g_active != id) focusRing(x, y, w, h, rad);
@@ -1147,7 +1248,7 @@ int navValue(int id, float x, float y, float w, float h, float rad) {
 bool navRow(int id, float x, float y, float w, float h, float rad, NavKind kind, int* step) {
     if (step) *step = 0;
     NavEntry e;
-    if (!navEntry(id, kind, e, y, h)) return false;
+    if (!navEntry(id, kind, e, x, y, w, h)) return false;
     NavState& n = g_nav;
     if (!(n.visible && n.id == id)) return false;
     (void)x; (void)w; (void)rad;
@@ -1240,6 +1341,19 @@ void navFrameStart() {
         if (n.visible && cur >= 0 && n.prev[cur].id == n.id && (n.prev[cur].kind == NavKind::Value || n.prev[cur].kind == NavKind::Tree) && (left || right))
             n.step = left ? -1 : 1;
     }
+    // Gamepad navigation: this frame's presses (submitted before BeginFrame) move, press and go back.
+    for (int i = 0; i < 8; ++i) { n.padNow[i] = n.padOn && n.padPend[i]; n.padPend[i] = false; }
+    n.tabStep = n.padNow[6] ? -1 : n.padNow[7] ? 1 : 0;
+    if (n.padOn && n.nPrev > 0) {
+        int padCur = -1;
+        for (int i = 0; i < n.nPrev; ++i) if (n.prev[i].id == n.id && n.id != 0) padCur = i;
+        padNavigate(n, padCur);
+        if (n.padNow[4] && n.visible && padCur >= 0 && n.prev[padCur].id == n.id) {   // accept
+            if (n.prev[padCur].text) { g_focus = n.id; g_focusClaimed = true; n.selectAll = n.id; }
+            else n.activate = n.id;
+        }
+    }
+    if (n.padNow[5]) g_in.escape = true;   // back: what Escape does (the host reads GamepadBackPressed for its own pages)
     if (n.visible && n.id != 0 && g_focus == 0 && (edgeOf(KeyId_Space) || edgeOf(KeyId_Enter) || g_in.enter)) n.activate = n.id;
     if (n.visible && g_focus == 0 && (edgeOf(KeyId_Escape) || g_in.escape)) n.visible = false;
     if (n.visible && n.id != 0) g_io.wantCaptureKeyboard = true;   // the keys go to the focused control, not to the program's shortcuts
@@ -1351,7 +1465,7 @@ void reorderWindows() {
         if (b <= a || fail) return;
         int inner = 0;   // the spans that start inside [a, b): exactly what this run adds besides its first
         for (int k = 0; k < g_nspans; ++k) if (g_spans[k].startIdx > a && g_spans[k].startIdx < b) ++inner;
-        if (nns + 1 + inner > kMaxSpans) { fail = true; return; }
+        if (nns + 1 + inner > kMainSpans) { fail = true; return; }   // (the reserve stays free for the overlay)
         DrawSpan st = stateAt(a); st.startIdx = nn;
         if (nns > 0 && nsp[nns - 1].startIdx == nn) nsp[nns - 1] = st; else nsp[nns++] = st;
         for (int k = 0; k < g_nspans; ++k) {
@@ -1404,7 +1518,9 @@ using namespace ui_core;
 
 void ApplyStyleWrites();
 void ApplyFontGlobalScale();
-void BeginFrame(const Input& in) {
+void BeginFrame(const Input& rawIn) {
+    Input touchIn;
+    const Input& in = touchFrameStart(rawIn, touchIn);   // fingers drive the pointer (OkayUI_Touch.cpp); a desktop's input is used as it is
     ApplyStyleWrites();   // what Dear ImGui code wrote into GetStyle() since (see GetStyle)
     ApplyFontGlobalScale();
     g_in       = in;
@@ -1497,7 +1613,7 @@ void BeginFrame(const Input& in) {
     while (g_textScaleTop > 0) PopTextScale();   // an unbalanced PushTextScale never leaks into the next frame
     g_ncards = 0;                        // reset card stack (BeginCard reserves per frame)
     g_nextItemW = kItemWUnset; g_itemWTop = 0; g_winItemWDepth = 0;   // reset item-width overrides
-    g_nspans = 0; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
+    g_nspans = 0; g_spanLostAt = -1; g_clipTop = 0; g_clipBase = 0;           // reset draw spans/stack
     g_curClipOn = false; g_curTex = g_defTex;
     g_childTop = 0;                        // reset child-region stack
     g_col.active = false;                  // reset column layout
@@ -1508,7 +1624,7 @@ float ui_core::g_btnAlignX = 0.5f;   // StyleVar_ButtonTextAlign (x): 0 left, 0.
 // ---- Text field -----------------------------------------------------------------
 namespace {
 // Caret, selection anchor and horizontal scroll of a text field, kept per widget id.
-struct TextSlot { int id = 0; int caret = 0, anchor = 0, first = 0; bool used = false; unsigned long long lastUse = 0; };
+struct TextSlot { int id = 0; int caret = 0, anchor = 0, first = 0; bool used = false; unsigned long long lastUse = 0; unsigned flags = 0; };   // flags: the field's InputTextFlags (FocusedTextFlags)
 TextSlot g_texts[64];
 // The caret state of up to 64 text fields. When the table is full the field drawn longest ago gives its slot up (never the one with
 // the keyboard), so a form with many fields (the 32 layer names) keeps a working caret in the field being typed into.
@@ -1628,6 +1744,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
     int len = cstrlen(buf);
     const bool readOnly = (flags & InputText_ReadOnly) != 0;
     TextSlot* ts = textSlot(id);
+    ts->flags = flags;
     // The caret, selection anchor and first shown character are byte offsets kept between frames. Keep them
     // on character boundaries: the text may have changed under them (the caller edits the buffer, or an edit
     // below `first` replaced characters there), and an offset inside a character would let Delete or a click
@@ -1839,7 +1956,7 @@ bool TextField(int id, float x, float y, float w, float h, char* buf, int cap, u
 namespace {
 // Append the overlay batch after the main batch so popups/tooltips draw on top.
 void mergeOverlay() {
-    if (g_oni > 0) { setTexture(g_defTex); pushClipSpan(false, PxRect{ 0, 0, 0, 0 }); }  // overlay: no clip/tex
+    if (g_oni > 0) { g_curTex = g_defTex; g_curClipOn = false; g_curClipRect = PxRect{ 0, 0, 0, 0 }; pushSpan(kMaxSpans); }  // overlay: no clip/tex
     const int base = g_nv;
     for (int i = 0; i < g_onv && g_nv < kMaxVerts; ++i) g_verts[g_nv++] = g_ovVerts[i];
     const int fit = g_nv - base;   // overlay vertices that made it in
@@ -1852,8 +1969,9 @@ void mergeOverlay() {
         while (sp < g_novSpans && g_ovSpans[sp].startIdx <= j) {
             const OverlaySpan& s = g_ovSpans[sp++];
             g_curClipOn = s.clipOn; g_curClipRect.x = s.clipX; g_curClipRect.y = s.clipY; g_curClipRect.w = s.clipW; g_curClipRect.h = s.clipH;
-            g_curTex = s.tex; pushSpan();
+            g_curTex = s.tex; pushSpan(kMaxSpans);
         }
+        if (g_spanLostAt >= 0) { noteDrop(); break; }   // (cannot happen: the reserve holds every overlay span; never draw with a wrong state)
         if (g_ovIdx[j] >= fit || g_ovIdx[j + 1] >= fit || g_ovIdx[j + 2] >= fit) { noteDrop(); continue; }
         g_idx[g_ni++] = base + g_ovIdx[j]; g_idx[g_ni++] = base + g_ovIdx[j + 1]; g_idx[g_ni++] = base + g_ovIdx[j + 2];
     }
@@ -1888,11 +2006,13 @@ void finalizeFrame() {
         }
         g_toOverlay = false;
     }
+    touchFrameEnd();   // the on-screen keyboard follows the keyboard focus as it is now
     if (g_tddExt) {   // an outside drag ends when the host stops reporting it, or on the frame it was let go (after the targets had it)
         if (!g_tddExtSeen || g_tddExtReleased) { g_tddExt = false; g_tdd = TypedDrag(); }
         g_tddExtSeen = false; g_tddExtReleased = false;
     } else if (!g_in.mouseDown) { g_dd.active = false; g_dd.armed = false; g_tdd.active = false; g_tdd.armed = false; g_tdd.hasPayload = false; g_tdd.preview[0] = 0; }
     flushTooltip();                                  // the frame's tooltip, over everything
+    dropLostSpans();                                 // nothing is drawn with the wrong texture or clip when the span table ran out
     reorderWindows();                                // windows in stacking order, then the overlay on top
     fixFontRuns();                                   // text drawn before its face's atlas grew this frame (all text is in by now)
     mergeOverlay();
@@ -1901,8 +2021,8 @@ void finalizeFrame() {
     static int reports = 0;
     if (g_dropped > 0 && reports < 5) {
         ++reports;
-        std::fprintf(stderr, "OkayUI: the draw batch is full (%d vertices, %d indices): %d shape(s) were dropped this frame\n",
-                     kMaxVerts, kMaxIdx, g_dropped);
+        std::fprintf(stderr, "OkayUI: the draw batch is full (%d vertices, %d indices, %d clip / texture changes): %d shape(s) were dropped this frame\n",
+                     kMaxVerts, kMaxIdx, kMaxSpans, g_dropped);
     }
 }
 } // namespace
@@ -2024,7 +2144,7 @@ DrawData::operator ImDrawData*() const {
 }
 
 okay::TtfFont* FallbackFontOf(const void* texture) {
-    for (int i = 0; i < g_nfb; ++i) if (texture == (const void*)g_fbFonts[i]) return g_fbFonts[i];
+    for (int i = g_nfb - 1; i >= 0; --i) if (texture == (const void*)g_fbFonts[i]) return g_fbFonts[i];   // (newest first: the sizes in use)
     return nullptr;
 }
 
@@ -2062,7 +2182,13 @@ void drawToasts(float screenW, float screenH) {
         rrect(x, y, w, h, rd, rim);
         rrect(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, rd > 1.0f ? rd - 1.0f : 0.0f, bgc);
         rrect(x + 1.0f, y + 6.0f, 3.0f, h - 12.0f, 1.5f, dot);
-        fillCircle(x + pad + 4.0f, y + h * 0.5f, 4.0f, dot, 16);
+        if (t.kind == 3) {   // a controller came or went: a little pad of our own drawing (body, d-pad cross, two buttons) instead of the dot
+            const float px = x + pad - 3.0f, py = y + h * 0.5f - 5.0f;
+            rrect(px, py, 16.0f, 10.0f, 4.5f, dot);
+            const unsigned char cut[4] = {bgc[0], bgc[1], bgc[2], dot[3]};
+            quad(px + 2.5f, py + 4.0f, 5.0f, 2.0f, cut); quad(px + 4.0f, py + 2.5f, 2.0f, 5.0f, cut);
+            fillCircle(px + 11.0f, py + 6.0f, 1.3f, cut, 8); fillCircle(px + 13.0f, py + 3.8f, 1.3f, cut, 8);
+        } else fillCircle(x + pad + 4.0f, y + h * 0.5f, 4.0f, dot, 16);
         drawText(x + pad + 18.0f, y + (h - textH()) * 0.5f, t.text, s, txt);
         y -= gap;
     }
@@ -2320,7 +2446,10 @@ void textLine(const char* s, const unsigned char* col, float rowHeight = -1.0f) 
     const float top = g_lay.lineTopY;
     g_lay.hasLineTop = false;
     float x, y; place(s && *s ? labelW(s) : 1.0f, h, x, y);
-    if (onText) { g_lay.hasLineTop = true; g_lay.lineTopY = top; }
+    if (onText) {   // (centred on what came before when that is taller: a small button centred on the line)
+        g_lay.hasLineTop = true; g_lay.lineTopY = top;
+        if (prevH > h && g_textRowH != 0.0f) { y += (prevH - h) * 0.5f; g_lay.prevY = y; }
+    }
     else if (after && prevH > h && g_textRowH != 0.0f) { g_lay.hasLineTop = true; g_lay.lineTopY = y; y += (prevH - h) * 0.5f; g_lay.prevY = y; }   // Dear ImGui's text rows: centred on the taller item before it on this line
     if (s && *s) drawText(x, y + (h - textH()) * 0.5f, s, g_theme.textScale, col);
 }
@@ -2634,8 +2763,21 @@ bool Button(const char* label, Vec2 size) {
 bool SmallButton(const char* label) {
     if (!g_lay.active) return false;
     const float w = visW(label) + 12.0f, h = textH() + 6.0f;   // tight padding
+    const bool after = g_lay.pendingSameLine && !g_posOverride;
+    const float prevH = g_lay.prevH;
+    const bool onLine = after && g_lay.hasLineTop; const float top = g_lay.lineTopY;
     g_lay.hasLineTop = false;   // a small button sits on the text line it follows (Dear ImGui aligns it to the text's baseline)
     float x, y; place(w, h, x, y);
+    // In Dear ImGui's text rows: centred on the item before it on this line (a text a frame tall from AlignTextToFramePadding, a
+    // field, a plain text), so its label is on that line, as a text there is (round 10: the editor's status bar had its buttons
+    // 3 pixels off the line of the text beside them, up after a frame-tall text and down after a plain one)
+    // It never goes above its row's top (round 10 review: after a plain text, shorter than the button, centring moved it up out of a
+    // window's first row): there it sits on the row's top and the row is as tall as the button.
+    if (after && prevH > 0.0f && g_textRowH != 0.0f) {
+        const float rowTop = onLine ? top : y;
+        y = std::max(rowTop, y + (prevH - h) * 0.5f); g_lay.prevY = y;
+        g_lay.hasLineTop = true; g_lay.lineTopY = rowTop;
+    }
     return Button(hashLabel(label), x, y, w, h, label);
 }
 
@@ -3955,6 +4097,18 @@ static bool ListBox_raw(const char* label, int* current, const char* const* item
 }
 
 
+// ---- Gamepad navigation (okay/UI/OkayUIGamepadNav.hpp; the moves are in navFrameStart / padNavigate) ----
+void SetGamepadNavEnabled(bool on) { g_nav.padOn = on; if (!on) for (bool& b : g_nav.padPend) b = false; }
+bool GamepadNavEnabled() { return g_nav.padOn; }
+void SubmitGamepadNav(const GamepadNav& p) {
+    if (!g_nav.padOn) return;
+    const bool v[8] = {p.up, p.down, p.left, p.right, p.accept, p.back, p.prevTab, p.nextTab};
+    for (int i = 0; i < 8; ++i) g_nav.padPend[i] = g_nav.padPend[i] || v[i];
+}
+bool GamepadBackPressed() { return g_nav.padNow[5]; }
+int GamepadTabStep(bool consume) { const int s = g_nav.tabStep; if (consume) g_nav.tabStep = 0; return s; }
+int GamepadNavFocusId() { return g_nav.visible ? g_nav.id : 0; }
+
 void Toast(const char* text, int kind, float seconds) {
     if (!text || !*text) return;
     if (g_ntoasts == 4) { for (int i = 1; i < 4; ++i) g_toasts[i - 1] = g_toasts[i]; g_ntoasts = 3; }
@@ -3988,6 +4142,11 @@ bool IsItemHovered() {
 }
 
 bool WantsTextInput() { return g_focus != 0; }
+unsigned FocusedTextFlags() {
+    if (g_focus == 0) return 0u;
+    for (const TextSlot& t : g_texts) if (t.used && t.id == g_focus) return t.flags;
+    return 0u;   // the code editor or another widget that takes the keyboard without a text slot
+}
 const Input& GetFrameInput() { return g_in; }
 int GetKeyboardFocusId() { return g_focus; }
 void SetKeyboardFocusId(int id) { g_focus = id; if (id != 0) g_focusClaimed = true; }
@@ -4028,7 +4187,9 @@ const char* GetClipboardText() {
 // again; a merge lays all runs down in channel order. Clip and texture state at the split is the state every channel starts from.
 namespace {
 struct SpanSave { int rel; bool on; PxRect rect; Tex tex; };
-struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; };
+// lostRel: where the span table ran out in this channel's run (relative to the split, -1 none); set again where the run is laid down, so
+// what dropLostSpans removes is this channel's geometry wherever it ends up, not what another channel later put at that index.
+struct Chan { std::vector<int> idx; std::vector<SpanSave> spans; bool started = false; bool eOn = false; PxRect eRect{0, 0, 0, 0}; Tex eTex = nullptr; int lostRel = -1; };
 struct SplitState { bool on = false; int count = 1, cur = 0, baseIdx = 0, baseSpans = 0; bool bOn = false; PxRect bRect{0, 0, 0, 0}; Tex bTex = nullptr; Chan ch[8]; };
 SplitState g_split;
 void saveChan(Chan& c) {
@@ -4036,18 +4197,20 @@ void saveChan(Chan& c) {
     c.spans.clear();
     for (int k = g_split.baseSpans; k < g_nspans; ++k) c.spans.push_back(SpanSave{g_spans[k].startIdx - g_split.baseIdx, g_spans[k].on, g_spans[k].rect, g_spans[k].tex});
     c.started = true; c.eOn = g_curClipOn; c.eRect = g_curClipRect; c.eTex = g_curTex;
+    c.lostRel = g_spanLostAt >= g_split.baseIdx ? g_spanLostAt - g_split.baseIdx : -1;
 }
 void layChan(const Chan& c) {   // append a saved run at the end of the batch
     const int at = g_ni;
     if (g_ni + (int)c.idx.size() > kMaxIdx) { noteDrop(); return; }
     for (size_t k = 0; k < c.idx.size(); ++k) g_idx[g_ni++] = c.idx[k];
+    if (c.lostRel >= 0) noteSpanLost(at + c.lostRel);
     for (const SpanSave& sp : c.spans) {
-        if (g_nspans >= kMaxSpans) break;
+        if (g_nspans >= kMainSpans) { noteSpanLost(at + sp.rel); break; }
         if (g_nspans > 0 && g_spans[g_nspans - 1].startIdx == at + sp.rel) { g_spans[g_nspans - 1] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex}; continue; }
         g_spans[g_nspans++] = DrawSpan{at + sp.rel, sp.on, sp.rect, sp.tex};
     }
 }
-void cutBack() { g_ni = g_split.baseIdx; g_nspans = g_split.baseSpans; }
+void cutBack() { g_ni = g_split.baseIdx; g_nspans = g_split.baseSpans; spanLostRewind(g_ni); }   // (a run's marker went with it: saveChan)
 }   // namespace
 void ChannelsMergeAll() {
     if (!g_split.on) return;
@@ -4155,6 +4318,7 @@ bool InvisibleButton(const char* id, float w, float h) {
     bool clicked = false;
     if (g_active == wid) { if (g_released) { if (inside) clicked = true; g_active = 0; } }
     else if (inside && g_pressed) g_active = wid;
+    if (g_nav.padOn && navItem(wid, x, y, w, h, rnd())) clicked = true;   // gamepad navigation: custom-drawn buttons are stops too
     return clicked;
 }
 bool IsItemFocused()     { return g_lastId != 0 && g_focus == g_lastId; }          // the last item has the keyboard (a text field)
@@ -4256,7 +4420,7 @@ void ResetState() {
     for (OpenSlot& o : g_opens) o = OpenSlot();
     for (FloatSlot& f : g_floats) f = FloatSlot();
     for (TextSlot& t : g_texts) t = TextSlot();
-    g_dd = DragDrop(); g_tdd = TypedDrag(); g_tddExt = g_tddExtSeen = g_tddExtReleased = false; g_curMenu = CurMenu(); g_inMenuBar = false; menuBarReset(); regionReset();
+    g_dd = DragDrop(); g_tdd = TypedDrag(); g_tddExt = g_tddExtSeen = g_tddExtReleased = false; g_curMenu = CurMenu(); g_inMenuBar = false; menuBarReset(false); regionReset();
     g_lay = LayoutState(); g_col = ColumnState(); g_tbl = TableState(); g_cullRow = false;
     for (TblStore& t : g_tstore) t = TblStore();
     g_sortSpecsFor = 0; g_sortSpecsOut = nullptr;
@@ -4270,6 +4434,8 @@ void ResetState() {
     g_popCurN = g_popPrevN = 0;
     g_wCurN = g_wPrevN = 0; g_zCounter = 0; g_nwrec = 0; g_wrecOpen = -1; g_hitWinOn = false; g_we = WinEnd(); g_wheelUsed = false; g_wflagsNext = 0;
     g_ime = ImeRect();
+    touchReset();
+    g_spanLostAt = -1;
     g_nv = g_ni = g_onv = g_oni = g_novSpans = g_nspans = 0; g_toOverlay = false; g_dropped = 0; fontRunsReset();
     g_styleHanded = false; g_fontGlobalApplied = 1.0f; g_io.FontGlobalScale = 1.0f; g_childRounding = -1.0f; g_imguiCoords = false;
 }

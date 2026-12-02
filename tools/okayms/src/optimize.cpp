@@ -9,14 +9,73 @@ bool address_taken(const Node& node, const std::string& name) {
     if (node.kind == Node::Unary && node.op == TAmp && !node.kids.empty() && node.kids[0].kind == Node::Name &&
         node.kids[0].text == name)
         return true;
+    // &(e, a) (Round 44): the address of a.
+    if (node.kind == Node::Unary && node.op == TAmp && !node.kids.empty() && node.kids[0].kind == Node::Binary &&
+        node.kids[0].op == TComma && node.kids[0].kids.size() == 2 && node.kids[0].kids[1].kind == Node::Name &&
+        node.kids[0].kids[1].text == name)
+        return true;
     for (const Node& kid : node.kids)
         if (address_taken(kid, name)) return true;
     return false;
 }
 
+// Whether a reference local is bound to `name` somewhere in the node (Round 45): `int& r = y;`, `int& r = (f(), y);`,
+// `int& r = c ? y : z;` are written as an assignment to r whose right side is the lvalue ([dcl.init.ref] 5.1: r is then
+// y itself). y is changed through r afterwards, so its value cannot be propagated, and its name must stay a name (the
+// code takes its address). Before, /O2 put y's constant there ("not an address: a constant"), or, when y got its value
+// after the binding, kept that value after `r = 9;` (silent wrong code).
+static bool lvalue_names(const Node& value, const std::string& name) {
+    if (value.kind == Node::Name) return value.text == name;
+    if (value.kind == Node::Binary && value.op == TComma && value.kids.size() == 2) return lvalue_names(value.kids[1], name);
+    if (value.kind == Node::Ternary && value.kids.size() == 3)
+        return lvalue_names(value.kids[1], name) || lvalue_names(value.kids[2], name);
+    return false;
+}
+bool ref_bound(const Node& node, const std::string& name, const std::set<std::string>& ref_locals) {
+    if (node.kind == Node::Assign && node.kids.size() == 2 && node.kids[0].kind == Node::Name &&
+        ref_locals.count(node.kids[0].text) != 0 && lvalue_names(node.kids[1], name))
+        return true;
+    for (const Node& kid : node.kids)
+        if (ref_bound(kid, name, ref_locals)) return true;
+    return false;
+}
+
+// The locals a conditional lvalue can name when it is assigned or incremented: `(c ? a : b) += 1` changes a or b
+// through its address ([expr.cond] 4; Round 41, tests/test_brotli.cpp: /O2 put the constant of a in its place, "not an
+// address: a constant").
+// Round 44: the right operand of a comma too (`(f(), x) = 7`, [expr.comma] 1).
+bool ternary_target_names(const Node& target, const std::string& name) {
+    if (target.kind == Node::Binary && target.op == TComma && target.kids.size() == 2) {
+        const Node& side = target.kids[1];
+        return (side.kind == Node::Name && side.text == name) || ternary_target_names(side, name);
+    }
+    if (target.kind != Node::Ternary || target.kids.size() != 3) return false;
+    for (size_t i = 1; i < 3; ++i) {
+        const Node& side = target.kids[i];
+        if ((side.kind == Node::Name && side.text == name) || ternary_target_names(side, name)) return true;
+    }
+    return false;
+}
+void forget_ternary_targets(const Node& target, std::map<std::string, uint64_t>* known) {
+    if (target.kind == Node::Binary && target.op == TComma && target.kids.size() == 2) {
+        if (target.kids[1].kind == Node::Name) known->erase(target.kids[1].text);
+        forget_ternary_targets(target.kids[1], known);
+        return;
+    }
+    if (target.kind != Node::Ternary || target.kids.size() != 3) return;
+    for (size_t i = 1; i < 3; ++i) {
+        if (target.kids[i].kind == Node::Name) known->erase(target.kids[i].text);
+        forget_ternary_targets(target.kids[i], known);
+    }
+}
+bool changes_target(const Node& node) {
+    return node.kind == Node::Assign || (node.kind == Node::Unary && (node.op == TPlusPlus || node.op == TMinusMinus));
+}
+
 // True when the name is incremented, decremented or changed by a compound assignment: those go through the
 // variable's address, so it cannot live in a register.
 bool modified_in_place(const Node& node, const std::string& name) {
+    if (changes_target(node) && !node.kids.empty() && ternary_target_names(node.kids[0], name)) return true;
     if (node.kind == Node::Unary && (node.op == TPlusPlus || node.op == TMinusMinus) && !node.kids.empty() &&
         node.kids[0].kind == Node::Name && node.kids[0].text == name)
         return true;
@@ -42,6 +101,7 @@ Node* statement_value(Node* node) {
 
 // Forgets every name that is assigned, incremented or decremented anywhere inside the node.
 void kill_assigned(const Node& node, std::map<std::string, uint64_t>* known) {
+    if (changes_target(node) && !node.kids.empty()) forget_ternary_targets(node.kids[0], known);
     if (node.kind == Node::Assign && !node.kids.empty() && node.kids[0].kind == Node::Name) known->erase(node.kids[0].text);
     if (node.kind == Node::Unary && (node.op == TPlusPlus || node.op == TMinusMinus) && !node.kids.empty() &&
         node.kids[0].kind == Node::Name)
@@ -142,6 +202,32 @@ void prop_node(Node* node, std::map<std::string, uint64_t>* known, const std::se
         return;
     }
     if (node->kind == Node::Unary && node->op == TAmp && !node->kids.empty() && node->kids[0].kind == Node::Name) return;
+    if (node->kind == Node::Unary && node->op == TAmp && !node->kids.empty() && node->kids[0].kind == Node::Binary &&
+        node->kids[0].op == TComma && node->kids[0].kids.size() == 2) {
+        // &(e, a) (Round 44, `int& r = (f(), y);`): e is read, a keeps its name.
+        prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        Node* right = &node->kids[0].kids[1];
+        if (right->kind == Node::Name) known->erase(right->text);
+        else prop_node(right, known, shadowed, ltypes);
+        return;
+    }
+    if (changes_target(*node) && !node->kids.empty() && node->kids[0].kind == Node::Ternary && node->kids[0].kids.size() == 3) {
+        // (c ? a : b) op= e: only the condition and e are read; a and b keep their names and are forgotten.
+        prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        for (size_t i = 1; i < node->kids.size(); ++i) prop_node(&node->kids[i], known, shadowed, ltypes);
+        forget_ternary_targets(node->kids[0], known);
+        return;
+    }
+    if (changes_target(*node) && !node->kids.empty() && node->kids[0].kind == Node::Binary && node->kids[0].op == TComma &&
+        node->kids[0].kids.size() == 2) {
+        // (e, a) op= v (Round 44): e and v are read; a keeps its name (it is assigned through its address) and is forgotten.
+        prop_node(&node->kids[0].kids[0], known, shadowed, ltypes);
+        if (node->kids[0].kids[1].kind != Node::Name)
+            prop_node(&node->kids[0].kids[1], known, shadowed, ltypes);
+        for (size_t i = 1; i < node->kids.size(); ++i) prop_node(&node->kids[i], known, shadowed, ltypes);
+        forget_ternary_targets(node->kids[0], known);
+        return;
+    }
     if (node->kind == Node::Name && known->count(node->text) != 0 &&
         (shadowed == nullptr || shadowed->count(node->text) == 0)) {
         const uint64_t value = (*known)[node->text];
@@ -194,8 +280,7 @@ void inline_node(Node* node, const std::vector<FuncDecl>& funcs) {
         const FuncDecl* fn = nullptr;
         for (const FuncDecl& item : funcs)
             if (item.name == node->text && item.defined) fn = &item;
-        const bool simple = fn != nullptr && !fn->vararg && !fn->sret &&
-                            (fn->param_names.empty() || fn->param_names[0] != "this") &&
+        const bool simple = fn != nullptr && !fn->vararg && !fn->sret && !fn->member &&
                             static_cast<int>(node->kids.size()) == fn->nparams &&
                             static_cast<int>(fn->locals.size()) == fn->nparams;
         bool args_ok = simple;
@@ -262,11 +347,13 @@ void rename_names(Node* node, const std::map<std::string, std::string>& ren) {
 }
 
 void place_extra(FuncDecl* fn, Local local, const Gen& gen) {
-    const int used = fn->locals.empty() ? 0 : -fn->locals.back().offset;
+    const int used = locals_extent(fn->locals);
     int size = std::max(1, gen.size_of(local.type));
     int align = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
     const int aligned = (used + align - 1) & ~(align - 1);
     local.offset = -(aligned + size);
+    local.bytes = size;
+    local.released = false;
     local.scope = 0;
     local.reg = 0;
     fn->locals.push_back(local);
@@ -298,7 +385,10 @@ bool try_inline_stmt(Node* stmt, FuncDecl* caller, const std::vector<FuncDecl>& 
         is_return = true;
     } else if (stmt->kind == Node::ExprStmt && !stmt->kids.empty() && stmt->kids[0].kind == Node::Assign &&
                stmt->kids[0].kids.size() == 2 && stmt->kids[0].kids[1].kind == Node::Call &&
-               stmt->kids[0].kids[0].kind == Node::Name) {
+               stmt->kids[0].kids[0].kind == Node::Name &&
+               (stmt->kids[0].op == TAssign || stmt->kids[0].op == TEnd)) {
+        // Only a plain assignment: `d += f(x);` copied as `d = <f's result>` lost the old value of d (Round 46: the
+        // engine's tests/test_wind_field.cpp summed std::fabs at /O2; [expr.ass] 6: E1 op= E2 is E1 = E1 op E2).
         call = &stmt->kids[0].kids[1];
         dest = stmt->kids[0].kids[0].text;
         dest_init = stmt->kids[0].number;  // `const int k = f();`: still an initialization after inlining
@@ -314,7 +404,7 @@ bool try_inline_stmt(Node* stmt, FuncDecl* caller, const std::vector<FuncDecl>& 
         if (item.name == call->text && item.defined) fn = &item;
     if (fn == nullptr || fn->vararg || fn->sret || static_cast<int>(call->kids.size()) != fn->nparams) return false;
     // Member functions are not inlined: their body names this->field.
-    if (!fn->param_names.empty() && fn->param_names[0] == "this") return false;
+    if (fn->member) return false;
     // A reference parameter or result is not a plain value: the body would read the address as the value.
     if (fn->ret_ref) return false;
     for (bool is_ref : fn->param_ref)

@@ -45,7 +45,7 @@ The bucket layout:
 | `versions.json` | every released version with file sizes and SHA-256 (required by the updater; uploaded before `VERSION.txt`) |
 | `VERSION.txt` | newest version, uploaded last (cached 30 s) |
 | `NOTES.txt` | "what's new" lines for the launcher (default: recent commit subjects; set `NOTES_FILE` to choose) |
-| `v<ver>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe`, `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `CHANGELOG.txt` | that version's files |
+| `v<ver>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe`, `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `OkayConsole.exe`, `okay.exe`, `CHANGELOG.txt` | that version's files |
 
 `versions.json` is required: it lists the size and SHA-256 of `OkayEngine.exe`, `OkaySpacePlayer.exe` and `OkaySpace.exe`, and the launcher
 refuses to update any file without one. The script checks that it can compute all of them before it uploads anything (also under
@@ -56,7 +56,10 @@ on GitHub has no `versions.json`, so launchers show "cannot update: no checksum 
 Only the newest 3 versions are kept (`KEEP=n` to change). `DRY_RUN=1` checks
 the build and key without uploading.
 
-Limits: each file must be at most 100 MB (the project and bucket limit, set in Supabase Settings > Storage; the script checks `MAX_MB`, default 100). The editor is
+Limits: each program must be at most 100 MB (the script checks `MAX_MB`, default 100). The installer `OkaySpace-Setup.exe` has its own limit,
+`INSTALLER_MAX_MB` (default 500): the publish scripts raise the bucket's file size limit to match and upload the installer first; if the
+project-wide upload limit (Supabase Settings > Storage, owner only) is still lower, the server refuses it, the release goes out without it
+with a warning, and versions.json does not list it (the launcher offers Repair). The editor is
 about 23 MB because its debug info is split into `build-win-symbols/OkayEngine.debug`
 (keep that file to decode crash addresses; it isn't uploaded to Supabase).
 Storage and download traffic count against the Supabase plan's quotas.
@@ -220,8 +223,9 @@ patches are not done here (`docs/release/release_channels.md`, "Cutting an LTS")
      every GitHub release (drafts too) and `versions.json` on the update server. It refuses a version that already exists, one that is not
      newer than everything published, and one in the LTS line. A `CMakeLists.txt` version that somebody already raised above the newest
      release is used as it is. It also asks GitHub and git directly that `v<version>` is free.
-   * **Notes.** The entries in `dist/changelog.d/` that the previous release did not have (below) become the changelog, the update card and
-     the GitHub release text. No new entry = refused (players would see nothing), unless `allow_empty`.
+   * **Notes.** The entries in `dist/changelog.d/` that the previous release did not have (below), plus the PRs merged since that release
+     that wrote no entry ("What's New" below), become the changelog, the update card and the GitHub release text, grouped New / Improved /
+     Fixed. Nothing for players = refused (they would see nothing), unless `allow_empty`.
    * Prints everything in the run summary and stores it as the artifact `release-notes`.
    * `dry_run=true` stops here.
 2. **Release** (`release.yml`, called with the version): the existing release workflow builds the exact commit that was checked. Before the
@@ -235,6 +239,29 @@ patches are not done here (`docs/release/release_channels.md`, "Cutting an LTS")
    `CHANGELOG.txt`, installer, Linux server); GitHub's "latest" is this release; `VERSION.txt` and `versions.json` on the update server say this
    version; `versions.json` has a SHA-256 for each program and, where GitHub shows an asset digest, it is the same hash as on GitHub (the same
    file in both places); and, when `OKAY_UPDATE_TRUSTED_KEYS` is set, `versions.json.sig` verifies. It is read-only: it changes nothing.
+
+### What's New: only what changed, grouped New / Improved / Fixed
+
+Owner, 2026-12-01: "only put whats actually being updated. orignize the updates with fixes, new, etx". One classifier in
+`scripts/fast_release.py` (`gather_changes`, `player_notes`, `grouped_lines`) makes the list for both test builds (`dev-build.yml` step
+"List what changed since the release", then `dev_index.py notes --changes`) and releases (`fast-release.yml`, `notes --changes`):
+
+* **What is listed:** the PRs squash-merged to main since the release tag (titles ending `(#N)`), newest first; for a test build of a branch,
+  that branch's own PR first. Files and added changelog entries come from git; PR bodies from the REST API (`pulls?state=closed`, a few
+  calls). With no API, the git titles alone are used; with no history, the notes have no list, and the publish still goes on.
+* **Each PR's lines**, first that applies: the PR body's optional `## What's New` section (bullets `- New: ...`, `- Improved: ...`,
+  `- Fixed: ...`, or `- None: ...` for nothing players see; `scripts/check_pr_body.py` fails a bullet without one of those words); else the
+  `dist/changelog.d` entries it added (a section named New / Improved / Fixed / Fixes / ... picks the group, otherwise each bullet's words);
+  else its title, cut to the first clause, without `(#N)`, brackets or "stage 3" / "round 41".
+* **The group** from words, first sentence only, quoted names not counted: fix, crash, broken, bug, no longer, red = Fixed; add, new, first =
+  New; anything else = Improved. The same line is listed once.
+* **Behind the scenes** (only counted, "Plus N behind-the-scenes changes."): every file under `.github/`, `docs/`, `tests/`, `scripts/`,
+  `tools/okaycc|okayms|okaybuild|okaywinrun/`, `dist/changelog.d/`, `STATUS.md`, `ROADMAP.md`, any `*.md`; or a title that starts with
+  CI / Docs / Tests / Lint / Fix main / Release, or names okay-cc, okay-ms, okay-build or "no change for players".
+* **Layout:** heading lines `New:`, `Improved:`, `Fixed:` (empty ones left out), each followed by `- ` lines. A test build's notes stay within
+  the launcher's 60 lines (`kNotesMaxLines`): each group gets its share in turn and the last line says "And N more changes.". The launcher
+  draws a short line ending in `:` as a heading (`okayui/screens/OkayUIScreens.hpp` `NotesHeading`); older launchers show it as a bullet.
+  A release's changelog block uses the same headings (`  New`, `  Improved`, `  Fixed`); `changelog-notes` keeps them for NOTES.txt.
 
 ### Changelog entries: one small file per change
 

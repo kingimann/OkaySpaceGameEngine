@@ -1,0 +1,3 @@
+LIBRARY okdll.dll
+EXPORTS
+    dll_plus

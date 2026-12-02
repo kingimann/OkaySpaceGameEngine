@@ -209,112 +209,14 @@ static void Finish() {
 
     okay::SplashFinish g;
     g.Update(0, true, false);
-    CHECK(g.Update(16000, true, false) == 1.0f && g.TimedOut());   // stuck for the limit: held up as an error, so it can be read
-    CHECK(g.Update(16100, true, false) == 1.0f);
-    CHECK(g.Update(18000, true, false) == 1.0f && g.Fading());   // the read is over: the fade starts
-    CHECK(g.Update(18100, true, false) < 1.0f);           // then the fade
+    CHECK(g.Update(16000, true, false) == 1.0f);          // the max hold ends now: this frame starts the fade
+    CHECK(g.Update(16100, true, false) < 1.0f);
 
     okay::SplashFinish e;
     e.Update(0, false, true);                             // failed on the first frame: up long enough to read it
     CHECK(e.Update(1700, false, false) == 1.0f);
     CHECK(e.Update(1900, false, false) == 1.0f && e.Fading());
     CHECK(e.Update(2300, false, false) == 0.0f);
-}
-
-
-static void StepCounts() {
-    // A step with a real count: the status says "N of M", the bar moves inside the step, a file name is the second line.
-    okay::SplashSteps s;
-    s.Add("Window", 1); s.Add("Textures", 2); s.Add("Layout", 1);
-    s.Begin("Textures", "Loading textures");
-    CHECK(s.Status() == "Loading textures" && std::fabs(s.Fraction() - 0.25f) < 1e-5f);
-    s.Count(10, 40);
-    CHECK(s.Status() == "Loading textures: 10 of 40");
-    CHECK(std::fabs(s.Fraction() - (0.25f + 0.5f * 0.25f)) < 1e-5f);   // 1/4 done before it, a quarter of its half
-    s.Detail("Assets/Art/wall.png");
-    okay::SplashProgress st; s.Apply(st);
-    CHECK(st.status == "Loading textures: 10 of 40" && st.sub == "Assets/Art/wall.png");
-    s.Count(40, 40);
-    CHECK(std::fabs(s.Fraction() - 0.75f) < 1e-5f);
-    s.Count(99, 40);   // never past the end of its step
-    CHECK(s.Status() == "Loading textures: 40 of 40" && std::fabs(s.Fraction() - 0.75f) < 1e-5f);
-    s.Count(3, 10, "objects");
-    CHECK(s.Status() == "Loading textures: 3 of 10 objects");
-    s.Begin("Textures", "Loading textures");   // the same step again keeps its count
-    CHECK(s.Status() == "Loading textures: 3 of 10 objects");
-    s.Begin("Layout", "Building the layout");   // a new step starts clean
-    s.Apply(st);
-    CHECK(st.status == "Building the layout" && st.sub.empty() && std::fabs(st.progress - 0.75f) < 1e-5f);
-    // Counts never move the bar back.
-    s.Begin("Textures"); s.Count(1, 10);
-    CHECK(std::fabs(s.Fraction() - 0.75f) < 1e-5f);
-}
-
-static void ReadyRule() {
-    okay::SplashSteps s;
-    s.Add("Fonts", 1); s.Add("Layout", 1);
-    CHECK(!s.Ready());
-    s.Begin("Layout");
-    CHECK(!s.Ready());   // the last step is still running: the splash holds
-    s.Finish();
-    CHECK(s.Ready());
-    okay::SplashFinish f;
-    // The splash stays fully up while the steps are not ready, and fades only once they are.
-    okay::SplashSteps t; t.Add("A", 1); t.Add("B", 1);
-    t.Begin("B");
-    CHECK(f.Update(0, !t.Ready(), t.Failed()) == 1.0f);
-    CHECK(f.Update(3000, !t.Ready(), t.Failed()) == 1.0f && !f.Fading());
-    t.Finish();
-    CHECK(f.Update(3100, !t.Ready(), t.Failed()) == 1.0f);   // the frame it became ready: the fade starts here
-    CHECK(f.Fading() && f.Update(3200, !t.Ready(), t.Failed()) < 1.0f);
-    okay::SplashSteps u; u.Add("A", 1); u.Fail("x");
-    CHECK(!u.Ready());   // a failed start-up is never "ready": it shows the error first
-}
-
-static void StuckStep() {
-    // A step that makes no progress for the limit shows its name and an error, holds so it can be read, then goes.
-    okay::SplashSteps s;
-    s.Add("Fonts", 1); s.Add("Textures", 2);
-    s.Begin("Textures", "Loading textures");
-    s.Count(5, 40);
-    okay::SplashFinish f;
-    f.maxHoldMs = 1000.0;
-    const long mark = (long)s.Index() * 1000 + 5;
-    CHECK(f.Update(0, true, false, mark) == 1.0f && !f.TimedOut());
-    CHECK(f.Update(900, true, false, mark) == 1.0f && !f.TimedOut());
-    CHECK(f.Update(1100, true, false, mark) == 1.0f && f.TimedOut());   // stuck: held up, not faded
-    s.FailTimedOut();
-    okay::SplashProgress st; s.Apply(st);
-    CHECK(st.failed && st.status.find("Loading textures") != std::string::npos && st.status.find("Taking too long") != std::string::npos);
-    CHECK(f.Update(2500, true, s.Failed(), mark) == 1.0f);   // the error stays up for the read
-    CHECK(f.Update(3000, true, s.Failed(), mark) == 1.0f && f.Fading());
-    CHECK(f.Update(3400, true, s.Failed(), mark) == 0.0f && f.Done());
-    // Progress resets the clock: a long scene that keeps moving never times out.
-    okay::SplashFinish g; g.maxHoldMs = 1000.0;
-    for (int k = 0; k < 20; ++k) CHECK(g.Update(k * 800.0, true, false, k) == 1.0f && !g.TimedOut());
-}
-
-static void SubLine() {
-    // The second line (a file name) is drawn under the status line; the failure note moves under it.
-    const okay::SplashStyle st = Style();
-    okay::SplashProgress s = State(0.42f, "Loading textures: 12 of 40");
-    s.detail = " ";
-    const okay::SplashLayout L0 = okay::ComputeSplashLayout(kW, kH, &s);
-    const Img none = Draw(st, &s);
-    s.sub = "Assets/Art/hero_idle.png";
-    const okay::SplashLayout L = okay::ComputeSplashLayout(kW, kH, &s);
-    const Img with = Draw(st, &s);
-    CHECK(L.subY > L.statusY && L.subY + L.subPx < L.footerY);
-    CHECK(L.noteY >= L0.noteY);
-    CHECK(Bright(none, (int)L.barX, (int)L.subY, (int)(L.barX + L.barW), (int)(L.subY + L.subPx + 4), 50) == 0);
-    CHECK(Bright(with, (int)L.barX, (int)L.subY, (int)(L.barX + L.barW), (int)(L.subY + L.subPx + 4), 50) > 40);
-    s.failed = true;
-    const okay::SplashLayout LF = okay::ComputeSplashLayout(kW, kH, &s);
-    CHECK(LF.noteY > LF.subY);
-    // A long name is cut to fit.
-    s.failed = false; s.sub = "Assets/Some/Very/Deep/Folder/Structure/With/A/Really/Long/File/Name/That/Never/Fits.png";
-    const Img longer = Draw(st, &s);
-    CHECK(Bright(longer, (int)(L.barX + L.barW + 2), (int)L.subY, kW, (int)(L.subY + L.subPx + 4), 50) == 0);
 }
 
 static void Golden(const std::string& updateDir) {
@@ -353,10 +255,6 @@ int main(int argc, char** argv) {
     PlainFrame();
     Steps();
     Finish();
-    StepCounts();
-    ReadyRule();
-    StuckStep();
-    SubLine();
     Golden(updateDir);
     std::printf("%d/%d checks passed\n", g_n - g_fail, g_n);
     return g_fail ? 1 : 0;

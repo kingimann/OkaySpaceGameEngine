@@ -51,6 +51,8 @@ export const STEPS: Step[] = [
   { id: "matches.reporter", kind: "anonymise", table: "matches", filter: eq("reporter"), patch: { reporter: null } },
   // rows an admin/moderator created stay for the people they concern; only the link to the issuer goes
   { id: "ac_bans.banned_by", kind: "anonymise", table: "ac_bans", filter: eq("banned_by"), patch: { banned_by: null } },
+  // address bans (docs/sql/anticheat_bans.sql): the ban stays, the link to the admin who issued it goes
+  { id: "ac_ip_bans.banned_by", kind: "anonymise", table: "ac_ip_bans", filter: eq("banned_by"), patch: { banned_by: null } },
   { id: "ac_report_servers.added_by", kind: "anonymise", table: "ac_report_servers", filter: eq("added_by"), patch: { added_by: null } },
   { id: "chat_word_filter.added_by", kind: "anonymise", table: "chat_word_filter", filter: eq("added_by"), patch: { added_by: null } },
   { id: "forum_section_bans.banned_by", kind: "anonymise", table: "forum_section_bans", filter: eq("banned_by"), patch: { banned_by: null } },
@@ -58,7 +60,12 @@ export const STEPS: Step[] = [
   { id: "community_bans.banned_by", kind: "anonymise", table: "community_bans", filter: eq("banned_by"), patch: { banned_by: null } },
   // a moderator's review of a report stays for the people it concerns; only the link to the reviewer goes
   { id: "reports.reviewed_by", kind: "anonymise", table: "reports", filter: eq("reviewed_by"), patch: { reviewed_by: null } },
+  // the gateway's security log and incidents stay (docs/sql/gateway.sql); the account and its address go from them
+  { id: "gw_security_log.user_id", kind: "anonymise", table: "gw_security_log", filter: eq("user_id"), patch: { user_id: null, ip: null } },
+  { id: "gw_incidents.closed_by", kind: "anonymise", table: "gw_incidents", filter: eq("closed_by"), patch: { closed_by: null } },
+  { id: "gw_api_keys.revoked_by", kind: "anonymise", table: "gw_api_keys", filter: eq("revoked_by"), patch: { revoked_by: null } },
   // --- deleted ---
+  { id: "gw_api_keys", kind: "delete", table: "gw_api_keys", filter: eq("owner") },
   { id: "message_reactions", kind: "delete", table: "message_reactions", filter: eq("reactor") },
   { id: "forum_votes", kind: "delete", table: "forum_votes", filter: eq("voter") },
   { id: "forum_posts", kind: "delete", table: "forum_posts", filter: eq("author") },
@@ -116,10 +123,20 @@ export const STEPS: Step[] = [
   { id: "ac_devices", kind: "delete", table: "ac_devices", filter: eq("user_id") },
   { id: "ac_appeals", kind: "delete", table: "ac_appeals", filter: eq("user_id") },
   { id: "ac_report_servers", kind: "delete", table: "ac_report_servers", filter: eq("user_id") },
+  // a game server account's anti-cheat evidence log (docs/sql/anticheat_incidents.sql): server_user is not null and the
+  // foreign key cascades, so the rows would go with the auth user anyway; deleting them here says so in the step list
+  { id: "ac_incidents", kind: "delete", table: "ac_incidents", filter: eq("server_user") },
+  // the mobile app's server side (docs/sql/notifications.sql, test_sessions.sql, project_sync.sql): children before parents
+  { id: "notifications.recipient", kind: "delete", table: "notifications", filter: eq("recipient") },
+  { id: "notifications.actor", kind: "delete", table: "notifications", filter: eq("actor") },
+  { id: "test_feedback", kind: "delete", table: "test_feedback", filter: eq("tester") },
+  { id: "test_session_testers", kind: "delete", table: "test_session_testers", filter: eq("tester") },
+  { id: "test_sessions", kind: "delete", table: "test_sessions", filter: eq("owner") },
+  { id: "cloud_projects", kind: "delete", table: "cloud_projects", filter: eq("owner") },
   { id: "profiles", kind: "delete", table: "profiles", filter: eq("id") },
 ];
 
-export const BUCKETS = ["chat", "workshop"];
+export const BUCKETS = ["chat", "workshop", "projects", "avatars"];
 
 export interface StepResult { step: string; status: "done" | "skipped" }
 

@@ -1,0 +1,5 @@
+; Import library source for okay-lib (Round 41): the d3dcompiler_47.dll function okay-ms's stdinc/d3dcompiler.h
+; declares. Make it with: okay-lib /DEF:d3dcompiler_47.def /OUT:d3dcompiler_47.lib
+LIBRARY d3dcompiler_47.dll
+EXPORTS
+    D3DCompile

@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-29 (every named header, source, test, golden file, script, workflow and doc exists; the `okay-playtest` target, `playtest_runner`, the three CI shards, `ctest -j4 --timeout 300`, the RUN_SERIAL tests and `OKAY_UPDATE_GOLDEN` match the code. The CI speed section is a dated record: its test counts (805, 1099) are from 2026-11-24; `tests/CMakeLists.txt` has 1063 `add_test` lines now (counts differ because some lines run several programs or are conditional). Validator codes were not all re-checked one by one.)
+> **Last checked:** 2026-11-20 (moved into `process/`, paths and links checked; the text itself was not re-checked against the code).
 
 Feature map area 33. Three pieces, all in `okay::testing` (headers under
 `okay/Testing/`, sources in `engine/src/Testing/`, part of `okay_engine`):
@@ -258,8 +258,8 @@ It refuses to run under the source tree, and `Verify()` compares the source tree
 name. The file-writing visual-script tests (`vs_script_coverage`, `vs_registry_effect`, `vs_node_behavior`,
 `vs_playground`, `vs_gameplay`, `vs_inventory`, `vs_editor_model`) use it; `test_sandbox` tests the sandbox
 itself. A new test that writes files without choosing a temp folder of its own should do the same (first line
-of `main()` after `RUN_SUITE`, and `CHECK(sandbox.Verify())` at the end). The regeneration switches
-(`OKAY_WRITE_COVERAGE`, `OKAY_WRITE_*` for the example scenes) write into `docs/` and `examples/` on purpose and are off by default.
+of `main()` after `RUN_SUITE`, and `CHECK(sandbox.Verify())` at the end). The two regeneration switches
+(`OKAY_WRITE_COVERAGE`) write into `docs/` and `examples/` on purpose and are off by default.
 
 ## Before you push (so PRs are not red)
 
@@ -273,8 +273,6 @@ the clone (all its worktrees share it), so a push with a problem stops before it
 skips it once. CLAUDE.md rule 7a.
 
 ## CI speed
-
-(History, 2026-11-24: the numbers below are from that day.)
 
 Why the "Build & test (Ubuntu)" job was the slowest job (about 62 minutes in run 43950229920: 10 minutes waiting for a
 runner, 54 minutes build, 6.6 minutes test) and what `.github/workflows/ci.yml` does about it. **The speed-up is unverified

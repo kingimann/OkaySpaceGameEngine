@@ -1,6 +1,7 @@
 #include "test_framework.hpp"
-#include "AntiCheatBackend.hpp"
-#include "AntiCheatHardware.hpp"
+#include "okay/AntiCheat/AntiCheatBackend.hpp"
+#include "okay/AntiCheat/AntiCheatHardware.hpp"
+#include "okay/AntiCheat/BanMatch.hpp"
 
 // Anti-cheat P4: the salted hardware hash, and the requests the launcher's
 // Admin > Anti-cheat page and the player's appeal flow send to Supabase
@@ -277,7 +278,51 @@ void TestReportPrivacy() {
 }
 } // namespace
 
+// Device ids for bans (owner request 2026-11-29): per-part salted hashes, a fuzzy match, nothing raw sent anywhere.
+void TestDeviceId() {
+    RUN_SUITE("device id for bans");
+    const HardwareInfo a = Sample();
+    const std::string id = DeviceId(a, "Space Racer");
+    CHECK(okay::banmatch::ValidDevice(id));
+    CHECK(id.size() == 32 * 3 + 2);
+    CHECK(DeviceId(a, "Space Racer") == id);                         // stable
+    CHECK(DeviceId(a, "Other Game") != id);                          // per game: two games' ids can't be linked
+    std::string pa[3], pb[3];
+    CHECK(okay::banmatch::SplitDevice(id, pa));
+    CHECK(okay::banmatch::SplitDevice(DeviceId(a, "Other Game"), pb));
+    CHECK(pa[0] != pb[0] && pa[1] != pb[1] && pa[2] != pb[2]);      // not one part in common across games
+    // no raw value in the id: not the machine id, the serial or the CPU name, in any case
+    for (const char* raw : {"4c4c4544", "4C4C4544", "a1b2c3d4", "A1B2C3D4", "intel", "Intel"}) CHECK(!Has(id, raw));
+    // fuzzy: a new disk is the same machine; a new machine with the same CPU model is not
+    HardwareInfo newDisk = a; newDisk.parts[1].second = "0F0F0F0F";
+    CHECK(okay::banmatch::DeviceMatch(id, DeviceId(newDisk, "Space Racer")));
+    HardwareInfo other = a; other.parts[0].second = "11111111-2222-3333-4444-555555555555"; other.parts[1].second = "77777777";
+    CHECK(!okay::banmatch::DeviceMatch(id, DeviceId(other, "Space Racer")));
+    // case and spaces don't change a part; a missing part is "-"
+    HardwareInfo spaced = a; spaced.parts[2].second = "  genuineintel intel(r) core(tm) i7-9700k cpu @ 3.60ghz ";
+    CHECK(DeviceId(spaced, "Space Racer") == id);
+    HardwareInfo noVol; noVol.parts = {a.parts[0], a.parts[2]};
+    CHECK(DeviceId(noVol, "Space Racer").find(".-.") != std::string::npos);
+    // no machine id, no device id (same rule as the hardware hash)
+    HardwareInfo noId; noId.parts = {a.parts[1], a.parts[2]};
+    CHECK(DeviceId(noId, "Space Racer").empty());
+    // what goes to the ticket service: the hashes only, as hw_parts; never a raw serial
+    be::Request r; std::string err;
+    CHECK(be::SessionTicket("arena-1", "", "", id, r, &err));
+    CHECK(Has(r.body, "\"hw_parts\":[\"" + pa[0] + "\",\"" + pa[1] + "\",\"" + pa[2] + "\"]"));
+    for (const char* raw : {"4C4C4544", "A1B2C3D4", "Intel", "B2C04F4E3432"}) CHECK(!Has(r.body, raw));
+    CHECK(be::SessionTicket("arena-1", "", "", DeviceId(noVol, "Space Racer"), r, &err) && Has(r.body, "\"\","));   // a missing part goes as ""
+    CHECK(!be::SessionTicket("arena-1", "", "", "4C4C4544-0042-3510-8058-B2C04F4E3432", r, &err));                 // a raw id is refused
+    CHECK(be::SessionTicket("arena-1", "", "", r, &err) && !Has(r.body, "hw_parts"));                              // the old call: unchanged
+    // a banned answer says the kind, the reason and the end
+    const std::string t = be::ErrorText(403, "{\"error\":\"banned\",\"kind\":\"address\",\"reason\":\"cheat farm\",\"until\":\"2026-12-06T10:00:00+00:00\"}");
+    CHECK(Has(t, "network address") && Has(t, "cheat farm") && Has(t, "2026-12-06T10:00"));
+    CHECK(Has(be::ErrorText(403, "{\"error\":\"banned\",\"kind\":\"machine\",\"reason\":\"x\",\"until\":null}"), "no end date"));
+    CHECK(Has(be::ErrorText(403, "{\"error\":\"banned\"}"), "anti-cheat ban"));                          // an older service
+}
+
 int main() {
+    TestDeviceId();
     TestHardwareHash();
     TestTimes();
     TestPlayerRequests();

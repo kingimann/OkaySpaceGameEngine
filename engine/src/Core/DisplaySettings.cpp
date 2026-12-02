@@ -16,6 +16,13 @@ bool g_vsyncRunOnly = false;   // SetVSyncForThisRun is in force: Save writes g_
 bool g_vsyncSaved = true;
 int  g_quality = 2;
 bool g_qualityChosen = false;
+bool g_qualityRunOnly = false;   // SetQualityForThisRun is in force: Save writes the saved level below, not g_quality
+int  g_qualitySaved = 2;
+bool g_qualitySavedChosen = false;
+bool g_qualityAuto = false;       // the level in force was set by the automatic pick (saved as video.quality.auto=1)
+bool g_qualitySavedAuto = false;  // the same for the saved level while a run-only level is in force
+bool g_autoQualityEnabled = false;   // the game allows the automatic pick (Build Settings; hwstartup::Begin sets it)
+int  g_detectedQuality = -1;     // the automatic pick for this PC (okay::hw::PickProfile), -1 = not given
 DisplayResolution g_resolution;       // 0 x 0 = none chosen
 DisplayResolution g_desktop;          // 0 x 0 = unknown
 std::vector<DisplayResolution> g_custom;   // the host's mode list (empty = use the standard one)
@@ -448,9 +455,11 @@ const char* DisplaySettings::QualityName(int quality) { return Preset(quality).n
 
 void DisplaySettings::SetQuality(int q) {
     q = ClampQuality(q);
-    const bool first = !g_qualityChosen;
+    const bool first = !g_qualityChosen, wasRunOnly = g_qualityRunOnly, wasAuto = g_qualityAuto;
     g_qualityChosen = true;
-    if (g_quality == q && !first) return;
+    g_qualityRunOnly = false;   // the player's own choice: saved, and it ends a run-only level
+    g_qualityAuto = false;      // ... and it is no longer the automatic pick
+    if (g_quality == q && !first && !wasRunOnly) { if (wasAuto) Save(); return; }
     g_quality = q;
     ++g_generation;
     ApplyPreset(q);
@@ -471,7 +480,67 @@ void DisplaySettings::ApplyPreset(int quality) {
 }
 
 void DisplaySettings::ApplyQuality() {
-    if (g_qualityChosen) ApplyPreset(g_quality);
+    if (g_qualityChosen || g_qualityRunOnly) ApplyPreset(g_quality);
+}
+
+void DisplaySettings::SetQualityForThisRun(int q) {
+    q = ClampQuality(q);
+    if (!g_qualityRunOnly) {
+        g_qualitySaved = g_quality; g_qualitySavedChosen = g_qualityChosen; g_qualitySavedAuto = g_qualityAuto; g_qualityRunOnly = true;
+    }
+    g_quality = q;
+    ++g_generation;   // applied like any change; Save keeps writing what the player saved (or nothing)
+    ApplyPreset(q);
+}
+bool DisplaySettings::QualityForThisRun() { return g_qualityRunOnly; }
+
+void DisplaySettings::SetQualityAuto(int q) {
+    q = ClampQuality(q);
+    if (g_qualityRunOnly) {   // a run-only level stays in force; only the saved level becomes the automatic one
+        g_qualitySaved = q; g_qualitySavedChosen = true; g_qualitySavedAuto = true;
+        Save();
+        return;
+    }
+    const bool same = g_qualityChosen && g_qualityAuto && g_quality == q;
+    g_qualityChosen = true;
+    g_qualityAuto = true;
+    if (same) return;
+    g_quality = q;
+    ++g_generation;
+    ApplyPreset(q);
+    Save();
+}
+bool DisplaySettings::QualityAuto() { return g_qualityRunOnly ? g_qualitySavedAuto : g_qualityAuto; }
+int  DisplaySettings::PlayerQuality() {
+    if (g_qualityRunOnly) return g_qualitySavedChosen && !g_qualitySavedAuto ? g_qualitySaved : -1;
+    return g_qualityChosen && !g_qualityAuto ? g_quality : -1;
+}
+void DisplaySettings::UseAutoQuality() {
+    const int q = g_detectedQuality >= 0 ? g_detectedQuality : (g_qualityRunOnly ? g_qualitySaved : g_quality);
+    const bool wasRunOnly = g_qualityRunOnly;
+    g_qualityRunOnly = false;   // like SetQuality, the player's own action ends a run-only level
+    const bool same = !wasRunOnly && g_qualityChosen && g_qualityAuto && g_quality == q;
+    g_qualityChosen = true;
+    g_qualityAuto = true;
+    if (same) return;
+    g_quality = q;
+    ++g_generation;
+    ApplyPreset(q);
+    Save();
+}
+void DisplaySettings::SetAutoQualityEnabled(bool on) { g_autoQualityEnabled = on; }
+bool DisplaySettings::AutoQualityEnabled() { return g_autoQualityEnabled; }
+std::string DisplaySettings::AutoQualityLabel() {
+    const int q = g_detectedQuality >= 0 ? g_detectedQuality : g_quality;
+    return std::string("Auto (") + QualityName(q) + ")";
+}
+
+void DisplaySettings::SetDetectedQuality(int q) { g_detectedQuality = q < 0 ? -1 : ClampQuality(q); }
+int  DisplaySettings::DetectedQuality() { return g_detectedQuality; }
+std::string DisplaySettings::QualityOptionLabel(int quality) {
+    std::string s = QualityName(quality);
+    if (g_detectedQuality >= 0 && ClampQuality(quality) == g_detectedQuality) s += " (recommended)";
+    return s;
 }
 
 // ---- Persistence ------------------------------------------------------------------------
@@ -489,9 +558,12 @@ void DisplaySettings::Load() {
     if (haveMode) g_mode = mode;
     g_vsync = Prefs::GetInt("video.vsync", g_vsync ? 1 : 0) != 0;
     g_vsyncRunOnly = false;
+    g_qualityRunOnly = false;
     if (Prefs::Has("video.quality")) {
         g_quality = ClampQuality(Prefs::GetInt("video.quality", g_quality));
         g_qualityChosen = true;
+        // Marked as the automatic pick? A file from before round H3 has no mark: its level is the player's choice.
+        g_qualityAuto = Prefs::GetInt("video.quality.auto", 0) != 0;
     }
     int w = 0, h = 0;
     if (ReadInt("video.width", w) && ReadInt("video.height", h) && w > 0 && h > 0) g_resolution = ClampResolution(w, h);
@@ -517,7 +589,13 @@ void DisplaySettings::Save() {
     Prefs::SetInt("video.fullscreen", g_mode != WindowMode::Windowed ? 1 : 0);   // older readers
     Prefs::SetString("video.windowmode", ModeName(g_mode));
     Prefs::SetInt("video.vsync", (g_vsyncRunOnly ? g_vsyncSaved : g_vsync) ? 1 : 0);
-    if (g_qualityChosen) Prefs::SetInt("video.quality", g_quality);
+    const bool qChosen = g_qualityRunOnly ? g_qualitySavedChosen : g_qualityChosen;
+    const bool qAuto = g_qualityRunOnly ? g_qualitySavedAuto : g_qualityAuto;
+    if (qChosen) {
+        Prefs::SetInt("video.quality", g_qualityRunOnly ? g_qualitySaved : g_quality);
+        if (qAuto) Prefs::SetInt("video.quality.auto", 1);
+        else Prefs::Delete("video.quality.auto");
+    }
     if (g_resolution.Valid()) {
         Prefs::SetInt("video.width", g_resolution.width);
         Prefs::SetInt("video.height", g_resolution.height);
@@ -580,6 +658,13 @@ void DisplaySettings::ResetToDefaults() {
     g_vsyncRunOnly = false;
     g_quality = 2;
     g_qualityChosen = false;
+    g_qualityRunOnly = false;
+    g_qualitySaved = 2;
+    g_qualitySavedChosen = false;
+    g_qualityAuto = false;
+    g_qualitySavedAuto = false;
+    g_autoQualityEnabled = false;
+    g_detectedQuality = -1;
     g_resolution = DisplayResolution{};
     g_desktop = DisplayResolution{};
     g_custom.clear();

@@ -143,7 +143,9 @@ can be started at all (GitHub only starts workflows from the default branch). On
 **What happens.** (1) The build job checks out the ref, numbers it, and builds the Windows launcher, editor and player (and, since #1406, the Browser, Script
 Editor and Visual Script programs) exactly like the release job.
 (2) The publish job uploads them to the `dev/` folder of the release bucket and writes the list. (3) The run page says in plain words which version, which
-branch and what the owner does next. There is no GitHub Release, no tag, no installer, no Linux server, no zip and no Windows code signing.
+branch and what the owner does next. Since 2026-11-30 the build job also makes the installer (`OkaySpace-Setup.exe`, the release's NSIS
+script) and the per-file list (`install-manifest.json`), published in `dev/v<version>/` and listed with their checksums, so the launcher's Verify
+files checks every file and can offer the installer. There is no GitHub Release, no tag, no Linux server, no zip and no Windows code signing.
 
 ### The number
 
@@ -164,10 +166,10 @@ release whatever branch it was made from (an `lts/` branch included). Shared rul
 
 | Path (bucket `releases`) | Written by | What |
 |---|---|---|
-| `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` (and `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`) | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
+| `dev/v<version>/OkaySpace.exe`, `OkayEngine.exe`, `OkaySpacePlayer.exe` (and `OkaySpaceBrowser.exe`, `OkaySpaceScriptEditor.exe`, `OkaySpaceVisualScript.exe`, `OkayConsole.exe`, `okay.exe`) | a test build | The programs. Uploaded without overwrite: the storage service itself refuses to replace one. |
 | `dev/versions.json` | a test build | The list of test builds with the size and SHA-256 of the three programs, and the branch, commit and note of each. The only file the launcher trusts. Same format as `versions.json`, no `latest`, `lts` or `archive`. |
 | `dev/versions.json.sig` | a test build made with a signing key | The same ed25519 signature rule as the real list ([Signed releases](#signed-releases)). |
-| `dev/NOTES-DEV.txt` | a test build | "Test build of walk-vs-run (abc1234)", the note, the base release: the launcher's "what's new" lines. |
+| `dev/NOTES-DEV.txt` | a test build | "Test build of walk-vs-run (abc1234)", the note, the base release, then what changed since that release under `New:`, `Improved:`, `Fixed:` (the merged PRs and the branch's own PR; releasing.md "What's New"), at most 60 lines: the launcher's "what's new" lines. |
 | `dev/DEV.txt` | a test build, **last** | The newest test version (for people and scripts). |
 
 Nothing else is written, ever: not `VERSION.txt`, `NOTES.txt`, `LTS.txt`, `versions.json` or a `v<version>/` folder at the root, and not the bucket
@@ -184,7 +186,8 @@ are never used again.
 | | Normal release | Test build |
 |---|---|---|
 | Who gets it | everyone | only a launcher with **Get test builds** switched on |
-| GitHub Release, tag, installer, zip, Linux server | yes | no |
+| GitHub Release, tag, zip, Linux server | yes | no |
+| Installer and per-file list in the bucket, with checksums | yes | yes (since 2026-11-30) |
 | `VERSION.txt`, `versions.json`, "latest" | written | never touched |
 | Checksums for every program, refused when missing | yes | yes (same rule, same code) |
 | Signed list | when a key exists | when a key exists (same key) |

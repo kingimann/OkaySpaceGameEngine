@@ -103,7 +103,7 @@ void TestProjectAssetInBuiltGame() {
     InputActions::Load();
     CHECK(!InputActions::Has("Zoom") && InputActions::Has("Jump"));
     // The two host lines this section stands for.
-    const std::string player = Slurp(std::string(OKAY_SOURCE_DIR) + "/player/main.cpp");
+    const std::string player = Slurp(std::string(OKAY_SOURCE_DIR) + "/player/PlayerRun.cpp");
     const std::string build = Slurp(std::string(OKAY_SOURCE_DIR) + "/editor/BuildGame.cpp");
     CHECK(Has(player, "InputRuntime::UseProjectAsset(baseDir)"));      // the player loads it at start-up
     CHECK(Has(build, "InputRuntime::kProjectAssetRef"));                // the export ships it even when no scene names it
@@ -205,8 +205,9 @@ void TestMouseSideButtonsAndWheel() {
     CHECK(InputMouseButton(pf::MouseLeft) == 0 && InputMouseButton(pf::MouseRight) == 1 && InputMouseButton(pf::MouseMiddle) == 2);
     CHECK(InputMouseButton(pf::MouseX1) == 3 && InputMouseButton(pf::MouseX2) == 4 && InputMouseButton(9) == -1);
     // The player feeds them from the platform layer.
-    const std::string player = Slurp(std::string(OKAY_SOURCE_DIR) + "/player/main.cpp");
-    CHECK(Has(player, "Input::FeedMouse(s_virtualMouse, okay::InputMouseMask(mb))"));
+    const std::string player = Slurp(std::string(OKAY_SOURCE_DIR) + "/player/PlayerRun.cpp");
+    CHECK(Has(player, "Input::FeedMouse(s_virtualMouse, okay::InputMouseMask(mb) | okay::PadOutputs::MouseButtons())"));   // + a remapped pad's mouse buttons (stage 5)
+    CHECK(Has(player, "okay::PadOutputs::TakeMouseMove()"));
     CHECK(Has(player, "Input::FeedMouseTap(okay::InputMouseButton(e.button))"));
     CHECK(Has(player, "Input::FeedMouseWheelX("));
     QuietInput();

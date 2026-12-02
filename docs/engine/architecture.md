@@ -103,7 +103,9 @@ one entry file, one doc and one owner lane, and lists every old and other name u
 old name (`python3 scripts/find_existing.py own UI`) lands on the system that has it now.
 
 - **One plain name per system**, in plain words: "Physics", "Input", "Input Actions", "UI toolkit (OkayUI)", "Game UI",
-  "Platform Layer". "Okay" only where the code already uses it (OkayUI, OkayScript).
+  "Platform Layer". Above them sit the **Okay family names** approved on 2026-11-29 (OkayRender, OkayInput, OkayGuard,
+  ...; registry and rules in [okay_names.md](okay_names.md)): each is the official name or first "Also called" name of
+  one system and is listed in the feature map's area headings. Code, files, exes, settings and formats keep their names.
 - **No "Own", "New", "Improved", "Classic", "V2" or "2"** (and no "Next" meaning a newer version) in a system, file,
   folder, class, enum value or switch name. When our code replaces a third-party part, ours IS the system and gets
   the plain name; the third-party part gets the qualifier while it lasts (as `BackendKind::Sdl2` and `ImportBackend::Assimp` did; both are

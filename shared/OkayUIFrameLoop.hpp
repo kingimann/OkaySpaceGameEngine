@@ -8,12 +8,15 @@
 //
 // One Frame(): drain the backend's events into the host (at most 4096 per frame, so a flood cannot starve the frame), stop when a quit was asked for,
 // begin the frame with the backend clock as OkayUI's time, run the UI function, tell the backend whether a text field wants the keyboard (and where its
-// caret is, for the input method), then finish, draw and present.
+// caret is, for the input method) and open or close a phone's on-screen keyboard with it (okay::mobile::ShowKeyboard / HideKeyboard), give OkayUI
+// the keyboard's height (UICanvas::KeyboardHeight) as its keyboard inset, then finish, draw and present.
 // RunProgram (at the end) is a whole program around one such window: the browser program and the Script Editor program use it.
 #ifdef OKAYUI_HOST_PLATFORM
 #include "AppIcon.hpp"         // okay::SetAppIcon: the window icon of every OkaySpace program
 #include "OkayUIHost.hpp"
 #include "OwnPainter.hpp"
+#include "okay/Components/UIAnchor.hpp"   // UICanvas::KeyboardHeight: the on-screen keyboard's height
+#include "okay/Platform/Mobile.hpp"        // ShowKeyboard / HideKeyboard: a phone's on-screen keyboard
 #include "okay/Platform/Platform.hpp"
 
 #include <cstdio>
@@ -43,6 +46,10 @@ inline bool OpenWindow(okay::platform::Backend& backend, const okay::platform::W
 class FrameLoop {
 public:
     FrameLoop(okay::platform::Backend& backend, okay::platform::Painter& painter) : m_backend(backend), m_host(painter) {}
+    /// A loop that ends while a field has the keyboard closes it (text input off, the on-screen keyboard hidden).
+    ~FrameLoop() { if (m_textOn) { m_backend.StopTextInput(); okay::mobile::HideKeyboard(); } }
+    FrameLoop(const FrameLoop&) = delete;
+    FrameLoop& operator=(const FrameLoop&) = delete;
     /// True while the window should stay open; false (and no frame drawn) once a Quit / WindowClose event arrived.
     bool Frame(const std::function<void()>& ui) {
         okay::platform::Event e; int guard = 0;
@@ -52,14 +59,36 @@ public:
         if (m_host.TakeResized()) ++m_resizes;
         if (ui) ui();
         const bool want = m_host.WantsTextInput();
-        if (want != m_textOn) { if (want) m_backend.StartTextInput(); else m_backend.StopTextInput(); m_textOn = want; }
+        const okay::mobile::KeyboardKind kind = KeyboardKindOf(OkayUI::FocusedTextFlags());
+        if (want != m_textOn) {
+            // The backend's text events, and a phone's on-screen keyboard of the field's kind (iOS's first responder, Android's
+            // input method; the browser backend focuses its hidden text field in StartTextInput; a desktop's services do nothing).
+            if (want) { m_backend.StartTextInput(); okay::mobile::ShowKeyboard(kind); }
+            else { m_backend.StopTextInput(); okay::mobile::HideKeyboard(); }
+            m_textOn = want;
+            m_kind = kind;
+        } else if (want && kind != m_kind) {   // straight from one field to one of another kind (email -> password)
+            okay::mobile::ShowKeyboard(kind);
+            m_kind = kind;
+        }
         if (want) {
             const OkayUI::ImeRect r = OkayUI::GetImeRect();
             if (r.valid) m_backend.SetTextInputRect((int)r.caret.x, (int)r.caret.y, (int)(r.caret.w < 1.0f ? 1.0f : r.caret.w), (int)(r.caret.h < 1.0f ? 1.0f : r.caret.h));
         }
+        // The keyboard's height (UICanvas::KeyboardHeight: the platform's one fact, in window units) as OkayUI's keyboard inset, so
+        // the focused field scrolls above it; only when it changes, so an app's own SetKeyboardInset is left alone.
+        const float kb = okay::UICanvas::KeyboardHeight();
+        if (kb != m_kbHeight) { OkayUI::SetKeyboardInset(kb); m_kbHeight = kb; }
         const unsigned char* bg = OkayUI::Style().track;   // the window behind the panels: the design's sunken surface
         m_host.EndFrame(bg[0], bg[1], bg[2]);
         return true;
+    }
+    /// The phone keyboard for a field with these OkayUI::InputTextFlags.
+    static okay::mobile::KeyboardKind KeyboardKindOf(unsigned flags) {
+        if (flags & OkayUI::InputText_Password) return okay::mobile::KeyboardKind::Password;
+        if (flags & OkayUI::InputText_Email) return okay::mobile::KeyboardKind::Email;
+        if (flags & OkayUI::InputText_CharsDecimal) return okay::mobile::KeyboardKind::Number;
+        return okay::mobile::KeyboardKind::Text;
     }
     Host& GetHost() { return m_host; }
     bool TextInputOn() const { return m_textOn; }
@@ -68,6 +97,8 @@ private:
     okay::platform::Backend& m_backend;
     Host m_host;
     bool m_textOn = false;
+    okay::mobile::KeyboardKind m_kind = okay::mobile::KeyboardKind::Text;   // the kind the open keyboard was shown with
+    float m_kbHeight = 0.0f;   // the UICanvas::KeyboardHeight last given to OkayUI
     int m_resizes = 0;
 };
 
@@ -80,6 +111,7 @@ struct ProgramHooks {
     std::function<bool()> wantsQuit;                                                  ///< the app asked to end (its Quit item)
     std::function<std::string()> title;                                               ///< the window's title, set when it changes
     std::function<void()> stop;                                                       ///< at the end, before the frame loop and the painter go
+    std::function<void(okay::platform::Window&)> window;                              ///< the program's window, once it is open (OkayConsole brings it forward)
 };
 struct ProgramDesc {
     okay::platform::WindowDesc window;
@@ -107,6 +139,7 @@ inline int RunProgram(const ProgramDesc& desc, const ProgramHooks& hooks) {
     std::string err;
     if (!OpenWindow(*be, desc.window, win, painter, err)) { std::fprintf(stderr, "[%s] %s\n", desc.tag, err.c_str()); be->Shutdown(); return 1; }
     int code = 0;
+    if (hooks.window) hooks.window(*win);
     if (hooks.start && !hooks.start(*be, *painter)) code = 1;
     if (code == 0) {   // the frame loop (and its OkayUI host, which uses the painter) ends before the painter does
         FrameLoop loop(*be, *painter);

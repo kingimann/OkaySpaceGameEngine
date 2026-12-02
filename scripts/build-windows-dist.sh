@@ -49,6 +49,8 @@ fi
 [ -n "${OKAY_AC_TRUSTED_KEYS:-}" ] && EXTRA+=("-DOKAY_AC_TRUSTED_KEYS=$OKAY_AC_TRUSTED_KEYS")
 # The public keys that must have signed versions.json (docs/release/updater.md "Signed releases"). Empty = unsigned feeds still accepted.
 [ -n "${OKAY_UPDATE_TRUSTED_KEYS:-}" ] && EXTRA+=("-DOKAY_UPDATE_TRUSTED_KEYS=$OKAY_UPDATE_TRUSTED_KEYS")
+# OkayAntiCheat rule packs: the public keys a remotely updated rule pack must be signed with (docs/online/okay_anticheat.md 12.2).
+[ -n "${OKAY_AC_RULES_KEYS:-}" ] && EXTRA+=("-DOKAY_AC_RULES_KEYS=$OKAY_AC_RULES_KEYS")
 # Authenticated packet encryption (libsodium). Point OKAY_SODIUM_MINGW_PREFIX at the
 # extracted libsodium-win64 prebuilt (contains include/sodium.h and lib/libsodium.a).
 # It's statically linked, so no extra DLL ships. REQUIRED: a release never builds without libsodium (it would fall back to
@@ -105,8 +107,10 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 #   Tools/
 #     OkayEngine.exe         (the editor)
 #     OkaySpacePlayer.exe    (standalone game runtime)
-#     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe   (the programs of their own)
+#     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe, OkayConsole.exe   (the programs of their own)
+#     okay.exe               (the engine's command line; the editor's "Connect to Claude" starts `okay mcp` from here)
 #     okayspace-relay.exe    (multiplayer NAT relay, if built)
+#     okayscript.exe         (the OkayScript command line: run and compile scripts without the editor)
 #     VERSION.txt
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/Tools"
@@ -115,10 +119,12 @@ mkdir -p "$OUT_DIR/Tools"
 cp "$BUILD_DIR/bin/OkaySpace.exe" "$OUT_DIR/"
 
 # Tools/: the editor, the player, and the programs of their own the launcher's Create and Browser pages start: the Script Editor
-# (scripteditor/), Visual Script (visualscript/) and the Browser (browser/). All five are REQUIRED: a missing one stops the build here,
-# because test builds and releases publish them with their checksums (publish-supabase*.sh) and the launcher's updater installs them.
-for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe; do
-    [ -s "$BUILD_DIR/bin/$f" ] || { echo "error: $BUILD_DIR/bin/$f was not built; the Windows package needs it (is OkayUI on?)" >&2; exit 1; }
+# (scripteditor/), Visual Script (visualscript/), the Browser (browser/) and OkayConsole (console/, the launcher's Console mode), and okay.exe,
+# the engine's command line (tools/okay-cli; the editor's "Connect to Claude" and Claude Code start `okay mcp` from it). All seven are
+# REQUIRED: a missing one stops the build here, because test builds and releases publish them with their checksums (publish-supabase*.sh) and
+# the launcher's updater installs them.
+for f in OkayEngine.exe OkaySpacePlayer.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkaySpaceBrowser.exe OkayConsole.exe okay.exe; do
+    [ -s "$BUILD_DIR/bin/$f" ] || { echo "error: $BUILD_DIR/bin/$f was not built; the Windows package needs it (is OkayUI on? is OKAY_BUILD_CLI on?)" >&2; exit 1; }
     cp "$BUILD_DIR/bin/$f" "$OUT_DIR/Tools/"
 done
 [ -f "$BUILD_DIR/bin/okayspace-relay.exe" ] && cp "$BUILD_DIR/bin/okayspace-relay.exe" "$OUT_DIR/Tools/"
@@ -126,13 +132,22 @@ done
 [ -f "$BUILD_DIR/bin/module_sizes.txt" ] && cp "$BUILD_DIR/bin/module_sizes.txt" "$OUT_DIR/Tools/"
 # okay-content: builds, signs, checks and fetches downloadable game content (docs/release/content_delivery.md); a small command-line tool.
 [ -f "$BUILD_DIR/bin/okay-content.exe" ] && cp "$BUILD_DIR/bin/okay-content.exe" "$OUT_DIR/Tools/"
-# okay: the engine's command line (tools/okay-cli): new, open, play, build, test, and version control with git (okay vc).
-# It sits beside the editor and the player so it finds them.
-[ -f "$BUILD_DIR/bin/okay.exe" ] && cp "$BUILD_DIR/bin/okay.exe" "$OUT_DIR/Tools/"
+# okayac-rules: builds, signs and checks OkayAntiCheat rule packs (docs/online/okay_anticheat.md section 12.2).
+[ -f "$BUILD_DIR/bin/okayac-rules.exe" ] && cp "$BUILD_DIR/bin/okayac-rules.exe" "$OUT_DIR/Tools/"
+# (okay.exe, the engine's command line, is copied by the loop above: it sits beside the editor and the player so it finds them.)
+# okayscript.exe: the OkayScript command line (okayscript/cli): runs a script without the editor, compiles it to a bytecode
+# file (--compile) and runs that (docs/scripting/okayscript_bytecode.md; examples\okayscript_bytecode shows how).
+[ -f "$BUILD_DIR/okayscript/okayscript.exe" ] && cp "$BUILD_DIR/okayscript/okayscript.exe" "$OUT_DIR/Tools/"
 # okay-texture.exe: our texture tool (mips, atlas, compress to DDS); examples\texture shows how to use it.
 [ -f "$BUILD_DIR/bin/okay-texture.exe" ] && cp "$BUILD_DIR/bin/okay-texture.exe" "$OUT_DIR/Tools/"
 # OkayUI's standalone Direct3D 11 demo: a raw DX11 app rendering OkayUI.
 [ -f "$BUILD_DIR/bin/okayui_d3d11_demo.exe" ] && cp "$BUILD_DIR/bin/okayui_d3d11_demo.exe" "$OUT_DIR/Tools/"
+# OkayInstaller.exe beside the editor: the editor's File > Game Installer... builds a game's <Game>-Setup.exe on it (installer
+# stage 4, docs/engine/okayinstaller_app.md section 10). The program alone, without a payload.
+[ -f "$BUILD_DIR/bin/OkayInstaller.exe" ] && cp "$BUILD_DIR/bin/OkayInstaller.exe" "$OUT_DIR/Tools/"
+# okay-input-cli: OkayInput's keyboard and mouse virtual output test tool (stage 6, docs/engine/input_plan.md section 13.5).
+# Off unless started with --virtual-output; Ctrl+Alt+Pause turns it off. Not started by anything.
+[ -f "$BUILD_DIR/bin/okay-input-cli.exe" ] && cp "$BUILD_DIR/bin/okay-input-cli.exe" "$OUT_DIR/Tools/"
 # Own platform layer check (built only with -DOKAY_BUILD_PLATFORM_SELFTEST=ON; docs/try_it/11-*.md).
 [ -f "$BUILD_DIR/bin/okay-platform-selftest.exe" ] && cp "$BUILD_DIR/bin/okay-platform-selftest.exe" "$OUT_DIR/Tools/"
 # VERSION.txt is the single source of truth for the self-updater: the launcher
@@ -175,6 +190,7 @@ active_ragdoll
 behavior_trees
 boat
 camera
+csharp
 cutscene
 fp_hand
 input
@@ -184,6 +200,7 @@ modeling
 modeling_tools
 node_playground
 obj_texture_paths
+okayscript_bytecode
 old_project
 own_readers
 own_wav
@@ -268,6 +285,7 @@ Everything else lives in  Tools/:
   OkaySpacePlayer.exe   the standalone runtime that plays an exported game
   OkaySpaceScriptEditor.exe  the Script Editor on its own: OkaySpaceScriptEditor.exe <project folder>
   OkaySpaceVisualScript.exe  the Visual Script editor on its own: OkaySpaceVisualScript.exe <project folder | graph.okayvs>
+  OkayConsole.exe       the fullscreen home screen for a controller (the launcher's Console mode)
   okay.exe              the command line: okay new, okay open, okay play, okay vc save ...
   okayspace-relay.exe   optional multiplayer relay for NAT traversal
                         (run on a reachable host; see docs/online/relay.md)
@@ -295,12 +313,19 @@ examples/ example scenes to try: in the editor use File > Open and pick
                         examples\physics_engine\physics_engine.okayscene (our own physics
                         engine: a tower, a pyramid, cone-twist limb chains, a powered
                         arm and fast shots at a thin wall; physics_engine_5k has 5,000).
+                        examples\csharp\csharp_scripts.okayscene (C# scripts on the
+                        engine's own C# interpreter: a spinner, a pulsing cube with a
+                        coroutine, a ball you move with W A S D and jump with Space).
                         More in docs/try_it.md.
 EOF
 
 echo
 echo "Built Windows distribution in $OUT_DIR/:"
 find "$OUT_DIR" -type f | sort
+
+# ---- No privileged secret ships (docs/online/okay_gateway.md): only the public URL and the publishable key may be in the
+# programs; a service-role key, management token, gateway key or private key anywhere in the folder stops the build.
+python3 -I scripts/check_shipped_secrets.py "$OUT_DIR" || { echo "ERROR: a privileged secret is in $OUT_DIR (see above); not shipping it." >&2; exit 1; }
 
 # ---- Debug info: ship it separately -------------------------------------------
 # The editor is built with -g so crash offsets resolve to source lines, but the
@@ -316,3 +341,31 @@ if command -v "$OBJCOPY" >/dev/null 2>&1 && [ -f "$OUT_DIR/Tools/OkayEngine.exe"
     echo "Split editor debug info -> $SYMBOLS_DIR/OkayEngine.debug"
     ls -la "$OUT_DIR/Tools/OkayEngine.exe" "$SYMBOLS_DIR/OkayEngine.debug"
 fi
+
+# ---- OkayInstaller (our own installer, docs/engine/okayinstaller_app.md): NEXT TO the NSIS Setup, not instead of it --------
+# (After the editor's debug split, so its payload has the same bytes as the zip. release.yml signs the programs later; the
+# offline installer's copies are the unsigned ones until signing moves before this step: unverified, see the doc.)
+# The NSIS Setup (scripts/okayspace-installer.nsi, built by release.yml) stays the published Setup until the owner approves the
+# switch (docs/engine/okayinstaller_plan.md section 7, docs/status/own_code_roadmap.md). This only makes the two OkayInstaller
+# files in their own folder, so the zip, its install-manifest.json and the NSIS Setup are exactly as before:
+#   build-win-installer/OkayInstaller.exe                    the program alone (maintenance, --payload, --source-url)
+#   build-win-installer/OkaySpace-Offline-Installer.exe      the program with the release appended (an OKPK payload, deflated)
+#   build-win-installer/install-manifest.json                the schema 2 manifest inside it (components: examples, assets, xbox)
+# OKAY_OKAYINSTALLER=0 skips it. Unsigned (signing needs the owner's certificate); never run on a real Windows PC yet.
+INSTALLER_DIR="${INSTALLER_DIR:-build-win-installer}"
+if [ "${OKAY_OKAYINSTALLER:-1}" != "0" ]; then
+    if [ -s "$BUILD_DIR/bin/OkayInstaller.exe" ]; then
+        rm -rf "$INSTALLER_DIR"
+        mkdir -p "$INSTALLER_DIR"
+        cp "$BUILD_DIR/bin/OkayInstaller.exe" "$INSTALLER_DIR/"
+        python3 -I scripts/okayinstaller_pack.py manifest --dist "$OUT_DIR" --version "$OKAY_VER" --out "$INSTALLER_DIR/install-manifest.json"
+        python3 -I scripts/okayinstaller_pack.py offline --dist "$OUT_DIR" --manifest "$INSTALLER_DIR/install-manifest.json" \
+            --installer "$INSTALLER_DIR/OkayInstaller.exe" --out "$INSTALLER_DIR/OkaySpace-Offline-Installer.exe" --deflate
+        python3 -I scripts/okayinstaller_pack.py list "$INSTALLER_DIR/OkaySpace-Offline-Installer.exe" > /dev/null
+        echo "Built OkayInstaller next to the NSIS Setup (not the default Setup yet):"
+        ls -la "$INSTALLER_DIR"
+    else
+        echo "note: $BUILD_DIR/bin/OkayInstaller.exe was not built (is OkayUI on?); no OkayInstaller files made" >&2
+    fi
+fi
+

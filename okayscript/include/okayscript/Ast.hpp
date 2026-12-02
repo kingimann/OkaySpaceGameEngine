@@ -101,8 +101,14 @@ struct FunctionDecl {
     StmtList body;
     unsigned char returnKind = 0;            ///< `int Score()` converts what it returns
     int line = 0;
-    mutable ChunkPtr code;                   ///< `body` as bytecode, once it has run
-    mutable std::vector<ChunkPtr> defaultCode;   ///< the defaults as bytecode, once used
+    /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
+    mutable ChunkPtr code;
+    /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.
+    mutable std::vector<ChunkPtr> defaultCode;
+    /// Parameter i has a default argument (written in the source, or loaded as bytecode).
+    bool HasDefault(std::size_t i) const {
+        return (i < defaults.size() && defaults[i]) || (i < defaultCode.size() && defaultCode[i]);
+    }
 };
 
 /// A plain class (`class Item { ... }`, no base type). Instances are maps tagged {"__class": name}, so copies share
@@ -112,7 +118,8 @@ struct FieldDef {
     unsigned char kind = 0;
     bool isPublic = false;
     ExprPtr init;
-    mutable ChunkPtr initCode;   ///< `init` as bytecode, once used
+    mutable ChunkPtr initCode;   ///< `init` as bytecode, once used (or loaded: init is then null)
+    bool HasInit() const { return init || initCode; }
 };
 struct MethodDef {
     FunctionDecl decl;
@@ -139,7 +146,12 @@ struct Program {
     /// can only be a global, a static or a field, so reading it skips the walk over the call stack's scopes.
     std::unordered_set<std::string> localNames;
     mutable ChunkPtr topCode;   ///< `top` as bytecode, once it has run
+    /// Loaded from a bytecode file (BytecodeFile.hpp): every body is bytecode and the syntax tree is empty.
+    bool fromBytecode = false;
+    bool topNonEmpty = false;   ///< (bytecode) the source had top-level statements
 };
+/// The program has top-level statements (the engine's "bare script" rule), source or bytecode.
+inline bool HasTopLevel(const Program& p) { return p.fromBytecode ? p.topNonEmpty : !p.top.empty(); }
 /// Fill prog.localNames (ParseSource does this).
 void CollectLocalNames(Program& prog);
 /// The names a function or lambda body declares (var, typed declarations, foreach, catch), in the order they first
@@ -281,9 +293,7 @@ struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     int id = 0;
     std::vector<std::string> params;
     std::vector<ExprPtr> defaults;
-    StmtList body;
-    mutable ChunkPtr code;   ///< `body` as bytecode, once it has run
-    mutable std::vector<ChunkPtr> defaultCode;   ///< the defaults as bytecode, once used
+    StmtList body;   ///< compiled with the code that makes the lambda (LambdaProto in Bytecode.hpp)
     std::string Dump() const override;
 };
 

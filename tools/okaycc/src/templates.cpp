@@ -50,7 +50,19 @@ std::map<std::string, std::map<std::string, std::unique_ptr<Expr>>>& memberDefau
     return m;
 }
 
+std::set<std::string>& deletedMembers() {
+    static std::set<std::string> s;
+    return s;
+}
 std::set<std::string>& explicitMembers() {
+    static std::set<std::string> s;
+    return s;
+}
+std::set<std::string>& userCtorTags() {
+    static std::set<std::string> s;
+    return s;
+}
+std::set<std::string>& tupleLikeTags() {
     static std::set<std::string> s;
     return s;
 }
@@ -94,6 +106,11 @@ bool& instDirty() {
 
 std::function<bool(Tu&, const InstReq&)>& instantiateNow() {
     static std::function<bool(Tu&, const InstReq&)> f;
+    return f;
+}
+
+std::function<bool(const std::string&, std::unique_ptr<Type>&, std::int64_t*)>& lateMemberLookup() {
+    static std::function<bool(const std::string&, std::unique_ptr<Type>&, std::int64_t*)> f;
     return f;
 }
 
@@ -172,6 +189,23 @@ bool matchInstanceTag(const std::string& P, const std::string& Q, bool strict,
             std::string name = P.substr(k + 1, n - 1);
             std::size_t end = mangledEnd(Q, j);
             if (end == j) return !strict;
+            if (!strict && Q[j] == 'L' && end > j + 2) {
+                // A value argument (Itanium <expr-primary>: L <type> <number> E, n for a minus
+                // sign): a value parameter N of the pattern takes it ([temp.deduct.type] p8, the
+                // form TT<i>; std::array<std::uint8_t, N>& given a std::array<std::uint8_t, 4>).
+                // It travels as a type whose tag is "\x05" and the number (valueOfBound).
+                std::size_t d = j + 1;
+                while (d < end && !(Q[d] == 'n' || (Q[d] >= '0' && Q[d] <= '9'))) ++d;
+                if (d < end - 1) {
+                    auto v = std::make_unique<Type>();
+                    v->kind = Type::Kind::Struct;
+                    v->tag = "\x05" + std::string(Q[d] == 'n' ? "-" : "") + Q.substr(Q[d] == 'n' ? d + 1 : d, end - 1 - (Q[d] == 'n' ? d + 1 : d));
+                    if (!bind(name, std::move(v))) return false;
+                    i = k + n;
+                    j = end;
+                    continue;
+                }
+            }
             auto found = typeFromMangle(Q.substr(j, end - j));
             if (!found) {
                 if (strict) return false;

@@ -17,10 +17,10 @@ downloader), the download is `launcher/VersionsNet.cpp`, and the page is `launch
 
 | Card | What it does |
 |---|---|
-| **This version** | The version you are running, with **Latest** / **LTS** badges (from the version list), **Check again**, and **Open install folder**. If the version list is incomplete or unreachable it says so here. |
-| **Update channel** | **Latest** or **Long-term support (LTS)**, a short explanation, and the LTS offer (see below). Also the **Default editor** for projects that have no version yet. |
-| **Installed next to this version** | Every version under `Versions/`, with its size, where it came from (kept when the launcher updated / installed by you), **Make default** and **Remove**. At the bottom: **Keep previous versions: N** (default 1) and how much room the folder uses. |
-| **Available to install** | The versions in the list that are not installed, newest first, with **Install**, a progress bar and **Cancel**. A failed check ("OkayEngine.exe did not match its checksum, so it was not installed. The download may be damaged: try again.") stays under the row until the next try. |
+| **This version** | One status card: the version you are running with **Latest** / **LTS** badges, one state with a coloured dot (**Up to date**, **Update available: vX**, **Needs a repair**, **Couldn't check for updates**, **Development build**; `okayversions::DescribeTop`), one short sentence, and ONE main button for that state (**Verify files**, **Update now** = the launcher's own update, **Repair** = download this version's programs again (the full reason in its tooltip), **Try again**). Under it, small: **Verify files**, **Refresh versions** (reads the version list again) and **Open install folder**. An incomplete version list is one amber line with the reason under "(?)". A Verify files check of this install shows in its own card right under it. |
+| **Updates** | Three lines, each with its explanation under "(?)": **Follow** Latest / Long-term support (LTS), **Get test builds**, **Default editor**. With LTS, the LTS offer (see below). |
+| **Installed next to this version** | First a line with the disk use: what the versions next to this one take in all and what is free on the drive. Then every version under `Versions/`: its size, where it came from (kept when the launcher updated / installed by you) and when, **Last used** (written to `Versions/<v>/.last-used` each time the launcher starts that editor; "not recorded yet" before), the projects in the project list saved with that line, and **Verify files**, **Repair** (checks, then repairs what is bad without a second click), **Make default**, **Open folder**, **Remove** on a line of their own. Its Verify files result opens right under the row. **Remove** is greyed out, with the reason in its tooltip, for the running version, a version an open editor uses, and a version the long-term-support rules keep; for the default editor the confirmation first asks which editor becomes the new default ("Change default and remove"), so it never refuses after you confirm. The confirmation says how much space it frees and which projects were saved with it. At the bottom: **Keep previous versions: N** (default 1), explained under "(?)". |
+| **Available to install** | The versions in the list that are not installed (the newest 3 releases and, with Get test builds on, the newest 3 test builds), newest first, with the date, the download size, "older than the version you're running" when it is, **What's new** (a release's own notes from the launcher's notes history, a test build's one-line note; another version's notes are never shown), an **Older** badge, and one button that says what it does next to the running version (`AvailableAction`): **Update to vX** for the update the status card offers (the launcher's own update; it replaces this version and keeps the old one in Versions), **Install beside** for every other one (put next to this version; the running one stays). There is no "Roll back to": the launcher is never changed to an older version in place, so an older version is installed beside it and used through Make default or Open with. Then a progress bar with "X of Y" and **Cancel**. A line at the top says "Install beside keeps your current version. Update replaces it." An install that will not fit (with the 16 MB margin the install itself needs) says so on its row and its Install button is greyed out before anything is downloaded. A failed check ("OkayEngine.exe did not match its checksum, so it was not installed. The download may be damaged: try again.") stays under the row until the next try. |
 
 Wording stays plain: "v2.850.x is the long-term-support version: it only gets fixes."
 
@@ -32,17 +32,23 @@ open that project with its own version. Install v2.850.1 below.") and the matchi
 ```
 <launcher dir>/Versions/<version>/Tools/OkayEngine.exe          <version> is canonical: 2.850.1
                                        /OkaySpacePlayer.exe
-                                       /OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe (when listed)
+                                       /OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkayConsole.exe, okay.exe (when listed)
                                        /SDL2.dll (only versions from before 2026-11-27)
 <launcher dir>/Versions/<version>/install.txt                   source=kept | installed, date
-<launcher dir>/Versions/.partial-<version>-N/                   scratch while a version is being made (never listed)
+<launcher dir>/Versions/<version>/.okayinstall/record.json      every file with its size and SHA-256 (OkayInstaller's install record)
+<launcher dir>/Versions/<version>/.okayinstall/txn, staging      only while it is being installed (the journal and the downloads)
+<launcher dir>/Versions/.partial-<version>-N/                   scratch of older launchers (cleaned up, never listed)
 <launcher dir>/Versions/.removing-<version>-N/                  scratch while one is being deleted (never listed)
 ```
 
-This is the layout the editor reads (`okayver::InstalledEditorPath`, `InstalledVersions`). A version folder is **whole or not there**:
-files are downloaded, checked and assembled in a `.partial-*` folder, and that folder is renamed into place as the very last step. A
-failed, cancelled or full-disk install removes its scratch folder; a remove renames the folder away first, so the version disappears at
-once or not at all. Leftover scratch folders from a crash are deleted when the launcher starts.
+This is the layout the editor reads (`okayver::InstalledEditorPath`, `InstalledVersions`). A version folder is **whole or not there**.
+Since OkayInstaller stage 6 ([okayinstaller_plan.md](../engine/okayinstaller_plan.md), follow-up 3) installing and keeping a version go
+through OkayInstaller's core (`launcher/VersionsInstall.cpp` over `installer/core`): the files are downloaded and checked (size and SHA-256)
+into `<version>/.okayinstall/staging`, then put in place by one journaled transaction, the editor last and the install record after it. A
+failed, cancelled or full-disk install is rolled back and its folder removed. A crash or a power cut half-way is rolled back the next time
+the Versions page opens (or that version is installed again), and until then the page does not list it, even when its editor is already
+in place. A remove renames the folder away first, so the version disappears at once or not at all (one rename is already all-or-nothing,
+so it needs no journal). Leftover scratch folders are deleted when the launcher starts.
 
 ## Where a version comes from, and how it is checked
 
@@ -134,7 +140,8 @@ Latest, Keep previous versions to 1, the default editor to "this version" and Ge
 | What | What happens |
 |---|---|
 | Not enough free space for an install | refused before downloading, says how much is needed and free |
-| The disk fills mid-download, or any step fails | the scratch folder is removed; no version folder; other versions untouched |
+| The disk fills mid-download, or any step fails | the change is rolled back and the folder removed; no version folder; other versions untouched |
+| The launcher crashes or the power goes while a version is being put in place | not listed; opening the Versions page rolls it back (or finishes it, when the crash came after the commit) |
 | Cancel | the curl child is stopped, the partial file removed, "Nothing was installed" |
 | A file does not match its checksum / size | not kept; the other source is tried; then "did not match its checksum, so it was not installed" |
 | No checksum known | refused before anything is downloaded ("no checksum in the version list"; there is no install-anyway) |

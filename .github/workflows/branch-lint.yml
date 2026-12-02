@@ -59,9 +59,19 @@ jobs:
         if: always()
         run: python3 scripts/branch_lint.py binaries --base "$BASE" --head HEAD
 
+      - name: "The input core (okayinput/) includes no engine header (fatal)"
+        if: always()
+        run: python3 scripts/branch_lint.py okayinput
+
       - name: "Duplicate code: pasted blocks and new copies of shared helpers, every language (fatal)"
         if: always()
         run: python3 scripts/dup_lint.py check --base "$BASE" --head HEAD
+
+      - name: "OkayAntiCheat has no launcher or editor code in it (fatal; docs/online/okay_anticheat.md)"
+        if: always()
+        run: |
+          cmake -DROOT="$PWD" -P tests/check_anticheat_deps.cmake
+          cmake -DROOT="$PWD" -DSELFTEST="$RUNNER_TEMP/anticheat_deps_selftest" -P tests/check_anticheat_deps.cmake
 
       - name: "Claims: do not push into another lane's open claim (fatal)"
         # the lane claims on issue #422 are for the lane branches only (docs/lanes.json: claude/**, claude2/**, claude3/**, grok/**)
@@ -87,6 +97,11 @@ jobs:
           if ! python3 scripts/gen_feature_map.py --validate; then
             echo "::warning title=Feature map::A page in docs/feature_map/ is not valid (see the errors above). Fix it; check with: python3 scripts/gen_feature_map.py --validate"
           fi
+
+      - name: "STATUS.md valid"
+        # the owner's one-page status: a "Last updated" line, at most 200 lines, links to real files
+        if: always()
+        run: python3 scripts/check_status_page.py
 
       - name: "Generated docs left to main (warning)"
         if: always() && github.ref != 'refs/heads/main'

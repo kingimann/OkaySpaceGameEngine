@@ -211,6 +211,8 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
     if (VsIs(type, "OnCheatDetected") || VsPre(type, "OnValidate") || VsIs(type, "OnNetRpc") ||
         VsIs(type, "OnNetworkEvent") || VsPre(type, "OnPlayer") || VsIs(type, "OnOwnershipChanged") || VsIs(type, "OnHostMigrated")) return VsAt("Online");
     if (VsIs(type, "OnLanguageChanged")) return VsAt("Text", "Language");
+    if (VsIs(type, "OnApplicationPause") || VsIs(type, "OnLowMemory") || VsIs(type, "OnDeviceButton") || VsIs(type, "OnPermissionResult") ||
+        VsIs(type, "OnOrientationChanged") || VsIs(type, "OnSafeAreaChanged")) return VsAt("Events");
     if (VsIs(type, "OnObjectPlaced") || VsIs(type, "OnObjectRemoved") || VsIs(type, "OnLogicSignal")) return VsAt("Scene");
     if (VsIs(type, "OnStart") || VsIs(type, "OnUpdate") || VsIs(type, "OnLateUpdate") || VsIs(type, "OnEnable") ||
         VsIs(type, "OnDisable") || VsIs(type, "OnDestroy") || VsIs(type, "OnEvent")) return VsAt("Events");
@@ -375,6 +377,8 @@ inline VsPlace VsLegacyPlaceForApi(const char* apiType, const char* member) {
     if (VsIs(apiType, "PlayerView")) return VsAt("Camera");
     if (VsPre(apiType, "UI") || VsIs(apiType, "Crosshair")) return VsLegacyUiPlace(apiType);
     if (VsIs(apiType, "Time")) return VsAt("Time");
+    // Screen, Device, Location: the old menu put the matching text-script functions (screen_w, battery_level) in Advanced.
+    if (VsIs(apiType, "Screen") || VsIs(apiType, "Device") || VsIs(apiType, "Location")) return VsAt("Advanced");
     if (VsIs(apiType, "Debug") || VsIs(apiType, "Automation")) return VsAt("Debug");   // Automation.Call: script.run only
     if (VsIs(apiType, "Audio")) return VsAt("Audio");
     if (VsIs(apiType, "LiveUpdate")) return VsAt("Online");

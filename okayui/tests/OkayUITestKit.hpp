@@ -75,6 +75,14 @@ struct Sim {
     void Commit(const std::string& s) { commitText = s; }
     bool named[OkayUI::KeyId_COUNT] = {};   // named keys held (see OkayUI::KeyId)
     void Hold(OkayUI::KeyId k, bool held) { named[k] = held; }
+    // Fingers (Input::touches): each keeps its phase for one frame, then is shown as held still (Began, Moved) or is gone (Ended,
+    // Cancelled). FingerDown / FingerMove / FingerUp / FingerCancel change them for the next frame.
+    std::vector<OkayUI::TouchPoint> fingers;
+    void FingerDown(long long id, float x, float y) { fingers.push_back(OkayUI::TouchPoint{id, x, y, OkayUI::Touch_Began}); }
+    void FingerMove(long long id, float x, float y) { for (auto& f : fingers) if (f.id == id) { f.x = x; f.y = y; f.phase = OkayUI::Touch_Moved; } }
+    void FingerUp(long long id) { for (auto& f : fingers) if (f.id == id) f.phase = OkayUI::Touch_Ended; }
+    void FingerCancel(long long id) { for (auto& f : fingers) if (f.id == id) f.phase = OkayUI::Touch_Cancelled; }
+    double time = 0.0;   // Input::time (0: OkayUI counts frames at 60 a second)
     Bitmap bmp;
     int frames = 0;
     Sim(float w = 640, float h = 480) : W(w), H(h) {}
@@ -89,10 +97,20 @@ struct Sim {
         for (int i = 0; i < OkayUI::KeyId_COUNT; ++i) in.keyDown[i] = named[i];
         in.composition = composing ? composition.c_str() : nullptr; in.compositionCaret = compCaret;
         in.commit = commitText.empty() ? nullptr : commitText.c_str();
+        in.time = time;
+        for (const auto& f : fingers) if (in.touchCount < OkayUI::kMaxTouches) in.touches[in.touchCount++] = f;
         OkayUI::BeginFrame(in);
         ui();
         OkayUI::EndFrameData();
         text.clear(); commitText.clear(); wheel = 0;
+        {   // fingers: a phase lasts one frame
+            std::size_t k = 0;
+            for (auto& f : fingers) {
+                if (f.phase == OkayUI::Touch_Ended || f.phase == OkayUI::Touch_Cancelled) continue;
+                f.phase = OkayUI::Touch_Stationary; fingers[k++] = f;
+            }
+            fingers.resize(k);
+        }
         for (bool& e : edge) e = false;
         ++frames;
     }
@@ -357,6 +375,29 @@ inline bool MatchesGolden(const std::string& name, const Bitmap& b, std::string*
         return false;
     }
     return true;
+}
+
+// Twelve lines of 40 letters a freshly baked TrueType face does not have yet (Latin-1, Greek, Cyrillic, UTF-8): drawing them
+// makes the face's glyph atlas grow while a frame is built (round 9 atlas-growth tests).
+inline const char (&ManyLetters())[12][256] {
+    static char lines[12][256];
+    static bool made = false;
+    if (!made) {
+        made = true;
+        unsigned cp = 0xC0;
+        for (auto& l : lines) {
+            int n = 0;
+            for (int k = 0; k < 40; ++k, ++cp) {
+                if (cp == 0xD7 || cp == 0xF7) ++cp;
+                if (cp == 0x100) cp = 0x391;
+                if (cp == 0x3A2) ++cp;
+                if (cp == 0x3CA) cp = 0x410;
+                l[n++] = (char)(0xC0 | (cp >> 6)); l[n++] = (char)(0x80 | (cp & 0x3F));
+            }
+            l[n] = 0;
+        }
+    }
+    return lines;
 }
 
 } // namespace okayuitest

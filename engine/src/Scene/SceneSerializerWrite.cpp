@@ -919,7 +919,10 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             << " " << (pm->showResume ? 1 : 0) << " " << (pm->showQuit ? 1 : 0)
             << " " << pm->dimColor.r << " " << pm->dimColor.g << " " << pm->dimColor.b << " " << pm->dimColor.a
             << " " << pm->panelColor.r << " " << pm->panelColor.g << " " << pm->panelColor.b << " " << pm->panelColor.a
-            << " " << Quote(pm->title) << " " << Quote(pm->mainMenuScene) << "\n";
+            << " " << Quote(pm->title) << " " << Quote(pm->mainMenuScene)
+            // Appended (the reader checks for the quote, so older lines still load): before this, these four were lost on every save.
+            << " " << Quote(pm->hint) << " " << (pm->showRestart ? 1 : 0) << " " << (pm->showVolume ? 1 : 0)
+            << " " << Quote(pm->restartScene) << "\n";
     }
     // Saveable: flags, then the save id, prefab, and the property paths ("Light.intensity" ...).
     for (auto* sv : go->GetComponents<Saveable>()) {
@@ -2391,7 +2394,11 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
     for (auto* cf : go->GetComponents<CameraFollow>()) {
         out << "  camerafollow " << Quote(cf->targetName) << " "
             << cf->offset.x << " " << cf->offset.y << " " << cf->offset.z << " "
-            << cf->smoothing << "\n";
+            << cf->smoothing;
+        // optional (newest): the box the view is kept inside, only when it is on
+        if (cf->keepInside)
+            out << " 1 " << cf->boundsMin.x << " " << cf->boundsMin.y << " " << cf->boundsMax.x << " " << cf->boundsMax.y;
+        out << "\n";
     }
     const VirtualCamera defaultVcam;
     for (auto* vc : go->GetComponents<VirtualCamera>()) {
@@ -2569,6 +2576,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
     for (auto* tm : go->GetComponents<Tilemap>()) {
         out << "  tilemap " << tm->tileSize << " " << tm->Width() << " " << tm->Height();
         for (int t : tm->Tiles()) out << " " << t;
+        // optional (newest): the tile set picture and how it is cut, only when there is one
+        if (!tm->tileset.empty()) out << " " << Quote(tm->tileset) << " " << tm->tileColumns << " " << tm->tileRows;
         out << "\n";
     }
     for (TilemapCollider2D* dupKeep_ : go->GetComponents<TilemapCollider2D>()) { (void)dupKeep_; out << "  tilemapcollider\n"; }
@@ -2861,7 +2870,11 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             << " " << (cv->worldSpace ? 1 : 0) << " " << cv->designResolution.x
             << " " << cv->designResolution.y << " " << cv->worldPixelsPerUnit
             << " " << (cv->billboard ? 1 : 0)                                  // world-space canvas (optional)
-            << " " << (int)cv->screenMatch << "\n";                             // newest: screen match mode
+            << " " << (int)cv->screenMatch;                                     // screen match mode (optional)
+        // Newest: Constant Physical Size's DPI, written only when it is not the default 160 (the reader keeps 160 when it is
+        // missing), so a scene saved before the field existed saves back byte for byte the same.
+        if (cv->referenceDpi != 160.0f) out << " " << cv->referenceDpi;
+        out << "\n";
     }
     for (EventSystem* es : go->GetComponents<EventSystem>()) {
         // Settings as key=value, only those changed from the default, so a plain Event System still saves as the
@@ -2870,6 +2883,7 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         const EventSystem def;
         KvOut kv{out};
         if (es->dragThreshold != def.dragThreshold) kv("drag", es->dragThreshold);
+        if (es->minTouchTarget != def.minTouchTarget) kv("touchTarget", es->minTouchTarget);
         if (es->navigation != def.navigation) kv.b("nav", es->navigation);
         if (es->blockWorldClicks != def.blockWorldClicks) kv.b("blockWorld", es->blockWorldClicks);
         if (es->submitAction != def.submitAction) kv.str("submit", es->submitAction);

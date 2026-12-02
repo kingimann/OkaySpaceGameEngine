@@ -175,14 +175,42 @@ std::vector<std::string> member_symbols(const ArchiveMember& member) {
     return names;
 }
 
-Result<Archive> read_archive(const uint8_t* data, size_t size) {
+namespace {
+
+// The symbol index of the first linker member (or GNU's "/SYM64/"): (name, offset of the member's header).
+void read_symbol_index(const uint8_t* payload, size_t size, size_t offset_bytes,
+                       std::vector<std::pair<std::string, size_t>>* out) {
+    auto big = [&](size_t at) {
+        uint64_t value = 0;
+        for (size_t k = 0; k < offset_bytes; ++k) value = (value << 8) | payload[at + k];
+        return value;
+    };
+    if (size < offset_bytes) return;
+    const uint64_t count = big(0);
+    if (count > (size - offset_bytes) / offset_bytes) return;
+    size_t names = offset_bytes + static_cast<size_t>(count) * offset_bytes;
+    for (uint64_t i = 0; i < count; ++i) {
+        size_t end = names;
+        while (end < size && payload[end] != 0) ++end;
+        if (end >= size) return;
+        out->push_back({std::string(reinterpret_cast<const char*>(payload) + names, end - names),
+                        static_cast<size_t>(big(offset_bytes + static_cast<size_t>(i) * offset_bytes))});
+        names = end + 1;
+    }
+}
+
+Result<Archive> read_archive_impl(const uint8_t* data, size_t size, bool lazy) {
     if (data == nullptr || size < 8) return Result<Archive>::fail("truncated archive");
     if (std::memcmp(data, "!<arch>\n", 8) != 0) return Result<Archive>::fail("not an archive");
     Archive archive;
     std::string longnames;
+    std::vector<std::pair<std::string, size_t>> index;  // name -> member header offset
+    std::vector<size_t> header_at;                       // per member: its header's offset
+    bool first_linker_member = true;
     size_t at = 8;
     while (at < size) {
         if (!range_ok(at, 60, size)) return Result<Archive>::fail("truncated archive header");
+        const size_t this_header = at;
         const uint8_t* header = data + at;
         if (header[58] != '`' || header[59] != '\n') return Result<Archive>::fail("archive header is not terminated");
         size_t payload_size = 0;
@@ -207,7 +235,12 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
             longnames.assign(reinterpret_cast<const char*>(payload), payload_size);
             continue;
         }
-        if (linker_member) continue;
+        // GNU ar's 64-bit symbol index ("/SYM64/") and the BSD one ("__.SYMDEF") are indexes like the linker members.
+        const bool other_index = std::memcmp(header, "/SYM64/", 7) == 0 || std::memcmp(header, "__.SYMDEF", 9) == 0;
+        if (lazy && linker_member && first_linker_member) read_symbol_index(payload, payload_size, 4, &index);
+        if (lazy && std::memcmp(header, "/SYM64/", 7) == 0 && index.empty()) read_symbol_index(payload, payload_size, 8, &index);
+        if (linker_member) first_linker_member = false;
+        if (linker_member || other_index) continue;
 
         ArchiveMember member;
         if (header[0] == '/') {
@@ -219,9 +252,14 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
                 offset = offset * 10u + static_cast<uint32_t>(header[i] - '0');
             }
             if (!digit || offset >= longnames.size()) return Result<Archive>::fail("long archive name is outside the string table");
+            // Microsoft's archives end each long name with a null ("PE Format", "Longnames Member"); GNU ar ends it with
+            // "/\n" (the System V form). Both are read.
             size_t end = offset;
-            while (end < longnames.size() && longnames[end] != '\0') ++end;
-            if (end >= longnames.size()) return Result<Archive>::fail("long archive name is missing a terminator");
+            while (end < longnames.size() && longnames[end] != '\0' && longnames[end] != '\n') ++end;
+            if (end >= longnames.size() && longnames.back() != '/') {
+                return Result<Archive>::fail("long archive name is missing a terminator");
+            }
+            if (end > offset && longnames[end - 1] == '/' && (end >= longnames.size() || longnames[end] == '\n')) --end;
             member.name = longnames.substr(offset, end - offset);
         } else {
             size_t end = 0;
@@ -229,7 +267,10 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
             member.name.assign(reinterpret_cast<const char*>(header), end);
         }
 
-        const bool import = payload_size >= 4 && payload[0] == 0 && payload[1] == 0 && payload[2] == 0xFF && payload[3] == 0xFF;
+        // An import member's header starts 00 00 FF FF with version 0; a big object (cl /bigobj) starts the same way
+        // with version 2 and is read as an object.
+        const bool import = payload_size >= 6 && payload[0] == 0 && payload[1] == 0 && payload[2] == 0xFF &&
+                            payload[3] == 0xFF && payload[4] == 0 && payload[5] == 0;
         if (import) {
             if (payload_size < 20) return Result<Archive>::fail("truncated import member");
             member.is_import = true;
@@ -252,14 +293,53 @@ Result<Archive> read_archive(const uint8_t* data, size_t size) {
             while (dll_end < size_of_data && text[dll_end] != '\0') ++dll_end;
             if (dll_end >= size_of_data) return Result<Archive>::fail("import dll is missing a terminator");
             member.import.dll.assign(text + dll_at, dll_end - dll_at);
+        } else if (lazy) {
+            member.pending = true;
+            member.payload = payload;
+            member.payload_size = payload_size;
         } else {
-            const auto object = read_coff(payload, payload_size);
-            if (!object.ok()) return Result<Archive>::fail(object.error);
-            member.object = object.value;
+            // A member that is not an object we can read (for example LLVM bitcode, or an object compiled with
+            // link-time code generation) does not stop the archive: it is kept with its error and never pulled.
+            auto object = read_coff(payload, payload_size);
+            if (object.ok()) member.object = std::move(object.value);
+            else member.error = object.error;
         }
+        header_at.push_back(this_header);
         archive.members.push_back(std::move(member));
     }
+    if (lazy) {
+        // The index names member headers by offset; a name whose offset is no member's is dropped. With no usable
+        // index every member is read now (the linker then lists what each defines itself).
+        for (const auto& entry : index) {
+            const auto found = std::lower_bound(header_at.begin(), header_at.end(), entry.second);
+            if (found != header_at.end() && *found == entry.second)
+                archive.index.push_back({entry.first, static_cast<size_t>(found - header_at.begin())});
+        }
+        if (archive.index.empty())
+            for (ArchiveMember& member : archive.members) decode_member(member);
+    }
     return Result<Archive>::success(std::move(archive));
+}
+
+}  // namespace
+
+Result<Archive> read_archive(const uint8_t* data, size_t size) {
+    return read_archive_impl(data, size, false);
+}
+
+Result<Archive> read_archive_lazy(std::shared_ptr<const std::vector<uint8_t>> bytes) {
+    if (!bytes) return Result<Archive>::fail("truncated archive");
+    auto archive = read_archive_impl(bytes->data(), bytes->size(), true);
+    if (archive.ok()) archive.value.storage = std::move(bytes);
+    return archive;
+}
+
+void decode_member(ArchiveMember& member) {
+    if (!member.pending) return;
+    member.pending = false;
+    auto object = read_coff(member.payload, member.payload_size);
+    if (object.ok()) member.object = std::move(object.value);
+    else member.error = object.error;
 }
 
 }  // namespace okayms

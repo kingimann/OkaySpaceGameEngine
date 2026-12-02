@@ -715,7 +715,7 @@ Headless (run by `ctest`, no window or GPU; every suite also passes with `SDL_VI
 
 What the ported screens do differently or not at all:
 
-- **What's New.** The version-and-status card puts its button under the text, not at the right edge. Earlier-release headers use OkayUI's chevron style. No hover tooltips. Everything else (version, status colours, the one button per state and its disabled state, Latest pill, notes, earlier releases, highlights when nothing was fetched) is the same data and the same calls. 2026-11-29: earlier releases start folded with a one-line summary, releases carry a date and a New badge, notes are grouped by `shared/ReleaseNotes.hpp`, and a search box filters releases and test builds (feature map 17.1.4).
+- **What's New.** The version-and-status card puts its button under the text, not at the right edge. Earlier-release headers use OkayUI's chevron style. No hover tooltips. Everything else (version, status colours, the one button per state and its disabled state, Latest pill, notes, earlier releases with the first one open, highlights when nothing was fetched, the GitHub link) is the same data and the same calls.
 - **Console.** The three severity filters are checkboxes with counts, not coloured pills; Collapse duplicates, Auto-scroll, Clear on Play, Pause on error, Copy all and Save are always-visible controls, not a "..." popup menu; the search field has the label "Search" at its right instead of a hint inside the field; there is no tab icon. A row is one line and is cut at the panel's right edge (no horizontal scroll); the Dear ImGui panel does the same. The dock tab title with the error and warning count still comes from the ImGui window (it is the tab).
 - **Text input.** Clipboard paste into the search field does not work (OkayUI has no clipboard: family 21 in 4.1). Ctrl+A, Left, Right, Home, End, Delete, Backspace, Enter and Escape do. No IME composition.
 - **Layering.** OkayUI draws on top of every ImGui window. Popups are handled (5.3), but a floating ImGui window that is not a popup (a panel dragged over the Console, a tooltip) is painted over by the hosted rectangle.
@@ -1715,7 +1715,7 @@ node, menu and drag-and-drop behaviour, and measurements of both pictures; no co
 | Part | Before (all in `editor/main.cpp`) | Now |
 |---|---|---|
 | The rows: a flat list rebuilt only when the scene, the open state or the sort change | `hierrows::Model` (the merged branch) | the same model, now shared by both paths through `HierRowsModel()`; its clip math moved to `shared/HierarchyPanelModel.hpp` (`HierVisibleRange`, `HierRevealScroll`) so both versions agree on which rows show |
-| What a row shows: name cut with an ellipsis, `(3)` and `(off)`, the type icon, the prefab mark, the dim and blue text, the S L R C A P letters, the problems marker, the eye, the padlock, the band on every other row, the accent bar | `HierKindIcon`, `HierPrefabBadge`, `HierComponentBadges`, `HierEye`, `HierLock`, `DrawObjectDiagMarker` | `okaypanels::HierRow` (plain values the host works out for the rows in view only) and `HierDrawPrefabMark`, `HierDrawBadges`, `HierDrawEye`, `HierDrawLock`, `HierDrawDiag`, written once against a small pen each toolkit implements, so both draw the same shapes; the type icons are the editor's one icon set, `shared/EditorIcons.hpp` (`DrawIcon`) |
+| What a row shows: name cut with an ellipsis, `(3)` and `(off)`, the type icon, the prefab mark, the dim and blue text, the S L R C A P letters, the problems marker, the eye, the padlock, the band on every other row, the accent bar | `HierKindIcon`, `HierPrefabBadge`, `HierComponentBadges`, `HierEye`, `HierLock`, `DrawObjectDiagMarker` | `okaypanels::HierRow` (plain values the host works out for the rows in view only) and `HierDrawIcon`, `HierDrawPrefabMark`, `HierDrawBadges`, `HierDrawEye`, `HierDrawLock`, `HierDrawDiag`, written once against a small pen each toolkit implements, so both draw the same shapes |
 | Clicks: select, Ctrl to add or remove, Shift for a range in listed order, a press on one of several selected rows decided on release, the arrow, the eye, the padlock, a double click | in the row loop | `HierarchyIntent` (`select`, `toggle`, `rangeTo`, `toggleActive`, `toggleLock`, `openId`); the range rule is `HierRange` |
 | Rename | a "Rename Object" box | **in the row** in both versions of the model body (double click, F2 or the menu): Enter or leaving the field keeps it, Escape gives up, an empty name is refused. The editor's own Dear ImGui body keeps its box |
 | Drag and drop: a row above, inside or below another (top 30%, middle, bottom 30%), several selected rows together, a row onto the empty space (to the top level), a file from the Project panel onto a row or the empty space | inline in the row loop | `HierDropZone`; the drop rules stay in `InspectorModel.cpp` and the editor's actions moved into `HierDropObjects`, `HierDropAssetOnRow`, `HierDropObjectsToRoot`, `HierDropAssetToRoot`, which both paths call |
@@ -3905,8 +3905,16 @@ Also in this round, asked by the owner: the Script Editor, Visual Script and Bro
 (`okay_win_version(... ICON ...)`, unverified until the Windows build); the Visual Script window's Add Block list is the Blocks tab
 of its right pane, which is roomier (feature map 14.1.12).
 
-**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU. `EndCapture` hands out its vertices before the
-end of the frame, so captured text drawn before a growth in the same frame is not rescaled (the next frame is right).
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU.
+
+**Captured text and a growing atlas (fixed 2026-11-29, `claude2/okayui-capture-atlas`).** `EndCapture` hands out its vertices before
+the end of the frame, so captured text drawn before a growth in the same frame used to keep the old atlas size for that one frame.
+Now `CapturedGeometry::textRuns` remembers each captured run of TrueType text (its face, its vertices and the atlas size it used);
+`EndCapture` rescales growth that happened inside the capture, and the new `OkayUI::RefreshCapturedText(g)` rescales growth that
+happened after it (a host calls it just before it draws the shapes and uploads the atlas; calling it twice changes nothing). Written
+from our own round 9 rescale (`fixFontRuns`). Test: `okayui_capture` "captured text follows a font atlas that grows" (growth inside
+and after the capture, each compared with the next frame's capture). No program uses capture on main today (the Dear ImGui hosts
+are gone), so there is nothing to try in a release; it keeps the API right for the next host.
 
 ## 41. Moving dock tabs: no empty area, no lit line left behind (owner's report on v2.904.0.361, 2026-11-29)
 
@@ -3930,3 +3938,68 @@ drawn docked window has a tab inside its leaf. The random-frames part runs the s
 **Unverified:** Windows (not built with MinGW or run there) and a real mouse in the running editor. A panel drawn again into a leaf
 with no room shows (room, tab and content) from the next frame: laying the dock out again halfway through a frame would leave the
 windows begun before it in their old places for that frame (`okayui_windows_fuzz` caught that overlap).
+
+## 42. Round 10: smooth edges, sharp text at every size, no wrong textures, the editor at 125% and 150% (2026-11-29)
+
+Owner, 2026-11-29: "Improve okay ui ... It still needs ton of work". Round 10 finished the sharpness work started on another branch
+(it had never been fully built), then audited the editor with a project open. Try it: `docs/try_it/okayui-round10.md`.
+
+**The sharpness work** (one commit, picked from `claude/dreamy-newton-5vql42`). Written from the coverage idea of anti-aliasing
+(a pixel takes the share of it a shape covers, approximated by a one-pixel linear ramp centred on the true edge), our own code:
+
+| Piece | Change | Test |
+|---|---|---|
+| Anti-aliased edges | circles, rings, rounded corners, slanted lines, triangles, polygons and strokes get a one-pixel ramp centred on their outline (`fillConvexAA`, `strokePathAA` in `OkayUI.cpp`); the area stays the shape's; whole-pixel rectangles and separators stay hard | `okayui_drawlist` `AntiAliasTests` (coverage = area at 100% and 150%, soft rim pixels, hard grid lines) |
+| Launcher icons follow the UI scale | the 15 px icon set is drawn through a pen that scales points and stroke widths together (`launcher/NavIcons.cpp`) | screenshot of the launcher at 100% and 150% |
+| Pictures smoothed | cover art, avatars and chat pictures are made with bilinear sampling and from a copy averaged to about the drawn size | none (launcher drawing code) |
+| Sharp text at every size | the launcher look draws every size from the font baked at that size (also its baked 16 and 20 px), with the stem darkening the engine's UI text has (thin strokes at 9 to 14 px are not washed out) | `okayui_fonts` sharp-text case (every glyph quad 1:1 and on the pixel grid) |
+| Readable hints | hints, placeholders and disabled labels reach 4.5:1 on the surfaces they sit on, moved toward the body text only that far | `okayui_design` `TestHintsReadable` |
+
+Three tests probed pixels that the soft edges now touch (a tick's edge reaching a check box's centre, the colour picker's marker
+ring, a hexagon's tip pixel); their probes moved clear of the edge. `okayui_render` counts two uploaded textures for the launcher
+look (the atlas and the face its text is baked in).
+
+**Found while checking the goldens, fixed in OkayUI:**
+
+| Problem | Cause | Change | Test |
+|---|---|---|---|
+| Garbled letters on a busy screen (the browser's product grid page: 5 of its 6 products missing, the 6th's text scrambled) | the span table (one entry per clip or texture change) held 1,024; past that, changes were dropped and later geometry was drawn with the last entry's texture and clip. Sharp text adds two changes per run of text, so busy screens reached it | 8,192 spans; the last 130 are kept for merging the overlay (popups, tooltips); if the table still runs out, what follows is dropped and counted in `DrawData::dropped` (and on stderr), never drawn with a wrong texture or clip (`g_spanLostAt`, `dropLostSpans`) | `okayui_drawlist` `SpanOverflowTests` (900 and 6,000 rectangles each followed by text: 4,656 and 65,856 indices drawn with a wrong texture before) |
+| Text not drawn at all after many sizes (zooming, web pages) | the table of font textures held 32 faces for the whole run, never cleared; a new size after that drew nothing | 1,024 faces (a face lives as long as its font; about 130 per font), searched newest first | `okayui_fonts` "sharp after many sizes" (0 glyphs drawn before) |
+
+**Golden pictures.** 145 changed. Each was compared with its picture on `main` (side by side, a difference image, a blurred
+difference that hides edge and text sharpness but shows any moved layout, a mean-colour difference, and a count of strongly
+changed pixels), and looked at: in all but one the change is softer round edges and slightly darker, evenly spaced text (the
+largest blurred difference 0.7%, mean colour within 0.35 of 255). `page_product_grid` now shows the whole page (the span fix).
+Pictures are outside the repository.
+
+**Audit: the editor with `examples/lighting` open (Linux, Xvfb 1280 x 800, OpenGL on Mesa's software rasteriser, `OKAY_UI_SHOT`,
+`OKAY_APPEARANCE_FILE` with `uiScale` 1.0, 1.25 and 1.5).**
+
+| Place | Problem | Where | Fixed |
+|---|---|---|---|
+| Status bar | cut at the window's bottom at every scale; its right half (small buttons) 3 px off the left half's line | the dock space left the bar's height but not the gap after an item (`editor/main.cpp`); `SmallButton` after `SameLine` was not centred on the item before it (`OkayUI.cpp`) | yes: the dock space leaves height + item spacing; a small button is centred on the item before it on its line, and text after it is centred on it. `okayui_windows` `TestStatusBarRow` (failed first: 6 px past the window, buttons 3 px off) |
+| Menu bar, top right | the dot, version, EDIT and FPS sat at the row's top, above the menu names | `DrawMenuAndToolbar` (not the menus) | yes: a frame-tall dot and `AlignTextToFramePadding`; checked by screenshot |
+| Console toolbar at 125% and 150% | Collapse and the "..." button ran past the panel's right edge | the search box never shrank below three frames, and the category list was a fixed 128 px (`editor/ConsolePanel.cpp`) | yes: `okay::edlayout::PlanSearchRow` (`editor/EditorLayoutMath.hpp`) gives the search box its own row when the tools need the width; the list grows with the text. `editor_layout` |
+| Hierarchy | the visibility and warning icons stay 100% size at 150%; the rows start 40 px in with no arrow to explain it | `shared/HierarchyPanelModel.hpp` icons, `editor/EditorWidgets.*` (another branch) | no (left to that branch) |
+| Inspector | "Show technical names" is cut to "Show technic..." at 150% with half the panel empty to its right | `editor/InspectorPanel.*` (other work) | no |
+| Console at 125% and 150% in the default layout | with the search box on its own row the 1280 x 800 window leaves no room for a log row (one before) | the default layout's bottom row height | no |
+| Dock tabs at 125% and 150% | titles cut ("Consol...", "Pr...") | the panels are narrow at that window size; the cutting is the intended one | no (as designed) |
+| Launcher at 150% | icons scale and are smooth; nothing cut on the Create page | | nothing to fix |
+
+**Code review fixes (PR #1434).** Each has a test that failed before the fix.
+
+| Finding | Change | Test |
+|---|---|---|
+| A cover or avatar replaced on disk stayed on every card that drew it small | covers and avatars are cached per drawn size (`path#512`, `url#64` ...), but dropping one removed only the plain key. `launcher/PictureCache.hpp`: `PictureCacheKey` builds the keys, `DropPicture` removes the plain key and every size copy in both render slots and frees each texture with its own slot's renderer; the Official card's cover drop and the profile save both use `DropPictureEverywhere` (`launcher/main.cpp`) | `launcher_draw_kit` (new) |
+| 1-px lines at whole coordinates were two rows at half strength | an axis-aligned line with a whole-pixel thickness is a rectangle with its edges rounded to the pixel grid (`line` in `OkayUI.cpp`); `AddLine({x0,10},{x1,10},col,1)` is the one row 10..11 at full strength again | `okayui_drawlist` `ReviewEdgeTests` |
+| Lighter seams in shapes built from triangles (the launcher's gold star) | chosen: one polygon with the ramp on its outline only. `fillPolyAA` fills given triangles plain and rings the outline once; `AddConcavePolyFilled` clips ears and fills them as one outline. The five stars that were fans of triangles (`launcher/NavIcons.cpp` twice, `launcher/ChatText.cpp`, the editor's preset icon in `editor/main.cpp`) are one `AddConcavePolyFilled` each. A stand-alone `AddTriangleFilled` keeps its soft edges | `okayui_drawlist` `ReviewEdgeTests` (a star: no inner pixel lighter than the fill, area kept, soft rim) |
+| The lost-span marker pointed at the wrong geometry after channels moved it | a channel saves where the span table ran out relative to the split (`Chan::lostRel`), `cutBack` clears a marker that went with the cut, and laying the run down sets it again at its new place | `okayui_drawlist` `SpanOverflowChannelTests` (a split while the table is nearly full: channel 0's rectangles all drawn, nothing with a wrong texture) |
+| A small button after a plain text on a window's first row stuck out above the window | centring never moves it above its row's top (`SmallButton`) | `okayui_windows` `TestSmallButtonFirstRow`; `TestStatusBarRow` still passes |
+| Thick small translucent rings had a dark spot | a ring with `th >= radius - 0.5` is drawn as a filled circle (its stroke's inner ramp passed the centre and blended twice) | `okayui_drawlist` `ReviewEdgeTests` (`AddCircle(c, 4, alpha 128, 0, 3.75)`: no pixel past one blend) |
+| An explicit segment count of 8 or more was raised to a smooth circle | only an automatic count (`segments < 3`) is raised (`smoothSegments`); OkayUI's own widget circles keep the raise | `okayui_drawlist` `ReviewEdgeTests` (an 8-segment circle has an octagon's area, filled and as a ring) |
+| A 400-px Console at 150% still ran past its edge | `PlanSearchRow` now also plans the row under the search box: the level pills and Collapse go into the "..." menu from the right when they do not fit (as `PlanToolbar` does; it is used for it); the menu lists them as check items | `editor_layout` (400 px at 150%: the error pill and Collapse move, the row fits) |
+| Icon outlines past 16 points were cut silently | `IconPen` (moved to `launcher/IconPen.hpp`) maps an outline of any length into a growing buffer | `launcher_draw_kit` (6, 16, 17 and 40 points through the pen draw what they draw directly) |
+
+**Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, a real display at 125% or 150% (the scale was
+set through the appearance file). Not run: the launcher's other pages after this round, the `launcher_*` and other `editor_*` tests
+besides `editor_layout`.

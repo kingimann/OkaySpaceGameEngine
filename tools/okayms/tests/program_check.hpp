@@ -5,6 +5,7 @@
 #pragma once
 
 #include "check.hpp"
+#include "okayms/archive.hpp"
 #include "okayms/coff.hpp"
 #include "okayms/compile.hpp"
 #include "okayms/file_io.hpp"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <sys/wait.h>
 #include <vector>
@@ -26,8 +28,20 @@ inline int run_shell(const std::string& cmd) {
 }
 
 // TMPDIR is left out: Wine 9 crashed at start in a sandbox with it set ("free(): invalid pointer", 2026-11-23).
+// A run that does not exit 0 and wrote to stderr prints that text (Wine's own messages included): Wine itself exits 1 when
+// it cannot start a program ("Application could not be started", a missing or half-written file), which is also what
+// CK(1) returns. Round 46 saw one unexplained exit 1 in about 11,000 runs of one program; the next one shows which.
+// Only a report: the exit code is returned and checked as before.
 inline int wine_exit(const std::string& exe) {
-    return run_shell("env -u TMPDIR WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 60 wine " + exe + " >/dev/null 2>&1");
+    const std::string err = exe + ".stderr";
+    const int code = run_shell("env -u TMPDIR WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 60 wine " + exe + " >/dev/null 2>" + err);
+    if (code != 0) {
+        std::ifstream in(err.c_str(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!text.empty()) std::fprintf(stderr, "  %s exited %d; its stderr: %s\n", exe.c_str(), code, text.substr(0, 2000).c_str());
+    }
+    std::remove(err.c_str());
+    return code;
 }
 
 inline bool write_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
@@ -59,6 +73,46 @@ struct ProgramRun {
     bool okay_only = false;
 };
 
+// Reads an archive (a .lib written by okay-lib).
+inline bool load_archive(const std::string& path, okayms::Archive* out) {
+    std::ifstream in(path.c_str(), std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto a = okayms::read_archive(bytes.data(), bytes.size());
+    if (!a.ok()) return false;
+    *out = a.value;
+    return true;
+}
+// Builds `program` (with stdinc/) at /O0, /O1 and /O2, links it with only `libs` (no import list is given to the
+// linker: the imports come from the libraries), runs it under Wine as <exe_stem><level>.exe and wants exit 0
+// (Round 28's import-library test; Round 41's COM import libraries).
+inline void run_with_libraries(Tally& tally, const std::string& program, const std::vector<okayms::Archive>& libs,
+                               const std::string& exe_stem) {
+    for (int level = 0; level <= 2; ++level) {
+        okayms::CompileInput in;
+        in.source = program;
+        in.opt_level = level;
+        in.optimize = level > 0;
+        in.include_paths.push_back("stdinc");
+        const auto compiled = okayms::compile_c(in);
+        CHECK(tally, compiled.ok());
+        if (!compiled.ok()) {
+            std::fprintf(stderr, "  /O%d: %s\n", level, compiled.error.c_str());
+            continue;
+        }
+        okayms::LinkOptions options;
+        const auto linked = okayms::link_with_libraries({compiled.value.object}, libs, options);
+        CHECK(tally, linked.ok());
+        if (!linked.ok()) {
+            std::fprintf(stderr, "  %s\n", linked.error.c_str());
+            continue;
+        }
+        const std::string exe = exe_stem + std::to_string(level) + ".exe";
+        CHECK(tally, write_bytes(exe, linked.value));
+        const int code = wine_exit(exe);
+        CHECK(tally, code == 0);
+        if (code != 0) std::fprintf(stderr, "  /O%d: exit %d\n", level, code);
+    }
+}
 // Compiles one file of okay-ms's own C runtime (tools/okayms/runtime, read from the folder the tests run in).
 inline bool compile_runtime_file(const std::string& name, okayms::ObjectFile* out) {
     std::string error;

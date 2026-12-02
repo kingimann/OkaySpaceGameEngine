@@ -9,7 +9,7 @@
 #include "VersionsManager.hpp"
 #include "AppRestart.hpp"
 #include "TestBuild.hpp"   // DisplayVersion: "v2.903.8.115 (test build)"
-#include "UpdateReport.hpp"   // PlanItems: the update's files for the "what changes" and progress views
+#include "LongPathForm.hpp"   // SysPath: install folders over 260 characters on Windows (stage 8)
 
 #include <cctype>
 #include <cstdint>
@@ -66,17 +66,17 @@ inline Outcome Stage(const std::string& name, const std::string& url, const fs::
     fs::path tmp = dest; tmp += ".new";
     std::error_code ec;
     if (const std::string why = RequireChecksum(name, check); !why.empty()) { o.reason = why; return o; }
-    fs::remove(tmp, ec);
+    fs::remove(okaylongpath::SysPath(tmp), ec);
     std::string err;
-    if (!fetch(url, tmp, err)) {
-        fs::remove(tmp, ec);
+    if (!fetch(url, okaylongpath::SysPath(tmp), err)) {   // the fetch writes it: the long form on Windows (LongPathForm.hpp)
+        fs::remove(okaylongpath::SysPath(tmp), ec);
         o.reason = "Could not download " + name + (err.empty() ? std::string() : " (" + err + ")") +
                    ". Nothing was installed and your current version is unchanged.";
         return o;
     }
     const std::string why = okayversions::VerifyFile(tmp, check->size, check->sha256);
     if (!why.empty()) {
-        fs::remove(tmp, ec);
+        fs::remove(okaylongpath::SysPath(tmp), ec);
         o.reason = "The downloaded " + name + " is not the published file (" + why +
                    "). Nothing was installed and your current version is unchanged.";
         return o;
@@ -93,7 +93,7 @@ inline Outcome Commit(const std::string& name, const fs::path& dest, std::uint64
     const okay::restart::SwapResult sw = okay::restart::SwapFile(dest, tmp, old, minBytes, keepBackup);
     std::error_code ec;
     if (!sw.ok) {
-        fs::remove(tmp, ec);
+        fs::remove(okaylongpath::SysPath(tmp), ec);
         o.reason = "Could not replace " + name + ": " + sw.error + ". The previous file was kept.";
         return o;
     }
@@ -117,80 +117,9 @@ inline Outcome StageFromUrls(const std::string& name, const std::vector<std::str
     return last;
 }
 
-// ---- one listed file, by name (the editor's player fetch, its own update, and the export runtimes) ------------------------------------
-// Any file a version's entry in versions.json names, not only the launcher's release assets: the Linux game server (okay-server-linux-x64)
-// is listed there by scripts/publish-supabase.sh so the editor's server export can check it (editor/BuildGame.cpp, 2026-11-29: it used to
-// check the size only).
-
-/// A file the version list names, with its published size, SHA-256 and download addresses. `reason` is "" when it can be downloaded and checked.
-struct ListedFile {
-    std::string version;                 ///< the version whose copy it is
-    okayversions::FileInfo check;
-    std::vector<std::string> urls;
-    std::string reason;
-};
-
-/// Find `asset` for `version`: that version when the list has it, else the newest release. `orNewest`: when that version's entry does not
-/// list the file with a SHA-256, use the newest release's copy instead (the export runtimes; the editor's own files never do this).
-inline ListedFile FindListedFile(const okayversions::Index& index, const std::string& version, const std::string& bucketBase,
-                                 const std::string& asset, bool orNewest) {
-    ListedFile out;
-    std::string v = okayver::NormalizeVersion(version);
-    if (v.empty() || !index.Find(v)) v = index.ok ? index.latest : std::string();
-    const okayversions::Entry* entry = index.ok && !v.empty() ? index.Find(v) : nullptr;
-    if (const std::string why = IndexProblem(index, entry, v.empty() ? version : v); !why.empty()) { out.reason = why; return out; }
-    auto listed = [&](const okayversions::Entry* e) -> const okayversions::FileInfo* {
-        const auto it = e->files.find(asset);
-        return it == e->files.end() ? nullptr : &it->second;
-    };
-    const okayversions::FileInfo* info = listed(entry);
-    if (!RequireChecksum(asset, info).empty() && orNewest && v != index.latest) {
-        if (const okayversions::Entry* newest = index.Find(index.latest)) {
-            const okayversions::FileInfo* ni = listed(newest);
-            if (RequireChecksum(asset, ni).empty()) { entry = newest; info = ni; v = index.latest; }
-        }
-    }
-    if (const std::string why = RequireChecksum(asset, info); !why.empty()) { out.reason = why; return out; }
-    if (!okayversions::IsSafeFileName(asset)) { out.reason = asset + " is not a file name that may be downloaded."; return out; }
-    out.version = v;
-    out.check = *info;
-    std::string base = bucketBase;
-    if (!base.empty() && base.back() != '/') base += '/';
-    const std::string url = base.empty() ? std::string() : base + okayversions::ExpandTemplate(index.bucketPath, v, asset);
-    if (entry->inBucket && okayversions::IsAcceptableUrl(url)) out.urls.push_back(url);
-    if (out.urls.empty())
-        out.reason = "v" + v + " is not on the OkaySpace download server, so " + asset + " can't be downloaded.";
-    return out;
-}
-
-/// Put the listed file at `dest`, checked against its size and SHA-256. A file already at `dest` is checked again and kept only when it
-/// matches (`*reused` = true, nothing downloaded). Otherwise it is downloaded to `dest`.new, checked, and moved over `dest`. On any failure
-/// nothing unchecked is left: the bad download AND the old file at `dest` are deleted, and the reason says why in plain words.
-inline Outcome FetchListedTo(const ListedFile& lf, const std::string& name, const fs::path& dest, const FetchFn& fetch, bool* reused = nullptr) {
-    if (reused) *reused = false;
-    Outcome o;
-    if (!lf.reason.empty()) { o.reason = lf.reason; return o; }
-    std::error_code ec;
-    if (fs::is_regular_file(dest, ec) && okayversions::VerifyFile(dest, lf.check.size, lf.check.sha256).empty()) {
-        if (reused) *reused = true;
-        o.ok = true;
-        return o;
-    }
-    o = StageFromUrls(name, lf.urls, dest, &lf.check, fetch);
-    fs::remove(dest, ec);                // what was there (if anything) is not the published file
-    if (!o.ok) return o;
-    fs::path tmp = dest; tmp += ".new";
-    fs::rename(tmp, dest, ec);
-    if (ec) {
-        std::error_code rc; fs::remove(tmp, rc);
-        o.ok = false;
-        o.reason = "Could not put " + name + " in place (" + ec.message() + ").";
-    }
-    return o;
-}
-
 // ---- the tool programs (owner, 2026-11-28: "Browser is not installed") ----------------------------------------------------------
-// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe and OkaySpaceVisualScript.exe (okayversions::kToolAssets) ship in Tools/ beside the editor.
+// OkaySpaceBrowser.exe, OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkayConsole.exe and okay.exe (okayversions::kToolAssets) ship in Tools/
+// beside the editor.
 // An update installs each one the version list has with a valid SHA-256, by the same Stage / CommitAll rules as the player. A list from
 // before they were published (or a tool without a usable checksum) is no error: that tool is simply not installed. A repair (same version)
 // downloads only the tools that are missing.
@@ -212,34 +141,66 @@ inline std::vector<ToolDownload> PlanTools(const okayversions::Entry* entry, con
         if (it == entry->files.end() || !RequireChecksum(name, &it->second).empty()) continue;   // not published with this version
         fs::path found;
         for (const fs::path& d : {launcherDir / okayver::ToolsDirName(), launcherDir})
-            if (fs::is_regular_file(d / name, ec)) { found = d / name; break; }
+            if (fs::is_regular_file(okaylongpath::SysPath(d / name), ec)) { found = d / name; break; }
         if (repair && !found.empty()) continue;
         out.push_back({name, found.empty() ? launcherDir / okayver::ToolsDirName() / name : found, &it->second});
     }
     return out;
 }
 
-/// The files an update to `entry` replaces, in the order they are downloaded (editor, player, tool programs, launcher), each with its published
-/// size and whether the file on disk now differs from the published one (VerifyFile: a missing or other file counts as changed). Nothing is
-/// downloaded or written. `launcher` empty = the launcher is not part of this update. A file the version list has no usable checksum for is left
-/// out (the update refuses it later with its own reason).
-inline std::vector<okay::updateview::Item> PlanItems(const okayversions::Entry* entry, const fs::path& editor, const fs::path& player,
-                                                     const std::vector<ToolDownload>& tools, const fs::path& launcher) {
-    std::vector<okay::updateview::Item> out;
-    if (!entry) return out;
-    auto add = [&](const std::string& name, const fs::path& onDisk) {
-        const auto it = entry->files.find(name);
-        if (it == entry->files.end() || !RequireChecksum(name, &it->second).empty()) return;
-        okay::updateview::Item item;
-        item.file = name; item.size = (long long)it->second.size;
-        item.changed = onDisk.empty() || !okayversions::VerifyFile(onDisk, it->second.size, it->second.sha256).empty();
-        out.push_back(item);
-    };
-    add("OkayEngine.exe", editor);
-    add("OkaySpacePlayer.exe", player);
-    for (const ToolDownload& t : tools) add(t.name, t.dest);
-    if (!launcher.empty()) add("OkaySpace.exe", launcher);
+/// The plain name of a tool program for messages ("OkayConsole.exe" -> "OkayConsole", "OkaySpaceBrowser.exe" -> "the Browser").
+inline std::string ToolLabel(const std::string& name) {
+    if (name == okayversions::IndexName(okayversions::Asset::Browser)) return "the Browser";
+    if (name == okayversions::IndexName(okayversions::Asset::ScriptEditor)) return "the Script Editor";
+    if (name == okayversions::IndexName(okayversions::Asset::VisualScript)) return "Visual Script";
+    if (name == okayversions::IndexName(okayversions::Asset::Console)) return "OkayConsole";
+    if (name == okayversions::IndexName(okayversions::Asset::CommandLine)) return "the okay command line";
+    return name;
+}
+
+/// The tool programs (kToolAssets) that are not in the install at `launcherDir`: neither in Tools/ nor beside the launcher.
+inline std::vector<std::string> MissingTools(const fs::path& launcherDir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (okayversions::Asset a : okayversions::kToolAssets) {
+        const std::string name = okayversions::IndexName(a);
+        if (!fs::is_regular_file(launcherDir / okayver::ToolsDirName() / name, ec) && !fs::is_regular_file(launcherDir / name, ec)) out.push_back(name);
+    }
     return out;
+}
+
+/// The missing tool programs that `entry` (the installed version's entry in its list) does not publish with a usable checksum: a repair
+/// cannot get them, only a newer version can (a version made before OkayConsole shipped, for example). No entry: every missing tool.
+inline std::vector<std::string> ToolsNotInVersion(const okayversions::Entry* entry, const fs::path& launcherDir) {
+    std::vector<std::string> out;
+    for (const std::string& name : MissingTools(launcherDir)) {
+        const okayversions::FileInfo* f = nullptr;
+        if (entry) { const auto it = entry->files.find(name); if (it != entry->files.end()) f = &it->second; }
+        if (!RequireChecksum(name, f).empty()) out.push_back(name);
+    }
+    return out;
+}
+
+/// "OkayConsole", "the Browser and OkayConsole", "the Browser, Visual Script and OkayConsole".
+inline std::string ToolList(const std::vector<std::string>& names) {
+    std::string s;
+    for (std::size_t i = 0; i < names.size(); ++i) s += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + ToolLabel(names[i]);
+    return s;
+}
+
+/// The Versions page's note for tool programs missing from this install ("" when none is), with what fixes it.
+inline std::string MissingToolsSentence(const std::string& installed, const std::vector<std::string>& missing) {
+    if (missing.empty()) return {};
+    const char* it = missing.size() == 1 ? "it" : "them";
+    return "Not in this install: " + ToolList(missing) + ". Repair downloads " + it + " if " + okay::testbuild::DisplayVersion(installed) +
+           " includes " + it + "; a version made before " + it + " doesn't, so then update to a newer test build.";
+}
+
+/// What a repair says about the missing tools this version does not have ("" when none): only a newer version brings them.
+inline std::string NotInVersionSentence(const std::string& installed, const std::vector<std::string>& notIn) {
+    if (notIn.empty()) return {};
+    return okay::testbuild::DisplayVersion(installed) + " doesn't include " + ToolList(notIn) + ": update to a newer test build to get " +
+           (notIn.size() == 1 ? "it" : "them") + ".";
 }
 
 /// One file of a multi-file update.
@@ -264,11 +225,11 @@ inline Outcome CommitAll(const std::vector<CommitItem>& items, std::uint64_t min
         for (auto r = done.rbegin(); r != done.rend(); ++r) {
             fs::path old = (*r)->dest; old += ".old";
             std::error_code e2;
-            if (fs::exists(old, e2)) {
-                fs::rename(old, (*r)->dest, e2);   // (replaces the new file: a rename over an existing file is atomic on every OS we ship)
+            if (fs::exists(okaylongpath::SysPath(old), e2)) {
+                fs::rename(okaylongpath::SysPath(old), okaylongpath::SysPath((*r)->dest), e2);   // (replaces the new file: a rename over an existing file is atomic on every OS we ship)
                 if (e2) restoreNote += " " + (*r)->name + " could not be put back (" + e2.message() + "); the previous one is " + old.filename().string() + ".";
             } else {
-                fs::remove((*r)->dest, e2);
+                fs::remove(okaylongpath::SysPath((*r)->dest), e2);
             }
         }
         for (const CommitItem& any : items) Discard(any.dest);
@@ -279,7 +240,7 @@ inline Outcome CommitAll(const std::vector<CommitItem>& items, std::uint64_t min
     for (const CommitItem* d : done) {
         if (d->keepBackup) continue;
         fs::path old = d->dest; old += ".old";
-        fs::remove(old, ec);
+        fs::remove(okaylongpath::SysPath(old), ec);
     }
     o.ok = true;
     return o;
@@ -289,7 +250,7 @@ inline Outcome CommitAll(const std::vector<CommitItem>& items, std::uint64_t min
 inline void Discard(const fs::path& dest) {
     fs::path tmp = dest; tmp += ".new";
     std::error_code ec;
-    fs::remove(tmp, ec);
+    fs::remove(okaylongpath::SysPath(tmp), ec);
 }
 
 // ---- which version a program really is -------------------------------------------------------------------------------------
@@ -334,7 +295,7 @@ inline std::string ProgramVersionInBytes(std::string_view bytes, std::uint64_t b
 /// The ProductVersion of the program at `exe` ("" = no file, no version resource). Reads the file in 4 MiB pieces (overlapping, so a block
 /// across two pieces is still seen).
 inline std::string ProgramVersion(const fs::path& exe) {
-    std::ifstream in(exe, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(exe), std::ios::binary);
     if (!in) return {};
     constexpr std::size_t kPiece = 4u << 20, kOverlap = 512;          // kPiece - kOverlap is a multiple of 4: offsets stay aligned
     std::string buf(kPiece, '\0'), found;

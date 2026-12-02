@@ -1,14 +1,14 @@
-# 2. Rendering & world
+# 2. Rendering & world (OkayRender, OkayWorld)
 
 What you see in a scene beyond the backends themselves: materials and meshes, lights and shadows, sky, fog, weather, post-processing, terrain and water, particles, lines and splines, sprites, text and fonts, cameras and culling.
 Covers `engine/include/okay/Render` (everything except the backend classes, which are area 38), `Graphics`, `Environment`, and about 20 headers in `Components/` (Camera, Light, MeshRenderer, Terrain, ParticleSystem, Spline and friends).
 Mostly on main and tested. Nothing is open: #574 added the optimization tools (LOD, occlusion, batching, streaming) and GPU and render stats as engine-side library code that no renderer calls yet (areas 23 and 27), and #575 made all four renderers skip children of an inactive parent; the old shader and material editor plan is area 26.
 
-## 2. Rendering & world
+## 2. Rendering & world (OkayRender, OkayWorld)
 
 ### 2.1 Renderers
 - **System:** Renderer - Picks the drawing backend (OpenGL, Direct3D, software) and gets each finished frame onto the screen.
-  Home: `engine/include/okay/Render/`, `engine/src/Render/`. Entry: `engine/include/okay/Render/Renderer.hpp`. Also called: renderer interface, rendering, backend selection, present.
+  Home: `engine/include/okay/Render/`, `engine/src/Render/`. Entry: `engine/include/okay/Render/Renderer.hpp`. Also called: OkayRender, renderer interface, rendering, backend selection, present.
 - **What:** The common face of rendering: the small `IRenderer` interface, the colour type, the console renderer, and the map of which backend draws a frame. The backends themselves (OpenGL, Direct3D 11 and 12, software, web) now live in area 38 so each can be targeted.
 - **Parts:**
   - 2.1.1 Renderer interface - `Render/Renderer` - `IRenderer` (BeginFrame, EndFrame, SetCamera, DrawQuad, GetViewport) and `Viewport`; only `ConsoleRenderer` implements it and `SpriteRenderer::OnRender` is the only caller of `DrawQuad`
@@ -125,7 +125,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
 
 ### 2.6 Terrain and water
 - **System:** Terrain and Water - Landscapes you can sculpt, paint and dig, plants and decals on them, and animated water.
-  Home: `engine/include/okay/Components/Terrain.hpp`, `engine/include/okay/Components/Water.hpp`. Entry: `engine/include/okay/Components/Terrain.hpp`. Also called: Terrain, VoxelTerrain, Water, foliage, vegetation.
+  Home: `engine/include/okay/Components/Terrain.hpp`, `engine/include/okay/Components/Water.hpp`. Entry: `engine/include/okay/Components/Terrain.hpp`. Also called: OkayWorld, Terrain, VoxelTerrain, Water, foliage, vegetation.
 - **What:** World-building components: sculptable heightmap terrain, cave-capable voxel terrain, runtime digging, animated water with buoyancy, world streaming by cells, and 2D tilemaps.
 - **Parts:**
   - 2.6.1 Heightmap terrain - `Components/Terrain` - square height grid, brushes (raise, smooth, flatten, noise, erode), generators, hydraulic and thermal erosion, terrace, heightmap PNG import and export; builds the sibling MeshRenderer's mesh
@@ -167,7 +167,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
 - **Docs:** `docs/rendering/particles.md`, `docs/engine/splines.md` (lines and trails), `docs/rendering/rendering.md` (weather)
 - **Tests:** `particles_fx`, `particles_serialize`, `particles_tilemap`, `world_edges`
 - **Status:** Works - read the `ParticleSystem.hpp` fields and `LineRenderer.hpp` header; tests cover gradients, curves, presets and scene round trips; `world_edges` covers Max Particles changed while it runs (the pool now follows it; before, it kept the size it had at the start), a burst far larger than the pool (one walk over the pool, was 26 s for 100 million), an infinite or enormous emission rate (filled the pool once and returns; an infinite rate used to hang the frame) and a NaN lifetime or size (such particles used to live forever)
-- **Open:** particles are CPU billboards drawn by the host, not GPU particles; lines and trails are unlit and cast no shadows; one Line and one Trail renderer per object; an object with two Particle Systems (a scene file or a script can make one; Add Component allows one) saves and simulates both, but the editor and the player draw only the first (`GetComponent` in the four draw loops of `editor/main.cpp` and `player/main.cpp`); particles do not collide with meshes, colliders or water
+- **Open:** particles are CPU billboards drawn by the host, not GPU particles; lines and trails are unlit and cast no shadows; one Line and one Trail renderer per object; an object with two Particle Systems (a scene file or a script can make one; Add Component allows one) saves and simulates both, but the editor and the player draw only the first (`GetComponent` in the four draw loops of `editor/main.cpp` and `player/PlayerRun.cpp`); particles do not collide with meshes, colliders or water
 - **Related:** 2.4, 2.11, 38.10, 11.7
 - **Words:** particles, ParticleSystem, emitter, burst, gradient, trail, TrailRenderer, LineRenderer, laser, rope, ribbon, fire, smoke, sparks, explosion, rain, lines, trails
 - **Seen as:** particles show through walls in the editor; a trail looks flat or jagged; an explosion preset is too slow; too many particles tank the frame rate

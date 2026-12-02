@@ -4,9 +4,9 @@
 #include "EditorCommon.hpp"
 #include "BuildGame.hpp"
 #include "MainShared.hpp"            // g_project, g_xboxExport* (main.cpp)
-#include "Updater.hpp"               // updater::SelfPath / FetchVerified / FetchVerifiedInto (checked by SHA-256)
+#include "Updater.hpp"               // updater::SelfPath / Download / RawUrl / FetchVerified
 #include "AnimatorPreview.hpp"       // apreview::Stop: a build ships the edited scene, not the running one
-#include "AntiCheatIntegrity.hpp"    // Data/manifest.json (opt-in anti-cheat)
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"    // Data/manifest.json (opt-in anti-cheat)
 #include "BuildSettingsModel.hpp"    // bsm::ExtraFrom, the pre / post build commands, the exclude list
 #include "GameContent.hpp"           // shared/: Live Updates, the content.okayconfig format
 #include "ConsolePanel.hpp"          // ConsoleLog
@@ -15,12 +15,19 @@
 #include "okay/Core/BuildPipeline.hpp"
 #include "WebRun.hpp"                // the web game folder's sizes (Build Settings > Web)
 #include "okay/Input/InputRuntime.hpp"   // kProjectAssetRef: the project's input asset ships with the game
+#include "okay/Input/PadRemap.hpp"       // padremap::kProjectRef: so does its controller remapping profile
 #if defined(OKAY_XBOX_UWP_EXPORT)               // EXPERIMENTAL Xbox One Developer Mode (UWP) export: platform/xbox_uwp, docs/platform/xbox_uwp.md
 #include "XboxExport.hpp"
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
+
 #endif
 
 namespace oked {
+
+// The Mobile settings' run-time lines for game.okayconfig (okay/Platform/MobileSettings.hpp; the player reads them back with
+// okay::mobile::ApplySettingLine). Only the run-time lines that differ from the defaults (no ids, versions or keystore path), so a project that never set them builds the
+// same config as before. One small function so the Android build's own changes to this file stay apart from it.
+static std::string MobileConfigLines() { return okay::mobile::WriteRuntimeSettings(g_project.mobile); }
 
 // ---- Build Game: export the current scene as a standalone runnable game ----
 // A shipped game is just <Game>.exe (a copy of the player runtime) + a
@@ -324,6 +331,8 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
     ws.projectDir = ed.projectDir();
     // The project's input asset ships even when no scene names it: the game loads it at start-up (InputRuntime::UseProjectAsset).
     if (!ed.projectDir().empty() && !bp::ResolveAssetFile(okay::InputRuntime::kProjectAssetRef, "", ws).empty()) roots.push_back({okay::InputRuntime::kProjectAssetRef, ""});
+    // So does its controller remapping profile (okay/Input/PadRemap.hpp), which the player reads from the same folder.
+    if (!ed.projectDir().empty() && !bp::ResolveAssetFile(okay::padremap::kProjectRef, "", ws).empty()) roots.push_back({okay::padremap::kProjectRef, ""});
     for (const SceneEntry& se : built) if (!se.src.empty()) ws.searchDirs.push_back(se.src.parent_path().string());
     bp::WalkResult walk = bp::WalkAssets(roots, ws);
     std::vector<std::string> shippedSources;
@@ -451,6 +460,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         cf << "boot_bar=" << (opt.bootBar ? 1 : 0) << "\n";
         cf << "startup=game.okayscene\n";
         cf << okay::buildpipe::WriteExtraConfig(opt.extra);   // nothing at the defaults, so old projects build the same config
+        cf << MobileConfigLines();                            // Project Settings > Mobile (nothing at the defaults)
         for (const std::string& s : sceneFiles) cf << "scene=" << s << "\n";
         if (opt.antiCheat) cf << "anticheat=" << okayac::ModeName((okayac::Mode)opt.antiCheat) << "\n";
         settingsText = cf.str();
@@ -568,7 +578,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
     }
 
     // Data/manifest.json: every shipped file's SHA-256, signed when a key is set up
-    // (shared/AntiCheatIntegrity.hpp). Only written (and only needed) when anti-cheat is on.
+    // (engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp). Only written (and only needed) when anti-cheat is on.
     okayac::BuildManifestResult integrity;
     if (opt.antiCheat) {
         integrity = okayac::WriteBuildManifest(root, gameName, opt.version, okayac::LoadSigningKey(), (okayac::Mode)opt.antiCheat);   // the mode is signed too
@@ -750,7 +760,7 @@ Options OptionsFromSettings(const BuildSettings& g, const ProjectSettings& pr) {
 // ready-to-build project for a non-desktop target. The editor can't run Emscripten
 // (web) or the Android NDK itself, so it lays down everything those toolchains need
 // and a build script / README with the exact commands. `target`: 1 = Web (WASM +
-// WebGL via Emscripten), 2 = Android (data only: there is no Android player).
+// WebGL via Emscripten), 2 = Android (the data in assets/; the editor then packs the APK with platform/android).
 std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
                               const std::string& gameName, const Options& opt, int target) {
     const std::string outDir = okayproj::layout::ResolveInProject(ed.projectDir(), outDirAsTyped);   // relative: inside the project
@@ -769,7 +779,8 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         return "Failed to write game.okayscene.";
     { std::ofstream cf((data / "game.okayconfig").string());
       cf << "title=" << gameName << "\ncompany=" << opt.company << "\nversion=" << opt.version
-         << "\nwidth=" << opt.width << "\nheight=" << opt.height << "\nstartup=game.okayscene\n"; }
+         << "\nwidth=" << opt.width << "\nheight=" << opt.height << "\nstartup=game.okayscene\n";
+      if (target == 2) cf << MobileConfigLines(); }   // Android: Project Settings > Mobile for the player (orientations, safe area, power, permission texts)
 
     int copied = 0, missing = 0;
     std::set<std::string> seen;
@@ -832,18 +843,9 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         return msg;
     }
 
-    // target == 2: ---- Android (data only) ----
-    std::ofstream rd((dir / "README.txt").string());
-    rd << "OkaySpace - Android export of '" << gameName << "'\n"
-          "==============================================\n\n"
-          "assets/   your scene + assets, ready to drop into an Android app's\n"
-          "          app/src/main/assets/ folder.\n\n"
-          "There is no Android player yet: the OkaySpace player runs on our own platform\n"
-          "layer (okay::platform), which has Windows and Linux backends but no Android one.\n"
-          "This folder is the game's data, ready for when it does.\n\n"
-          "Config: identifier " << opt.bundleId << ", version " << opt.version << ".\n";
-    return "Exported Android data + guide to " + dir.string() + " (" + std::to_string(copied) +
-           " asset(s)). See README.txt: there is no Android player yet.";
+    // target == 2: ---- Android: the data here; main.cpp then starts the APK build (editor/AndroidBuild.cpp, platform/android) ----
+    return "Exported the game's data for Android to " + (dir / "assets").string() + " (" + std::to_string(copied) + " asset(s)" +
+           (missing ? ", " + std::to_string(missing) + " missing" : std::string()) + "). Building the APK: see Build Settings > Android.";
 }
 // ---- Dedicated server export ---------------------------------------------------
 // A ready-to-run server folder: the game's data + the player runtime for the
@@ -911,19 +913,22 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
         fs::remove(hostExe, ec);
         for (const char* lib : {"SDL2.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libSDL2-2.0.so.0"})
             fs::remove(dir / lib, ec);   // (also what an export made before 2026-11-27 left: SDL2.dll is no longer used)
-        // From the releases bucket (never GitHub), checked by size AND SHA-256 against the release server's checksum list before it is
-        // used: this editor's version, else the newest release. A wrong or tampered file is deleted, never shipped (until 2026-11-29 the
-        // size was the only check). A runtime left from an earlier export is checked the same way and kept only if it matches.
-        std::string why;
+        auto fetch = [&](const char* asset, const fs::path& dest, std::size_t minBytes) {
+            const std::string url = updater::RawUrl("latest", asset);   // the newest release in the releases bucket (never GitHub)
+            if (url.empty() || !updater::Download(url, dest.string())) return false;
+            std::error_code fe;
+            if (!fs::exists(dest, fe) || fs::file_size(dest, fe) < minBytes) { fs::remove(dest, fe); return false; }
+            return true;
+        };
         if (linuxTarget) {
-            if (!updater::FetchVerifiedInto(OKAY_ENGINE_VERSION, "okay-server-linux-x64", bin, why))
-                return "Built the game data to " + dir.string() + ", but the Linux server program (okay-server-linux-x64) was not added: " + why +
-                       " Check your connection and try again, or export a Windows server.";
-            fetched = "the Linux server program";
+            if (!fetch("okay-server-linux-x64", bin, 100000))
+                return "Built the game data to " + dir.string() + ", but couldn't download the Linux server runtime "
+                       "(okay-server-linux-x64 from the latest release). Check your connection, or export a Windows server.";
+            fetched = "the Linux server runtime";
         } else {
-            if (!updater::FetchVerifiedInto(OKAY_ENGINE_VERSION, "OkaySpacePlayer.exe", bin, why))
-                return "Built the game data to " + dir.string() + ", but the Windows game program (OkaySpacePlayer.exe) was not added: " + why;
-            fetched = "the Windows game program";
+            if (!fetch("OkaySpacePlayer.exe", bin, 100000))
+                return "Built the game data to " + dir.string() + ", but couldn't download the Windows runtime.";
+            fetched = "the Windows runtime";
         }
     }
 #if !defined(_WIN32)
@@ -1128,7 +1133,7 @@ std::string BuildServer(EditorState& ed, const std::string& outDirAsTyped, const
     msg += linuxTarget ? "Put it online with deploy.bat user@your-server (or ./deploy.sh), or docker compose up. "
                        : "Run start-server.bat. ";
     msg += "Settings are in server.cfg; README.txt has the steps.";
-    if (!fetched.empty()) msg += "  (" + fetched + " is the published copy from the release server, checked against its SHA-256)";
+    if (!fetched.empty()) msg += "  (" + fetched + " was downloaded from the latest release)";
     if (so.advertise && so.publicAddr.empty()) msg += "  NOTE: set public_addr in server.cfg so the listing points players at the right address.";
     return msg;
 }

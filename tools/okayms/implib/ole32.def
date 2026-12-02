@@ -1,0 +1,12 @@
+; Import library source for okay-lib (Round 41): the ole32.dll functions okay-ms's own COM headers declare
+; (stdinc/okay_win32/com.h, stdinc/propidl.h). Names from Microsoft's public reference pages for each function.
+; Make it with: okay-lib /DEF:ole32.def /OUT:ole32.lib
+LIBRARY ole32.dll
+EXPORTS
+    CoCreateInstance
+    CoInitialize
+    CoInitializeEx
+    CoTaskMemAlloc
+    CoTaskMemFree
+    CoUninitialize
+    PropVariantClear

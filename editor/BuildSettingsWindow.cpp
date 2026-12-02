@@ -2,6 +2,7 @@
 // Advanced pages, the summary and checks, the profile extras and the history. The logic is BuildSettingsModel.hpp.
 #include "BuildSettingsWindow.hpp"
 #include "ConsolePanel.hpp"   // ConsoleLog
+#include "AndroidBuildPage.hpp"   // Build Settings > Android
 
 #include <algorithm>
 #include <cstdio>
@@ -22,14 +23,9 @@ const std::vector<HistoryEntry>& History(const std::string& projectDir) {
 std::vector<std::string> s_log;   // the last build's log lines
 const ImVec4 kWarn(0.95f, 0.80f, 0.35f, 1), kErr(1.0f, 0.5f, 0.45f, 1), kInfo(0.6f, 0.75f, 0.95f, 1), kDot(0.35f, 0.75f, 1.0f, 1);
 
-void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
-void Header(const char* t) { ImGui::Spacing(); ImGui::TextDisabled("%s", t); ImGui::Separator(); }
-
-// A text box on a fixed char array.
-template <std::size_t N> bool Text(const char* label, char (&buf)[N], const char* hint, float w = 300) {
-    ImGui::SetNextItemWidth(w);
-    return ImGui::InputTextWithHint(label, hint, buf, N);
-}
+using bsw::Tip;      // BuildSettingsWindow.hpp: shared with the Android page (AndroidBuildPage.cpp)
+using bsw::Header;
+using bsw::Text;
 }  // namespace
 
 void DrawBuildNav(BuildWindowCtx& c, int& page) {
@@ -94,6 +90,7 @@ void DrawBuildPageHeader(BuildWindowCtx& c, int page) {
 
 bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
     BuildSettings& b = *c.settings;
+    if (page == kAndroid) { DrawAndroidPage(c); return true; }
     if (page == kGame) {
         Header("Speed and physics");
         ImGui::SetNextItemWidth(220);
@@ -227,6 +224,10 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
         ImGui::InputInt("Particle limit", &b.particleCap, 50, 500);
         b.particleCap = std::max(0, std::min(100000, b.particleCap));
         Tip("The most particles any one effect may keep alive. 0 means no extra limit. Lower it for weaker computers.");
+        ImGui::Checkbox("Pick quality for this PC on first run", &b.autoQuality);
+        Tip("On (the default): the first time the game runs, it looks at the player's computer and starts at Low, Medium or High.\n"
+            "The player's Settings screen shows it as \"Auto (High)\" and they can change it. Off: the graphics settings above\n"
+            "stay in force until the player picks a quality level.");
     }
     if (page == kOutput) {
         Header("Files left out of the build");
@@ -255,9 +256,9 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
 
 bool DrawBuildSummary(BuildWindowCtx& c) {
     BuildSettings& b = *c.settings;
-    SummaryInput si; si.s = b; si.productName = c.name ? c.name : ""; si.outputDir = c.dir ? c.dir : ""; si.platform = c.platform; si.enabledScenes = c.enabledScenes;
+    SummaryInput si; si.s = b; if (c.mobile) si.mobile = *c.mobile; si.productName = c.name ? c.name : ""; si.outputDir = c.dir ? c.dir : ""; si.platform = c.platform; si.enabledScenes = c.enabledScenes;
     si.lastBytes = LastGoodSize(History(c.projectDir)); si.estimateBytes = c.estimateBytes;
-    ValidateInput vi; vi.s = b; vi.productName = si.productName; vi.outputDir = si.outputDir; vi.platform = c.platform; vi.enabledScenes = c.enabledScenes; vi.openSceneSaved = c.openSceneSaved;
+    ValidateInput vi; vi.s = b; if (c.mobile) vi.mobile = *c.mobile; vi.productName = si.productName; vi.outputDir = si.outputDir; vi.platform = c.platform; vi.enabledScenes = c.enabledScenes; vi.openSceneSaved = c.openSceneSaved;
     {
         std::error_code ec;
         vi.iconMissing = b.icon[0] && !std::filesystem::exists(std::filesystem::path(b.icon), ec) && !std::filesystem::exists(std::filesystem::path(c.projectDir) / std::filesystem::path(b.icon), ec);

@@ -92,6 +92,10 @@ struct Expr {
     std::uint64_t ival = 0;
     bool litUnsigned = false;
     int litRank = 0;
+    // A call written as f(args) or obj.f(args): its arguments are evaluated last to first, as g++
+    // does on x86-64 (the order is unspecified, [expr.call] p8; matching g++ makes programs whose
+    // output depends on it print the same). Other calls (operators, braced lists) keep left to right.
+    bool argsRtl = false;
     int line = 1;
     int col = 1;
     FileName file;
@@ -129,6 +133,12 @@ struct Type {
     // overloads, specializations and mangling ('a', 'x', 'y') tell them apart.
     bool signedChar = false;
     bool longLong = false;
+    // A Pointer to void that is std::nullptr_t, decltype(nullptr) ([basic.fundamental] p16): a type
+    // of its own (overloads, deduction, mangling "Dn"), the size and value of a null pointer, and
+    // converted to every pointer type ([conv.ptr] p1).
+    bool nullT = false;
+    // A class declared with alignas(..) ([dcl.align]): its alignment is at least this many bytes.
+    int alignAs = 0;
     std::vector<Param> params;
     // Class facts (Itanium C++ ABI layout of a single-inheritance class).
     std::string base;                // tag of the one base class, or empty
@@ -158,6 +168,9 @@ struct Decl {
     std::string asmName;
     std::string methodTag;
     std::vector<std::string> vt;  // vtable image: symbol per 8-byte slot ("" = zero)
+    // How many of the file's namespace-scope using-directives (Tu::usingNs, in file order) come
+    // before this declaration ([namespace.udir] p2: a directive holds from its place on); -1: all.
+    int usingAt = -1;
     int line = 1;
     int col = 1;
     FileName file;
@@ -365,6 +378,14 @@ bool plainConstant(const Expr& e);
 // The symbols of the constructors and conversion functions declared explicit ([class.conv.ctor]
 // p1, [class.conv.fct] p2) in the current round: they make no implicit conversion.
 std::set<std::string>& explicitMembers();
+// The symbols of the special members declared or defined as deleted ([dcl.fct.def.delete]) in the
+// current round (the parser's deletedFns_): a call of one is refused.
+std::set<std::string>& deletedMembers();
+// The classes E for which the file writes an explicit specialization std::tuple_size<E>: tuple-like
+// classes, whose structured bindings call get<i> ([dcl.struct.bind] p4).
+std::set<std::string>& tupleLikeTags();
+// The classes with a constructor declared by the program (the parser's userCtors_).
+std::set<std::string>& userCtorTags();
 // The names (Type::enumOf) of the scoped enumerations, enum class E ([dcl.enum] p2): their values
 // convert to no other type implicitly ([conv.prom] p3 is for unscoped ones only).
 std::set<std::string>& scopedEnums();
@@ -375,6 +396,9 @@ bool& instDirty();
 // it at the end of the file being checked (Parser::instantiate). False: it could not be made that
 // way, and the checker asks for a new round (instDirty) as before. Empty when nothing can make one.
 std::function<bool(Tu&, const InstReq&)>& instantiateNow();
+// Set by frontEnd while the checker runs (Parser::lateMember): a member of a class found for a late
+// type, by "Tag::name": a member type, or with a value pointer an enumerator and its type.
+std::function<bool(const std::string&, std::unique_ptr<Type>&, std::int64_t*)>& lateMemberLookup();
 std::size_t mangledEnd(const std::string& s, std::size_t j);
 // A pack place of a primary class template made by packs.cpp (parameter "P__pk<j>") may not take
 // the filler type __okay_pack_end: that place is empty, so the copy for a longer pack must not match.
@@ -396,6 +420,7 @@ std::string instFuncName(const std::string& tmpl, const TemplateSig& sig, const 
 int memberOffset(const std::string& tag, const std::string& field);
 // The size of a scalar type or a finished class, or 0 when it is not known yet.
 int typeSize(const Type& t);
+int typeAlign(const Type& t);  // alignof ([expr.alignof]), as laid out (lower.cpp)
 
 // parser.cpp
 Tu frontEnd(std::vector<Token> toks, Diagnostics& diags);

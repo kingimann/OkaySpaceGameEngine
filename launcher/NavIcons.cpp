@@ -2,6 +2,7 @@
 // launcher/main.cpp unchanged (docs/engine/modularization_plan.md, Part C section 8, batch L4).
 #include "LauncherShared.hpp"
 #include "NavIcons.hpp"
+#include "IconPen.hpp"   // the icons drawn at the UI scale
 #include "PageLayout.hpp"
 #include "OkayTheme.hpp"
 #include "ImGuiDropdown.hpp"   // the dropdown look shared with the editor
@@ -14,31 +15,7 @@ namespace okl {
 // ---- Sidebar icons ---------------------------------------------------------
 // One consistent set of 1.6px line icons (Lucide-like), drawn with the draw list
 // so no icon font is needed. Ids 0..10 match the launcher tabs; the rest are
-// sidebar extras.
-namespace {
-// The icons below are written for a 15 px box and a 1.6 px pen, around their centre. The pen draws them at the UI scale (sizes and
-// stroke widths grow together, so an icon at 150% is a bigger icon and not a thinner one), through the draw list's anti-aliased
-// strokes and fills.
-struct IconPen {
-    ImDrawList* dl; ImVec2 c; float k;
-    ImVec2 P(ImVec2 p) const { return ImVec2(c.x + (p.x - c.x) * k, c.y + (p.y - c.y) * k); }
-    void AddRect(ImVec2 a, ImVec2 b, ImU32 col, float rounding, int flags, float t) const { dl->AddRect(P(a), P(b), col, rounding * k, flags, t * k); }
-    void AddLine(ImVec2 a, ImVec2 b, ImU32 col, float t) const { dl->AddLine(P(a), P(b), col, t * k); }
-    void AddCircle(ImVec2 o, float rad, ImU32 col, int segs, float t) const { dl->AddCircle(P(o), rad * k, col, segs, t * k); }
-    void AddCircleFilled(ImVec2 o, float rad, ImU32 col, int segs) const { dl->AddCircleFilled(P(o), rad * k, col, segs); }
-    void AddTriangleFilled(ImVec2 a, ImVec2 b, ImVec2 e, ImU32 col) const { dl->AddTriangleFilled(P(a), P(b), P(e), col); }
-    void AddTriangle(ImVec2 a, ImVec2 b, ImVec2 e, ImU32 col, float t) const { dl->AddTriangle(P(a), P(b), P(e), col, t * k); }
-    void AddPolyline(const ImVec2* pts, int n, ImU32 col, int flags, float t) const {
-        ImVec2 q[16]; if (n > 16) n = 16;
-        for (int i = 0; i < n; ++i) q[i] = P(pts[i]);
-        dl->AddPolyline(q, n, col, flags, t * k);
-    }
-    void AddBezierCubic(ImVec2 a, ImVec2 b, ImVec2 e, ImVec2 f, ImU32 col, float t) const { dl->AddBezierCubic(P(a), P(b), P(e), P(f), col, t * k); }
-    void PathArcTo(ImVec2 o, float rad, float a0, float a1, int segs) const { dl->PathArcTo(P(o), rad * k, a0, a1, segs); }
-    void PathLineTo(ImVec2 p) const { dl->PathLineTo(P(p)); }
-    void PathStroke(ImU32 col, int flags, float t) const { dl->PathStroke(col, flags, t * k); }
-};
-}
+// sidebar extras. They are drawn through IconPen (IconPen.hpp) at the UI scale.
 
 void DrawNavIcon(ImDrawList* dl, int id, ImVec2 c, ImU32 col) {
     // The centre goes to the middle of a pixel, so a symmetric icon is symmetric on the screen and its strokes do not straddle a
@@ -196,6 +173,13 @@ void DrawNavIcon(ImDrawList* dl, int id, ImVec2 c, ImU32 col) {
         d->AddBezierCubic(ImVec2(c.x - r * 0.2f, c.y - r * 0.5f), ImVec2(c.x + r * 0.2f, c.y - r * 0.5f),
                           ImVec2(c.x - r * 0.2f, c.y + r * 0.5f), ImVec2(c.x + r * 0.2f, c.y + r * 0.5f), col, t);
         break;
+    case kIcoGamepad:   // Controllers (Settings > Controllers, OkayInput stage 2): a pad outline, a d-pad cross and two buttons
+        d->AddRect(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.55f), col, r * 0.5f, 0, t);
+        d->AddLine(ImVec2(c.x - r * 0.68f, c.y), ImVec2(c.x - r * 0.2f, c.y), col, t);
+        d->AddLine(ImVec2(c.x - r * 0.44f, c.y - r * 0.24f), ImVec2(c.x - r * 0.44f, c.y + r * 0.24f), col, t);
+        d->AddCircle(ImVec2(c.x + r * 0.32f, c.y + r * 0.12f), 1.1f, col, 8, t);
+        d->AddCircle(ImVec2(c.x + r * 0.58f, c.y - r * 0.14f), 1.1f, col, 8, t);
+        break;
     case kIcoSearch:    // Search: a magnifier
         d->AddCircle(ImVec2(c.x - 1.4f, c.y - 1.4f), 5.0f, col, 20, t);
         d->AddLine(ImVec2(c.x + 2.4f, c.y + 2.4f), ImVec2(c.x + 6.2f, c.y + 6.2f), col, t + 0.4f);
@@ -250,7 +234,7 @@ bool RoundIconButton(const char* id, int icon, float d, ImU32 bg, ImU32 bgHover,
             const float ang = -1.5707963f + k * 0.6283185f, rad = (k % 2 == 0) ? 7.0f : 3.0f;
             pts[k] = ImVec2(c.x + std::cos(ang) * rad, c.y + 0.5f + std::sin(ang) * rad);
         }
-        if (icon == kRibStarOn) for (int k = 0; k < 10; ++k) dl->AddTriangleFilled(ImVec2(c.x, c.y + 0.5f), pts[k], pts[(k + 1) % 10], okaytheme::WarningFillU32());
+        if (icon == kRibStarOn) dl->AddConcavePolyFilled(pts, 10, okaytheme::WarningFillU32());   // one outline: no seams between its points
         else dl->AddPolyline(pts, 10, fg, ImDrawFlags_Closed, 1.5f);
         break;
     }
@@ -286,9 +270,9 @@ void HoverRing() {
 }
 
 // Draw a 5-star rating row at a screen position. `avg` in [0,5] fills stars
-// (a star lights once avg reaches its half-point). Each star is 5 triangles
-// radiating from a centre, so it reads as a real star without concave-fill
-// issues. Returns the row's pixel width so callers can advance the cursor.
+// (a star lights once avg reaches its half-point). Each star is one ten-point
+// outline filled as a concave polygon (soft rim, no seams inside). Returns the
+// row's pixel width so callers can advance the cursor.
 float DrawStars(ImDrawList* dl, ImVec2 pos, float sz, float avg, ImU32 on, ImU32 off) {
     const float step = sz * 1.3f, outer = sz * 0.5f, inner = sz * 0.2f;
     for (int i = 0; i < 5; ++i) {
@@ -300,8 +284,7 @@ float DrawStars(ImDrawList* dl, ImVec2 pos, float sz, float avg, ImU32 on, ImU32
             float rad = (k % 2 == 0) ? outer : inner;
             pts[k] = ImVec2(c.x + std::cos(ang) * rad, c.y + std::sin(ang) * rad);
         }
-        for (int k = 0; k < 10; ++k)                        // fan the 10 rim points around the centre
-            dl->AddTriangleFilled(c, pts[k], pts[(k + 1) % 10], col);
+        dl->AddConcavePolyFilled(pts, 10, col);             // one outline, soft only round its rim (a fan of ten triangles showed seams)
     }
     return 5 * step;
 }

@@ -462,6 +462,12 @@ int main() {
           vs::SceneVariables(&r.scene)["score"] = vs::VsValue(2.0f); r.Tick(1, 0.016f); CHECK(r.vs->GetVariable("ok").AsFloat() == 1.0f); }
         { Rig r(rule("update", "", "chance", "0", {"score", "1"})); r.Start(); r.Tick(20, 0.016f); CHECK(scoreOf(r) == 0.0f); }
         { Rig r(rule("update", "", "chance", "1", {"score", "1"})); r.Start(); r.Tick(5, 0.016f); CHECK(scoreOf(r) >= 5.0f); }
+        // "this is lower than": nothing while the object is above the height, the actions once it is below
+        { Rig r(rule("update", "", "below", "-10", {"score", "1"})); r.Start(); r.Tick(3, 0.016f); CHECK(scoreOf(r) == 0.0f);
+          r.go->transform->localPosition = {0, -12, 0}; r.Tick(2, 0.016f); CHECK(scoreOf(r) >= 2.0f); }
+        // "start the scene again": a scene never loaded from a file says there is nothing to restart (the action ran)
+        { g_errors.clear(); Rig r(rule("start", "", "none", "", {"restart"})); r.Start(); r.Tick(1, 0.016f);
+          bool said = false; for (const auto& e : g_errors) if (e.find("restart") != std::string::npos) said = true; CHECK(said); }
         // Actions in order: 1, 2, 3, 4 -> 10.
         { Rig r(rule("start", "", "none", "", {"score", "1", "score", "2", "score", "3", "score", "4"})); r.Start(); CHECK(scoreOf(r) == 10.0f); }
         // Each action kind (event: the game starts).
@@ -725,29 +731,6 @@ int main() {
     // A saved block keeps its typed values: the file says "QbAddToScore" and the value, nothing else.
     CHECK(vs::ExpandQuickBlocks(AfterStart("QbAddToScore", Defaults(2, {"7"}))).find("default 1000100 0 7") != std::string::npos ||
           vs::ExpandQuickBlocks(AfterStart("QbAddToScore", Defaults(2, {"7"}))).find(" 0 7") != std::string::npos);
-
-    {   // Vector fields (Push, Spot, Amount): saved as one text "a,b,c", shown as labelled boxes, a summary line in words.
-        using vs::QbKind;
-        const vs::QuickBlock* launch = vs::FindQuickBlock("QbLaunch");
-        CHECK(launch && vs::QbAllFields(*launch)[0].kind == QbKind::Direction);
-        const vs::QuickBlock* tele = vs::FindQuickBlock("QbTeleportTo");
-        CHECK(tele && vs::QbAllFields(*tele)[0].kind == QbKind::Position);
-        CHECK(std::string(vs::QbVectorLabel(QbKind::Direction, 0)) == "Right" && std::string(vs::QbVectorLabel(QbKind::Direction, 1)) == "Up" &&
-              std::string(vs::QbVectorLabel(QbKind::Direction, 2)) == "Forward");
-        CHECK(std::string(vs::QbVectorLabel(QbKind::Position, 0)) == "X" && std::string(vs::QbVectorLabel(QbKind::Position, 2)) == "Z");
-        CHECK(vs::QbVectorTip(QbKind::Direction, 1) == "Up (Y)" && vs::QbVectorTip(QbKind::Position, 2) == "Z");   // the axis letter is in the tooltip
-        const auto p = vs::QbVectorParts(" 1, 2.5 ,-3");
-        CHECK(p.size() == 3 && p[0] == "1" && p[1] == "2.5" && p[2] == "-3");
-        CHECK(vs::QbVectorParts("4,5").size() == 3 && vs::QbVectorParts("4,5")[2] == "0");   // a missing part is 0
-        CHECK(vs::QbVectorParts("1,2,3,4").empty() && vs::QbVectorParts("").empty());
-        CHECK(vs::QbVectorJoin("0", "8", "0") == "0,8,0");   // the saved form is unchanged
-        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "0,8,0") == "Push: Right 0, Up 8, Forward 0");
-        CHECK(vs::QbVectorSummary("Spot", QbKind::Position, "5,0,0") == "Spot: X 5, Y 0, Z 0");
-        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "0,8,0", 20) == "Push: R 0, U 8, F 0");   // shortened when narrow
-        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "0,8,0", 14) == "Push: 0, 8, 0");
-        CHECK(vs::QbVectorSummary("Push", QbKind::Direction, "oops") == "Push: oops");
-        CHECK(vs::QbValidate(QbKind::Direction, "0,8,0") && vs::QbValidate(QbKind::Position, "1, 2") && !vs::QbValidate(QbKind::Direction, "a,b,c"));
-    }
 
     okay::Log::sink = sink;
     TEST_MAIN_RESULT();

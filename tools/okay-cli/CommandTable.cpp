@@ -43,6 +43,9 @@ const std::vector<CommandHelp>& Commands() {
          "okay engine build [editor|launcher|player|all] [--debug] [--jobs N] [--clean] [--run] [--dir BUILD]\n"
          "  builds OkayEngine.exe, OkaySpace.exe and OkaySpacePlayer.exe with CMake (as scripts/build-local.ps1 does).\n"
          "okay engine doctor  says what is missing (CMake, a compiler, Ninja) and where to get it."},
+        {"backend", "okay backend <status|migrate> ...", "Where the online services run (Supabase, AWS), and moving files between them.",
+         "okay backend status  shows each service's switch (config/backend.json) and checks it can be reached.\n"
+         "okay backend migrate storage --from supabase --to aws  copies the files, checks each by SHA-256, never deletes."},
         {"mcp", "okay mcp [--scene S] [--editor | --headless]",
          "Let an AI agent run the engine: an MCP server on standard input and output.",
          "Every automation command (okay automation list) is an MCP tool. It finds the open editor by itself (View > Automation\n"
@@ -51,6 +54,13 @@ const std::vector<CommandHelp>& Commands() {
          "(or --headless) loads that project with no window instead. View > Automation Link > Connect to Claude adds the entry."},
         {"automation", "okay automation <list|describe|call|run|link> ...", "Run the engine's automation commands from scripts.",
          "The same commands okay mcp offers: list them, describe one, call one with JSON parameters, or run a file of them."},
+        {"agent", "okay agent \"<task>\" [--scene S] [--model M] [--max-steps N] [--max-tokens N] [--max-cost USD] [--ask] [--allow-scripts] [--save] [--json]",
+         "Let the AI agent (Claude) do a task in a project, step by step, with no window.",
+         "Claude plans the task and does it with the automation commands, one undo step each (the editor's AI Agent panel runs\n"
+         "the same agent). The key comes from ANTHROPIC_API_KEY or the key saved for this user in the editor's AI Agent panel.\n"
+         "Without --ask every step runs without asking, within the limits (default 40 commands, 600000 tokens, $3); with --ask\n"
+         "each step that changes something waits for y/n on the terminal. script.run always asks unless --allow-scripts.\n"
+         "--save saves the scene at the end. --endpoint URL sends the requests elsewhere (a test server)."},
         {"completion", "okay completion <bash|powershell>", "Print a script that completes okay's commands when you press Tab.",
          "bash:        okay completion bash > ~/.okay-completion.sh, then add  source ~/.okay-completion.sh  to ~/.bashrc\n"
          "PowerShell:  okay completion powershell | Out-String | Invoke-Expression  (add that line to your $PROFILE)"},
@@ -133,6 +143,22 @@ const std::vector<CommandHelp>& EngineCommands() {
     };
     return c;
 }
+const std::vector<CommandHelp>& BackendCommands() {
+    static const std::vector<CommandHelp> c = {
+        {"status", "okay backend status [--config FILE] [--json]", "Each online service's provider (supabase, aws or both) and whether it answers.",
+         "The switches come from the build (config/backend.json), then backend.json in this user's config folder, then\n"
+         "OKAY_BACKEND_STORAGE / _FUNCTIONS / _DATABASE / _AUTH; --config FILE reads another backend.json on top (for example the\n"
+         "repository's, after editing it). Exit code 1 when a provider in use does not answer. Keys are never printed."},
+        {"migrate", "okay backend migrate storage --from supabase|aws --to aws|supabase [--bucket NAME] [--prefix FOLDER] [--dry-run] [--journal FILE] [--config FILE]",
+         "Copy every file of the buckets to the other provider, checking each copy by SHA-256.",
+         "Never deletes or changes anything on the source. Safe to stop and run again: each checked copy is written to the\n"
+         "journal (default okay-migrate-<from>-to-<to>.journal here) and skipped next time. --dry-run lists and counts only.\n"
+         "Keys from the environment only: SUPABASE_SERVICE_KEY (and SUPABASE_URL, else the built-in address), AWS_ACCESS_KEY_ID and\n"
+         "AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN for temporary keys). Buckets: releases, chat, workshop, avatars, game-content,\n"
+         "projects (all unless --bucket, which may be given more than once as a comma list)."},
+    };
+    return c;
+}
 const std::vector<CommandHelp>& CompletionCommands() {
     static const std::vector<CommandHelp> c = {
         {"bash", "okay completion bash", "The bash script.", ""},
@@ -184,6 +210,7 @@ const std::vector<CommandHelp>* SubCommands(const std::string& cmd) {
     if (cmd == "vs") return &VsGraphCommands();
     if (cmd == "asset") return &AssetCommands();
     if (cmd == "engine") return &EngineCommands();
+    if (cmd == "backend") return &BackendCommands();
     if (cmd == "automation") return &AutomationCommands();
     if (cmd == "completion") return &CompletionCommands();
     return nullptr;
@@ -195,7 +222,8 @@ const std::vector<HelpGroup>& Groups() {
         {"Scenes, scripts and assets", {"scene", "script", "vs", "asset"}},
         {"Version control", {"vc"}},
         {"The engine itself", {"engine"}},
-        {"Automation (scripts and AI agents)", {"mcp", "automation"}},
+        {"Online services", {"backend"}},
+        {"Automation (scripts and AI agents)", {"mcp", "automation", "agent"}},
         {"This program", {"completion", "help"}},
     };
     return g;

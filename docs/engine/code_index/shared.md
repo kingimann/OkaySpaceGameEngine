@@ -2,176 +2,51 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 76 headers, 1125 names.
+Back to the [code index](../code_index.md). 87 headers, 1152 names.
 
-## `shared/AntiCheatAdminTools.hpp`
+## `shared/AccountSetup.hpp`
 
-- `LinkedAccount` struct, line 15: Another account that shared a machine with the one looked up. A lead, not proof:
-- `LinkedAccounts` function, line 22
-- `ParseLinkedAccounts` function, line 32: The rows of ac_linked_accounts. False for anything that isn't a row list (an error object).
-- `LinkedSummary` function, line 51: "2 shared machines, last seen ..., banned" for the list line (the launcher adds the time).
-- `ParseBanCount` function, line 73: ac_ban_with_devices answers with a bare number: how many ban rows it made (the account's, plus one per machine).
-- `ReportEvidence` function, line 83: Evidence bundle of one report (admins only; the list request leaves it out to stay small).
-- `ParseReportEvidence` function, line 90: The bundle's JSON text out of that answer ("" = none attached, or not an array / not an object).
-
-## `shared/AntiCheatBackend.hpp`
-
-- `Request` struct, line 19
-- `SendTimed` function, line 29: Send through the signed-in account: a server function through its Functions, a table request through its Api. 'timeoutSec'
-- `Send` function, line 33
-- `IsUuid` function, line 36: ---- Values ------------------------------------------------------------------
-- `IsHwHash` function, line 45
-- `Text` function, line 50: Free text for the server: trimmed, control characters dropped, capped.
-- `JStr` function, line 53
-- `JStrOrNull` function, line 54
-- `DaysFromCivil` function, line 58: Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
-- `IsoTime` function, line 66
-- `ParseTime` function, line 85: "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
-- `ExpiryFor` function, line 101: The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
-- `ValidStatus` function, line 107
-- `ValidEvidence` function, line 129: True when 'json' can ride in a report's evidence column: a JSON object within the cap.
-- `RedactPaths` function, line 175: What leaves the machine in a client_check report: every absolute path cut
-- `MyBans` function, line 223: My anti-cheat bans (by account, or by this machine's hash), with each one's latest appeal.
-- `FileAppeal` function, line 231
-- `ListReports` function, line 244: ---- Admin calls ---------------------------------------------------------------
-- `SetReportStatus` function, line 253
-- `Unban` function, line 284: Lift a ban (it stays on record; the server stamps who and when).
-- `ListBans` function, line 294
-- `ListAppeals` function, line 302
-- `DecideAppeal` function, line 311: Accepting an appeal lifts its ban (a trigger on the server).
-- `UserByName` function, line 322: A player by exact username (Admin > Anti-cheat > "Ban a player").
-- `Usernames` function, line 328
-- `SessionTicket` function, line 336: A session ticket for one game server (supabase/functions/session-ticket). The
-- `IsTicketAudience` function, line 344: What the ticket service accepts as a server id ("aud") and as a key binding ("cnf"): supabase/functions/session-ticket/index.ts, ticket.ts.
-- `IsKeyBinding` function, line 349
-- `Report` struct, line 368: ---- Rows ----------------------------------------------------------------------
-- `Ban` struct, line 374
-- `Appeal` struct, line 381
-- `MyBan` struct, line 387: One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
-- `ParseReports` function, line 418
-- `ParseBans` function, line 436
-- `ParseAppeals` function, line 454
-- `ParseMyBans` function, line 471
-- `ParseUsernames` function, line 488
-- `TicketReply` struct, line 501: The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
-- `IsBannedReply` function, line 502
-- `ParseTicket` function, line 507
-- `ErrorText` function, line 520: A failed call, in words for a toast.
-
-## `shared/AntiCheatChecks.hpp`
-
-- `Finding` struct, line 28
-- `DebuggerProbes` struct, line 35: ---- Debugger ----------------------------------------------------------------
-- `CheckDebugger` function, line 40
-- `SystemDebuggerProbes` function, line 47
-- `ModuleAllowlist` struct, line 66: ---- Loaded modules ------------------------------------------------------------
-- `NormalizeModulePath` function, line 72
-- `AllowDir` function, line 81
-- `AllowFile` function, line 87
-- `AllowName` function, line 88
-- `ModuleAllowed` function, line 90
-- `CheckModules` function, line 100
-- `KnownOverlayModules` function, line 109: Overlays players commonly run (Steam, Discord). Matched by name only, so this
-- `DefaultModuleAllowlist` function, line 115
-- `LoadedModules` function, line 130
-- `ClockChallenge` struct, line 166
-- `ClockResponse` struct, line 170
-- `AnswerChallenge` function, line 190
-- `ClockHeartbeat` class, line 197
-- `GuardProbes` struct, line 283: ---- The guard the player runs ----------------------------------------------------
-- `SystemGuardProbes` function, line 292: The real probes: Windows only (elsewhere every probe is empty and the guard idles).
-- `RuntimeGuard` class, line 337: Call Tick() once a frame; it does real work only every second or so. Each new
-
-## `shared/AntiCheatCrypto.hpp`
-
-- `ToHex` function, line 42: ---- Hex -------------------------------------------------------------------
-- `FromHex` function, line 52: Strict: an even count of hex digits, with surrounding whitespace (a key file's
-- `Wipe` function, line 75: Zero key material (not optimised away).
-- `Hash` function, line 89: One-shot over several pieces (ed25519 hashes R // A // M without copying M).
-- `SodiumReady` function, line 107
-- `UseSodium` function, line 112
-- `Backend` function, line 121: The backend every caller uses.
-- `IsWeakKey` function, line 126: A public key no signature should be accepted for (non-canonical encoding or a small-order point): the identity key
-- `PublicKeyFromSeed` function, line 128
-- `Sign` function, line 142
-- `Verify` function, line 161
-
-## `shared/AntiCheatHardware.hpp`
-
-- `HardwareInfo` struct, line 56
-- `DeploymentSalt` function, line 60
-- `CanonicalHardware` function, line 63: The text that's hashed (documented above; tests pin it).
-- `UsableMachineId` function, line 78: A machine id that names one machine: present, long enough, and not a
-- `HardwareHash` function, line 90: "" (no hash at all) unless there's a real machine GUID / machine-id. The
-- `CollectHardware` function, line 140: This machine's parts (raw: they're hashed by HardwareHash and go nowhere else).
-- `MachineHash` function, line 174: This machine's hash for this deployment ("" if the platform offers nothing).
-
-## `shared/AntiCheatIntegrity.hpp`
-
-- `Mode` enum, line 50: ---- Mode ------------------------------------------------------------------
-- `ParseMode` function, line 52
-- `ModeName` function, line 58
-- `Stricter` function, line 61
-- `Integrity` struct, line 67
-- `KeyId` function, line 76
-- `SignedPayload` function, line 79: The signed bytes: the manifest without its signature.
-- `ToJson` function, line 93
-- `ParseIntegrity` function, line 112: Parse + validate (untrusted input). False, with a reason, for anything off.
-- `CheckSignature` function, line 165: The signature is valid for its embedded key (whether that key is trusted is the caller's call).
-- `SignIntegrity` function, line 169
-- `ScanForManifest` function, line 177: Every file under root (the shipped game) except hidden files / folders (the
-- `SigningKey` struct, line 218: The editor's signing key. 'present' false + empty 'error' = none configured
-- `ParseSeed` function, line 229: A private key: 64 hex digits (the 32-byte seed, as docs/online/anticheat.md makes it
-- `LoadSigningKey` function, line 251
-- `ParseKeyList` function, line 273: Public keys: exactly 64 hex digits each, separated by commas / spaces
-- `BuiltInTrustedKeys` function, line 296
-- `ParseBuiltInKeys` function, line 300: The built-in list, read exactly as cmake/OkayAntiCheatKeys.cmake allows it:
-- `TrustedKeySet` struct, line 309: The keys a manifest may be signed with, and whether a trusted signature is
-- `TrustedKeys` function, line 323: Keys built in with -DOKAY_AC_TRUSTED_KEYS are the only keys whenever that
-- `BuildManifestResult` struct, line 350: ---- Writing (File > Build Game) ---------------------------------------------
-- `VerifyResult` struct, line 388: ---- Verifying ---------------------------------------------------------------
-- `LoadIntegrity` function, line 406
-- `VerifyInstall` function, line 455: Check the install at root against its manifest. With 'trusted.required', the
-- `LaunchDecision` struct, line 506
-- `CheckLaunch` function, line 524: What the launcher does before running a game (and the player, in a build
-- `StartDecision` struct, line 547: What the player does at start.
+- `FromEnvOrFile` function, line 13: The value of 'env', else the first line of 'file' in 'dir', without a trailing newline or spaces; "" when neither.
 
 ## `shared/AppIcon.hpp`
 
-- `SetAppIcon` function, line 13: A self-contained placeholder app logo, drawn procedurally so it needs no
+- `AppIconRgba` function, line 23: The icon as 'n' x 'n' RGBA8 pixels (bytes R, G, B, A). 'opaque' (a phone's home screen: iOS wants no transparency and rounds
+- `AppLaunchRgba` function, line 91: The phone app's launch screen as 'w' x 'h' RGBA8 pixels: the app's page colour (23, 23, 26, OkayUI's default design) with
+- `AppIconPng` function, line 113: The icon as PNG file bytes (the engine's PNG writer), for the phone packers (platform/ios/IosPackage.hpp,
+- `SetAppIcon` function, line 126: The icon as the window icon of every OkaySpace program (64 px, rounded corners).
 
 ## `shared/AppRestart.hpp`
 
-- `Utf8` function, line 68
-- `FromUtf8` function, line 82
-- `Utf8ToWide` function, line 96
-- `CurrentExecutable` function, line 106
-- `CurrentPid` function, line 135
-- `StoredArguments` function, line 143
-- `RememberArguments` function, line 150: argv[1..] of this process, so a relaunch can keep '--launcher <pid>' and
-- `CurrentArguments` function, line 159
-- `QuoteWindowsArg` function, line 164: CommandLineToArgvW quoting (backslash and quote). Used so a path with
-- `LegacyCmdQuote` struct, line 195: What 'cmd /c' does with quotes, from 'cmd /?'. Exactly two quotes are kept
-- `LegacyCmdSlashC` function, line 200
-- `LegacyEditorRestartCommand` function, line 221: The editor used to write okay_update.bat and run this, ignoring the exit code.
-- `LegacyInnerCmdRemainder` function, line 224
-- `Request` struct, line 228
-- `SwapResult` struct, line 249
-- `Stamp` function, line 254
-- `AppendLog` function, line 273
-- `Escape` function, line 293
-- `Unescape` function, line 305
-- `WriteRequest` function, line 319
-- `LoadRequest` function, line 350
-- `PidAlive` function, line 447
-- `WaitForExit` function, line 472
-- `LaunchOnce` function, line 490
-- `EnvironmentBlock` function, line 542
-- `RunAndWait` function, line 603
-- `RunHelper` function, line 605
-- `SpawnHelperProcess` function, line 692
-- `StartHelper` function, line 768: Starts the helper and returns. The caller must exit so the wait can finish.
-- `DispatchHelper` function, line 787: Run as the first thing in main. Returns -1 when this is a normal launch.
+- `Utf8` function, line 69
+- `FromUtf8` function, line 83
+- `Utf8ToWide` function, line 97
+- `CurrentExecutable` function, line 107
+- `CurrentPid` function, line 136
+- `StoredArguments` function, line 144
+- `RememberArguments` function, line 151: argv[1..] of this process, so a relaunch can keep '--launcher <pid>' and
+- `CurrentArguments` function, line 160
+- `QuoteWindowsArg` function, line 165: CommandLineToArgvW quoting (backslash and quote). Used so a path with
+- `LegacyCmdQuote` struct, line 196: What 'cmd /c' does with quotes, from 'cmd /?'. Exactly two quotes are kept
+- `LegacyCmdSlashC` function, line 201
+- `LegacyEditorRestartCommand` function, line 222: The editor used to write okay_update.bat and run this, ignoring the exit code.
+- `LegacyInnerCmdRemainder` function, line 225
+- `Request` struct, line 229
+- `SwapResult` struct, line 250
+- `Stamp` function, line 255
+- `AppendLog` function, line 274
+- `Escape` function, line 294
+- `Unescape` function, line 306
+- `WriteRequest` function, line 320
+- `LoadRequest` function, line 351
+- `PidAlive` function, line 450
+- `WaitForExit` function, line 475
+- `LaunchOnce` function, line 493
+- `EnvironmentBlock` function, line 545
+- `RunAndWait` function, line 606
+- `RunHelper` function, line 608
+- `SpawnHelperProcess` function, line 695
+- `StartHelper` function, line 771: Starts the helper and returns. The caller must exit so the wait can finish.
+- `DispatchHelper` function, line 790: Run as the first thing in main. Returns -1 when this is a normal launch.
 
 ## `shared/AppearanceUI.hpp`
 
@@ -194,6 +69,24 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 ## `shared/BrowserPluginCommands.hpp`
 
 - `OwnerOf` function, line 15
+
+## `shared/ChatEmoji.hpp`
+
+- `ReactionDef` struct, line 15: The quick-reaction palette (Messenger/Telegram-style): a short key stored in
+- `ReactionEmojiId` function, line 21: The drawing of a reaction key (the heart for a key it does not know).
+- `DrawEmoji` function, line 24: Emoji 'id' (0 smile, 1 grin, 2 sad, 3 heart, 4 fire, 5 star, 6 laugh, 7 wow, 8 cool, 9 thumbs up, kEmojiUnknown a tile)
+- `DrawHeart` function, line 26: A heart centred at 'c' with lobe radius about 'r', in any colour (a like toggle).
+
+## `shared/ChatSeen.hpp`
+
+- `SeenMarks` struct, line 16
+- `SafeUserFileName` function, line 24: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
+- `SeenFile` function, line 26: chat_seen_<account>.cfg in 'dir'.
+- `ReadSeen` function, line 28: The marks in a file (empty when there is none).
+- `SeenFromText` function, line 29
+- `WriteSeen` function, line 32: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
+- `SeenChecksum` function, line 34: A cheap checksum (changed marks give another number).
+- `MergeSeen` function, line 36: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
 
 ## `shared/ClaudeConnect.hpp`
 
@@ -317,6 +210,33 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `FileTransport` class, line 121: Serves a local folder as if it were the server. Honours rangeFrom like a real server (206 with the right start; 416 past the end).
 - `FileUrlFolder` function, line 209: Pick a transport for a content URL: "file://<folder>" -> FileTransport. (http and https are made by the platform layer, see
 - `RetryPolicy` struct, line 219: Wait time before attempt number 'attempt' (1 = the first retry): base, 2x, 4x ... capped. Pure, so tests can check it.
+
+## `shared/ControllersPageUI.hpp`
+
+- `PageState` struct, line 29
+- `Col` function, line 45
+- `DrawPromptGlyph` function, line 49: One prompt glyph centred on 'c', 'size' across: a round badge with the letter (Xbox, Nintendo, generic, keys) or one of
+- `DrawKeyCap` function, line 79: A keyboard key as a prompt: a rounded key cap with its name.
+- `DrawPromptRow` function, line 89: A row of prompts for the device used last: "[A] Select  [B] Back  [LB][RB] Switch" with a pad, "[Enter] Select
+- `DrawPadTestView` function, line 118: The live picture of a pad: shoulders and triggers on top, d-pad left, face buttons right, both sticks below, the
+- `PressedGameKey` function, line 172: The keyboard key pressed this frame as an Input key code (0: none), for "press a key".
+- `RemapKeyChoices` function, line 196: The keys offered in the list (for a controller or a mouse: no typing needed).
+- `RemapButtonOrder` function, line 199: How the buttons are listed: face buttons, shoulders and triggers, the middle ones, the sticks' clicks, the d-pad.
+- `DrawCurveGraph` function, line 209: A stick's response: input push (0..1, across) against what the game gets (up), with a dot where the stick is now.
+- `RemapSlider` function, line 233: One slider with its value as text after it (the OkayUI slider shows no number by itself).
+- `DrawRemapEditor` function, line 246: The editor for the controller in 'r' (its live state in 'm'). Returns true when the file was saved.
+- `DrawControllersPage` function, line 482: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
+- `HeldFromPads` function, line 529: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
+- `NextToast` function, line 551: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
+
+## `shared/CoverArt.hpp`
+
+- `CoverCandidates` function, line 18: The places a game's cover image may be, in order: <stem>.png / .jpg beside the scene, cover.png / .jpg / .jpeg there,
+- `LoadRgbaFile` function, line 21: An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most 'maxSide' (0 = as is,
+- `LoadImageTexture` function, line 24: An image file (PNG, JPEG and the rest okay::DecodeImageFile reads) as a texture of 'painter', at most 'maxSide' pixels on
+- `LoadCoverTexture` function, line 27: A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
+- `NameColor` function, line 29: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
+- `DrawCoverFill` function, line 31: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
 
 ## `shared/CrashContext.hpp`
 
@@ -460,6 +380,22 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `IssueDraft` struct, line 537
 - `MakeIssueDraft` function, line 542: A readable GitHub issue from a report: a short title, the facts in a table, the backtrace and the last Console lines in code blocks,
 
+## `shared/DownloadQueue.hpp`
+
+- `Status` enum, line 34: An item's state. The numbers are the launcher's old ones (0..4) plus Paused.
+- `Finished` function, line 35
+- `InFlight` function, line 36
+- `StatusText` function, line 37
+- `View` struct, line 44: What an item looks like to the UI (a copy, taken under the queue's lock).
+- `SecondsLeft` function, line 57: Seconds left at 'bytesPerSec' (-1 when it cannot be told: size or speed not known).
+- `TimeLeftText` function, line 59: The time left in words: "About 3 min left", "Less than a minute left", "" when not known.
+- `HumanBytes` function, line 61: "12.4 MB" ("--" for 0 or less).
+- `FileNameFromUrl` function, line 63: A file name from a URL (its last path segment, query and fragment stripped, made safe for the file system).
+- `HeadSize` function, line 65: The size the server announces for 'url' (a HEAD request through the HTTP seam; 0 when not known).
+- `ExtractZip` function, line 68: Unpack a .zip into 'destDir' with the system's own tar (Windows 10 and later have it), else PowerShell's Expand-Archive
+- `DefaultFetch` function, line 74
+- `Queue` class, line 76
+
 ## `shared/EditorPanelModels.hpp`
 
 - `ProblemSeverity` enum, line 41
@@ -538,84 +474,86 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `ImportFilterIndex` function, line 614: The Filter row: Point, Bilinear, Trilinear, or Anisotropic (Trilinear with more than one anisotropy sample); and choosing one
 - `ImportSetFilter` function, line 615
 - `ImportAnisoIndex` function, line 621: The Anisotropy row for a level (an unknown level shows as 8x).
-- `ImportComboWidth` function, line 628: A combo's field width in the import panel: as wide as its longest choice ('widest', plus the frame padding on both sides and the
-- `ImportSame` function, line 632: The same settings as far as the panel shows them (the fields of the asset's kind).
-- `PostValues` struct, line 649: The open scene's post-processing values (scene render settings), copied in and back by the host.
-- `PostProcessModel` struct, line 665
-- `PostProcessIntent` struct, line 672
-- `PostChainText` function, line 693
-- `PlayerSettingsModel` struct, line 701
-- `PlayerSettingsIntent` struct, line 710
-- `RenderingSettingsModel` struct, line 712
-- `RenderingSettingsIntent` struct, line 717
-- `LoadingScreenModel` struct, line 726
-- `LoadingScreenIntent` struct, line 736
-- `ShortcutRow` struct, line 748
-- `ShortcutSection` struct, line 749
-- `KeyboardShortcuts` function, line 752: The editor's bindings, in the order the window lists them.
-- `FilterShortcuts` function, line 830: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
-- `ShortcutsState` struct, line 843
-- `NetTrafficRow` struct, line 849
-- `NetSimModel` struct, line 851
-- `NetSimIntent` struct, line 861
-- `ClampNetSim` function, line 864: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
-- `NetWireText` function, line 869
-- `FindHit` struct, line 881
-- `FindInFilesModel` struct, line 885
-- `FindInFilesState` struct, line 892
-- `FindInFilesIntent` struct, line 898
-- `FindInFilesCanReplace` function, line 905: Replace in All Files is offered only once a search with a term has found something.
-- `FindInFilesStatus` function, line 908: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
-- `FindHitLabel` function, line 918: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
-- `FindHitPreview` function, line 923: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
-- `DataAssetModel` struct, line 929
-- `DataAssetIntent` struct, line 934
-- `PluginRow` struct, line 948
-- `PluginManagerModel` struct, line 956
-- `PluginManagerIntent` struct, line 958
-- `PluginScopeText` function, line 968
-- `BoneMapModel` struct, line 980
-- `BoneMapIntent` struct, line 992
-- `BonePickText` function, line 1000: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
-- `BoneMapStatus` function, line 1004
-- `SaveKeyRow` struct, line 1012
-- `SaveTypeName` function, line 1017
-- `SaveRawValue` function, line 1022: A stored value: the type's letter, a colon, the payload.
-- `SaveKeyRows` function, line 1025: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
-- `SaveKeyMatches` function, line 1033: The key filter: any case, part of the key. Empty: every key.
-- `SaveManagerModel` struct, line 1041
-- `SaveManagerState` struct, line 1048
-- `SaveManagerIntent` struct, line 1055
-- `MaterialModel` struct, line 1075
-- `MaterialIntent` struct, line 1086
-- `MaterialPreviewColor` function, line 1093: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
-- `MaterialBall` struct, line 1098: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
-- `MaterialBallIn` function, line 1099
-- `PerfSection` struct, line 1114
-- `PerfOverlayModel` struct, line 1116
-- `PerfOverlayIntent` struct, line 1129
-- `PerfFpsColor` function, line 1132: The FPS colour: green from 100, amber from 60, red below.
-- `PerfTimesText` function, line 1137
-- `PerfSleepText` function, line 1143: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
-- `PerfPlotTop` function, line 1150: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
-- `PerfPlotCaption` function, line 1151
-- `PerfSectionBar` function, line 1156
-- `PerfViewText` function, line 1161
-- `PerfSections` function, line 1168: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
-- `InputResponse` struct, line 1185
-- `InputPanelModel` struct, line 1187
-- `InputPanelState` struct, line 1202
-- `InputPanelIntent` struct, line 1206
-- `TextLines` function, line 1224: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
-- `InputActionRow` struct, line 1245
-- `InputActionMapRow` struct, line 1246
-- `InputBindingRow` struct, line 1252
-- `InputActionsModel` struct, line 1254
-- `InputActionsState` struct, line 1271
-- `InputActionsIntent` struct, line 1283
-- `InputMapTitle` function, line 1303: A map's title line: "Gameplay  (priority 0, consumes, off)".
-- `InputActionLabel` function, line 1307: An action's row in the list: "    Jump  [button]".
-- `InputPartOffsets` function, line 1309: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
+- `ComboFieldWidth` function, line 631: A combo's field width in the import panel: as wide as its longest choice ('widest', plus the frame padding on both sides and the
+- `ImportComboWidth` function, line 635: The import panel's: the same, but never under 160 pixels (a fixed 160 showed "Load the whole fi").
+- `FitsOnLine` function, line 640: Buttons laid out in rows that wrap: true when an item 'w' wide still fits after the one ending at 'lastRight' (with 'spacing'
+- `ImportSame` function, line 642: The same settings as far as the panel shows them (the fields of the asset's kind).
+- `PostValues` struct, line 659: The open scene's post-processing values (scene render settings), copied in and back by the host.
+- `PostProcessModel` struct, line 675
+- `PostProcessIntent` struct, line 682
+- `PostChainText` function, line 703
+- `PlayerSettingsModel` struct, line 711
+- `PlayerSettingsIntent` struct, line 720
+- `RenderingSettingsModel` struct, line 722
+- `RenderingSettingsIntent` struct, line 727
+- `LoadingScreenModel` struct, line 736
+- `LoadingScreenIntent` struct, line 746
+- `ShortcutRow` struct, line 758
+- `ShortcutSection` struct, line 759
+- `KeyboardShortcuts` function, line 762: The editor's bindings, in the order the window lists them.
+- `FilterShortcuts` function, line 840: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
+- `ShortcutsState` struct, line 853
+- `NetTrafficRow` struct, line 859
+- `NetSimModel` struct, line 861
+- `NetSimIntent` struct, line 871
+- `ClampNetSim` function, line 874: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
+- `NetWireText` function, line 879
+- `FindHit` struct, line 891
+- `FindInFilesModel` struct, line 895
+- `FindInFilesState` struct, line 902
+- `FindInFilesIntent` struct, line 908
+- `FindInFilesCanReplace` function, line 915: Replace in All Files is offered only once a search with a term has found something.
+- `FindInFilesStatus` function, line 918: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
+- `FindHitLabel` function, line 928: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
+- `FindHitPreview` function, line 933: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
+- `DataAssetModel` struct, line 939
+- `DataAssetIntent` struct, line 944
+- `PluginRow` struct, line 958
+- `PluginManagerModel` struct, line 966
+- `PluginManagerIntent` struct, line 968
+- `PluginScopeText` function, line 978
+- `BoneMapModel` struct, line 990
+- `BoneMapIntent` struct, line 1002
+- `BonePickText` function, line 1010: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
+- `BoneMapStatus` function, line 1014
+- `SaveKeyRow` struct, line 1022
+- `SaveTypeName` function, line 1027
+- `SaveRawValue` function, line 1032: A stored value: the type's letter, a colon, the payload.
+- `SaveKeyRows` function, line 1035: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
+- `SaveKeyMatches` function, line 1043: The key filter: any case, part of the key. Empty: every key.
+- `SaveManagerModel` struct, line 1051
+- `SaveManagerState` struct, line 1058
+- `SaveManagerIntent` struct, line 1065
+- `MaterialModel` struct, line 1085
+- `MaterialIntent` struct, line 1096
+- `MaterialPreviewColor` function, line 1103: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
+- `MaterialBall` struct, line 1108: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
+- `MaterialBallIn` function, line 1109
+- `PerfSection` struct, line 1124
+- `PerfOverlayModel` struct, line 1126
+- `PerfOverlayIntent` struct, line 1139
+- `PerfFpsColor` function, line 1142: The FPS colour: green from 100, amber from 60, red below.
+- `PerfTimesText` function, line 1147
+- `PerfSleepText` function, line 1153: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
+- `PerfPlotTop` function, line 1160: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
+- `PerfPlotCaption` function, line 1161
+- `PerfSectionBar` function, line 1166
+- `PerfViewText` function, line 1171
+- `PerfSections` function, line 1178: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
+- `InputResponse` struct, line 1195
+- `InputPanelModel` struct, line 1197
+- `InputPanelState` struct, line 1212
+- `InputPanelIntent` struct, line 1216
+- `TextLines` function, line 1234: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
+- `InputActionRow` struct, line 1255
+- `InputActionMapRow` struct, line 1256
+- `InputBindingRow` struct, line 1262
+- `InputActionsModel` struct, line 1264
+- `InputActionsState` struct, line 1281
+- `InputActionsIntent` struct, line 1293
+- `InputMapTitle` function, line 1313: A map's title line: "Gameplay  (priority 0, consumes, off)".
+- `InputActionLabel` function, line 1317: An action's row in the list: "    Jump  [button]".
+- `InputPartOffsets` function, line 1319: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
 
 ## `shared/FileDialog.hpp`
 
@@ -665,6 +603,13 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `CancelBuiltin` function, line 190
 - `AnswerBuiltinForTests` function, line 193: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
 
+## `shared/FileLock.hpp`
+
+- `FileLock` class, line 20
+- `LockPathFor` function, line 40: The lock file that guards 'file' ("<file>.lock" beside it).
+- `ReplaceFile` function, line 51: Write 'text' to 'file' through a temporary file in the same folder and a rename (readers see the old or the new file,
+- `ReadAll` function, line 53: The whole file ("" when it is missing).
+
 ## `shared/GameContent.hpp`
 
 - `GameContentConfig` struct, line 39
@@ -685,41 +630,70 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 
 - `ValidateContentFile` function, line 21
 
+## `shared/GameLibrary.hpp`
+
+- `GameTitleFromPath` function, line 22: A readable game title from its scene path ("…/Asteroids/main.okayscene" -> "Asteroids"; an export's Data/ is skipped).
+- `CommunityItemRoot` function, line 33: The community sub-folder a scene belongs to (community/<item>), "" when it is not under 'communityDir'.
+- `ExportInfo` struct, line 36: What an exported game says about itself, kept per scene for ten seconds (the rule looks in folders).
+- `ExportCache` class, line 43
+- `PlayStat` struct, line 55: The play history kept in launcher.cfg.
+- `History` struct, line 56
+- `ApplyHistoryPref` function, line 63: One launcher.cfg line 'k=v' into 'h': true when the key was one of the history's.
+- `ReadHistory` function, line 65: Only the history's keys from a launcher.cfg file (OkayConsole reads the launcher's file; the launcher writes it).
+- `HistoryFromText` function, line 66
+- `IsFavorite` function, line 67
+- `RecentRank` function, line 68
+- `RecordPlay` function, line 72: A play of 'path' at 'now' (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
+- `MergeHistory` function, line 76: Fold the play history another program wrote ('disk', read from launcher.cfg) into 'mine': per game the higher count and the
+- `RecordPlayInFile` function, line 81: Record a play straight in launcher.cfg (OkayConsole, which does not own the file): under the file's lock
+- `PlaytimeKeyFor` function, line 84: The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
+- `WritePlaytime` function, line 90: Write every entry (key/title/seconds/last per line; under the file's lock, a temporary file, then renamed).
+- `ReadPlaytime` function, line 93: playtime.txt (key/title/seconds/last): every entry, and as key -> seconds; and the key a title is kept under.
+- `PlaytimeFromText` function, line 94
+- `PlaytimeText` function, line 95
+- `ReadPlaytimeSeconds` function, line 96
+- `PlaytimeLabel` function, line 97
+- `BuiltGameRoot` function, line 103: The folder of the built game a scene belongs to (game.okayconfig beside it, or the scene is in the game's Data/ folder);
+- `AntiCheatModeOf` function, line 105: The anti-cheat setting the launcher saved in launcher.cfg (anticheat=off/report/enforce; Settings > Behavior): 0, 1 or 2.
+- `LaunchCheck` struct, line 106
+- `CheckGameLaunch` function, line 114: Whether a scene may be played, as the launcher's Launch decides it (okaylib::IsExportedGame's rule and anti-cheat; the
+
 ## `shared/HierarchyPanelModel.hpp`
 
-- `HierCol` function, line 32: A colour packed as the draw lists of both toolkits take it: 0xAABBGGRR (bytes R, G, B, A in memory).
-- `HierIcon` enum, line 39: The small drawn type icon at the start of a row. The host picks it from the object's components in this order (the first match
-- `HierBadge` enum, line 46: The coloured letters at a row's right edge (what is attached).
-- `HierPrefabMark` enum, line 51: The prefab mark on the icon's corner.
-- `HierRow` struct, line 54: One line of the list.
-- `HierDropWhere` enum, line 81: Where a dragged row lands on another row: in its top 30% above it, in its bottom 30% below it, in between inside it (as its
-- `HierDropZone` function, line 84: The zone of a row under the pointer, 't' = how far down the row (0 top, 1 bottom).
-- `PanelMenuKind` enum, line 88: A menu as data (the editor's menu lists, editor/MenuBarModel.hpp, converted by the host; its host-drawn parts are recorded into
-- `PanelMenuEntry` struct, line 89
-- `HierMenuKind` enum, line 98: Which menu is open.
-- `HierOptionsMenu` function, line 101: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
-- `HierarchyModel` struct, line 110
-- `HierarchyState` struct, line 134: What the panel keeps between frames (owned by the host, one per panel).
-- `HierarchyIntent` struct, line 148
-- `HierTail` function, line 174: After the name: the child count of a parent and an "(off)" marker.
-- `HierHeaderLabel` function, line 181: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
-- `HierSceneTitle` function, line 187: The strip above the list: the scene's name and the unsaved marker.
-- `HierSearchFooter` function, line 192: The line under the search results.
-- `HierWrapWords` function, line 206: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
-- `HierEyeTip` function, line 223
-- `HierLockTip` function, line 226
-- `HierDragLabel` function, line 232: The text that follows the pointer while rows are dragged.
-- `HierEllipsize` function, line 240: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
-- `HierRange` function, line 254: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
-- `HierClipRange` struct, line 269: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
-- `HierVisibleRange` function, line 273
-- `HierRevealScroll` function, line 289: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
-- `HierDrawIcon` function, line 307: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 444: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierDrawBadges` function, line 463: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
-- `HierDrawEye` function, line 486: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 496: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 507: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierCol` function, line 34: A colour packed as the draw lists of both toolkits take it: 0xAABBGGRR (bytes R, G, B, A in memory).
+- `HierIcon` enum, line 41: The small drawn type icon at the start of a row. The host picks it from the object's components in this order (the first match
+- `HierBadge` enum, line 57: The coloured letters at a row's right edge (what is attached).
+- `HierPrefabMark` enum, line 62: The prefab mark on the icon's corner.
+- `HierRow` struct, line 65: One line of the list.
+- `HierDropWhere` enum, line 92: Where a dragged row lands on another row: in its top 30% above it, in its bottom 30% below it, in between inside it (as its
+- `HierDropZone` function, line 95: The zone of a row under the pointer, 't' = how far down the row (0 top, 1 bottom).
+- `PanelMenuKind` enum, line 99: A menu as data (the editor's menu lists, editor/MenuBarModel.hpp, converted by the host; its host-drawn parts are recorded into
+- `PanelMenuEntry` struct, line 100
+- `HierMenuKind` enum, line 109: Which menu is open.
+- `HierOptionsMenu` function, line 112: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
+- `HierarchyModel` struct, line 121
+- `HierarchyState` struct, line 145: What the panel keeps between frames (owned by the host, one per panel).
+- `HierarchyIntent` struct, line 159
+- `HierTail` function, line 185: After the name: the child count of a parent and an "(off)" marker.
+- `HierHeaderLabel` function, line 192: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
+- `HierSceneTitle` function, line 198: The strip above the list: the scene's name and the unsaved marker.
+- `HierSearchFooter` function, line 203: The line under the search results.
+- `HierWrapWords` function, line 217: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
+- `HierEyeTip` function, line 234
+- `HierLockTip` function, line 237
+- `HierDragLabel` function, line 243: The text that follows the pointer while rows are dragged.
+- `HierEllipsize` function, line 251: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
+- `HierRange` function, line 265: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
+- `HierClipRange` struct, line 280: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
+- `HierVisibleRange` function, line 284
+- `HierRevealScroll` function, line 300: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
+- `HierDrawAppIcon` function, line 319: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
+- `HierDrawIcon` function, line 559: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 700: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierDrawBadges` function, line 719: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
+- `HierDrawEye` function, line 742: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 752: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 763: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 
@@ -772,6 +746,40 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `ExportedGameRoot` function, line 107: The root folder of the exported game that 'p' belongs to, or "" when it is not one. 'p' is a scene (*.okayscene)
 - `IsExportedGame` function, line 138: THE check for "may the launcher play this?": only an exported game (ExportedGameRoot). A project folder, an
 - `NotExportedMessage` function, line 141: What the launcher says when it refuses to play something that is not an exported game.
+
+## `shared/LongPathForm.hpp`
+
+- `IsExtended` function, line 91: True when 'p' (wide characters) is already in the extended form ("\\?\...").
+- `ToExtendedLength` function, line 101: The extended-length form of a Windows path (written with wide characters, either slash). Rules:
+- `FromExtendedLength` function, line 138: The ordinary form of an extended-length path ("\\?\C:\a" -> "C:\a", "\\?\UNC\s\x" -> "\\s\x"); others unchanged.
+- `ExtendedIfLong` function, line 147: SysPath's decision on a Windows path that is already absolute and normalised: its extended form when it is at least
+- `PastMaxPath` function, line 155: True when a path kept for, or handed to, another program (PlainPath) is too long for Windows' ordinary limit, so that
+- `SysPath` function, line 159: The path to give the operating system's file calls: on Windows, the extended form of an absolute path of kExtendedFrom
+- `PlainPath` function, line 175: The ordinary form of 'p': what to keep in the registry or a shortcut, hand to the shell or another program, compare with
+- `WindowsLength` function, line 186: The length of PlainPath(p) in UTF-16 units, as Windows counts it, on every OS (pure: on other systems the UTF-8 text is
+- `MakeDirs` function, line 207: std::filesystem::create_directories through SysPath: each missing folder from the deepest existing one down is made
+- `DirEntry` struct, line 248: One entry of a folder: its path (the folder's path as given, plus the name), and what it is. A link or junction is never
+- `ListDir` function, line 255: The entries of 'dir' (not "." or ".."), in the order the system gives them. False with 'ec' set when it cannot be listed.
+- `IsEmptyDir` function, line 328: True when 'dir' is a folder with nothing in it (std::filesystem::is_empty for folders, safe for long paths).
+- `RemoveAll` function, line 336: std::filesystem::remove_all, safe for long paths: a link is removed, never followed. Returns how many entries were
+
+## `shared/NewsFeed.hpp`
+
+- `Release` struct, line 16
+- `ParseHistory` function, line 18
+- `HistoryText` function, line 30
+- `ReadHistory` function, line 38
+- `Card` struct, line 45: One news card: a note of a release and the line under it ("What's new in v2.910.0").
+- `Cards` function, line 47: Up to 'max' cards: the newest release's notes first, then the one before it. A note's leading "- " / "* " is dropped.
+
+## `shared/NotificationFeed.hpp`
+
+- `Kind` enum, line 33: What a notification is about. The launcher used 0..3 before the move; OkayConsole adds the rest.
+- `KindFromServer` function, line 37: The Kind of a server notification row's 'kind' word (docs/sql/notifications.sql; okay/Platform/Notifications.hpp).
+- `ServerKey` function, line 45: The key a server notification has in the feed ("srv:<id>"), and back (0 when 'key' is not one).
+- `ServerIdOf` function, line 46
+- `Item` struct, line 56
+- `Feed` class, line 67
 
 ## `shared/OfficialGame.hpp`
 
@@ -895,23 +903,24 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 
 ## `shared/OkayUIFrameLoop.hpp`
 
-- `FrameLoop` class, line 43
-- `ProgramHooks` struct, line 77: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 84
-- `AppHooks` function, line 92: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 99: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `FrameLoop` class, line 46
+- `ProgramHooks` struct, line 108: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
+- `ProgramDesc` struct, line 116
+- `AppHooks` function, line 124: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 131: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
 - `HostKeys` enum, line 24: Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
-- `InputCollector` class, line 27: Collects what OkayUI needs from okay::platform events between two frames.
-- `Region` class, line 224: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
-- `HostedInputWanted` function, line 279: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
-- `HostedKeys` function, line 290: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
-- `WantsKeyboard` function, line 297: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
-- `KeyIdOf` function, line 321: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
-- `EventCollector` class, line 348: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
-- `Host` class, line 428: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
+- `FingerCollector` class, line 31: The fingers on a touch screen between two frames, for OkayUI::Input::touches: the one finger table both collectors below use
+- `InputCollector` class, line 80: Collects what OkayUI needs from okay::platform events between two frames.
+- `Region` class, line 290: The rectangles hosted screens occupy inside ImGui windows, remembered from one frame to the next (the OkayUI frame starts
+- `HostedInputWanted` function, line 345: Should the host hand OkayUI the mouse, keys and text for its own hosted pieces this frame (with the "OkayUI screens" backend off)?
+- `HostedKeys` function, line 356: Which keys a host that draws Dear ImGui and hosted OkayUI pages hands OkayUI this frame (InputCollector::Build).
+- `WantsKeyboard` function, line 363: Whether ImGui should be told to leave the keyboard to OkayUI (call after the hosted screens ran this frame).
+- `KeyIdOf` function, line 390: The OkayUI key a platform key stands for (KeyId_None for keys OkayUI does not name).
+- `EventCollector` class, line 417: Collects what OkayUI needs from okay::platform events between two frames (the platform twin of InputCollector).
+- `Host` class, line 514: One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
 
 ## `shared/OkayUIImGuiMap.hpp`
 
@@ -919,12 +928,30 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `Col` function, line 28: ImGuiCol_* to OkayUI::Col; -1 for a colour slot OkayUI does not have.
 - `StyleVar` function, line 85: ImGuiStyleVar_* to OkayUI::StyleVar; -1 for one OkayUI has no slot for.
 
+## `shared/OkayUIPen.hpp`
+
+- `OkayUIPen` struct, line 12
+
 ## `shared/OkfDecode.hpp`
 
 - `Crc32` function, line 40
 - `Base64Decode` function, line 54: Base64 (RFC 4648) of the concatenated lines -> bytes: okay/Core/Base64.hpp's strict padded decoder. False on any
 - `Unpack` function, line 61: The OKF1 blob -> the raw bytes.
 - `DecodeLines` function, line 114: The whole thing: the string-literal lines of an embedded asset -> the raw bytes.
+
+## `shared/OnScreenKeyboard.hpp`
+
+- `KeyKind` enum, line 28: What a key does.
+- `KeyRowChars` function, line 31: The three character rows of the phone keyboard (row 0..2): letters, or digits and symbols. "" past the last row.
+- `PadKey` struct, line 42: One key of the controller's keyboard: what it does, what it types (Char), its words, and where it sits in its row in
+- `PadRows` function, line 48: The keys, row by row (always 5 rows). 'shift' gives capitals, 'symbols' the digits-and-symbols set.
+- `LastCharBytes` function, line 82: The bytes of the last character of a UTF-8 string (1 for ASCII; 0 for "").
+- `PadInput` struct, line 90: This frame's presses for the keyboard (edges and repeats; from the pad and the physical keyboard).
+- `PadResult` enum, line 100
+- `PadKeyboard` class, line 102
+- `KbBox` struct, line 218
+- `PadKeyboardLayout` struct, line 219
+- `LayoutPadKeyboard` function, line 226: The keyboard on a panel at (x, y) w x h: a heading, the field, then the five rows, keys square-ish and centred.
 
 ## `shared/OwnPainter.hpp`
 
@@ -1024,63 +1051,92 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `ListMonitors` function, line 12: Every connected monitor of 'b' (the default backend when null) and the video modes it lists. Empty when the
 - `Apply` function, line 16: Put 'want' on a window: windowed size, borderless desktop fullscreen, or exclusive fullscreen at a listed mode on the
 
+## `shared/ProfileColours.hpp`
+
+- `Colour` struct, line 9
+- `At` function, line 29: The colour for a saved index (anything out of range is the default, as the launcher's clamp has it).
+
+## `shared/ProgramLink.hpp`
+
+- `Program` enum, line 35
+- `Name` function, line 36
+- `Instance` class, line 41: Holds the program's single-instance lock while it lives (the launcher and OkayConsole keep one for the whole run).
+- `IsRunning` function, line 57: Is a copy of 'p' running now (in any process, this one included when it holds the lock)?
+- `Note` struct, line 61
+- `NoteFile` function, line 68: The note file of 'p' in the temporary folder (or the test folder).
+- `AppendNote` function, line 70: Add a note to 'file' (under its lock). False when it could not be written.
+- `TakeNotes` function, line 72: Take every note in 'file' (under its lock; the file is removed). Notes more than two minutes from 'now' are dropped.
+- `Ask` function, line 74: Ask a running 'to' for something: the note, and on Windows the foreground permission and the broadcast "show" message.
+- `ShowMessage` function, line 76: The registered window message a program comes forward on (RegisterWindowMessageW; 0 off Windows).
+- `SetFolderForTests` function, line 79: Tests: keep the lock and note files in 'dir' instead of the temporary folder ("" = back to the temporary folder).
+- `SharedDataFolder` function, line 86: The folder the launcher and OkayConsole share data in (launcher.cfg, downloads/, notifications.cfg, chat_seen_*.cfg): the
+- `LauncherProgram` function, line 88: The launcher program in 'dataFolder' ("" when it is not there).
+- `ConsoleOpen` enum, line 93: What the launcher's Console mode (the button, --console, the pad's Guide button) does.
+- `DecideConsoleOpen` function, line 94
+- `StartStep` enum, line 100: What a start does when another copy of the same program already runs: ask it to come forward and end.
+- `DecideStart` function, line 101
+- `Leave` enum, line 104: How OkayConsole is being left.
+- `LeaveStep` struct, line 110
+- `DecideLeave` function, line 118: 'launcherRunning': a launcher runs now; 'launcherFound': the launcher program is there to start.
+
 ## `shared/ProjectCreate.hpp`
 
-- `StandardFolders` function, line 33: The folders a new project starts with inside Assets (the Project panel's "Create >
-- `SettingsFileName` function, line 39: The project settings file's name (in <project>/ProjectSettings, or at the top of an older project).
-- `AssetsDir` function, line 60
-- `SettingsDir` function, line 61
-- `LibraryDir` function, line 62
-- `LogsDir` function, line 63
-- `TempDir` function, line 64
-- `BuildsDir` function, line 65
-- `ScenesDir` function, line 66
-- `SettingsFile` function, line 74: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
-- `FirstScenePath` function, line 85: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
-- `SaveTarget` enum, line 89
-- `CheckSaveTarget` function, line 96: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
-- `InsideCopyPath` function, line 105: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
-- `DefaultBuildDir` function, line 115: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
-- `ResolveInProject` function, line 118: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
-- `LogFile` function, line 127: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
-- `NameCheck` struct, line 143
-- `Utf8Length` function, line 149
-- `IsReservedDeviceName` function, line 155
-- `CheckName` function, line 166: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
-- `SanitizeName` function, line 194: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
-- `TemplateInfo` struct, line 214: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
-- `Templates` function, line 216
-- `TemplateGroups` function, line 239: Group names; index 0 is "All".
-- `FindTemplate` function, line 244: The template called 'title', or null.
-- `Absolute` function, line 251
-- `NearestExisting` function, line 258: The nearest folder at or above 'p' that exists ("" when none does).
-- `CanWriteIn` function, line 271: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
-- `CheckLocation` function, line 286: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
-- `LooksUsed` function, line 311: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
-- `Plan` struct, line 323
-- `Made` struct, line 366: What a creation step made, so a failure can take back exactly that and nothing else.
-- `MakeDirs` function, line 372: Make 'dir' and any missing parents, recording each one that did not exist before.
-- `Undo` function, line 392: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
-- `MakeSkeleton` function, line 403: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
-- `IsEmptyShell` function, line 416: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
-- `RemoveEmptyShell` function, line 427: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
-- `WriteTextAtomic` function, line 440: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
-- `ReadText` function, line 479: Read a whole file; false if it can't be opened.
-- `SettingsPath` function, line 488: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
-- `HasSettingsFile` function, line 492: True when the project in 'root' has a project.okayproj (in either place).
-- `IsStarterTemplate` function, line 502: True for the few templates the Create page shows before "All templates" is opened.
-- `TemplateFeatureLines` function, line 505: Three short, true points about a template, shown on its card when it is selected.
-- `CheckProjectVersion` function, line 532: A project version the editor can store in project.okayproj (its field holds 31 characters).
-- `WizardMove` enum, line 553: The New Project popup. It is a three-step wizard (template, details, review). Creating is
-- `NewProjectWizard` struct, line 555
-- `WizardCanAdvance` function, line 565
-- `WizardOpen` function, line 572
-- `WizardOpenOnTemplate` function, line 584: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
-- `WizardClose` function, line 592
-- `WizardNext` function, line 599
-- `WizardBack` function, line 606
-- `WizardBeginCreate` function, line 612
-- `ApplyWizardInput` function, line 621: Enter moves forward when the step is valid (and starts creation on the review step).
+- `StandardFolders` function, line 34: The folders a new project starts with inside Assets (the Project panel's "Create >
+- `SettingsFileName` function, line 40: The project settings file's name (in <project>/ProjectSettings, or at the top of an older project).
+- `AssetsDir` function, line 61
+- `SettingsDir` function, line 62
+- `LibraryDir` function, line 63
+- `LogsDir` function, line 64
+- `TempDir` function, line 65
+- `BuildsDir` function, line 66
+- `ScenesDir` function, line 67
+- `SettingsFile` function, line 75: A settings file 'name' of the project in 'root'. 'legacyRel' is where an older project keeps it ("project.okayproj",
+- `FirstScenePath` function, line 86: Where a new project's first scene goes: <root>/Assets/Scenes/<name>.okayscene.
+- `SaveTarget` enum, line 90
+- `CheckSaveTarget` function, line 97: Where saving 'path' would put the file, for the project in 'root' ("" = none open).
+- `InsideCopyPath` function, line 106: The place inside the project offered instead of 'path': <root>/Assets/<folder>/<the same file name>, or "<name> 2", "<name> 3"...
+- `DefaultBuildDir` function, line 116: The build folder a new project starts with (relative: inside the project, see ResolveInProject).
+- `ResolveInProject` function, line 119: A folder the person typed: a relative one is inside the project in 'root' (not the working folder, which is the
+- `LogFile` function, line 128: A log or report called 'name': in the project's Logs folder, or in 'userLogDir' (the person's log folder,
+- `NameCheck` struct, line 144
+- `Utf8Length` function, line 150
+- `IsReservedDeviceName` function, line 156
+- `CheckName` function, line 167: Check what the person typed in the Name box. The result's 'folder' is the name with the spaces
+- `SanitizeName` function, line 195: Turn any text into a name CheckName accepts: illegal characters become '-', the ends are
+- `TemplateInfo` struct, line 215: One starting scene a new project can begin from. 'title' is what the launcher passes as --template and
+- `Templates` function, line 217
+- `TemplateGroups` function, line 240: Group names; index 0 is "All".
+- `FindTemplate` function, line 245: The template called 'title', or null.
+- `Absolute` function, line 252
+- `NearestExisting` function, line 259: The nearest folder at or above 'p' that exists ("" when none does).
+- `CanWriteIn` function, line 272: True when a file can be made in 'dir' (tries it; permission bits alone lie on network
+- `CheckLocation` function, line 287: Why 'location' can't hold a new project, or "" when it can (it may not exist yet: it is made).
+- `LooksUsed` function, line 312: A folder counts as used when it holds a project that has files, or clutter that isn't a project.
+- `Plan` struct, line 324
+- `Made` struct, line 367: What a creation step made, so a failure can take back exactly that and nothing else.
+- `MakeDirs` function, line 373: Make 'dir' and any missing parents, recording each one that did not exist before.
+- `Undo` function, line 393: Remove what 'made' lists, newest first. A folder that still holds something (the person's files)
+- `MakeSkeleton` function, line 404: <root>, <root>/Assets and the standard folders. On failure everything this call made is removed
+- `IsEmptyShell` function, line 417: A folder a launcher (or a failed Create) left behind: only an empty Assets folder and nothing else.
+- `RemoveEmptyShell` function, line 428: Remove 'root' when it is an empty shell (see IsEmptyShell). True if it was removed.
+- `WriteTextAtomic` function, line 441: Replace 'path' with 'text' all at once: write 'path.tmp', check it, rename it over. The old file stays
+- `ReadText` function, line 480: Read a whole file; false if it can't be opened.
+- `SettingsPath` function, line 489: Where the settings of the project in 'root' live: <root>/ProjectSettings/project.okayproj, or <root>/project.okayproj
+- `HasSettingsFile` function, line 493: True when the project in 'root' has a project.okayproj (in either place).
+- `MainScene` function, line 501: The scene a project starts on: the first ticked scene of the Scene Manager's list (scene_build.txt, "1/Assets/Level.okayscene"),
+- `IsStarterTemplate` function, line 520: True for the few templates the Create page shows before "All templates" is opened.
+- `TemplateFeatureLines` function, line 523: Three short, true points about a template, shown on its card when it is selected.
+- `CheckProjectVersion` function, line 550: A project version the editor can store in project.okayproj (its field holds 31 characters).
+- `WizardMove` enum, line 571: The New Project popup. It is a three-step wizard (template, details, review). Creating is
+- `NewProjectWizard` struct, line 573
+- `WizardCanAdvance` function, line 583
+- `WizardOpen` function, line 590
+- `WizardOpenOnTemplate` function, line 602: A starter-template card is only a shortcut into the wizard: it opens the Details step with that
+- `WizardClose` function, line 610
+- `WizardNext` function, line 617
+- `WizardBack` function, line 624
+- `WizardBeginCreate` function, line 630
+- `ApplyWizardInput` function, line 639: Enter moves forward when the step is valid (and starts creation on the review step).
 
 ## `shared/ProjectDelete.hpp`
 
@@ -1113,58 +1169,79 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 
 ## `shared/ProjectVersion.hpp`
 
-- `StampKey` function, line 49: The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
-- `FormatKey` function, line 51: The key of the project format number.
-- `IsVersionKey` function, line 53: The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
-- `KeepVersionFlag` function, line 60: The command-line flag that says "the person already chose this version for this project: do not ask".
-- `VersionsDirName` function, line 62: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
-- `ToolsDirName` function, line 64: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
-- `EditorExeName` function, line 66: The editor's file name on this platform.
-- `Version` struct, line 78: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
-- `TrimSpace` function, line 87
-- `ParseVersion` function, line 98: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
-- `FormatVersion` function, line 137: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
-- `NormalizeVersion` function, line 148: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
-- `IsDevVersion` function, line 150: True for the unversioned development build ("dev").
-- `WithV` function, line 153: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
-- `DisplayVersion` function, line 159: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
-- `CompareVersions` function, line 168: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
-- `LineOf` function, line 186: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
-- `SameLine` function, line 192: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
-- `LineLabel` function, line 197: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
-- `ResolveKeepTarget` function, line 204: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
-- `Decision` enum, line 215
-- `DecisionName` function, line 224
-- `Decide` function, line 239: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
-- `ParseFormat` function, line 253: The project format a 'project_format' value says: a whole number from 1 to 1000000; 0 for anything else.
-- `FormatDecision` enum, line 261
-- `FormatDecisionName` function, line 266
-- `DecideFormat` function, line 271: What an editor of format 'runningFormat' does with a project of format 'projectFormat' (0 = unreadable: Newer).
-- `FormatChange` struct, line 277: One row of the format table: which change raised the project format to 'format', from which release on.
-- `FormatChanges` function, line 285: The format table: every change that raised the project format, oldest first. A row is added in the change that raises
-- `FormatOfVersion` function, line 291: The project format the editor of 'version' writes, as far as this build knows (1 for every version before the first row
-- `FormatChangeLines` function, line 299: What upgrading a project from format 'from' to 'to' changes, one plain line per format step ("format 1 to 2: ...").
-- `ReadsFormat` function, line 310: Can the editor of 'version' open a project of 'format' without an upgrade? Only formats this build knows can be
-- `NewestReadingFormat` function, line 315: The newest of 'installedVersions' (other than 'exclude', the running editor) that opens a project of 'format' without an
-- `FindKeyInText` function, line 350: The raw value of the 'key' line in 'text' (the last one if there are several). False when there is none.
-- `FindStampInText` function, line 361: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
-- `SetKeyInText` function, line 367: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
-- `SetStampInText` function, line 395: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
-- `KeepUnknownLines` function, line 401: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
-- `Stamp` struct, line 446: What <project>/project.okayproj says about the version.
-- `ProjectFile` function, line 460
-- `ReadProjectStamp` function, line 462
-- `ReadProjectFormat` function, line 479: The project's format, as ReadProjectStamp works it out.
-- `ReadProjectVersion` function, line 483: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
-- `RefreshStamp` function, line 489: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
-- `WriteProjectVersion` function, line 515: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
-- `WriteProjectFormat` function, line 521: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
-- `LauncherDirOf` function, line 535: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
-- `VersionsDir` function, line 543: <launcher dir>/Versions
-- `InstalledEditorPath` function, line 545: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
-- `IsInstalled` function, line 551: True when that editor is there as a file.
-- `InstalledVersions` function, line 558: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
-- `KeepVersionArgs` function, line 574: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+- `StampKey` function, line 50: The key in project.okayproj: the version that last saved the project (the name is frozen: older editors write it).
+- `FormatKey` function, line 52: The key of the project format number.
+- `IsVersionKey` function, line 54: The version lines a writer puts at the top of project.okayproj (KeepUnknownLines leaves them to ComposeProjectFile).
+- `KeepVersionFlag` function, line 61: The command-line flag that says "the person already chose this version for this project: do not ask".
+- `VersionsDirName` function, line 63: The folder, beside the launcher, that holds editors of other versions: <launcher dir>/Versions/<ver>/Tools/<editor>.
+- `ToolsDirName` function, line 65: The folder the editor lives in inside an install (and inside every Versions/<ver>/ copy).
+- `EditorExeName` function, line 67: The editor's file name on this platform.
+- `Version` struct, line 79: A parsed version. 'parts' are the numeric components ("2.855.0" -> 2, 855, 0). A component too big for 64 bits
+- `TrimSpace` function, line 88
+- `ParseVersion` function, line 99: Read a version out of text: "2.855.0", "v2.855.0", "2.855" (missing parts are zero), " 2.855.0\r\n". A suffix after
+- `FormatVersion` function, line 138: The canonical text of a version: at least three numbers ("2.855" -> "2.855.0"), no "v". Empty when 'v' is not valid.
+- `NormalizeVersion` function, line 149: ParseVersion + FormatVersion: "v2.855" -> "2.855.0"; "" for text that is not a version (and for "dev").
+- `IsDevVersion` function, line 151: True for the unversioned development build ("dev").
+- `WithV` function, line 154: The version with exactly one leading "v": "2.903.6" and "v2.903.6" both give "v2.903.6" (no "vv2.903.6" when the text
+- `DisplayVersion` function, line 160: "v2.855.0" for a version, the text itself otherwise (what the dialogs print).
+- `CompareVersions` function, line 169: -1, 0 or 1 for a < b, a == b, a > b. Numbers compare one component at a time, a missing component is zero
+- `LineOf` function, line 187: The line of a version: its first two numbers ("2.850.1" -> "2.850", "v3" -> "3.0"); "" when 'text' is not a version.
+- `SameLine` function, line 193: True when both are versions of the same line ("2.850.0" and "2.850.1"; also true for two spellings of one version).
+- `LineLabel` function, line 198: How a dialog names a line: "v2.850.x"; "" when 'text' is not a version.
+- `ResolveKeepTarget` function, line 205: The installed editor that "Keep" should start for a project last written by 'projectVersion': the NEWEST installed
+- `Decision` enum, line 216
+- `DecisionName` function, line 225
+- `Decide` function, line 240: What the running editor should do about a project stamped 'projectVersion'. A development build (or a running
+- `ParseFormat` function, line 254: The project format a 'project_format' value says: a whole number from 1 to 1000000; 0 for anything else.
+- `FormatDecision` enum, line 262
+- `FormatDecisionName` function, line 267
+- `DecideFormat` function, line 272: What an editor of format 'runningFormat' does with a project of format 'projectFormat' (0 = unreadable: Newer).
+- `FormatChange` struct, line 278: One row of the format table: which change raised the project format to 'format', from which release on.
+- `FormatChanges` function, line 286: The format table: every change that raised the project format, oldest first. A row is added in the change that raises
+- `FormatOfVersion` function, line 292: The project format the editor of 'version' writes, as far as this build knows (1 for every version before the first row
+- `FormatChangeLines` function, line 300: What upgrading a project from format 'from' to 'to' changes, one plain line per format step ("format 1 to 2: ...").
+- `ReadsFormat` function, line 311: Can the editor of 'version' open a project of 'format' without an upgrade? Only formats this build knows can be
+- `NewestReadingFormat` function, line 316: The newest of 'installedVersions' (other than 'exclude', the running editor) that opens a project of 'format' without an
+- `FindKeyInText` function, line 351: The raw value of the 'key' line in 'text' (the last one if there are several). False when there is none.
+- `FindStampInText` function, line 362: The raw value of the 'engine_version' line in 'text' (the last one if there are several). False when there is none.
+- `SetKeyInText` function, line 368: 'text' with its 'key' line set to 'value' and every other byte as it was: other lines, their order, their line endings
+- `SetStampInText` function, line 396: SetKeyInText for the 'engine_version' line. 'version' is written as given: pass NormalizeVersion's result.
+- `ProjectFileTextForCreate` function, line 400: A new project's project.okayproj text: 'generated' (the settings writer's text) stamped with 'engineVersion' (normalized;
+- `KeepUnknownLines` function, line 410: The lines of 'existing' that a writer does not know, to be appended to the text it is about to write so a newer
+- `Stamp` struct, line 455: What <project>/project.okayproj says about the version.
+- `ProjectFile` function, line 469
+- `ReadProjectStamp` function, line 471
+- `ReadProjectFormat` function, line 488: The project's format, as ReadProjectStamp works it out.
+- `ReadProjectVersion` function, line 492: The project's stamped version, normalized; "" when there is none (a project made before versions were recorded),
+- `RefreshStamp` function, line 498: Bring a remembered version up to date with the disk: re-read the stamp of the project in 'projectDir' into 'cached'
+- `WriteProjectVersion` function, line 524: Set the project's 'engine_version' and change nothing else in project.okayproj (see SetStampInText). A missing file
+- `WriteProjectFormat` function, line 530: Set the project's 'project_format' line to 'format' (1 or more) and change nothing else.
+- `LauncherDirOf` function, line 544: The launcher's folder, from the folder the running editor's exe is in: <L>/Tools -> <L>; a kept copy,
+- `VersionsDir` function, line 552: <launcher dir>/Versions
+- `InstalledEditorPath` function, line 554: <launcher dir>/Versions/<version>/Tools/<editor>; empty when 'version' is not a version.
+- `IsInstalled` function, line 560: True when that editor is there as a file.
+- `HasOpenChange` function, line 570: True when a change to the version folder 'dir' is still open: OkayInstaller's journal is there (an install that a crash or
+- `InstalledVersions` function, line 578: The versions that have an editor under <launcher dir>/Versions, newest first (a folder whose name is not a version,
+- `KeepVersionArgs` function, line 595: The command line (after the program) that opens 'scene' and says the version was chosen on purpose:
+
+## `shared/SavedSecret.hpp`
+
+- `DropKeyLines` function, line 22: 'text' without its "key=..." lines (any value, either line ending). Every other line is kept as it was, each ending
+- `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
+- `LoadSecret` function, line 43: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
+- `TenorKeyFile` function, line 66: ---- the launcher's Tenor GIF key ----
+
+## `shared/SavedServers.hpp`
+
+- `Saved` struct, line 18
+- `Lists` struct, line 21: What servers.cfg holds: favourites in the order they were added, history newest first (at most kHistoryMax).
+- `Clean` function, line 28: A value as the file can keep it (tabs and line breaks become spaces).
+- `Parse` function, line 35: The lists in 'text' (servers.cfg's contents); lines with no address are skipped.
+- `Format` function, line 56
+- `Load` function, line 67
+- `Save` function, line 75
+- `IsFavourite` function, line 82
+- `LastPlayed` function, line 108: When the server was last played from the history (0 = never).
 
 ## `shared/ScriptIdeApp.hpp`
 
@@ -1191,40 +1268,45 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 
 ## `shared/SelfUpdate.hpp`
 
-- `Phase` enum, line 37
-- `State` struct, line 39
-- `PhaseName` function, line 48
-- `StatePath` function, line 50
-- `BackupPath` function, line 51
-- `FailedPath` function, line 52
-- `CleanText` function, line 55: One line of reason text: no control characters, bounded.
-- `PlainVersion` function, line 64
-- `Serialize` function, line 66
-- `Parse` function, line 79: Reads the state text. Anything that is not exactly what Serialize writes (garbage, huge, unknown phase, bad versions or counts) is
-- `Read` function, line 107
-- `Write` function, line 119: Writes the state through a temp file and a rename, so a crash leaves the old state or the new one, never half of one.
-- `Clear` function, line 134
-- `SelfCheck` function, line 145: 'program --okay-selfcheck <version>': -1 when the flag is not there (a normal start); 0 when this program is exactly <version>;
-- `SelfCheckProblem` function, line 157: Why a self-check result is not good, in plain words ("" when it is).
-- `StartupKind` enum, line 167
-- `Startup` struct, line 174
-- `EvaluateStartup` function, line 189
-- `AutoRetryAllowed` function, line 232: May the AUTOMATIC check (at launch, not a click) try to install 'target'? Not when it already failed kMaxAutoAttempts times: that is
-- `AfterAttempt` function, line 242: The state to store when an attempt at 'to' ends (swapped = the new file is in place, restart pending; else failed with 'reason').
-- `RollbackResult` struct, line 255
-- `RollBack` function, line 262: Put the previous program file ('backup') back in place of 'program'. The file that failed is kept as program.failed, so nothing is lost.
+- `Phase` enum, line 38
+- `State` struct, line 40
+- `PhaseName` function, line 49
+- `StatePath` function, line 51
+- `BackupPath` function, line 52
+- `FailedPath` function, line 53
+- `CleanText` function, line 56: One line of reason text: no control characters, bounded.
+- `PlainVersion` function, line 65
+- `Serialize` function, line 67
+- `Parse` function, line 80: Reads the state text. Anything that is not exactly what Serialize writes (garbage, huge, unknown phase, bad versions or counts) is
+- `Read` function, line 108
+- `Write` function, line 120: Writes the state through a temp file and a rename, so a crash leaves the old state or the new one, never half of one.
+- `Clear` function, line 135
+- `SelfCheck` function, line 146: 'program --okay-selfcheck <version>': -1 when the flag is not there (a normal start); 0 when this program is exactly <version>;
+- `SelfCheckProblem` function, line 158: Why a self-check result is not good, in plain words ("" when it is).
+- `StartupKind` enum, line 168
+- `Startup` struct, line 175
+- `EvaluateStartup` function, line 190
+- `AutoRetryAllowed` function, line 233: May the AUTOMATIC check (at launch, not a click) try to install 'target'? Not when it already failed kMaxAutoAttempts times: that is
+- `AfterAttempt` function, line 243: The state to store when an attempt at 'to' ends (swapped = the new file is in place, restart pending; else failed with 'reason').
+- `RollbackResult` struct, line 256
+- `RollBack` function, line 263: Put the previous program file ('backup') back in place of 'program'. The file that failed is kept as program.failed, so nothing is lost.
 
 ## `shared/Splash.hpp`
 
-- `SplashStyle` struct, line 35: How the splash looks — lets a host customize the loading screen: the accent
-- `SplashProgress` struct, line 47: What the splash says and how far start-up is. Every field is optional.
-- `SplashLayout` struct, line 61: Where the parts of the splash go on a w x h output (the drawing and the tests use the same numbers).
-- `SplashClamp01` function, line 72
-- `ComputeSplashLayout` function, line 74
-- `DrawSplashStyled` function, line 110: Draw one animated splash frame (into 'style') and present it:
+- `SplashStyle` struct, line 36: How the splash looks — lets a host customize the loading screen: the accent
+- `SplashProgress` struct, line 48: What the splash says and how far start-up is. Every field is optional.
+- `SplashLayout` struct, line 62: Where the parts of the splash go on a w x h output (the drawing and the tests use the same numbers).
+- `SplashClamp01` function, line 73
+- `ComputeSplashLayout` function, line 75
+- `DrawSplashStyled` function, line 111: Draw one animated splash frame (into 'style') and present it:
 - `DrawSplash` function, line 305: Backward-compatible helper: draw the splash with just an accent colour.
-- `SplashSteps` class, line 314: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
-- `SplashFinish` class, line 357: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
+
+## `shared/SplashSteps.hpp`
+
+- `SplashCubeMark` struct, line 16: The OkaySpace mark of the splash: an isometric cube centred on (cx, cy), 'size' across (100 in the splash). Its seven
+- `SplashCube` function, line 20
+- `SplashSteps` class, line 33: A host's start-up as named steps with weights (how long each roughly takes), turned into the progress value
+- `SplashFinish` class, line 76: The end of the splash, drawn over the host's first frames: fully up while the host still holds it (a start-up
 
 ## `shared/StartupUpdate.hpp`
 
@@ -1279,40 +1361,18 @@ Back to the [code index](../code_index.md). 76 headers, 1125 names.
 - `SavePicture` function, line 145: Save what the painter drew this frame as a PNG (RGBA read-back). False when the painter cannot read pixels or the file cannot be written.
 - `Runner` class, line 154: The runner an app owns. Call Frame(...) once per frame before it polls events, and Shots(...) after the frame is drawn, before the present.
 
-## `shared/TicketClient.hpp`
+## `shared/TextFit.hpp`
 
-- `Reply` struct, line 32: ---- Transport ----------------------------------------------------------------------------------------------------------------
-- `Mode` enum, line 41
-- `ModeName` function, line 42
-- `ParseMode` function, line 43
-- `Outcome` enum, line 51
-- `Result` struct, line 60
-- `Options` struct, line 72
-- `Client` class, line 99
-- `JoinTarget` struct, line 209: ---- What a join needs to decide -----------------------------------------------------------------------------------------------
-- `Config` struct, line 221: Client-side ticket settings, one file next to the game / launcher (okay_tickets.cfg), 'key value' per line, # comments:
-- `ParseConfig` function, line 228
-- `LoadConfig` function, line 249
-- `AudienceFor` function, line 260: The server id to ask for: the server's own line, else the config's audience, else the address itself when it is a valid id.
-- `Decision` struct, line 268
-- `Hooks` struct, line 276
-- `Decide` function, line 283: The one decision: may this join go ahead, and with what token? 'cnf' = the connection's key binding ("" = unbound).
-
-## `shared/TicketJoin.hpp`
-
-- `AccountTransport` function, line 15: Asks the ticket service through the signed-in account (the session's access token goes as the bearer; the service checks it and the
-- `LooksLikeTicket` function, line 26
-- `RestoreAccountToken` function, line 30: What a NetworkManager presents when no ticket is used: the account's own token, never a ticket left over from an earlier
-- `InstallJoinGate` function, line 36: The gate: for every client join, ask for a ticket bound to this connection (TicketBinding) and present it as the auth token;
+- `FitText` function, line 10: 's' as is when it fits 'maxW', else cut at a whole UTF-8 character and ended with "…" ("" when nothing fits).
 
 ## `shared/UpdateGuard.hpp`
 
-- `SigState` enum, line 27
-- `SigStatus` struct, line 28
-- `SignatureStatus` function, line 34
-- `ReadFloor` function, line 56: The remembered version ("" = none, or unreadable / not a version: never a reason to refuse).
-- `WriteFloor` function, line 65
-- `ReplayProblem` function, line 76: "" when a signed list whose newest version is 'latest' is acceptable against 'floor', else the words for the person.
+- `SigState` enum, line 28
+- `SigStatus` struct, line 29
+- `SignatureStatus` function, line 35
+- `ReadFloor` function, line 57: The remembered version ("" = none, or unreadable / not a version: never a reason to refuse).
+- `WriteFloor` function, line 66
+- `ReplayProblem` function, line 77: "" when a signed list whose newest version is 'latest' is acceptable against 'floor', else the words for the person.
 
 ## `shared/UpdateSignature.hpp`
 

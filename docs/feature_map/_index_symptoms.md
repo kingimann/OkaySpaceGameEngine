@@ -6,18 +6,20 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | You see or say | Sub-area |
 |---|---|
 | (test build)" after a version | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
-| -- OkaySpace: 40 engine modules | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
+| -- OkaySpace: 39 engine modules | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | ... files of okay_engine in modules` while configuring | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | 1 FPS with a large model | [38.5](38-render-backends.md#385-software-rasterizer) Software rasterizer |
 | 1 item / 2 items" reads wrong | [1.8](01-core-scene.md#18-localization) Localization |
 | 2D enemies cut through walls or cannot find a route on a tilemap | [9.3](09-ai-navigation.md#93-grid-pathfinding-older) Grid pathfinding (older) |
 | 3D looks different in the editor and the player | [2.1](02-rendering-world.md#21-renderers) Renderers |
-| [okay] modules: 40 modules, 40 on` in the player log | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
+| [anti-cheat] rules: accepted version N` and `[anti-cheat] finding: <rule> ...` in `anticheat.log | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
+| [okay] modules: 39 modules, 39 on` in the player log | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | a "Modules" warning on a pushed branch | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | a "Test build of ..." message in the launcher | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | a .dae/.3ds file will not import without Assimp | [3.6](03-modeling-import.md#36-model-import) Model import |
 | a 10,000-row list is slow | [40.8](40-okayui-library.md#408-porting-helpers-tooltip-scope-style-fields-mapping-layer-list-clipper) Porting helpers: tooltip scope, style fields, mapping layer, list clipper |
 | a 2D level is made of flat coloured squares | [43.1](43-proposals.md#431-tilemaps-and-tilesets) Tilemaps and tilesets |
+| a [SerializeField] private field is missing in the Inspector | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a ball does not bounce | [6.1](06-physics.md#61-2d-bodies-and-colliders) 2D bodies and colliders |
 | a ban banner on the launcher with an Appeal button | [39.6](39-security-anticheat.md#396-reports-bans-appeals-and-the-hardware-hash) Reports, bans, appeals and the hardware hash |
 | a banned player can still join a server that doesn't require tickets | [39.3](39-security-anticheat.md#393-session-tickets-and-the-ticket-service) Session tickets and the ticket service |
@@ -48,10 +50,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a built structure floats | [11.5](11-gameplay-systems.md#115-building-build-mode-structure-builder-snapping) Building: build mode, structure builder, snapping |
 | a builtin exists but is missing from the docs | [57.2](43-proposals.md#572-generated-api-reference) Generated API reference |
 | a bullet never disappears | [11.10](11-gameplay-systems.md#1110-no-code-behaviours-move-spin-lifetime) No-code behaviours: move, spin, lifetime |
+| a button clicks when the list is dragged | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | a button does not click in the player | [40.1](40-okayui-library.md#401-core-widgets-and-auto-layout) Core widgets and auto-layout |
 | a button does nothing on click | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | a button drifts when the window resizes | [12.1](12-ingame-ui.md#121-canvas-anchors-flex-layout-safe-area) Canvas, anchors, flex layout, safe area |
 | a button in a world panel cannot be clicked | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
+| a C# script says "C# feature 'try / catch / finally' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a camera follow lags or oscillates | [36.3](36-math-geometry.md#363-scalars-interpolation-and-easing) Scalars, interpolation and easing |
 | a camera follow overshoots or lags | [1.2](01-core-scene.md#12-timers-and-tweens) Timers and tweens |
 | a camera glides forever toward a target | [36.1](36-math-geometry.md#361-vectors-and-colours) Vectors and colours |
@@ -81,6 +85,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a component's settings are lost after save and load | [1.5](01-core-scene.md#15-scene-serializer) Scene serializer |
 | a condition node always takes the false path | [10.2](10-story-cinematics.md#102-dialogue-graphs-and-dialogue-runner) Dialogue graphs and Dialogue Runner |
 | a controller or the audio device behaves differently with the own backend | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
+| a coroutine never runs ("Calling X() on its own doesn't run the coroutine") | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a coroutine stops early | [13.1](13-scripting.md#131-okayscript-vm) OkayScript VM |
 | a crash loses work | [15.9](15-editor.md#159-layout-undo-autosave) Layout, undo, autosave |
 | a CSS rule does nothing | [12.5](12-ingame-ui.md#125-html-ui) HTML UI |
@@ -105,6 +110,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a downloaded game tries to write outside its folder | [39.9](39-security-anticheat.md#399-script-and-file-path-safety) Script and file path safety |
 | a downloaded mod could read my files | [47.2](43-proposals.md#472-mod-scripting-sandbox) Mod scripting sandbox |
 | a dropdown list draws under other widgets or lets clicks through | [12.3](12-ingame-ui.md#123-input-widgets-slider-toggle-input-field-dropdown-stepper-keybind) Input widgets: slider, toggle, input field, dropdown, stepper, keybind |
+| a dropdown's rows run past its edge or off the bottom of the screen | [40.1](40-okayui-library.md#401-core-widgets-and-auto-layout) Core widgets and auto-layout |
 | a duplicated child lands at the scene root | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a face model has dozens of sliders and I want presets | [30.4](20-35-planned.md#304-morph-targets) Morph targets |
 | a failed load leaves no reason | [1.17](01-core-scene.md#117-scene-hierarchy-search-and-validation) Scene hierarchy, search and validation |
@@ -112,6 +118,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a feature exists in OkayUI but not in the scene UI (or the reverse) | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | a feature looks different on OpenGL and Direct3D | [38.12](38-render-backends.md#3812-rendering-hardware-interface-rhi) Rendering hardware interface (RHI) |
 | a feature missing on the web build (networking relay, encryption) | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
+| a feature needs AVX2 or D3D12 and does not know if it is there | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | a fence changed height but one post did not | [3.11](03-modeling-import.md#311-guided-creation-templates-parts-safe-regeneration) Guided creation (templates, parts, safe regeneration) |
 | a field does not show in the Inspector | [13.1](13-scripting.md#131-okayscript-vm) OkayScript VM |
 | a fighting game feels laggy | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
@@ -119,6 +126,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a flag does not wave | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | a flashlight does not light the ground | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
 | a flood fills the relay | [39.8](39-security-anticheat.md#398-relay-hardening) Relay hardening |
+| a folder left after uninstall | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | a frame hitch when many bullets spawn | [1.13](01-core-scene.md#113-object-pooling) Object pooling |
 | a frame of delay in the Scene view | [38.10](38-render-backends.md#3810-frame-and-present-path) Frame and present path |
 | a function behaves differently than the reference says | [13.7](13-scripting.md#137-built-in-function-library) Built-in function library |
@@ -126,6 +134,8 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a function returns nothing | [14.3](14-visual-scripting.md#143-functions-loops-control-flow) Functions, loops, control flow |
 | a game shows old content after a publish | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | a game starts the wrong player | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
+| a game that only reads Xbox controllers does not see my remapped pad | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
+| a game with accented file names | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | a generated node's pins differ from the table | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | a golden image test fails | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | a graph loads with "custom node ... is missing | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
@@ -165,6 +175,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a line starting `[okay] stack:` in the log | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
 | a link does nothing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | a link stops working after loading | [11.5](11-gameplay-systems.md#115-building-build-mode-structure-builder-snapping) Building: build mode, structure builder, snapping |
+| a list does not scroll with a finger | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | a long list is slow or drops rows | [12.4](12-ingame-ui.md#124-lists-tabs-modals-context-menu-tooltips-scroll-views) Lists, tabs, modals, context menu, tooltips, scroll views |
 | a long song uses a lot of memory (tick Stream) | [7.2](07-audio.md#72-formats-and-clips) Formats and clips |
 | a look changes in one system and not the other | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
@@ -238,12 +249,14 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a primitive has the wrong winding | [2.2](02-rendering-world.md#22-materials-and-textures) Materials and textures |
 | a primitive is dark or inside out | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | a problem does not select its object | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
+| a program is using these files | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | a project is missing from the list | [17.12](17-launcher-platform.md#1712-create-page-projects-templates-and-git) Create page: projects, templates and Git |
 | a Project panel row without a type or a wrong Used By count | [1.12](01-core-scene.md#112-asset-database) Asset database |
 | a proxy `version.dll` next to the exe is flagged | [39.4](39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) Client integrity: signed manifest and launch check |
 | a public field is missing or reset in the Inspector | [13.4](13-scripting.md#134-script-components-and-script-ui) Script components and script UI |
 | a quest cannot be restarted | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | a quest never completes after collecting the items | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
+| a raid floods my game with commands | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | a ray hits the shooter's own body | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | a ray misses a rotated box | [36.6](36-math-geometry.md#366-geometry-helpers-elsewhere) Geometry helpers elsewhere |
 | a rebinding is forgotten after restart | [8.3](08-input.md#83-input-actions-and-rebinding-ui) Input actions and rebinding UI |
@@ -254,6 +267,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a remote player can be driven by my keys | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
 | a remote player's controller fights the network | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | a renamed item disappears from old saves | [11.2](11-gameplay-systems.md#112-items-and-loot) Items and loot |
+| a repair stopped by a power cut | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | a reused bullet keeps its old speed or state | [1.13](01-core-scene.md#113-object-pooling) Object pooling |
 | a rig's skeleton spikes during a walk | [19.3](19-docs-tests-health.md#193-qa-workflow-rig-sweep-test) QA workflow, rig sweep test |
 | a road has gaps | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
@@ -288,8 +302,11 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a section draws outside its window | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | a setting is missing in the Inspector (only fields of the exported class count) | [13.9](13-scripting.md#139-javascript-scripts-our-own-engine) JavaScript scripts (our own engine) |
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
+| a shader that should work on Metal | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
 | a shared ball kicks players | [16.6](16-networking.md#166-anti-cheat-server-side) Anti-cheat (server side) |
+| a shortcut left behind after uninstall | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
+| a shortcut that does not open from a very deep folder | [18.22](18-build-export-release.md#1822-okayinstaller-long-paths-outside-the-core-stage-8) OkayInstaller: long paths outside the core (stage 8) |
 | a site does not load or looks broken in our browser and nobody knows which fix helps most sites | [17.20](17-launcher-platform.md#1720-site-check-real-sites-through-our-own-browser-failures-ranked) Site check: real sites through our own browser, failures ranked |
 | a skinned character is slow | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | a slid loop stretches the texture | [3.2](03-modeling-import.md#32-edge-and-loop-tools) Edge and loop tools |
@@ -343,6 +360,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a value edited in Play cannot be kept | [1.19](01-core-scene.md#119-property-reflection) Property reflection |
 | a variable differs between players | [16.11](16-networking.md#1611-rpc-syncvars-spawning-and-chat) RPC, SyncVars, spawning and chat |
 | a variable is empty after loading another scene | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
+| a version in "Open with" that does not start | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | a version with four numbers | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | a very deep hierarchy crashed or hung | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a very quick tap is lost | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
@@ -382,10 +400,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an animation runs during pause when it should not (or the reverse) | [1.2](01-core-scene.md#12-timers-and-tweens) Timers and tweens |
 | an API member exists in the script but not as a node | [14.7](14-visual-scripting.md#147-engine-api-nodes) Engine API nodes |
 | an API node is missing from the palette | [13.6](13-scripting.md#136-engine-api-and-generated-docs) Engine API and generated docs |
+| an APK that does not install | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | an asset does not show or has the wrong icon | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | an edited file does not show until restart | [1.11](01-core-scene.md#111-asset-manager) Asset manager |
 | an edited mesh reverts after reopening the scene | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | an edited mesh updates a moment late | [38.9](38-render-backends.md#389-gpu-resources) GPU resources |
+| an editor version that was half installed after a crash | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | an effect object lingers | [11.10](11-gameplay-systems.md#1110-no-code-behaviours-move-spin-lifetime) No-code behaviours: move, spin, lifetime |
 | an enemy cannot climb a ladder | [9.6](09-ai-navigation.md#96-nav-areas-and-off-mesh-links) Nav areas and off-mesh links |
 | an enemy never notices the player or notices from behind | [9.5](09-ai-navigation.md#95-npcs-and-perception) NPCs and perception |
@@ -398,8 +418,13 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an image is missing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | an image shows a red box or "can't load | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | an input method's candidate list is in the wrong place | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
+| an install folder deep inside other folders | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
+| an install that stopped half-way | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
+| an install that was interrupted is offered Finish or Undo | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
+| an installer that says an earlier change could not be put back, every time | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | an instance lost its colour change after re-apply | [1.6](01-core-scene.md#16-prefabs-and-templates) Prefabs and templates |
 | an intro animation snaps | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
+| an iOS feature request | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | an item cannot be dragged | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
 | an item shows as plain text with no icon | [11.2](11-gameplay-systems.md#112-items-and-loot) Items and loot |
 | an item won't download | [17.6](17-launcher-platform.md#176-marketplace-and-workshop) Marketplace and Workshop |
@@ -415,12 +440,15 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an object survives (or does not survive) a scene change | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | an old C# script does nothing and the Console says the language is no longer supported | [13.3](13-scripting.md#133-lua-scripts-our-own-interpreter-and-the-removed-c-mono-backend) Lua scripts (our own interpreter) and the removed C# (Mono) backend |
 | an old client can't join a server with replay protection | [39.2](39-security-anticheat.md#392-transport-security-encryption-replay-protection-sealed-join-host-keys) Transport security: encryption, replay protection, sealed join, host keys |
+| an old Mono-era script says it must extend MonoBehaviour | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | an old object with Actions behaves differently in the graph | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
+| an old Windows SDK | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | an option has no effect | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
 | an overlay is reported as an unknown module | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
 | an RPC is ignored (rate limited) | [16.11](16-networking.md#1611-rpc-syncvars-spawning-and-chat) RPC, SyncVars, spawning and chat |
 | an update never finishes | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | Android export gives no APK | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
+| Android shows "managed by the Android tools | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | animations are set by typing frame paths | [43.3](43-proposals.md#433-sprite-animation-tools) Sprite animation tools |
 | Apply bakes the wrong modifier | [3.3](03-modeling-import.md#33-modifiers) Modifiers |
 | Apply overwrote things I did not mean to | [21.4](20-35-planned.md#214-overrides) Overrides |
@@ -443,12 +471,17 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | body twitches on a hit | [5.8](05-animation-ik.md#58-ragdolls-and-hit-reactions) Ragdolls and hit reactions |
 | boxes or question marks instead of Japanese, Chinese or Korean text | [37.4](37-platform-windowing.md#374-system-fonts) System fonts |
 | brush does nothing on a coarse mesh | [3.8](03-modeling-import.md#38-sculpt-and-paint-brushes) Sculpt and paint brushes |
+| Build Settings > Android says the tools are missing | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | bullets hit the player who fired them | [6.7](06-physics.md#67-collision-layers-and-trigger-filters) Collision layers and trigger filters |
 | bullets pass through thin walls or do no damage | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
 | buttons sit under the notch | [12.9](12-ingame-ui.md#129-mobile-scaling) Mobile scaling |
+| bytecode: the checksum does not match | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
+| C# type 'Quaternion' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | call button does nothing | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
+| can another language run on the engine | [41.17](41-build-tools-infra.md#4117-engine-c-interface-and-the-rust-library) Engine C interface and the Rust library |
+| can the engine run on iPhone? | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | can we run without Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | can't join with an invite code | [17.8](17-launcher-platform.md#178-servers-page-discord-style-community-servers) Servers page (Discord-style community servers) |
 | can't post | [17.5](17-launcher-platform.md#175-forums) Forums |
@@ -508,10 +541,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | collider does not match after Extrude | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | collider does not wrap the model | [3.7](03-modeling-import.md#37-rigging-and-playable-setup) Rigging and playable setup |
 | colours not saved | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
+| compile the script again from its source | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | configure fails for a missing libsodium | [41.10](41-build-tools-infra.md#4110-dependencies-and-pinned-versions) Dependencies and pinned versions |
 | Console warns about missing bones or unweighted vertices | [3.6](03-modeling-import.md#36-model-import) Model import |
 | contact points and rays are hard to see while debugging | [6.5](06-physics.md#65-queries-and-debug-draw) Queries and debug draw |
 | content refused: not signed | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
+| content under the notch | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | copies all face the same way | [44.2](43-proposals.md#442-prefab-brush-and-placement) Prefab brush and placement |
 | copy and paste invents wires | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | corners are square when they should be round | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
@@ -557,6 +592,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | enemies ignore a ramp | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
 | enemies stack on each other | [9.5](09-ai-navigation.md#95-npcs-and-perception) NPCs and perception |
 | enemies walk straight into walls or cannot find a way around | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
+| enforce who=<tag> rule=...` in the server audit log | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
 | engine_api.md differs from the code | [13.6](13-scripting.md#136-engine-api-and-generated-docs) Engine API and generated docs |
 | Enter does not submit | [12.3](12-ingame-ui.md#123-input-widgets-slider-toggle-input-field-dropdown-stepper-keybind) Input widgets: slider, toggle, input field, dropdown, stepper, keybind |
 | equipped armor does not show on my imported character | [30.3](20-35-planned.md#303-clothing) Clothing |
@@ -572,6 +608,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | every object using the shared file changes at once | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | every tree in the forest looks the same | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | everything the same volume | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
+| exit code 12 from --verify | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | Export this project from the editor (Build) to play it. | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
 | F-keys or Alt cannot be bound | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | faces dark | [3.6](03-modeling-import.md#36-model-import) Model import |
@@ -660,15 +697,19 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want a script to drive the editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an AI agent to build my level | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | I want an example plugin to copy | [42.5](42-examples-samples.md#425-editor-plugin-examples) Editor plugin examples |
+| I want my stream chat to play a game on my overlay | [16.16](16-networking.md#1616-okaylive-stream-events-chat-commands-simulator-round-1) OkayLive: stream events, chat commands, simulator (round 1) |
 | I want players to design their character | [30.1](20-35-planned.md#301-customization) Customization |
 | I want to build without CMake | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
 | I want to change what a built-in node does | [24.3](20-35-planned.md#243-custom-nodes) Custom nodes |
 | I want to commit from the editor | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | I want to make and build a game from a terminal | [41.14](41-build-tools-infra.md#4114-okay-command-line-with-git-underneath) okay command line (with Git underneath) |
 | I want to paint forests | [29.2](20-35-planned.md#292-vegetation-painting) Vegetation painting |
+| I want to play on my TV from the sofa | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | I want to run my own account server | [42.4](42-examples-samples.md#424-account-server-example) Account server example |
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
 | I want to test my game at 150 ms | [16.13](16-networking.md#1613-network-simulator-and-traffic-panel) Network simulator and traffic panel |
+| I want to type a task in the editor and have Claude do it | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
+| I want to write my game in Rust | [41.17](41-build-tools-infra.md#4117-engine-c-interface-and-the-rust-library) Engine C interface and the Rust library |
 | import fails | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | import loses a step | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | imported character is in a T-pose | [5.3](05-animation-ik.md#53-model-clip-player-and-locomotion) Model clip player and locomotion |
@@ -735,6 +776,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | messages missing or duplicated | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | metal looks like plastic | [26.4](20-35-planned.md#264-pbr) PBR |
 | MinGW configure can't find windres | [41.2](41-build-tools-infra.md#412-cmake-modules-windows-resources-and-toolchain) CMake modules, Windows resources and toolchain |
+| MinGW on PATH is 32-bit | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | minimap shows nothing or the wrong area | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
 | missing translation shows the key | [31.1](20-35-planned.md#311-translation-tables) Translation tables |
 | model dark, inside out or without textures | [2.2](02-rendering-world.md#22-materials-and-textures) Materials and textures |
@@ -767,6 +809,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | need to click an enemy in the Game view to see its health | [34.2](20-35-planned.md#342-live-object-inspector) Live object inspector |
 | need to record a trailer | [50.3](43-proposals.md#503-video-recording) Video recording |
 | need to tweak a value without an update | [49.4](43-proposals.md#494-remote-configuration) Remote configuration |
+| needs administrator rights | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | new project is empty or missing the controller I expected | [25.1](20-35-planned.md#251-templates) Templates |
 | no autosave for a scene I never saved | [22.2](20-35-planned.md#222-autosave) Autosave |
 | no captions for sounds | [32.2](20-35-planned.md#322-subtitles) Subtitles |
@@ -791,16 +834,19 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | no sound in a call | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | no sound until a click | [18.2](18-build-export-release.md#182-web-and-mobile-export) Web and mobile export |
 | no warning before building | [33.2](20-35-planned.md#332-scene-validation) Scene validation |
+| no way back to the desktop with only a controller | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | no way to add my own look | [26.3](20-35-planned.md#263-custom-shaders) Custom shaders |
 | no way to draw a level with my art | [43.1](43-proposals.md#431-tilemaps-and-tilesets) Tilemaps and tilesets |
 | no way to pass options to the player | [1.18](01-core-scene.md#118-core-runtime-utilities) Core runtime utilities |
 | no way to see what is different | [21.4](20-35-planned.md#214-overrides) Overrides |
 | no way to share a replay | [46.3](43-proposals.md#463-replay-files-and-viewer) Replay files and viewer |
 | no way to take a picture of my game | [50.1](43-proposals.md#501-screenshots) Screenshots |
+| nobody knows what graphics card or Windows version a player has | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | nodes do not light up in Play | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | nodes missing from the palette | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | normal maps look wrong because they are treated as colour | [20.4](20-35-planned.md#204-import-settings) Import settings |
 | nothing draws on web | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
+| nothing on the phone's screen | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | nothing spawns | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
 | NPCs stand in the street all night | [53.1](43-proposals.md#531-time-of-day-events-and-gameplay) Time-of-day events and gameplay |
 | NPCs vanish when I walk away | [45.3](43-proposals.md#453-streaming-aware-systems) Streaming-aware systems |
@@ -816,8 +862,11 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | objects vanish at screen edges | [2.8](02-rendering-world.md#28-culling-and-skinning) Culling and skinning |
 | odd files named `x` or `map` at the repo root | [19.6](19-docs-tests-health.md#196-repository-hygiene) Repository hygiene |
 | okay mcp does not see my open editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
+| okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
+| OkayConsole crashes at every sign-in | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
+| OkaySpace missing from Apps & features | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
 | old project opens with missing pieces | [25.3](20-35-planned.md#253-migration) Migration |
 | old save will not load after an update | [35.4](20-35-planned.md#354-versioned-save-data) Versioned save data |
@@ -875,6 +924,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | pull leaves a broken scene | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | rain does not make the player wet or cold | [53.2](43-proposals.md#532-weather-gameplay-effects) Weather gameplay effects |
 | rain follows the camera in the editor preview | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
+| ran out of its instruction budget | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | Recently played with" missing people | [16.9](16-networking.md#169-match-results-stats-and-leaderboards) Match results, stats and leaderboards |
 | red and green indicators look the same | [32.3](20-35-planned.md#323-colorblind-options) Colorblind options |
 | red squiggles are wrong or missing | [13.5](13-scripting.md#135-script-editor-autocomplete-errors-rename-format) Script editor: autocomplete, errors, rename, format |
@@ -917,6 +967,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | scrolling with a finger does not work | [12.4](12-ingame-ui.md#124-lists-tabs-modals-context-menu-tooltips-scroll-views) Lists, tabs, modals, context menu, tooltips, scroll views |
 | seams not where expected | [3.4](03-modeling-import.md#34-uv-tools) UV tools |
 | sections missing until `forum_sections.sql` is run | [17.5](17-launcher-platform.md#175-forums) Forums |
+| security_incident` rows in the admin log | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
 | see 18.8 | [41.7](41-build-tools-infra.md#417-steam-upload-kit) Steam upload kit |
 | selection jumps | [15.1](15-editor.md#151-hierarchy) Hierarchy |
 | server is full | [16.5](16-networking.md#165-dedicated-server-export-relay) Dedicated server, export, relay |
@@ -942,6 +993,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | slow motion and hit stop do nothing in the editor's Play mode | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
 | slow motion or pause does not stop something | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
 | slow rebuilds after a one-line editor change | [15.10](15-editor.md#1510-splitting-editormaincpp-into-panel-files-45k-lines) Splitting `editor/main.cpp` into panel files (~45k lines) |
+| SmartScreen warns about my Setup (unsigned) | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | snags on stairs or sills | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |
 | some letters show as boxes | [1.8](01-core-scene.md#18-localization) Localization |
 | sound plays from the start every time it should resume | [7.3](07-audio.md#73-audio-sources-and-music-player) Audio sources and music player |
@@ -964,6 +1016,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | step goes to the wrong node | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | steps run in the wrong order | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | stereo music sounds off-centre or one-sided (Pan on a stereo clip is a balance) | [7.2](07-audio.md#72-formats-and-clips) Formats and clips |
+| stuck in a full-screen console on the TV | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | subtitles ignore the language setting | [32.2](20-35-planned.md#322-subtitles) Subtitles |
 | subtitles too small or hard to read | [32.2](20-35-planned.md#322-subtitles) Subtitles |
 | sunrise does not change the sky | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
@@ -980,6 +1033,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | text does not update when the language changes | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | text in a settings row runs under its control | [40.11](40-okayui-library.md#4011-the-launcher-on-okayui-only-no-dear-imgui) The launcher on OkayUI only (no Dear ImGui) |
 | text is blurry at some sizes | [2.9](02-rendering-world.md#29-fonts-and-images) Fonts and images |
+| text is blurry on a phone | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | text is blurry or too small | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | text is not drawn | [12.11](12-ingame-ui.md#1211-ui-renderer-painters-and-batching) UI renderer, painters and batching |
 | text looks like the pixel font | [42.7](42-examples-samples.md#427-starter-assets) Starter assets |
@@ -1083,15 +1137,18 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the font looks pixelated or wrong | [12.7](12-ingame-ui.md#127-themes-and-the-launcher-matching-ui-kit) Themes and the launcher-matching UI kit |
 | the frame looks washed out or too contrasty | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
 | the friends list is empty | [37.9](37-platform-windowing.md#379-online-service-clients-shared-with-area-17) Online service clients (shared with area 17) |
+| the game asks for the camera and the App Store refuses the build | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the game closes in Enforce mode with "debugger detected | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
 | the game ends for everyone when the host quits | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
 | the game freezes and the editor hangs | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | the game is loud again after restart | [7.4](07-audio.md#74-saved-volume-settings) Saved volume settings |
 | the game jumps ahead after a window drag | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
 | the game keeps running after Quit | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
+| the game keeps running and playing sound in the background | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the game looks blurry on a scaled display | [37.1](37-platform-windowing.md#371-window-fullscreen-and-display-settings) Window, fullscreen and display settings |
 | the game looks different on another machine | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the game pauses (or does not) when minimized | [37.2](37-platform-windowing.md#372-focus-cursor-and-clipboard) Focus, cursor and clipboard |
+| the game picks the wrong quality for a PC | [17.21](17-launcher-platform.md#1721-hardware-capability-detection-okayhw) Hardware capability detection (`okay::hw`) |
 | the game plays faster or slower at 30 and 240 FPS | [6.4](06-physics.md#64-fixed-step-with-render-interpolation-pose-history) Fixed step with render interpolation, pose history |
 | The game refuses to start" after editing a file | [39.4](39-security-anticheat.md#394-client-integrity-signed-manifest-and-launch-check) Client integrity: signed manifest and launch check |
 | the game runs at low FPS in the editor | [2.1](02-rendering-world.md#21-renderers) Renderers |
@@ -1109,13 +1166,18 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the head or neck shows in the lens | [4.7](04-characters-cameras.md#47-first-person-camera-and-hands) First-person camera and hands |
 | the head shows inside the first-person lens | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | the head stares at the origin or the target behind | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
+| the HUD is under the notch | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the Inspector is slow with many components | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| the installer asks for administrator rights for a per-user install | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | the installer asks to close OkaySpace | [18.1](18-build-export-release.md#181-windows-build-and-installer) Windows build and installer |
+| the installer shows OkaySpace instead of my game (no branding: the plain look) | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the Issues tab shows missing waypoints | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
 | the item does not snap to the zone | [11.11](11-gameplay-systems.md#1111-world-drag-and-drop) World drag and drop |
 | the item list does not refresh | [15.13](15-editor.md#1513-content-editors-and-tool-windows) Content editors and tool windows |
 | the journal does not open | [10.4](10-story-cinematics.md#104-story-ui-dialogue-box-quest-tracker-and-journal) Story UI: dialogue box, quest tracker and journal |
+| the keyboard covers the text field | [40.13](40-okayui-library.md#4013-phones-and-tablets-touch-safe-area-on-screen-keyboard-display-scale) Phones and tablets: touch, safe area, on-screen keyboard, display scale |
 | the launcher doesn't see a new version | [18.5](18-build-export-release.md#185-update-feed) Update feed |
+| the launcher is hard to use with a controller | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | the launcher is slow to fill in (curl per request) | [17.2](17-launcher-platform.md#172-accounts-and-sign-in) Accounts and sign-in |
 | the launcher shows an old version | [41.9](41-build-tools-infra.md#419-versioning-and-release-prep) Versioning and release prep |
 | the launcher shows editor crashes only | [48.1](43-proposals.md#481-crash-reports) Crash reports |
@@ -1123,6 +1185,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the Linux server asset is missing | [18.4](18-build-export-release.md#184-release-workflow) Release workflow |
 | the loading bar jumps from 0 to 100 | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | the loading screen never ends or flashes | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
+| The logo is a JPEG file, not a PNG | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the match won't start | [16.12](16-networking.md#1612-rooms-lobby-and-match-flow) Rooms, lobby and match flow |
 | the menu bar is missing | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | the mesh is missing near a doorway | [9.1](09-ai-navigation.md#91-nav-mesh-bake-and-queries) Nav mesh bake and queries |
@@ -1140,9 +1203,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the object sinks into the chest | [5.9](05-animation-ik.md#59-object-holding) Object holding |
 | the official game card is missing | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | the okayui test targets are missing from a build | [40.6](40-okayui-library.md#406-headless-software-backend-and-test-harness) Headless software backend and test harness |
+| the online installer says the manifest does not match the one it was built for | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the Open button does nothing | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
+| the owner wants our own installer instead of NSIS | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
+| the owner wants the game on an Android phone | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
 | the owner wants to try the game on an Xbox One | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
 | the owner wants to try unmerged work without waiting for a release | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | the pad does nothing in the editor Play view | [8.2](08-input.md#82-gamepad) Gamepad |
@@ -1150,8 +1216,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the panel does not show in the Scene view | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
 | the panel is slow on a big project | [15.4](15-editor.md#154-project-panel-and-asset-manager) Project panel and asset manager |
 | the part rig is duplicated after reload | [4.9](04-characters-cameras.md#49-blocky-character-and-customization) Blocky Character and customization |
+| the path is too long" on Windows | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
+| the path is too long" when the launcher updates or installs a version | [18.22](18-build-export-release.md#1822-okayinstaller-long-paths-outside-the-core-stage-8) OkayInstaller: long paths outside the core (stage 8) |
 | the pause card is cut off on a tall screen | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
 | the pause menu does not freeze the game or free the mouse | [12.8](12-ingame-ui.md#128-loading-pause-and-settings-screens) Loading, pause and settings screens |
+| the PC sleeps during a download | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
+| the phone gets hot and the battery drains | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the player can still walk during it | [10.1](10-story-cinematics.md#101-cutscene-sequences-and-sequence-player) Cutscene sequences and Sequence Player |
 | the player cannot crouch or go prone | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |
 | the player clips into a wall corner | [6.8](06-physics.md#68-forces-explosions-and-body-push-out) Forces, explosions and body push-out |
@@ -1184,6 +1254,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the sanitizer job reports a leak or undefined behaviour | [18.3](18-build-export-release.md#183-ci-jobs) CI jobs |
 | the scene is too dark | [2.3](02-rendering-world.md#23-lighting-and-shadows) Lighting and shadows |
 | the screen shakes too long or never | [4.10](04-characters-cameras.md#410-camera-component-shake-and-zoom) Camera component, shake and zoom |
+| the screen turns although the game is landscape-only | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the Scripts bar is big and I do not know which script | [55.3](43-proposals.md#553-script-profiler) Script profiler |
 | the search shows nothing | [15.1](15-editor.md#151-hierarchy) Hierarchy |
 | the server console prints nothing on Windows (needs `--log`) | [16.5](16-networking.md#165-dedicated-server-export-relay) Dedicated server, export, relay |
@@ -1202,6 +1273,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the sky does not change with the sun | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | the sound keeps playing when the window loses focus | [37.2](37-platform-windowing.md#372-focus-cursor-and-clipboard) Focus, cursor and clipboard |
 | the sound pans the wrong way or stays in the centre | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
+| the sound stutters or comes in bursts when the frame rate is low | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
 | the spine bends the wrong way on a model that faces -Z | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
 | the sprite animation does not advance | [5.10](05-animation-ik.md#510-sprite-animation) Sprite animation |
 | the stamina bar stays full | [11.4](11-gameplay-systems.md#114-survival-stats-afflictions-zones) Survival: stats, afflictions, zones |
@@ -1212,6 +1284,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the tracker overlaps the minimap | [10.4](10-story-cinematics.md#104-story-ui-dialogue-box-quest-tracker-and-journal) Story UI: dialogue box, quest tracker and journal |
 | the tracker shows the wrong quest | [10.3](10-story-cinematics.md#103-quests-and-story-variables) Quests and story variables |
 | the tree restarts every frame | [9.4](09-ai-navigation.md#94-behavior-trees) Behavior trees |
+| the UAC prompt on a per-user install | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | the UI is invisible in the Scene view | [12.10](12-ingame-ui.md#1210-ui-editing-in-the-editor) UI editing in the editor |
 | the update prompt loops | [15.15](15-editor.md#1515-editor-shell-startup-and-lifecycle) Editor shell, startup and lifecycle |
 | the volume slider changes nothing | [7.4](07-audio.md#74-saved-volume-settings) Saved volume settings |
@@ -1226,6 +1299,8 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the wrong camera renders after switching | [2.10](02-rendering-world.md#210-cameras-and-the-camera-stack) Cameras and the camera stack |
 | the wrong clip plays or two clips fight | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | the wrong widget gets the click | [12.12](12-ingame-ui.md#1212-ui-input-focus-and-navigation) UI input, focus and navigation |
+| the Xbox export says Visual Studio is missing | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
+| This installer has no files to install from | [18.15](18-build-export-release.md#1815-okayinstaller-the-installer-program-stage-3) OkayInstaller: the installer program (stage 3) |
 | this wire can't work | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
 | thousands of objects drawn behind a wall | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
 | thousands of repeated lines | [23.4](20-35-planned.md#234-error-console) Error console |
@@ -1252,10 +1327,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | two cameras fight for main | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
 | two copies of an asset fight over one id | [20.3](20-35-planned.md#203-guids) GUIDs |
 | two copies of my player | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
+| two editor versions installed at once | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |
 | two games share or overwrite saves | [37.8](37-platform-windowing.md#378-per-user-folders) Per-user folders |
 | two kinds of saves in the folder | [35.1](20-35-planned.md#351-save-slots) Save slots |
 | two launchers open | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
 | two objects pass through each other (or collide) unexpectedly | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
+| two OkaySpace entries after an update from the old Setup | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | two people edited the same scene | [28.4](20-35-planned.md#284-merge-conflict-tools) Merge conflict tools |
 | two players after adding a premade one | [4.12](04-characters-cameras.md#412-premade-players) Premade players |
 | two players after Make Playable | [3.7](03-modeling-import.md#37-rigging-and-playable-setup) Rigging and playable setup |
@@ -1294,9 +1371,12 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | V does not switch view or the camera pops | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | vague one-letter names | [19.4](19-docs-tests-health.md#194-splitting-the-largest-files-subsystem-boundaries-and-naming-engine-wide-modularization) Splitting the largest files, subsystem boundaries and naming (engine-wide modularization) |
 | values reset after editing | [15.2](15-editor.md#152-inspector-add-component-menu-character-model-panel) Inspector, Add Component menu, Character Model panel |
+| Verify files failing in a deep folder | [18.22](18-build-export-release.md#1822-okayinstaller-long-paths-outside-the-core-stage-8) OkayInstaller: long paths outside the core (stage 8) |
+| Verify files on an editor version | [18.18](18-build-export-release.md#1818-okayinstaller-hardening-and-one-repair-for-the-launcher-stage-6) OkayInstaller: hardening, and one repair for the launcher (stage 6) |
 | vibration cannot be turned off by the player | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | View as OkayScript names a node it cannot export | [14.8](14-visual-scripting.md#148-converting-between-graphs-and-scripts) Converting between graphs and scripts |
 | vignette drawn twice | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
+| Virtual controller output" is greyed out in OkayInput | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | W A S D dead on a Russian keyboard | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
 | Wait skips | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
 | waiting to be sent" never changes | [17.16](17-launcher-platform.md#1716-crash-reports-launcher-side) Crash reports (launcher side) |
@@ -1314,6 +1394,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | where do I get the headers to build a plugin | [24.4](20-35-planned.md#244-plugin-sdk) Plugin SDK |
 | where does the launcher talk to Supabase | [17.19](17-launcher-platform.md#1719-okaybackend-one-backend-layer-for-every-program-supabase-today-our-own-local-backend-beside-it) OkayBackend: one backend layer for every program (Supabase today, our own Local backend beside it) |
 | which engine files does our compiler not compile yet | [41.16](41-build-tools-infra.md#4116-our-own-build-tool-and-compilers-off-not-used-by-the-engine-yet) Our own build tool and compilers (off, not used by the engine yet) |
+| which tools do I need to export for Web? | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | which UI should I use | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | wind does not move particles | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | window size ignored in the built game | [25.2](20-35-planned.md#252-project-settings) Project settings |
@@ -1328,3 +1409,5 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | wrong move speed after attaching a model | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | wrong theme or text size | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
 | Xbox (exp.)" in Build Settings | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
+| {"error":"rate_limited"}` with `Retry-After | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
+| {"error":"revoked_api_key"} | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |

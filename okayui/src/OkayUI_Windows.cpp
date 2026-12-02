@@ -278,6 +278,16 @@ bool Begin(const char* title, float x, float y, float w, float h, bool* p_open) 
     g_we.laid = true; g_we.scrolls = flagStyle; g_we.showBar = showBar; g_we.pad = pad; g_we.ox = g_lay.ox; g_we.oy = g_lay.oy;
     g_lay.contentW = w - 2.0f * pad - (showBar ? kScrollbarW : 0.0f);
     g_lay.bottom = wy + h - pad;
+    {   // the safe area (SetSafeArea): the background reaches into the notch and the home bar, the content stays out of them
+        float sl, st, sr, sb;
+        safeContentInsets(wx, wy + titleH + menuBarH, w, h - titleH - menuBarH, sl, st, sr, sb);
+        if (sl > 0.0f || st > 0.0f || sr > 0.0f || sb > 0.0f) {
+            g_lay.ox += sl; g_lay.oy += st; g_lay.cx = g_lay.ox; g_lay.cy = g_lay.oy; g_lay.maxRight = g_lay.ox;
+            g_lay.prevX = g_lay.ox; g_lay.prevY = g_lay.oy;
+            g_we.ox = g_lay.ox; g_we.oy = g_lay.oy; g_we.safeV = st + sb;
+            g_lay.contentW -= sl + sr; g_lay.bottom -= sb;
+        }
+    }
     g_lay.spacingX = (g_look ? 9.0f : 8.0f) * g_theme.spacing; g_lay.spacingY = (g_look ? 8.0f : 6.0f) * g_theme.spacing;   // density
     g_lay.indent = 0.0f;
     g_lay.pendingSameLine = false;
@@ -317,7 +327,7 @@ void End() {
         WinSlot* slot = g_we.slot >= 0 ? &g_wins[g_we.slot] : nullptr;
         if (slot && g_we.laid) {
             const float contentH = std::max(0.0f, (g_lay.cy - g_lay.spacingY) - g_we.oy);
-            const float view = g_we.h - g_we.titleH - 2.0f * g_we.pad;
+            const float view = g_we.h - g_we.titleH - 2.0f * g_we.pad - g_we.safeV;
             if (g_we.autoSize) {
                 slot->autoW = std::max(g_lay.maxRight - g_we.ox, 1.0f) + 2.0f * g_we.pad;
                 slot->autoH = g_we.titleH + contentH + 2.0f * g_we.pad;
@@ -329,6 +339,8 @@ void End() {
                     const bool over = !g_in.blocked && pointIn(g_in.mouseX, g_in.mouseY, g_we.x, g_we.y, g_we.w, g_we.h)
                                       && !coveredByHigher(g_in.mouseX, g_in.mouseY, slot->z, g_we.id);
                     if (over && g_in.wheel != 0.0f && !g_wheelUsed && g_disCount == 0) slot->scroll -= g_in.wheel * rowH();
+                    if (g_disCount == 0) slot->scroll = touchScroll(g_we.id, g_we.x, g_we.y + g_we.titleH, g_we.w, g_we.h - g_we.titleH, slot->scroll, slot->maxScroll);
+                    touchReveal(g_we.x, g_we.y + g_we.titleH, g_we.w, g_we.h - g_we.titleH, &slot->scroll, slot->maxScroll);
                     if (g_we.showBar) {   // the scroll bar along the right edge, below the title bar
                         const float sbx = g_we.x + g_we.w - kScrollbarW - 1.0f, sby = g_we.y + g_we.titleH, trackH = g_we.h - g_we.titleH - 1.0f;
                         float frac = view / (view + slot->maxScroll); if (frac > 1.0f) frac = 1.0f;
@@ -353,7 +365,7 @@ void End() {
         if (g_we.hidden && g_nwrec > 0 && g_wrec[g_nwrec - 1].id == g_we.id) {   // the measuring frame leaves no trace
             const WinRec& r = g_wrec[--g_nwrec];
             g_nv = r.v0; g_ni = r.i0; g_nspans = r.ns0; g_curClipOn = r.clipOn; g_curClipRect = r.clip; g_curTex = r.tex;
-            fontRunsRewind(false, g_nv);
+            fontRunsRewind(false, g_nv); spanLostRewind(g_ni);
         }
         g_we = WinEnd();
     }
@@ -678,6 +690,7 @@ static bool beginChildImpl(const char* id, float w, float h, bool border, float 
     float* maxSlot = floatState(cid ^ 0x4d61, 0.0f);   // last frame's max scroll
     const bool hovered = hit(rx, ry, rw, rh);
     if (hovered && g_in.wheel != 0.0f) { *scroll -= g_in.wheel * rowH(); if (*maxSlot > 0.0f) g_wheelUsed = true; }   // wheel scrolls
+    *scroll = touchScroll(cid, rx, ry, rw, rh, *scroll, *maxSlot);   // a finger drags it, or it glides after a flick
     // Clamp with the previous frame's content extent so layout uses a sane offset.
     if (*scroll < 0.0f) *scroll = 0.0f;
     if (*scroll > *maxSlot) *scroll = *maxSlot;
@@ -753,6 +766,7 @@ void EndChild() {
     const float viewH = c.rh - 2.0f * c.pad;
     float maxScroll = contentH - viewH; if (maxScroll < 0.0f || c.autoH) maxScroll = 0.0f;   // an auto-height child never scrolls
     if (c.setScroll >= 0.0f) *c.scroll = c.setScroll;   // SetScrollY, now that the content is measured
+    touchReveal(c.rx, c.ry, c.rw, c.rh, c.scroll, maxScroll);   // the field with the keyboard is scrolled above the on-screen keyboard
     *c.maxSlot = maxScroll;                     // remember for next frame's clamp
     if (*c.scroll < 0.0f) *c.scroll = 0.0f;
     if (*c.scroll > maxScroll) *c.scroll = maxScroll;

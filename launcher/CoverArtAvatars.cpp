@@ -5,6 +5,8 @@
 #include "CoverArtAvatars.hpp"
 #include "ChatText.hpp"   // IconTile, LoadRgbaFile
 #include "OkayTheme.hpp"   // the theme palette's colours
+#include "PictureCache.hpp"   // PictureCacheKey: the key of each size copy
+#include "CoverArt.hpp"      // shared/: cover places, the crop, the no-cover art (OkayConsole draws the same)
 
 namespace okl {
 
@@ -24,22 +26,13 @@ okay::ui2d::Tex GameCover(const std::string& gamePath, float drawPx) {
     // A cover drawn small is sampled from a copy averaged down to about the drawn size (512 or 1024 pixels on the long side), as an
     // avatar is (AvatarTexture): sampling a 2048-pixel picture at 280 pixels skips most of it and shimmers. 0 = the largest copy.
     const int level = drawPx <= 0.0f ? 0 : drawPx <= 512.0f ? 512 : drawPx <= 1024.0f ? 1024 : 0;
-    const std::string key = level ? gamePath + "#" + std::to_string(level) : gamePath;
+    const std::string key = PictureCacheKey(gamePath, level);
     auto it = g_coverCache.find(key);
     if (it != g_coverCache.end()) return it->second;
     okay::ui2d::Tex tex = nullptr;
     if (g_renderer) {
-        fs::path gp(gamePath), dir = gp.parent_path(), stem = gp.stem();
+        const std::vector<fs::path> cands = okaycover::CoverCandidates(gamePath);   // shared/CoverArt.cpp
         std::error_code ec;
-        const char* names[] = { "cover.png", "cover.jpg", "cover.jpeg" };
-        std::vector<fs::path> cands = { dir / (stem.string() + ".png"),
-                                        dir / (stem.string() + ".jpg") };
-        for (const char* n : names) cands.push_back(dir / n);
-        {   // an exported game keeps its scene in Data/ or <Game>_Data/: its cover may sit beside the program instead
-            const std::string dn = dir.filename().string();
-            if (dn == "Data" || (dn.size() > 5 && dn.compare(dn.size() - 5, 5, "_Data") == 0))
-                for (const char* n : names) cands.push_back(dir.parent_path() / n);
-        }
         for (const auto& c : cands) {
             if (!fs::exists(c, ec)) continue;
             int w = 0, h = 0;
@@ -71,40 +64,13 @@ void DrawCoverFill(ImDrawList* dl, okay::ui2d::Tex tex, ImVec2 a, ImVec2 b, floa
     if (!tex) return;
     int tw = 0, th = 0;
     okay::pb::QueryTexture(g_renderer, tex, &tw, &th);
-    const float bw = std::max(1.0f, b.x - a.x), bh = std::max(1.0f, b.y - a.y);
-    const float ta = th > 0 ? (float)tw / (float)th : 1.0f, ba = bw / bh;
-    ImVec2 uv0(0, 0), uv1(1, 1);
-    if (ta > ba) { uv0.x = (1.0f - ba / ta) * 0.5f; uv1.x = 1.0f - uv0.x; }
-    else         { uv0.y = (1.0f - ta / ba) * 0.5f; uv1.y = 1.0f - uv0.y; }
-    dl->AddImageRounded((ImTextureID)(intptr_t)tex, a, b, uv0, uv1, IM_COL32_WHITE, rounding, flags);
+    okaycover::DrawCoverFill(dl, (ImTextureID)(intptr_t)tex, tw, th, a, b, rounding, flags);
 }
 
 // The art a game without a cover gets: a deep panel in the game's own colour (NameColor, so it never changes), two soft
 // orbs and its initials, large. Drawn inside a..b only (the orbs never touch the rounded corners).
 void DrawCoverPlaceholder(ImDrawList* dl, const std::string& name, ImVec2 a, ImVec2 b, float rounding, int flags) {
-    const ImVec4 hue = NameColor(name.empty() ? std::string("?") : name);
-    const float w = b.x - a.x, h = b.y - a.y;
-    dl->AddRectFilled(a, b, ImGui::GetColorU32(okaytheme::Mix(hue, okaytheme::kDeep, 0.62f)), rounding, flags);
-    const float r1 = std::min(h * 0.40f, w * 0.26f), r2 = std::min(h * 0.28f, w * 0.18f);
-    dl->AddCircleFilled(ImVec2(a.x + w * 0.74f, a.y + h * 0.42f), r1, ImGui::GetColorU32(okaytheme::WithAlpha(hue, 0.30f)), 48);
-    dl->AddCircleFilled(ImVec2(a.x + w * 0.30f, a.y + h * 0.64f), r2, ImGui::GetColorU32(okaytheme::WithAlpha(okaytheme::Mix(hue, kAccent, 0.5f), 0.22f)), 40);
-    const int sf = flags == 0 ? (int)ImDrawFlags_RoundCornersBottom : (flags & (int)ImDrawFlags_RoundCornersBottom);   // the bottom corners it shares
-    dl->AddRectFilled(ImVec2(a.x, a.y + h * 0.62f), b, okaytheme::Shade(46), sf ? rounding : 0.0f, sf);
-    // Initials: the first letter of the first two words.
-    std::string ini;
-    bool start = true;
-    for (char c : name) {
-        if (c == ' ' || c == '_' || c == '-') { start = true; continue; }
-        if (start && std::isalnum((unsigned char)c)) { ini += (char)std::toupper((unsigned char)c); if (ini.size() == 2) break; }
-        start = false;
-    }
-    if (ini.empty()) ini = "?";
-    const float fs = std::max(12.0f, h * 0.36f);
-    ImFont* f = ImGui::GetFont();
-    const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, ini.c_str());
-    const ImVec2 tp(a.x + (w - ts.x) * 0.5f, a.y + (h - ts.y) * 0.5f);
-    dl->AddText(f, fs, ImVec2(tp.x, tp.y + fs * 0.04f), okaytheme::Shade(90), ini.c_str());
-    dl->AddText(f, fs, tp, ImGui::GetColorU32(okaytheme::Mix(okaytheme::kText, hue, 0.15f)), ini.c_str());
+    okaycover::DrawCoverPlaceholder(dl, name, kAccent, a, b, rounding, flags);   // shared/CoverArt.cpp (OkayConsole draws the same)
 }
 
 // A game's cover filling a..b, else its placeholder art.
@@ -145,7 +111,7 @@ okay::ui2d::Tex AvatarTexture(const std::string& url, float drawPx) {
     // A picture drawn small is sampled from a copy averaged down to about its drawn size (64, 128 or 256 pixels on the long side):
     // sampling a 1000-pixel photo at 36 pixels skips most of its pixels and shimmers. 0 = the picture as it is (chat pictures).
     const int level = drawPx <= 0.0f ? 0 : drawPx <= 64.0f ? 64 : drawPx <= 128.0f ? 128 : drawPx <= 256.0f ? 256 : 0;
-    const std::string key = level ? url + "#" + std::to_string(level) : url;
+    const std::string key = PictureCacheKey(url, level);
     auto it = g_avatarCache.find(key);
     if (it != g_avatarCache.end()) return it->second;
     std::error_code ec;

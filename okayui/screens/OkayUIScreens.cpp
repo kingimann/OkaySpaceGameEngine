@@ -19,51 +19,36 @@ const unsigned char kRed[3]   = {240, 128, 128};
 const unsigned char kAmber[3] = {242, 204, 89};
 const unsigned char kInfo[3]  = {209, 214, 224};
 
-// A bullet followed by wrapped text: the bullet stays on the first line. A little room after it so a long list can be read.
+// A bullet followed by wrapped text: the bullet stays on the first line.
 void BulletWrapped(const char* text) {
     UI::Bullet();
     UI::Indent(UI::GetFontSize() * 0.35f + 8.0f);   // the wrapped lines line up under the first one
     UI::SameLine();
     UI::TextWrapped(text);
     UI::Unindent(UI::GetFontSize() * 0.35f + 8.0f);
-    UI::Spacing(3.0f);
 }
 
-// The small heading above a group of notes ("New", "Improved", "Fixed"), in a colour that reads on the page (darker on a light panel).
-void SectionLabel(const okay::relnotes::Section& sec, bool lightPage) {
-    static const unsigned char kBlue[3] = {128, 176, 255}, kBlueOnLight[3] = {20, 84, 176};
-    static const unsigned char kAmberOnLight[3] = {146, 86, 0}, kGreenOnLight[3] = {18, 107, 54};
-    const unsigned char* c = nullptr;
-    switch (sec.kind) {
-    case okay::relnotes::Kind::New: c = lightPage ? kGreenOnLight : kGreen; break;
-    case okay::relnotes::Kind::Improved: c = lightPage ? kBlueOnLight : kBlue; break;
-    case okay::relnotes::Kind::Fixed: c = lightPage ? kAmberOnLight : kAmber; break;
-    default: break;
+// A list of notes: group headings ("New:", "Improved:", "Fixed:") as coloured, slightly larger lines, the rest as bullets.
+void DrawNotes(const std::vector<std::string>& notes, int& headings) {
+    bool first = true;
+    for (const std::string& n : notes) {
+        const std::string h = NotesHeading(n);
+        if (h.empty()) { BulletWrapped(n.c_str()); first = false; continue; }
+        if (!first) UI::Spacing(3.0f);
+        const unsigned char* c = h == "New" ? kGreen : h == "Fixed" ? kAmber : kInfo;
+        UI::PushTextScale(1.06f);
+        UI::TextColored(c[0], c[1], c[2], h.c_str());
+        UI::PopTextScale();
+        ++headings;
+        first = false;
     }
-    if (c) UI::TextColored(c[0], c[1], c[2], sec.heading.c_str());
-    else UI::TextDisabled(sec.heading.c_str());
-}
-
-// The bullets of one release under their section labels. `filter` (the search words) keeps only the bullets that match, unless
-// `all` (the version or date matched). Returns how many bullets were drawn.
-int DrawNotes(const okay::relnotes::Notes& n, const char* filter, bool all, bool lightPage) {
-    int shown = 0;
-    for (const okay::relnotes::Section& sec : n.sections) {
-        std::vector<const std::string*> keep;
-        for (const std::string& b : sec.bullets) if (all || okay::relnotes::Matches(b, filter)) keep.push_back(&b);
-        if (keep.empty()) continue;
-        if (!sec.heading.empty()) SectionLabel(sec, lightPage);
-        for (const std::string* b : keep) { BulletWrapped(b->c_str()); ++shown; }
-        UI::Spacing(2.0f);
-    }
-    return shown;
 }
 
 } // namespace
 
 // ---- What's New ------------------------------------------------------------------------------------------------------------
 
-WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, WhatsNewState& st, float x, float y, float w, float h) {
+WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, float x, float y, float w, float h) {
     WhatsNewResult res;
     UI::BareNextWindow();
     if (UI::Begin("What's New##okayui", x, y, w, h)) {
@@ -84,7 +69,6 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, WhatsNewState& st, float x, 
         const unsigned char* pn = UI::Style().panel;
         const bool lightPage = pn[0] * 0.2126f + pn[1] * 0.7152f + pn[2] * 0.0722f > 140.0f;
         static const unsigned char kGreenOnLight[3] = {18, 107, 54}, kRedOnLight[3] = {184, 33, 41};
-        static const unsigned char kAmberText[3] = {146, 86, 0};
         const unsigned char* green = lightPage ? kGreenOnLight : kGreen;
         const unsigned char* red = lightPage ? kRedOnLight : kRed;
         switch (m.state) {
@@ -127,8 +111,21 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, WhatsNewState& st, float x, 
         UI::EndCard();
         UI::Spacing(4.0f);
 
-        // ---- the two sections ("Releases" | "Test builds") ----
-        if (m.showSections) {
+        // ---- the releases: the newest in a card, the rest folded under "Earlier releases" ----
+        auto releaseCard = [&](const Release& r, bool latest, int index) {
+            UI::PushID(index);
+            char id[48];
+            std::snprintf(id, sizeof(id), "##rel%d", index);
+            UI::BeginCard(id);
+            UI::PushTextScale(1.12f);
+            UI::Text(r.version.c_str());
+            UI::PopTextScale();
+            if (latest) { UI::SameLine(); UI::Badge("Latest"); }
+            DrawNotes(r.notes, res.headingsDrawn);
+            UI::EndCard();
+            UI::PopID();
+        };
+        if (m.showSections) {   // "Releases" | "Test builds"
             const char* names[2] = {"Releases", "Test builds"};
             for (int k = 0; k < 2; ++k) {
                 if (k) UI::SameLine();
@@ -141,18 +138,7 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, WhatsNewState& st, float x, 
             }
             UI::Spacing(4.0f);
         }
-        const bool testsPage = m.showSections && m.section == 1;
-        const bool searchable = testsPage ? m.testView == WhatsNewModel::TestView::List : !m.releases.empty() && !m.placeholder;
-        if (searchable) {   // one search box for the page: it filters the releases, or the test builds
-            UI::SearchField("##wnsearch", testsPage ? "Search test builds" : "Search release notes", st.search, (int)sizeof(st.search), std::min(380.0f, UI::GetContentRegionAvail().x));
-            res.searchField = UI::GetItemRect();
-            UI::Spacing(4.0f);
-        }
-        const bool searching = searchable && !okay::relnotes::Matches("", st.search);   // (an empty or blank box matches nothing special)
-        const unsigned char* amber = lightPage ? kAmberText : kAmber;
-        const char* filter = searching ? st.search : "";
-
-        if (testsPage) {   // ---- Test builds ----
+        if (m.showSections && m.section == 1) {   // ---- Test builds ----
             using TV = WhatsNewModel::TestView;
             switch (m.testView) {
             case TV::Off:
@@ -173,107 +159,47 @@ WhatsNewResult DrawWhatsNew(const WhatsNewModel& m, WhatsNewState& st, float x, 
                 UI::Text("No test builds right now");
                 UI::TextDisabled("When a build is made for testing it shows here, newest first.");
                 break;
-            case TV::List: {
-                UI::TextColored(amber[0], amber[1], amber[2], "Test builds can be broken.");
-                UI::TextDisabled("Settings > Behavior > Get test builds turns them off.");
-                UI::Spacing(4.0f);
-                const okay::relnotes::Notes tn = okay::relnotes::Parse(m.testNotes);
-                int listed = 0;
+            case TV::List:
                 for (std::size_t i = 0; i < m.testBuilds.size(); ++i) {
                     const auto& b = m.testBuilds[i];
-                    // a build matches on its version, date, branch or note; the newest also on its change list
-                    bool notesMatch = false;
-                    if (i == 0 && searching) for (const std::string& n : m.testNotes) notesMatch |= okay::relnotes::Matches(n, filter);
-                    if (searching && !(okay::relnotes::Matches(b.version + " " + b.date + " " + b.branch + " " + b.note, filter) || notesMatch)) continue;
-                    ++listed;
                     UI::PushID((int)(1000 + i));
                     char id[32]; std::snprintf(id, sizeof(id), "##tb%d", (int)i);
                     UI::BeginCard(id);
-                    UI::PushTextScale(1.12f);
                     UI::Text(b.version.c_str());   // (the host passes it with its one "v")
-                    UI::PopTextScale();
                     if (b.installed) { UI::SameLine(); UI::Badge("Installed"); }
-                    std::string meta = b.date;
-                    if (!b.branch.empty()) meta += std::string(meta.empty() ? "" : "  -  ") + "Branch: " + b.branch;
-                    if (!meta.empty()) UI::TextDisabled(meta.c_str());
-                    UI::Spacing(2.0f);
+                    if (!b.date.empty()) { UI::SameLine(); UI::TextDisabled(b.date.c_str()); }
                     UI::TextWrapped(b.note.empty() ? "No note was given for this build." : b.note.c_str());
+                    UI::TextDisabled(("Branch: " + (b.branch.empty() ? std::string("not given") : b.branch)).c_str());
                     if (i == 0 && !m.testNotes.empty()) {
-                        UI::Spacing(4.0f);
+                        UI::Spacing(2.0f);
                         UI::TextDisabled("What changed in this build");
-                        res.bulletsShown += DrawNotes(tn, filter, !searching || notesMatch == false, lightPage);
+                        DrawNotes(m.testNotes, res.headingsDrawn);
                     }
                     UI::EndCard();
                     UI::PopID();
                 }
-                res.releasesListed = listed;
-                if (listed == 0) UI::TextDisabled(("No test build matches \"" + std::string(st.search) + "\".").c_str());
+                UI::TextDisabled("Test builds can be broken. Settings > Behavior > Get test builds turns them off.");
                 break;
             }
-            }
-        } else if (!m.releases.empty()) {   // ---- Releases: the newest open in a card, the rest folded under "Earlier releases" ----
-            const std::size_t count = m.releases.size();
-            std::vector<okay::relnotes::Notes> parsed(count);
-            std::vector<bool> hit(count, true);
-            std::vector<bool> versionHit(count, true);
-            for (std::size_t i = 0; i < count; ++i) {
-                parsed[i] = okay::relnotes::Parse(m.releases[i].notes);
-                if (!searching) continue;
-                std::string all = m.releases[i].version + " " + m.releases[i].date;
-                for (const std::string& n : m.releases[i].notes) all += " " + n;
-                versionHit[i] = okay::relnotes::Matches(m.releases[i].version + " " + m.releases[i].date, filter);
-                hit[i] = okay::relnotes::Matches(all, filter);
-            }
-            auto newBadge = [&](const Release& r) { if (r.isNew) { UI::Badge("New"); } };
-            int listed = 0;
-            bool firstOlder = true;
-            for (std::size_t i = 0; i < count; ++i) {
-                if (!hit[i]) continue;
-                const Release& r = m.releases[i];
-                const okay::relnotes::Notes& n = parsed[i];
-                UI::PushID((int)i);
-                if (i == 0) {
-                    UI::BeginCard("##rel0");
-                    UI::PushTextScale(1.25f);
-                    UI::Text(r.version.c_str());
-                    UI::PopTextScale();
-                    if (!m.placeholder) { UI::SameLine(); UI::Badge("Latest"); }
-                    if (r.isNew) { UI::SameLine(); newBadge(r); }
-                    if (!r.date.empty()) UI::TextDisabled(r.date.c_str());
-                    if (!n.summary.empty()) { UI::Spacing(2.0f); UI::TextWrapped(n.summary.c_str()); }
-                    UI::Spacing(4.0f);
-                    res.bulletsShown += DrawNotes(n, filter, !searching || versionHit[i], lightPage);
-                    UI::EndCard();
-                    if (!m.placeholder) res.openedVersions.push_back(r.version);
-                    ++listed;
-                    if (m.placeholder) UI::TextDisabled("Notes for each release show up here once the launcher has checked for updates.");
-                } else {
-                    if (firstOlder) { UI::Spacing(4.0f); UI::SeparatorText("Earlier releases"); }
-                    const std::string label = r.version + (r.date.empty() ? std::string() : "    " + r.date);
-                    const bool open = st.fold.IsOpen(r.version, (int)i, searching);
-                    UI::SetNextItemOpen(open);
-                    const bool nowOpen = UI::CollapsingHeader(label.c_str());
-                    if (firstOlder) res.firstEarlierHeader = UI::GetItemRect();
-                    firstOlder = false;
-                    if (!searching) st.fold.Set(r.version, nowOpen);
-                    ++listed;
-                    UI::Indent(8.0f);
-                    if (r.isNew) { newBadge(r); UI::SameLine(); }
-                    if (nowOpen) {
-                        if (!n.summary.empty()) UI::TextDisabled(n.summary.c_str());
-                        else if (r.isNew) UI::TextDisabled("");
-                        UI::Spacing(3.0f);
-                        res.bulletsShown += DrawNotes(n, filter, !searching || versionHit[i], lightPage);
-                        res.openedVersions.push_back(r.version);
-                    } else {
-                        UI::TextDisabled(okay::relnotes::SummaryLine(n).c_str());
+        } else if (!m.releases.empty()) {
+            releaseCard(m.releases[0], !m.placeholder, 0);
+            if (m.placeholder)
+                UI::TextDisabled("Notes for each release show up here once the launcher has checked for updates.");
+            if (m.releases.size() > 1) {
+                UI::Spacing(4.0f);
+                UI::SeparatorText("Earlier releases");
+                for (std::size_t i = 1; i < m.releases.size(); ++i) {
+                    UI::PushID((int)i);
+                    const bool open = UI::CollapsingHeader(m.releases[i].version.c_str(), i == 1);
+                    if (i == 1) res.firstEarlierHeader = UI::GetItemRect();
+                    if (open) {
+                        UI::Indent(8.0f);
+                        DrawNotes(m.releases[i].notes, res.headingsDrawn);
+                        UI::Unindent(8.0f);
                     }
-                    UI::Unindent(8.0f);
+                    UI::PopID();
                 }
-                UI::PopID();
             }
-            res.releasesListed = listed;
-            if (listed == 0) UI::TextDisabled(("No release notes match \"" + std::string(st.search) + "\".").c_str());
         }
         UI::EndChild();   // (no "all releases on GitHub" link: the programs never open GitHub, owner decision 2026-11-20)
     }

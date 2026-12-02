@@ -14,6 +14,7 @@
 #include "okay/Lua/LuaScriptVM.hpp"             // LuaScriptVM::Lint
 #include "okay/JavaScript/JavaScript.hpp"       // okay::js::kKeywords
 #include "okay/JavaScript/JavaScriptVM.hpp"     // JavaScriptVM::Lint
+#include "okay/Scripting/CSharpScriptVM.hpp"    // C#: keywords, completion names and docs
 #include "okay/Core/Json.hpp"            // okay::json::Parse / Escape: the settings file
 #include "okay/UI/OkayUI.hpp"
 
@@ -106,7 +107,7 @@ std::string EngineLanguageOf(const std::string& path) {
 
 namespace {
 std::vector<std::string> BuiltinNamesOf(const std::string& language) {
-    if (language.empty() || language == "csharp") return {};
+    if (language.empty()) return {};
     const std::unique_ptr<okay::IScriptVM> vm = okay::CreateScriptVM(language);
     return vm ? vm->BuiltinNames() : std::vector<std::string>();
 }
@@ -114,7 +115,7 @@ std::vector<std::string> BuiltinNamesOf(const std::string& language) {
 
 std::vector<Diagnostic> CheckScript(const std::string& language, const std::string& text) {
     std::vector<Diagnostic> out;
-    if (language.empty() || language == "csharp") return out;   // no checker for C# in the engine (the editor's hosts may add one)
+    if (language.empty()) return out;   // C# has its checker too (our own interpreter, CSharpScriptVM)
     std::vector<okay::ScriptDiagnostic> found;
     if (std::unique_ptr<okay::IScriptVM> vm = okay::CreateScriptVM(language)) found = vm->ValidateAll(text);
     if (language == "lua") { const auto more = okay::LuaScriptVM::Lint(text); found.insert(found.end(), more.begin(), more.end()); }
@@ -126,7 +127,8 @@ std::vector<Diagnostic> CheckScript(const std::string& language, const std::stri
         if (d.fixes.back().title.empty()) d.fixes.clear();
         out.push_back(std::move(d));
     }
-    std::vector<Diagnostic> lint = BasicLint(language, text, BuiltinNamesOf(language));
+    // C#: the checker resolves every name already (with "did you mean"), so the text lint would only repeat it
+    std::vector<Diagnostic> lint = language == "csharp" ? std::vector<Diagnostic>() : BasicLint(language, text, BuiltinNamesOf(language));
     for (Diagnostic& d : lint) {
         // the checker said it already (same line, same message start): keep one
         const bool dup = std::any_of(out.begin(), out.end(), [&](const Diagnostic& o) { return o.line == d.line && o.message == d.message; });
@@ -175,6 +177,15 @@ const scripteditor::LanguageWords& DefaultWordsFor(const std::string& language) 
         w.keywords.assign(okay::js::kKeywords, okay::js::kKeywords + okay::js::kKeywordCount);
         w.lineComments = {"//"};
         w.blockStart = "/*"; w.blockEnd = "*/";
+    } else if (language == "csharp") {
+        w.keywords = okay::CSharpScriptVM::Keywords();
+        for (const char* t : {"GameObject", "Transform", "Vector3", "Input", "Time", "Debug", "Mathf", "Rigidbody", "Random", "KeyCode",
+                              "MonoBehaviour", "IEnumerator", "Coroutine", "Collider", "List", "Dictionary", "WaitForSeconds"})
+            w.types.push_back(t);
+        w.lineComments = {"//"};
+        w.blockStart = "/*"; w.blockEnd = "*/";
+        std::sort(w.keywords.begin(), w.keywords.end());
+        std::sort(w.types.begin(), w.types.end());
     } else {
         const UI::CodeLanguage l = language == "okayscript" ? UI::OkayScriptLanguage() : UI::CLikeLanguage();
         w.keywords.assign(l.keywords.begin(), l.keywords.end());
@@ -190,6 +201,7 @@ const scripteditor::LanguageWords& DefaultWordsFor(const std::string& language) 
     std::string (*doc)(const std::string&) = nullptr;
     if (language == "lua") { bound = okay::LuaScriptVM::CompletionNames(); doc = okay::LuaScriptVM::CompletionDoc; }
     if (language == "javascript") { bound = okay::JavaScriptVM::CompletionNames(); doc = okay::JavaScriptVM::CompletionDoc; }
+    if (language == "csharp") { bound = okay::CSharpScriptVM::CompletionNames(); doc = okay::CSharpScriptVM::CompletionDoc; }
     for (const std::string& n : bound) {
         if (std::find(w.known.begin(), w.known.end(), n) == w.known.end()) w.known.push_back(n);
         const std::string d = doc ? doc(n) : std::string();
@@ -202,7 +214,9 @@ std::vector<CompletionItem> DefaultCompletions(const scripteditor::LanguageWords
                                                const std::string& prefix, std::size_t maxItems) {
     // Three tiers: names that start with the prefix as typed, then ones that start with it in any case, then (only when there is
     // nothing in the first two) fuzzy matches. Shorter names first within a prefix tier, the better fuzzy score first in the last.
-    struct Scored { int tier, score; CompletionItem item; };
+    // Between two names of the same length, one this file already uses comes first (the file's own `Script` before the
+    // engine's `Screen`), then the alphabet.
+    struct Scored { int tier, score; CompletionItem item; bool inFile = false; };
     std::vector<Scored> out;
     std::set<std::string> seen{prefix};
     std::string lowPrefix = prefix;
@@ -232,23 +246,26 @@ std::vector<CompletionItem> DefaultCompletions(const scripteditor::LanguageWords
     for (const std::string& t : words.types) offer(t, 'T', std::string());
     for (const std::string& k : words.known) offer(k, 'f', std::string());
     // the words of the text (identifiers), one pass
+    std::set<std::string> fileWords;
     for (std::size_t i = 0; i < text.size();) {
         const unsigned char c = (unsigned char)text[i];
         if (std::isalpha(c) || c == '_') {
             std::size_t j = i + 1;
             while (j < text.size() && (std::isalnum((unsigned char)text[j]) || text[j] == '_')) ++j;
-            if (j - i <= 64) offer(text.substr(i, j - i), 'v', "in this file");
+            if (j - i <= 64) { fileWords.insert(text.substr(i, j - i)); offer(text.substr(i, j - i), 'v', "in this file"); }
             i = j;
         } else if (std::isdigit(c)) {
             while (i < text.size() && (std::isalnum((unsigned char)text[i]) || text[i] == '_')) ++i;
         } else ++i;
     }
+    for (Scored& s : out) s.inFile = fileWords.count(s.item.label) > 0;
     const bool anyPrefix = std::any_of(out.begin(), out.end(), [](const Scored& s) { return s.tier < 2; });
     if (anyPrefix) out.erase(std::remove_if(out.begin(), out.end(), [](const Scored& s) { return s.tier == 2; }), out.end());
     std::stable_sort(out.begin(), out.end(), [](const Scored& a, const Scored& b) {
         if (a.tier != b.tier) return a.tier < b.tier;
         if (a.tier == 2 && a.score != b.score) return a.score < b.score;
         if (a.item.label.size() != b.item.label.size()) return a.item.label.size() < b.item.label.size();
+        if (a.inFile != b.inFile) return a.inFile;
         return a.item.label < b.item.label;
     });
     std::vector<CompletionItem> items;
@@ -364,7 +381,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
     if (UI::Begin((pre + "_tree").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), kPanel);
-        dl->AddLine(UI::Vec2(X + W - 1, Y), UI::Vec2(X + W - 1, Y + H), kLine);
+        dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         const std::string head = folder.empty() ? std::string("No folder open") : fs::u8path(folder).filename().u8string();
         UI::TextUnformatted(Fit(head, W - 16).c_str());
@@ -806,7 +823,6 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 
     // the script list follows the disk now and then, and a file is checked a short while after its last edit
     if (!folder.empty() && UI::GetTime() >= nextScan) scan();
-    followLiveNotices();
     if (settings.liveSync && UI::GetTime() >= nextDiskCheck) { nextDiskCheck = UI::GetTime() + 1.0; checkDisk(); }
     d = activeDoc();
     if (d && d->checkedVersion != d->code.Edit().Version() && UI::GetTime() - d->editedAt > 0.4) check(*d);

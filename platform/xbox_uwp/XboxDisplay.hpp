@@ -4,22 +4,15 @@
 // a DIP size becomes pixels as dips * dpi / 96 (DisplayInformation.LogicalDpi), and the DXGI result codes
 // DXGI_ERROR_DEVICE_REMOVED 0x887A0005, DXGI_ERROR_DEVICE_RESET 0x887A0007, DXGI_STATUS_OCCLUDED 0x087A0001.
 // UNVERIFIED on Windows or an Xbox. The numbers (1080p cap) are our conservative default, not a measured limit.
+#include "okay/Platform/WindowLogic.hpp"
 #include <cmath>
 #include <cstdint>
 
 namespace okay::xbox {
 
-struct SizePx { int w = 0, h = 0; bool operator==(const SizePx& o) const { return w == o.w && h == o.h; } };
-
-/// DIPs to pixels, rounded to the nearest pixel, never below 1 for a positive size. dpi <= 0 is treated as 96.
-inline int DipsToPixels(float dips, float dpi) {
-    if (!(dips > 0.0f)) return 0;
-    if (!(dpi > 0.0f)) dpi = 96.0f;
-    const double px = std::floor(double(dips) * double(dpi) / 96.0 + 0.5);
-    if (px < 1.0) return 1;
-    if (px > 16384.0) return 16384;
-    return int(px);
-}
+// SizePx and DipsToPixels are the engine's (okay/Platform/WindowLogic.hpp), shared with the app lifecycle.
+using platform::SizePx;
+using platform::DipsToPixels;
 
 /// The back-buffer size for a window of `win` pixels: the window size, scaled down (aspect kept) so neither side passes the cap.
 /// Swap-chain scaling (DXGI_SCALING_STRETCH) stretches it to the window. Cap 1920x1080 is our default for a UWP app on a console

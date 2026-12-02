@@ -423,7 +423,9 @@ rediscover it):
   `rimStrength` above 0; `outlineWidth`, `outlineColor` need `outline` on;
   `normalStrength` needs a `normalMap`; `aoStrength` needs an `aoMap`; the
   vehicle's `rideHeight`, `springStrength`, `springDamping`, `suspensionTravel`, `wheelBase`,
-  `trackWidth`, `bodyLean`, `maxTilt` and `tiltSmooth` need `suspension` on.
+  `trackWidth`, `bodyLean`, `maxTilt` and `tiltSmooth` need `suspension` on; a tile map's
+  `tileColumns` and `tileRows` need a `tileset`; a camera follow's `boundsMin` and `boundsMax` need
+  `keepInside` on.
 - **Alpha:** `Light.ambientColor`, the MeshRenderer colors `emissive`,
   `gradientTop`, `gradientBottom`, `rimColor`, `outlineColor`, `Flashlight.color` and the five
   `DayNightCycle` colours are saved as red, green and blue only; alpha reads back as 1. `Water.color`

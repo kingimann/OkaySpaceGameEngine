@@ -46,6 +46,70 @@ inline void FitSize(int panelW, int panelH, float scale, int maxEdge, int& w, in
     }
 }
 
+/// How sharp a touch screen's Scene view is drawn (okay_view_quality). A still view is drawn at the screen's own pixels
+/// (`full` pixels per point: 3 on most iPhones), so edges and shadows are as sharp as the screen. While a finger turns,
+/// slides or zooms the camera (and for `settleSeconds` after it stops), or while the game plays, the picture is drawn with
+/// fewer pixels so it keeps up with the finger, then drawn sharp once the camera has been still that long.
+struct ViewQuality {
+    float movingScale = 0.0f;     ///< pixels per point while moving; 0 = automatic: as many as fit `budgetMs`
+    float settleSeconds = 0.15f;  ///< how long the camera must be still before the sharp picture is drawn
+    float budgetMs = 20.0f;       ///< automatic: what a moving frame may cost (about 50 pictures a second)
+};
+
+/// The pixels per point to draw at. `full` is the screen's scale; `moving` is true while the camera moves (or the game
+/// plays); a picture is expected to cost `fixedMs + msPerMpx * millions of pixels` (FitPictureCost; msPerMpx 0 = not known
+/// yet: 1 pixel per point); `wPts` x `hPts` is the view in points; `prev` is the scale the last moving picture had (0 = none).
+/// A still view always gets `full`. A moving one gets `movingScale`, or the largest quarter step whose cost fits the budget,
+/// between min(full, 0.5) and full, and keeps `prev` when the new pick is only a quarter step above it (so a cost that
+/// wobbles does not resize the picture every frame; a pick below `prev` is taken at once, so the budget holds). Written from
+/// the general idea of dynamic resolution (spend a fixed time per frame; change the pixel count, not the frame time).
+inline float PickRenderScale(const ViewQuality& q, float full, bool moving, float fixedMs, float msPerMpx, int wPts, int hPts, float prev) {
+    full = full < 0.25f ? 0.25f : (full > 8.0f ? 8.0f : full);
+    if (!moving) return full;
+    const float lo = full < 0.5f ? full : 0.5f;
+    if (q.movingScale > 0.0f) return q.movingScale < lo ? lo : (q.movingScale > full ? full : q.movingScale);
+    if (!(msPerMpx > 0.0f)) return full < 1.0f ? full : 1.0f;
+    const float mpxPerPt2 = (float)std::max(wPts, 1) * (float)std::max(hPts, 1) * 1e-6f;   // million pixels at 1 pixel per point
+    const float left = q.budgetMs - (fixedMs > 0.0f ? fixedMs : 0.0f);                    // what the pixels may cost
+    float s = left > 0.0f ? std::sqrt(left / (msPerMpx * mpxPerPt2)) : 0.0f;                // pixels grow with scale squared
+    s = std::floor(s * 4.0f) / 4.0f;                                                       // quarter steps
+    s = s < lo ? lo : (s > full ? full : s);
+    if (prev >= lo && prev < s && s - prev <= 0.25f + 1e-4f) s = prev;
+    return s;
+}
+
+/// What a picture costs, from the last few pictures (`mpx[i]` million pixels took `ms[i]`): a straight line, ms = fixedMs +
+/// msPerMpx * mpx, fitted by least squares (part of a frame, such as the shadow maps, does not grow with the pixels). With
+/// too little spread in the sizes to tell the two apart, all of it counts as per pixel (fixedMs 0: the safe guess, it
+/// never picks too many pixels). False when there is nothing to go on.
+inline bool FitPictureCost(const float* mpx, const float* ms, int n, float& fixedMs, float& msPerMpx) {
+    fixedMs = 0.0f; msPerMpx = 0.0f;
+    if (n <= 0) return false;
+    double sx = 0, sy = 0, lo = 1e30, hi = 0;
+    for (int i = 0; i < n; ++i) { sx += mpx[i]; sy += ms[i]; lo = std::min(lo, (double)mpx[i]); hi = std::max(hi, (double)mpx[i]); }
+    const double mx = sx / n, my = sy / n;
+    if (!(mx > 1e-9)) return false;
+    if (n >= 2 && hi > lo * 1.5) {
+        double sxx = 0, sxy = 0;
+        for (int i = 0; i < n; ++i) { sxx += (mpx[i] - mx) * (mpx[i] - mx); sxy += (mpx[i] - mx) * (ms[i] - my); }
+        const double k = sxx > 1e-12 ? sxy / sxx : 0.0, f = my - k * mx;
+        if (k > 1e-6 && f >= 0.0) { fixedMs = (float)f; msPerMpx = (float)k; return true; }
+    }
+    msPerMpx = (float)(my / mx);
+    return true;
+}
+
+/// The picture's pixels for a view of `wPts` x `hPts` points at `scale` pixels per point: each side at least 1, and the
+/// long side at most `maxEdge` (the scale is lowered to fit; the new scale is returned).
+inline float ScaledSize(int wPts, int hPts, float scale, int maxEdge, int& w, int& h) {
+    wPts = std::max(wPts, 1); hPts = std::max(hPts, 1);
+    const int longPts = std::max(wPts, hPts);
+    if (maxEdge > 0 && (float)longPts * scale > (float)maxEdge) scale = (float)maxEdge / (float)longPts;
+    w = std::max(1, (int)std::lround((float)wPts * scale));
+    h = std::max(1, (int)std::lround((float)hPts * scale));
+    return scale;
+}
+
 /// The Scene view's camera: the eye on a sphere of radius `dist` around the target, looking at the target.
 inline Frame EditorFrame(const OrbitCamera& c, int w, int h) {
     const float yawR = c.yawDeg * okay::Mathf::Deg2Rad, pitchR = c.pitchDeg * okay::Mathf::Deg2Rad;
@@ -83,6 +147,9 @@ public:
         okay::ApplySceneLight(scene);   // a Light object aims the shading
         return okay::RenderMeshesSS(m_raster, m_down, scene, f.vp, f.eye, f.w, f.h, supersample < 1 ? 1 : supersample, ignore);
     }
+    /// The last Render's rasterizer: its depth (a W-buffer: 1/w per pixel, larger = nearer, 0 = nothing) matches the picture
+    /// when it was drawn with no supersampling, so lines drawn after (the grid) can hide behind the meshes.
+    const okay::Raster& Raster() const { return m_raster; }
 private:
     okay::Raster m_raster;
     std::vector<std::uint32_t> m_down;
@@ -111,7 +178,8 @@ inline bool ToScreen(const Frame& f, const okay::Vec3& p, float& x, float& y) {
 struct Seg { float x0, y0, x1, y1; };
 
 /// A world segment as a screen segment, cut at the near plane like the mesh renderer does (z + w >= 0), so a line that starts behind the camera still draws its visible part.
-inline bool SegToScreen(const Frame& f, const okay::Vec3& a, const okay::Vec3& b, Seg& out) {
+/// `iw0` / `iw1` (when given) get 1/w at its two ends: it is linear along the screen, so a caller can depth-test the line against the renderer's W-buffer.
+inline bool SegToScreen(const Frame& f, const okay::Vec3& a, const okay::Vec3& b, Seg& out, float* iw0 = nullptr, float* iw1 = nullptr) {
     okay::Vec4 ca = f.vp * okay::Vec4(a.x, a.y, a.z, 1.0f), cb = f.vp * okay::Vec4(b.x, b.y, b.z, 1.0f);
     const float da = ca.z + ca.w, db = cb.z + cb.w;
     if (da < 0.0f && db < 0.0f) return false;
@@ -119,11 +187,14 @@ inline bool SegToScreen(const Frame& f, const okay::Vec3& a, const okay::Vec3& b
     else if (db < 0.0f) { const float t = db / (db - da); cb = okay::Vec4(cb.x + (ca.x - cb.x) * t, cb.y + (ca.y - cb.y) * t, cb.z + (ca.z - cb.z) * t, cb.w + (ca.w - cb.w) * t); }
     if (ca.w <= 1e-4f || cb.w <= 1e-4f) return false;
     out = {(ca.x / ca.w * 0.5f + 0.5f) * (float)f.w, (0.5f - ca.y / ca.w * 0.5f) * (float)f.h, (cb.x / cb.w * 0.5f + 0.5f) * (float)f.w, (0.5f - cb.y / cb.w * 0.5f) * (float)f.h};
+    if (iw0) *iw0 = 1.0f / ca.w;
+    if (iw1) *iw1 = 1.0f / cb.w;
     return true;
 }
 
 /// The ground grid on the XZ plane: lines every `step` units out to `half` units around the target's cell, `major` marks every n-th line (the axes lines are major).
-struct GridLine { Seg s; bool major = false; bool xAxis = false, zAxis = false; };
+/// `iw0` / `iw1` are 1/w at the line's two ends (SegToScreen), for a depth test against the meshes.
+struct GridLine { Seg s; bool major = false; bool xAxis = false, zAxis = false; float iw0 = 0.0f, iw1 = 0.0f; };
 inline std::vector<GridLine> GroundGrid(const Frame& f, const okay::Vec3& around, float step, int cells, int majorEvery = 5) {
     std::vector<GridLine> out;
     if (!(step > 0.0f) || cells < 1) return out;
@@ -131,9 +202,9 @@ inline std::vector<GridLine> GroundGrid(const Frame& f, const okay::Vec3& around
     for (int i = -cells; i <= cells; ++i) {
         const float x = cx + step * (float)i, z = cz + step * (float)i;
         GridLine l; l.major = majorEvery > 0 && (((int)std::lround(x / step)) % majorEvery == 0);
-        if (SegToScreen(f, {x, 0, cz - half}, {x, 0, cz + half}, l.s)) { l.zAxis = std::fabs(x) < 1e-4f; out.push_back(l); }
+        if (SegToScreen(f, {x, 0, cz - half}, {x, 0, cz + half}, l.s, &l.iw0, &l.iw1)) { l.zAxis = std::fabs(x) < 1e-4f; out.push_back(l); }
         GridLine m; m.major = majorEvery > 0 && (((int)std::lround(z / step)) % majorEvery == 0);
-        if (SegToScreen(f, {cx - half, 0, z}, {cx + half, 0, z}, m.s)) { m.xAxis = std::fabs(z) < 1e-4f; out.push_back(m); }
+        if (SegToScreen(f, {cx - half, 0, z}, {cx + half, 0, z}, m.s, &m.iw0, &m.iw1)) { m.xAxis = std::fabs(z) < 1e-4f; out.push_back(m); }
     }
     return out;
 }
@@ -175,15 +246,22 @@ inline okay::GameObject* Pick(const okay::Scene& scene, const Frame& f, float px
     return best;
 }
 
+/// The box around an object's mesh in its own space (lo, hi). False when it has no mesh with vertices or no transform.
+inline bool MeshLocalBounds(const okay::GameObject& go, okay::Vec3& lo, okay::Vec3& hi) {
+    auto* mr = go.GetComponent<okay::MeshRenderer>();
+    if (!mr || !go.transform) return false;
+    const okay::Mesh& m = mr->DisplayMesh();
+    if (m.vertices.empty()) return false;
+    lo = m.vertices[0]; hi = m.vertices[0];
+    for (const auto& v : m.vertices) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    return true;
+}
+
 /// The 12 edges of an object's world-space bounding box as screen segments (its selection outline). Empty when it has no mesh.
 inline std::vector<Seg> BoundsOutline(const okay::GameObject& go, const Frame& f) {
     std::vector<Seg> out;
-    auto* mr = go.GetComponent<okay::MeshRenderer>();
-    if (!mr || !go.transform) return out;
-    const okay::Mesh& m = mr->DisplayMesh();
-    if (m.vertices.empty()) return out;
-    okay::Vec3 lo = m.vertices[0], hi = m.vertices[0];
-    for (const auto& v : m.vertices) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    okay::Vec3 lo, hi;
+    if (!MeshLocalBounds(go, lo, hi)) return out;
     const okay::Mat4 M = go.transform->LocalToWorldMatrix();
     okay::Vec3 c[8];
     for (int i = 0; i < 8; ++i) { const okay::Vec4 v = M * okay::Vec4((i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z, 1.0f); c[i] = {v.x, v.y, v.z}; }

@@ -180,6 +180,29 @@ int main() {
         }
     }
 
+    {   // ---- sharp after many sizes (round 10): the table of font textures filled up for the whole run at 32 faces (one per size drawn),
+        // and from then on every new size was the font's single bake scaled (soft text), however few faces a frame used ----
+        Reset(); UI::UseLauncherLook(true);
+        auto drawAt = [&](float px) {
+            Sim s(200, 120);
+            s.Frame([&] {
+                UI::SetNextWindowPos(UI::Vec2{0, 0}, UI::Cond_Always); UI::SetNextWindowSize(UI::Vec2{200, 120}, UI::Cond_Always);
+                UI::Begin("many", nullptr, UI::Window_NoTitleBar | UI::Window_NoBackground);
+                const float saved = UI::Style().textScale; UI::Style().textScale = px / 8.0f;
+                UI::GetWindowDrawList().AddText(UI::Vec2{20.0f, 40.0f}, 0xffffffffu, "H", 0.0f);
+                UI::Style().textScale = saved;
+                UI::End();
+            });
+        };
+        for (int i = 0; i < 60; ++i) drawAt(9.0f + 0.5f * (float)i);   // 60 sizes, one per frame (zooming, a web page's many sizes)
+        drawAt(41.0f);
+        int bad = -1;
+        const int quads = OneToOneQuads(&bad);
+        CHECK(quads == 1 && bad == 0);
+        if (quads != 1 || bad != 0) std::fprintf(stderr, "  after 60 sizes: %d sharp glyph quads, %d scaled\n", quads, bad);
+        UI::UseLauncherLook(false);
+    }
+
     {   // ---- widgets with a real font, switching between fonts in one frame ----
         Reset(); Sim s(400, 300);
         UI::Font* head = UI::AddFontTtf(roboto.data(), roboto.size(), 26.0f);

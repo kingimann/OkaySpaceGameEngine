@@ -38,15 +38,67 @@ const std::unordered_map<std::string, const char*>& NotYet() {
     return m;
 }
 
+// The same for C# scripts (ECMA-334 names for them), worded "C# feature X isn't supported yet" so a
+// pasted Unity script says exactly what to change. Words C# scripts do support (private, protected,
+// internal, readonly, yield, partial, sealed) are not here.
+const std::unordered_map<std::string, const char*>& CSharpNotYet() {
+    static const std::unordered_map<std::string, const char*> m = {
+        {"try", "C# feature 'try / catch / finally' isn't supported yet"},
+        {"throw", "C# feature 'throw' isn't supported yet: use Debug.LogError and return"},
+        {"struct", "C# feature 'struct' isn't supported yet: use a class"},
+        {"interface", "C# feature 'interface' isn't supported yet"},
+        {"override", "C# feature 'override' isn't supported yet (scripts don't inherit from each other yet): delete it, Start and Update are found by name"},
+        {"virtual", "C# feature 'virtual' isn't supported yet (scripts don't inherit from each other yet)"},
+        {"abstract", "C# feature 'abstract' isn't supported yet"},
+        {"async", "C# feature 'async' isn't supported yet: use a coroutine (IEnumerator and yield return)"},
+        {"await", "C# feature 'await' isn't supported yet: use a coroutine (IEnumerator and yield return)"},
+        {"delegate", "C# feature 'delegate' isn't supported yet: use Action<...> or Func<...>"},
+        {"event", "C# feature 'event' isn't supported yet: use an Action<...> field"},
+        {"lock", "C# feature 'lock' isn't supported yet"},
+        {"goto", "C# feature 'goto' isn't supported yet"},
+        {"unsafe", "C# feature 'unsafe' isn't supported"},
+        {"fixed", "C# feature 'fixed' isn't supported"},
+        {"checked", "C# feature 'checked' isn't supported yet"},
+        {"unchecked", "C# feature 'unchecked' isn't supported yet"},
+        {"operator", "C# feature 'operator' (operator overloading) isn't supported yet"},
+        {"implicit", "C# feature 'implicit' (conversion operators) isn't supported yet"},
+        {"explicit", "C# feature 'explicit' (conversion operators) isn't supported yet"},
+        {"extern", "C# feature 'extern' isn't supported"},
+        {"volatile", "C# feature 'volatile' isn't supported"},
+        {"record", "C# feature 'record' isn't supported yet: use a class"},
+        {"using", "C# feature 'using (...)' blocks aren't supported yet"},
+    };
+    return m;
+}
+
+// The namespaces a C# script may name with `using`: their types are the engine's own here (the
+// script API is the binding table), so the line is accepted and does nothing.
+bool KnownCSharpNamespace(const std::string& n) {
+    static const char* known[] = {"UnityEngine", "UnityEngine.UI", "UnityEngine.SceneManagement", "UnityEngine.Events",
+                                  "System", "System.Collections", "System.Collections.Generic", "System.Linq",
+                                  "System.Text", "System.Math", "OkaySpace", "Okay"};
+    for (const char* k : known) if (n == k) return true;
+    return false;
+}
+
 class Parser {
 public:
-    Parser(const std::vector<Token>& t, Program& p) : toks_(t), prog_(p) {}
+    Parser(const std::vector<Token>& t, Program& p) : toks_(t), prog_(p), cs_(p.CSharp()) {}
 
     void File() {
         int nsDepth = 0;
         while (!Is(T::End)) {
             std::size_t start = pos_;
             try {
+                if (cs_ && IsWord("using")) { CSharpUsing(); continue; }
+                if (cs_ && IsWord("namespace")) {
+                    ++pos_;
+                    Expect(T::Ident, "the namespace's name");
+                    while (Match(T::Dot)) Expect(T::Ident, "a name after '.'");
+                    if (Match(T::LBrace)) ++nsDepth;
+                    else Expect(T::Semicolon, "'{' or ';' after the namespace's name");   // C# 10 file-scoped namespace
+                    continue;
+                }
                 if (IsWord("using")) {
                     Error(Peek().loc, "`using` isn't needed in OkayScript: every engine type is already available. Delete this line");
                     while (!Is(T::Semicolon) && !Is(T::End)) ++pos_;
@@ -75,6 +127,23 @@ private:
     const std::vector<Token>& toks_;
     Program& prog_;
     std::size_t pos_ = 0;
+    const bool cs_;   ///< reading C# (Dialect::CSharp)
+
+    // using UnityEngine;  using System.Collections.Generic;  (C#)
+    void CSharpUsing() {
+        const SrcLoc at = Peek().loc;
+        ++pos_;
+        if (IsWord("static") || (Is(T::Ident) && Is(T::Assign, 1)))
+            throw ParseError{at, "C# feature 'using static' and 'using Name = ...' aren't supported yet: delete this line"};
+        if (Is(T::LParen)) throw ParseError{at, "C# feature 'using (...)' blocks aren't supported yet"};
+        std::string name = Expect(T::Ident, "a namespace after using").text;
+        const SrcLoc nameLoc = toks_[pos_ - 1].loc;
+        while (Match(T::Dot)) name += "." + Expect(T::Ident, "a name after '.'").text;
+        Expect(T::Semicolon, "';'");
+        if (!KnownCSharpNamespace(name))
+            prog_.diags.push_back({nameLoc.line, "Namespace '" + name + "' isn't known here: only the engine's own types "
+                                   "(the Engine API reference) are available to C# scripts. This line does nothing", 1, nameLoc.col});
+    }
 
     const Token& Peek(std::size_t o = 0) const {
         std::size_t i = pos_ + o;
@@ -115,8 +184,12 @@ private:
 
     void RejectNotYet() {
         if (Is(T::Ident)) {
-            auto it = NotYet().find(Peek().text);
-            if (it != NotYet().end()) throw ParseError{Peek().loc, it->second};
+            const auto& table = cs_ ? CSharpNotYet() : NotYet();
+            auto it = table.find(Peek().text);
+            if (it != table.end()) {
+                if (cs_ && Peek().text == "using" && !Is(T::LParen, 1)) return;   // `using` lines are File()'s
+                throw ParseError{Peek().loc, it->second};
+            }
         }
     }
 
@@ -128,6 +201,10 @@ private:
                 Attribute a;
                 a.loc = Peek().loc;
                 a.name = Expect(T::Ident, "an attribute name").text;
+                if (cs_) {   // [System.Serializable], [UnityEngine.SerializeField]: the last name counts; "...Attribute" too
+                    while (Match(T::Dot)) a.name = Expect(T::Ident, "a name after '.'").text;
+                    if (a.name.size() > 9 && a.name.compare(a.name.size() - 9, 9, "Attribute") == 0) a.name.resize(a.name.size() - 9);
+                }
                 if (Match(T::LParen)) {
                     if (!Is(T::RParen)) do { a.args.push_back(Expression()); } while (Match(T::Comma));
                     Expect(T::RParen, "')'");
@@ -142,16 +219,19 @@ private:
     // enum Name [: int] { A, B = 5, C }, after any public/private.
     bool IsEnumAhead() const {
         std::size_t o = 0;
-        while (Is(T::KwPublic, o) || Is(T::KwPrivate, o)) ++o;
+        while (Is(T::KwPublic, o) || Is(T::KwPrivate, o) || (cs_ && (IsWord("internal", o) || IsWord("protected", o)))) ++o;
         return IsWord("enum", o) && Is(T::Ident, o + 1);
     }
     void Enum() {
-        while (Match(T::KwPublic) || Match(T::KwPrivate)) {}
+        while (Match(T::KwPublic) || Match(T::KwPrivate) || (cs_ && (IsWord("internal") || IsWord("protected")) && (++pos_, true))) {}
         ++pos_;   // enum
         EnumDecl e;
         e.loc = Peek().loc;
         e.name = Expect(T::Ident, "the enum's name").text;
-        if (Is(T::Colon)) throw ParseError{Peek().loc, "Enums are always ints: delete the ': type'"};
+        if (Is(T::Colon)) {
+            if (!cs_ || !(Is(T::KwInt, 1))) throw ParseError{Peek().loc, cs_ ? "C# feature 'enum : type' isn't supported yet: enums are ints, delete the ': type'" : "Enums are always ints: delete the ': type'"};
+            pos_ += 2;   // C#: `enum State : int` is what it is anyway
+        }
         Expect(T::LBrace, "'{'");
         while (!Is(T::RBrace) && !Is(T::End)) {
             EnumMember m;
@@ -188,18 +268,25 @@ private:
 
     ClassDecl Class() {
         Attributes();
-        while (Match(T::KwPublic) || Match(T::KwPrivate)) {}
+        for (;;) {
+            if (Match(T::KwPublic) || Match(T::KwPrivate)) continue;
+            // C#: internal / sealed / partial change nothing for a class in one file
+            if (cs_ && (IsWord("internal") || IsWord("sealed") || IsWord("partial") || IsWord("protected"))) { ++pos_; continue; }
+            break;
+        }
         RejectNotYet();
-        if (IsWord("static")) throw ParseError{Peek().loc, "A script class can't be static: it's a component on each object"};
+        if (IsWord("static")) throw ParseError{Peek().loc, cs_ ? "C# feature 'static class' isn't supported yet: a script class is a component on each object" : "A script class can't be static: it's a component on each object"};
         if (!Is(T::KwClass)) throw ParseError{Peek().loc, "Expected a class here: class Name : Behaviour { ... }"};
         ClassDecl c;
         Expect(T::KwClass, "class");
         c.loc = Peek().loc;
         c.name = Expect(T::Ident, "the class name").text;
+        if (cs_ && Is(T::Lt)) throw ParseError{Peek().loc, "C# feature 'generic classes' isn't supported yet"};
         if (Match(T::Colon)) {
             c.baseLoc = Peek().loc;
             c.base = Expect(T::Ident, "the base class (Behaviour)").text;
-            if (Is(T::Comma)) throw ParseError{Peek().loc, "A class can only extend one thing (Behaviour)"};
+            if (cs_) while (Match(T::Dot)) c.base = Expect(T::Ident, "a name after '.'").text;   // UnityEngine.MonoBehaviour
+            if (Is(T::Comma)) throw ParseError{Peek().loc, cs_ ? "C# feature 'interfaces' isn't supported yet: a class extends one thing (MonoBehaviour)" : "A class can only extend one thing (Behaviour)"};
         }
         Expect(T::LBrace, "'{'");
         while (!Is(T::RBrace) && !Is(T::End)) {
@@ -257,10 +344,12 @@ private:
 
     void Member(ClassDecl& c) {
         std::vector<Attribute> attrs = Attributes();
-        bool isPublic = false, isConst = false, isStatic = false;
+        bool isPublic = false, isConst = false, isStatic = false, isReadonly = false;
         SrcLoc staticLoc;
         for (;;) {
             if (Match(T::KwPublic)) { isPublic = true; continue; }
+            if (cs_ && (Is(T::KwPrivate) || IsWord("protected") || IsWord("internal"))) { ++pos_; continue; }   // C#: private (protected and internal act as private: no inheritance yet)
+            if (cs_ && IsWord("readonly")) { isReadonly = true; ++pos_; continue; }
             if (Is(T::KwPrivate)) {
                 Error(Peek().loc, "`private` is already the default (only `public` fields show in the Inspector). Delete it");
                 ++pos_; continue;
@@ -277,6 +366,13 @@ private:
         }
         if (isStatic && isConst) Error(staticLoc, "A const is already shared: delete `static`");
         RejectNotYet();
+        if (cs_ && (Is(T::KwClass) || IsWord("sealed") || IsWord("partial"))) {   // C#: a class inside a class is a class of the file
+            while (IsWord("sealed") || IsWord("partial")) ++pos_;
+            NestGuard guard(stmtNesting_, Peek().loc, "class");
+            ClassDecl inner = Class();
+            prog_.classes.push_back(std::move(inner));
+            return;
+        }
         if (Is(T::KwClass)) throw ParseError{Peek().loc, "Classes inside classes aren't supported"};
         // A constructor, Name(...), is a void method named after its class.
         const bool isCtor = Is(T::Ident) && Peek().text == c.name && Is(T::LParen, 1);
@@ -285,6 +381,12 @@ private:
         else type = Type(false);
         SrcLoc nameLoc = Peek().loc;
         std::string name = Expect(T::Ident, "a name").text;
+        if (cs_ && Is(T::Lt)) throw ParseError{Peek().loc, "C# feature 'generic methods' isn't supported yet"};
+        if (cs_ && !Is(T::LParen) && (Is(T::LBrace) || Is(T::Arrow))) {   // a property
+            if (isConst) throw ParseError{nameLoc, "A property can't be const"};
+            Property(c, std::move(attrs), type, name, nameLoc, isPublic, isStatic);
+            return;
+        }
         if (Is(T::LParen)) {
             if (isConst) throw ParseError{nameLoc, "Methods can't be const"};
             if (!attrs.empty()) Error(attrs[0].loc, "Attributes only work on fields");
@@ -293,17 +395,27 @@ private:
             Expect(T::LParen, "'('");
             if (!Is(T::RParen)) {
                 do {
+                    if (cs_ && (IsWord("ref") || IsWord("out") || IsWord("in") || IsWord("params") || IsWord("this")))
+                        throw ParseError{Peek().loc, "C# feature '" + Peek().text + "' parameters isn't supported yet"};
+                    Attributes();
                     Param p;
                     p.type = Type(false);
                     p.loc = Peek().loc;
                     p.name = Expect(T::Ident, "a parameter name").text;
-                    if (Is(T::Assign)) throw ParseError{Peek().loc, "Default parameter values aren't supported yet"};
+                    if (Is(T::Assign)) throw ParseError{Peek().loc, cs_ ? "C# feature 'default parameter values' isn't supported yet" : "Default parameter values aren't supported yet"};
                     m.params.push_back(std::move(p));
                 } while (Match(T::Comma));
             }
             Expect(T::RParen, "')'");
-            if (Is(T::Assign) || IsWord("where")) throw ParseError{Peek().loc, "Expected the method body { ... }"};
-            m.body = Block();
+            if (cs_ && IsWord("where")) throw ParseError{Peek().loc, "C# feature 'generic methods' isn't supported yet"};
+            if (cs_ && Is(T::Arrow)) {   // void Jump() => y += 1;  int Twice(int x) => x * 2;
+                m.body = ArrowBody(type.name == "void" || isCtor);
+                Expect(T::Semicolon, "';'");
+            } else {
+                if (Is(T::Assign) || IsWord("where")) throw ParseError{Peek().loc, "Expected the method body { ... }"};
+                if (cs_ && Is(T::Semicolon)) throw ParseError{Peek().loc, "C# feature 'methods without a body' (abstract, extern, partial) isn't supported yet"};
+                m.body = Block();
+            }
             c.methods.push_back(std::move(m));
             return;
         }
@@ -313,6 +425,7 @@ private:
             FieldDecl f;
             f.attrs = std::move(attrs); attrs.clear();
             f.isPublic = isPublic; f.isConst = isConst; f.isStatic = isStatic && !isConst; f.type = type; f.name = name; f.loc = nameLoc;
+            f.isReadonly = isReadonly;
             if (Match(T::Assign)) f.init = Initializer();
             else if (isConst) throw ParseError{nameLoc, "A const needs a value: const " + type.name + " " + name + " = ...;"};
             c.fields.push_back(std::move(f));
@@ -321,6 +434,90 @@ private:
             name = Expect(T::Ident, "a name").text;
         }
         Expect(T::Semicolon, "';'");
+    }
+
+    // `=> expr`: a method or accessor body of one expression (C#): `return expr;`, or the expression
+    // as a statement when nothing is returned.
+    std::unique_ptr<Stmt> ArrowBody(bool isVoid) {
+        const SrcLoc at = Expect(T::Arrow, "'=>'").loc;
+        auto st = std::make_unique<Stmt>();
+        st->loc = Peek().loc;
+        st->kind = isVoid ? SK::Expr : SK::Return;
+        st->expr = Expression();
+        auto b = std::make_unique<Stmt>();
+        b->kind = SK::Block;
+        b->loc = at;
+        b->body.push_back(std::move(st));
+        return b;
+    }
+
+    // C# properties (ECMA-334 15.7): `{ get; set; }` and `{ get; private set; }` (auto-properties, a
+    // field underneath), `=> expr`, and `{ get { ... } set { ... } }` / `{ get => ...; set => ...; }`
+    // (methods get_Name and set_Name with the parameter `value`).
+    void Property(ClassDecl& c, std::vector<Attribute> attrs, const TypeRef& type, const std::string& name, SrcLoc nameLoc,
+                  bool isPublic, bool isStatic) {
+        if (type.name == "void") throw ParseError{type.loc, "A property can't be void"};
+        auto accessor = [&](const char* kind, bool isVoid, std::unique_ptr<Stmt> body) {
+            MethodDecl m;
+            m.isPublic = isPublic; m.isStatic = isStatic;
+            m.ret = isVoid ? TypeRef{"void", {}, 0, type.loc} : type;
+            m.name = std::string(kind) + "_" + name;
+            m.loc = nameLoc;
+            m.called = true;   // reached through the property's name
+            if (isVoid) { Param p; p.type = type; p.name = "value"; p.loc = nameLoc; m.params.push_back(std::move(p)); }
+            m.body = std::move(body);
+            c.methods.push_back(std::move(m));
+            return (int)c.methods.size() - 1;
+        };
+        PropertyDecl pd;
+        pd.name = name; pd.loc = nameLoc; pd.isPublic = isPublic; pd.isStatic = isStatic;
+        if (Is(T::Arrow)) {   // Name => expr;
+            pd.getter = accessor("get", false, ArrowBody(false));
+            Expect(T::Semicolon, "';'");
+            c.props.push_back(std::move(pd));
+            return;
+        }
+        Expect(T::LBrace, "'{'");
+        bool hasGet = false, hasSet = false, autoGet = false, autoSet = false, setPrivate = false;
+        std::unique_ptr<Stmt> getBody, setBody;
+        SrcLoc accLoc = Peek().loc;
+        while (!Is(T::RBrace) && !Is(T::End)) {
+            bool priv = false;
+            accLoc = Peek().loc;
+            while (Is(T::KwPrivate) || IsWord("protected") || IsWord("internal")) { priv = true; ++pos_; }
+            if (IsWord("init")) throw ParseError{Peek().loc, "C# feature 'init' accessors isn't supported yet: use set"};
+            const bool isGet = IsWord("get"), isSet = IsWord("set");
+            if (!isGet && !isSet) throw ParseError{Peek().loc, "Expected get or set inside the property's { }"};
+            if ((isGet && hasGet) || (isSet && hasSet)) throw ParseError{Peek().loc, std::string("This property already has a ") + (isGet ? "get" : "set")};
+            ++pos_;
+            std::unique_ptr<Stmt> body;
+            if (Match(T::Semicolon)) {}
+            else if (Is(T::Arrow)) { body = ArrowBody(isSet); Expect(T::Semicolon, "';'"); }
+            else body = Block();
+            if (isGet) { hasGet = true; autoGet = !body; getBody = std::move(body); if (priv) throw ParseError{accLoc, "Make the set private, not the get"}; }
+            else { hasSet = true; autoSet = !body; setBody = std::move(body); setPrivate = priv; }
+        }
+        Expect(T::RBrace, "'}' to close the property");
+        if (!hasGet) throw ParseError{nameLoc, "C# feature 'set-only properties' isn't supported yet: add a get"};
+        if (autoGet && (!hasSet || autoSet)) {   // an auto-property: a field the Inspector doesn't show
+            FieldDecl f;
+            f.attrs = std::move(attrs);
+            f.isPublic = isPublic; f.isStatic = isStatic; f.type = type; f.name = name; f.loc = nameLoc;
+            f.isProperty = true;
+            f.isReadonly = !hasSet;
+            f.setterPrivate = setPrivate;
+            if (Match(T::Assign)) { f.init = Initializer(); Expect(T::Semicolon, "';'"); }
+            c.fields.push_back(std::move(f));
+            return;
+        }
+        if (autoGet || (hasSet && autoSet))
+            throw ParseError{accLoc, "A property needs code for both get and set, or for neither ({ get; set; })"};
+        if (Is(T::Assign)) throw ParseError{Peek().loc, "Only a { get; set; } property can have a starting value"};
+        if (!attrs.empty()) prog_.diags.push_back({attrs[0].loc.line, "Attributes on a property with code do nothing (the Inspector shows fields)", 1, attrs[0].loc.col});
+        pd.getter = accessor("get", false, std::move(getBody));
+        if (hasSet) pd.setter = accessor("set", true, std::move(setBody));
+        pd.setterPrivate = setPrivate;
+        c.props.push_back(std::move(pd));
     }
 
     // ---- Statements ----
@@ -367,7 +564,7 @@ private:
         auto s = std::make_unique<Stmt>();
         s->kind = SK::Local;
         s->loc = Peek().loc;
-        if (Is(T::KwConst)) throw ParseError{Peek().loc, "const only works on fields"};
+        if (Is(T::KwConst)) throw ParseError{Peek().loc, cs_ ? "C# feature 'local const' isn't supported yet: use a const field" : "const only works on fields"};
         TypeRef type = Type(true);
         do {
             LocalDecl d;
@@ -382,6 +579,21 @@ private:
     }
 
     std::unique_ptr<Stmt> Statement() {
+        if (cs_ && IsWord("yield") && (Is(T::KwReturn, 1) || Is(T::KwBreak, 1))) {   // C# iterators (ECMA-334 13.15)
+            auto s = std::make_unique<Stmt>();
+            s->loc = Peek().loc;
+            s->yields = true;
+            pos_ += 1;
+            if (Match(T::KwReturn)) {
+                s->kind = SK::Yield;
+                s->expr = Expression();
+            } else {
+                ++pos_;
+                s->kind = SK::YieldBreak;
+            }
+            Expect(T::Semicolon, "';'");
+            return s;
+        }
         RejectNotYet();
         if (IsWord("static") && IsTypeStart(1))
             throw ParseError{Peek().loc, "static only works on fields and methods, not on a variable inside a method"};
@@ -652,6 +864,8 @@ private:
     ExprPtr Binary(int minPrec) {
         ExprPtr lhs = Unary();
         for (;;) {
+            if (cs_ && (IsWord("is") || IsWord("as")))
+                throw ParseError{Peek().loc, "C# feature '" + Peek().text + "' (type tests and casts by type) isn't supported yet"};
             int p = Prec(Peek().type);
             if (p < 0 || p <= minPrec - 1 || p < minPrec) break;
             if (++operators_ > kMaxOperators)
@@ -846,6 +1060,7 @@ private:
                     e->args = ArrayItems();
                     return e;
                 }
+                if (cs_ && Is(T::LParen)) throw ParseError{Peek().loc, "C# feature 'new()' without a type isn't supported yet: write new TypeName(...)"};
                 e->typeArg = Type(false);
                 if (Is(T::LBracket)) {   // new T[n], new T[n][]
                     e->kind = EK::NewArray;

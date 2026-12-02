@@ -22,3 +22,21 @@ char *strstr(const char *s, const char *find);
 char *strncpy(char *dst, const char *src, unsigned long long n);
 }
 }
+// The functions at global scope too (Round 45; [support.c.headers.other] 1, as Microsoft's <cstring>, which includes
+// <string.h>): unqualified strlen, memcpy or strcmp. The same functions as std's ([dcl.link] 6).
+extern "C" {
+void *memcpy(void *dst, const void *src, unsigned long long n);
+void *memmove(void *dst, const void *src, unsigned long long n);
+void *memset(void *dst, int value, unsigned long long n);
+int memcmp(const void *a, const void *b, unsigned long long n);
+unsigned long long strlen(const char *s);
+int strcmp(const char *a, const char *b);
+int strncmp(const char *a, const char *b, unsigned long long n);
+char *strcpy(char *dst, const char *src);
+char *strcat(char *dst, const char *src);
+char *strchr(char *s, int c);
+void *memchr(const void *s, int c, unsigned long long n);
+char *strrchr(const char *s, int c);
+char *strstr(const char *s, const char *find);
+char *strncpy(char *dst, const char *src, unsigned long long n);
+}

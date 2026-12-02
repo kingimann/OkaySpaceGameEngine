@@ -11,6 +11,8 @@
 #include "okay/Components/Buildable.hpp"
 #include "okay/Components/NetworkAvatarMotion.hpp"
 #include "okay/Components/TilemapCollider2D.hpp"
+#include "okay/Components/Tilemap.hpp"
+#include "okay/Components/SpriteAnimator.hpp"
 #include "okay/Core/GameSaves.hpp"
 #include "okay/Core/SaveFramework.hpp"
 #include "okay/Components/LocalPlayerInput.hpp"
@@ -1526,7 +1528,32 @@ void RegisterTilemapCollider2D() {
     b.Commit();
 }
 
+// Tilemap (`tilemap`): the cell size and the picture its tiles are cut from (the cells themselves are not a property:
+// the touch editor paints them through okay_tilemap_paint, the scene file keeps them on the tilemap line).
+void RegisterTilemap() {
+    PropertyBuilder<Tilemap> b("Tilemap", "tilemap", "Rendering");
+    b.AddFloat("tileSize", &Tilemap::tileSize).Range(0.01, 1000, 0.05).Tooltip("How big one tile is in the world")
+     .AddAssetPath("tileset", &Tilemap::tileset, "image").Tooltip("The picture the tiles are cut from")
+     .AddInt("tileColumns", &Tilemap::tileColumns).Range(1, 4096, 1).Tooltip("How many tiles across the picture")
+     .AddInt("tileRows", &Tilemap::tileRows).Range(1, 4096, 1).Tooltip("How many tiles down the picture");
+    b.Commit();
+}
+
+// SpriteAnimator (`spriteanim`): a sprite sheet's frames played in turn (atlas mode), or a list of pictures.
+void RegisterSpriteAnimator() {
+    PropertyBuilder<SpriteAnimator> b("SpriteAnimator", "spriteanim", "Animation");
+    b.AddFloat("fps", &SpriteAnimator::fps).Range(0, 120, 1).Tooltip("Frames shown each second")
+     .AddBool("loop", &SpriteAnimator::loop).Tooltip("Start again after the last frame")
+     .AddBool("playing", &SpriteAnimator::playing).Tooltip("Plays when the game starts")
+     .AddInt("atlasColumns", &SpriteAnimator::atlasColumns).Range(0, 1024, 1).Tooltip("Frames across the sprite sheet (0 = use the list of pictures)")
+     .AddInt("atlasRows", &SpriteAnimator::atlasRows).Range(1, 1024, 1).Tooltip("Rows of frames down the sprite sheet")
+     .AddInt("atlasCount", &SpriteAnimator::atlasCount).Range(0, 1048576, 1).Tooltip("How many frames are used (0 = all)");
+    b.Commit();
+}
+
 void RegisterGameplayProperties() {
+    RegisterTilemap();
+    RegisterSpriteAnimator();
     RegisterPlayerController();
     RegisterRagdoll();
     RegisterCheckpointTrigger();

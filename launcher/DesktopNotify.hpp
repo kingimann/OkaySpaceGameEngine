@@ -15,7 +15,6 @@
 // the pump and the click routing) is in launcher/main.cpp. Written from the owner's request and Microsoft's
 // NOTIFYICONDATAW documentation (szInfoTitle holds 64 UTF-16 units, szInfo 256); no outside code.
 #include "okay/Core/Utf8.hpp"   // okay::utf8::Next
-#include "NotifFeed.hpp"   // okl::feed: the Notifications list every pop-up is also an item in
 #include "okay/Platform/ChatDelivery.hpp"   // okay::chat::Event: what the chat and invite code report
 #include <cstddef>
 #include <cstdint>
@@ -84,16 +83,6 @@ inline bool KindOn(const Settings& s, Kind k) {
         case Kind::Update:        return s.updates;
         case Kind::Download:      return s.downloads;
         default:                  return true;
-    }
-}
-
-/// The kind of Notifications-list item a pop-up of this kind becomes (okl::feed::Kind; also what its filter chip shows).
-inline int FeedKindOf(Kind k) {
-    switch (k) {
-        case Kind::FriendRequest: return feed::kFriend;
-        case Kind::Message: case Kind::Invite: return feed::kMessage;
-        case Kind::Update: case Kind::Download: return feed::kUpdate;
-        default: return feed::kSystem;
     }
 }
 

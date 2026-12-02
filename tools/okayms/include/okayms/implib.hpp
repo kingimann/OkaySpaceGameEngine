@@ -16,6 +16,7 @@ namespace okayms {
 
 struct DefExport {
     std::string name;       // the name the DLL exports and programs call
+    std::string internal;   // name=internal: the symbol in the DLL that the export stands for (empty: the same name)
     uint16_t ordinal = 0;   // @n, or 0 when none was given
     bool noname = false;    // NONAME: exported by ordinal only
     bool data = false;      // DATA: a variable (only __imp_name is defined, no call thunk)

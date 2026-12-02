@@ -109,6 +109,17 @@ const std::vector<unsigned char>* atomicCode(const std::string& f) {
         {"__okay_atomic_cas4", {0x89, 0xF0, 0xF0, 0x0F, 0xB1, 0x17}},
         {"__okay_atomic_cas1", {0x89, 0xF0, 0xF0, 0x0F, 0xB0, 0x17, 0x0F, 0xB6, 0xC0}},
         {"__okay_atomic_fence", {0x0F, 0xAE, 0xF0}},
+        // Inline assembly (parser.cpp parseAsmStmt), from the Intel SDM vol. 2 encodings: CPUID is
+        // 0F A2 (eax, ecx in; eax, ebx, ecx, edx out), XGETBV is 0F 01 D0 (ecx in; edx:eax out).
+        // __okay_cpuid(leaf in edi, sub in esi, out in rdx): push rbx (53, CPUID writes it and the
+        // register allocator keeps values there across calls); mov r10, rdx (49 89 D2); mov eax, edi
+        // (89 F8); mov ecx, esi (89 F1); cpuid; mov [r10], eax (41 89 02); mov [r10+4], ebx
+        // (41 89 5A 04); mov [r10+8], ecx (41 89 4A 08); mov [r10+12], edx (41 89 52 0C); pop rbx (5B).
+        {"__okay_cpuid", {0x53, 0x49, 0x89, 0xD2, 0x89, 0xF8, 0x89, 0xF1, 0x0F, 0xA2, 0x41, 0x89, 0x02, 0x41, 0x89,
+                          0x5A, 0x04, 0x41, 0x89, 0x4A, 0x08, 0x41, 0x89, 0x52, 0x0C, 0x5B}},
+        // __okay_xgetbv(ecx in edi, out in rsi): mov ecx, edi (89 F9); xgetbv; mov [rsi], eax
+        // (89 06); mov [rsi+12], edx (89 56 0C).
+        {"__okay_xgetbv", {0x89, 0xF9, 0x0F, 0x01, 0xD0, 0x89, 0x06, 0x89, 0x56, 0x0C}},
     };
     auto it = table.find(f);
     return it == table.end() ? nullptr : &it->second;
@@ -710,8 +721,9 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         } else if (const std::vector<unsigned char>* seq = atomicCode(in.func)) {
             for (unsigned char c : *seq) u8(im, c);
         } else if (in.func == "syscall") {
-            // Linux syscall: C call syscall(number, a, b, c[, d[, e]]) is already in rdi, rsi, rdx,
-            // rcx, r8 and r9; the kernel takes the fourth argument in r10 and the fifth in r8.
+            // Linux syscall: C call syscall(number, a, b, c[, d[, e[, f]]]) is already in rdi, rsi, rdx,
+            // rcx, r8, r9 and (f) on the stack; the kernel takes the fourth argument in r10, the fifth
+            // in r8 and the sixth in r9 (mmap's offset).
             movReg(im, Rax, Rdi);
             movReg(im, Rdi, Rsi);
             movReg(im, Rsi, Rdx);
@@ -722,6 +734,12 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             u8(im, 0x4D);  // mov r8, r9
             u8(im, 0x89);
             u8(im, 0xC8);
+            if (in.args.size() >= 7 || !in.stack.empty()) {
+                u8(im, 0x4C);  // mov r9, [rsp]
+                u8(im, 0x8B);
+                u8(im, 0x0C);
+                u8(im, 0x24);
+            }
             u8(im, 0x0F);
             u8(im, 0x05);
         } else if (in.func == "__okay_sigreturn") {

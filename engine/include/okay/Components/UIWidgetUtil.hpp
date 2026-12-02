@@ -6,6 +6,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/UIAnchor.hpp"
 #include "okay/Components/UIWorldContext.hpp"
+#include "okay/Components/UITouchScroll.hpp"   // UITouchNear: the touch-target margin
 #include "okay/Input/Input.hpp"
 #include "okay/Math/Vec2.hpp"
 #include <string>
@@ -29,9 +30,15 @@ inline bool UIWidgetPointerLocal(GameObject* go, UIAnchor anchor, const Vec2& po
                                  const Vec2& size, Vec2& local) {
     if (!Input::GetMouseButtonDown(0)) return false;
     Vec2 o, sz;
-    Vec2 p = UIControlPoint(go, anchor, position, size, Input::MousePosition(), o, sz);
+    const Vec2 sp = Input::MousePosition();
+    Vec2 p = UIControlPoint(go, anchor, position, size, sp, o, sz);
     local = {p.x - o.x, p.y - o.y};
-    return local.x >= -0.5f && local.y >= -0.5f && local.x <= sz.x + 0.5f && local.y <= sz.y + 0.5f;
+    if (local.x >= -0.5f && local.y >= -0.5f && local.x <= sz.x + 0.5f && local.y <= sz.y + 0.5f) return true;
+    // A finger just outside a small widget (the touch-target margin) counts as a press on its nearest edge.
+    if (!Input::PointerIsTouch() || !UITouchNear(go, sp, p, o, sz)) return false;
+    local.x = local.x < 0.0f ? 0.0f : (local.x > sz.x ? sz.x : local.x);
+    local.y = local.y < 0.0f ? 0.0f : (local.y > sz.y ? sz.y : local.y);
+    return true;
 }
 
 inline std::string UIWidgetLower(std::string s) {

@@ -14,7 +14,20 @@
 #  endif
 #  include <windows.h>
 #endif
-#include <GL/gl.h>          // GL 1.1 types + enums only
+#if defined(__ANDROID__)
+#  include <GLES3/gl3.h>    // Android (platform/android): OpenGL ES 3.0 types, enums and the core entry points the 1.1 header gave
+typedef double GLdouble;      // not in GLES (glClearDepthf takes a float); only the desktop GL path calls glClearDepth, never started on Android
+#elif defined(OKAY_PLATFORM_IOS)
+// iOS has no desktop GL header: Apple's OpenGL ES 3 header (the OpenGLES framework) gives the same types and enums. The renderer
+// never starts there (an iOS window has no GL context; the player falls back to software and the shell draws with Metal).
+#  ifndef GLES_SILENCE_DEPRECATION
+#    define GLES_SILENCE_DEPRECATION 1
+#  endif
+#  include <OpenGLES/ES3/gl.h>
+typedef double GLdouble;
+#else
+#  include <GL/gl.h>          // GL 1.1 types + enums only
+#endif
 #include <cmath>
 #include <cstring>
 #include <string>

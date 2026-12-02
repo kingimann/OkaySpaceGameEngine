@@ -4,7 +4,7 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-29 (history page; files named in it checked. `review/CRYPTO_REVIEW_REQUEST.md` and the `review/` folder do not exist on main (the request lived on branch `claude/crypto-review-grok`). Branch and PR statuses ("fixed on a branch", "open", "sent back") are from 2026-11-14 and 2026-11-15 and were NOT re-checked: this clone's history is too short to see which of those PRs merged.)
+> **Last checked:** 2026-11-20 (moved into `process/`, paths and links checked; the text itself was not re-checked against the code).
 
 What has been reviewed, by whom, what was found and where each fix stands. Kept short and honest: a review
 that found nothing is not proof of safety, and a review by an AI is not an independent human review.
@@ -31,7 +31,7 @@ Not read: the network layer (`SecureChannel`, tickets), `Sha256.cpp`, the repo's
   untrusted key, signature buffer aliasing the message gives a wrong signature, SHA-512 final step called twice.
 - Not verified: timing on real hardware, MinGW, MSVC, Emscripten, ARM, the protocol layer.
 - **Result: "internally reviewed, not independently reviewed". libsodium stays the default.** A request for a second
-  AI review was on branch `claude/crypto-review-grok` (`review/CRYPTO_REVIEW_REQUEST.md`; not on main, checked 2026-11-29).
+  AI review is on branch `claude/crypto-review-grok` (`review/CRYPTO_REVIEW_REQUEST.md`).
 
 ## 2. PR #850, own HTTP client readiness (second AI)
 
@@ -146,7 +146,7 @@ Claude 2 became active again on 2026-11-15 (feature work, issue #422). Nothing b
 | Earlier code findings (nameplate nits, world-text size and length caps, prone doc wording, software DoF threading and early-out) | nameplate, world text, prone, software DoF | Fixed by the author, re-read and confirmed |
 | Software scene SSAO now goes through `ApplyPowered`, which caps strength at 1.0, but the editor slider goes to 2.0 (a regression for the process-wide path) | `claude2/software-scene-ssao` | Open: sent back |
 | No branch had "How to try it", a sample scene or screenshots (owner rule 4a came after) | all visual branches | Open: sent back; screenshots rendered by the coordinator |
-| `pausemenu` record in `SceneSerializer.cpp` does not save five PauseMenu fields (hint, showRestart, showVolume, restartScene, localized): real data loss | `claude2/property-registry-gameplay` | Open: Claude 2 reported it; fix and a registry-versus-record audit requested (2026-11-29: the `pausemenu` record in `SceneSerializerWrite.cpp` still writes no `showRestart` / `restartScene`; unconfirmed whether another path saves them) |
+| `pausemenu` record in `SceneSerializer.cpp` does not save five PauseMenu fields (hint, showRestart, showVolume, restartScene, localized): real data loss | `claude2/pausemenu-save` | Fixed 2026-11-29: hint, showRestart, showVolume and restartScene are appended to the record (old lines still load); `localized` was already saved in the localization record. Test: `pausemenu_save` (fails on main before the fix). The registry-versus-record audit is still open. |
 | Registry batch is very large (about 166 types, 2,239 properties) and nothing detects a field that is saved but not registered | same | Open: asked to stop adding types, fix the bug first, add the audit |
 | Durability: an item with stored durability 0 and no definition maximum is treated as broken; wear and repair are not networked | `claude2/item-durability` | Open: sent back |
 | Net node tests: join loops bounded by frame count not wall clock; encrypted half skips when no crypto backend; unrelated `test_vs_api_silent` in the same branch | `claude2/vs-net-nodes`, `vs-net-link-pin` | Open: sent back |

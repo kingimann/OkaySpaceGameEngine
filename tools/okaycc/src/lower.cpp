@@ -22,6 +22,7 @@ public:
     }
     // The size of a type for the parser's constant expressions: 0 when it is not known yet (a class
     // not finished, a template parameter).
+    static int alignFor(const Type& t) { return typeSizeFor(t) > 0 ? alignOf(&t) : 0; }
     static int typeSizeFor(const Type& t) {
         const Type* c = &t;
         if (c->kind == Type::Kind::Struct || c->kind == Type::Kind::Union) {
@@ -143,8 +144,14 @@ private:
         return m ? off + (al - m) : off;
     }
 
+    // A type's alignment; alignas(N) written on a declaration (Type::alignAs, [dcl.align] p5) makes
+    // it stricter, never weaker.
     static int alignOf(const Type* t) {
         if (!t) return 1;
+        const int a = alignOfType(t);
+        return t->alignAs > a ? t->alignAs : a;
+    }
+    static int alignOfType(const Type* t) {
         switch (t->kind) {
         case Type::Kind::Char: return 1;
         case Type::Kind::Short: return 2;
@@ -164,6 +171,7 @@ private:
                 int fa = alignOf(p.type.get());
                 if (fa > a) a = fa;
             }
+            if (t->alignAs > a) a = t->alignAs;  // struct alignas(16) C ([dcl.align] p5: the strictest)
             return a;
         }
         default: return 1;
@@ -231,6 +239,18 @@ private:
         if (t->kind == Type::Kind::Pointer || t->kind == Type::Kind::Array) return sizeOf(t->inner.get());
         return 0;
     }
+    // A field's step and inner step. A reference member's slot holds the address of its referent
+    // (the checker reads it as *(obj.member)), so it steps like a pointer to the referent: a store
+    // through a bool & member wrote 8 bytes, over the members after the bool (GameLoop's m_steps,
+    // cleared by ScopedFlag's destructor; [dcl.ref]).
+    static int fieldStep(const Type* t) {
+        if (t && t->kind == Type::Kind::Reference && t->inner) return sizeOf(t->inner.get());
+        return valueStep(t);
+    }
+    static int fieldInner(const Type* t) {
+        if (t && t->kind == Type::Kind::Reference && t->inner) return valueStep(t->inner.get());
+        return innerOf(t);
+    }
     static int innerOf(const Type* t) {
         if (!t) return 0;
         if (t->kind == Type::Kind::Pointer || t->kind == Type::Kind::Array) return valueStep(t->inner.get());
@@ -280,8 +300,8 @@ private:
                 f.offset = 0;
                 f.width = sizeOf(p.type.get());
                 if (deep) {
-                    f.step = valueStep(p.type.get());
-                    f.inner = innerOf(p.type.get());
+                    f.step = fieldStep(p.type.get());
+                    f.inner = fieldInner(p.type.get());
                 }
                 f.agg = p.type && (p.type->kind == Type::Kind::Struct || p.type->kind == Type::Kind::Union ||
                                    p.type->kind == Type::Kind::Array);
@@ -331,8 +351,8 @@ private:
             f.offset = off;
             f.width = sizeOf(p.type.get());
             if (deep) {
-                f.step = valueStep(p.type.get());
-                f.inner = innerOf(p.type.get());
+                f.step = fieldStep(p.type.get());
+                f.inner = fieldInner(p.type.get());
             }
             bool nested = p.type && p.type->kind == Type::Kind::Struct;
             bool arr = p.type && p.type->kind == Type::Kind::Array;
@@ -546,10 +566,32 @@ private:
                 out = sizeOf(e.ty.get());
                 return out > 0;
             }
+            if (e.text == "alignof" && e.ty) {
+                out = alignOf(e.ty.get());
+                return out > 0;
+            }
             if (e.text == "sizeof" && !e.kids.empty() && e.kids[0] && e.kids[0]->checked) {
                 // sizeof expr: the size of the type the checker gave it (a constant, [expr.sizeof])
                 out = sizeOf(e.kids[0]->checked.get());
                 return out > 0;
+            }
+            if (e.text == "&" && e.kids.size() == 1 && e.kids[0] && e.kids[0]->kind == Expr::Kind::Member &&
+                e.kids[0]->text == "->" && e.kids[0]->kids.size() == 2 && e.kids[0]->kids[0] && e.kids[0]->kids[1]) {
+                // &((C *)0)->m, the offset of member m (the parser's pointer to data member, T C::*,
+                // kept as offset + 1, [expr.unary.op] p3): a constant, as in a global table
+                // {"maxSpeed", &DetectSettings::maxSpeed}.
+                const Expr* base = e.kids[0]->kids[0].get();
+                const Type* pt = base->kind == Expr::Kind::Cast ? base->ty.get() : nullptr;
+                while (base->kind == Expr::Kind::Cast && !base->kids.empty() && base->kids[0]) base = base->kids[0].get();
+                std::int64_t zero = 1;
+                if (!pt || pt->kind != Type::Kind::Pointer || !pt->inner || !constInt(*base, zero) || zero != 0)
+                    return false;
+                for (const FieldOff& f : layoutOf(pt->inner.get()))
+                    if (f.name == e.kids[0]->kids[1]->text) {
+                        out = f.offset;
+                        return true;
+                    }
+                return false;
             }
             if (e.kids.empty() || !e.kids[0] || !constInt(*e.kids[0], v)) return false;
             if (e.text == "-") out = static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(v));
@@ -576,7 +618,14 @@ private:
         }
         case Expr::Kind::Cast: {
             std::int64_t v = 0;
-            if (e.kids.empty() || !e.kids[0] || !e.ty || !isIntish(*e.ty) || !constInt(*e.kids[0], v)) return false;
+            // (also to a pointer to data member, T C::*, which is a number here: offset + 1)
+            const bool memberPtr = e.ty && e.ty->kind == Type::Kind::Pointer && !e.ty->memberOf.empty();
+            if (e.kids.empty() || !e.kids[0] || !e.ty || (!isIntish(*e.ty) && !memberPtr) || !constInt(*e.kids[0], v))
+                return false;
+            if (memberPtr) {
+                out = v;
+                return true;
+            }
             int w = sizeOf(e.ty.get());
             if (e.ty->kind == Type::Kind::Bool) v = v != 0;
             else if (w > 0 && w < 8) {
@@ -839,7 +888,7 @@ private:
                  init->kids[0]->kind == Expr::Kind::Int)
             val = -static_cast<std::int64_t>(init->kids[0]->ival);
         else if (!constInt(*init, val)) {  // (char)27, static_cast<char>('A' + 2): integer constant expressions
-            err(init->line, init->col, "global initializer is not supported");
+            err(init->line, init->col, "global initializer is not supported" + (std::getenv("OKDBG") ? " " + exprStr(*init) : std::string()));
             return;
         }
         putAt(b, off, val, sizeOf(t));
@@ -1263,7 +1312,23 @@ private:
         if (sz >= 2) return 2;
         return 1;
     }
+    // A width of 3, 5, 6 or 7 bytes (a small class of that size: std::array<std::uint16_t, 3>) is
+    // read and written as pieces of 4, 2 and 1 bytes, the higher bytes in the higher bits (System V
+    // AMD64 ABI 3.2.3: a class of up to 8 bytes travels in one register, little-endian). It was
+    // read and written as its first 4 bytes, so a[2] = .. of a 6-byte array copied as 0.
+    static bool oddWidth(int sz) { return sz == 3 || sz == 5 || sz == 6 || sz == 7; }
+    static int lowPiece(int sz) { return sz >= 4 ? 4 : 2; }
     Operand loadBits(Operand addr, int sz) {
+        if (oddWidth(sz)) {
+            const int lo = lowPiece(sz);
+            Operand a = loadBits(addr, lo);
+            Operand b = loadBits(addAddr(addr, lo), sz - lo);
+            int sh = fresh();
+            emitBin(Inst::Op::Shl, sh, b, Operand::number(8 * lo));
+            int both = fresh();
+            emitBin(Inst::Op::Or, both, a, Operand::vreg(sh));
+            return Operand::vreg(both);
+        }
         int dst = fresh();
         Inst ld;
         ld.op = Inst::Op::Load;
@@ -1275,6 +1340,14 @@ private:
         return Operand::vreg(dst);
     }
     void storeBits(Operand addr, Operand bits, int sz) {
+        if (oddWidth(sz)) {
+            const int lo = lowPiece(sz);
+            storeBits(addr, bits, lo);
+            int hi = fresh();
+            emitBin(Inst::Op::Shr, hi, bits, Operand::number(8 * lo), true);
+            storeBits(addAddr(addr, lo), Operand::vreg(hi), sz - lo);
+            return;
+        }
         Inst st;
         st.op = Inst::Op::Store;
         st.a = addr;
@@ -1628,6 +1701,7 @@ private:
 
     Val lowerUnary(Expr& e) {
         if (e.text == "sizeof") return Val{Operand::number(sizeofOf(e)), 0, 0};
+        if (e.text == "alignof") return Val{Operand::number(e.ty ? alignOf(e.ty.get()) : 1), 0, 0};
         if (e.kids.empty() || !e.kids[0]) return {};
         if (e.text == "&") {
             if (e.kids[0]->kind == Expr::Kind::Name) {
@@ -1732,14 +1806,14 @@ private:
                 return o;
             }
             if (a.op.kind == Operand::Kind::Imm && a.op.imm != std::numeric_limits<std::int64_t>::min())
-                return Val{Operand::number(-a.op.imm), 0, 0};
+                return fit32(Val{Operand::number(-a.op.imm), 0, 0}, e.checked.get(), "neg");
             int dst = fresh();
             Inst in;
             in.op = Inst::Op::Neg;
             in.dst = dst;
             in.a = a.op;
             emit(in);
-            return Val{Operand::vreg(dst), 0, 0};
+            return fit32(Val{Operand::vreg(dst), 0, 0}, e.checked.get(), "neg");
         }
         if (e.text == "!") {
             if (a.op.kind == Operand::Kind::Imm) return Val{Operand::number(a.op.imm == 0 ? 1 : 0), 0, 0};
@@ -1748,14 +1822,14 @@ private:
             return Val{Operand::vreg(dst), 0, 0};
         }
         if (e.text == "~") {
-            if (a.op.kind == Operand::Kind::Imm) return Val{Operand::number(~a.op.imm), 0, 0};
+            if (a.op.kind == Operand::Kind::Imm) return fit32(Val{Operand::number(~a.op.imm), 0, 0}, e.checked.get(), "~");
             int dst = fresh();
             Inst in;
             in.op = Inst::Op::Not;
             in.dst = dst;
             in.a = a.op;
             emit(in);
-            return Val{Operand::vreg(dst), 0, 0};
+            return fit32(Val{Operand::vreg(dst), 0, 0}, e.checked.get(), "~");
         }
         err(e.line, e.col, "not lowered");
         return {};
@@ -1899,7 +1973,27 @@ private:
         return cvtFp(v, v.fpw, -(iw > 8 ? 8 : iw));
     }
 
+    // A value of a 32-bit integer type as its 64-bit register holds it: sign-extended for int,
+    // zero-extended for unsigned int. Arithmetic on such a value is done in 64 bits, so its upper
+    // half is made right here; a later widening (to long or long long, [conv.integral] p2) then
+    // needs nothing: unsigned a = 1, b = 2; long long d = a - b; is 4294967295 ([basic.fundamental]
+    // p2: unsigned arithmetic is modulo 2^32).
+    // Only where the 64-bit result can differ: for unsigned int after +, -, *, <<, ~ and negation
+    // (a carry or borrow past bit 31); for int after << only (1 << 31 is INT_MIN, [expr.shift] p2;
+    // a signed +, - or * whose result fits is already sign-extended, and one that does not fit is
+    // undefined, [expr.pre] p4). &, |, ^, / and >> of extended operands stay extended.
+    Val fit32(Val v, const Type* t, const std::string& op) {
+        if (!t || v.step != 0 || v.fpw || !isIntish(*t) || t->kind == Type::Kind::Long || sizeOf(t) != 4) return v;
+        const bool wraps = op == "+" || op == "-" || op == "*" || op == "<<" || op == "~" || op == "neg";
+        if (!wraps || (!t->unsign && op != "<<")) return v;
+        v.op = narrow(v.op, 4, t->unsign);
+        return v;
+    }
     Val lowerBin(Expr& e) {
+        Val r = lowerBin0(e);
+        return fit32(r, e.checked.get(), e.text);
+    }
+    Val lowerBin0(Expr& e) {
         if (e.kids.size() < 2 || !e.kids[0] || !e.kids[1]) return {};
         Val a = lowerExpr(*e.kids[0]);
         Val b = lowerExpr(*e.kids[1]);
@@ -2444,9 +2538,27 @@ private:
         int xmn = 0;
         std::vector<Operand> xmm;
         std::vector<int> xmmW;
+        // A written call's arguments are evaluated last to first (Expr::argsRtl); the object of a
+        // member call (its "this", first) still comes before them ([expr.call] p8: the postfix
+        // expression is sequenced before the arguments).
+        std::vector<Val> early(e.kids.size());
+        std::vector<bool> done(e.kids.size(), false);
+        if (e.argsRtl && e.kids.size() > 2) {
+            std::size_t first = 1;
+            if (fnty && !fnty->params.empty() && fnty->params[0].name == "this") {
+                if (e.kids[1]) early[1] = lowerExpr(*e.kids[1]);
+                done[1] = true;
+                first = 2;
+            }
+            for (std::size_t i = e.kids.size(); i-- > first;) {
+                if (!e.kids[i]) continue;
+                early[i] = lowerExpr(*e.kids[i]);
+                done[i] = true;
+            }
+        }
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             if (!e.kids[i]) continue;
-            Val v = lowerExpr(*e.kids[i]);
+            Val v = done[i] ? early[i] : lowerExpr(*e.kids[i]);
             const Type* t = e.kids[i]->checked.get();
             int argi = static_cast<int>(i - 1);
             const Type* declared = nullptr;
@@ -2655,7 +2767,7 @@ private:
                     if (sy->agg) {
                         Val addr = readName(s.expr->text, s.line, s.col);
                         in.a = loadBits(addr.op, retWidth_);
-                        in.extra = bitWidth(retWidth_);
+                        in.extra = oddWidth(retWidth_) ? 8 : bitWidth(retWidth_);  // (all of a 6-byte class: rax whole)
                         in.uns = true;
                         emit(in);
                         break;
@@ -2666,7 +2778,7 @@ private:
                 // Any other object expression (a temporary, *p, a[i], s.f): its address is lowered.
                 Val v = lowerExpr(*s.expr);
                 in.a = loadBits(v.op, retWidth_);
-                in.extra = bitWidth(retWidth_);
+                in.extra = oddWidth(retWidth_) ? 8 : bitWidth(retWidth_);  // (all of a 6-byte class: rax whole)
                 in.uns = true;
                 emit(in);
                 break;
@@ -3216,6 +3328,91 @@ private:
     }
 };
 
+// The hidden globals of a function's static local objects (the parser's __slN_name and its guard
+// __sgN, numbered per file) are named after the function, as the Itanium C++ ABI names a local
+// entity (5.1.6, <local-name>: _ZZ <function encoding> E <name> [_<discriminator>]; the guard
+// _ZGV and the same), and take the function's linkage: weak for an inline function, so every
+// file that uses it shares one object ([dcl.inline] p6: a static local of an inline function is
+// one object), and strong otherwise. Numbered per file, two files defined the same __sl1_s, and
+// the program did not link.
+namespace {
+void renameExpr(Expr& e, const std::map<std::string, std::string>& m) {
+    if (e.kind == Expr::Kind::Name) {
+        auto it = m.find(e.text);
+        if (it != m.end()) e.text = it->second;
+    }
+    for (auto& k : e.kids)
+        if (k) renameExpr(*k, m);
+}
+void renameStmt(Stmt& st, const std::map<std::string, std::string>& m) {
+    for (Expr* x : {st.expr.get(), st.expr2.get(), st.expr3.get()})
+        if (x) renameExpr(*x, m);
+    if (st.decl && st.decl->init) renameExpr(*st.decl->init, m);
+    for (auto& k : st.stmts)
+        if (k) renameStmt(*k, m);
+    for (Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
+        if (k) renameStmt(*k, m);
+}
+// The __slN_ globals a function's body binds its static locals to (T &x = __slN_x).
+void staticLocalsOf(const Stmt& st, std::vector<std::string>& out) {
+    if (st.kind == Stmt::Kind::Decl && st.decl && st.decl->init && st.decl->init->kind == Expr::Kind::Name &&
+        st.decl->init->text.compare(0, 4, "__sl") == 0 && st.decl->init->text.compare(0, 5, "__slc") != 0)
+        out.push_back(st.decl->init->text);
+    for (const auto& k : st.stmts)
+        if (k) staticLocalsOf(*k, out);
+    for (const Stmt* k : {st.thenS.get(), st.elseS.get(), st.body.get(), st.init.get()})
+        if (k) staticLocalsOf(*k, out);
+}
+}  // namespace
+
+void nameStaticLocals(Tu& tu) {
+    std::map<std::string, std::string> rename;
+    std::map<std::string, std::pair<bool, bool>> linkage;  // new name -> (inline, internal)
+    for (const auto& d : tu.decls) {
+        if (!d || !d->function || !d->body) continue;
+        std::vector<std::string> mine;
+        staticLocalsOf(*d->body, mine);
+        if (mine.empty()) continue;
+        const std::string fn = d->asmName.empty() ? d->name : d->asmName;
+        const std::string enc = fn.compare(0, 2, "_Z") == 0 ? fn.substr(2) : std::to_string(fn.size()) + fn;
+        std::map<std::string, int> seen;
+        for (const std::string& g : mine) {
+            if (rename.count(g)) continue;
+            const std::size_t cut = g.find('_', 4);
+            if (cut == std::string::npos) continue;
+            const std::string num = g.substr(4, cut - 4);
+            const std::string name = g.substr(cut + 1);
+            const int n = seen[name]++;
+            std::string local = "Z" + enc + "E" + std::to_string(name.size()) + name;
+            if (n > 0) local += "_" + std::to_string(n - 1);
+            rename[g] = "_Z" + local;
+            rename["__sg" + num] = "_ZGV" + local;
+            const bool inl = d->isInline && !d->isStatic;
+            linkage["_Z" + local] = linkage["_ZGV" + local] = std::make_pair(inl, d->isStatic);
+        }
+    }
+    for (auto& d : tu.decls) {
+        // (the hidden globals of a function the checker dropped, an inline one this file does not
+        // use: nothing refers to them; kept to this file)
+        if (d && !d->function && !rename.count(d->name) &&
+            (d->name.compare(0, 4, "__sl") == 0 || d->name.compare(0, 4, "__sg") == 0) && d->name.compare(0, 5, "__slc") != 0)
+            d->isStatic = true;
+    }
+    if (rename.empty()) return;
+    for (auto& d : tu.decls) {
+        if (!d) continue;
+        auto it = rename.find(d->name);
+        if (!d->function && it != rename.end()) {
+            d->name = it->second;
+            const auto& l = linkage[d->name];
+            d->isInline = l.first;
+            d->isStatic = l.second;
+        }
+        if (d->init) renameExpr(*d->init, rename);
+        if (d->body) renameStmt(*d->body, rename);
+    }
+}
+
 Module lowerProgram(const std::string& source, Diagnostics& diags, const std::string& fileName,
                      const std::vector<std::string>& includes) {
     MemoryFiles files;
@@ -3244,6 +3441,7 @@ Module lowerProgram(const std::string& source, Diagnostics& diags, const std::st
     toks.push_back(std::move(end));
     Tu tu = frontEnd(std::move(toks), diags);
     if (!diags.ok()) return {};
+    nameStaticLocals(tu);
     Lowerer lowerer(diags);
     return lowerer.run(tu);
 }
@@ -3265,6 +3463,7 @@ void setForceExceptions(bool on) { forceExceptions() = on; }
 namespace compiler {
 int memberOffset(const std::string& tag, const std::string& field) { return Lowerer::memberOffset(tag, field); }
 int typeSize(const Type& t) { return Lowerer::typeSizeFor(t); }
+int typeAlign(const Type& t) { return Lowerer::alignFor(t); }
 }  // namespace compiler
 
 }  // namespace okaycc

@@ -855,6 +855,13 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"GetLanguage",       "Get Language",        CAT_DATA, false, {}, {}, {"Code"}, 0, nullptr},
         {"SetLanguage",       "Set Language",        CAT_ACTION, true, {""}, {"Code"}, {}, 1, "code (fr, de...)"},
         {"OnLanguageChanged", "On Language Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        // The device: the app's pause, low memory, buttons, permission answers, turns and the safe area (okay/Platform/Mobile.hpp).
+        {"OnApplicationPause", "On App Paused or Resumed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnLowMemory", "On Low Memory", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnDeviceButton", "On Device Button", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnPermissionResult", "On Permission Answered", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnOrientationChanged", "On Screen Turned", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnSafeAreaChanged", "On Safe Area Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         // Math.
         {"Noise",           "Perlin Noise",     CAT_MATH, false, {}, {"X", "Y"}, {"Value"}, 0, nullptr},
         {"Snap",            "Snap To Step",     CAT_MATH, false, {}, {"Value", "Step"}, {"Out"}, 0, nullptr},
@@ -1103,6 +1110,8 @@ inline std::string VsEntryName(const std::string& type, const std::string& arg) 
     if (type == "OnNetRpc") return "OnNetRpc:" + tok(arg, "rpc");
     if (type == "OnNetworkEvent") return "OnNetworkEvent:" + tok(arg, "event");
     if (type == "OnVarChanged" || type == "OnSceneVarChanged" || type == "OnGlobalVarChanged") return type + ":" + tok(arg, "x");
+    if (type == "OnApplicationPause" || type == "OnLowMemory" || type == "OnDeviceButton" || type == "OnPermissionResult" ||
+        type == "OnOrientationChanged" || type == "OnSafeAreaChanged") return type;
     if (type == "OnLanguageChanged" || type == "OnInteract" || type == "OnDeath" || type == "OnHealthChanged" || type == "OnDamaged") return type;
     if (type == "OnButtonClicked") return "OnButtonClicked:" + tok(arg, "Button");
     if (type == "OnTagEnter" || type == "OnTagStay" || type == "OnTagExit" || type == "OnCollisionTag")
@@ -1146,17 +1155,6 @@ struct VsEditGraph {
     /// The `nodelib` lines the file had (custom-node scripts). Saved again while a node of a missing type is in the graph;
     /// the scripts of the custom nodes it has are always saved (nodeLibText).
     std::vector<std::string> nodeLibs;
-    /// The reusable blocks this graph uses (VsCollapse.hpp, Make Reusable Block): each one's name and the ids of the blocks that make up its
-    /// copy in this graph (a function; the Call Function blocks that use it are ordinary blocks). Saved as `# block <Name> <ids>` comment
-    /// lines, so the graph runs and loads everywhere as before; when the block's file changes, the copy is replaced.
-    struct BlockUse { std::string name; std::vector<int> ids; };
-    std::vector<BlockUse> blockUses;
-    const BlockUse* blockUse(const std::string& name) const { for (const auto& b : blockUses) if (b.name == name) return &b; return nullptr; }
-    /// True for a block that belongs to a reusable block's copy (the canvas does not draw those: the one Call block stands for them).
-    bool inBlockBody(int id) const {
-        for (const auto& b : blockUses) if (std::find(b.ids.begin(), b.ids.end(), id) != b.ids.end()) return true;
-        return false;
-    }
 private:
     mutable std::string m_declKey, m_declError;
     mutable std::vector<okay::vs::VarDecl> m_decls;
@@ -1443,11 +1441,6 @@ public:
         for (const auto& l : dataLinks) o << "data " << l.consumer << ' ' << l.inPin << ' ' << l.producer << ' ' << l.outPin << "\n";
         for (const auto& c : comments)
             o << "comment " << VsCoord(c.x) << ' ' << VsCoord(c.y) << ' ' << VsCoord(c.w) << ' ' << VsCoord(c.h) << ' ' << c.color << ' ' << VsQuoted(c.text) << "\n";
-        for (const auto& b : blockUses) {
-            o << "# block " << b.name;
-            for (int id : b.ids) if (find(id)) o << ' ' << id;
-            o << "\n";
-        }
         for (const auto& k : knots)
             if (knotWireExists(k)) o << "knot " << (k.exec ? 'e' : 'd') << ' ' << k.a << ' ' << k.b << ' ' << k.c << ' ' << VsCoord(k.x) << ' ' << VsCoord(k.y) << "\n";
         return o.str();
@@ -1468,7 +1461,7 @@ public:
     void pruneKnots() {
         knots.erase(std::remove_if(knots.begin(), knots.end(), [&](const VsKnot& k) { return !knotWireExists(k); }), knots.end());
     }
-    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); blockUses.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
+    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
     bool load(const std::string& p) {
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
@@ -1491,12 +1484,6 @@ public:
         std::string line;
         int maxId = 0;
         while (std::getline(f, line)) {
-            if (line.rfind("# block ", 0) == 0) {   // a reusable block's copy in this graph: its name, then the ids of its blocks
-                std::istringstream bs(line.substr(8));
-                BlockUse b;
-                if (bs >> b.name) { int id; while (bs >> id) b.ids.push_back(id); blockUses.push_back(std::move(b)); }
-                continue;
-            }
             // A '#' starts a comment line; inside quotes it's text (Format "#{0}").
             if (!line.empty() && line.find_first_not_of(" \t") != std::string::npos &&
                 line[line.find_first_not_of(" \t")] == '#') continue;
@@ -2826,6 +2813,19 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
             }
         }
         if (opened) out += "    }\n";
+    }
+    // The device's events as typed-language handlers (the engine calls them by these names, okay/Scene/SceneDeviceEvents.hpp).
+    {
+        static const char* const kDevice[][2] = {{"OnApplicationPause", "void OnApplicationPause(bool paused)"}, {"OnLowMemory", "void OnLowMemory()"},
+            {"OnDeviceButton", "void OnDeviceButton(string event_name)"}, {"OnPermissionResult", "void OnPermissionResult(string event_name)"},
+            {"OnOrientationChanged", "void OnOrientationChanged(string event_name)"}, {"OnSafeAreaChanged", "void OnSafeAreaChanged()"}};
+        for (const auto& d : kDevice) {
+            if (auto v = ofType(d[0]); !v.empty()) {
+                open(d[1]);
+                for (auto* n : v) chain(n->id, "        ");
+                out += "    }\n";
+            }
+        }
     }
     // A change of language: OnLanguageChanged(event_name), event_name = the new language's code.
     if (auto v = ofType("OnLanguageChanged"); !v.empty()) {

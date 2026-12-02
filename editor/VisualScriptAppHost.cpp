@@ -4,7 +4,6 @@
 #include "ScriptEditorAppHost.hpp"   // g_scriptCodeOwnsKeys: a hosted OkayUI app has the keyboard
 #include "VisualScriptApp.hpp"
 #include "VisualScriptModel.hpp"     // PublishOpenGraph, the editor's open graphs
-#include "VsTraceFile.hpp"         // the live run's trace for the Visual Script program (vs-trace.txt)
 #include "OkayPanels.hpp"            // DrawAppWindowOkayUI: a whole OkayUI app in an editor window
 #include "ConsolePanel.hpp"          // ConsoleLog
 #include "imgui.h"                   // the editor's own drags (Project and Hierarchy panels), handed on to OkayUI
@@ -26,68 +25,6 @@ extern bool g_showVisualScript;   // main.cpp (namespace oked): View > Editors &
 
 namespace {
 okay::editor::EditorState* g_ed = nullptr;   // the editor whose scene the hooks read (set every frame the window draws)
-
-// While playing: the running copy of a graph file on the selected object, else on the first object that runs it.
-const okay::vs::NodeGraph* LiveGraphFor(const std::string& path) {
-    if (!g_ed || !g_ed->isPlaying() || path.empty()) return nullptr;
-    const okay::editor::vsed::VsDebugView& dv = okay::editor::vsed::DebugView();
-    if (dv.stopped && dv.graph && dv.key == path) return dv.graph;
-    auto usesThis = [&](okay::GameObject* o) -> okay::vs::NodeGraph* {
-        if (!o) return nullptr;
-        for (auto* vc : o->GetComponents<okay::VisualScriptComponent>())
-            if (okay::editor::vsed::VsSamePath(vc->Path(), path) && vc->Graph()) return vc->Graph();
-        return nullptr;
-    };
-    if (okay::vs::NodeGraph* g = usesThis(g_ed->selected())) return g;
-    for (const auto& up : g_ed->scene().Objects()) if (okay::vs::NodeGraph* g = usesThis(up.get())) return g;
-    return nullptr;
-}
-
-// The live run's trace for the Visual Script program (shared/VsTraceLink.hpp), about 20 times a second while playing: the graph the
-// selected object runs (else the first object that runs one), each block's run count and a short snapshot of its value outputs. The
-// blocks are the ones the editor's own tab for that file lists (so a Quick block counts all the steps it is made of); with no tab open
-// for it, the running graph's own nodes. When the game stops, one last message says "not playing" so the program's wires go dark.
-void SendTraceToProgram(okay::editor::EditorState& ed) {
-    static unsigned seq = 0;
-    static std::uint32_t lastAt = 0;
-    static bool sentPlaying = false;
-    const bool playing = ed.isPlaying();
-    if (!playing && !sentPlaying) return;
-    const std::uint32_t now = okay::platform::TicksMs32();
-    if (playing && now - lastAt < 50) return;   // about 20 a second
-    lastAt = now;
-    okay::vstrace::Frame f;
-    f.seq = ++seq;
-    f.playing = playing;
-    if (playing) {
-        okay::GameObject* pick = nullptr;
-        okay::VisualScriptComponent* pvc = nullptr;
-        auto scan = [&](okay::GameObject* o) {
-            if (!o || pick) return;
-            for (auto* vc : o->GetComponents<okay::VisualScriptComponent>()) if (vc->Graph() && !vc->Path().empty()) { pick = o; pvc = vc; return; }
-        };
-        scan(ed.selected());
-        for (const auto& up : ed.scene().Objects()) scan(up.get());
-        if (!pvc) return;
-        f.path = pvc->Path();
-        const okay::vs::NodeGraph* live = pvc->Graph();
-        std::vector<int> ids;
-        for (const auto& tab : okay::editor::vsed::Session().tabs)
-            if (tab && okay::editor::vsed::VsSamePath(tab->g.path, f.path)) { for (const auto& n : tab->g.nodes) ids.push_back(n.id); break; }
-        if (ids.empty()) for (int rid = 0; rid < live->NodeCount(); ++rid) if (const okay::vs::VsNode* n = live->Node(rid)) ids.push_back(n->fileId);
-        for (int id : ids) {
-            okay::vstrace::NodeTrace nt;
-            nt.id = id;
-            if (const okay::vs::VsNode* ln = okay::editor::vsed::VsLiveNode(live, id)) {
-                nt.runs = ln->execCount;
-                for (const auto& v : ln->lastOut) nt.out.push_back(okay::vstrace::Clean(okay::editor::vsed::VsLiveValueText(v, okay::vstrace::kMaxValueLen)));
-            } else nt.runs = live->BlockExecCount(id);   // a Quick block: the steps it stands for
-            if (nt.runs > 0) f.nodes.push_back(std::move(nt));
-        }
-    }
-    okay::vstrace::Send(ed.projectDir(), f);
-    sentPlaying = playing;
-}
 
 vsapp::VisualScriptApp& App() {
     static std::unique_ptr<vsapp::VisualScriptApp> app;
@@ -112,7 +49,20 @@ vsapp::VisualScriptApp& App() {
         };
         cfg.log = [](const std::string& line, int level) { ConsoleLog("Visual Script: " + line, level); };
         // while playing: the selected object's running copy of this graph file, else the first object's that runs it
-        cfg.liveGraph = [](const std::string& path) { return LiveGraphFor(path); };
+        cfg.liveGraph = [](const std::string& path) -> const okay::vs::NodeGraph* {
+            if (!g_ed || !g_ed->isPlaying() || path.empty()) return nullptr;
+            const okay::editor::vsed::VsDebugView& dv = okay::editor::vsed::DebugView();
+            if (dv.stopped && dv.graph && dv.key == path) return dv.graph;
+            auto usesThis = [&](okay::GameObject* o) -> okay::vs::NodeGraph* {
+                if (!o) return nullptr;
+                for (auto* vc : o->GetComponents<okay::VisualScriptComponent>())
+                    if (okay::editor::vsed::VsSamePath(vc->Path(), path) && vc->Graph()) return vc->Graph();
+                return nullptr;
+            };
+            if (okay::vs::NodeGraph* g = usesThis(g_ed->selected())) return g;
+            for (const auto& up : g_ed->scene().Objects()) if (okay::vs::NodeGraph* g = usesThis(up.get())) return g;
+            return nullptr;
+        };
         cfg.stopPlay = [] { if (g_ed) { g_ed->Stop(); ConsoleLog("Stop"); } };
         cfg.editor = []() { return g_ed; };   // the scene: object lists, Attach to Selected Object, Add Component, ...
         // a custom node's Edit node and Make a custom version: the script opens in the Script Editor at the node's definition
@@ -143,7 +93,6 @@ void HandDragToOkayUI() {
 
 void DrawVisualScriptApp(okay::editor::EditorState& ed) {
     g_ed = &ed;
-    SendTraceToProgram(ed);   // even with this window closed: the Visual Script program may be open beside the editor
     okay::editor::vsed::VsRestoreTabs();   // the graphs that were open last time (once)
     if (!g_showVisualScript) return;
     vsapp::VisualScriptApp& app = App();

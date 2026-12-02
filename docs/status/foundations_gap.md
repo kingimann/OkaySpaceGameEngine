@@ -4,19 +4,7 @@
 >
 > **Status:** Internal record. Read it as a dated record; the newest facts are in the code.
 >
-> **Last checked:** 2026-11-29 (named files, headers and tests checked with `git grep` and `ls`; a few counts re-measured, listed under "Changes since"; the rest of the table is the 2026-11-21 picture and was not re-checked). Original check: 2026-11-21 against main 5085afc45; nothing was built or run; Unity, Unreal and Godot were compared from their documented features only.
-
-## Changes since 2026-11-21 (checked 2026-11-29)
-
-The table and the build order below are the 2026-11-21 picture (history). What the code shows now:
-
-- `SceneSerializer.cpp` is split: it is 1,409 lines, with `SceneSerializerParse.cpp` (5,560) and `SceneSerializerWrite.cpp` (3,445) beside it. `editor/main.cpp` is about 46k lines, and many panels now live in their own `editor/*.cpp` files.
-- Textures through `AssetManager` is on main (`engine/src/Render/TextureAsset.cpp`, test `texture_asset`), no longer only on a branch (build order 3, and the texture part of 4).
-- The console and cvars have a host: `okay/Core/ConsoleHost.hpp` is used by `editor/ConsolePanel.cpp` and `player/main.cpp`, with `--cvar` (build order 2).
-- `Core/Jobs.hpp` and `AssetManager` are now referenced from `engine/src` (Physics2D, Physics3D, NavMeshSurface, Scene), so "tests only" is no longer true for the job system.
-- `engine/include/okay/RHI/` exists (see `docs/rendering/rhi.md`). No `ISceneRenderer` was found by name (build order 1: unverified).
-- `test_controller_actions` is registered (row 10). The test count is now 1,063 `add_test` lines in `tests/CMakeLists.txt` (row 19 said 688).
-- Not re-checked: the other counts (118 `FindObjectsOfType` scans, 112 of 240 registry types, raw `std::thread` places, direct file opens) and the "SDL calls remain" numbers in row 17.
+> **Last checked:** 2026-11-21 against main 5085afc45 by `git grep` and reading files. Nothing was built or run for this page. Unity, Unreal and Godot were compared from their documented features only; none of their code was read.
 
 ## The main finding
 

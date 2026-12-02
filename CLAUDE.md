@@ -57,6 +57,11 @@ then this file gets updated. Keep this file short and true.
    (`docs/FEATURE_MAP.md`, `docs/SYSTEMS.md`, `docs/feature_map/_index_*.md`, `docs/engine/code_index*`, `docs/try_it.md`;
    `.github/workflows/regen-docs.yml`): committing them made every other open PR conflict. If a branch changed one,
    `bash scripts/precheck.sh --restore-generated` puts main's copy back.
+5a. **Keep `STATUS.md` current.** (Owner, 2026-11-29: "your docs are very confusing as to what needs work ... make it more
+   simple and straight forward and keep it updated".) `STATUS.md` at the repo root is the one short page the owner reads:
+   what waits on the owner, what works, what is being built, what is not started, third-party code left, known problems.
+   Every PR that changes one of those updates its line and the "Last updated" line, in plain words, in the same PR.
+   Keep it under 200 lines; `scripts/check_status_page.py` (precheck and branch-lint) checks it.
 
 ## Pull requests and CI
 
@@ -128,6 +133,8 @@ then this file gets updated. Keep this file short and true.
     - **The pipeline stays fast.** A slow path to a test build or a release is a bug to fix first (the sharded test job
       takes about 30 minutes). Do not merge to main while a release's full run is going: each push cancels the run.
     - **Say the time** in plain words, and only times that are real.
+    - **Claude 2 and Claude 3 never start a release, only test builds** (owner, 2026-11-30: "he wont do any releases
+      anymore only test builds"). Only the coordinator dispatches `release.yml`, and only when the owner says "release".
     - Rules 6, 12 and 13 still hold: never merge or publish anything red, never re-run an existing version, always
       check the checksums.
 12. **Never re-run the release workflow for a version that already exists.** It rebuilds the programs and changes
@@ -136,8 +143,10 @@ then this file gets updated. Keep this file short and true.
     having a SHA-256 for `OkaySpace.exe`, `OkayEngine.exe` and `OkaySpacePlayer.exe`. If the workflow publish
     fails, publish with the local script (`scripts/publish-supabase.sh`) and tell the owner the secret is wrong.
     A release without checksums must not become "latest" (players get "no checksum" update errors).
-14. Windows only for now. **Linux and macOS builds are parked** until the owner says otherwise. Windows code
-    signing and Apple signing and notarization are the owner's, later.
+14. Windows first. **Linux and macOS builds are parked** until the owner says otherwise. **Android and iOS are allowed
+    for the mobile work** (owner, 2026-11-30, rule 24e): Android games built with the official SDK and NDK, and iOS
+    apps built and packaged on GitHub macOS runners (owner, 2026-12-01). Windows code signing and Apple
+    signing and notarization are the owner's, later.
 
 ## Security and secrets
 
@@ -208,6 +217,9 @@ then this file gets updated. Keep this file short and true.
     such as the password-reset page. Those come from our own Supabase project. GitHub stays our workspace: code, CI, pull
     requests, issues and the internal record of releases. The repository may become private at any time, so never add a
     public-facing link to github.com, and a repo check fails if one appears in shipped code or shipped files.
+    **One exception: the app's browser test link on GitHub Pages** (owner, 2026-12-01: "Can you host the app on GitHub", after
+    Supabase served HTML only as text/plain on its default domain). `.github/workflows/mobile-web.yml` publishes the OkaySpace app's
+    browser test version for the owner to open on a phone; nothing shipped links to it or needs it.
 
 19c. **No duplicate code, across the whole repository, every language.** (Owner rule, 2026-11-22: "create a system so
     duplicates can't happen again".) Before writing a helper or a system, look in `docs/engine/shared_code.md` and use or
@@ -316,6 +328,17 @@ then this file gets updated. Keep this file short and true.
     `tools/okayms/include/`. Their interface facts (method names and order, interface IDs, structure layouts, constants)
     must match Microsoft's for programs to work; they are taken from Microsoft's public documentation pages, never by
     opening or copying the SDK's header files, and recorded in `docs/status/THIRD_PARTY.md`. Rule 19a holds otherwise.
+24e. **Exception: the official Android and Apple developer tools for mobile games (owner 2026-11-30: native Android and
+    iOS game development; on 2026-12-01 a real installable iOS app replaced 2026-11-30's "no iOS compiling or export").** The official Android SDK, NDK and command-line tools, and Apple's official SDK and frameworks,
+    may be used as build tools and APIs that the developer installs; nothing from them is copied into the repository or
+    redistributed, and no unofficial copy of Apple's SDK is used. Code that needs them sits behind CMake options that are
+    OFF by default (Android in `platform/android/`, iOS in `platform/ios/`); the shared, SDK-free part is the Mobile
+    system (`engine/include/okay/Platform/Mobile*.hpp`), on in every build. iOS apps are built and packaged on GitHub macOS
+    runners (owner 2026-12-01: a real native installable mobile app; unsigned IPAs for sideloading during testing; App
+    Store signing needs the owner's Apple developer account).
+    Signing passwords are never stored in a project; they come from environment variables or the OS credential store
+    at build time (rule 15). Say "unverified" for anything not run on a real device. Rule 19a still holds for everything
+    else.
 25. **Claude 2 and Claude 3 report their usage.** With each result each of them posts `Usage: about N% left` on issue #422, and
     `HANDOFF SOON` at about 20% and `HANDOFF NOW` at about 5%, naming its branches and what is unfinished, so the
     coordinator can take its branches over. Each pushes only its own lane's branches (`claude2/*` or `claude3/*`), and starts a

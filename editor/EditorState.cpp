@@ -1,9 +1,11 @@
 #include "okay/Net/Matchmaker.hpp"
 #include "okay/Input/InputRuntime.hpp"
+#include "okay/Input/PadRemap.hpp"
 #include "okay/Net/NetworkManager.hpp"
 #include "EditorState.hpp"
 #include "okay/Modeling/MeshAsset.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
+#include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsVariables.hpp"
 #include "okay/Core/Log.hpp"
@@ -17,13 +19,13 @@
 #include "okay/Core/TimerDebug.hpp"
 #include "okay/Scene/PrefabTools.hpp"
 #include "okay/Scene/EnsureCamera.hpp"
+#include "okay/Components/Light.hpp"
 #include <map>
 #include <set>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include "../shared/ProjectCreate.hpp"
-#include "../shared/FileDialog.hpp"      // CancelBuiltin: scene rebuilds drop queued built-in dialogs (#732)
 
 namespace {
 // Every new 3D primitive ships with a collider fitted to its mesh, so
@@ -138,7 +140,7 @@ SelectionRef EditorState::CaptureSelection() const {
 // selection). Every object is rebuilt, so the pointers change and the GUIDs carry the selection across.
 bool EditorState::ApplySceneText(const std::string& text, const SelectionRef& sel) {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
-    okay::filedialog::CancelBuiltin();   // every object is rebuilt; a queued dialog may hold one of its pointers (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // every object is rebuilt; a queued dialog may hold one of its pointers (#732)
     const SelectionRef want = sel.valid ? sel : CaptureSelection();
     StopNetwork();
     if (!SceneSerializer::Deserialize(m_scene, text)) return false;   // all or nothing: the scene is as it was
@@ -292,24 +294,48 @@ void EditorState::PushUndoText(std::string before, const std::string& name, std:
     m_known = std::move(cur);
 }
 
+namespace {
+/// Every Visual Script that runs from a file takes the file's text when it differs (the scene keeps each graph's text as well as
+/// its file). A step that changed a graph file and the scene (Automation's vs.* commands, the phone's logic editor) rebuilds
+/// the scene before its file is put back on Undo (and after it is written on Redo), and the rebuild reads the file: this
+/// brings the graphs in line once the whole step is done. True when one changed.
+bool RefreshFileGraphs(Scene& scene) {
+    bool changed = false;
+    for (const auto& up : scene.Objects())
+        for (auto* vc : up->GetComponents<VisualScriptComponent>()) {
+            if (vc->Path().empty()) continue;
+            std::ifstream f(vc->Path(), std::ios::binary);
+            if (!f) continue;
+            std::ostringstream text;
+            text << f.rdbuf();
+            if (text.str() != vc->Source() && vc->Reload()) changed = true;
+        }
+    return changed;
+}
+}  // namespace
+
 bool EditorState::Undo() {
     if (m_playing) return false;
     // The step's objects go away: a built-in dialog queued earlier would write through a
     // pointer into them on accept (#732). The same for Redo and Load.
-    okay::filedialog::CancelBuiltin();
+    if (onObjectsRebuilt) onObjectsRebuilt();
     ++m_undoSerial;
     SyncHistory();
     if (!m_stack->CanUndo()) return false;
-    return m_stack->Undo();
+    const bool ok = m_stack->Undo();
+    if (ok && RefreshFileGraphs(m_scene)) m_known = SceneSerializer::Serialize(m_scene);
+    return ok;
 }
 
 bool EditorState::Redo() {
     if (m_playing) return false;
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer into the rebuilt scene (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer into the rebuilt scene (#732)
     ++m_undoSerial;
     SyncHistory();
     if (!m_stack->CanRedo()) return false;
-    return m_stack->Redo();
+    const bool ok = m_stack->Redo();
+    if (ok && RefreshFileGraphs(m_scene)) m_known = SceneSerializer::Serialize(m_scene);
+    return ok;
 }
 
 std::vector<std::string> EditorState::UndoNames(std::size_t max) const {
@@ -350,6 +376,26 @@ GameObject* EditorState::CreateSprite(const std::string& name) {
     sr->color = Color::White;
     m_selected = go;
     dirty = true;
+    return go;
+}
+
+GameObject* EditorState::CreateLight(int kind) {   // moved here from editor/main.cpp AddLightObject (the app's editor makes lights too)
+    GameObject* go = nullptr;
+    if (kind == 0) {
+        go = CreateEmpty("Directional Light");
+        go->AddComponent<Light>();
+        go->transform->localRotation = Quat::Euler({50, -30, 0}); // angled key light
+    } else if (kind == 1) {
+        go = CreateEmpty("Point Light");
+        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Point; l->range = 12.0f;
+        go->transform->localPosition = {0, 3, 0};
+    } else {
+        go = CreateEmpty("Spot Light");
+        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Spot; l->range = 16.0f; l->spotAngle = 50.0f;
+        go->transform->localPosition = {0, 5, 0};
+        go->transform->localRotation = Quat::Euler({90, 0, 0}); // aim down
+    }
+    Select(go);
     return go;
 }
 
@@ -504,7 +550,7 @@ GameObject* EditorState::GroupSelected(const std::string& name) {
 void EditorState::DeleteSelected() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (m_multi.empty() && !m_selected) return;
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer to a deleted object (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer to a deleted object (#732)
     PushUndo();
     // Delete the whole selection (multi-select), not just the primary object.
     std::vector<GameObject*> targets = m_multi.empty() ? std::vector<GameObject*>{m_selected} : m_multi;
@@ -543,7 +589,7 @@ void EditorState::NewScene() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (m_playing) Stop();
     StopNetwork();
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer into the cleared scene (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer into the cleared scene (#732)
     m_scene.Clear();
     m_scene.SetName("Untitled");
     // New scenes use the Improved physics (stacks stand, bodies sleep together, fast bodies stop at walls); a scene loaded
@@ -1033,7 +1079,7 @@ bool EditorState::Load(const std::string& path, std::string* error) {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (m_playing) Stop();
     StopNetwork();
-    okay::filedialog::CancelBuiltin();   // a queued dialog may hold a pointer into the replaced scene (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // a queued dialog may hold a pointer into the replaced scene (#732)
     if (!SceneSerializer::LoadFromFile(m_scene, path, error)) return false;   // all or nothing: the scene is as it was
     m_path = path;
     if (const int v = SceneViewFor(m_scene); v >= 0) view3D = (v == 1);   // open the scene in the view it is made for
@@ -1130,6 +1176,14 @@ void EditorState::Play() {
     m_dirtyAtPlay = dirty;
     m_scene.UseFixedStepPhysics(true);   // physics as the game runs it: fixed steps, drawn smoothly
     InputRuntime::UseProjectAsset(m_projectDir);   // a fresh set of local players on the project's input asset (or the default)
+    {   // the project's controller remapping profile (Assets/input.okayremap, okay/Input/PadRemap.hpp), as the built game loads it
+        PadRemaps::Clear(PadRemaps::Game);
+        const std::string remap = m_projectDir.empty() ? std::string() : m_projectDir + "/" + padremap::kProjectRef;
+        std::string rerr;
+        std::vector<std::string> rwarn;
+        if (!remap.empty() && std::ifstream(remap).good() && !PadRemaps::LoadFile(PadRemaps::Game, remap, &rerr, &rwarn)) Log::Error("Controller remapping: ", rerr);
+        for (const std::string& w : rwarn) Log::Warning("Controller remapping: ", remap, " ", w);
+    }
     Character::SetAssetBaseDir(m_projectDir);   // a Character's project-relative clips file
     PoseCapture::SetAssetBaseDir(m_projectDir.empty() ? std::string() : m_projectDir + "/Assets");
     for (const auto& up : m_scene.Objects())
@@ -1151,6 +1205,8 @@ void EditorState::Play() {
         LoadSceneAudio(m_scene, m_projectDir, AudioMixer::sampleRate, &missing);
         for (const auto& p : missing) Log::Warning("Audio Source: can't read ", p, " (WAV, OGG, MP3 or FLAC)");
     }
+    // A graph that runs from a file runs what the file holds now (a file changed outside the Visual Script window).
+    RefreshFileGraphs(m_scene);
     // Check every visual script first and say what's wrong in the Console
     // (errors in red: that part won't work; warnings: probably not what you meant).
     {
@@ -1173,7 +1229,7 @@ void EditorState::Play() {
 void EditorState::Stop() {
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
     if (!m_playing) return;
-    okay::filedialog::CancelBuiltin();   // the deserialize below rebuilds every object (#732)
+    if (onObjectsRebuilt) onObjectsRebuilt();   // the deserialize below rebuilds every object (#732)
     m_playing = false;
     m_scene.UseFixedStepPhysics(false);
     m_loop.BeginSession();   // unpause, clear quit and any script's time scale, so the next Play starts clean

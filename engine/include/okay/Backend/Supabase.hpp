@@ -256,7 +256,7 @@ private:
 };
 
 /// The Storage calls on Supabase: an object at "/storage/v1/object/<bucket>/<path>", its public read under
-/// "/storage/v1/object/public/", a listing at "/storage/v1/object/list/<bucket>" (POST with a JSON body), several objects removed
+/// "/storage/v1/object/public/", a signed-in read of a private object under "/storage/v1/object/authenticated/", a listing at "/storage/v1/object/list/<bucket>" (POST with a JSON body), several objects removed
 /// at "/storage/v1/object/<bucket>" (DELETE with {"prefixes":[...]}). Like Database, how it is sent is up to the sender:
 /// AccountService passes its Api (requests) and ApiUpload (uploads: the signed-in token, the file as the body); a program
 /// with no account service passes the address, key, token and transport.
@@ -306,6 +306,9 @@ public:
     }
     Response ReadPublic(const std::string& bucket, const std::string& path, const std::string& query = {}) override {
         return send_("GET", routes::StoragePublic(bucket, path) + (query.empty() ? std::string() : "?" + query), {}, {});
+    }
+    Response Read(const std::string& bucket, const std::string& path) override {
+        return send_("GET", routes::StorageAuthenticated(bucket, path), {}, {});
     }
     Response List(const std::string& bucket, const ListOptions& options) override {
         return send_("POST", routes::StorageList(bucket), ListBody(options), {});

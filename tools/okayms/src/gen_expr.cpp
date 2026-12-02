@@ -31,6 +31,85 @@ bool interlocked_intrinsic(const std::string& name, int* op, int* width) {
     return false;
 }
 
+// The processor-information intrinsics (Round 44; Microsoft's documentation of __cpuid, __cpuidex and _xgetbv): 1
+// __cpuid(int info[4], int leaf), 2 __cpuidex(int info[4], int leaf, int subleaf), 3 _xgetbv(unsigned int xcr). They are
+// compiled inline as the CPUID and XGETBV instructions (Intel and AMD manuals); 0 for any other name.
+int cpu_intrinsic(const std::string& name) {
+    if (name == "__cpuid") return 1;
+    if (name == "__cpuidex") return 2;
+    if (name == "_xgetbv") return 3;
+    return 0;
+}
+
+bool Gen::gen_cpu_intrinsic(const Node& node, int which) {
+    if (which == 3) {
+        if (!gen_expr(node.kids[0])) return false;  // the register number, in eax
+        b(0x51);                                    // push rcx (rcx and rdx may hold locals)
+        b(0x52);                                    // push rdx
+        b(0x89);                                    // mov ecx, eax
+        b(0xC1);
+        b(0x0F);  // xgetbv: edx:eax = XCR[ecx]
+        b(0x01);
+        b(0xD0);
+        b(0x89);  // mov eax, eax (clears the high half)
+        b(0xC0);
+        b(0x48);  // shl rdx, 32
+        b(0xC1);
+        b(0xE2);
+        b(0x20);
+        b(0x48);  // or rax, rdx
+        b(0x09);
+        b(0xD0);
+        b(0x5A);  // pop rdx
+        b(0x59);  // pop rcx
+        last_type = Type{};
+        last_type.base = 1;
+        last_type.wide = true;
+        last_type.is_unsigned = true;
+        return true;
+    }
+    if (!gen_expr(node.kids[0])) return false;  // the address of the four ints
+    const int ptr_slot = spill();
+    if (!gen_expr(node.kids[1])) return false;  // the leaf
+    int leaf_slot = -1;
+    if (which == 2) {
+        leaf_slot = spill();
+        if (!gen_expr(node.kids[2])) return false;  // the subleaf, in eax
+    }
+    b(0x53);  // push rbx (callee-saved, and rbx, rcx and rdx may hold locals)
+    b(0x51);  // push rcx
+    b(0x52);  // push rdx
+    if (which == 2) {
+        b(0x89);  // mov ecx, eax: the subleaf
+        b(0xC1);
+        b(0x8B);  // mov eax, [rbp+slot]: the leaf
+        b(0x85);
+        disp(leaf_slot);
+        --temp_depth;
+    } else {
+        b(0x31);  // xor ecx, ecx: __cpuid asks for subleaf 0
+        b(0xC9);
+    }
+    b(0x0F);  // cpuid
+    b(0xA2);
+    b(0x4C);  // mov r10, [rbp+slot]: the whole 64-bit address
+    b(0x8B);
+    b(0x95);
+    disp(ptr_slot);
+    --temp_depth;
+    static const uint8_t store[] = {0x41, 0x89, 0x02,         // mov [r10], eax
+                                    0x41, 0x89, 0x5A, 0x04,   // mov [r10+4], ebx
+                                    0x41, 0x89, 0x4A, 0x08,   // mov [r10+8], ecx
+                                    0x41, 0x89, 0x52, 0x0C};  // mov [r10+12], edx
+    for (uint8_t x : store) b(x);
+    b(0x5A);  // pop rdx
+    b(0x59);  // pop rcx
+    b(0x5B);  // pop rbx
+    last_type = Type{};
+    last_type.base = 0;
+    return true;
+}
+
 bool Gen::gen_interlocked(const Node& node, int op, int width) {
     // The size prefixes of an instruction on [r10] with a register operand: 66 for 16 bits, REX.W for 64; REX.B for r10.
     auto prefix = [&](bool reg_r11) {
@@ -301,10 +380,14 @@ bool Gen::gen_expr(const Node& node) {
             return true;
         }
         if (FuncDecl* fn = find_func(node.text)) {
+            // lea rax, [rip+f]; an imported function's address is the value in its import slot ("dllimport, dllexport":
+            // the address of a dllimport function is read through __imp_f; Round 41, before "missing symbol f"):
+            // mov rax, [rip+__imp_f].
+            const std::string sym = fn->symbol.empty() ? fn->name : fn->symbol;
             b(0x48);
-            b(0x8D);
+            b(fn->imported ? 0x8B : 0x8D);
             b(0x05);
-            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->symbol.empty() ? fn->name : fn->symbol, kRelAmd64Rel32});
+            relocs.push_back({0, static_cast<uint32_t>(text.size()), fn->imported ? "__imp_" + sym : sym, kRelAmd64Rel32});
             u32(0);
             last_type = Type{};
             last_type.pointers = 1;
@@ -486,9 +569,17 @@ bool Gen::gen_expr(const Node& node) {
                 if (!error.empty()) return false;
             }
             if (w64) b(0x48);
-            b(0x83);
-            b(node.op == TPlusPlus ? 0xC0 : 0xE8);
-            b(static_cast<uint8_t>(step));
+            if (step >= -128 && step <= 127) {
+                b(0x83);  // add/sub eax or rax, imm8 (sign-extended)
+                b(node.op == TPlusPlus ? 0xC0 : 0xE8);
+                b(static_cast<uint8_t>(step));
+            } else {
+                // add/sub eax or rax, imm32. Round 41: a pointer to a class of 128 bytes or more stepped by the low byte
+                // of its size as a signed imm8 (224 became -32; a range-for over std::vector<BodyData>, 352 bytes, in
+                // engine/src/Physics/Core/World.cpp stepped 96 bytes and ran past the end).
+                b(node.op == TPlusPlus ? 0x05 : 0x2D);
+                u32(static_cast<uint32_t>(step));
+            }
             b(0x48);
             b(0x8B);
             b(0x8D);
@@ -580,7 +671,23 @@ bool Gen::gen_expr(const Node& node) {
     if (node.kind == Node::Assign) {
         if (node.kids.size() == 2 && node.kids[1].kind == Node::Block && node.kids[1].text == "init" &&
             node.kids[0].kind == Node::Name) {
-            if (Local* local = find_local(node.kids[0])) return store_init(local->type, local->offset, node.kids[1]);
+            if (Local* local = find_local(node.kids[0])) {
+                const Type& t = local->type;
+                if (t.array_len < 0 && !(t.base == 3 && t.pointers == 0) && !t.is_ref && node.kids[1].kids.size() <= 1) {
+                    // `int k{7};` and `int v{};` ([dcl.init.list] 3.10, 3.11): a plain assignment of the value (or of 0),
+                    // so a local kept in a register gets it there (Round 41: /O1 stored it to the stack slot only).
+                    Node plain = node;
+                    if (node.kids[1].kids.empty()) {
+                        plain.kids[1] = Node{};
+                        plain.kids[1].kind = Node::IntLit;
+                        plain.kids[1].type.base = 1;
+                    } else {
+                        plain.kids[1] = node.kids[1].kids[0];
+                    }
+                    return gen_expr(plain);
+                }
+                return store_init(local->type, local->offset, node.kids[1]);
+            }
             error = "initializer is not a local";
             return false;
         }
@@ -857,6 +964,8 @@ bool Gen::gen_expr(const Node& node) {
         if (interlocked_intrinsic(node.text, &lk_op, &lk_width) &&
             node.kids.size() == static_cast<size_t>(lk_op == 3 ? 3 : (lk_op >= 4 ? 1 : 2)))
             return gen_interlocked(node, lk_op, lk_width);
+        if (const int cpu = cpu_intrinsic(node.text))
+            if (node.kids.size() == static_cast<size_t>(cpu == 1 ? 2 : cpu == 2 ? 3 : 1)) return gen_cpu_intrinsic(node, cpu);
         if (node.text == "__okay_setjmp" && node.kids.size() == 1) {
             // The registers a restore must bring back go to the buffer: rbx rbp rdi rsi r12 to r15
             // rsp and the address after this sequence (the Windows x64 callee-saved set). The
@@ -915,7 +1024,7 @@ bool Gen::gen_expr(const Node& node) {
                 error = "va_start parameter was not found";
                 return false;
             }
-            const int slot = index + (current->sret ? 1 : 0);
+            const int slot = current->slot_of(index);
             const int home = 16 + (slot + 1) * 8;
             if (!gen_addr(node.kids[0])) return false;
             b(0x48);
@@ -1038,6 +1147,7 @@ bool Gen::gen_expr(const Node& node) {
             sig.ret = fn->ret;
             sig.params = fn->params;
             sig.vararg = fn->vararg;
+            sig.member = fn->member;
         }
         // A reference parameter of a pointer's signature is passed as its address (the parser took it), and a reference
         // result comes back as one.
@@ -1061,9 +1171,16 @@ bool Gen::gen_expr(const Node& node) {
             error = "too few arguments to " + node.text;
             return false;
         }
-        const bool sret = sig.ret.base == 3 && sig.ret.pointers == 0 && !fits_register(sig.ret);
+        // Microsoft's rule for a class result (class_result, Round 41): a member function takes the hidden pointer after
+        // `this`, also for a class that fits a register; that one is read back from a temporary slot after the call.
+        const ClassResult result = class_result(sig.ret, sig.member, fits_register(sig.ret));
+        const bool sret = result.mem;
         int hidden = 0;
         bool hidden_ptr = false;
+        if (result.small) {
+            hidden = spill();
+            if (!error.empty()) return false;
+        }
         if (sret) {
             if (sret_dest_set) {
                 hidden = sret_dest_off;
@@ -1126,9 +1243,8 @@ bool Gen::gen_expr(const Node& node) {
             disp(rec->offset + 8);
             u32(5);
         }
-        const int reg_base = sret ? 1 : 0;
         for (int i = static_cast<int>(saved.size()) - 1; i >= 0; --i) {
-            const int reg = i + reg_base;
+            const int reg = arg_slot(i, result.hidden(), sig.member);
             if (reg < 4) continue;
             b(0x48);
             b(0x8B);
@@ -1201,14 +1317,15 @@ bool Gen::gen_expr(const Node& node) {
         }
         reload_reg(6);
         reload_reg(7);
-        if (sret) {
+        if (result.hidden()) {
+            // lea (or mov, for the function's own hidden pointer) rcx or rdx, [rbp+hidden].
             b(0x48);
             b(hidden_ptr ? 0x8B : 0x8D);
-            b(0x8D);
+            b(hidden_slot(sig.member) == 0 ? 0x8D : 0x95);
             disp(hidden);
         }
         for (int i = 0; i < static_cast<int>(saved.size()); ++i) {
-            const int reg = i + reg_base;
+            const int reg = arg_slot(i, result.hidden(), sig.member);
             const Type& at = saved_types[static_cast<size_t>(i)];
             const bool fp = at.pointers == 0 && (at.base == 5 || at.base == 6);
             if (fp && reg >= 0 && reg < 4) {
@@ -1224,7 +1341,7 @@ bool Gen::gen_expr(const Node& node) {
         }
         if (sig.vararg) {
             for (int i = 0; i < static_cast<int>(saved.size()); ++i) {
-                const int reg = i + reg_base;
+                const int reg = arg_slot(i, result.hidden(), sig.member);
                 const Type& at = saved_types[static_cast<size_t>(i)];
                 if (at.pointers != 0 || (at.base != 5 && at.base != 6) || reg < 0 || reg >= 4) continue;
                 b(0x66);
@@ -1286,6 +1403,19 @@ bool Gen::gen_expr(const Node& node) {
             b(hidden_ptr ? 0x8B : 0x8D);
             b(0x85);
             disp(hidden);
+        } else if (result.small) {
+            // The small class's bytes from the slot the callee filled: movzx eax, byte/word; mov eax; mov rax.
+            const int bytes = size_of(sig.ret);
+            if (bytes == 8) b(0x48);
+            if (bytes <= 2) {
+                b(0x0F);
+                b(bytes == 1 ? 0xB6 : 0xB7);
+            } else {
+                b(0x8B);
+            }
+            b(0x85);
+            disp(hidden);
+            promote(&last_type);
         } else {
             promote(&last_type);
         }

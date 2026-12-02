@@ -6,6 +6,8 @@
 #include "Cli.hpp"
 #include "okay/Core/CommandLine.hpp"
 
+namespace okay::backend { class Transport; }
+
 namespace okaycli::detail {
 
 /// The whole file ("" when it can't be read; `ok` says which).
@@ -37,6 +39,10 @@ int SceneMain(const std::vector<std::string>& args, const std::string& project, 
 int ScriptMain(const std::vector<std::string>& args, const std::string& project, const Io& io);
 int VsMain(const std::vector<std::string>& args, const std::string& project, const Io& io);
 int AssetMain(const std::vector<std::string>& args, const std::string& project, const Io& io);
+/// `okay backend <status|migrate> ...` (args start after "backend"). Backend.cpp.
+int BackendMain(const std::vector<std::string>& args, const Io& io);
+/// Tests: send every request of okay backend through `t` instead of the network (null = the network again).
+void SetBackendTransportForTest(okay::backend::Transport* t);
 /// `okay vc <sub> ...` (args start after "vc").
 int VcMain(const std::vector<std::string>& args, const std::string& project, const Io& io);
 

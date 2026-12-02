@@ -2,7 +2,6 @@
 // Shared editor widgets (EditorWidgets.cpp): the theme accent, component category
 // tints, drawn toolbar icons, and the icon / search / toggle buttons.
 #include "imgui.h"
-#include "EditorIcons.hpp"
 #include <cstddef>
 
 namespace oked {
@@ -18,14 +17,15 @@ int CategoryGlyph(const char* label);
 // A button with an accent "pressed" look while `active` (toolbar toggles).
 bool AccentToggleButton(const char* label, bool active, const ImVec2& size = ImVec2(0, 0));
 
-// The editor's one icon set (shared/EditorIcons.hpp): drawn vector glyphs for buttons, rows and bars (the UI font has no icons).
-using Icon = okaypanels::Icon;
-// Draws `ic` centred on `c`, `s` pixels across, in `col` (0: the icon's own colour for object kinds, else a light grey).
-void DrawIcon(ImDrawList* dl, Icon ic, ImVec2 c, float s, ImU32 col);
+// Drawn vector glyphs for compact toolbar buttons (the UI font has no icons).
+enum class TbIcon { More, Plus, Move, Rotate, Scale, Global, Local, Snap, Frame, Search, Clear, Expand, Collapse, Sort, Folder, Grid, List,
+                    // the Modeling window's page list (one per page) and its fold button
+                    Star, Shapes, Steps, Spin, Bend, Brush, Sparkle, Import, PanelLeft };
+void DrawTbIcon(ImDrawList* dl, TbIcon ic, ImVec2 c, float s, ImU32 col);
 // Square icon button (frame height); accent-tinted while `active`. `tip` shows on hover.
-bool IconButton(const char* id, Icon ic, const char* tip = nullptr, bool active = false);
+bool IconButton(const char* id, TbIcon ic, const char* tip = nullptr, bool active = false);
 // Icon button with the tool's name beside the icon (the Scene toolbar's "Toolbar labels" mode); same look and tooltip as IconButton.
-bool IconLabelButton(const char* id, Icon ic, const char* label, const char* tip = nullptr, bool active = false);
+bool IconLabelButton(const char* id, TbIcon ic, const char* label, const char* tip = nullptr, bool active = false);
 // Plain buttons that always show a tooltip on hover: for the small remove (x), browse (...), step and arrow buttons.
 bool TipButton(const char* tip, const char* label, const ImVec2& size = ImVec2(0, 0));
 bool TipSmallButton(const char* tip, const char* label);
@@ -34,6 +34,15 @@ bool TipArrowButton(const char* tip, const char* id, ImGuiDir dir);
 bool SearchField(const char* id, char* buf, std::size_t bufSize, const char* hint, float width);
 // Right-align the next `w` pixels of items on the current line.
 void SameLineRight(float w);
+// Combos sized from their longest choice (okaypanels::ComboFieldWidth, the editor's one rule), so a choice is never cut short
+// ("Keep UI clea"). The returned width is for SetNextItemWidth (in OkayUI it covers the label too).
+float FitComboWidth(const char* label, const char* const* items, int count);
+bool FitCombo(const char* label, int* current, const char* const* items, int count);
+bool FitCombo(const char* label, int* current, const char* zeroSeparatedItems);
+// SameLine() when an item `w` wide still fits on this line (okaypanels::FitsOnLine); otherwise the next item starts a new row.
+void SameLineIfFits(float w);
+// A button's width for SameLineIfFits.
+float ButtonWidth(const char* label, bool small = false);
 
 // ---- Controls with a state you can see -------------------------------------------------------------------------
 // An on / off switch drawn as a button with a check box inside it: the box is empty and outlined when off, filled with

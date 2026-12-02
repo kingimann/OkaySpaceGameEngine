@@ -14,6 +14,7 @@
 // settings, or any path other than the staged file, the install target, and
 // that target's backup.
 
+#include "LongPathForm.hpp"   // SysPath: SwapFile in an install folder over 260 characters on Windows (stage 8)
 #include "SelfUpdate.hpp"
 
 #include <chrono>
@@ -382,8 +383,10 @@ inline bool LoadRequest(const fs::path& path, Request& req, std::string& error) 
     return true;
 }
 
-inline SwapResult SwapFile(const fs::path& dest, const fs::path& staged, const fs::path& backup,
+inline SwapResult SwapFile(const fs::path& destPath, const fs::path& stagedPath, const fs::path& backupPath,
                            std::uint64_t minBytes, bool keepBackup) {
+    // Every call below gets the long form on Windows (LongPathForm.hpp); a message shows the ordinary one.
+    const fs::path dest = okaylongpath::SysPath(destPath), staged = okaylongpath::SysPath(stagedPath), backup = okaylongpath::SysPath(backupPath);
     std::error_code ec;
     if (staged.empty() || !fs::is_regular_file(staged, ec) || ec)
         return {false, "staged update is missing"};
@@ -397,7 +400,7 @@ inline SwapResult SwapFile(const fs::path& dest, const fs::path& staged, const f
         fs::remove(backup, ec);
         ec.clear();
         if (fs::exists(backup, ec))
-            return {false, "couldn't move the previous backup aside (" + Utf8(backup) + ")"};
+            return {false, "couldn't move the previous backup aside (" + Utf8(okaylongpath::PlainPath(backup)) + ")"};
         ec.clear();
         fs::rename(dest, backup, ec);
         if (ec) return {false, "couldn't move the existing program aside: " + ec.message()};
@@ -715,7 +718,7 @@ inline bool SpawnHelperProcess(const fs::path& self, const fs::path& reqPath, co
         if (g < 0) _exit(127);
         if (g > 0) _exit(0);
         sigset_t set;
-        ::sigfillset(&set);
+        sigfillset(&set);   // no "::": Apple's SDK defines sigfillset as a macro
         ::sigprocmask(SIG_UNBLOCK, &set, nullptr);
         for (int fd = 0; fd < 1024; ++fd) {
             const int fl = ::fcntl(fd, F_GETFD);
@@ -850,6 +853,11 @@ inline int RunAndWait(const std::vector<std::string>& args, unsigned timeoutMs) 
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return (int)code;
+#elif defined(__ANDROID__) && __ANDROID_API__ < 28
+    // Android before API 28 has no posix_spawn (bionic), and an app does not start other programs there anyway (the OkaySpace
+    // app's okay_c, built for API 26): it could not be started.
+    (void)timeoutMs;
+    return -1;
 #else
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions) != 0) return -1;

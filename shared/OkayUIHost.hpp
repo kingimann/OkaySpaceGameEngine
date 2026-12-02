@@ -23,6 +23,59 @@ namespace okayuihost {
 /// Which keys the host hands OkayUI this frame (HostedKeys, below Region, says which).
 enum class HostKeys { None, Held, All };
 
+/// The fingers on a touch screen between two frames, for OkayUI::Input::touches: the one finger table both collectors below use
+/// (InputCollector and platform::EventCollector). The platform gives finger places as fractions of the window (0..1); Build turns
+/// them into OkayUI points with the size it is given. A finger that went down and up before a frame saw it is shown down (Began) on
+/// one frame and lifted (Ended) on the next, like a fast mouse click, so a quick tap is never lost. AppWillSuspend / AppSuspended
+/// cancel every finger (the system took the screen; nothing clicks). OkayUI turns the fingers into taps, scrolling and the rest.
+class FingerCollector {
+public:
+    /// Read a finger or suspend event; any other is ignored. True when the event was one of those.
+    bool Feed(const okay::platform::Event& e) {
+        using okay::platform::EventType;
+        switch (e.type) {
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp: {
+            Finger* f = Find(e.fingerId, e.type == EventType::FingerDown);
+            if (!f) return true;   // more fingers than OkayUI follows, or a motion / lift of one it never saw go down
+            f->fx = e.fx; f->fy = e.fy;
+            if (e.type == EventType::FingerMotion) f->moved = true;
+            if (e.type == EventType::FingerUp) f->up = true;
+            return true;
+        }
+        case EventType::AppWillSuspend: case EventType::AppSuspended:
+            for (Finger& f : m_fingers) if (f.used) f.cancelled = true;
+            return true;
+        default: return false;
+        }
+    }
+    /// Fill in.touches / touchCount for the frame about to start; `w` x `h` is the window in OkayUI points.
+    void Build(OkayUI::Input& in, float w, float h) {
+        in.touchCount = 0;
+        for (Finger& f : m_fingers) {
+            if (!f.used) continue;
+            int phase;
+            if (!f.shown) {
+                if (f.cancelled) { f = Finger(); continue; }   // taken away before OkayUI ever saw it
+                phase = OkayUI::Touch_Began; f.shown = true;
+            } else if (f.cancelled) { phase = OkayUI::Touch_Cancelled; f.used = false; }
+            else if (f.up) { phase = OkayUI::Touch_Ended; f.used = false; }
+            else phase = f.moved ? OkayUI::Touch_Moved : OkayUI::Touch_Stationary;
+            f.moved = false;
+            in.touches[in.touchCount++] = OkayUI::TouchPoint{f.id, f.fx * w, f.fy * h, phase};
+        }
+    }
+
+private:
+    struct Finger { long long id = 0; float fx = 0.0f, fy = 0.0f; bool used = false, shown = false, moved = false, up = false, cancelled = false; };
+    Finger m_fingers[OkayUI::kMaxTouches];
+    Finger* Find(long long id, bool create) {
+        for (Finger& f : m_fingers) if (f.used && f.id == id && !f.up && !f.cancelled) return &f;
+        if (!create) return nullptr;
+        for (Finger& f : m_fingers) if (!f.used) { f = Finger(); f.used = true; f.id = id; return &f; }
+        return nullptr;
+    }
+};
+
 /// Collects what OkayUI needs from okay::platform events between two frames.
 class InputCollector {
 public:
@@ -50,6 +103,10 @@ public:
             break;
         case EventType::MouseWheel:
             m_wheel += e.wheelY;   // already "up = +y" whatever the OS scrolling setting is
+            break;
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp:
+        case EventType::AppWillSuspend: case EventType::AppSuspended:
+            m_fingers.Feed(e);
             break;
         case EventType::KeyDown:
         case EventType::KeyUp: {
@@ -99,6 +156,7 @@ public:
         in.mouseX = mouseX; in.mouseY = mouseY;
         in.mouseDown = Button(leftDown, m_leftTaps, m_leftShown); in.rightDown = Button(rightDown, m_rightTaps, m_rightShown); in.blocked = blocked;
         in.wheel = m_wheel;
+        m_fingers.Build(in, m_touchW, m_touchH);
         if (deliverKeys) {
             std::memcpy(m_out, m_text, sizeof(m_out));
             in.text = m_out[0] ? m_out : nullptr;
@@ -125,6 +183,8 @@ public:
             OkayUI::Input held;
             held.mouseX = in.mouseX; held.mouseY = in.mouseY; held.mouseDown = in.mouseDown; held.rightDown = in.rightDown;
             held.blocked = in.blocked; held.wheel = in.wheel; held.ctrl = in.ctrl; held.shift = in.shift;
+            held.touchCount = in.touchCount;
+            for (int i = 0; i < in.touchCount; ++i) held.touches[i] = in.touches[i];
             std::memcpy(held.keyDown, in.keyDown, sizeof held.keyDown);
             return held;
         }
@@ -162,7 +222,13 @@ public:
     /// True while the input method has a preedit (between a non-empty and an empty TextEditing).
     bool Composing() const { return m_composing; }
 
+    /// The size of the window in OkayUI points: the platform gives finger positions as 0..1 of the window (Event::fx, fy), and
+    /// Build hands them to OkayUI times this size. Set it when the window is made and each time it changes size.
+    void SetTouchArea(float w, float h) { m_touchW = w; m_touchH = h; }
+
 private:
+    FingerCollector m_fingers;
+    float m_touchW = 1.0f, m_touchH = 1.0f;
     /// Keep the preedit (UTF-8, cut at a whole character to fit) and its caret, given in code points, as a byte offset.
     void SetComposition(const char* text, int caretCodePoints) {
         std::size_t n = text ? std::strlen(text) : 0;
@@ -312,6 +378,9 @@ inline bool WantsKeyboard() { return OkayUI::WantsTextInput(); }
 #include "okay/Platform/Platform.hpp"
 #include "okay/Platform/Painter.hpp"
 #include "OkayUI_SoftPainter.hpp"
+#include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <string>
 
 namespace okayuihost {
@@ -387,6 +456,12 @@ public:
             }
             break;
         }
+        // Touch (a phone, a phone's browser, the Xbox app): the fingers go to OkayUI as Input::touches (FingerCollector), where a tap
+        // clicks and a drag scrolls the region under it
+        case EventType::FingerDown: case EventType::FingerMotion: case EventType::FingerUp:
+        case EventType::AppWillSuspend: case EventType::AppSuspended:
+            m_fingers.Feed(e);
+            break;
         case EventType::WindowResized: m_resized = true; break;
         case EventType::Quit: case EventType::WindowClose: m_quit = true; break;
         default: break;
@@ -400,6 +475,7 @@ public:
     OkayUI::Input Build(float displayW, float displayH, bool blocked = false, bool deliverKeys = true) {
         OkayUI::Input in;
         in.mouseX = m_x; in.mouseY = m_y; in.displayW = displayW; in.displayH = displayH;
+        m_fingers.Build(in, displayW, displayH);
         in.mouseDown = m_left || m_leftTap; in.rightDown = m_right || m_rightTap; in.blocked = blocked; in.wheel = m_wheel;
         if (deliverKeys) {
             std::memset(m_textBuf, 0, sizeof m_textBuf);
@@ -416,6 +492,7 @@ public:
         return in;
     }
 private:
+    FingerCollector m_fingers;
     float m_x = 0, m_y = 0, m_wheel = 0; bool m_havePos = false, m_left = false, m_right = false, m_leftTap = false, m_rightTap = false;
     bool m_ctrlAtPress = false, m_shiftAtPress = false;
     bool m_shift = false, m_ctrl = false, m_back = false, m_del = false, m_l = false, m_r = false, m_home = false, m_end = false, m_enter = false, m_escape = false;
@@ -425,41 +502,121 @@ private:
 };
 
 /// One window driven by OkayUI alone. Per frame:   while (backend->PollEvent(e)) host.Feed(e);   host.BeginFrame();   ...OkayUI calls...   host.EndFrame();
+///
+/// A screen with more pixels than points (a phone: 3 pixels per point on an iPhone, the density / 160 on Android): SetWindow gives the
+/// host the window, whose GetSize is the layout size in points and GetDrawableSize the frame in pixels. OkayUI then lays out in points
+/// (DisplayWidth / DisplayHeight, the touches and the mouse), bakes text at its real pixel size (OkayUI::SetDisplayScale) and the painter
+/// draws every shape at the pixel scale (Painter::SetScale), so the frame is the screen's own pixels and nothing is stretched (the
+/// OkaySpace app on iOS was a 390 x 844 picture stretched 3x and looked blurry, 2026-12-01). Without SetWindow: one point per pixel
+/// of the painter's output, as on a desktop.
+/// SetRedrawOnChange: a frame whose picture is the last one's (no event came, the draw data and every texture are the same) is not
+/// cleared, drawn or presented, so a phone's screen that sits still costs no drawing (EndFrame returns false; LastFrameSkipped).
 class Host {
 public:
     explicit Host(okay::platform::Painter& painter) : m_painter(painter), m_drawer(painter) {}
-    void Feed(const okay::platform::Event& e) { m_events.Feed(e); }
+    void Feed(const okay::platform::Event& e) {
+        m_input = true;
+        using okay::platform::EventType;
+        if ((m_unitX != 1.0f || m_unitY != 1.0f) && (e.type == EventType::MouseMove || e.type == EventType::MouseButtonDown || e.type == EventType::MouseButtonUp)) {
+            okay::platform::Event p = e;   // window units -> points (fingers come as fractions of the window and need nothing)
+            p.x = (int)std::lround((float)e.x / m_unitX); p.y = (int)std::lround((float)e.y / m_unitY);
+            m_events.Feed(p);
+            return;
+        }
+        m_events.Feed(e);
+    }
     bool QuitRequested() const { return m_events.QuitRequested(); }
-    /// Starts the frame: the display size is the painter's output size. `blocked` (pointer owned by something else) and `deliverKeys` as in Build.
-    /// `time` is seconds since the start (Input::time; 0 = OkayUI derives it from the frame count).
+    /// The window this host draws into, for the display scale (see the class comment); null = none (one point per pixel). With
+    /// `pointScale` > 0 the window's GetSize is in pixels like its drawable and OkayUI lays out at 1 / pointScale of it, the mouse turned
+    /// into points too: a phone-sized preview at a phone's scale on a desktop (OKAY_UI_SCALE in the Engine C interface's okay_ui_open).
+    void SetWindow(const okay::platform::Window* window, float pointScale = 0.0f) {
+        m_window = window;
+        m_forced = pointScale >= 0.25f && pointScale <= 16.0f ? pointScale : 0.0f;
+        if (!window) { m_unitX = m_unitY = 1.0f; ApplyScale(1.0f); }
+    }
+    /// Screen pixels per point this frame (1 without a window).
+    float Scale() const { return m_scale; }
+    /// Draw only frames that changed (see the class comment). Off by default.
+    void SetRedrawOnChange(bool on) { m_redrawOnChange = on; m_haveFp = false; }
+    /// Starts the frame: the display size is the painter's output size (in points when a window gives a scale). `blocked` (pointer owned
+    /// by something else) and `deliverKeys` as in Build. `time` is seconds since the start (Input::time; 0 = OkayUI derives it from the frame count).
     void BeginFrame(bool blocked = false, bool deliverKeys = true, double time = 0.0) {
         int w = 0, h = 0; m_painter.OutputSize(&w, &h);
-        m_w = w; m_h = h;
-        OkayUI::Input in = m_events.Build((float)w, (float)h, blocked, deliverKeys);
+        float dw = (float)w, dh = (float)h, scale = 1.0f;
+        m_unitX = m_unitY = 1.0f;
+        if (m_window && w > 0 && h > 0) {
+            int ww = 0, wh = 0; m_window->GetSize(ww, wh);
+            if (m_forced > 0.0f) scale = m_forced;
+            else if (ww > 0) scale = (float)w / (float)ww;
+            if (!(scale >= 0.25f && scale <= 16.0f)) scale = 1.0f;
+            dw = (float)w / scale; dh = (float)h / scale;   // one scale for both sides: square pixels, glyphs on whole pixels
+            if (ww > 0 && wh > 0) { m_unitX = (float)ww / dw; m_unitY = (float)wh / dh; }
+        }
+        ApplyScale(scale);
+        m_w = (int)std::lround(dw); m_h = (int)std::lround(dh);
+        OkayUI::Input in = m_events.Build(dw, dh, blocked, deliverKeys);
         in.time = time;
         OkayUI::design::Poll(time);   // another program changed the person's appearance.json: follow it (only after FollowUserFile)
         OkayUI::BeginFrame(in);
     }
     /// A resize event came since the last frame (see EventCollector::TakeResized).
     bool TakeResized() { return m_events.TakeResized(); }
-    /// Ends the frame: finishes the draw data, clears to `clear`, draws the frame through the painter and presents it.
-    void EndFrame(unsigned char r = 24, unsigned char g = 26, unsigned char b = 32) {
+    /// Ends the frame: finishes the draw data, clears to `clear`, draws the frame through the painter and presents it. False when the
+    /// frame was not drawn because nothing changed (SetRedrawOnChange): the painter still holds, and the window still shows, the last one.
+    bool EndFrame(unsigned char r = 24, unsigned char g = 26, unsigned char b = 32) {
         OkayUI::EndFrameData();
+        m_lastSkipped = false;
+        if (m_redrawOnChange) {
+            int ow = 0, oh = 0; m_painter.OutputSize(&ow, &oh);
+            std::uint64_t fp = OkayUI::DrawDataHash(OkayUI::GetDrawData()) ^ (okay::platform::PainterTextureChanges() * 0x9E3779B97F4A7C15ull);
+            std::uint32_t sb = 0; std::memcpy(&sb, &m_scale, sizeof sb);
+            fp ^= (((std::uint64_t)(std::uint32_t)ow << 32) | (std::uint32_t)oh) * 0xC2B2AE3D27D4EB4Full;
+            fp ^= (((std::uint64_t)sb << 24) | ((std::uint64_t)r << 16) | ((std::uint64_t)g << 8) | b) * 0x165667B19E3779F9ull;
+            if (!m_input && m_haveFp && fp == m_fp) { ++m_skipped; m_lastSkipped = true; return false; }
+            m_fp = fp; m_haveFp = true;
+        }
+        m_input = false;
+        const auto t0 = std::chrono::steady_clock::now();
         m_painter.SetDrawColor(r, g, b, 255); m_painter.Clear();
         m_drawer.Draw(OkayUI::GetDrawData());
+        // the software painter draws what was recorded when asked (Flush) or at Present: drawn here, so PaintMs is the drawing
+        if (m_painter.Kind() == okay::platform::PainterKind::Software) m_painter.Flush();
+        const auto t1 = std::chrono::steady_clock::now();
         m_painter.Present();
+        const auto t2 = std::chrono::steady_clock::now();
+        m_paintMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        m_presentMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
         ++m_frames;
+        return true;
     }
     /// True while a text field has the keyboard: the loop calls Backend::StartTextInput / StopTextInput from it (and SetTextInputRect from OkayUI::GetImeRect()).
     bool WantsTextInput() const { return OkayUI::WantsTextInput(); }
     int DisplayWidth() const { return m_w; }
     int DisplayHeight() const { return m_h; }
+    /// Frames drawn (and presented), frames skipped because nothing changed, and whether the last one was skipped.
     int Frames() const { return m_frames; }
+    int Skipped() const { return m_skipped; }
+    bool LastFrameSkipped() const { return m_lastSkipped; }
+    /// Milliseconds the last drawn frame took to clear and draw (the painter's work) and to present (with a software painter's pacing).
+    double PaintMs() const { return m_paintMs; }
+    double PresentMs() const { return m_presentMs; }
 private:
+    /// Tell OkayUI (text baked at the pixel size, the frame's scale) and the painter (shapes drawn at it) the scale, on a change only.
+    void ApplyScale(float scale) {
+        if (scale == m_scale) return;
+        m_scale = scale;
+        OkayUI::SetDisplayScale(scale);
+        m_painter.SetScale(scale, scale);
+    }
     okay::platform::Painter& m_painter;
     OkayUI::soft::FrameDrawer m_drawer;
     EventCollector m_events;
-    int m_w = 0, m_h = 0, m_frames = 0;
+    const okay::platform::Window* m_window = nullptr;
+    float m_forced = 0.0f, m_scale = 1.0f, m_unitX = 1.0f, m_unitY = 1.0f;
+    bool m_redrawOnChange = false, m_input = true, m_haveFp = false, m_lastSkipped = false;
+    std::uint64_t m_fp = 0;
+    double m_paintMs = 0.0, m_presentMs = 0.0;
+    int m_w = 0, m_h = 0, m_frames = 0, m_skipped = 0;
 };
 
 } // namespace platform

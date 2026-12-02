@@ -309,6 +309,60 @@ inline std::vector<MarketRail> MarketRailEntries(int categories) {
     return v;
 }
 
+/// One listing as the Marketplace's sort and the Community showcase see it (okay::WorkshopItem's fields they use, and its
+/// average rating). Shared by the launcher and the engine's C interface (engine/src/CApi/Marketplace.cpp: the phone app), so
+/// both order listings the same way.
+struct MarketEntry {
+    long created = 0, downloads = 0;
+    float avg = 0.0f;
+    bool featured = false;
+    std::string author, status;
+};
+/// The Marketplace grid's order for `sort` (0 Newest: as listed, 1 Popular: most downloads, 2 Top rated). Stable.
+inline void MarketSort(std::vector<std::size_t>& order, const std::vector<MarketEntry>& e, int sort) {
+    if (sort == 1) std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return e[a].downloads > e[b].downloads; });
+    else if (sort == 2) std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return e[a].avg > e[b].avg; });
+}
+/// The Community showcase's list for `view`: 0 Featured (the ones staff featured, then the best rated), 1 New, 2 Popular (most
+/// downloads), 3 Following (creations by people `isFriend` says yes to), 4 Your creations (by `me`, in any review state: you see
+/// your own). The other views show approved listings only (MarketFeaturable). Indexes into `e`, stable.
+template <class IsFriend>
+inline std::vector<std::size_t> ShowcaseOrder(const std::vector<MarketEntry>& e, int view, IsFriend isFriend, const std::string& me) {
+    std::vector<std::size_t> v;
+    for (std::size_t i = 0; i < e.size(); ++i) {
+        if (view == 3 && !isFriend(e[i].author)) continue;
+        if (view == 4 && (me.empty() || e[i].author != me)) continue;
+        if (view != 4 && !MarketFeaturable(e[i].status)) continue;
+        v.push_back(i);
+    }
+    if (view == 0)
+        std::stable_sort(v.begin(), v.end(), [&](std::size_t a, std::size_t b) {
+            if (e[a].featured != e[b].featured) return e[a].featured;
+            return e[a].avg > e[b].avg;
+        });
+    else if (view == 1) std::stable_sort(v.begin(), v.end(), [&](std::size_t a, std::size_t b) { return e[a].created > e[b].created; });
+    else if (view == 2) std::stable_sort(v.begin(), v.end(), [&](std::size_t a, std::size_t b) { return e[a].downloads > e[b].downloads; });
+    return v;
+}
+/// The showcase's "Top creators": everyone who listed something, by their downloads added up (ties by name), at most `n`.
+struct CreatorStat { std::string name; long downloads = 0; int creations = 0; };
+inline std::vector<CreatorStat> TopCreators(const std::vector<MarketEntry>& e, std::size_t n) {
+    std::vector<CreatorStat> v;
+    for (const MarketEntry& x : e) {
+        if (x.author.empty()) continue;
+        auto it = std::find_if(v.begin(), v.end(), [&](const CreatorStat& c) { return c.name == x.author; });
+        if (it == v.end()) { v.push_back(CreatorStat{x.author, 0, 0}); it = v.end() - 1; }
+        it->downloads += x.downloads;
+        it->creations += 1;
+    }
+    std::sort(v.begin(), v.end(), [](const CreatorStat& a, const CreatorStat& b) {
+        if (a.downloads != b.downloads) return a.downloads > b.downloads;
+        return a.name < b.name;
+    });
+    if (v.size() > n) v.resize(n);
+    return v;
+}
+
 /// "980", "1.5k", "12k", "1.2M": short enough for a tile.
 inline std::string ShortCount(long n) {
     char b[24];
@@ -361,6 +415,14 @@ inline ShareBox LayoutShareBox(float w, float pad, float titleW, float titleH, f
     return b;
 }
 
+/// The Notifications page's filter chips: 0 All, 1 Unread, 2 Friends, 3 Messages, 4 Updates, 5 System. `kind` is the
+/// notification's kind (0 system, 1 friend, 2 message, 3 update).
+inline bool NotifMatches(int filter, int kind, bool unread) {
+    static const int kFilterKind[] = {-1, -1, 1, 2, 3, 0};
+    if (filter == 1) return unread;
+    if (filter >= 2 && filter <= 5) return kind == kFilterKind[filter];
+    return true;
+}
 /// The empty state's title: signed out with nothing at all, "all caught up" (nothing, or nothing unread), or a filter
 /// that matches nothing.
 inline const char* NotifEmptyTitle(bool signedOut, int total, int filter) {

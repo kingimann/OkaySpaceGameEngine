@@ -1,12 +1,10 @@
 # Developer + QA sessions working together
 
-> **History (checked 2026-11-29):** this describes the two-session developer + QA setup from 2026-11. Work now follows `docs/process/collaboration.md` (lanes, claims on #422, the precheck before every push); a QA session is not part of the current process. The bug and verdict formats may still be reused. The CMake option names below match; the editor's CMake target is `okay-editor` (its program is named `OkayEngine`), corrected in the build line. Nothing was built for this check.
-
 > **What this is:** Two Claude Code sessions work on this repository at the same time:
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-29 (commands, targets, options and `OKAY_DEV` / `--selftest` checked against CMake and `editor/main.cpp`; the two-session QA setup itself is not how work runs now, see the note under the title)
+> **Last checked:** 2026-11-20 (moved into `process/`, paths and links checked; the text itself was not re-checked against the code).
 
 Two Claude Code sessions work on this repository at the same time:
 
@@ -80,7 +78,7 @@ cmake -S . -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
 ninja -C build-tests && ctest --test-dir build-tests -j4 --output-on-failure
 cmake -S . -B build-editor -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DOKAY_BUILD_EDITOR=ON -DOKAY_BUILD_TESTS=OFF -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=ON
-ninja -C build-editor okay-editor okay-player
+ninja -C build-editor OkayEngine okay-player
 ./build-editor/bin/OkayEngine --selftest
 ```
 

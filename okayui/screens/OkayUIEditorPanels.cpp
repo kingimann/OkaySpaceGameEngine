@@ -4,6 +4,7 @@
 // behaviour where the look had to match; no code from any other project.
 #include "okay/UI/OkayUIDesign.hpp"
 #include "OkayUIEditorPanels.hpp"
+#include "OkayUIPen.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1201,28 +1202,8 @@ RenderingSettingsResult DrawRenderingSettings(RenderingSettingsModel& m, float x
 
 namespace {
 
-// The Pen of HierarchyPanelModel.hpp on OkayUI's window draw list.
-struct OkPen {
-    const UI::DrawList& dl;
-    void line(float x0, float y0, float x1, float y1, std::uint32_t c, float t) { dl.AddLine(UI::Vec2{x0, y0}, UI::Vec2{x1, y1}, c, t); }
-    void rect(float x0, float y0, float x1, float y1, std::uint32_t c, float r, float t) { dl.AddRect(UI::Vec2{x0, y0}, UI::Vec2{x1, y1}, c, r, t); }
-    void rectFilled(float x0, float y0, float x1, float y1, std::uint32_t c, float r) { dl.AddRectFilled(UI::Vec2{x0, y0}, UI::Vec2{x1, y1}, c, r); }
-    void circle(float cx, float cy, float r, std::uint32_t c, int seg, float t) { dl.AddCircle(UI::Vec2{cx, cy}, r, c, seg, t); }
-    void circleFilled(float cx, float cy, float r, std::uint32_t c, int seg) { dl.AddCircleFilled(UI::Vec2{cx, cy}, r, c, seg); }
-    void triangleFilled(float ax, float ay, float bx, float by, float cx, float cy, std::uint32_t c) {
-        dl.AddTriangleFilled(UI::Vec2{ax, ay}, UI::Vec2{bx, by}, UI::Vec2{cx, cy}, c);
-    }
-    void polyline(const float* xy, int n, std::uint32_t c, bool closed, float t) {
-        UI::Vec2 pts[32];
-        n = std::min(n, 32);
-        for (int i = 0; i < n; ++i) pts[i] = UI::Vec2{xy[i * 2], xy[i * 2 + 1]};
-        dl.AddPolyline(pts, n, c, closed, t);
-    }
-    void arc(float cx, float cy, float r, float a0, float a1, int seg, std::uint32_t c, float t) {
-        dl.PathClear(); dl.PathArcTo(UI::Vec2{cx, cy}, r, a0, a1, seg); dl.PathStroke(c, false, t);
-    }
-    void text(float x, float y, std::uint32_t c, const char* s) { dl.AddText(UI::Vec2{x, y}, c, s); }
-};
+// The Pen of HierarchyPanelModel.hpp on OkayUI's window draw list (shared/OkayUIPen.hpp).
+using OkPen = okaypanels::OkayUIPen;
 
 // The toolbar's square icon buttons: a frame-tall button with a drawn plus or three dots (editor/EditorWidgets.cpp IconButton),
 // the accent fill while `active`.
@@ -1463,7 +1444,7 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
             if (shown != row.name && hovered && !renaming) UI::SetTooltip("%s", row.name.c_str());
             {   // the type icon and the prefab mark
                 const float iy = m.searching ? ry : rr.y + (rr.h - fs) * 0.5f;
-                okaypanels::DrawIcon(pen, (okaypanels::Icon)row.icon, iconX + fs * 0.5f, iy + fs * 0.55f, fs);   // the editor's one icon set
+                HierDrawIcon(pen, row.icon, iconX, iy, fs);
                 float hv[4];
                 HierDrawPrefabMark(pen, row, iconX, iy, fs, hv);
                 if (hv[2] > hv[0] && !row.prefabTip.empty() && UI::IsMouseHoveringRect(UI::Vec2{hv[0], hv[1]}, UI::Vec2{hv[2], hv[3]})) UI::SetTooltip("%s", row.prefabTip.c_str());

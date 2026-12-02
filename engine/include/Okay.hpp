@@ -350,6 +350,7 @@
 #include "okay/Components/GridCostLayer.hpp"
 #include "okay/Components/GridObstacle2D.hpp"
 #include "okay/Audio/AudioMixer.hpp"
+#include "okay/Audio/AudioFeed.hpp"
 #include "okay/Audio/SpatialFx.hpp"
 #include "okay/Audio/AudioLoad.hpp"
 #include "okay/Audio/Mp3Decoder.hpp"

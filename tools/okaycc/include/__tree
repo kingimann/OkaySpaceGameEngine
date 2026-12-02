@@ -216,6 +216,33 @@ public:
         attach(x, parent, left);
         return pair<node *, bool>(x, true);
     }
+    // The same, moving the mapped value out of kv ([map.modifiers]: insert(P&&), emplace): a
+    // std::unique_ptr value is moved, not copied.
+    pair<node *, bool> insertMoved(pair<const K, V> &&kv) {
+        node *parent = nullptr;
+        bool left = false;
+        node *had = place(kv.first, parent, left);
+        if (had) return pair<node *, bool>(had, false);
+        node *x = newNode();
+        new (&x->kv) pair<const K, V>(kv.first, std::move(kv.second));
+        attach(x, parent, left);
+        return pair<node *, bool>(x, true);
+    }
+    // Insert a copy of kv even when its key is there, after the equal keys (multimap, multiset:
+    // [associative.reqmts] p6, an equal key goes at the upper bound of its range).
+    node *insertMulti(const pair<const K, V> &kv) {
+        node *parent = nullptr;
+        bool left = false;
+        for (node *x = __root; x;) {
+            parent = x;
+            left = __cmp(kv.first, x->kv.first);
+            x = left ? x->l : x->r;
+        }
+        node *x = newNode();
+        new (&x->kv) pair<const K, V>(kv.first, kv.second);
+        attach(x, parent, left);
+        return x;
+    }
     // The node for k, made with a default V if it is not there (map::operator[]).
     node *at(const K &k) {
         node *parent = nullptr;
@@ -274,13 +301,23 @@ public:
         __root = nullptr;
         __n = 0;
     }
-    void copyFrom(const __tree<K, V, C> &o) {
+    void copyFrom(const __tree<K, V, C> &o, bool multi = false) {
         for (node *x = o.first(); x;) {
-            insertValue(x->kv);
+            if (multi) insertMulti(x->kv);
+            else insertValue(x->kv);
             __tree_it<K, V> it(x, &o.__root);
             ++it;
             x = it.n;
         }
+    }
+    // [container.reqmts] swap: the two trees change contents.
+    void swapWith(__tree<K, V, C> &o) {
+        node *r = __root;
+        unsigned long n = __n;
+        __root = o.__root;
+        __n = o.__n;
+        o.__root = r;
+        o.__n = n;
     }
     void takeFrom(__tree<K, V, C> &o) {
         __root = o.__root;

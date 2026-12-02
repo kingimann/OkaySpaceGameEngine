@@ -11,9 +11,12 @@
 #include "AutomationEditor.hpp"
 
 #include "AutomationOps.hpp"        // the menus' items as op.<id> commands
+#include "ToolbarModel.hpp"          // editor.tools: the toolbar and Scene view tools' state
+#include "SceneAddMenu.hpp"          // object.kinds: the Scene view's add catalogue (the shapes, lights, camera, sprites)
 #include "EditorTabs.hpp"          // okay::edtabs::UserFile: the editor's per-user folder
 #include "ModelingEasy.hpp"
 #include "ModelingEasyOps.hpp"
+#include "okay/Scene/SceneTemplates.hpp"   // okay::Templates::AddThirdPersonPlayer (object.create's player:controller)
 #include "okay/Automation/Link.hpp"
 #include "okay/Automation/Mcp.hpp"
 #include "okay/Components/Camera.hpp"
@@ -27,8 +30,10 @@
 #include "okay/Modeling/ShapeOps.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Scene/EnsureCamera.hpp"   // SceneLooks2D: object.kinds offers sprites in a 2D scene
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -98,6 +103,17 @@ void EditorHost::NoteScriptRun(const std::string& language, int lines) {
     okay::Log::Info("Automation ran a script (", lines, lines == 1 ? " line, " : " lines, ", language, ").");
 }
 
+int EditorHost::UndoCount() const { return m_ed.UndoDepth(); }   // an open step not yet closed counts too (it is one Edit > Undo away)
+
+void EditorHost::RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) {
+    EditorState::FileEdit fe;
+    fe.path = path;
+    fe.hadBefore = hadBefore;
+    fe.before = before;
+    fe.after = after;
+    m_ed.AttachUndoFiles({fe});
+}
+
 using okay::automation::Arg;
 using okay::automation::ArgChoice;
 using okay::automation::ArgDefault;
@@ -121,14 +137,7 @@ Command EditorCommand(const char* name, const char* summary, std::vector<Param> 
 }
 
 std::string ProjectFile(const EditorState& ed, const std::string& given, bool fallbackInAssets) {
-    std::error_code ec;
-    if (std::filesystem::exists(std::filesystem::u8path(given), ec) || ed.projectDir().empty()) return given;
-    for (const char* sub : {"/", "/Assets/"}) {
-        const std::string p = ed.projectDir() + sub + given;
-        if (std::filesystem::exists(std::filesystem::u8path(p), ec)) return p;
-    }
-    if (fallbackInAssets && !std::filesystem::u8path(given).is_absolute()) return ed.projectDir() + "/Assets/" + given;
-    return given;
+    return okay::automation::ProjectPath(ed.projectDir(), given, fallbackInAssets);   // one copy (Automation.cpp)
 }
 
 namespace {
@@ -196,33 +205,81 @@ void AddSceneCommands(Registry& r) {
 
 // ---- object.*, editor.select, prefab.instantiate --------------------------------------------------------------------
 
+/// The kinds object.create makes: its own short names and the Scene view's add catalogue ids it has a maker for here
+/// (oked::sceneadd::Catalog; the rest of the catalogue is made by editor/main.cpp's creators and is not offered yet).
+bool CanCreateKind(const std::string& kind) {
+    static const char* const kOwn[] = {"empty", "cube", "sphere", "plane", "cylinder", "pyramid", "camera", "sprite",
+                                       "2d:sprite", "light:directional", "light:point", "light:spot", "player:controller"};
+    for (const char* k : kOwn) if (kind == k) return true;
+    if (kind.rfind("mesh:", 0) == 0) {
+        const std::string mesh = kind.substr(5);
+        auto in = [&](const auto& table) { for (const oked::sceneadd::MeshEntry& m : table) if (mesh == m.mesh) return true; return false; };
+        return in(oked::sceneadd::kPrimitives) || in(oked::sceneadd::kNature) || in(oked::sceneadd::kProps) || in(oked::sceneadd::kStructures);
+    }
+    return false;
+}
+/// Make one (CanCreateKind said yes): the editor's own creators, as GameObject > Create calls them.
+GameObject* CreateKind(EditorState& ed, const std::string& kind, const std::string& name) {
+    static const std::map<std::string, std::string> kMesh = {{"cube", "Cube"}, {"sphere", "Sphere"}, {"plane", "Plane"}, {"cylinder", "Cylinder"}, {"pyramid", "Pyramid"}};
+    if (kind == "empty") return ed.CreateEmpty(name.empty() ? "GameObject" : name);
+    if (kind == "camera") return ed.CreateCamera(name.empty() ? "Camera" : name);
+    if (kind == "sprite" || kind == "2d:sprite") return ed.CreateSprite(name.empty() ? "Sprite" : name);
+    if (kind == "light:directional") return ed.CreateLight(0);
+    if (kind == "light:point") return ed.CreateLight(1);
+    if (kind == "light:spot") return ed.CreateLight(2);
+    if (kind == "player:controller") {   // as GameObject > Player Controller: a third-person player on clear ground
+        ed.PushUndo();
+        GameObject* g = ed.SettleSpawn(okay::Templates::AddThirdPersonPlayer(ed.scene()));
+        ed.view3D = true;
+        ed.dirty = true;
+        return g;
+    }
+    const std::string mesh = kind.rfind("mesh:", 0) == 0 ? kind.substr(5) : kMesh.at(kind);
+    return mesh == "Cube" ? ed.CreateCube() : mesh == "Pyramid" ? ed.CreatePyramid() : ed.CreateMesh(mesh);
+}
+
 void AddObjectCommands(Registry& r) {
-    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create does: empty, a primitive mesh (with a fitted collider), a camera or a sprite; it is selected.",
-              {ArgChoice("kind", {"empty", "cube", "sphere", "plane", "cylinder", "pyramid", "camera", "sprite"}, "What to make.", "empty"),
+    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
+              {Arg("kind", ParamType::String, "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."),
                Arg("name", ParamType::String, "Its name (default: the kind's name)."),
                Arg("parent", ParamType::String, "Put it under this object (default: at the top of the scene)."),
                Arg("position", ParamType::Vec3, "Its local position (default: where the editor places new objects).")},
               "{id, name, path, components}", flag::Undoable, [](Call& c, EditorState& ed) {
                   const std::string kind = c.Str("kind", "empty");
+                  if (!CanCreateKind(kind)) return Result::Fail(code::InvalidParams, "There is no kind '" + kind + "' (object.kinds lists them).");
                   GameObject* parent = nullptr;
                   if (c.Has("parent")) {
                       Error e;
                       parent = Find(c, ed, "parent", e);
                       if (!parent) return Fail(e);
                   }
-                  GameObject* go = nullptr;
-                  static const std::map<std::string, std::string> kMesh = {{"cube", "Cube"}, {"sphere", "Sphere"}, {"plane", "Plane"}, {"cylinder", "Cylinder"}, {"pyramid", "Pyramid"}};
-                  if (kind == "empty") go = ed.CreateEmpty(c.Str("name", "GameObject"));
-                  else if (kind == "camera") go = ed.CreateCamera(c.Str("name", "Camera"));
-                  else if (kind == "sprite") go = ed.CreateSprite(c.Str("name", "Sprite"));
-                  else go = ed.CreateMesh(kMesh.at(kind));
+                  GameObject* go = CreateKind(ed, kind, c.Str("name", ""));
                   if (!go) return Result::Fail(code::Failed, "The object could not be made.");
                   if (c.Has("name")) go->name = c.Str("name");
                   if (parent && go->transform && parent->transform) go->transform->SetParent(parent->transform, false);
                   if (c.Has("position") && go->transform) { float f[3]; c.Vec("position", f); go->transform->localPosition = okay::Vec3{f[0], f[1], f[2]}; }
                   ed.Select(go);
                   return Result::Ok(okay::automation::ObjectSummary(*go));
-              }, {code::NotFound, code::Failed}));
+              }, {code::InvalidParams, code::NotFound, code::Failed}));
+    r.Add(EditorCommand("object.kinds", "What object.create can make in this scene (the Scene view's add catalogue: shapes, lights, the camera, sprites in a 2D scene) and the project's prefabs, grouped as the add menu groups them.",
+              {}, "{is2D, kinds: [{id, label, group}], prefabs: [{path, label}]}", 0, [](Call&, EditorState& ed) {
+                  const bool is2D = okay::SceneLooks2D(ed.scene());
+                  Value kinds = Value::Arr();
+                  for (const oked::sceneadd::SearchItem& it : oked::sceneadd::Catalog(is2D))
+                      if (CanCreateKind(it.id)) kinds.Push(Value::Obj().Set("id", Value::Str(it.id)).Set("label", Value::Str(it.label)).Set("group", Value::Str(it.group)));
+                  Value prefabs = Value::Arr();
+                  namespace fs = std::filesystem;
+                  std::error_code ec;
+                  const fs::path assets = fs::u8path(ed.projectDir()) / "Assets";
+                  std::vector<std::string> found;
+                  if (!ed.projectDir().empty() && fs::is_directory(assets, ec))
+                      for (fs::recursive_directory_iterator it(assets, fs::directory_options::skip_permission_denied, ec), end; it != end && !ec; it.increment(ec))
+                          if (it->is_regular_file(ec) && it->path().extension() == ".okayprefab") found.push_back(it->path().lexically_relative(assets).generic_u8string());
+                  std::sort(found.begin(), found.end());
+                  for (const std::string& p : found)
+                      prefabs.Push(Value::Obj().Set("path", Value::Str("Assets/" + p)).Set("label", Value::Str(oked::sceneadd::PrefabLabel(p))));
+                  return Result::Ok(Value::Obj().Set("is2D", Value::Boolean(is2D)).Set("kinds", std::move(kinds)).Set("prefabs", std::move(prefabs)));
+              }));
     r.Add(EditorCommand("object.delete", "Delete objects (and what is below them), as the Hierarchy's Delete does.",
               {Arg("objects", ParamType::Array, "The objects (ids, paths or names).", true)},
               "{deleted}", flag::Undoable, [](Call& c, EditorState& ed) {
@@ -306,7 +363,7 @@ void AddObjectCommands(Registry& r) {
               }, {code::NotFound}));
     r.Add(EditorCommand("editor.selection", "What is selected in the editor.", {}, "{selected, primary}", 0,
               [](Call&, EditorState& ed) { return Result::Ok(SelectionJson(ed)); }));
-    r.Add(EditorCommand("prefab.instantiate", "Place a prefab file in the scene (as dropping it from the Project panel does), optionally under a parent and at a position; it is selected.",
+    r.Add(EditorCommand("prefab.instantiate", "Place a prefab file in the scene (as dropping it from the Project panel does), optionally under a parent and at a position (none: on clear ground where the Scene view looks, as a new shape); it is selected.",
               {Arg("path", ParamType::String, "The .okayprefab file (absolute, or inside the project).", true),
                Arg("parent", ParamType::String, "Put it under this object."), Arg("position", ParamType::Vec3, "Its local position.")},
               "{id, name, path, components, warnings}", flag::Undoable, [](Call& c, EditorState& ed) {
@@ -323,6 +380,7 @@ void AddObjectCommands(Registry& r) {
                   if (!go) return Result::Fail(code::Failed, err.empty() ? "The prefab could not be placed." : err);
                   if (parent && go->transform) go->transform->SetParent(parent->transform, false);
                   if (c.Has("position") && go->transform) { float f[3]; c.Vec("position", f); go->transform->localPosition = okay::Vec3{f[0], f[1], f[2]}; }
+                  else if (!parent) ed.SettleSpawn(go);   // no place given: on clear ground where the Scene view looks, as a new shape
                   ed.Select(go);
                   Value v = okay::automation::ObjectSummary(*go);
                   Value w = Value::Arr();
@@ -360,6 +418,47 @@ void AddUndoCommands(Registry& r) {
 
 // ---- play.* (runtime testing) ----------------------------------------------------------------------------------------
 
+/// play.step's frames, run a slice at a time (about 8 ms of frames per Step) so a long run never holds the editor's
+/// frame. The input is fed as PlayTest and the player feed it: every device, then the action map, then the frame.
+class PlayStepJob : public okay::automation::Job {
+public:
+    PlayStepJob(EditorState& ed, long long frames, double dt, std::vector<char> held, std::vector<char> tap, okay::Vec2 mouse, unsigned buttons)
+        : m_ed(ed), m_frames(frames), m_dt(dt), m_held(std::move(held)), m_tap(std::move(tap)), m_mouse(mouse), m_buttons(buttons) {}
+    bool Step(okay::automation::Host&, okay::automation::JobInfo& info) override {
+        const auto t0 = std::chrono::steady_clock::now();
+        bool end = info.cancelRequested;
+        while (!end && m_ran < m_frames && m_ed.isPlaying()) {
+            std::vector<char> down = m_held;
+            if (m_ran == 0) down.insert(down.end(), m_tap.begin(), m_tap.end());
+            okay::Input::ClearTypedText();
+            okay::Input::FeedKeys(down);
+            okay::Input::FeedMouse(m_mouse, m_buttons);
+            okay::InputActions::Tick();
+            ++m_ran;
+            if (!m_ed.PlayFrame(m_dt, false, 0.0f)) { m_quit = okay::Game::QuitRequested(); end = true; break; }
+            if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= 8.0) break;
+        }
+        info.Report((double)m_ran, (double)m_frames, "Frame " + std::to_string(m_ran) + " of " + std::to_string(m_frames));
+        if (!end && m_ran < m_frames && m_ed.isPlaying()) return false;
+        okay::Input::FeedKeys({});
+        okay::Input::FeedMouse(m_mouse, 0);
+        Value data = Value::Obj().Set("frames", Value::Num((double)m_ran)).Set("time", Value::Num(okay::Time::ElapsedTimeD()))
+                         .Set("quit", Value::Boolean(m_quit)).Set("playing", Value::Boolean(m_ed.isPlaying()));
+        info.result = info.cancelRequested ? Result::Fail(code::Cancelled, "play.step was stopped after " + std::to_string(m_ran) + " frames.", data)
+                                           : Result::Ok(std::move(data));
+        return true;
+    }
+
+private:
+    EditorState& m_ed;
+    long long m_frames, m_ran = 0;
+    double m_dt;
+    std::vector<char> m_held, m_tap;
+    okay::Vec2 m_mouse;
+    unsigned m_buttons;
+    bool m_quit = false;
+};
+
 void AddPlayCommands(Registry& r) {
     r.Add(EditorCommand("play.start", "Start Play as the editor's Play button does: the scene is put aside and runs as the game; play.stop brings it back unchanged.",
               {}, "{playing}", flag::Mutates, [](Call&, EditorState& ed) {
@@ -380,7 +479,7 @@ void AddPlayCommands(Registry& r) {
                ArgDefault("keys", ParamType::Array, "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...", Value::Arr()),
                ArgDefault("tap", ParamType::Array, "Keys pressed for the first frame only.", Value::Arr()),
                Arg("mouse", ParamType::Object, "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held.")},
-              "{frames, time, quit}", flag::Mutates | flag::AllowInPlay | flag::NeedsPlay | flag::Slow, [](Call& c, EditorState& ed) {
+              "{frames, time, quit, playing} (over 30 frames it runs as a job between editor frames: {job, state} while it runs)", flag::Mutates | flag::AllowInPlay | flag::NeedsPlay | flag::Slow, [](Call& c, EditorState& ed) {
                   const long long frames = c.Int("frames", 1);
                   const double dt = c.Num("dt", 1.0 / 60.0);
                   if (frames < 1 || frames > 36000) return Result::Fail(code::InvalidParams, "frames must be 1 to 36000.");
@@ -405,22 +504,13 @@ void AddPlayCommands(Registry& r) {
                       if (const Value* y = m->Get("y")) if (y->IsNumber()) mouse.y = (float)y->number;
                       if (const Value* b = m->Get("buttons")) for (const Value& k : b->array) if (k.IsNumber() && k.number >= 0 && k.number <= 2) buttons |= 1u << (int)k.number;
                   }
-                  long long ran = 0;
-                  bool quit = false;
-                  for (; ran < frames && ed.isPlaying(); ++ran) {
-                      // The order PlayTest and the player use: feed every device, tick the action map, then the frame.
-                      std::vector<char> down = held;
-                      if (ran == 0) down.insert(down.end(), tap.begin(), tap.end());
-                      okay::Input::ClearTypedText();
-                      okay::Input::FeedKeys(down);
-                      okay::Input::FeedMouse(mouse, buttons);
-                      okay::InputActions::Tick();
-                      if (!ed.PlayFrame(dt, false, 0.0f)) { quit = okay::Game::QuitRequested(); ++ran; break; }
+                  auto job = std::make_unique<PlayStepJob>(ed, frames, dt, std::move(held), std::move(tap), mouse, buttons);
+                  if (frames <= 30) {   // a few frames: answered at once, as before jobs existed
+                      okay::automation::JobInfo info;
+                      while (!job->Step(c.host(), info)) {}
+                      return info.result;
                   }
-                  okay::Input::FeedKeys({});
-                  okay::Input::FeedMouse(mouse, 0);
-                  return Result::Ok(Value::Obj().Set("frames", Value::Num((double)ran)).Set("time", Value::Num(okay::Time::ElapsedTimeD()))
-                                        .Set("quit", Value::Boolean(quit)).Set("playing", Value::Boolean(ed.isPlaying())));
+                  return c.StartJob(std::move(job), Value::Obj().Set("frames", Value::Num((double)frames)));
               }, {code::InvalidParams}));
     r.Add(EditorCommand("play.state", "Whether the game is playing or paused, its game time and frame count, and why Play is refused if it is.",
               {}, "{playing, paused, time, frames, playBlocked}", 0, [](Call&, EditorState& ed) {
@@ -595,6 +685,93 @@ void AddUiCommands(Registry& r) {
               }, {code::NotFound, code::Failed}));
 }
 
+// ---- editor.tools (the toolbar model) ------------------------------------------------------------------------------
+
+Value ToolsJson(EditorState& ed) {
+    const toolbar::State& t = toolbar::Current();
+    return Value::Obj().Set("tool", Value::Str(toolbar::ToolName(t.tool))).Set("snap", Value::Boolean(t.snap)).Set("snapSize", Value::Num(t.snapSize))
+        .Set("space", Value::Str(t.gizmoLocal ? "local" : "world")).Set("playing", Value::Boolean(ed.isPlaying())).Set("paused", Value::Boolean(ed.isPlaying() && ed.paused()));
+}
+
+void AddSceneToolCommands(Registry& r) {
+    r.Add(EditorCommand("editor.tools", "Read or set the Scene view's tools as the toolbar shows them: the transform tool (move, rotate, scale), snapping and its grid step, and the gizmo's axes (world or local). The op.tools.* and op.toolbar.* ops are the same buttons one by one.",
+              {ArgChoice("tool", {"move", "rotate", "scale"}, "The transform tool.", nullptr), Arg("snap", ParamType::Boolean, "Snap to the grid."),
+               Arg("snapSize", ParamType::Number, "The grid step (0.01 to 100)."), ArgChoice("space", {"world", "local"}, "The gizmo's axes.", nullptr)},
+              "{tool, snap, snapSize, space, playing, paused}", flag::Mutates | flag::AllowInPlay, [](Call& c, EditorState& ed) {
+                  toolbar::State& t = toolbar::Current();
+                  if (c.Has("snapSize")) {
+                      const double v = c.Num("snapSize");
+                      if (!(v >= 0.01 && v <= 100.0)) return Result::Fail(code::InvalidParams, "snapSize must be 0.01 to 100.");
+                      t.snapSize = (float)v;
+                  }
+                  if (c.Has("tool")) { const std::string k = c.Str("tool"); t.tool = k == "rotate" ? toolbar::Tool::Rotate : k == "scale" ? toolbar::Tool::Scale : toolbar::Tool::Move; }
+                  if (c.Has("snap")) t.snap = c.Bool("snap");
+                  if (c.Has("space")) t.gizmoLocal = c.Str("space") == "local";
+                  return Result::Ok(ToolsJson(ed));
+              }));
+}
+
+// ---- prefab mode ---------------------------------------------------------------------------------------------------
+
+Value PrefabJson(EditorState& ed) {
+    Value crumbs = Value::Arr();
+    for (const auto& c : ed.PrefabCrumbs())
+        crumbs.Push(Value::Obj().Set("label", Value::Str(c.label)).Set("path", Value::Str(c.path)).Set("unsaved", Value::Boolean(c.unsaved)));
+    Value v = Value::Obj().Set("prefabMode", Value::Boolean(ed.InPrefabMode())).Set("depth", Value::Num(ed.PrefabDepth()))
+                  .Set("path", Value::Str(ed.PrefabPath())).Set("levels", std::move(crumbs));
+    if (GameObject* root = ed.PrefabRootObject()) v.Set("root", Value::Str(root->Guid()));
+    if (!ed.PrefabNote().empty()) v.Set("note", Value::Str(ed.PrefabNote()));
+    return v;
+}
+
+void AddPrefabModeCommands(Registry& r) {
+    r.Add(EditorCommand("prefab.open", "Open a prefab in prefab mode (its contents become the scene being edited; the scene is put aside and comes back on prefab.close), as double-clicking it does. Name the file or an instance.",
+              {Arg("path", ParamType::String, "The .okayprefab file."), Arg("object", ParamType::String, "Or: an instance in the scene; its prefab opens.")},
+              "{prefabMode, depth, path, levels, root}", flag::Mutates, [](Call& c, EditorState& ed) {
+                  std::string err;
+                  bool ok = false;
+                  if (c.Has("object")) {
+                      Error e;
+                      GameObject* g = Find(c, ed, "object", e);
+                      if (!g) return Fail(e);
+                      ok = ed.OpenPrefabOf(g, &err);
+                  } else if (c.Has("path")) {
+                      ok = ed.OpenPrefab(ProjectFile(ed, c.Str("path")), &err);
+                  } else return Result::Fail(code::InvalidParams, "Name the prefab file (path) or an instance (object).");
+                  if (!ok) return Result::Fail(code::Failed, err.empty() ? "The prefab could not be opened." : err);
+                  return Result::Ok(PrefabJson(ed));
+              }, {code::Failed}));
+    r.Add(EditorCommand("prefab.save", "Write the open prefab to its file (prefab mode's Save); its instances update when prefab mode closes.",
+              {}, "{saved, warning, ...prefab state}", flag::Mutates, [](Call&, EditorState& ed) {
+                  if (!ed.InPrefabMode()) return Result::Fail(code::Refused, "No prefab is open (prefab.open).");
+                  std::string err, warn;
+                  if (!ed.SavePrefab(&err, &warn)) return Result::Fail(code::Failed, err.empty() ? "The prefab could not be saved." : err);
+                  Value v = PrefabJson(ed).Set("saved", Value::Boolean(true));
+                  if (!warn.empty()) v.Set("warning", Value::Str(warn));
+                  return Result::Ok(std::move(v));
+              }, {code::Refused, code::Failed}));
+    r.Add(EditorCommand("prefab.revert", "Throw away the open prefab's edits and read its file again (one undo step).",
+              {}, "the prefab state", flag::Mutates, [](Call&, EditorState& ed) {
+                  if (!ed.InPrefabMode()) return Result::Fail(code::Refused, "No prefab is open (prefab.open).");
+                  std::string err;
+                  if (!ed.RevertPrefab(&err)) return Result::Fail(code::Failed, err.empty() ? "The prefab could not be read again." : err);
+                  return Result::Ok(PrefabJson(ed));
+              }, {code::Refused, code::Failed}));
+    r.Add(EditorCommand("prefab.close", "Leave prefab mode one level (save first with save true; without it this level's unsaved edits are dropped); saved prefabs update their instances in the level below.",
+              {ArgDefault("save", ParamType::Boolean, "Save the prefab first.", Value::Boolean(true)),
+               ArgDefault("all", ParamType::Boolean, "Go all the way back to the scene.", Value::Boolean(false))},
+              "the prefab state, note", flag::Mutates, [](Call& c, EditorState& ed) {
+                  if (!ed.InPrefabMode()) return Result::Fail(code::Refused, "No prefab is open.");
+                  std::string err;
+                  const bool save = c.Bool("save", true);
+                  const bool ok = c.Bool("all", false) ? ed.ClosePrefabTo(0, save, &err) : ed.ClosePrefab(save, &err);
+                  if (!ok) return Result::Fail(code::Failed, err.empty() ? "Prefab mode could not be left." : err);
+                  return Result::Ok(PrefabJson(ed));
+              }, {code::Refused, code::Failed}));
+    r.Add(EditorCommand("prefab.state", "Whether a prefab is open in prefab mode: its file, the levels (Scene > Enemy > Weapon) and which have unsaved changes.",
+              {}, "{prefabMode, depth, path, levels, root, note}", 0, [](Call&, EditorState& ed) { return Result::Ok(PrefabJson(ed)); }));
+}
+
 void AddEditorCommands(Registry& r) {
     AddSceneCommands(r);
     AddObjectCommands(r);
@@ -602,6 +779,8 @@ void AddEditorCommands(Registry& r) {
     AddPlayCommands(r);
     AddModelCommands(r);
     AddUiCommands(r);
+    AddPrefabModeCommands(r);
+    AddSceneToolCommands(r);
     AddVsCommands(r);
     AddOpCommands(r);   // last: some ops are aliases of the commands above
 }
@@ -611,12 +790,6 @@ void AddEditorCommands(Registry& r) {
 void RegisterEditorCommands() { okay::automation::AddProvider("editor", &AddEditorCommands); }
 
 // ---- The link ------------------------------------------------------------------------------------------------------
-
-#if defined(OKAY_HAVE_CLI_PANEL)
-}  // namespace oked::automation
-namespace okaycli { void AddAutomationCommands(okay::automation::Registry& r); }   // tools/okay-cli/AutomationCli.cpp
-namespace oked::automation {
-#endif
 
 namespace {
 struct Link {
@@ -677,6 +850,59 @@ void LinkFrame(EditorState& ed) {
         l.savedScripts = l.scripts;
     }
     if (!LinkPoll(ed, want) && want && !l.error.empty()) l.flag = false;   // the menu shows it off again; the log says why
+    AgentFrame(ed);
+}
+
+EditorAgent& TheEditorAgent() { static EditorAgent a; return a; }
+
+void EditorAgent::CheckBackends(bool force) {
+    if (claudeChecked && !force) return;
+    const bool first = !claudeChecked;
+    claudeChecked = true;
+    claude = checkClaudeCode ? checkClaudeCode() : ClaudeCodeStatus();
+    if (first && claude.found && claude.signedIn) settings.backend = okay::automation::AgentBackend::ClaudeCode;
+}
+
+bool EditorAgent::Start(EditorState& e, const std::string& task, std::string& error) {
+    if (Running()) { error = "A run is going on; stop it first."; return false; }
+    if (settings.backend == okay::automation::AgentBackend::ClaudeCode) {
+        CheckBackends(true);
+        if (!claude.found || !claude.signedIn) { error = claude.message; return false; }
+        if (okayProgram.empty()) { error = "The okay program (okay.exe) was not found beside the editor or in its Tools folder; Claude Code needs it to reach this editor."; return false; }
+        EnsureEditorCommands();
+        // Claude Code reaches this editor through okay mcp and the Automation Link: it is turned on for the run.
+        if (!LinkFlag()) { LinkFlag() = true; okay::Log::Info("Automation Link turned on for the AI agent's Claude Code run."); }
+        if (!LinkPoll(e, true)) { error = "The Automation Link could not start: " + LinkStatus(); return false; }
+        if (!host || ed != &e) { host = std::make_unique<EditorHost>(e, "editor"); ed = &e; }
+        okay::automation::AgentSettings st = settings;
+        st.claudeProgram = claude.program;
+        st.okayProgram = okayProgram;
+        agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, st, makeProcess ? makeProcess() : nullptr, &gate);
+        if (!agent->Start(task)) { error = agent->error(); return false; }
+        okay::Log::Info("AI agent started on Claude Code (your Claude plan, ", settings.askFirst ? "asks before each change" : "auto", ").");
+        return true;
+    }
+    std::string source;
+    const std::string key = findKey ? findKey(&source) : std::string();
+    if (key.empty()) { error = "No API key: set ANTHROPIC_API_KEY, or save a key for this user above."; return false; }
+    EnsureEditorCommands();
+    if (!host || ed != &e) { host = std::make_unique<EditorHost>(e, "editor"); ed = &e; }
+    agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, settings, makeTransport ? makeTransport() : nullptr, key);
+    if (!agent->Start(task)) { error = agent->error(); return false; }
+    okay::Log::Info("AI agent started (", settings.model, ", ", settings.askFirst ? "asks before each change" : "auto", ").");
+    return true;
+}
+
+void AgentFrame(EditorState& ed) {
+    EditorAgent& a = TheEditorAgent();
+    if (!a.agent || a.ed != &ed || !a.agent->Running()) return;
+    a.agent->Tick();
+}
+
+void EnsureEditorCommands() {
+    RegisterEditorCommands();
+    if (MoreEditorCommands()) okay::automation::AddProvider("cli", MoreEditorCommands());   // the editor: the okay command line's
+    okay::automation::InstallLogRing();
 }
 
 bool LinkPoll(EditorState& ed, bool on, const std::string& kind) {
@@ -688,11 +914,7 @@ bool LinkPoll(EditorState& ed, bool on, const std::string& kind) {
     if (!l.server.Running() || l.ed != &ed) {
         l.server.Stop();
         l.sessions.clear();
-        RegisterEditorCommands();
-#if defined(OKAY_HAVE_CLI_PANEL)
-        okay::automation::AddProvider("cli", &okaycli::AddAutomationCommands);
-#endif
-        okay::automation::InstallLogRing();
+        EnsureEditorCommands();
         l.ed = &ed;
         l.host = std::make_unique<EditorHost>(ed, kind);
         l.server.onClose = [&l](int id) { l.sessions.erase(id); };
@@ -721,9 +943,19 @@ bool LinkPoll(EditorState& ed, bool on, const std::string& kind) {
             okay::automation::McpOptions o;
             o.serverName = "okay-editor";
             s = std::make_unique<okay::automation::McpServer>(okay::automation::Commands(), *l.host, o);
+            s->SetApprovalGate(&TheEditorAgent().gate);   // a Claude Code run of the AI agent asks before changes
         }
         return s->Handle(line);
     });
+    // Long commands go on between frames: each session runs its jobs' slices (about 8 ms a frame in all) and sends what is
+    // due (progress notifications, the answers of finished jobs). Nothing here waits.
+    for (auto& kv : l.sessions) {
+        if (!kv.second || !kv.second->Busy()) continue;
+        for (const std::string& out : kv.second->Pump(8.0 / (double)l.sessions.size())) l.server.Send(kv.first, out);
+    }
+    // A job nobody waits for any more (its request was cancelled, or its client went away) still gets its slices, so it
+    // sees the cancellation and finishes.
+    if (l.host && l.host->jobs().Running() > 0) l.host->jobs().Pump(*l.host, 2.0);
     return true;
 }
 

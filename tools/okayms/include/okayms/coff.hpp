@@ -87,6 +87,9 @@ struct ObjectFile {
     uint16_t characteristics = 0;
     std::vector<Section> sections;
     std::vector<Symbol> symbols;
+    // Where the object came from, for the linker's messages and its /VERBOSE and /MAP output: a path, or
+    // "library(member)" for an archive member. Not part of the file: write_coff ignores it and read_coff leaves it empty.
+    std::string origin;
 };
 
 // Write a COFF object. The layout is packed, little-endian, with no

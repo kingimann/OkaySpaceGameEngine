@@ -1,0 +1,6 @@
+; Import library source for okay-lib (Round 46): bcrypt.dll's random source, which okay-ms's std::random_device reads
+; (BCryptGenRandom, "DLL Bcrypt.dll"). Before Round 46 it was written inside tests/test_engine_link.cpp.
+; Make it with: okay-lib /DEF:bcrypt.def /OUT:bcrypt.lib
+LIBRARY bcrypt.dll
+EXPORTS
+    BCryptGenRandom

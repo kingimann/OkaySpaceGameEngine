@@ -2,7 +2,6 @@
 // Moved out of launcher/main.cpp unchanged (docs/engine/modularization_plan.md, Part C section 13, batch L7).
 #include "LauncherShared.hpp"
 #include "GroupConversation.hpp"
-#include "ChatTimeline.hpp"   // message runs and the New messages divider (tested by chat_timeline)
 #include "MemberModerationUI.hpp"
 #include "okay/Platform/Messages.hpp"
 #include "okay/Platform/Friends.hpp"
@@ -362,7 +361,8 @@ void DrawGroupConversation(
     std::map<long, const okay::Messages::GroupMessage*> byId;
     for (const auto& m : glog) byId[m.id] = &m;
     long lastMineId = 0; for (const auto& m : glog) if (m.mine) lastMineId = m.id;
-    const long firstUnread = okaychat::FirstUnreadId(glog, unreadBaseline);
+    long firstUnread = 0;
+    if (unreadBaseline > 0) for (const auto& m : glog) if (!m.mine && m.id > unreadBaseline) { firstUnread = m.id; break; }
     std::string filt = search; for (auto& ch : filt) ch = (char)std::tolower((unsigned char)ch);
 
     ImGui::BeginChild("##glog", ImVec2(0, ImGui::GetContentRegionAvail().y - composerH), false,
@@ -396,7 +396,7 @@ void DrawGroupConversation(
             ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 2));
             first = true;
         }
-        const bool grouped = okaychat::ContinuesRun(first, prevSender == m.sender, prevWhen, m.when);
+        const bool grouped = !first && prevSender == m.sender && (m.when - prevWhen) < 300 && m.when > 0;
         ImGui::Dummy(ImVec2(0, grouped ? 2.0f : 9.0f));
 
         int ecount = 0; const bool emojiOnly = IsEmojiOnly(mb, ecount);

@@ -44,6 +44,9 @@ bool Parser::init_list_temp(const Type& list_type, Node* out) {
         if (!expect(TRBrace, "'}'")) return false;
         const size_t n = items.empty() ? 1 : items.size();
         const std::string base = "__il" + std::to_string(tmp_count++) + "_";
+        // The elements are one array (the list's begin() and size() walk it): each is placed below the last, never in
+        // bytes another local gave back (Round 45).
+        ++place_contiguous_;
         for (size_t i = n; i-- > 0;) {
             Local e;
             e.name = base + std::to_string(i);
@@ -51,6 +54,7 @@ bool Parser::init_list_temp(const Type& list_type, Node* out) {
             e.type.is_const = false;
             place_local(cur_locals, e);
         }
+        --place_contiguous_;
         const bool has_dtor = obj_needs_dtor(elem);
         for (size_t i = 0; i < items.size(); ++i) {
             const std::string name = base + std::to_string(i);
@@ -902,6 +906,7 @@ bool Parser::parse_lambda(Node* out) {
     hidden.type.struct_id = sid;
     place_local(cur_locals, hidden);
     if (class_needs_dtor(structs[static_cast<size_t>(sid)])) stmt_temps.push_back(Temp{hidden.name, sid});
+    else stmt_storage_.push_back(hidden.name);  // its bytes are free after the statement (Round 45)
     if (cap_this) {
         Node target;
         target.kind = Node::Field;
@@ -1089,6 +1094,9 @@ bool Parser::static_type(const Node& node, Type* out) const {
             *out = bool_type();
             return true;
         }
+        // A comma expression has the type of its right operand ([expr.comma] 1; Round 43: it had the left one's, so
+        // `f((d = 2.5, 3))` chose f(double) for an int, and `c ? (obj = g(), true) : h()` was taken to be a class object).
+        if (node.op == TComma) return static_type(node.kids[1], out);
         Type left;
         if (!static_type(node.kids[0], &left)) return false;
         Type right;
@@ -1138,6 +1146,16 @@ bool Parser::static_type(const Node& node, Type* out) const {
     case Node::Ternary: {
         if (node.kids.size() != 3 || !static_type(node.kids[1], out)) return false;
         if (out->base == 0 && out->pointers == 0) return static_type(node.kids[2], out);  // c ? throw x : y
+        {
+            // Two arithmetic operands: their common type ([expr.cond] 7.2; Round 43, before the second operand's type
+            // was the result's, so `ec ? 0 : count` was an int).
+            Type other;
+            Type common;
+            if (static_type(node.kids[2], &other) && ternary_common(*out, other, &common)) {
+                *out = common;
+                return true;
+            }
+        }
         if (node.kids[1].kind == Node::IntLit && node.kids[1].number == 0 && out->pointers == 0) {
             // c ? nullptr : p (nullptr and 0 are a 0 here): the type is the pointer's ([expr.cond] 7.3; Round 36,
             // HumanoidActionsRuntime.cpp's `auto* tp = fp ? nullptr : go->GetComponent<T>()`, before an int).
@@ -1192,19 +1210,122 @@ bool Parser::static_type(const Node& node, Type* out) const {
 // declares malloc and free itself (the runtime provides them). Written from ISO/IEC 14882
 // [expr.new].
 // malloc(sizeof(T)): the storage of one new object.
-Node Parser::malloc_of(const Type& ty) const {
+// Round 42: through the global `operator new` (global_alloc), whose default is malloc.
+Node Parser::malloc_of(const Type& ty) {
     Node size;
     size.kind = Node::IntLit;
     size.number = static_cast<uint64_t>(size_of(ty));
     size.type.base = 1;
     Node alloc;
     alloc.kind = Node::Call;
-    alloc.text = "malloc";
+    // A type aligned to more than 16 bytes gets the aligned form with its alignment ([expr.new] 19).
+    const int al = align_of(ty);
+    alloc.text = global_alloc(al > 16 ? 4 : 0);
     alloc.kids.push_back(std::move(size));
+    if (al > 16) {
+        Node align;
+        align.kind = Node::IntLit;
+        align.number = static_cast<uint64_t>(al);
+        align.type.base = 1;
+        alloc.kids.push_back(std::move(align));
+    }
     return alloc;
 }
 
 // The pointer a new-expression made, kept in a hidden local by a statement before this one; its name.
+// for (i = 0; i < size; i = i + 1) ((unsigned char*)p)[i] = 0; with a hidden int i (Round 44; value-initialization's
+// zero-initialization of storage that a constructor then fills, [dcl.init] 6 and 8.2).
+Node Parser::zero_bytes_loop(Node p, int size) {
+    Local hidden;
+    hidden.name = "__zi" + std::to_string(tmp_count++);
+    hidden.type.base = 1;
+    place_local(cur_locals, hidden);
+    auto assign = [&](Node target, Node value) {
+        Node a;
+        a.kind = Node::Assign;
+        a.op = TAssign;
+        a.kids.push_back(std::move(target));
+        a.kids.push_back(std::move(value));
+        return a;
+    };
+    Type bytes;
+    bytes.base = 2;
+    bytes.is_unsigned = true;
+    bytes.pointers = 1;
+    Node cond;
+    cond.kind = Node::Binary;
+    cond.op = TLt;
+    cond.kids.push_back(node_name(hidden.name));
+    cond.kids.push_back(int_node(size));
+    Node step_value;
+    step_value.kind = Node::Binary;
+    step_value.op = TPlus;
+    step_value.kids.push_back(node_name(hidden.name));
+    step_value.kids.push_back(int_node(1));
+    Node element;
+    element.kind = Node::Index;
+    element.kids.push_back(cast_node(bytes, std::move(p)));
+    element.kids.push_back(node_name(hidden.name));
+    Node body;
+    body.kind = Node::ExprStmt;
+    body.kids.push_back(assign(std::move(element), int_node(0)));
+    Node loop;
+    loop.kind = Node::For;
+    loop.kids.push_back(assign(node_name(hidden.name), int_node(0)));
+    loop.kids.push_back(std::move(cond));
+    loop.kids.push_back(assign(node_name(hidden.name), std::move(step_value)));
+    loop.kids.push_back(std::move(body));
+    return loop;
+}
+
+// At '(' of a call of a name that is both an ordinary function (plain, its name in ovl) and a function template (tmpl,
+// its bare name in func_templates), when both take this many arguments (Round 44; [over.match.best] 2: of two equally
+// good candidates the non-template wins, and a better conversion wins over that). Own simplification: the arguments are
+// read first; the ordinary function is called when one takes them with no conversion at all (call_score 0), else the
+// template when its arguments can be deduced (taken as an exact match), else the ordinary function that takes them by
+// any conversion. Before, the choice was by the number of arguments only: engine/include/okay/Input/PlatformKeys.hpp's
+// AppendExtendedKeys(lambda, down) went to the ordinary AppendExtendedKeys(Backend&, down) ("cannot convert from
+// '__lam' to 'Backend'"), and the reverse call went to the template.
+bool Parser::call_plain_or_template(const std::string& plain, const std::string& tmpl, Node* out) {
+    if (!expect(TLParen, "'('")) return false;
+    std::vector<Node> args;
+    if (!parse_call_args(&args)) return false;
+    const std::string picked = pick_any_ns(plain, args, true);
+    int score = -1;
+    if (!picked.empty())
+        for (const auto& entry : ovl)
+            for (const OvFn& o : entry.second)
+                if (o.internal == picked && o.params.size() >= args.size()) score = call_score(o.params, args);
+    if (score != 0) {
+        const std::string saved_error = error;
+        std::string inst;
+        if (instantiate_function(tmpl, {}, args, &inst)) {
+            Node call;
+            call.kind = Node::Call;
+            call.text = inst;
+            call.kids = std::move(args);
+            for (const FuncDecl& known : funcs) {
+                if (known.name != inst) continue;
+                if (!pad_defaults(known.defaults, known.params.size(), &call.kids)) return false;
+                if (!adjust_args(declared_params(known), &call.kids)) return false;
+                if (known.ret_ref) call = reference_result(std::move(call), true, known.ret.rref);
+                break;
+            }
+            *out = std::move(call);
+            return true;
+        }
+        if (picked.empty()) return false;  // neither: the template's error stands
+        error = saved_error;
+    }
+    bool found = false;
+    if (!free_call(plain, std::move(args), out, &found)) return false;
+    if (!found) {
+        error = "no function " + plain + " takes these arguments";
+        return false;
+    }
+    return true;
+}
+
 std::string Parser::hold_new_pointer(Node made) {
     Local hidden;
     hidden.name = "__pn" + std::to_string(tmp_count++);
@@ -1223,16 +1344,21 @@ std::string Parser::hold_new_pointer(Node made) {
 }
 
 bool Parser::parse_new(Node* out) {
+    const bool global_only = global_scope_new_;  // ::new: the class's own operator new is not looked up ([expr.new] 12)
+    global_scope_new_ = false;
+    const bool nothrow = cur().ity == 7;  // new (std::nothrow), marked by the token pass
     next();
-    // new (place) T(args) ([expr.new]): construct in storage that is already there; nothing is allocated.
+    // new (place) T(args) ([expr.new]): construct in storage that is already there; nothing is allocated. Round 43: the
+    // parentheses may hold several arguments, or one that is not a pointer; they then go to an `operator new` of the
+    // class or a global one after the size ([expr.new] 19, a placement allocation function).
     bool has_place = false;
     Node place;
+    std::vector<Node> place_args;
     if (is(TLParen)) {
         const size_t save = at;
         next();
         if (!is_decl_start()) {
-            if (!parse_expr(1, &place)) return false;
-            if (!expect(TRParen, "')'")) return false;
+            if (!parse_call_args(&place_args)) return false;
             has_place = true;
         } else {
             at = save;
@@ -1243,9 +1369,94 @@ bool Parser::parse_new(Node* out) {
     bool exp = false;
     if (!parse_type(&ty, &imp, &exp)) return false;
     while (accept(TStar)) ++ty.pointers;
+    const int alloc_sid = !global_only && ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0 ? ty.struct_id : -1;
+    // The plain placement form: one pointer argument, and no operator new of the class that takes it.
+    bool raw_place = false;
+    if (has_place && place_args.size() == 1) {
+        Type pt;
+        if (static_type(place_args[0], &pt) && (pt.pointers > 0 || pt.is_array())) {
+            raw_place = true;
+            if (alloc_sid >= 0 && class_alloc_owner(alloc_sid, "operator new") >= 0) {
+                const int owner = class_alloc_owner(alloc_sid, "operator new");
+                std::vector<Node> trial;
+                trial.push_back(int_node(1));
+                trial.push_back(place_args[0]);
+                for (const Method& m : structs[static_cast<size_t>(owner)].methods)
+                    if (m.name == "operator new" && m.params.size() == 2 && call_score(m.params, trial) >= 0) raw_place = false;
+            }
+        }
+    }
+    if (raw_place) place = std::move(place_args[0]);
     if (has_place && is(TLBrack)) {
         error = "placement new of an array is not supported";
         return false;
+    }
+    // The storage of one object of type ty: the class's own `operator new` when it has one (with the placement
+    // arguments, or the nothrow tag), else the global function ([expr.new] 12, 19; [class.free] 1). Round 43: before,
+    // a class's operator new was never called, and placement arguments other than one pointer were refused or misread.
+    Node class_alloc;
+    bool have_class_alloc = false;
+    if (!raw_place && alloc_sid >= 0) {
+        std::vector<Node> aargs;
+        aargs.push_back(int_node(size_of(ty)));
+        if (nothrow) {
+            // The tag argument: a hidden object of std::nothrow_t (an empty class; nothing reads it).
+            const int nt = find_struct("nothrow_t");
+            if (nt >= 0 && cur_locals != nullptr) {
+                Local tag;
+                tag.name = "__nt" + std::to_string(tmp_count++);
+                tag.type.base = 3;
+                tag.type.struct_id = nt;
+                place_local(cur_locals, tag);
+                aargs.push_back(node_name(tag.name));
+            } else {
+                aargs.push_back(int_node(0));
+            }
+        }
+        for (Node& a : place_args) aargs.push_back(std::move(a));
+        if (!class_alloc_call(alloc_sid, "operator new", std::move(aargs), &class_alloc, &have_class_alloc)) return false;
+    }
+    if (!raw_place && !have_class_alloc && has_place && !nothrow) {
+        // A global placement allocation function the program declares (`void* operator new(size_t, Arena&)`).
+        std::vector<Node> aargs;
+        aargs.push_back(int_node(size_of(ty)));
+        for (Node& a : place_args) aargs.push_back(std::move(a));
+        bool found = false;
+        if (!free_call("operator new", std::move(aargs), &class_alloc, &found)) return false;
+        if (!found) {
+            error = "no operator new takes these placement arguments";
+            return false;
+        }
+        have_class_alloc = true;
+    }
+    const bool array_of_objects = ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0 &&
+                                  (class_needs_ctor(structs[static_cast<size_t>(ty.struct_id)]) ||
+                                   class_needs_dtor(structs[static_cast<size_t>(ty.struct_id)]));
+    if (nothrow && is(TLBrack) && !array_of_objects) {
+        // new (std::nothrow) T[n] of numbers, pointers or plain classes: the non-throwing array form, and the result is
+        // null when it fails. (A class with constructors or destructors takes the throwing path below; own
+        // simplification.)
+        next();
+        Node count;
+        if (!parse_expr(0, &count)) return false;
+        if (!expect(TRBrack, "']'")) return false;
+        Node bytes;
+        bytes.kind = Node::Binary;
+        bytes.op = TStar;
+        bytes.kids.push_back(std::move(count));
+        bytes.kids.push_back(int_node(size_of(ty)));
+        Node alloc;
+        alloc.kind = Node::Call;
+        alloc.text = global_alloc(9);
+        alloc.kids.push_back(std::move(bytes));
+        alloc.kids.push_back(int_node(0));
+        Node cast;
+        cast.kind = Node::Unary;
+        cast.type = ty;
+        cast.type.pointers += 1;
+        cast.kids.push_back(std::move(alloc));
+        *out = std::move(cast);
+        return true;
     }
     if (accept(TLBrack)) {
         // new T[n]: n objects. A class with a constructor or destructor goes through __vnew_C
@@ -1256,13 +1467,17 @@ bool Parser::parse_new(Node* out) {
         const bool vobj = ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0;
         if (vobj && (class_needs_ctor(structs[static_cast<size_t>(ty.struct_id)]) ||
                      class_needs_dtor(structs[static_cast<size_t>(ty.struct_id)]))) {
-            if (!ensure_vector_helpers(ty.struct_id)) return false;
+            if (!ensure_vector_helpers(ty.struct_id, nothrow)) return false;
             Node call;
             call.kind = Node::Call;
-            call.text = "__vnew_" + structs[static_cast<size_t>(ty.struct_id)].name;
+            call.text = vector_helper_name(nothrow ? "__vnewnt_" : "__vnew_", ty.struct_id);
             call.type = ty;
             call.type.pointers = 1;
-            call.kids.push_back(std::move(count));
+            Type count_t;  // the helper's size_t count (Round 44)
+            count_t.base = 1;
+            count_t.wide = true;
+            count_t.is_unsigned = true;
+            call.kids.push_back(cast_node(count_t, std::move(count)));
             *out = std::move(call);
             return true;
         }
@@ -1277,8 +1492,18 @@ bool Parser::parse_new(Node* out) {
         bytes.kids.push_back(std::move(size));
         Node alloc;
         alloc.kind = Node::Call;
-        alloc.text = "malloc";
+        const int al = align_of(ty);
+        // operator new[] (Round 42; its default is malloc); its non-throwing form for new (std::nothrow) T[n] (Round 44).
+        alloc.text = global_alloc(al > 16 ? 5 : nothrow ? 9 : 1);
         alloc.kids.push_back(std::move(bytes));
+        if (nothrow && al <= 16) alloc.kids.push_back(int_node(0));
+        if (al > 16) {
+            Node align;
+            align.kind = Node::IntLit;
+            align.number = static_cast<uint64_t>(al);
+            align.type.base = 1;
+            alloc.kids.push_back(std::move(align));
+        }
         Node cast;
         cast.kind = Node::Unary;
         cast.type = ty;
@@ -1288,8 +1513,10 @@ bool Parser::parse_new(Node* out) {
         return true;
     }
     std::vector<Node> args;
+    bool empty_parens = false;  // new T(): value-initialization ([expr.new] 18.2, [dcl.init] 8)
     if (accept(TLParen)) {
         if (!parse_call_args(&args)) return false;
+        empty_parens = args.empty();
     } else if (is(TLBrace) && !has_place) {
         // new T{a, b} ([expr.new], [dcl.init.list]): a class with a constructor takes the list as constructor
         // arguments; an aggregate gets its members in order, and the members after the last one given are zero; a
@@ -1305,6 +1532,7 @@ bool Parser::parse_new(Node* out) {
         if (!expect(TRBrace, "'}'")) return false;
         const bool cls = ty.base == 3 && ty.pointers == 0 && ty.struct_id >= 0;
         if (cls && class_needs_ctor(structs[static_cast<size_t>(ty.struct_id)])) {
+            empty_parens = items.empty();  // new C{}: value-initialization too ([dcl.init.list] 3.5)
             args = std::move(items);
         } else {
             Node cast;
@@ -1410,7 +1638,51 @@ bool Parser::parse_new(Node* out) {
     cast.kind = Node::Unary;
     cast.type = ty;
     cast.type.pointers += 1;
-    cast.kids.push_back(has_place ? std::move(place) : malloc_of(ty));
+    if (raw_place) {
+        cast.kids.push_back(std::move(place));
+    } else if (have_class_alloc) {
+        cast.kids.push_back(std::move(class_alloc));
+    } else if (nothrow) {
+        Node alloc;
+        alloc.kind = Node::Call;
+        alloc.text = global_alloc(8);
+        alloc.kids.push_back(int_node(size_of(ty)));
+        alloc.kids.push_back(int_node(0));
+        cast.kids.push_back(std::move(alloc));
+    } else {
+        cast.kids.push_back(malloc_of(ty));
+    }
+    // new (std::nothrow) T: a null result is the value of the expression, and nothing is constructed ([expr.new] 20).
+    // The pointer is kept first, and the initialization below is made only when it is not null.
+    std::string nothrow_held;
+    if (nothrow && cur_locals != nullptr) {
+        Type held_type = cast.type;
+        nothrow_held = hold_new_pointer(std::move(cast));
+        cast = node_name(nothrow_held);
+        cast.type = held_type;  // hold_new_pointer below takes the hidden pointer's type from here
+    }
+    if (!ctor && empty_parens && !obj && cur_locals != nullptr) {
+        // new (p) float() and new int(): a number or pointer value-initialized is zero (Round 41: nothing was stored, so
+        // std::variant<float, ...>'s default constructor, `new (store) T()`, left the float as whatever the storage held;
+        // found by the coordinator's runner on a stack filled with a pattern, tests/test_round25.cpp "variant").
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        args.push_back(std::move(zero));
+    }
+    if (!ctor && empty_parens && obj && cur_locals != nullptr) {
+        // new C() of a class without constructors: value-initialization zeroes the object ([expr.new] 18.2, [dcl.init]
+        // 8.2; Round 43, the gap left in Round 41). A zeroed hidden object of C is copied into the new storage.
+        Local zero;
+        zero.name = "__nz" + std::to_string(tmp_count++);
+        zero.type = ty;
+        place_local(cur_locals, zero);
+        Node list;
+        list.kind = Node::Block;
+        list.text = "init";
+        stmt_pre.push_back(init_stmt(zero.name, std::move(list)));
+        args.push_back(node_name(zero.name));
+    }
     if (!ctor && !args.empty()) {
         // new (p) int(v): the value is stored in a statement before this one, and the pointer is the result.
         const std::string held = hold_new_pointer(std::move(cast));
@@ -1423,10 +1695,20 @@ bool Parser::parse_new(Node* out) {
         store.op = TAssign;
         store.kids.push_back(std::move(target));
         store.kids.push_back(std::move(args[0]));
+        if (obj) store.number = 1;  // a class without constructors: its bytes
         Node store_stmt;
         store_stmt.kind = Node::ExprStmt;
         store_stmt.kids.push_back(std::move(store));
-        stmt_pre.push_back(std::move(store_stmt));
+        if (!nothrow_held.empty()) {
+            // Stored only when the non-throwing allocation gave storage.
+            Node guard;
+            guard.kind = Node::If;
+            guard.kids.push_back(node_name(held));
+            guard.kids.push_back(std::move(store_stmt));
+            stmt_pre.push_back(std::move(guard));
+        } else {
+            stmt_pre.push_back(std::move(store_stmt));
+        }
         *out = node_name(held);
         return true;
     }
@@ -1448,6 +1730,13 @@ bool Parser::parse_new(Node* out) {
             st.kids.push_back(std::move(make));
             make = std::move(st);
         }
+        if (!nothrow_held.empty()) {
+            Node guard;
+            guard.kind = Node::If;
+            guard.kids.push_back(node_name(held));
+            guard.kids.push_back(std::move(make));
+            make = std::move(guard);
+        }
         stmt_pre.push_back(std::move(make));
         *out = node_name(held);
         return true;
@@ -1462,6 +1751,25 @@ bool Parser::parse_new(Node* out) {
     }
     const Method m_copy = *found_m;  // adjust_args can move the class's methods (constructor template instances)
     const Method* m = &m_copy;
+    if (empty_parens && args.empty() && m->implicit && !m->implicit_copy && cur_locals != nullptr) {
+        // new C() (or new C{}) of a class whose default constructor is not user-provided (implicit, or defaulted on its
+        // first declaration): value-initialization zero-initializes the object and then runs that constructor
+        // ([dcl.init] 8.2, [expr.new] 18.2; Round 44, a gap left in Round 43: a class with a std::string member kept the
+        // storage's old bytes in its other members). The storage is zeroed byte by byte before the call.
+        const Type ptr_type = cast.type;
+        const std::string held = hold_new_pointer(std::move(cast));
+        Node zero = zero_bytes_loop(node_name(held), size_of(ty));
+        if (!nothrow_held.empty()) {
+            Node guard;
+            guard.kind = Node::If;
+            guard.kids.push_back(node_name(held));
+            guard.kids.push_back(std::move(zero));
+            zero = std::move(guard);
+        }
+        stmt_pre.push_back(std::move(zero));
+        cast = node_name(held);
+        cast.type = ptr_type;
+    }
     if (!pad_defaults(m->defaults, m->params.size(), &args)) return false;
     if (!adjust_args(m->params, &args)) return false;
     Node call;
@@ -1471,6 +1779,18 @@ bool Parser::parse_new(Node* out) {
     call.type = m->ret;
     call.kids.push_back(std::move(cast));
     for (Node& arg : args) call.kids.push_back(std::move(arg));
+    if (!nothrow_held.empty()) {
+        // held ? C::C(held, args) : held
+        Type tp = ty;
+        tp.pointers += 1;
+        Node pick;
+        pick.kind = Node::Ternary;
+        pick.kids.push_back(node_name(nothrow_held));
+        pick.kids.push_back(cast_node(tp, std::move(call)));
+        pick.kids.push_back(cast_node(tp, node_name(nothrow_held)));
+        *out = std::move(pick);
+        return true;
+    }
     *out = std::move(call);
     return true;
 }
@@ -1478,6 +1798,8 @@ bool Parser::parse_new(Node* out) {
 // delete p; the destructor, then free. A virtual destructor is reached through the table slot of
 // the scalar deleting destructor, which frees the memory itself. A null pointer does nothing.
 bool Parser::parse_delete(Node* out) {
+    const bool global_only = global_scope_new_;  // ::delete: the class's own operator delete is not looked up
+    global_scope_new_ = false;
     next();
     bool vec = false;
     if (is(TLBrack) && at + 1 < tokens.size() && tokens[at + 1].kind == TRBrack) {
@@ -1501,7 +1823,7 @@ bool Parser::parse_delete(Node* out) {
         // delete[] p for objects with destructors: __vdel_C runs them (last to first) and frees.
         Node call;
         call.kind = Node::Call;
-        call.text = "__vdel_" + structs[static_cast<size_t>(ot.struct_id)].name;
+        call.text = vector_helper_name("__vdel_", ot.struct_id);
         call.kids.push_back(std::move(target));
         out->kind = Node::ExprStmt;
         out->kids.push_back(std::move(call));
@@ -1522,6 +1844,7 @@ bool Parser::parse_delete(Node* out) {
         FuncType ft;
         ft.ret.base = 0;
         ft.ret.pointers = 1;
+        ft.member = true;
         Type self_ptr;
         self_ptr.base = 3;
         self_ptr.struct_id = vsid;
@@ -1581,8 +1904,36 @@ bool Parser::parse_delete(Node* out) {
         }
         Node release;
         release.kind = Node::Call;
-        release.text = "free";
+        Type pointee = ot;
+        pointee.pointers -= 1;
+        const int al = align_of(pointee);
+        release.text = global_alloc((vec ? 3 : 2) + (al > 16 ? 4 : 0));  // operator delete / delete[] (Round 42)
+        // The class's own operator delete when it has one ([expr.delete] 10, [class.free] 3; Round 43).
+        bool own_delete = false;
+        if (!global_only && ot.base == 3 && ot.struct_id >= 0) {
+            Node own;
+            if (!class_delete_call(ot.struct_id, vec, target, &own, &own_delete)) return false;
+            if (own_delete) {
+                Node stmt;
+                stmt.kind = Node::ExprStmt;
+                stmt.kids.push_back(std::move(own));
+                then_block.kids.push_back(std::move(stmt));
+            }
+        }
+        if (own_delete) {
+            out->kind = Node::If;
+            out->kids.push_back(std::move(target));
+            out->kids.push_back(std::move(then_block));
+            return true;
+        }
         release.kids.push_back(target);
+        if (al > 16) {
+            Node align;
+            align.kind = Node::IntLit;
+            align.number = static_cast<uint64_t>(al);
+            align.type.base = 1;
+            release.kids.push_back(std::move(align));
+        }
         Node stmt;
         stmt.kind = Node::ExprStmt;
         stmt.kids.push_back(std::move(release));
@@ -1633,7 +1984,39 @@ bool Parser::assign_address(Node* inner) {
     return true;
 }
 
+namespace {
+// Binds one type name in the parser's table of type names until the end of the scope, then puts back what was there
+// (Round 42: `C::type(x)`, a member typedef of a class used as a functional cast, is read as `type(x)` with this name
+// bound to the member's type).
+struct TypedefBind {
+    std::map<std::string, Type>* table = nullptr;
+    std::string name;
+    bool had = false;
+    Type old{};
+    void bind(std::map<std::string, Type>* t, const std::string& n, const Type& ty) {
+        table = t;
+        name = n;
+        const auto it = t->find(n);
+        had = it != t->end();
+        if (had) old = it->second;
+        (*t)[n] = ty;
+    }
+    ~TypedefBind() {
+        if (table == nullptr) return;
+        if (had) (*table)[name] = old;
+        else table->erase(name);
+    }
+};
+}  // namespace
+
 bool Parser::parse_unary(Node* out) {
+    if (is(TColonColon) && at + 1 < tokens.size() && tokens[at + 1].kind == TIdent && tokens[at + 1].text == "new") {
+        // ::new T ([expr.new] 12; Round 43): only the global allocation functions.
+        next();
+        global_scope_new_ = true;
+        if (!parse_new(out)) return false;
+        return parse_postfix(out);
+    }
     if (is(TIdent) && cur().text == "new") {
         if (!parse_new(out)) return false;
         return parse_postfix(out);
@@ -1745,6 +2128,13 @@ bool Parser::parse_unary(Node* out) {
                         if (global.name == inner.text) bytes = size_of(global.type);
                     }
                 }
+            } else if (inner.kind == Node::Field && cur_class >= 0 &&
+                       structs[static_cast<size_t>(cur_class)].ref_arrays.count(inner.text) != 0) {
+                // sizeof of an array a lambda captured by reference: the array's size ([expr.prim.lambda.capture] 11:
+                // the name still means the captured entity; Round 45, shared/CrashContext.hpp's `Out o(b, sizeof(b))`
+                // in tests/test_crash_context.cpp gave 8, the size of the closure's pointer, and cut every line to 7
+                // characters).
+                bytes = size_of(structs[static_cast<size_t>(cur_class)].ref_arrays.at(inner.text));
             } else if (inner.kind == Node::StringLit) {
                 bytes = static_cast<int>(inner.text.size()) + 1;
             } else if (inner.kind == Node::IntLit) {
@@ -2000,6 +2390,7 @@ bool Parser::parse_unary(Node* out) {
                 return parse_postfix(out);
             }
         }
+        TypedefBind tdef_bind;  // C::type(x): the member type bound to its plain name (Round 42)
         int scope_sid = -1;
         if (is(TLt) && class_templates.count(name) > 0 && !local_visible(name) && !(!tokens[at - 1].nsq && member_hides(name, cur().kind))) {
             // Box<int>::member in an expression.
@@ -2049,11 +2440,13 @@ bool Parser::parse_unary(Node* out) {
                 ns = ns.substr(0, cut);
             }
         }
+        std::string bare_call_name;  // set when a bare call found a function of its own (pick_with_using; Round 47)
         if (name.find("::") == std::string::npos && is(TLParen) && !member_call && !local_visible(name) &&
             !using_namespaces.empty()) {
             // A bare call that names no function of its own: look in the namespaces of `using namespace`.
             bool own = false;
             if (first_func(name) != nullptr) own = true;
+            if (own && !from_global) bare_call_name = name;  // the using-directives' functions compete after the arguments
             if (!own) {
                 // `using namespace detail;` inside namespace okay names okay::detail ([namespace.udir] 2): the
                 // namespace is looked for from the namespace being read outward.
@@ -2125,6 +2518,11 @@ bool Parser::parse_unary(Node* out) {
                     for (const OvFn& o : ovl[name])
                         if (o.required <= n && (o.params.size() >= n || o.vararg)) plain_takes = true;
                     use_template = !plain_takes && func_template_takes(suffix, n);
+                    // Both take that many arguments (Round 44): the arguments decide, see call_plain_or_template.
+                    if (plain_takes && func_template_takes(suffix, n)) {
+                        if (!call_plain_or_template(name, suffix, out)) return false;
+                        return parse_postfix(out);
+                    }
                 }
             }
             if (use_template) {
@@ -2256,6 +2654,20 @@ bool Parser::parse_unary(Node* out) {
                 if (m.name == member) member_fn = true;
             int tmpl_owner = -1;
             if (find_member_tmpl(scope_sid, member, &tmpl_owner) != nullptr) member_fn = true;
+            if (!member_fn && is(TLParen) && cur_locals != nullptr && member.find("::") == std::string::npos &&
+                !local_visible(member) && first_func(member) == nullptr) {
+                // `file_time_type::duration(t)` and `Plain::dd(4)`: a member typedef of the named class followed by '(' is
+                // a functional cast or a temporary of that type ([class.qual] 2, [expr.type.conv] 1). Before Round 42,
+                // "no member function duration". The type is bound to its plain name while the rest is read, and the
+                // plain T(x) and C(args) paths below make the value.
+                const auto td = structs[static_cast<size_t>(scope_sid)].tdefs.find(member);
+                if (td != structs[static_cast<size_t>(scope_sid)].tdefs.end()) {
+                    tdef_bind.bind(&typedefs, member, td->second);
+                    name = member;
+                    colons = std::string::npos;
+                    scope_sid = -1;
+                }
+            }
             if (!member_fn && member.find("::") == std::string::npos && find_struct(member) >= 0 &&
                 typedefs.count(member) == 0) {
                 name = member;
@@ -2546,7 +2958,13 @@ bool Parser::parse_unary(Node* out) {
             const bool qualified = at > 0 && tokens[at - 1].text == name && qualified_ns_type_at(at - 1, &qtd);
             const auto btd_it = typedefs.find(name);
             const Type* btd = qualified ? &qtd : (btd_it != typedefs.end() ? &btd_it->second : nullptr);
-            if (btd != nullptr) {
+            // A class nested in the class being read wins over a type name of another scope ([basic.lookup.unqual] 8;
+            // Round 43: `Bone{3}` in Character's member function was another namespace's `enum Bone`).
+            const int nested_b = qualified ? -1 : nested_class_in_scope(name);
+            if (nested_b >= 0) {
+                bsid = nested_b;
+                btd = nullptr;
+            } else if (btd != nullptr) {
                 if (btd->base == 3 && btd->pointers == 0 && btd->struct_id >= 0)
                     bsid = btd->struct_id;
             } else if (class_name_text(name) || find_struct(name) >= 0) {
@@ -2585,7 +3003,10 @@ bool Parser::parse_unary(Node* out) {
             const bool qualified = at > 0 && tokens[at - 1].text == name && qualified_ns_type_at(at - 1, &qtd);
             const auto td_it = typedefs.find(name);
             const Type* td = qualified ? &qtd : (td_it != typedefs.end() ? &td_it->second : nullptr);
-            if (td != nullptr) {
+            const int nested_c = qualified ? -1 : nested_class_in_scope(name);  // as for C{args} above
+            if (nested_c >= 0) {
+                csid = nested_c;
+            } else if (td != nullptr) {
                 if (td->base == 3 && td->pointers == 0 && td->struct_id >= 0)
                     csid = td->struct_id;
             } else if (class_name_text(name) || find_struct(name) >= 0) {
@@ -2634,6 +3055,19 @@ bool Parser::parse_unary(Node* out) {
         }
         const bool plain_beats_template = is(TLParen) && func_templates.count(name) > 0 && ovl.count(name) > 0 &&
                                           !func_template_takes(name, call_arg_count_at(at));  // see std::remove above
+        if (is(TLParen) && func_templates.count(name) > 0 && ovl.count(name) > 0 && !qualified_fn &&
+            (!local_visible(name)) && func_template_takes(name, call_arg_count_at(at))) {
+            // A function template and an ordinary function of one name that both take this many arguments (Round 44):
+            // the arguments decide (call_plain_or_template).
+            const size_t n = call_arg_count_at(at);
+            bool plain_takes = false;
+            for (const OvFn& o : ovl[name])
+                if (o.required <= n && (o.params.size() >= n || o.vararg)) plain_takes = true;
+            if (plain_takes) {
+                if (!call_plain_or_template(name, name, out)) return false;
+                return parse_postfix(out);
+            }
+        }
         // std::sort(...) where a local or parameter is named sort (SaveFramework.cpp:682, Round 38): the qualified name is
         // the namespace's function template, never the local ([basic.lookup.qual]).
         if (func_templates.count(name) > 0 && (is(TLt) || is(TLParen)) && (!local_visible(name) || qualified_fn) &&
@@ -2656,6 +3090,7 @@ bool Parser::parse_unary(Node* out) {
                 FuncType ft;
                 ft.ret = known->ret;
                 ft.params = known->params;
+                ft.member = known->member;
                 for (size_t i = 0; i < ft.params.size() && i < known->param_ref.size(); ++i)
                     if (known->param_ref[i]) {
                         ft.params[i].pointers -= 1;
@@ -2745,7 +3180,11 @@ bool Parser::parse_unary(Node* out) {
                 return false;
             }
             if (!convert_class(&inner, ty)) return false;
-            if (inner.kind == Node::IntLit && ty.pointers == 0 && ty.base == 1 && !ty.is_bool) {
+            // An integer literal is folded here; a floating one (base 5 or 6, its number holds the bits of the float or
+            // double) is converted by the cast below ([conv.fpint] 1). Round 42: before, `myint(2.75)` with
+            // `typedef int myint;` folded the double's bits as an integer and gave 0, and `myint(-7.5f)` -1058013184.
+            if (inner.kind == Node::IntLit && inner.type.base == 1 && inner.type.pointers == 0 && ty.pointers == 0 &&
+                ty.base == 1 && !ty.is_bool) {
                 inner.number = const_norm(inner.number, ty);
                 inner.type = Type{};
                 inner.type.base = 1;
@@ -2774,8 +3213,24 @@ bool Parser::parse_unary(Node* out) {
                     name = picked;
                     out->text = picked;
                 }
+                // A function of a namespace named by `using namespace` that is a better match than the file's own
+                // (Round 47, [namespace.udir] 2, [over.ics.rank] 3.2.6).
+                const std::string via_using = member_call ? std::string() : pick_with_using(bare_call_name, out->kids);
+                if (!via_using.empty()) {
+                    name = via_using;
+                    out->text = via_using;
+                }
             }
             if (!pad_func_defaults(name, &out->kids)) return false;
+            if (!local_visible(name) && bound_params_ == 0 && cur_class < 0 && open_structs.empty() && !declared_callee(name)) {
+                // A call must name a function declared before it ([basic.lookup.unqual] 1, [expr.call] 1; C's implicit
+                // declaration is not C++). Round 45: before, a function declared further down was called as if it had
+                // been declared with the call's argument types, and a reference parameter got the object's bytes. Not
+                // checked inside a class (cur_class, open_structs): a member's body and default arguments are read in the complete
+                // class ([class.mem] 7), where a member declared further down is found when the code is made.
+                error = "call of " + name + ", which is not declared before this point";
+                return false;
+            }
             for (const FuncDecl& known : funcs) {
                 if (known.name != name) continue;
                 std::vector<Type> source = known.params;
@@ -3681,6 +4136,23 @@ bool Parser::parse_expr(int min_prec, Node* out) {
                 *out = std::move(chosen);
                 continue;
             }
+            {
+                // Two arithmetic operands of different types are converted to their common type ([expr.cond] 7.2, the
+                // usual arithmetic conversions; Round 43). Before, the result had the type of the operand after the ? and the
+                // other was left as it was: `time = ec ? 0 : (std::int64_t)t.count();` (tests/test_file_stamp.cpp's
+                // OldAudio) kept only the low 32 bits of the count, sign-extended.
+                Type ta, tb, common;
+                if (static_type(mid, &ta) && static_type(els, &tb) && ternary_common(ta, tb, &common)) {
+                    ta.is_ref = false;
+                    tb.is_ref = false;
+                    const auto differs = [&](const Type& t) {
+                        return t.base != common.base || t.wide != common.wide || t.is_unsigned != common.is_unsigned ||
+                               t.is_bool;
+                    };
+                    if (differs(ta)) mid = cast_node(common, std::move(mid));
+                    if (differs(tb)) els = cast_node(common, std::move(els));
+                }
+            }
             tern.kids.push_back(std::move(mid));
             tern.kids.push_back(std::move(els));
             *out = std::move(tern);
@@ -3798,6 +4270,29 @@ bool Parser::parse_expr(int min_prec, Node* out) {
         const bool compound = is_compound_op(op);
         bin.kind = op == TAssign || compound ? Node::Assign : Node::Binary;
         bin.op = op;
+        if (bin.kind == Node::Assign && cur_locals != nullptr && has_effects(*out) && has_effects(right)) {
+            // E1 = E2 and E1 op= E2: the right operand is sequenced before the left one ([expr.ass] 1, C++17). The code
+            // generator works out the left operand's address first, so a right operand that changes something the left
+            // one reads goes into a hidden local before it: (__sq = E2, E1 op= __sq). Round 41: `m[Rng(rs) % n] ^=
+            // uint8_t(1u << (Rng(rs) % 8))` (tests/test_brotli.cpp) drew the two numbers in the other order than g++.
+            Type lt;
+            Type rt;
+            const auto scalar = [](const Type& t) { return t.base != 3 && t.base != 0 && !t.is_array() && t.func_id < 0; };
+            if (static_type(*out, &lt) && static_type(right, &rt) && (scalar(lt) || lt.pointers > 0) &&
+                (scalar(rt) || rt.pointers > 0) && !rt.is_array() && lt.memptr < 0 && rt.memptr < 0) {
+                rt.bits = -1;
+                const std::string held = held_local("__sq", rt, cur_locals);
+                bin.kids.push_back(std::move(*out));
+                bin.kids.push_back(node_name(held));
+                Node both;
+                both.kind = Node::Binary;
+                both.op = TComma;
+                both.kids.push_back(init_assign(held, std::move(right)));
+                both.kids.push_back(std::move(bin));
+                *out = std::move(both);
+                continue;
+            }
+        }
         bin.kids.push_back(std::move(*out));
         bin.kids.push_back(std::move(right));
         if (bin.kind == Node::Binary && bin.kids[0].kind == Node::IntLit && bin.kids[1].kind == Node::IntLit &&

@@ -19,9 +19,12 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     MemberModerationUI.cpp   # kick / ban / unban / admin role for servers and group chats (moved out of main.cpp)
     GroupConversation.cpp    # the open group conversation (moved out of main.cpp)
     Multiplayer.cpp       # joining, inviting, presence, server browser, parties, the Multiplayer page (moved out of main.cpp)
-    VersionsManager.cpp   # the Versions page: installed editors, install / remove / prune, Latest / LTS (no UI; tested by launcher_versions)
+    VersionsManager.cpp   # the Versions page: the version list, the download plan, Latest / LTS, "Open with" (no UI; tested by launcher_versions)
+    VersionsInstall.cpp   # ...installing (through OkayInstaller's core), keeping, removing and pruning editor versions (no UI; tested by launcher_versions)
     VersionsNet.cpp       # the cancellable download behind it (NativeFetch: WinHTTP / our own client)
     VersionsUI.cpp        # the page itself
+    InstallVerify.cpp     # "Verify files": check every installed file against the release's list, repair the bad ones (no UI; tested by install_verify)
+    VerifyFilesJob.cpp    # ...run on a worker thread with the real download and the release zip
     CommandLine.cpp       # the Command line page's rules: words, Tab completion, history, running okay (no ImGui; tested by launcher_cli)
     CommandLineUI.cpp     # the Command line page and the "Open command line" action
     Terminal.cpp          # the Command line page's terminal emulator: screen, scrollback, VT parser, selection, keys (no ImGui; tested by launcher_terminal)
@@ -29,6 +32,13 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/CommandInput.cpp   # okay's typed-line rules: words, Tab completion, history, output lines (shared with the editor's panel)
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp        # okay's one place that starts a program (no shell)
     ${CMAKE_SOURCE_DIR}/shared/BrowserHost.cpp                        # the Browser page's fetches and images (shared with browser/)
+    ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp                        # the game library, play history and playtime (shared with OkayConsole)
+    ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp                      # the download queue: Marketplace downloads, pause, resume (shared with OkayConsole)
+    ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp                           # which messages were read, chat_seen_<account>.cfg (shared with OkayConsole)
+    ${CMAKE_SOURCE_DIR}/shared/ChatEmoji.cpp                          # the emoji drawings and the reaction palette (shared with the Engine C interface)
+    ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp                        # one copy of each program and the hand-off with OkayConsole
+    ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp                           # the lock both programs write their shared files under
+    ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp                           # cover places, the crop, the no-cover art, NameColor (shared with OkayConsole)
     ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp                         # file picker (chat attachments): system dialogs or the built-in browser
     ${CMAKE_SOURCE_DIR}/shared/FileDialogUI.cpp
     ${CMAKE_SOURCE_DIR}/engine/src/Net/ServerQuery.cpp                # server browser queries (+ LAN scan)
@@ -44,6 +54,12 @@ list(APPEND OKAY_LAUNCHER_SOURCES
     ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp
     ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)
 add_executable(okayspace-launcher ${OKAY_LAUNCHER_SOURCES})
+# OkayInstaller's core (installer/core): Verify files and the Versions page install, repair and recover through its journal
+# (docs/engine/okayinstaller_plan.md, follow-ups 2 and 3).
+if(NOT TARGET okayinstall_core)
+    message(FATAL_ERROR "okayspace-launcher needs OkayInstaller's core (installer/core): configure with -DOKAY_BUILD_INSTALLER=ON")
+endif()
+target_link_libraries(okayspace-launcher PRIVATE okayinstall_core)
 okay_win_version(okayspace-launcher "OkaySpace Launcher" "OkaySpace.exe")
 target_compile_definitions(okayspace-launcher PRIVATE ${OKAY_VERSION_DEFINE} ${OKAY_MAIN_DEFINE})
 target_compile_features(okayspace-launcher PRIVATE cxx_std_17)
@@ -66,13 +82,13 @@ target_link_libraries(okayspace-launcher PRIVATE okay::platform)
 if(TARGET okay_engine)
     target_link_libraries(okayspace-launcher PRIVATE okay_engine)
 endif()
-# shared/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto (our own Ed25519 and SHA-512; libsodium is used for
+# engine/include/okay/AntiCheat/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto (our own Ed25519 and SHA-512; libsodium is used for
 # Ed25519 instead where the build has it). Link the crypto library by itself so the launcher does not depend on the
 # engine for it. (okay_crypto is always defined: engine/ is always added.)
 if(TARGET okay_crypto)
     target_link_libraries(okayspace-launcher PRIVATE okay_crypto)
 else()
-    message(FATAL_ERROR "okayspace-launcher needs okay_crypto (engine/CMakeLists.txt) for shared/AntiCheatCrypto.hpp")
+    message(FATAL_ERROR "okayspace-launcher needs okay_crypto (engine/CMakeLists.txt) for engine/include/okay/AntiCheat/AntiCheatCrypto.hpp")
 endif()
 # The Windows system-tray icon (Shell_NotifyIcon) lives in shell32.
 if(WIN32)

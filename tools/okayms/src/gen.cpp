@@ -218,6 +218,13 @@ bool Gen::gen_addr(const Node& node) {
         if (!gen_expr(node)) return false;
         return gen_addr(node.kids[0]);
     }
+    if (node.kind == Node::Binary && node.op == TComma && node.kids.size() == 2) {
+        // (a, b) as an lvalue ([expr.comma] 1: the result is the right operand, an lvalue when it is one; Round 44,
+        // tests/test_browser_script.cpp's `const std::string t = (f(), g(), lines.back().text);`, before "not an
+        // address: a binary operator"): the left operand for its effects, then the right one's address.
+        if (!gen_expr(node.kids[0])) return false;
+        return gen_addr(node.kids[1]);
+    }
     // What the operand was, for the message (Round 30): the survey's "not an address" lines then say where to look.
     std::string what;
     switch (node.kind) {
@@ -356,6 +363,16 @@ bool Gen::bytes_copyable(int sid) const {
 }
 
 bool Gen::store_init(const Type& type, int offset, const Node& node) {
+    if (node.kind == Node::Block && node.text == "init" && type.array_len < 0 && !(type.base == 3 && type.pointers == 0) &&
+        node.kids.size() <= 1) {
+        // A scalar from braces ([dcl.init.list] 3.10 and 3.11): `T v{};` is value-initialized, zero ([dcl.init] 8), and
+        // `T v{x};` is x. Round 41: `int v{};` (RandomExtras.hpp's ShuffleBag::Draw) gave "initializer does not match".
+        if (node.kids.size() == 1) return store_init(type, offset, node.kids[0]);
+        Node zero;
+        zero.kind = Node::IntLit;
+        zero.type.base = 1;
+        return store_init(type, offset, zero);
+    }
     if (node.kind == Node::Block && node.text == "init") {
         // A scalar item where a member or element is itself an aggregate: the braces were left out (elided).
         bool elided = false;
@@ -586,6 +603,22 @@ bool Gen::gen_stmt(const Node& node) {
         }
         if (!node.kids.empty() && !gen_expr(node.kids[0])) return false;
         if (current != nullptr && !node.kids.empty()) convert(last_type, current->ret);
+        if (current != nullptr && current->sret_small) {
+            // A member function's small class (Round 41): its bytes, in rax, go to the hidden pointer, which is returned.
+            // mov rcx, [rbp+sret]; mov [rcx], al/ax/eax/rax; mov rax, rcx.
+            const int bytes = size_of(current->ret);
+            b(0x48);
+            b(0x8B);
+            b(0x8D);
+            disp(current->sret_off);
+            if (bytes == 2) b(0x66);
+            else if (bytes == 8) b(0x48);
+            b(bytes == 1 ? 0x88 : 0x89);
+            b(0x01);
+            b(0x48);
+            b(0x89);
+            b(0xC8);
+        }
         epilogue();
         return true;
     }

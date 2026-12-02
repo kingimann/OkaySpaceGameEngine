@@ -97,6 +97,10 @@ inline const std::vector<VsRecipe>& VsRecipes() {
          "Name the thing to run from Player.", "", 1, 0, "",
          Note("Runs away from the object named Player.") +
          "node 1 QbRunAwayFrom\npos 1 40 40\ndefault 1 0 Player\ndefault 1 1 3\n"},
+        {"Restart when falling", "The scene starts again when the object falls too low. Example: fall off the edge and try again.",
+         "", "", 1, 0, "",
+         Note("When this falls below -10, the scene starts again. Change the height in the Rule.") +
+         recipe::Rule("update", "", "below", "-10", {"restart", ""})},
         {"Bobbing coin", "The object bobs up and down. Example: a coin that bobs above the ground.",
          "", "", 1, 0, "",
          Note("Bobs up and down. Change the height or the speed on the block.") +

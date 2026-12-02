@@ -101,6 +101,7 @@ of nesting, 32 properties, 4 textures, 1024 CPU registers (floats) and 1024 cons
 | Direct3D 11 | `PSMain` compiled again with `#define OKAY_SURFACE` and the generated HLSL; properties and time in `cbuffer OkayCustom : register(b4)`, pictures on t9-t12. | **Unverified**: written and syntax-checked with the MinGW Direct3D headers on Linux only; never compiled by `D3DCompile` or run on Windows |
 | Direct3D 12 | Not done: a Custom object draws as Standard. | Not done |
 | Xbox (UWP) | No run-time HLSL compiler there: a Custom object draws magenta and logs why. | Not done |
+| Metal (iOS) | `Compiled::msl`: the same tree as MSL (Metal Shading Language); the surface function takes its resources as trailing parameters (`constant float4* okp`, `texture2d<float> okt_name`, `sampler uSamp`), `discard` is `discard_fragment()`. Unlit surfaces reach the Metal RHI backend through `ShaderFromSurface` (`docs/platform/ios.md`). | **Unverified**: golden text and our structural check on Linux (`okayshader_msl`); never compiled by Apple's compiler (no Mac) |
 
 The generated code is GLSL 1.20 (the version the OpenGL renderer's shaders use; it is also valid GLSL
 ES 3.00 / 3.30 with `texture2D` defined to `texture`) and HLSL Shader Model 4. Every user name is

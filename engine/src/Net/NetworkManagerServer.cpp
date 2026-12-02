@@ -3,9 +3,10 @@
 // The class is declared in okay/Net/NetworkManager.hpp; file-local helpers shared by the parts are in
 // NetworkManagerInternal.hpp.
 #include "okay/Net/NetworkManager.hpp"
+#include "okay/AntiCheat/BanMatch.hpp"
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
-#include "AntiCheatCrypto.hpp"   // shared/: ed25519 for the host identity (#269)
+#include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
 #include "OfficialGame.hpp"      // shared/: SafeRelPath / ResolveInside for network prefab paths
 #include "okay/Components/NetworkPlayerSpawner.hpp"
 #include <cstdio>
@@ -40,6 +41,18 @@
 
 namespace okay {
 
+namespace {
+// The server password, compared in time that doesn't depend on where the first wrong character is (a guesser can't
+// learn the password a character at a time from how fast the refusal comes back). The length is not hidden.
+bool SamePassword(const std::string& a, const std::string& b) {
+    unsigned char diff = a.size() == b.size() ? 0 : 1;
+    const std::size_t n = std::max(a.size(), b.size());
+    for (std::size_t i = 0; i < n; ++i)
+        diff |= (unsigned char)((i < a.size() ? (unsigned char)a[i] : 0) ^ (i < b.size() ? (unsigned char)b[i] : 0));
+    return diff == 0;
+}
+} // namespace
+
 void NetworkManager::ServerTick(float dt) {
     if (!m_protectionsLogged) {   // on the first tick: the scene's AntiCheatConfig has applied by then
         m_protectionsLogged = true;
@@ -54,7 +67,7 @@ void NetworkManager::ServerTick(float dt) {
     m_serverTime += dt;
     m_acClockMs += static_cast<double>(dt) * 1000.0;
     ++m_tickCount;
-    if (anticheat.settings.enabled) anticheat.Tick(dt);
+    if (anticheat.settings.enabled) { anticheat.Tick(dt); BanFileWatch(dt); }
     // The detection engine's kick / ban request for a player: acted on here too, once a tick. Before, only some
     // message paths (inputs, RPCs, hit claims, SyncVars) noticed it, so a player who only sent positions (State
     // packets) could reach the kick rung and stay in the game.
@@ -63,6 +76,7 @@ void NetworkManager::ServerTick(float dt) {
         for (const auto& [ep, c] : m_clients) if (anticheat.detector.KickRequested(c.id)) due.push_back(c.id);
         for (std::uint32_t id : due) AntiCheatAfterRefusal(id);
     }
+    if (anticheat.settings.enabled) AcEnforceTick();   // OkayAntiCheat: carry out the enforcement decisions made since the last tick
     // Rate limit: true if this client may send another custom message this second.
     auto rateOk = [this](Client& c, std::size_t bytes) {
         if (maxMessagesPerSecond > 0 && ++c.msgCount > maxMessagesPerSecond) return false;
@@ -245,10 +259,19 @@ void NetworkManager::ServerTick(float dt) {
             // that is rejoining, the resume token its last Welcome gave it.
             std::uint64_t resumeToken = 0;
             std::string clientLive;   // Live Updates: the client's versions, after the resume token (none from an older client)
+            std::string device;       // bans: the client's device id (sealed joins only)
+            std::uint8_t joinCaps = 0;   // a plaintext join's last byte (kJoinCapCookieAll); 0 from an older client
             if (!existed && p.Ok()) {
                 if (viaPending) p.ReadU8();
                 if (p.Remaining() >= 8) { const std::uint64_t t = ReadU64(p); if (p.Ok()) resumeToken = t; }
                 if (p.Ok() && p.Remaining() >= 4) { const std::string l = p.ReadString(); if (p.Ok()) clientLive = l; }
+                if (!viaPending && p.Ok() && p.Remaining() >= 1) { const std::uint8_t b = p.ReadU8(); if (p.Ok()) joinCaps = b; }
+                // The device id: read only from a sealed join (it was encrypted end to end); one in a plaintext
+                // join is ignored, so a device ban is never decided on something anyone on the path could read.
+                if (viaPending && p.Ok() && p.Remaining() >= 4) {
+                    const std::string d = p.ReadString();
+                    if (p.Ok() && banmatch::ValidDevice(d)) device = d;
+                }
             }
             std::string userId;
             const bool acOn = anticheat.settings.enabled;
@@ -290,7 +313,7 @@ void NetworkManager::ServerTick(float dt) {
                     // The password and ticket must not travel in the clear.
                     why = net::SecureChannel::Available() ? kNeedsEncryption
                                                           : "encryption required, but this server was built without libsodium";
-                else if (!password.empty() && pass != password) why = "wrong password";
+                else if (!password.empty() && !SamePassword(pass, password)) why = "wrong password";
                 else if (!(liveWhy = netlive::RefuseClient(EffectiveLiveVersions(), clientLive)).empty()) why = liveWhy.c_str();
                 else if (acOn && !anticheat.settings.ticketKey.empty()) {
                     // A signed session ticket names the account; it takes the
@@ -332,7 +355,9 @@ void NetworkManager::ServerTick(float dt) {
                 // On the server's ban list (a file an admin can read and edit).
                 if (!why && acOn) {
                     const std::string who = userId.empty() ? addrIdent : "u:" + userId;
-                    if (BannedByList(who, banWhy)) { why = banWhy.c_str(); AcAudit("join_refused", who, "banned"); }
+                    BanQuery q;
+                    q.userId = userId; q.hasV4 = true; q.v4 = from.address; q.device = device;
+                    if (BannedByList(q, banWhy)) { why = banWhy.c_str(); AcAudit("join_refused", who, "banned"); }
                 }
                 if (why) {
                     // A refusal is an attempt; a wrong password counts double
@@ -389,6 +414,7 @@ void NetworkManager::ServerTick(float dt) {
                 c.room = room;
                 c.joinedAt = m_serverTime;
                 c.userId = userId;
+                c.device = device;
                 // A join that got in costs this address nothing (its key
                 // exchange is given back): players behind one address still
                 // all get in, a flood that never finishes doesn't.
@@ -415,6 +441,7 @@ void NetworkManager::ServerTick(float dt) {
             if (isNew && !c.secure.Ready()) {
                 std::random_device rd;
                 c.cookie = ((static_cast<std::uint64_t>(rd()) << 32) ^ rd()) | 1u;
+                c.cookieAll = (joinCaps & kJoinCapCookieAll) != 0;   // it said it cookies every packet: required on all
             }
             c.lastSeen = 0.0f;
             net::Packet w(Welcome);
@@ -446,6 +473,11 @@ void NetworkManager::ServerTick(float dt) {
             SendDatagram(from, w.Data(), w.Size(), /*allowEncrypt=*/c.sealedJoin);
             if (isNew) {
                 OKAY_INFO("net: client ", c.id, " '", c.name, "' joined from ", from.ToString());
+                if (acOn) {   // what an admin bans with (--ban, AddBan): the account, the address, the device id (a salted hash)
+                    std::string ids;
+                    for (const std::string& id : BanIdentsOf(c.id)) ids += (ids.empty() ? "" : "  ") + id;
+                    OKAY_INFO("anti-cheat: client ", c.id, " can be banned by: ", ids);
+                }
                 m_rosterBurst = 3;   // everyone (the newcomer too) hears the new player list now, not in a second
                 // Who holds what, for a player coming back after a host migration (PlayersTick
                 // sends the table to new players; this one is not new to the game).
@@ -480,10 +512,15 @@ void NetworkManager::ServerTick(float dt) {
             auto cl = m_clients.find(from);
             if (cl == m_clients.end()) continue;
             const std::uint8_t count = p.ReadU8();
+            std::vector<std::pair<std::string, std::uint32_t>> got;
             for (std::uint8_t i = 0; i < count && p.Ok(); ++i) {
-                const std::string key = p.ReadString();
+                std::string key = p.ReadString();
                 const std::uint32_t ver = p.ReadU32();
                 if (!p.Ok()) break;
+                got.emplace_back(std::move(key), ver);
+            }
+            if (!CookieOkAll(cl->second, p)) continue;   // a forged receipt would stop a change reaching the player
+            for (const auto& [key, ver] : got) {
                 auto v = cl->second.varOut.find(key);
                 if (v != cl->second.varOut.end() && ver >= v->second.ver) cl->second.varOut.erase(v);
             }
@@ -497,6 +534,7 @@ void NetworkManager::ServerTick(float dt) {
             const std::string tag = p.ReadString();
             if (!p.Ok()) continue;
             Client& c = it->second;
+            if (!CookieOkAll(c, p)) continue;
             if (nonce == c.pingNonce && c.pingNonce != 0) {   // its round trip, for hit claims
                 const float rtt = static_cast<float>((m_acClockMs - c.pingSentMs) / 1000.0);
                 c.rttSamples[c.rttNext] = rtt;
@@ -527,6 +565,21 @@ void NetworkManager::ServerTick(float dt) {
             const std::string pawn = p.ReadString();
             const std::uint8_t n = p.ReadU8();
             if (!p.Ok() || n == 0 || n > 8) continue;
+            // Read every command first: the session cookie follows them, and nothing is
+            // claimed or queued from a packet without it (someone forging the address).
+            struct Cmd { std::uint32_t tick, seq; PlayerInput in; };
+            Cmd cmds[8];
+            std::uint8_t got = 0;
+            for (std::uint8_t i = 0; i < n; ++i) {
+                Cmd& k = cmds[got];
+                k.tick = p.ReadU32(); k.seq = p.ReadU32();
+                k.in.move.x = p.ReadF32(); k.in.move.y = p.ReadF32();
+                k.in.yaw = p.ReadF32(); k.in.pitch = p.ReadF32();
+                k.in.held = p.ReadU32(); k.in.pressed = p.ReadU32();
+                if (!p.Ok()) break;
+                ++got;
+            }
+            if (!CookieOkAll(c, p)) continue;
             if (c.pawn.empty()) {
                 // Its player: one of its own SpawnOwned objects ("sp/<its id>/...").
                 const std::string prefix = "sp/" + std::to_string(c.id) + "/";
@@ -537,14 +590,11 @@ void NetworkManager::ServerTick(float dt) {
             } else if (pawn != c.pawn) {
                 continue;
             }
+            c.lastSeen = 0.0f;   // its own player's inputs: the client is alive (before, a client that sent only inputs timed out after 5 s)
             const float rate = HostTickRate();
-            for (std::uint8_t i = 0; i < n; ++i) {
-                const std::uint32_t tick = p.ReadU32(), seq = p.ReadU32();
-                PlayerInput in;
-                in.move.x = p.ReadF32(); in.move.y = p.ReadF32();
-                in.yaw = p.ReadF32(); in.pitch = p.ReadF32();
-                in.held = p.ReadU32(); in.pressed = p.ReadU32();
-                if (!p.Ok()) break;
+            for (std::uint8_t i = 0; i < got; ++i) {
+                const std::uint32_t tick = cmds[i].tick, seq = cmds[i].seq;
+                PlayerInput in = cmds[i].in;
                 bool seenDrop = false;
                 for (std::uint8_t d = 0; d < c.droppedN; ++d) if (c.droppedSeq[d] == seq) { seenDrop = true; break; }
                 if (seq <= c.lastInputSeq || c.inputs.count(seq) || seenDrop) continue;   // applied, queued, or a dropped newest
@@ -588,7 +638,7 @@ void NetworkManager::ServerTick(float dt) {
             // A client's answer to the host's own ping (loss and round trip measured here too).
             auto it = m_clients.find(from);
             const float stamp = p.ReadF32();
-            if (it == m_clients.end() || !p.Ok()) continue;
+            if (it == m_clients.end() || !p.Ok() || !CookieOkAll(it->second, p)) continue;
             for (auto& m : it->second.linkMarks)
                 if (m.stamp == stamp && !m.answered) {
                     m.answered = true;
@@ -598,13 +648,14 @@ void NetworkManager::ServerTick(float dt) {
         } else if (type == Ready) {
             std::uint8_t r = p.ReadU8();
             auto it = m_clients.find(from);
-            if (it != m_clients.end()) it->second.ready = (r != 0);
+            if (it != m_clients.end() && CookieOkAll(it->second, p)) it->second.ready = (r != 0);
         } else if (type == ReliableMsg) {
             auto it = m_clients.find(from);
             if (it != m_clients.end()) {
                 std::uint32_t seq = p.ReadU32();
                 std::string channel = p.ReadString();
                 std::string data    = p.ReadString();
+                if (!CookieOkAll(it->second, p)) continue;   // not acked or applied: not the player's
                 // Over the rate: not acked either, so the client sends it again later.
                 if (!it->second.relSeen.Seen(seq) && !rateOk(it->second, len)) continue;
                 net::Packet ack(ReliableAck); ack.Write(seq);
@@ -617,17 +668,19 @@ void NetworkManager::ServerTick(float dt) {
             }
         } else if (type == ReliableAck) {
             auto it = m_clients.find(from);
-            if (it != m_clients.end()) it->second.relOut.erase(p.ReadU32());
+            const std::uint32_t seq = p.ReadU32();
+            if (it != m_clients.end() && p.Ok() && CookieOkAll(it->second, p)) it->second.relOut.erase(seq);
         } else if (type == net::kSnapDelta || type == net::kSnapAck) {
             auto it = m_clients.find(from);
-            if (it == m_clients.end() || !rateOk(it->second, len)) continue;
+            if (it == m_clients.end()) continue;
             std::size_t body = len;
-            if (it->second.cookie) {
+            if (it->second.cookie) {   // checked before the rate: a forged one must not spend the player's budget
                 if (len < 8) continue;
                 net::Packet ck(data + len - 8, 8);
                 if (!CookieOk(it->second, ck)) continue;
                 body = len - 8;
             }
+            if (!rateOk(it->second, len)) continue;
             if (type == net::kSnapAck) {
                 std::uint32_t id = 0;
                 if (net::DecodeSnapAck(data, body, id)) NoteSnapAck(it->second.snapOut, id);
@@ -638,16 +691,17 @@ void NetworkManager::ServerTick(float dt) {
             auto it = m_clients.find(from);
             if (it == m_clients.end()) continue;
             if (type == net::kChanRel) OnOrdered(it->second.pipes, from, it->second.id, &it->second, p, len);
-            else if (type == net::kChanRelAck) OnOrderedAck(it->second.pipes, p);
+            else if (type == net::kChanRelAck) OnOrderedAck(it->second.pipes, p, &it->second);
             else OnSequencedFromClient(it->second, p, len);
         } else if (type == DirectMessage) {
             auto it = m_clients.find(from);
-            if (it != m_clients.end() && rateOk(it->second, len)) {
+            if (it != m_clients.end()) {
                 std::uint32_t sender = it->second.id;
                 p.ReadU32();                              // sender-reported id (ignored)
                 std::uint32_t target = p.ReadU32();
                 std::string channel = p.ReadString();
                 std::string data    = p.ReadString();
+                if (!CookieOkAll(it->second, p) || !rateOk(it->second, len)) continue;   // the cookie first: a forged one spends nothing
                 if (!ClientMessageOk(it->second, channel, data)) continue;
                 if (!AntiCheatAllows(sender, channel, data)) continue;   // refused (and maybe kicked)
                 if (target == m_localId) {                // addressed to the host
@@ -714,13 +768,13 @@ void NetworkManager::ServerTick(float dt) {
             }
         } else if (type == Message) {
             auto it = m_clients.find(from);
-            if (it != m_clients.end() && rateOk(it->second, len)) {
+            if (it != m_clients.end()) {
                 std::uint32_t sender = it->second.id;   // endpoint is the source of truth
                 const std::string senderRoom = it->second.room;
                 p.ReadU32();                            // sender-reported id (ignored)
                 std::string channel = p.ReadString();
                 std::string data    = p.ReadString();
-                if (!CookieOk(it->second, p)) continue;
+                if (!CookieOk(it->second, p) || !rateOk(it->second, len)) continue;   // the cookie first: a forged one spends nothing
                 if (channel == "__hit") { HandleHitClaim(it->second, data); continue; }   // never relayed
                 if (HandleClientRequest(it->second, channel, data)) continue;   // a request for the server, never relayed
                 if (!ClientMessageOk(it->second, channel, data)) continue;

@@ -3,7 +3,7 @@
 
 # The Direct3D 11 backend (src/OkayUI_D3D11.cpp) is guarded by #if defined(_WIN32),
 # so it compiles to nothing off Windows and never affects the Linux build.
-add_library(okay_ui STATIC src/OkayUI.cpp src/OkayUI_Context.cpp src/OkayUI_FontAtlas.cpp src/OkayUI_Tooltips.cpp src/OkayUI_DrawList.cpp src/OkayUI_Tables.cpp src/OkayUI_Menus.cpp src/OkayUI_Windows.cpp src/OkayUI_Basic.cpp src/OkayUI_Style.cpp src/OkayUI_Design.cpp src/OkayUI_Capture.cpp src/OkayUI_Toolkit.cpp src/OkayUI_DragDrop.cpp src/OkayUI_Trees.cpp src/OkayUI_Tabs.cpp src/OkayUI_D3D11.cpp src/OkayUICodeEdit.cpp src/OkayUIDock.cpp src/OkayUIDockLayout.cpp src/OkayUIDockBuilder.cpp src/OkayUIDockNodes.cpp src/OkayUIColor.cpp src/OkayUIPlots.cpp src/OkayUIText.cpp src/OkayUICompat.cpp)
+add_library(okay_ui STATIC src/OkayUI.cpp src/OkayUI_Context.cpp src/OkayUI_FontAtlas.cpp src/OkayUI_Tooltips.cpp src/OkayUI_DrawList.cpp src/OkayUI_Tables.cpp src/OkayUI_Menus.cpp src/OkayUI_Windows.cpp src/OkayUI_Basic.cpp src/OkayUI_Style.cpp src/OkayUI_Design.cpp src/OkayUI_Capture.cpp src/OkayUI_Toolkit.cpp src/OkayUI_DragDrop.cpp src/OkayUI_Trees.cpp src/OkayUI_Tabs.cpp src/OkayUI_D3D11.cpp src/OkayUICodeEdit.cpp src/OkayUIDock.cpp src/OkayUIDockLayout.cpp src/OkayUIDockBuilder.cpp src/OkayUIDockNodes.cpp src/OkayUIColor.cpp src/OkayUIPlots.cpp src/OkayUIText.cpp src/OkayUICompat.cpp src/OkayUI_Touch.cpp)
 target_include_directories(okay_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # The launcher look's font: Roboto (shared/RobotoFont.h) baked with the engine's own
 # TrueType rasterizer (Graphics/TtfRaster).
@@ -64,13 +64,21 @@ target_link_libraries(okay_ui_render PUBLIC okay_ui_soft)
 if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
 
     # What the tests need: the shared test framework header and the committed golden images.
-    foreach(t okayui_soft okayui_behaviour okayui_golden okayui_drawlist okayui_fuzz okayui_painter okayui_values okayui_codeedit okayui_codeedit_fuzz okayui_dock okayui_dock_fuzz okayui_compose okayui_windows okayui_windows_fuzz okayui_color okayui_widgets okayui_tables okayui_render okayui_render_gl okayui_render_bench okayui_screens okayui_host okayui_compat okayui_scopes okayui_internals okayui_dockbuilder okayui_panels okayui_itemedit okayui_calls okayui_names okayui_host_platform okayui_docknodes okayui_channels okayui_host_shapes okayui_fonts okayui_frameloop okayui_dockaware okayui_imvector okayui_numfmt okayui_editor_panels okayui_hierarchy okayui_imcompat okayui_capture okayui_frame_budget okayui_browser okayui_design)
+    foreach(t okayui_soft okayui_behaviour okayui_golden okayui_drawlist okayui_fuzz okayui_painter okayui_values okayui_codeedit okayui_codeedit_fuzz okayui_dock okayui_dock_fuzz okayui_compose okayui_windows okayui_windows_fuzz okayui_color okayui_widgets okayui_tables okayui_render okayui_render_gl okayui_render_bench okayui_screens okayui_host okayui_compat okayui_scopes okayui_internals okayui_dockbuilder okayui_panels okayui_itemedit okayui_calls okayui_names okayui_host_platform okayui_docknodes okayui_channels okayui_host_shapes okayui_fonts okayui_dockaware okayui_imvector okayui_numfmt okayui_editor_panels okayui_hierarchy okayui_imcompat okayui_capture okayui_frame_budget okayui_browser okayui_design okayui_gamepad_nav okayui_touch)
         add_executable(test_${t} tests/test_${t}.cpp)
         target_link_libraries(test_${t} PRIVATE okay_ui_render)
         target_include_directories(test_${t} PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/shared)
         target_compile_definitions(test_${t} PRIVATE OKAYUI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
         add_test(NAME ${t} COMMAND test_${t})
     endforeach()
+    # The window-mode frame loop (shared/OkayUIFrameLoop.hpp): it opens and closes a phone's keyboard through okay::mobile (the engine).
+    if(TARGET okay::engine)
+        add_executable(test_okayui_frameloop tests/test_okayui_frameloop.cpp)
+        target_link_libraries(test_okayui_frameloop PRIVATE okay_ui_render okay::engine)
+        target_include_directories(test_okayui_frameloop PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/shared)
+        target_compile_definitions(test_okayui_frameloop PRIVATE OKAYUI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+        add_test(NAME okayui_frameloop COMMAND test_okayui_frameloop)
+    endif()
     # Several contexts (okayui/src/OkayUI_Context.cpp): behaviour, and with nm that every data symbol of okay_ui is listed for a
     # context or shared on purpose (the launcher's chat window is a second context).
     add_executable(test_okayui_contexts tests/test_okayui_contexts.cpp)
@@ -113,9 +121,26 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
         add_test(NAME ${name} COMMAND test_${name})
     endfunction()
     okayui_port_test(okayui_port_console ../editor/ConsolePanel.cpp ../editor/EditorWidgets.cpp)
+    # The device simulator's pictures (editor/DeviceFrameDraw.cpp: generic bezels, status bar, cut-outs, app screens) and a golden image.
+    okayui_port_test(okayui_port_devframe ../editor/DeviceFrameDraw.cpp ../editor/DeviceEmulatorModel.cpp)
+    target_include_directories(test_okayui_port_devframe PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
     # editor/ModalGuard.hpp's OkayUI part (the editor built on OkayUI): one question at a time, undrawn modals closed, the trail.
     okayui_port_test(okayui_port_modalguard)
-    okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../launcher/VersionsNet.cpp)
+    okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../shared/ProgramLink.cpp ../shared/FileLock.cpp ../launcher/VersionsInstall.cpp
+                     ../launcher/VersionsNet.cpp ../launcher/InstallVerify.cpp ../launcher/VerifyFilesJob.cpp)   # VersionsUI.cpp uses "Verify files" (#1458)
+    target_link_libraries(test_okayui_port_versions PRIVATE okayinstall_core)   # Verify files and installing go through OkayInstaller's core
+    # OkayConsole's home screen drawn headless (console/src/HomeDraw.cpp): three screen sizes, the menu, options and Settings, mouse clicks, pad families.
+    if(TARGET okay::engine)
+        okayui_port_test(okayui_port_okayconsole ../console/src/HomeDraw.cpp ../console/src/PagesDraw.cpp ${CMAKE_SOURCE_DIR}/shared/CoverArt.cpp)
+        target_include_directories(test_okayui_port_okayconsole PRIVATE ${CMAKE_SOURCE_DIR}/console/src ${CMAKE_SOURCE_DIR}/engine/include)
+        target_link_libraries(test_okayui_port_okayconsole PRIVATE okay::engine)
+    endif()
+    # Build Settings > Android (editor/AndroidBuildPage.cpp, editor/AndroidBuild.cpp over platform/android): no SDK, then a stand-in SDK.
+    if(TARGET okay::engine)
+        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+        target_include_directories(test_okayui_port_android PRIVATE ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
+        target_link_libraries(test_okayui_port_android PRIVATE okay::engine)
+    endif()
     okayui_port_test(okayui_port_project ../editor/ProjectPanelUI.cpp ../editor/ProjectMenuDraw.cpp ../editor/ProjectBrowser.cpp)
     okayui_port_test(okayui_port_project2 ../editor/ProjectPanelUI.cpp ../editor/ProjectMenuDraw.cpp ../editor/ProjectBrowser.cpp)
     # The Scene Manager panel over a small stand-in EditorState (tests/shadow/EditorState.hpp, switched on by the macro; the real class owns the engine's scene and play loop).

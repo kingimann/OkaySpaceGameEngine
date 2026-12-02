@@ -9,13 +9,22 @@
 #
 # What it uploads (public bucket "releases"; created on first use):
 #   v<ver>/OkaySpace.exe, v<ver>/OkayEngine.exe, v<ver>/OkaySpacePlayer.exe,
-#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe,
-#   v<ver>/okay-server-linux-x64  the Linux game server, when linux-server-dl/ has it (listed in versions.json too: the editor's
-#                            server export checks it by SHA-256)
+#   v<ver>/OkaySpaceBrowser.exe, v<ver>/OkaySpaceScriptEditor.exe, v<ver>/OkaySpaceVisualScript.exe, v<ver>/OkayConsole.exe, v<ver>/okay.exe,
 #   v<ver>/CHANGELOG.txt     the version's files, in their own folder
+#   v<ver>/install-manifest.json  every file of the release with its size and SHA-256 (scripts/install_manifest.py, made by release.yml
+#                            before the zip), for the launcher's "Verify files"; its own size and SHA-256 go into versions.json, so
+#                            the signed index covers it. Optional: without the file (INSTALL_MANIFEST) the release is published as before
+#                            and the launcher's Verify files checks only the programs for it
+#   v<ver>/OkaySpace-Setup.exe    the installer (INSTALLER, default OkaySpace-Setup.exe when it exists; release.yml builds and signs it before
+#                            this runs), with its size and SHA-256 in versions.json: the launcher's Verify files offers "Download the
+#                            installer" ONLY for a version whose entry lists it. (publish-supabase-downloads.sh writes the same bytes again,
+#                            and latest/.) Optional: without it the launcher offers Repair instead. It has its own size limit
+#                            (INSTALLER_MAX_MB) and is uploaded FIRST: if the server refuses it (the project's upload limit in
+#                            Supabase > Settings > Storage is lower), the release goes on without it, with a warning, and
+#                            versions.json does not list it
 #   NOTES.txt                "what's new" bullet lines (the launcher's card)
 #   versions.json            index of every released version with sizes and SHA-256 of OkayEngine.exe,
-#                            OkaySpacePlayer.exe, OkaySpace.exe and the three tool programs (scripts/versions_index.py). The launcher
+#                            OkaySpacePlayer.exe, OkaySpace.exe and the four tool programs (scripts/versions_index.py). The launcher
 #                            REFUSES to update a file that has no checksum there, so the publish FAILS if any
 #                            checksum cannot be written or does not read back from the bucket (checked before
 #                            VERSION.txt goes out, so nobody is offered a version they cannot install)
@@ -39,6 +48,10 @@
 #   OKAY_MAIN_COUNT, OKAY_MAIN_SHA  the build's place on main (scripts/main_position.sh), written into versions.json as mainCount / mainSha
 #                (optional; empty = not known. release.yml sets them for the build and this publish)
 #   DIST_DIR     build output to publish (default build-win-dist)
+#   INSTALL_MANIFEST  the per-file list to publish (default install-manifest.json when it exists; it must name this version)
+#   INSTALLER    the installer to publish and list (default OkaySpace-Setup.exe when it exists; it must be a Windows program)
+#   MAX_MB       per-file limit for every file but the installer (default 100)
+#   INSTALLER_MAX_MB  the installer's own limit (default 500); the bucket's file size limit is raised to the larger of the two
 #   NOTES_FILE   bullet lines for NOTES.txt (default: this version's block in dist/CHANGELOG.txt, else the last 6 commit subjects)
 #   KEEP         how many non-LTS versions to keep in the bucket (default 3)
 #   SUPABASE_URL project URL (default: the one baked into CMakeLists.txt)
@@ -61,6 +74,10 @@ SUPABASE_URL="${SUPABASE_URL%/}"
 REF="$(printf '%s' "$SUPABASE_URL" | sed -E 's#https://([a-z0-9]+)\.supabase\.co#\1#')"
 MAX_MB="${MAX_MB:-100}"   # per-file limit; the Supabase project and bucket limits were raised to 100 MB (project Settings > Storage)
 MAX_BYTES=$((MAX_MB * 1024 * 1024))
+INSTALLER_MAX_MB="${INSTALLER_MAX_MB:-500}"   # the installer holds every program, so it is allowed to be bigger (owner, 2026-11-30)
+INSTALLER_MAX_BYTES=$((INSTALLER_MAX_MB * 1024 * 1024))
+BUCKET_LIMIT_BYTES=$(( MAX_BYTES > INSTALLER_MAX_BYTES ? MAX_BYTES : INSTALLER_MAX_BYTES ))
+. "$(dirname "$0")/storage-bucket.sh"
 
 die() { echo "publish-supabase: $*" >&2; exit 1; }
 [ -n "$SUPABASE_URL" ] || die "no SUPABASE_URL (or OKAY_DEFAULT_ACCOUNT_URL) is set and config/public-account.json has no url (docs/online/accounts.md)"
@@ -80,7 +97,7 @@ VER="$(head -n1 "$DIST_DIR/VERSION.txt" 2>/dev/null | tr -d '\r ' || true)"   # 
 # name in the bucket -> file on disk
 # The editor, the player, the launcher, and the programs of their own the launcher's Create and Browser pages start (launcher/UpdaterCore.hpp
 # PlanTools installs them into Tools/). Every one is required here, with its size and SHA-256 in versions.json.
-declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe)
+declare -a NAMES=(OkaySpace.exe OkayEngine.exe OkaySpacePlayer.exe OkaySpaceBrowser.exe OkaySpaceScriptEditor.exe OkaySpaceVisualScript.exe OkayConsole.exe okay.exe)
 declare -A SRC=(
     [OkaySpace.exe]="$DIST_DIR/OkaySpace.exe"
     [OkayEngine.exe]="$DIST_DIR/Tools/OkayEngine.exe"
@@ -88,7 +105,32 @@ declare -A SRC=(
     [OkaySpaceBrowser.exe]="$DIST_DIR/Tools/OkaySpaceBrowser.exe"
     [OkaySpaceScriptEditor.exe]="$DIST_DIR/Tools/OkaySpaceScriptEditor.exe"
     [OkaySpaceVisualScript.exe]="$DIST_DIR/Tools/OkaySpaceVisualScript.exe"
+    [OkayConsole.exe]="$DIST_DIR/Tools/OkayConsole.exe"
+    [okay.exe]="$DIST_DIR/Tools/okay.exe"   # the engine's command line: the editor's "Connect to Claude" starts `okay mcp` from Tools/
 )
+# The per-file list for "Verify files" (not a program: published and indexed beside them, checked here on its own).
+declare -a EXTRA=()
+INSTALL_MANIFEST="${INSTALL_MANIFEST:-install-manifest.json}"
+if [ -f "$INSTALL_MANIFEST" ]; then
+    mv_ver="$(python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["version"] if m.get("schema") == 1 and m.get("files") else "")' "$INSTALL_MANIFEST" 2>/dev/null || true)"
+    [ "$mv_ver" = "$VER" ] || die "$INSTALL_MANIFEST is not a schema-1 file list for v$VER (it says '${mv_ver}'); make it again with scripts/install_manifest.py"
+    EXTRA+=(install-manifest.json)
+    SRC[install-manifest.json]="$INSTALL_MANIFEST"
+else
+    echo "Note: no $INSTALL_MANIFEST: Verify files will check only the programs of v$VER."
+fi
+INSTALLER="${INSTALLER:-OkaySpace-Setup.exe}"
+if [ -f "$INSTALLER" ]; then
+    head -c2 "$INSTALLER" | grep -q '^MZ' || die "$INSTALLER isn't a Windows program"
+    if [ "$(stat -c %s "$INSTALLER")" -le "$INSTALLER_MAX_BYTES" ]; then
+        EXTRA+=(OkaySpace-Setup.exe)
+        SRC[OkaySpace-Setup.exe]="$INSTALLER"
+    else   # a too-big installer must not stop the release: the programs still publish, the launcher offers Repair
+        echo "WARNING: $INSTALLER is over the $INSTALLER_MAX_MB MB installer limit: published without it (the launcher offers Repair instead)" >&2
+    fi
+else
+    echo "Note: no $INSTALLER: the launcher will not offer an installer for v$VER (Verify files offers Repair)."
+fi
 for n in "${NAMES[@]}"; do
     f="${SRC[$n]}"
     [ -f "$f" ] || die "missing $f"
@@ -96,19 +138,6 @@ for n in "${NAMES[@]}"; do
     [ "$sz" -le "$MAX_BYTES" ] || die "$n is $((sz / 1048576)) MB, over the $MAX_MB MB file limit (is its debug info split off, or raise MAX_MB and the Supabase storage limit?)"
     head -c2 "$f" | grep -q '^MZ' || die "$f isn't a Windows program"
 done
-# The Linux game server: the editor's server export downloads it and REFUSES it without a size and SHA-256 here (editor/BuildGame.cpp,
-# updater::FetchVerifiedInto). Uploaded to v<ver>/ and listed in versions.json with the programs when the file is there (release.yml
-# downloads it to linux-server-dl/ before this runs); optional, so a local publish without it still works (that version's server export
-# then uses the newest release that lists one). SERVER_FILE overrides the path.
-SERVER_FILE="${SERVER_FILE:-linux-server-dl/okay-server-linux-x64}"
-if [ -s "$SERVER_FILE" ]; then
-    sz=$(stat -c %s "$SERVER_FILE")
-    [ "$sz" -le "$MAX_BYTES" ] || die "okay-server-linux-x64 is $((sz / 1048576)) MB, over the $MAX_MB MB file limit"
-    head -c4 "$SERVER_FILE" | grep -q $'^\x7fELF' || die "$SERVER_FILE isn't a Linux program"
-    NAMES+=(okay-server-linux-x64); SRC[okay-server-linux-x64]="$SERVER_FILE"
-else
-    echo "Note: no $SERVER_FILE, so v$VER lists no Linux game server: its server export uses the newest release that lists one, or is refused."
-fi
 
 # ---- Channel -------------------------------------------------------------------
 CHANNEL="${CHANNEL:-latest}"
@@ -153,7 +182,7 @@ RESP="$(mktemp)"; trap 'rm -f "$RESP"' EXIT
 # ---- Checksums: the updater refuses files without one, so refuse to publish without them -----------------------
 # (runs before DRY_RUN returns and before anything is uploaded; no network)
 PRE=(merge --version "$VER" --channel "$CHANNEL" --repo "$ARCHIVE_REPO" --out "$RESP.preflight")
-for n in "${NAMES[@]}"; do PRE+=(--file "$n=${SRC[$n]}"); done
+for n in "${NAMES[@]}" "${EXTRA[@]}"; do PRE+=(--file "$n=${SRC[$n]}"); done
 python3 scripts/versions_index.py "${PRE[@]}" ||
     die "cannot compute a size and SHA-256 for every file; the launcher would refuse this release"
 rm -f "$RESP.preflight"
@@ -164,21 +193,48 @@ if [ "${DRY_RUN:-0}" = 1 ]; then echo "DRY_RUN: everything checks out; nothing u
 # ---- Bucket (public reads; writes need the service key) ----------------------
 code=$(curl -sS -o "$RESP" -w '%{http_code}' -X POST "$SUPABASE_URL/storage/v1/bucket" "${AUTH[@]}" \
     -H "Content-Type: application/json" \
-    -d "{\"id\":\"$BUCKET\",\"name\":\"$BUCKET\",\"public\":true,\"file_size_limit\":$MAX_BYTES}")
+    -d "{\"id\":\"$BUCKET\",\"name\":\"$BUCKET\",\"public\":true,\"file_size_limit\":$BUCKET_LIMIT_BYTES}")
 if [ "$code" != 200 ] && ! grep -qi "exist" "$RESP"; then die "creating the bucket failed ($code): $(cat "$RESP")"; fi
+# A bucket that already existed keeps its old limit: raise it (a refusal is only a warning; the installer step below copes).
+okay_raise_bucket_limit "$SUPABASE_URL" "$BUCKET" "$BUCKET_LIMIT_BYTES" "$KEY" ||
+    echo "WARNING: could not raise the bucket's file size limit to $((BUCKET_LIMIT_BYTES / 1048576)) MB; going on" >&2
 
-# upload <file> <path in bucket> <content-type> <cache seconds>
-upload() {
-    local code
-    code=$(curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST \
+# send <file> <path in bucket> <content-type> <cache seconds> : prints the HTTP status (000 = no answer)
+send() {
+    curl -sS -o "$RESP" -w '%{http_code}' --retry 3 --retry-all-errors -X POST \
         "$SUPABASE_URL/storage/v1/object/$BUCKET/$2" "${AUTH[@]}" \
         -H "x-upsert: true" -H "Content-Type: $3" -H "cache-control: max-age=$4" \
-        --data-binary @"$1")
+        --data-binary @"$1" || echo 000
+}
+# upload <file> <path in bucket> <content-type> <cache seconds> : stops the publish if the server does not take it
+upload() {
+    local code
+    code="$(send "$@")"
     [ "$code" = 200 ] || die "upload of $2 failed ($code): $(cat "$RESP")"
     echo "  uploaded $2 ($(( $(stat -c %s "$1") / 1024 )) KB)"
+    okay_s3_mirror "$1" "$BUCKET/$2" "$3" "$4"   # (the move to AWS: the same file to S3 when its keys are set; storage-bucket.sh)
 }
 
+# The installer goes FIRST: it is the one file that may be over the project's upload limit. Refused = a warning, and it is dropped from
+# EXTRA, so versions.json (made further down, from EXTRA) never lists a file that is not in the bucket.
+if [ -n "${SRC[OkaySpace-Setup.exe]:-}" ]; then
+    code="$(send "${SRC[OkaySpace-Setup.exe]}" "v$VER/OkaySpace-Setup.exe" application/octet-stream 3600)"
+    if [ "$code" = 200 ]; then
+        echo "  uploaded v$VER/OkaySpace-Setup.exe ($(( $(stat -c %s "${SRC[OkaySpace-Setup.exe]}") / 1024 )) KB)"
+        okay_s3_mirror "${SRC[OkaySpace-Setup.exe]}" "$BUCKET/v$VER/OkaySpace-Setup.exe" application/octet-stream 3600
+    else
+        echo "  (the server answered $code: $(head -c 200 "$RESP"))" >&2
+        okay_installer_refused_note OkaySpace-Setup.exe "$(stat -c %s "${SRC[OkaySpace-Setup.exe]}")"
+        keep=(); for n in "${EXTRA[@]}"; do [ "$n" = OkaySpace-Setup.exe ] || keep+=("$n"); done; EXTRA=(${keep[@]+"${keep[@]}"})
+        unset 'SRC[OkaySpace-Setup.exe]'
+    fi
+fi
 for n in "${NAMES[@]}"; do upload "${SRC[$n]}" "v$VER/$n" application/octet-stream 3600; done
+for n in ${EXTRA[@]+"${EXTRA[@]}"}; do
+    [ "$n" = OkaySpace-Setup.exe ] && continue   # (uploaded first, above)
+    case "$n" in *.json) ct=application/json ;; *) ct=application/octet-stream ;; esac
+    upload "${SRC[$n]}" "v$VER/$n" "$ct" 3600
+done
 
 NOTES="$(mktemp)"; trap 'rm -f "$RESP" "$NOTES"' EXIT
 # The launcher's "what's new" card: the prepared notes, else this version's block in dist/CHANGELOG.txt (before 2026-11-23 it
@@ -245,7 +301,7 @@ update_index() {
     [ -n "${OKAY_MAIN_COUNT:-}" ] && args+=(--main-count "$OKAY_MAIN_COUNT")
     [ -n "${OKAY_MAIN_SHA:-}" ] && args+=(--main-sha "$OKAY_MAIN_SHA")
     local fargs=()
-    for n in "${NAMES[@]}"; do args+=(--file "$n=${SRC[$n]}"); fargs+=(--file "$n=${SRC[$n]}"); done
+    for n in "${NAMES[@]}" "${EXTRA[@]}"; do args+=(--file "$n=${SRC[$n]}"); fargs+=(--file "$n=${SRC[$n]}"); done
     python3 scripts/versions_index.py "${args[@]}" || die "versions.json could not be built with a checksum for every file"
     upload "$new" versions.json "application/json" 30
     sign_and_upload_index "$new"
@@ -267,7 +323,9 @@ for v in "${OLD[@]}"; do
     [ "${#FILES[@]}" -gt 0 ] || continue
     body=$(printf '%s\n' "${FILES[@]}" | python3 -c 'import sys, json; v = sys.argv[1]; print(json.dumps({"prefixes": ["v%s/%s" % (v, l.strip()) for l in sys.stdin if l.strip()]}))' "$v")
     curl -sS -o /dev/null -X DELETE "$SUPABASE_URL/storage/v1/object/$BUCKET" "${AUTH[@]}" -H "Content-Type: application/json" -d "$body"
+    s3keys=(); for f in "${FILES[@]}"; do s3keys+=("$BUCKET/v$v/$f"); done; okay_s3_remove "${s3keys[@]}"
     echo "  removed old v$v"
 done
+okay_s3_summary
 
 echo "Done: launchers will see v$VER at $PUBLIC/$VERSION_NAME"

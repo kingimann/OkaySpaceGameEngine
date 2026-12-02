@@ -3368,6 +3368,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> off.x >> off.y >> off.z >> sm;
                     auto* cf = go->AddComponent<CameraFollow>();
                     cf->targetName = tgt; cf->offset = off; cf->smoothing = sm;
+                    in >> std::ws;   // optional (newest): the box the view is kept inside
+                    if (std::isdigit(in.peek())) {
+                        int keep = 0;
+                        in >> keep >> cf->boundsMin.x >> cf->boundsMin.y >> cf->boundsMax.x >> cf->boundsMax.y;
+                        cf->keepInside = keep != 0;
+                    }
                 } else if (field == "vcam") {
                     auto* vc = go->AddComponent<VirtualCamera>();
                     in >> vc->priority;
@@ -3642,6 +3648,13 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     tm->tileSize = ts; tm->Resize(tw, th);
                     for (int y = 0; y < th && in; ++y)
                         for (int x = 0; x < tw && in; ++x) { int id = 0; in >> id; tm->SetTile(x, y, id); }
+                    in >> std::ws;   // optional (newest): the tile set picture and its columns and rows
+                    if (in.peek() == '"') {
+                        tm->tileset = ReadQuoted(in);
+                        in >> tm->tileColumns >> tm->tileRows;
+                        tm->tileColumns = std::max(1, std::min(tm->tileColumns, 4096));
+                        tm->tileRows = std::max(1, std::min(tm->tileRows, 4096));
+                    }
                 } else if (field == "tilemapcollider") {
                     go->AddComponent<TilemapCollider2D>();
                 } else if (field == "uibutton") {
@@ -3915,6 +3928,14 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     pm->toggleKey = (char)tk; pm->showResume = (sr != 0); pm->showQuit = (sq != 0);
                     pm->title = ReadQuoted(in);
                     pm->mainMenuScene = ReadQuoted(in);
+                    in >> std::ws;   // optional: hint, Restart / Volume switches, restart scene (added later)
+                    if (in.peek() == '"') {
+                        pm->hint = ReadQuoted(in);
+                        int rs = 0, sv = 1; in >> rs >> sv;
+                        pm->showRestart = (rs != 0); pm->showVolume = (sv != 0);
+                        in >> std::ws;
+                        if (in.peek() == '"') pm->restartScene = ReadQuoted(in);
+                    }
                 } else if (field == "saveable") {
                     auto* sv = go->AddComponent<Saveable>();
                     int dyn = 0, tr = 1, act = 1, comps = 1, vars = 0, svars = 0;
@@ -4636,7 +4657,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     int sm = 0;
                     in >> sm >> cv->referenceResolution.x >> cv->referenceResolution.y
                        >> cv->matchWidthOrHeight >> cv->scaleFactor >> cv->sortOrder;
-                    cv->scaleMode = (Canvas::ScaleMode)sm;
+                    cv->scaleMode = (Canvas::ScaleMode)std::clamp(sm, 0, 2);   // 2 = Constant Physical Size
                     cv->screenMatch = Canvas::ScreenMatch::MatchWidthOrHeight;   // what canvases saved before it used
                     in >> std::ws;                       // optional visible + opacity
                     int p = in.peek();
@@ -4653,6 +4674,11 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                             if (std::isdigit(p3) || p3 == '-') { int bb = 1; in >> bb; cv->billboard = (bb != 0); }
                             in >> std::ws;
                             if (LooksNumeric(in)) { int smm = 0; in >> smm; cv->screenMatch = (Canvas::ScreenMatch)std::clamp(smm, 0, 2); }
+                            in >> std::ws;
+                            if (LooksNumeric(in)) {   // Constant Physical Size's DPI (newest; older files keep 160)
+                                float dpi = 160.0f; in >> dpi;
+                                cv->referenceDpi = (std::isfinite(dpi) && dpi >= 1.0f) ? dpi : 160.0f;
+                            }
                         }
                     }
                 } else if (field == "worldui3d") {
@@ -4667,7 +4693,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 } else if (field == "eventsystem") {
                     auto* es = go->AddComponent<EventSystem>();
                     KvIn k(in);   // a bare record (older files) keeps every default
-                    k.f("drag", es->dragThreshold); k.b("nav", es->navigation); k.b("blockWorld", es->blockWorldClicks);
+                    k.f("drag", es->dragThreshold); k.f("touchTarget", es->minTouchTarget); k.b("nav", es->navigation); k.b("blockWorld", es->blockWorldClicks);
                     k.str("submit", es->submitAction); k.str("cancel", es->cancelAction);
                     k.str("navigate", es->navigateAction); k.str("first", es->firstSelected);
                 } else if (field == "uiprogress") {

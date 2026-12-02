@@ -19,6 +19,8 @@ MCP server ... similar to how Blender exposes its internal functionality through
   system each time, written with the port to a file only this user can read (`LinkInfoPath()`), off unless the person
   ticks View > Automation Link (remembered in the editor's per-user `automation_link.txt`). Commands run on the
   editor's main thread between frames (`oked::automation::LinkFrame`, polled once a frame, never waits).
+- Asset files a command writes (materials, timelines) go through `WriteAssetText`, which hands the old and new text to
+  `Host::RecordFileEdit`; the editor host ties them to the command's undo step (`EditorState::AttachUndoFiles`).
 - Hosts: `oked::automation::EditorHost` (`editor/AutomationEditor.hpp`) around an `EditorState`. The running editor
   uses its own; `okay mcp --headless` and `okay automation` make one with no window. So a command does the same thing
   in both, through the same editor code.
@@ -57,6 +59,91 @@ Claude panel (`editor/AutomationPanel.cpp`): the switches, "Set up Claude Deskto
 updates only `mcpServers.okayspace`, keeps the rest, `.bak` first, refuses broken JSON, writes only on the click),
 "Copy Claude Code command" and a status line.
 
+## Long commands: jobs (round 3)
+
+A command that can take long (a real `build.run`, `play.step` of more than 30 frames, `light.bake`, `nav.bake`) calls
+`Call::StartJob` with a `Job`: an object whose `Step` does a few milliseconds of work (or looks whether its worker on
+`okay::EngineJobs()` is done) and returns. `Registry::Run(..., RunOptions{background})` decides what that means:
+- `background` false (okay automation call, scripts, tests): the job runs to its end inside the call, as before.
+- `background` true (MCP, the link, the AI agent): the answer is `{job, state: "running"}` at once and the host's
+  `JobTable` (`Host::jobs()`) holds it. Whoever serves commands pumps the table: `McpServer::Pump` (once a frame in the
+  editor, about 8 ms for all sessions; between lines over stdio), the AI agent's `Tick`. So the editor's frame never waits
+  for a long command.
+- `job.status`, `job.cancel`, `job.list` read and stop jobs. A cancelled job stops at its next slice; a job that ignores
+  the request is ended by the table as `cancelled`.
+- MCP: a `tools/call` whose command became a job is answered when the job ends; with `_meta.progressToken` the server
+  sends `notifications/progress` (progress only goes up; total and a message when known); `notifications/cancelled`
+  cancels the job and its answer is never sent (as the spec says). In a batch the job is waited for (one reply holds the
+  batch). `okay mcp` reads standard input without waiting while jobs run (`select` on POSIX, `PeekNamedPipe` on Windows),
+  and its bridge to the editor passes lines both ways at once, so a cancellation reaches the editor mid-job.
+- `build.run` runs `okaycli::Main` on an `EngineJobs` worker: its messages come back line by line (`Io::sink`) as progress,
+  and cancelling sets `Io::cancel`. The light bake (`SceneLightBake`, moved out of main.cpp so the Scene settings button and
+  the command run one copy) bakes a few objects per slice into copies and writes them all at the end as one undo step.
+
+## MCP resources and prompts (round 3)
+
+Resources (`resources/list`, `resources/read`; unknown URI: error -32002): `okay://scene/hierarchy` (scene.hierarchy
+deep), `okay://scene/problems` (scene.validate), `okay://project/files` (asset.list, where the okay commands are in the
+table), `okay://console/log` (log.read), `okay://commands` (Markdown reference from the table). Each runs the command
+that already does the work. `resources/templates/list` is empty; subscriptions are not offered. Prompts (`prompts/list`,
+`prompts/get`, a missing required argument is -32602): `build_level` (description, style), `fix_validation`, `playtest`
+(goal), `tidy_hierarchy`.
+
+## The toolbar and the Scene view's tools (round 3)
+
+`editor/ToolbarModel.hpp` holds the tool state (Move / Rotate / Scale, snap and its grid step, world or local gizmo axes);
+main.cpp's `g_tool`, `g_snap`, `g_snapSize` and `g_gizmoLocal` are references into it, so the toolbar, the W/E/R keys and
+the ops change the same flags. Its entries are the "toolbar" menu of the ops: `op.tools.move | rotate | scale`,
+`op.tools.snap`, `op.tools.local`, `op.toolbar.pause`, `op.toolbar.step`; `op.toolbar.play`, `op.toolbar.stop` and
+`op.toolbar.build` are aliases of `play.start`, `play.stop` and `op.file.build`. `editor.tools` reads or sets them all at
+once (with the grid step). The toolbar is still drawn by hand in main.cpp (it reads the model's state).
+
+## AI Agent (round 3)
+
+`okay/Automation/Agent.hpp`: a person types a task, Claude plans it and does it with the same commands, in this process
+(no MCP round trip). The Messages API (`POST /v1/messages`, `x-api-key`, `anthropic-version: 2023-06-01`) with every
+command as a tool (the per-menu-item ops are left out: `op.list` / `op.run` reach them), tool_use blocks run here and
+answered with tool_result blocks (all of one turn in one user message; the assistant turn sent back unchanged), until the
+model ends its turn. Default model `claude-opus-5-5` (changeable); for the models that have it the request asks for the
+server-side refusal fallback (`fallbacks: "default"` with its beta header); the whole request is marked for prompt
+caching. The request goes through `AgentTransport`: the real one is `okay::http::Send` (our own HTTP client, WinHTTP on
+Windows) on an `EngineJobs` worker, so nothing waits; tests use a fake one.
+- The key: `ANTHROPIC_API_KEY`, else the per-user file `<config>/automation/anthropic_key.txt` written with
+  `WriteSecretFile` (DPAPI on Windows, 0600 elsewhere). Never in the project, never logged, only in the request header.
+- "Ask before changing anything": every command with the Mutates flag waits for Allow / Allow all / Skip (a skip goes
+  back to the model as an error result). Looking around never waits. `script.run` always asks unless "Allow scripts
+  without asking" is ticked. "Auto": no asking, within the step limit (default 40 commands), the token limit (600,000)
+  and the cost limit ($3, from the list price table in `AgentPrices`).
+- Each command is one undo step (the table's own rule); the agent counts the steps each command made
+  (`Host::UndoCount`), and "Undo this run" runs `undo.undo` with that count, refusing if the history changed since.
+- Stop drops the request and cancels a running job. A long command runs as a job between ticks.
+- Two ways to reach Claude (owner, 2026-12-01: "run on the person's Claude plan"): **Claude Code (your Claude plan)**,
+  the default whenever a signed-in Claude Code is found on the computer, and **API key**. The Claude Code backend
+  (`AgentBackend::ClaudeCode`, `editor/AutomationClaudeCode.cpp`) finds `claude` (OKAY_CLAUDE_CODE for tests, PATH,
+  `~/.local/bin`, `~/.claude/local`; on Windows `%USERPROFILE%\.local\bin\claude.exe`, or node with the npm package's
+  `cli.js` since okay starts no shell for a `.cmd`), asks `claude auth status` (exit 0 = signed in), and runs
+  `claude -p <task> --output-format stream-json --verbose --mcp-config <okay mcp --editor --session-tag T>
+  --strict-mcp-config --tools "" --allowedTools mcp__okayspace --permission-mode dontAsk --max-turns <step limit>
+  --append-system-prompt <ours>` through okay's process starter (okaycli::Child), with ANTHROPIC_API_KEY and
+  ANTHROPIC_AUTH_TOKEN taken out of its environment (the person's key never reaches it; nothing is written to disk: the
+  MCP config is passed as a string). Its stream-json events become the same plan, step lines and summary; Stop ends the
+  program; the step limit is its --max-turns; the cost line says "on your Claude plan". The Automation Link is turned on
+  for the run. Claude Code cannot ask the panel, so "Ask before changing anything" works in the editor: `okay mcp
+  --session-tag` tells the link which run a connection belongs to, and the link's McpServer holds a changing call from
+  that connection in an `ApprovalGate` (as a job) until the person clicks Allow, Allow all or Skip. "Undo this run" counts
+  the undo steps the run made, as for the API backend. Not installed, not signed in and plan-limit messages are said in
+  plain words. Written from Claude Code's public CLI reference only (flags, stream-json, `auth status`); nothing of it is
+  copied or shipped.
+- What the person sees is in plain words: `Agent::Describe` turns a call into a sentence ("Create a cylinder called
+  "Pillar NE" at 4, 1, 4"; other commands: their summary and their parameters), used by the approval card (with a
+  Details switch for the exact parameters) and the step log. The task box wraps and grows to six lines; Enter adds a
+  line, Ctrl+Enter runs. The settings fold away while a run goes on.
+- Only what the commands return is sent (and pictures they made); the person's files are not read by the agent.
+- Where: the "AI Agent" tab of the Connect to Claude window (View > Automation Link; `editor/AutomationPanel.cpp` draws
+  `TheEditorAgent()` from AutomationEditor.cpp, ticked once a frame by `LinkFrame`), and `okay agent "<task>" --project P`
+  (`--ask` for y/n on the terminal, `--save`, `--json`, `--endpoint` for a test server). With no key the panel explains
+  how to connect, and points at Claude Desktop / Claude Code through `okay mcp` as the other way.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
@@ -65,7 +152,9 @@ updates only `mcpServers.okayspace`, keeps the rest, `.bak` first, refuses broke
 | scene (new, open, save, state), object, editor.select, prefab, undo, play, model, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `easymodel::RunMeshTool`, `modeling::ApplyShapeOp`, `GetUIScreenRect`, PlayTest's input order |
 | vs (node_types, inspect, create, add_node, connect, set_node, remove_node) | `editor/AutomationVs.cpp` | the Visual Script editor's model (`VsEditGraph`, pin types), `vs::ValidateGraphText` |
 | project, scene.list/check, script.check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
-| op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp` |
+| op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |
+| job, light, nav, material, terrain, animgraph, timeline | `engine/src/Automation/SystemCommands.cpp` | the host's JobTable, SceneLightBake, NavMeshSurface::StartBake / PollBake, Material (.okaymat), Terrain's brushes, AnimStateMachine, Sequence (.okayseq) |
+| prefab.open / save / revert / close / state, editor.tools | `editor/AutomationEditor.cpp` | EditorState's prefab mode (OpenPrefab, SavePrefab, RevertPrefab, ClosePrefab), the toolbar model |
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
 
 `component.call`, `component.get/set` and `script.call` reach every bound class and method (the generated script
@@ -80,6 +169,65 @@ is reachable without a hand-written command.
    system call `okay::automation::AddProvider("system", &AddMyCommands)` from that system's code before the host
    starts. MCP, `okay automation list` and the tests pick it up from the table; nothing else lists commands.
 3. Add a check to `tests/test_automation.cpp` that it reaches the real system.
+
+## Mobile app entry points (the C interface's list)
+
+The mobile app (Rust core, branch `claude/rust-app-1`) reaches the editor model and the player through the C interface
+(`engine/include/okay/CApi/okay.h`, built on that branch, not here). These are the C++ calls each C function wraps and the
+exact C signatures the Rust side calls. Strings returned as `char*` are freed with `okay_string_free`; `int` results are
+1 / 0 (or a count, or -1 with `okay_last_error`). One editor and one player run per process.
+
+The editor model is the library `okay_editor_core` (feature map 15.9.1): `EditorState`, `oked::automation::EditorHost`,
+`okay::editor::autosave::Model` (`editor/AutosaveModel.hpp`). It starts no programs and shows no file dialogs.
+
+| C function | Calls (C++) |
+|---|---|
+| `okay_engine* okay_editor_open(const char* project_dir, const char* scene);` | `EditorState::OpenProject` / `Load` (exists on `claude/rust-app-1`) |
+| `char* okay_automation_run(okay_engine* e, const char* command, const char* args_json);` | `okay::automation::Commands().Run(EditorHost, ...)` (exists there) |
+| `int okay_editor_autosave_start(okay_engine* e, const char* recovery_dir);` | `autosave::Model(autosave::DefaultConfig(recovery_dir))`, `Model::Start(ed)`; returns how many crashed sessions' copies are offered, -1 when the folder or lock could not be made |
+| `void okay_editor_autosave_settings(okay_engine* e, int enabled, float interval_sec, int also_save_real_file);` | `autosave::Settings` (kept by the C side, passed to every tick) |
+| `int okay_editor_autosave_tick(okay_engine* e, float dt, double now_sec);` | `Model::Tick(dt, now_sec, settings)` then `Model::UnsavedCheck()`; 1 when a copy was written |
+| `void okay_editor_autosave_focus_lost(okay_engine* e);` | `Model::FocusLost(settings)` (the app going to the background) |
+| `char* okay_editor_recovery_offers(okay_engine* e);` | `Model::Offers()` as JSON: `[{"label","timestamp","readable","error","note","docs":[{"kind","key"}]}]` |
+| `int okay_editor_recovery_restore(okay_engine* e);` | `Model::RestoreFront(ed, sinks)` (the app's script and graph sinks), then `DiscardFront()` when it all came back; 0 with `okay_last_error` = `RestoreOutcome::Describe()` |
+| `int okay_editor_recovery_discard(okay_engine* e);` / `void okay_editor_recovery_keep(okay_engine* e);` | `Model::DiscardFront()` (returns the files left) / `Model::KeepFront()` |
+| `void okay_editor_autosave_end(okay_engine* e, int clean);` | `Model::End(clean)` |
+
+The player is the library `okay_player_run` (`player/PlayerRun.hpp`, feature map 42.6.10 and 42.6.11):
+
+```c
+typedef struct okay_player_options {
+    const char* game_dir;      /* an exported game's data folder or a project folder; NULL = beside the program */
+    const char* scene;         /* NULL = the game's start scene (a project: its main scene) */
+    int headless;              /* 1 = no window, renderer or sound */
+    int frames;                /* 0 = until the game quits */
+    float frame_seconds;       /* a headless frame's step; 0 = 1/60 */
+    int console;               /* 1 = allow the ` console */
+    const char* const* args;   /* more player flags (--save-dir DIR, --cvar NAME=VALUE ...) */
+    int arg_count;
+} okay_player_options;
+/* stats_json: {"frame":N,"dt":S,"overlay":["..."],"systems":[{"name","avg_ms","peak_ms"}]}; return 0 to stop the run */
+typedef int (*okay_player_frame_fn)(const char* stats_json, void* user);
+int okay_player_run(const okay_player_options* options, okay_player_frame_fn frame, void* user);   /* the exit code */
+int okay_player_overlay(int page);          /* 0 off, 1 frame, 2 systems, -1 next (as F3); returns the page now */
+int okay_player_toggle_console(void);       /* 1 when open now; ignored where the console is not allowed */
+void okay_player_show_errors(int open);     /* the on-screen error list */
+char* okay_player_errors(int max);          /* [{"kind":"Script|Load|Missing file|Other","warning","message","file","line","column","repeat"}] */
+void okay_player_clear_errors(void);
+char* okay_player_last_stats(void);         /* the last frame's stats_json */
+```
+
+| C function | Calls (C++) |
+|---|---|
+| `okay_player_run` | `okay::player::Run(RunOptions)` (`onFrame` turns `FrameStats` into the JSON) |
+| `okay_player_overlay` | `SetOverlay` / `CycleOverlay` / `CurrentOverlay` |
+| `okay_player_toggle_console` | `ToggleConsole` |
+| `okay_player_show_errors` | `SetErrorListOpen` |
+| `okay_player_errors`, `okay_player_clear_errors` | `Errors(max)`, `KindName`, `ClearErrors` |
+| `okay_player_last_stats` | `LastStats` |
+
+Not in the editor model, so not reachable from the app: the AI agent's Claude Code backend (`AutomationClaudeCode.cpp`,
+starts a program), Build Game, Git, the Android build and file dialogs.
 
 ## Not covered yet
 

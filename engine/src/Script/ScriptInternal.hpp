@@ -34,6 +34,13 @@ namespace okay::script {
 
 struct SrcLoc { int line = 0, col = 0; };
 
+/// Which language the pipeline reads. OkayScript is the typed `okayscript-next`; CSharp is the
+/// `csharp` language (C# as a game script, written from ECMA-334: `using` lines, namespaces,
+/// MonoBehaviour, private / protected fields, [SerializeField], properties, coroutines with
+/// IEnumerator and yield, KeyCode, OnTriggerEnter(Collider)...). Both share the lexer, parser,
+/// checker and interpreter; the C# parts are switched on by this.
+enum class Dialect : std::uint8_t { OkayScript, CSharp };
+
 // ---- Types -----------------------------------------------------------------
 enum class TK : std::uint8_t {
     Error,    ///< couldn't be worked out (an error was already reported)
@@ -51,7 +58,11 @@ enum class TK : std::uint8_t {
     Pair,     ///< KeyValuePair<K, V> (foreach over a dictionary): id as Dict
     Func,     ///< Func<..., R> / Action<...>: id = Program::funcs index
     Lambda,   ///< a lambda whose Func / Action type comes from where it's used (checker only)
+    Enumerator, ///< C#: IEnumerator (a coroutine not started yet) and Coroutine (a started one)
+    Wait,     ///< C#: new WaitForSeconds(...) and the other wait objects: id = WaitKind
 };
+/// What a C# coroutine waits for after `yield return` (TK::Wait's id).
+enum class WaitKind : int { Seconds = 0, Realtime = 1, Until = 2, While = 3, EndOfFrame = 4, FixedUpdate = 5 };
 struct Type {
     TK  kind = TK::Error;
     int id = -1;
@@ -107,9 +118,12 @@ struct DictObj {
 };
 /// An object of one of the script's plain classes (new Node(...)): a reference, like an array.
 struct ScriptObj {
-    int cls = -1;                ///< Program::classes index
+    int cls = -1;                ///< Program::classes index; kNativeCls for a built-in object (below)
     std::string className;       ///< printed when the object is turned into text
     std::vector<Value> fields;
+    /// C#'s built-in objects (a coroutine, a WaitForSeconds): cls is kNativeCls and this holds the state.
+    std::shared_ptr<void> native;
+    static constexpr int kNativeCls = -100;
     ~ScriptObj();                ///< frees long chains (linked lists) without deep recursion
 };
 
@@ -187,8 +201,12 @@ struct ApiType {
 struct EngineApi {
     std::vector<ApiType> types;
     int gameObject = -1, transform = -1, vector3 = -1, rigidbody = -1;
+    int collider = -1;   ///< C# table only: Collider (what OnTriggerEnter gets)
     int Find(const std::string& name) const;
     static const EngineApi& Get();
+    /// The table C# scripts use: Get()'s types at the same indexes, plus a few C# names (Random,
+    /// Collider, GameObject.SetActive / CompareTag, Mathf.Deg2Rad...) appended. Built once.
+    static const EngineApi& CSharp();
 };
 
 /// The GameObject behind a reference, or throws a RuntimeError at `loc`.
@@ -214,8 +232,9 @@ struct Token {
     std::string text;
     SrcLoc loc;
 };
-/// Tokenize; lexical errors (bad character, unterminated string) go to `diags`.
-std::vector<Token> Lex(const std::string& src, std::vector<ScriptDiagnostic>& diags);
+/// Tokenize; lexical errors (bad character, unterminated string) go to `diags`. `csharp`: C#'s
+/// extra lexical forms (#region lines, @"verbatim" text, 2.5d / 2.5m numbers, clear errors for 'c' chars).
+std::vector<Token> Lex(const std::string& src, std::vector<ScriptDiagnostic>& diags, bool csharp = false);
 const char* TokenName(T t);
 
 // ---- Syntax tree -----------------------------------------------------------
@@ -259,6 +278,11 @@ enum class Bind : std::uint8_t {
     NewCollection /*new List<int>(), new Dictionary<K, V>(); args = { ... } items*/,
     ObjField /*obj.field: slot = field*/, ObjMethod /*obj.M(): slot = method, member = class*/,
     NewObject /*new Node(): slot = class, member = constructor (-1 = none)*/,
+    // C# only
+    StartCoroutine /*StartCoroutine(Routine()) or StartCoroutine("Routine"): slot = method for the text form*/,
+    StopCoroutine /*StopCoroutine(c) or StopCoroutine("Routine"): slot as above*/,
+    StopAllCoroutines,
+    NewWait /*new WaitForSeconds(x) ...: member = WaitKind*/,
 };
 /// Methods of List<T> and Dictionary<K, V> (Bind::CollMethod's member).
 enum class CollOp : std::uint8_t {
@@ -297,10 +321,12 @@ struct Expr {
     int enumStr = -1;               ///< an enum (Program::enums index) used as text: print the member's name
     bool hasInit = false;           ///< NewArray: has a { ... } list
     bool nullCond = false;          ///< Member/Call reached with ?. (its receiver may be null)
+    int prop = -1, propClass = -1;  ///< C#: a property read turned into its getter call (PropertyDecl index, its class)
     std::unique_ptr<LambdaDecl> lambda;   ///< Lambda
 };
 
-enum class SK : std::uint8_t { Block, Expr, Local, If, While, For, Return, Break, Continue, Switch, Foreach, DoWhile };
+enum class SK : std::uint8_t { Block, Expr, Local, If, While, For, Return, Break, Continue, Switch, Foreach, DoWhile,
+                               Yield /*C#: yield return expr; (expr may be null)*/, YieldBreak /*C#: yield break;*/ };
 struct Stmt;
 using StmtPtr = std::unique_ptr<Stmt>;
 struct LocalDecl { TypeRef type; std::string name; SrcLoc loc; ExprPtr init; int slot = -1; Type resolved; bool promote = false; };
@@ -325,6 +351,7 @@ struct Stmt {
     StmtPtr loopBody;                   ///< While / For / Foreach / DoWhile
     bool promoteReturn = false;
     std::vector<SwitchSection> sections; ///< Switch (expr = the value switched on)
+    bool yields = false;                ///< C#: a yield is in here (a coroutine runs it step by step)
     // Foreach: locals[0] is the loop variable, expr the array.
 };
 
@@ -333,6 +360,9 @@ struct Attribute { std::string name; std::vector<ExprPtr> args; SrcLoc loc; };
 struct FieldDecl {
     std::vector<Attribute> attrs;
     bool isPublic = false, isConst = false, isStatic = false;   ///< static: one value shared by every object running the script
+    bool isReadonly = false;   ///< C#: readonly (set only by its starting value or a constructor)
+    bool isProperty = false;   ///< C#: an auto-property { get; set; } (a field the Inspector doesn't show)
+    bool setterPrivate = false;   ///< C#: { get; private set; } (only the class itself sets it)
     TypeRef type;
     std::string name;
     SrcLoc loc;
@@ -369,6 +399,16 @@ struct MethodDecl {
     int localCount = 0;
     bool called = false;
     int lifecycle = -1;   ///< index into the lifecycle table, -1 = an ordinary method
+    bool isCoroutine = false;   ///< C#: returns IEnumerator (calling it makes a coroutine, it doesn't run it)
+    int eventArg = -1;    ///< C#: an engine event (OnTriggerEnter...): 0 or 1 parameters; -1 = not one
+};
+/// C#: a property with a body (get / set code), turned into methods get_Name / set_Name.
+struct PropertyDecl {
+    std::string name;
+    SrcLoc loc;
+    bool isPublic = false, isStatic = false;
+    int getter = -1, setter = -1;   ///< method indexes in the class, -1 = none
+    bool setterPrivate = false;
 };
 struct EnumMember { std::string name; SrcLoc loc; ExprPtr value; std::int32_t v = 0; };
 struct EnumDecl {
@@ -387,6 +427,7 @@ struct ClassDecl {
     SrcLoc loc, baseLoc;
     std::vector<FieldDecl> fields;
     std::vector<MethodDecl> methods;
+    std::vector<PropertyDecl> props;   ///< C# only
 };
 
 /// `static` fields' values: one set shared by every object running the same
@@ -413,6 +454,9 @@ struct Program {
     std::vector<FuncSig> funcs;
     int component = -1;            ///< the class that is the component
     std::vector<ScriptDiagnostic> diags;
+    Dialect dialect = Dialect::OkayScript;
+    const EngineApi* api = nullptr;   ///< the binding table this program was checked against (C# adds a few)
+    bool CSharp() const { return dialect == Dialect::CSharp; }
     bool ok() const;
     const ClassDecl* Component() const { return component >= 0 ? &classes[(std::size_t)component] : nullptr; }
     int MethodIndex(const std::string& name) const;
@@ -427,7 +471,7 @@ struct Program {
 };
 
 /// Parse + check `src`. The program is runnable only if it has no errors.
-std::shared_ptr<Program> Compile(const std::string& src);
+std::shared_ptr<Program> Compile(const std::string& src, Dialect dialect = Dialect::OkayScript);
 /// Parser entry (used by Compile).
 void Parse(const std::vector<Token>& toks, Program& out);
 /// Checker entry (used by Compile).
@@ -436,6 +480,12 @@ void Check(Program& prog);
 /// The lifecycle methods the engine calls, by name.
 struct Lifecycle { const char* name; const char* when; };
 const std::vector<Lifecycle>& LifecycleMethods();
+/// C#: the engine events a script may handle with one optional parameter (OnTriggerEnter(Collider other)...).
+const std::vector<Lifecycle>& CSharpEventMethods();
+/// C#: the engine's key name for KeyCode.<name> ("Space" -> "space", "W" -> "w", "LeftShift" -> "lshift"), or "".
+std::string CSharpKeyName(const std::string& keyCode);
+/// C#: the KeyCode names CSharpKeyName knows (for "did you mean" and completion).
+const std::vector<std::string>& CSharpKeyCodes();
 
 std::string TypeName(const Type& t);
 
@@ -464,7 +514,25 @@ public:
     /// Statements executed in the current callback (a guard against endless loops).
     std::uint64_t steps = 0;
     std::uint64_t stepLimit = 50'000'000;
+
+    // ---- C# coroutines ----
+    /// Start the coroutine `routine` holds (an IEnumerator value): it runs at once up to its first
+    /// yield. Returns the started coroutine (a Coroutine value). Throws RuntimeError.
+    Value StartCoroutine(const Value& routine, SrcLoc loc);
+    /// Stop one coroutine (a Coroutine or IEnumerator value), or every coroutine started from `method`.
+    void StopCoroutine(const Value& routine);
+    void StopCoroutinesOf(const std::string& method);
+    void StopAllCoroutines();
+    /// When the coroutines resume (CSharp): after Update, after FixedUpdate, after LateUpdate.
+    enum class Tick { Update, FixedUpdate, LateUpdate };
+    /// Resume the coroutines whose wait is over. `dt` is this frame's (scaled) time, `realDt` the real time.
+    /// A coroutine that fails stops; `onError` hears about it (the method's name and the error).
+    void TickCoroutines(Tick when, float dt, float realDt, const std::function<void(const std::string&, const RuntimeError&)>& onError);
+    /// How many coroutines are running (started, not finished or stopped).
+    int RunningCoroutines() const;
+    struct Routines;   ///< the running coroutines (Interpreter.cpp)
 private:
+    std::shared_ptr<Routines> routines_;
     void InitStatics();
     std::shared_ptr<Program> prog_;
     std::vector<Value> fields_;

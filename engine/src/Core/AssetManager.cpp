@@ -1,5 +1,6 @@
 #include "okay/Core/AssetManager.hpp"
 #include "okay/Core/FileStamp.hpp"
+#include "okay/Platform/Hardware.hpp"   // SystemMemoryBytes reads okay::hw
 #include "okay/Audio/AudioClip.hpp"
 #include "okay/Core/DataAsset.hpp"
 #include "okay/Graphics/Image.hpp"
@@ -603,20 +604,7 @@ AssetManager::EntryPtr AssetManager::FindFreshEntry(std::type_index t, const std
     return e;
 }
 
-std::uint64_t AssetManager::SystemMemoryBytes() {
-#if defined(_WIN32)
-    MEMORYSTATUSEX m;
-    m.dwLength = sizeof(m);
-    if (GlobalMemoryStatusEx(&m)) return static_cast<std::uint64_t>(m.ullTotalPhys);
-    return 0;
-#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
-    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
-    if (pages <= 0 || page <= 0) return 0;
-    return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page);
-#else
-    return 0;
-#endif
-}
+std::uint64_t AssetManager::SystemMemoryBytes() { return hw::TotalRamBytes(); }   // one home: okay::hw
 
 namespace {
 std::size_t EnvMB(const char* name) {

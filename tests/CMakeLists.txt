@@ -112,6 +112,8 @@ if(OKAY_PYTHON)
     add_test(NAME versions_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/versions_index.py --self-test)
     # scripts/dev_index.py maintains dev/versions.json, the list of test builds (the dev channel; docs/release/release_channels.md "Test builds").
     add_test(NAME dev_index COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/dev_index.py --self-test)
+    # scripts/install_manifest.py writes the per-file list the launcher's "Verify files" checks an install against.
+    add_test(NAME install_manifest COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/install_manifest.py --self-test)
     # scripts/run_windows_tests.py runs the cross-compiled tests on the Windows runner; its self-test includes printing a
     # test's non-ASCII output to a cp1252 console without stopping the run.
     add_test(NAME run_windows_tests_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/run_windows_tests.py --self-test)
@@ -178,6 +180,12 @@ add_test(NAME audio COMMAND test_audio)
 add_executable(test_audio_mixer test_audio_mixer.cpp)
 target_link_libraries(test_audio_mixer PRIVATE okay::engine)
 add_test(NAME audio_mixer COMMAND test_audio_mixer)
+
+# The shared audio feed (AudioFeed, used by the player and the editor's Play mode): the queue lead follows slow frames
+# (no gaps at 5 fps), stays about 71 ms at 60 fps and never passes 0.5 s; a simulated device and the null device.
+add_executable(test_audio_feed test_audio_feed.cpp)
+target_link_libraries(test_audio_feed PRIVATE okay::engine)
+add_test(NAME audio_feed COMMAND test_audio_feed)
 
 add_executable(test_spatial_audio test_spatial_audio.cpp)
 target_link_libraries(test_spatial_audio PRIVATE okay::engine)
@@ -584,12 +592,6 @@ add_executable(test_debug_console test_debug_console.cpp)
 target_link_libraries(test_debug_console PRIVATE okay::engine)
 add_test(NAME debug_console COMMAND test_debug_console)
 
-# Script live sync (shared/ScriptLiveSync.hpp, ScriptLiveApply.hpp): the editor follows scripts and graphs saved by the Script Editor and Visual Script programs.
-add_executable(test_script_live_sync test_script_live_sync.cpp)
-target_include_directories(test_script_live_sync PRIVATE ${CMAKE_SOURCE_DIR}/shared)
-target_link_libraries(test_script_live_sync PRIVATE okay::engine)
-add_test(NAME script_live_sync COMMAND test_script_live_sync)
-
 add_executable(test_diagnostics test_diagnostics.cpp)
 target_link_libraries(test_diagnostics PRIVATE okay::engine)
 add_test(NAME diagnostics COMMAND test_diagnostics)
@@ -787,8 +789,7 @@ set(OKAY_JS_CORE_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsInterpreter.cpp ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibObject.cpp
     ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibArray.cpp ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibString.cpp
     ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibNumber.cpp ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibJson.cpp
-    ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibCollections.cpp ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibIterator.cpp
-    ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsRegExp.cpp)
+    ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsLibCollections.cpp ${PROJECT_SOURCE_DIR}/engine/src/JavaScript/JsRegExp.cpp)
 add_executable(test_js_core test_js_core.cpp ${OKAY_JS_CORE_SOURCES})
 target_compile_features(test_js_core PRIVATE cxx_std_17)
 target_include_directories(test_js_core PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
@@ -800,6 +801,13 @@ add_executable(test_js_script test_js_script.cpp)
 target_link_libraries(test_js_script PRIVATE okay::engine)
 target_compile_definitions(test_js_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # tests/javascript/game_scripts
 add_test(NAME js_script COMMAND test_js_script)
+# C# scripts on our own interpreter (docs/scripting/csharp.md); with the Script Editor's model (editor/ScriptIde.cpp) so every
+# C# New Script template is compiled and run by the engine.
+add_executable(test_csharp_script test_csharp_script.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
+target_include_directories(test_csharp_script PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_link_libraries(test_csharp_script PRIVATE okay::engine)
+target_compile_definitions(test_csharp_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # examples/csharp
+add_test(NAME csharp_script COMMAND test_csharp_script)
 
 add_executable(test_follow test_follow.cpp)
 target_link_libraries(test_follow PRIVATE okay::engine)
@@ -934,6 +942,9 @@ add_test(NAME voxel COMMAND test_voxel)
 add_executable(test_pausemenu test_pausemenu.cpp)
 target_link_libraries(test_pausemenu PRIVATE okay::engine)
 add_test(NAME pausemenu COMMAND test_pausemenu)
+add_executable(test_pausemenu_save test_pausemenu_save.cpp)
+target_link_libraries(test_pausemenu_save PRIVATE okay::engine)
+add_test(NAME pausemenu_save COMMAND test_pausemenu_save)
 
 add_executable(test_worldstreamer test_worldstreamer.cpp)
 target_link_libraries(test_worldstreamer PRIVATE okay::engine)
@@ -1122,27 +1133,27 @@ target_compile_definitions(test_runtime_ui PRIVATE OKAY_TEST_OUTPUT_DIR="${CMAKE
 add_test(NAME runtime_ui COMMAND test_runtime_ui)
 
 # File > Examples: the UI Gallery builds and saves itself into the project (ImGui-free part of the editor).
-add_executable(test_example_scenes test_example_scenes.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
+add_executable(test_example_scenes test_example_scenes.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
 target_include_directories(test_example_scenes PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_example_scenes PRIVATE OKAY_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(test_example_scenes PRIVATE okay::engine)
+target_link_libraries(test_example_scenes PRIVATE okay_editor_core okay::engine)
 add_test(NAME example_scenes COMMAND test_example_scenes)
 
 # Every project template is proven to work (docs/process/templates_check.md): the launcher's flow (CreateProject into a temp folder,
 # the version gate, reopen), one Main Camera, a stable save, the Problems model, 120 Play frames, and the family's own
 # interaction with simulated keys and mouse. Links the ImGui-free EditorState and the version gate, like test_example_scenes.
-add_executable(test_templates_work test_templates_work.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_templates_work test_templates_work.cpp)
 target_include_directories(test_templates_work PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_templates_work PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}" OKAY_TEST_ENGINE_VERSION="${PROJECT_VERSION}")
-target_link_libraries(test_templates_work PRIVATE okay::engine)
+target_link_libraries(test_templates_work PRIVATE okay_editor_core okay::engine)
 add_test(NAME templates_work COMMAND test_templates_work)
 
 # Every example scene in examples/ (from a copy) and every File > Examples entry loads, has no Problems error, shows
 # something to the camera and plays 60 frames; the Windows release carries the folders the menu needs.
-add_executable(test_examples_work test_examples_work.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
+add_executable(test_examples_work test_examples_work.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
 target_include_directories(test_examples_work PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_examples_work PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}" OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
-target_link_libraries(test_examples_work PRIVATE okay::engine)
+target_link_libraries(test_examples_work PRIVATE okay_editor_core okay::engine)
 add_test(NAME examples_work COMMAND test_examples_work)
 
 add_executable(test_ui_layering test_ui_layering.cpp)
@@ -1168,32 +1179,32 @@ target_link_libraries(test_ui_layout_containers PRIVATE okay::engine)
 add_test(NAME ui_layout_containers COMMAND test_ui_layout_containers)
 
 # UIFrame conversion and mirroring; also drives the editor's (ImGui-free) undo stack.
-add_executable(test_ui_frame test_ui_frame.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_ui_frame test_ui_frame.cpp)
 target_include_directories(test_ui_frame PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_ui_frame PRIVATE okay::engine)
+target_link_libraries(test_ui_frame PRIVATE okay_editor_core okay::engine)
 add_test(NAME ui_frame COMMAND test_ui_frame)
 
 # The editor's hooks into the core systems (Play on GameLoop, Pause / Step, Duplicate, tag lists); links the ImGui-free EditorState.
-add_executable(test_editor_hooks test_editor_hooks.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)   # EditorState cancels queued built-in dialogs on scene rebuilds (#732)
+add_executable(test_editor_hooks test_editor_hooks.cpp)   # EditorState cancels queued built-in dialogs on scene rebuilds (#732)
 target_include_directories(test_editor_hooks PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_editor_hooks PRIVATE okay::engine)
+target_link_libraries(test_editor_hooks PRIVATE okay_editor_core okay::engine)
 add_test(NAME editor_hooks COMMAND test_editor_hooks)
 # Issue #888 findings 140 (particle fade), 141 (Scene Manager rename keeps unsaved edits in memory),
 # 142 (quit request while another modal is open) and 131 (UIInputField repeat, Delete, caret).
-add_executable(test_fix_140_141_142_131 test_fix_140_141_142_131.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_fix_140_141_142_131 test_fix_140_141_142_131.cpp)
 target_include_directories(test_fix_140_141_142_131 PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_fix_140_141_142_131 PRIVATE okay::engine)
+target_link_libraries(test_fix_140_141_142_131 PRIVATE okay_editor_core okay::engine)
 add_test(NAME fix_140_141_142_131 COMMAND test_fix_140_141_142_131)
 # Issue #888 finding 154 (switching a parent off and on keeps a child that was off, off; editor/InspectorModel SetObjectActive)
 # and OkayScript particles_on() going through ParticleSystem::Play() / Stop() so a finished one-shot plays again.
-add_executable(test_grok_154 test_grok_154.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_grok_154 test_grok_154.cpp)
 target_include_directories(test_grok_154 PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_grok_154 PRIVATE okay::engine)
+target_link_libraries(test_grok_154 PRIVATE okay_editor_core okay::engine)
 add_test(NAME grok_154_particles_on COMMAND test_grok_154)
-add_executable(test_play_start_bench test_play_start_bench.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)   # times what Play does on the click frame and the first ticks
+add_executable(test_play_start_bench test_play_start_bench.cpp)   # times what Play does on the click frame and the first ticks
 target_include_directories(test_play_start_bench PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_compile_definitions(test_play_start_bench PRIVATE OKAY_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}" OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
-target_link_libraries(test_play_start_bench PRIVATE okay::engine)
+target_link_libraries(test_play_start_bench PRIVATE okay_editor_core okay::engine)
 add_test(NAME play_start_bench COMMAND test_play_start_bench)
 
 # Frame-time benchmark: whole frames (scene update, physics, animation, software render, UI) split by phase, with output
@@ -1211,7 +1222,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1219,6 +1230,10 @@ endforeach()
 # vm: the bytecode machine gives the recorded output, errors and lines (vm_expected.txt; every CLI case script too).
 target_compile_definitions(test_okayscript_lang_vm PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli"
                            OKS_VM_EXPECTED="${PROJECT_SOURCE_DIR}/okayscript/tests/vm_expected.txt")
+# bytecode: the .okbc format (versions, checksum, refusals), the verifier and the run limits (VM1 and VM2,
+# docs/scripting/okayscript_bytecode.md). fuzz: damaged, cut and random .okbc files are refused or run safely, never
+# crash (run it under -fsanitize=address,undefined for the full check; OKS_FUZZ_ROUNDS sets how many).
+target_compile_definitions(test_okayscript_lang_fuzz PRIVATE OKS_CLI_CASES="${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli")
 # The same core instantiated for the engine's own value (vs::VsValue), as the engine's OkayScriptVM runs it.
 add_executable(test_okayscript_engine_value test_okayscript_engine_value.cpp)
 target_link_libraries(test_okayscript_engine_value PRIVATE okay::engine okayscript::lang)
@@ -1249,6 +1264,19 @@ foreach(_n IN LISTS _oks_names)
     add_test(NAME okayscript_cli_${_n}
              COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
                      -DCASE=${_n} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    # The same case from a bytecode file: compiled with --compile, then run as .okbc (same output, errors and code).
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli/${_n}.okay)
+        add_test(NAME okayscript_cli_bc_${_n}
+                 COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_cli
+                         -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
+    endif()
+endforeach()
+# The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
+# from its bytecode file, as the try-it steps promise.
+foreach(_bc OFF ON)
+    add_test(NAME okayscript_example_bytecode_demo_${_bc}
+             COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:okayscript_cli> -DDIR=${PROJECT_SOURCE_DIR}/examples/okayscript_bytecode
+                     -DCASE=bytecode_demo -DBYTECODE=${_bc} -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
 endforeach()
 # The language and its CLI do not depend on the engine: no engine include in okayscript/, no engine library anywhere in
 # the link closure of okayscript_lang or the CLI.
@@ -1299,59 +1327,55 @@ target_link_libraries(test_component_cache PRIVATE okay::engine)
 add_test(NAME component_cache COMMAND test_component_cache)
 
 # The Hierarchy and Inspector logic (editor/InspectorModel, EditUndo; ImGui-free): search filter, drag-and-drop reparenting, mixed values, copy / paste / reset, prefab changes, one undo step per edit.
-add_executable(test_inspector_model test_inspector_model.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_inspector_model test_inspector_model.cpp)
 target_include_directories(test_inspector_model PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_inspector_model PRIVATE okay::engine)
+target_link_libraries(test_inspector_model PRIVATE okay_editor_core okay::engine)
 add_test(NAME inspector_model COMMAND test_inspector_model)
 
 # The display names table (okay/Scene/DisplayNames.hpp): every addable part and Add Part row has a row, Basic settings, old
 # and new names in search, scenes and prefabs save byte for byte the same with and without the words, Advanced state.
-add_executable(test_display_names test_display_names.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_display_names test_display_names.cpp)
 target_include_directories(test_display_names PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_display_names PRIVATE okay::engine)
+target_link_libraries(test_display_names PRIVATE okay_editor_core okay::engine)
 target_compile_definitions(test_display_names PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME display_names COMMAND test_display_names)
-add_executable(test_editor_context test_editor_context.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
-target_include_directories(test_editor_context PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_editor_context PRIVATE okay::engine)
-add_test(NAME editor_context COMMAND test_editor_context)
 
 # The editor's undo (EditorState + SceneUndo.hpp on okay::UndoStack): every kind of edit does / undoes / redoes to the same scene text, merging, delete restores GUIDs, limits, new scene / Play, saved tracking.
-add_executable(test_editor_undo test_editor_undo.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_editor_undo test_editor_undo.cpp)
 target_include_directories(test_editor_undo PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_editor_undo PRIVATE okay::engine)
+target_link_libraries(test_editor_undo PRIVATE okay_editor_core okay::engine)
 add_test(NAME editor_undo COMMAND test_editor_undo)
 
 # Issue #888 findings 85, 76, 77: Save in the Stop prompt writes the edit-time scene (SaveBeforePrompt.hpp + EditorState), a
 # dragged Timeline key passes other keys without deleting them (TimelineKeyMove.hpp), LOD distance mode keeps typed distances.
-add_executable(test_stop_save_timeline_lod test_stop_save_timeline_lod.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_stop_save_timeline_lod test_stop_save_timeline_lod.cpp)
 target_include_directories(test_stop_save_timeline_lod PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_stop_save_timeline_lod PRIVATE okay::engine)
+target_link_libraries(test_stop_save_timeline_lod PRIVATE okay_editor_core okay::engine)
 add_test(NAME stop_save_timeline_lod COMMAND test_stop_save_timeline_lod)
 
 # The Inspector lock and other editor object references (editor/ObjectRef.hpp): held by GUID, so undo / redo / delete / a new
 # scene never make them point at another object that reused a freed address; a lock on a gone object shows nothing.
-add_executable(test_inspector_lock test_inspector_lock.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_inspector_lock test_inspector_lock.cpp)
 target_include_directories(test_inspector_lock PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_inspector_lock PRIVATE okay::engine)
+target_link_libraries(test_inspector_lock PRIVATE okay_editor_core okay::engine)
 add_test(NAME inspector_lock COMMAND test_inspector_lock)
 
 # Prefab mode (EditorState): open a prefab on its own, edit, save, go back; nested levels, per-level undo, instance refresh, Play refused.
-add_executable(test_prefab_mode test_prefab_mode.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_prefab_mode test_prefab_mode.cpp)
 target_include_directories(test_prefab_mode PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_prefab_mode PRIVATE okay::engine)
+target_link_libraries(test_prefab_mode PRIVATE okay_editor_core okay::engine)
 add_test(NAME prefab_mode COMMAND test_prefab_mode)
 
 # The editor's prefab actions (editor/PrefabEdit; ImGui-free): override detection, per-field and per-component Revert / Apply, Apply updating the
 # other instances, nested prefabs and variants, objects added to or lost from an instance, Create Variant, and undo / redo that moves the prefab files too.
-add_executable(test_prefab_editor test_prefab_editor.cpp ${PROJECT_SOURCE_DIR}/editor/PrefabEdit.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_prefab_editor test_prefab_editor.cpp)
 target_include_directories(test_prefab_editor PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_prefab_editor PRIVATE okay::engine)
+target_link_libraries(test_prefab_editor PRIVATE okay_editor_core okay::engine)
 add_test(NAME prefab_editor COMMAND test_prefab_editor)
 
 # Save, load and unsaved changes in the editor (ImGui-free EditorState): atomic saves, all-or-nothing Open and New Project, Play edits never saved.
-add_executable(test_project_save test_project_save.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
-target_link_libraries(test_project_save PRIVATE okay::engine)
+add_executable(test_project_save test_project_save.cpp)
+target_link_libraries(test_project_save PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_save COMMAND test_project_save)
 
 # The project's own state (project.okayproj, build settings, profiles, tags, layers): every field set, written, read back; old files load.
@@ -1364,6 +1388,12 @@ add_test(NAME build_pipeline COMMAND test_build_pipeline)
 add_executable(test_project_state test_project_state.cpp)
 target_link_libraries(test_project_state PRIVATE okay::engine)
 add_test(NAME project_state COMMAND test_project_state)
+# Secrets that were plain lines now live in protected per-user files (shared/SavedSecret.hpp, editor/BuildSecrets.hpp): the
+# Build Settings' game server password (was srvPassword= in the project folder) and the launcher's Tenor key (was tenor_key= in
+# launcher.cfg). Round trip, the move from the old line, no plain secret in the new file. A fake protector stands in for DPAPI.
+add_executable(test_saved_secrets test_saved_secrets.cpp)
+target_link_libraries(test_saved_secrets PRIVATE okay::engine)
+add_test(NAME saved_secrets COMMAND test_saved_secrets)
 
 # The Build Settings window's logic (pages, search, presets, validation, history, commands) and the player's extra config keys.
 add_executable(test_build_settings test_build_settings.cpp)
@@ -1376,22 +1406,22 @@ target_link_libraries(test_data_load_checks PRIVATE okay::engine)
 add_test(NAME data_load_checks COMMAND test_data_load_checks)
 
 # Upgrading a project to the editor's version (editor/ProjectUpgrade.*, ImGui-free): backup, check and rewrite of scenes and prefabs, stamp, restore, failure injection at every step, and the gate that asks before anything is touched.
-add_executable(test_project_upgrade test_project_upgrade.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp)
+add_executable(test_project_upgrade test_project_upgrade.cpp)
 target_include_directories(test_project_upgrade PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_upgrade PRIVATE okay::engine)
+target_link_libraries(test_project_upgrade PRIVATE okay_editor_core okay::engine)
 target_compile_definitions(test_project_upgrade PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME project_upgrade COMMAND test_project_upgrade)
 
 # The Project panel's logic (editor/ProjectBrowser.*, ImGui-free): folder model, safe create / rename / move / copy / delete with undo, references rewritten, clipboard, failure injection at every file step.
-add_executable(test_project_panel test_project_panel.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_project_panel test_project_panel.cpp)
 target_include_directories(test_project_panel PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_panel PRIVATE okay::engine)
+target_link_libraries(test_project_panel PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_panel COMMAND test_project_panel)
 
 # The Project panel on the asset database and the thumbnail cache: listing / search / filters / used-by / info from the database, incremental refresh (5,000 assets timed), thumbnails by GUID + hash (hit, miss, invalidate, disk, frame budget), rename / move / delete keep GUIDs and badge broken references.
-add_executable(test_project_panel_db test_project_panel_db.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_project_panel_db test_project_panel_db.cpp)
 target_include_directories(test_project_panel_db PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_panel_db PRIVATE okay::engine)
+target_link_libraries(test_project_panel_db PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_panel_db COMMAND test_project_panel_db)
 
 # A Project panel thumbnail renders without shadow maps or post passes and leaves the Scene view's state (editor perf, 2026-11-25).
@@ -1405,9 +1435,9 @@ target_link_libraries(test_shader_compile_cache PRIVATE okay::engine)
 add_test(NAME shader_compile_cache COMMAND test_shader_compile_cache)
 
 # A picture changed on disk or reimported is shown changed in the Scene view: InvalidateTextureCacheForFile drops every cache key that names the file (relative, ./, absolute), and Browser::TakeChangedFiles hands out the files a scan found changed plus every hand reimport, once each.
-add_executable(test_texture_reimport test_texture_reimport.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_texture_reimport test_texture_reimport.cpp)
 target_include_directories(test_texture_reimport PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_texture_reimport PRIVATE okay::engine)
+target_link_libraries(test_texture_reimport PRIVATE okay_editor_core okay::engine)
 add_test(NAME texture_reimport COMMAND test_texture_reimport)
 
 # Why a model did not import, in plain words (DescribeModelImportProblem): missing, folder, empty, unknown extension, a picture renamed to .glb, text in a .glb, glTF 1, cut-off files, broken JSON, not an FBX, the seam reader's own error.
@@ -1422,9 +1452,9 @@ target_include_directories(test_project_context_model PRIVATE ${PROJECT_SOURCE_D
 add_test(NAME project_context_model COMMAND test_project_context_model)
 
 # What the new Project panel menu items do on real folders: the dialogue / quest / behavior tree / cutscene files the Create menu makes (read back and validated, written safely), Reimport All in Folder, folder numbers for Properties, Duplicate and Paste on a selection, and Move to... (the picker's rule and Browser::Move agree).
-add_executable(test_project_menu_ops test_project_menu_ops.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectBrowser.cpp)
+add_executable(test_project_menu_ops test_project_menu_ops.cpp)
 target_include_directories(test_project_menu_ops PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(test_project_menu_ops PRIVATE okay::engine)
+target_link_libraries(test_project_menu_ops PRIVATE okay_editor_core okay::engine)
 add_test(NAME project_menu_ops COMMAND test_project_menu_ops)
 
 # The editor's launcher (editor/LaunchFile.cpp: Open with Default App, Open in External Editor, Show in Explorer) with fake programs on PATH: a hostile file name arrives as one argument, a name that starts with "-" is not an option, programs and scripts are refused, nothing goes through a shell. Linux only (fork + execv); the Windows half uses ShellExecuteW and is only compile-checked.
@@ -1531,7 +1561,7 @@ add_test(NAME okay_backend_golden_db COMMAND test_okay_backend_golden_db)
 # and time limits included, to the golden texts recorded before the move, and the Supabase provider called directly the
 # same; the updater's releases address must keep its exact text and never follow the backend setting. Fake server only.
 # Small on purpose: the shared account (Account.cpp) and the version list reader are compiled in, not the whole engine.
-add_executable(test_okay_backend_golden_storage test_okay_backend_golden_storage.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp
+add_executable(test_okay_backend_golden_storage test_okay_backend_golden_storage.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp
     ${PROJECT_SOURCE_DIR}/engine/src/Platform/Account/Account.cpp)
 target_compile_features(test_okay_backend_golden_storage PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend_golden_storage PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared
@@ -1544,6 +1574,12 @@ add_test(NAME okay_backend_golden_storage COMMAND test_okay_backend_golden_stora
 # OkayBackend round 5: every table request and database function call of the community headers, part 1 (Profiles, Friends,
 # BlockList, Privacy's ProfilesGet, Invites, Parties) must send byte-identical requests to the golden texts recorded before the
 # move, and the Supabase provider called directly the same. Fake server only. Header-only, like test_okay_backend.
+# OkayGateway on the client (docs/online/okay_gateway.md): admin writes go to the gateway's admin routes with the session,
+# fall back to the direct table write only when the gateway is not deployed, and never after a refusal. Fake server only.
+add_executable(test_gateway_client test_gateway_client.cpp)
+target_compile_features(test_gateway_client PRIVATE cxx_std_17)
+target_include_directories(test_gateway_client PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME gateway_client COMMAND test_gateway_client)
 add_executable(test_okay_backend_golden_community1 test_okay_backend_golden_community1.cpp)
 target_compile_features(test_okay_backend_golden_community1 PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend_golden_community1 PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
@@ -1562,6 +1598,30 @@ add_executable(test_okay_backend test_okay_backend.cpp)
 target_compile_features(test_okay_backend PRIVATE cxx_std_17)
 target_include_directories(test_okay_backend PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME okay_backend COMMAND test_okay_backend)
+
+# OkayBackend, the move to AWS round 1 (docs/platform/okay_backend.md section 20): SigV4 against AWS's published examples, the
+# per-service switch (config/backend.json) and StorageSwitch's modes, S3 request shapes through a recording transport,
+# AccountService::Storage() following the switch, and the migration copy between two fake stores (copy, SHA-256 check, resume,
+# dry run). No network, no real account. Built twice: linked with the engine (libsodium's HMAC, as in a release) and header-only
+# (the engine's own HMAC-SHA256, where libsodium is not built); both must give AWS's documented signatures.
+foreach(_okay_aws_t okay_backend_aws okay_backend_aws_nosodium)
+    add_executable(test_${_okay_aws_t} test_okay_backend_aws.cpp)
+    target_compile_features(test_${_okay_aws_t} PRIVATE cxx_std_17)
+    target_include_directories(test_${_okay_aws_t} PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+    target_compile_definitions(test_${_okay_aws_t} PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_test(NAME ${_okay_aws_t} COMMAND test_${_okay_aws_t})
+endforeach()
+target_link_libraries(test_okay_backend_aws PRIVATE okay::engine)
+
+# The mobile app's server clients against a fake server (no network): project cloud sync (okay/Platform/ProjectSync.hpp) with
+# every three-way case, conflict copies, offline and resumed syncs, a refused (stale) commit, bad downloads and scene merging
+# through a merge hook; private test sessions (TestSessions.hpp); server notifications (Notifications.hpp) folded into the one
+# feed (shared/NotificationFeed.hpp); the text filter (TextFilter.hpp) and where it is applied; avatar upload (Friends) and the
+# workshop's platform field. Header-only. The SQL side is tests/scripts/test_mobile_backend_sql.sh.
+add_executable(test_mobile_backend test_mobile_backend.cpp)
+target_compile_features(test_mobile_backend PRIVATE cxx_std_17)
+target_include_directories(test_mobile_backend PRIVATE ${CMAKE_SOURCE_DIR}/engine/include ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME mobile_backend COMMAND test_mobile_backend)
 
 # The editor's sign-in gate (editor/SignInGate.hpp): no session blocked, a confirmed session opens, an unconfirmed one is
 # blocked (no offline grace), the test switch, and the player / exported games never gated. Header-only like test_account.
@@ -1713,6 +1773,11 @@ add_test(NAME ui_input_guard COMMAND test_ui_input_guard)
 add_executable(test_display_settings test_display_settings.cpp)
 target_link_libraries(test_display_settings PRIVATE okay::engine)
 add_test(NAME display_settings COMMAND test_display_settings)
+
+# okay::hw: cpuid decoding, profile pick, overrides, fallbacks, real detection and its cost (docs/engine/hardware_detection.md)
+add_executable(test_hardware test_hardware.cpp)
+target_link_libraries(test_hardware PRIVATE okay::engine)
+add_test(NAME hardware COMMAND test_hardware)
 
 add_executable(test_char_anim test_char_anim.cpp)
 target_link_libraries(test_char_anim PRIVATE okay::engine)
@@ -2134,13 +2199,6 @@ target_link_libraries(test_vs_ide PRIVATE okay::engine)
 target_compile_definitions(test_vs_ide PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_ide COMMAND test_vs_ide)
 
-# The live run's trace from the editor to the Visual Script program (shared/VsTraceLink.hpp): message, link file, pulses, lit path.
-add_executable(test_vs_live_trace test_vs_live_trace.cpp)
-target_include_directories(test_vs_live_trace PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${OKAY_UI_COMPAT_INCLUDE})
-target_link_libraries(test_vs_live_trace PRIVATE okay::engine)
-target_compile_definitions(test_vs_live_trace PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-add_test(NAME vs_live_trace COMMAND test_vs_live_trace)
-
 # The platform feed (shared/ImGuiPlatformFeed.hpp): key table, event translation, and a real OkayUI context fed through a fake host (no window,
 # no SDL), compiled the way the editor and launcher are (okayui/probe first). The test of the Dear ImGui painter renderer
 # (imgui_painter_render, shared/ImGuiPainterRenderer.hpp) was deleted with it: OkayUI's frame drawer has its own tests (okayui_soft*).
@@ -2542,6 +2600,12 @@ add_test(NAME net_tick COMMAND test_net_tick)
 add_executable(test_net_auth_move test_net_auth_move.cpp)
 target_link_libraries(test_net_auth_move PRIVATE okay::engine)
 add_test(NAME net_auth_move COMMAND test_net_auth_move)
+
+# The session cookie on plaintext sessions: forged inputs, reliable / direct messages and
+# ready from a player's address are refused; the player's own and an older client's work.
+add_executable(test_net_cookie_spoof test_net_cookie_spoof.cpp)
+target_link_libraries(test_net_cookie_spoof PRIVATE okay::engine)
+add_test(NAME net_cookie_spoof COMMAND test_net_cookie_spoof)
 # Net plan 5c: client prediction and reconciliation (through a delaying proxy)
 add_executable(test_net_predict test_net_predict.cpp)
 target_link_libraries(test_net_predict PRIVATE okay::engine)
@@ -2653,14 +2717,27 @@ add_test(NAME project_version COMMAND test_project_version)
 # keeping the current editor on update, the Latest / LTS channel, project badges and "Open with" command lines, the `--versions` hand-off. No SDL, ImGui, engine link or network.
 find_package(Threads REQUIRED)
 add_executable(test_launcher_versions test_launcher_versions.cpp
-    ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
+    ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
 target_compile_features(test_launcher_versions PRIVATE cxx_std_17)
 target_include_directories(test_launcher_versions PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
-target_link_libraries(test_launcher_versions PRIVATE Threads::Threads okay::crypto)   # okay::crypto: shared/AntiCheatCrypto.hpp (signed versions.json)
+target_link_libraries(test_launcher_versions PRIVATE Threads::Threads okay::crypto)   # okay::crypto: okay/AntiCheat/AntiCheatCrypto.hpp (signed versions.json)
+target_link_libraries(test_launcher_versions PRIVATE okayinstall_core)   # installing goes through OkayInstaller's core (VersionsInstall.cpp)
 if(WIN32)
     target_link_libraries(test_launcher_versions PRIVATE winhttp)   # VersionsNet.cpp downloads through the HTTP seam (WinHTTP)
 endif()
 add_test(NAME launcher_versions COMMAND test_launcher_versions)
+
+# "Verify files" (launcher/InstallVerify.cpp): the per-file list, scanning a fake install (missing, changed, extra, read-only, unreadable,
+# cancel), repairing from a fake server (a bad download refused, temp name then rename, a file in use, cancel), the release zip, user data.
+add_executable(test_install_verify test_install_verify.cpp
+    ${PROJECT_SOURCE_DIR}/launcher/InstallVerify.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)   # (okay::Inflate for the zip)
+target_compile_features(test_install_verify PRIVATE cxx_std_17)
+target_include_directories(test_install_verify PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include
+                           ${PROJECT_SOURCE_DIR}/engine/src/Render)
+target_link_libraries(test_install_verify PRIVATE Threads::Threads okay::crypto okayinstall_core)   # the check and the repair are the core's
+add_test(NAME install_verify COMMAND test_install_verify)
 
 # The HTTP seam (NativeFetch.hpp) on WinHTTP against a loopback server, with the curl fallback off: downloads, retries, a size
 # cap, cancel, resume with Range, HEAD, a prefix fetch, a POST. Windows only (the Windows test job runs it).
@@ -2676,11 +2753,11 @@ endif()
 # The same download through our own HTTP client (docs/platform/own_http.md): only with -DOKAY_OWN_HTTP=ON, loopback server, no network.
 if(OKAY_OWN_HTTP AND UNIX AND NOT APPLE)
     add_executable(test_launcher_download_own test_launcher_download_own.cpp
-        ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
+        ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsNet.cpp)
     target_compile_features(test_launcher_download_own PRIVATE cxx_std_17)
     target_compile_definitions(test_launcher_download_own PRIVATE OKAY_OWN_HTTP=1)
     target_include_directories(test_launcher_download_own PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
-    target_link_libraries(test_launcher_download_own PRIVATE Threads::Threads ${CMAKE_DL_LIBS} okay::crypto)   # okay::crypto: shared/AntiCheatCrypto.hpp (VersionsManager.cpp verifies signed versions.json)
+    target_link_libraries(test_launcher_download_own PRIVATE Threads::Threads ${CMAKE_DL_LIBS} okay::crypto)   # okay::crypto: okay/AntiCheat/AntiCheatCrypto.hpp (VersionsManager.cpp verifies signed versions.json)
     add_test(NAME launcher_download_own COMMAND test_launcher_download_own)
     set_tests_properties(launcher_download_own PROPERTIES TIMEOUT 60)
     # The call-site helpers (downloads, HEAD probes, link-preview prefix, retries) through our own client, loopback servers only.
@@ -2691,6 +2768,14 @@ if(OKAY_OWN_HTTP AND UNIX AND NOT APPLE)
     target_link_libraries(test_native_fetch PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     add_test(NAME native_fetch COMMAND test_native_fetch)
     set_tests_properties(native_fetch PROPERTIES TIMEOUT 120)
+    # The GET answer cache (okay/Platform/HttpCache.hpp: fresh hits, ETag / Last-Modified revalidation, 304, Cache-Control,
+    # offline copies, the least-recently-used size cap) over a fake network and a fake clock.
+    add_executable(test_http_cache test_http_cache.cpp)
+    target_compile_features(test_http_cache PRIVATE cxx_std_17)
+    target_compile_definitions(test_http_cache PRIVATE OKAY_OWN_HTTP=1)
+    target_include_directories(test_http_cache PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_http_cache PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME http_cache COMMAND test_http_cache)
     # PlayFab's HTTP helper through our own client against a loopback server (only a fake curl that counts its runs is on PATH there: a POST must never be re-sent).
     add_executable(test_playfab_own test_playfab_own.cpp)
     target_compile_features(test_playfab_own PRIVATE cxx_std_17)
@@ -2703,7 +2788,7 @@ endif()
 
 # The self-update decisions (shared/SelfUpdate.hpp, launcher/UpdaterCore.hpp): state file, start-up verdict, retry rule, self-check, rollback,
 # all-or-nothing swap, hostile versions.json. Temp folders only; no window, no network.
-add_executable(test_self_update test_self_update.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_self_update test_self_update.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
 target_compile_features(test_self_update PRIVATE cxx_std_17)
 target_include_directories(test_self_update PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 target_link_libraries(test_self_update PRIVATE Threads::Threads okay::crypto)
@@ -2714,9 +2799,9 @@ add_test(NAME self_update COMMAND test_self_update)
 
 # Signed releases: versions.json must verify under a trusted ed25519 key (shared/UpdateSignature.hpp, LoadIndex), key rotation, refusal wording,
 # the transition without a key, and the publish tool scripts/sign_index.py against the C++ verifier. Throwaway keys, fake server, no network.
-add_executable(test_update_signature test_update_signature.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_update_signature test_update_signature.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
 target_compile_features(test_update_signature PRIVATE cxx_std_17)
-target_link_libraries(test_update_signature PRIVATE okay::crypto)   # shared/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto
+target_link_libraries(test_update_signature PRIVATE okay::crypto)   # okay/AntiCheat/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto
 target_include_directories(test_update_signature PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
 target_compile_definitions(test_update_signature PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME update_signature COMMAND test_update_signature)
@@ -2745,7 +2830,8 @@ add_test(NAME content_validators COMMAND test_content_validators)
 
 # SEC1 item 3: the update path against a hostile release server (tampered / truncated / mixed-up files, damaged and replayed signed lists, the
 # signature ON/OFF status line). A map of address -> bytes plays the server; throwaway keys; no network.
-add_executable(test_update_security test_update_security.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_update_security test_update_security.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsInstall.cpp)
+target_link_libraries(test_update_security PRIVATE okayinstall_core)   # (VersionsInstall.cpp installs through OkayInstaller's core)
 target_compile_features(test_update_security PRIVATE cxx_std_17)
 target_link_libraries(test_update_security PRIVATE okay::crypto)
 target_include_directories(test_update_security PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
@@ -2754,10 +2840,10 @@ add_test(NAME update_security COMMAND test_update_security)
 # Test builds (the dev channel; shared/TestBuild.hpp, LoadDevIndex in launcher/VersionsManager.cpp, scripts/dev_index.py): the order of a four-number version, the
 # real list and VERSION.txt ignoring such versions, the dev list read from dev/ only and signed like the real one, ChooseTarget (what the update check installs),
 # the "Get test builds" setting (off by default, nothing written when off) and the same install rules. No window, no network; python3 is run when it is there.
-add_executable(test_dev_channel test_dev_channel.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp)
+add_executable(test_dev_channel test_dev_channel.cpp ${PROJECT_SOURCE_DIR}/launcher/VersionsManager.cpp ${PROJECT_SOURCE_DIR}/shared/ProgramLink.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
 target_compile_features(test_dev_channel PRIVATE cxx_std_17)
 target_include_directories(test_dev_channel PRIVATE ${PROJECT_SOURCE_DIR}/launcher ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/engine/include)
-target_link_libraries(test_dev_channel PRIVATE okay::crypto)   # okay::crypto: shared/AntiCheatCrypto.hpp (signed lists)
+target_link_libraries(test_dev_channel PRIVATE okay::crypto)   # okay::crypto: okay/AntiCheat/AntiCheatCrypto.hpp (signed lists)
 target_compile_definitions(test_dev_channel PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME dev_channel COMMAND test_dev_channel)
 find_program(OKAY_BASH bash)
@@ -2779,6 +2865,10 @@ if(OKAY_BASH AND OKAY_PYTHON3 AND NOT WIN32)
     add_test(NAME sign_release_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_sign_release.sh)
     # The test builds' publisher (scripts/publish-supabase-dev.sh) against a fake storage server on loopback, and the real publisher's refusals.
     add_test(NAME dev_publish_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_dev_publish.sh)
+    # The OkaySpace app's build publisher (scripts/publish-app-build.sh) against the same fake: file first, list last, never a replaced build.
+    add_test(NAME app_publish_script COMMAND ${OKAY_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_app_publish.sh)
+    # scripts/s3_storage.py (the publishers' copy to S3 during the move to AWS) against AWS's published SigV4 examples; no network.
+    add_test(NAME s3_storage_script COMMAND ${OKAY_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_s3_storage.py)
     # .github/workflows/dev-build.yml read and its shell steps run offline (exit 77 = PyYAML missing: shown as skipped, never as passed).
     add_test(NAME dev_workflow_lint COMMAND ${OKAY_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_dev_workflow.py)
     set_tests_properties(dev_workflow_lint PROPERTIES SKIP_RETURN_CODE 77)
@@ -2870,7 +2960,7 @@ add_executable(test_anticheat_integrity test_anticheat_integrity.cpp)
 target_link_libraries(test_anticheat_integrity PRIVATE okay::engine)
 target_include_directories(test_anticheat_integrity PRIVATE ${CMAKE_SOURCE_DIR}/shared)
 add_test(NAME anticheat_integrity COMMAND test_anticheat_integrity)
-# The same test compiled two more ways WITHOUT the engine, so shared/AntiCheatCrypto.hpp is proven to work where the
+# The same test compiled two more ways WITHOUT the engine, so okay/AntiCheat/AntiCheatCrypto.hpp is proven to work where the
 # engine is not linked: (a) with -DOKAY_OWN_CRYPTO against okay::crypto alone, (b) with neither the define nor libsodium
 # (the fallback a no-libsodium launcher or player build uses: also okay::crypto, which is now the only non-libsodium path;
 # the TweetNaCl-derived port that used to be here is deleted).
@@ -2893,6 +2983,22 @@ add_executable(test_anticheat_golden_engine test_anticheat_golden.cpp)
 target_link_libraries(test_anticheat_golden_engine PRIVATE okay::engine)   # libsodium when the build has it
 target_include_directories(test_anticheat_golden_engine PRIVATE ${CMAKE_SOURCE_DIR}/shared)
 add_test(NAME anticheat_golden_engine COMMAND test_anticheat_golden_engine)
+# OkayAntiCheat rules database, enforcement levels, evidence log and server validation (docs/online/okay_anticheat.md 12).
+add_executable(test_anticheat_rules test_anticheat_rules.cpp)
+target_link_libraries(test_anticheat_rules PRIVATE okay::engine)
+target_include_directories(test_anticheat_rules PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_rules COMMAND test_anticheat_rules)
+# OkayAntiCheat client detectors: made-up probe answers everywhere, the real probes against the test process on Linux.
+add_executable(test_anticheat_detectors test_anticheat_detectors.cpp)
+target_link_libraries(test_anticheat_detectors PRIVATE okay::engine)
+target_include_directories(test_anticheat_detectors PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_detectors COMMAND test_anticheat_detectors)
+# The rule-pack tool end to end with a throwaway test key (never a real one): build + sign, verify, refuse a changed pack.
+if(TARGET okayac-rules)
+    add_test(NAME anticheat_rules_tool COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:okayac-rules>
+             -DSRC=${CMAKE_SOURCE_DIR}/docs/online/anticheat_rules_example.txt -DWORK=${CMAKE_CURRENT_BINARY_DIR}/acrules_tool
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/anticheat_rules_tool.cmake)
+endif()
 add_executable(test_anticheat_checks test_anticheat_checks.cpp)
 target_link_libraries(test_anticheat_checks PRIVATE okay::engine)
 target_include_directories(test_anticheat_checks PRIVATE ${CMAKE_SOURCE_DIR}/shared)
@@ -2922,6 +3028,13 @@ add_test(NAME anticheat_wiring COMMAND test_anticheat_wiring)
 add_executable(test_anticheat_setup test_anticheat_setup.cpp)
 target_link_libraries(test_anticheat_setup PRIVATE okay::engine)
 add_test(NAME anticheat_setup COMMAND test_anticheat_setup)
+# OkayAntiCheat has no launcher or editor code in it (docs/online/okay_anticheat.md, round 2): nothing in its home
+# (engine/include/okay/AntiCheat, engine/src/AntiCheat) includes a launcher/ or editor/ header, and okay_anticheat is not
+# compiled with a launcher/ or editor/ include folder. The selftest shows the check refuses such an include.
+add_test(NAME anticheat_deps COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_SOURCE_DIR}
+         -DINCLUDES=${CMAKE_BINARY_DIR}/okay_anticheat_includes.txt -P ${CMAKE_CURRENT_SOURCE_DIR}/check_anticheat_deps.cmake)
+add_test(NAME anticheat_deps_selftest COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_SOURCE_DIR}
+         -DSELFTEST=${CMAKE_CURRENT_BINARY_DIR}/anticheat_deps_selftest -P ${CMAKE_CURRENT_SOURCE_DIR}/check_anticheat_deps.cmake)
 # User reports (docs/sql/reports.sql): requests, honest outcomes, the moderator list...
 add_executable(test_user_reports test_user_reports.cpp)
 target_link_libraries(test_user_reports PRIVATE okay::engine)
@@ -2940,6 +3053,9 @@ if(UNIX)
     # docs/sql/public_names.sql (server-filled public names, never an email) on a LOCAL Postgres, same opt-in as above.
     add_test(NAME public_names_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_public_names_sql.sh)
     set_tests_properties(public_names_sql PROPERTIES SKIP_RETURN_CODE 77)
+    # docs/sql/forum_edits.sql (authors edit their own forum posts and replies) on a LOCAL Postgres, same opt-in as above.
+    add_test(NAME forum_edits_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_forum_edits_sql.sh)
+    set_tests_properties(forum_edits_sql PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME reactions_sql_static COMMAND ${OKAY_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_reactions_sql_static.py)
     # docs/sql/reactions_privacy.sql (SEC1 item 4) on a LOCAL Postgres, same opt-in as above.
     add_test(NAME reactions_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_reactions_sql.sh)
@@ -2955,9 +3071,6 @@ if(UNIX)
     # docs/sql/chat_invites.sql (client ids, chat limits, friends-only invites, game_invites) on a LOCAL Postgres, same opt-in.
     add_test(NAME chat_invites_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_chat_invites_sql.sh)
     set_tests_properties(chat_invites_sql PROPERTIES SKIP_RETURN_CODE 77)
-    # docs/sql/friend_extras.sql (mutual_friend_count) on a LOCAL Postgres, same opt-in.
-    add_test(NAME friend_extras_sql COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_friend_extras_sql.sh)
-    set_tests_properties(friend_extras_sql PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 add_executable(test_tween test_tween.cpp)
@@ -3270,6 +3383,20 @@ add_executable(test_input_deep test_input_deep.cpp)
 target_link_libraries(test_input_deep PRIVATE okay::engine)
 add_test(NAME input_deep COMMAND test_input_deep)
 
+# Keyboard and mouse regression suite (OkayInput stage 1, docs/engine/input_plan.md): made-up Windows messages through the
+# backend's pure message code (engine/src/Platform/Win32KeyMouse.hpp) to Input to actions, fed as player/PlayerRun.cpp feeds them.
+add_executable(test_input_keyboard_mouse test_input_keyboard_mouse.cpp)
+target_link_libraries(test_input_keyboard_mouse PRIVATE okay::engine)
+target_include_directories(test_input_keyboard_mouse PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+add_test(NAME input_keyboard_mouse COMMAND test_input_keyboard_mouse)
+
+# OkayInput Driver seam (designed, not built; docs/engine/okayinput_driver.md): the protocol message layouts, every check
+# the future driver runs on a request (malformed messages, limits, access, a fuzz loop), and the VirtualPad unavailable
+# and fake backends. Header-only: no engine link (the headers live in the input core, okayinput/, since OkayInput stage 4).
+add_executable(test_okayinput_driver test_okayinput_driver.cpp)
+target_link_libraries(test_okayinput_driver PRIVATE okay_input)
+add_test(NAME okayinput_driver COMMAND test_okayinput_driver)
+
 # Per-frame input cost: 100 actions, 4 controllers (prints microseconds and allocations per frame; checks 0 allocations)
 add_executable(test_input_bench test_input_bench.cpp)
 target_link_libraries(test_input_bench PRIVATE okay::engine)
@@ -3512,11 +3639,13 @@ endif()
 # Automation (okay/Automation, editor/AutomationEditor.hpp, docs/engine/automation.md): the command table, its checks and errors, MCP
 # in process, the editor link, and each command group against the real system (scene text, undo, properties, bindings, physics, Play,
 # animation, modeling, UI layout, visual script files, screenshots, the log). tests/scripts/test_automation_mcp.py runs a real okay mcp.
-add_executable(test_automation test_automation.cpp ${PROJECT_SOURCE_DIR}/editor/AutomationEditor.cpp ${PROJECT_SOURCE_DIR}/editor/AutomationVs.cpp
-               ${PROJECT_SOURCE_DIR}/editor/AutomationOps.cpp ${PROJECT_SOURCE_DIR}/editor/MenuActions.cpp ${PROJECT_SOURCE_DIR}/editor/InspectorModel.cpp
-               ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
-target_include_directories(test_automation PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
-target_link_libraries(test_automation PRIVATE okay::engine okayscript::lang)   # okayscript/Runtime.hpp (the step budget)
+add_executable(test_automation test_automation.cpp
+               ${PROJECT_SOURCE_DIR}/editor/AutomationClaudeCode.cpp ${PROJECT_SOURCE_DIR}/tools/okay-cli/Process.cpp)   # the Claude Code backend
+target_include_directories(test_automation PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli)
+# The fake Claude Code (tests/scripts/fake_claude.py) the Claude Code backend's checks run, and the Python that runs it.
+target_compile_definitions(test_automation PRIVATE OKAY_TEST_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/tests/scripts/fake_claude.py"
+                           $<$<BOOL:${OKAY_PYTHON}>:OKAY_TEST_PYTHON="${OKAY_PYTHON}">)
+target_link_libraries(test_automation PRIVATE okay_editor_core okay::engine okayscript::lang)   # okayscript/Runtime.hpp (the step budget)
 if(WIN32)
     target_link_libraries(test_automation PRIVATE comdlg32 ole32 shell32 user32)
 endif()
@@ -3833,6 +3962,12 @@ add_test(NAME scene_diff COMMAND test_scene_diff)
 add_executable(test_scene_merge test_scene_merge.cpp)
 target_link_libraries(test_scene_merge PRIVATE okay::engine)
 add_test(NAME scene_merge COMMAND test_scene_merge)
+# Project cloud sync's scene merge hook (okay::projectsync::SceneMergeHook) on the engine's real SceneMerge: a clean merge is
+# taken, a clash is refused (then the sync keeps both copies).
+add_executable(test_mobile_backend_scene test_mobile_backend_scene.cpp)
+target_include_directories(test_mobile_backend_scene PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+target_link_libraries(test_mobile_backend_scene PRIVATE okay::engine)
+add_test(NAME mobile_backend_scene COMMAND test_mobile_backend_scene)
 
 add_executable(test_scene_migration test_scene_migration.cpp)
 target_link_libraries(test_scene_migration PRIVATE okay::engine)
@@ -4046,7 +4181,7 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     set_tests_properties(bmp_writer PROPERTIES TIMEOUT 60)
 
     add_executable(test_platform_window test_platform_window.cpp)
-    target_link_libraries(test_platform_window PRIVATE okay::platform)
+    target_link_libraries(test_platform_window PRIVATE okay::platform okay::input)   # okay::input: PlatformKeys.hpp includes okay/Input/Input.hpp (header use only)
     target_include_directories(test_platform_window PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)
     foreach(_okay_pb own)
         add_test(NAME platform_window_${_okay_pb}
@@ -4095,6 +4230,41 @@ endif()
 add_executable(test_platform_gamepad test_platform_gamepad.cpp)
 target_link_libraries(test_platform_gamepad PRIVATE okay::engine)
 add_test(NAME platform_gamepad COMMAND test_platform_gamepad)
+# OkayInput stage 2, the device model (docs/engine/input_plan.md): the Windows XInput <-> Raw Input pairing (pure), the id
+# table, evdev ids through the pipe harness (Linux), hot-plug with fake pads, the active device, prompt glyphs, the Controllers page model.
+add_executable(test_device_model test_device_model.cpp)
+target_link_libraries(test_device_model PRIVATE okay::engine)
+target_include_directories(test_device_model PRIVATE ${CMAKE_SOURCE_DIR}/engine/src/Platform)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(test_device_model PRIVATE OKAY_TEST_EVDEV)
+endif()
+add_test(NAME device_model COMMAND test_device_model)
+# OkayInput stage 3 (docs/engine/input_plan.md section 13.2): controller capture and replay (.okaypadcap), a replay that
+# matches the live run frame for frame, and the remapping profiles (.okayremap) applied before Input. Fake pads only.
+add_executable(test_pad_capture test_pad_capture.cpp)
+target_link_libraries(test_pad_capture PRIVATE okay::engine)
+add_test(NAME pad_capture COMMAND test_pad_capture)
+add_executable(test_input_replay_determinism test_input_replay_determinism.cpp)
+target_link_libraries(test_input_replay_determinism PRIVATE okay::engine)
+add_test(NAME input_replay_determinism COMMAND test_input_replay_determinism)
+add_executable(test_pad_remap test_pad_remap.cpp)
+target_link_libraries(test_pad_remap PRIVATE okay::engine)
+add_test(NAME pad_remap COMMAND test_pad_remap)
+# OkayInput stage 5: a pad sends the game's own keys and mouse (layers too), and the remapping editor's model.
+add_executable(test_pad_to_keys test_pad_to_keys.cpp)
+target_link_libraries(test_pad_to_keys PRIVATE okay::engine)
+add_test(NAME pad_to_keys COMMAND test_pad_to_keys)
+add_executable(test_pad_remap_editor test_pad_remap_editor.cpp)
+target_link_libraries(test_pad_remap_editor PRIVATE okay::engine)
+add_test(NAME pad_remap_editor COMMAND test_pad_remap_editor)
+# The Controllers page (shared/ControllersPageUI.hpp) drawn headless with OkayUI over fake pads, worked with gamepad navigation.
+if(TARGET okay_ui_render)
+    add_executable(test_controllers_page_ui test_controllers_page_ui.cpp)
+    target_include_directories(test_controllers_page_ui BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)
+    target_include_directories(test_controllers_page_ui PRIVATE ${CMAKE_SOURCE_DIR}/okayui/tests ${CMAKE_SOURCE_DIR}/shared)
+    target_link_libraries(test_controllers_page_ui PRIVATE okay_ui_render okay::engine)
+    add_test(NAME controllers_page_ui COMMAND test_controllers_page_ui)
+endif()
 
 # Pure tests for the Windows audio helpers (WASAPI formats, buffer maths, byte queue, pump decisions) and the
 # Win32 scan code table. They need no Windows, so they run everywhere the Windows code is checked from.
@@ -4374,6 +4544,10 @@ if(OKAY_NODE)
     add_test(NAME delete_account_function
              COMMAND ${OKAY_NODE} --experimental-strip-types --test
                      ${CMAKE_SOURCE_DIR}/supabase/functions/delete-account/delete_account_test.ts)
+    # OkayGateway (supabase/functions/okay-gateway): every route group's checks, keys, signing, limits, validation, against a fake
+    add_test(NAME okay_gateway_function
+             COMMAND ${OKAY_NODE} --experimental-strip-types --test
+                     ${CMAKE_SOURCE_DIR}/supabase/functions/okay-gateway/gateway_test.ts)
 endif()
 
 # Our own FBX reader (okay::fbx): fixtures from scripts/gen_fbx_fixtures.py, checked against hand-computed values and the importer output
@@ -4435,6 +4609,17 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 add_executable(test_editor_layout test_editor_layout.cpp)
 target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 add_test(NAME editor_layout COMMAND test_editor_layout)
+# The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
+# orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
+# the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the
+# Simulator window's model: performance caps and throttle, touch in every turn and zoom, sensors, location, network timing, the
+# app lifecycle events, custom devices, the AVI recording file, and the engine's device status queue (okay/Core/DeviceStatus.hpp).
+# Since the Mobile layer (2026-11-30) the model also calls okay::mobile and okay::hw (the permission prompt text, the device's hardware facts and tier), so it links the engine.
+add_executable(test_device_emulator test_device_emulator.cpp ${CMAKE_SOURCE_DIR}/editor/DeviceEmulatorModel.cpp)
+target_link_libraries(test_device_emulator PRIVATE okay::engine)
+target_include_directories(test_device_emulator PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_device_emulator PRIVATE cxx_std_17)
+add_test(NAME device_emulator COMMAND test_device_emulator)
 add_executable(test_launcher_nav_layout test_launcher_nav_layout.cpp)
 target_include_directories(test_launcher_nav_layout PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
 add_test(NAME launcher_nav_layout COMMAND test_launcher_nav_layout)
@@ -4449,6 +4634,21 @@ if(TARGET okay_ui)
     target_compile_definitions(test_launcher_page_layout PRIVATE OKAY_LAYOUT_REAL_FONT=1)
 endif()
 add_test(NAME launcher_page_layout COMMAND test_launcher_page_layout)
+# OkayConsole's home screen (console/src/Home.hpp): focus, sections, A / B / Start / Y / X / View, the Settings page, and the layout
+# at 1280 x 720, 1920 x 1080 and 3840 x 2160 (UI scale 1 and 1.5, text size 1 and 1.3). The model only: std, no ImGui.
+add_executable(test_okayconsole_home test_okayconsole_home.cpp)
+target_include_directories(test_okayconsole_home PRIVATE ${CMAKE_SOURCE_DIR}/console/src ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_okayconsole_home PRIVATE cxx_std_17)
+add_test(NAME okayconsole_home COMMAND test_okayconsole_home)
+# The game library the launcher and OkayConsole share (shared/GameLibrary.cpp): scanning, export info, the history's launcher.cfg
+# keys, playtime and the library list, on a temporary folder.
+if(TARGET okay::engine)
+    add_executable(test_game_library test_game_library.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp)
+    target_include_directories(test_game_library PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_game_library PRIVATE okay::engine)
+    target_compile_features(test_game_library PRIVATE cxx_std_17)
+    add_test(NAME game_library COMMAND test_game_library)
+endif()
 # The launcher's themes (shared/OkayTheme.hpp): text contrast in every theme, the themes differ, and no hard-coded colour in
 # launcher/ (it reads the sources). Needs only imgui.h: OkayUI's, as in the launcher.
 if(TARGET okay_ui)
@@ -4459,6 +4659,16 @@ if(TARGET okay_ui)
     target_compile_definitions(test_launcher_theme PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_compile_features(test_launcher_theme PRIVATE cxx_std_17)
     add_test(NAME launcher_theme COMMAND test_launcher_theme)
+endif()
+# The launcher's drawing kit: forgetting a picture forgets every size copy of it (launcher/PictureCache.hpp), and the icon pen draws an
+# outline of any length (launcher/IconPen.hpp). Draws headless through OkayUI.
+if(TARGET okay_ui)
+    add_executable(test_launcher_draw_kit test_launcher_draw_kit.cpp)
+    target_include_directories(test_launcher_draw_kit BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)
+    target_include_directories(test_launcher_draw_kit PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
+    target_link_libraries(test_launcher_draw_kit PRIVATE okay_ui)
+    target_compile_features(test_launcher_draw_kit PRIVATE cxx_std_17)
+    add_test(NAME launcher_draw_kit COMMAND test_launcher_draw_kit)
 endif()
 # The launcher's sign-in gate and welcome screen rules (launcher/SignInGate.hpp, launcher/AuthForm.hpp). Std only.
 add_executable(test_signin_gate test_signin_gate.cpp)
@@ -4472,7 +4682,7 @@ target_compile_features(test_public_name PRIVATE cxx_std_17)
 add_test(NAME public_name COMMAND test_public_name)
 # The launcher's Software Update dialog as a view of the updater's state (launcher/UpdateView.hpp). Std only.
 add_executable(test_update_view test_update_view.cpp)
-target_include_directories(test_update_view PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_include_directories(test_update_view PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_features(test_update_view PRIVATE cxx_std_17)
 add_test(NAME update_view COMMAND test_update_view)
 
@@ -5156,10 +5366,6 @@ add_executable(test_hierarchy_context_model test_hierarchy_context_model.cpp)
 target_include_directories(test_hierarchy_context_model PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_compile_definitions(test_hierarchy_context_model PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME hierarchy_context_model COMMAND test_hierarchy_context_model)
-# The editor's one icon set (shared/EditorIcons.hpp): every old icon is still there, every icon draws inside its square.
-add_executable(test_editor_icons test_editor_icons.cpp)
-target_include_directories(test_editor_icons PRIVATE ${CMAKE_SOURCE_DIR}/shared)
-add_test(NAME editor_icons COMMAND test_editor_icons)
 # The Hierarchy panel's flat row list and visible range (editor/HierarchyRowModel.hpp, Finding 99).
 add_executable(test_hierarchy_row_model test_hierarchy_row_model.cpp)
 target_include_directories(test_hierarchy_row_model PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
@@ -5255,9 +5461,9 @@ target_link_libraries(test_local_player_input PRIVATE okay::engine)
 add_test(NAME local_player_input COMMAND test_local_player_input)
 
 # Editor Play uses the project's Assets/input.okayinput (or the default asset) with no setup.
-add_executable(test_input_autoload test_input_autoload.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/editor/ProjectUpgrade.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp)
+add_executable(test_input_autoload test_input_autoload.cpp)
 target_include_directories(test_input_autoload PRIVATE ${CMAKE_SOURCE_DIR}/editor)
-target_link_libraries(test_input_autoload PRIVATE okay::engine)
+target_link_libraries(test_input_autoload PRIVATE okay_editor_core okay::engine)
 add_test(NAME input_autoload COMMAND test_input_autoload)
 
 # Input pieces that were not connected: the built game's input asset, gesture bindings, mouse side buttons and sideways
@@ -5450,9 +5656,9 @@ target_link_libraries(test_anim_quat_slerp PRIVATE okay::engine)
 add_test(NAME anim_quat_slerp COMMAND test_anim_quat_slerp)
 # okay_run: plays a scene headless with scripted input and writes a per-frame trace, the log and pictures
 # (scripts/okay_run.py drives it; docs/process/okay_run.md). A tool, not a test; tests/scripts/test_okay_run.py checks it.
-add_executable(okay_run okay_run.cpp ${PROJECT_SOURCE_DIR}/editor/EditorState.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
+add_executable(okay_run okay_run.cpp ${PROJECT_SOURCE_DIR}/editor/ExampleScenes.cpp)
 target_include_directories(okay_run PRIVATE ${PROJECT_SOURCE_DIR}/editor)
-target_link_libraries(okay_run PRIVATE okay::engine)
+target_link_libraries(okay_run PRIVATE okay_editor_core okay::engine)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME okay_run_selftest COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_okay_run.py $<TARGET_FILE:okay_run>)
@@ -5719,11 +5925,6 @@ target_compile_features(test_launcher_friends PRIVATE cxx_std_17)
 target_include_directories(test_launcher_friends PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_definitions(test_launcher_friends PRIVATE OKAY_LAUNCHER_MAIN="${CMAKE_SOURCE_DIR}/launcher/main.cpp")
 add_test(NAME launcher_friends COMMAND test_launcher_friends)
-# Message runs, the New messages divider and jump button, and friend notes (launcher/ChatTimeline.hpp).
-add_executable(test_chat_timeline test_chat_timeline.cpp)
-target_compile_features(test_chat_timeline PRIVATE cxx_std_17)
-target_include_directories(test_chat_timeline PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
-add_test(NAME chat_timeline COMMAND test_chat_timeline)
 set_tests_properties(launcher_friends PROPERTIES TIMEOUT 60)
 
 # Browser (page engine, engine/include/okay/Browser/): the HTML reader's trees, the CSS cascade, layout positions and line
@@ -5754,8 +5955,118 @@ add_executable(test_editor_preview_framing test_editor_preview_framing.cpp)   # 
 target_include_directories(test_editor_preview_framing PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_preview_framing PRIVATE okay::engine)
 add_test(NAME editor_preview_framing COMMAND test_editor_preview_framing)
-# What's New pure parts: the release-notes parser (shared/ReleaseNotes.hpp), news.cfg with its "seen" marks (launcher/NewsFile.hpp) and the fold state.
-add_executable(test_release_notes test_release_notes.cpp)
-target_include_directories(test_release_notes PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared)
-target_compile_features(test_release_notes PRIVATE cxx_std_17)
-add_test(NAME release_notes COMMAND test_release_notes)
+# The device simulator's engine side (okay/Core/DeviceStatus.hpp, okay/Scene/SceneDeviceEvents.hpp): the status read by OkayScript through
+# the shared script table, the accelerometer through Input, and on_application_pause / on_low_memory / on_device_button reaching scripts.
+add_executable(test_device_events test_device_events.cpp)
+target_link_libraries(test_device_events PRIVATE okay::engine)
+add_test(NAME device_events COMMAND test_device_events)
+
+# OkayShader's MSL emitter and the RHI's MSL checks (golden text + our structural check; Apple's compiler is not here).
+add_executable(test_okayshader_msl test_okayshader_msl.cpp)
+target_link_libraries(test_okayshader_msl PRIVATE okay::engine)
+target_compile_definitions(test_okayshader_msl PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME okayshader_msl COMMAND test_okayshader_msl)
+# The Metal RHI backend's Apple-free tables (MetalTables.hpp); MetalDevice.mm itself is written, not compiled (no Mac).
+add_executable(test_rhi_metal_tables test_rhi_metal_tables.cpp)
+target_link_libraries(test_rhi_metal_tables PRIVATE okay::engine)
+add_test(NAME rhi_metal_tables COMMAND test_rhi_metal_tables)
+add_executable(test_rhi_pixel_blit test_rhi_pixel_blit.cpp)
+target_link_libraries(test_rhi_pixel_blit PRIVATE okay::engine)
+add_test(NAME rhi_pixel_blit COMMAND test_rhi_pixel_blit)
+# OkayLive round 1 (module:stream, docs/engine/okaylive_plan.md): the event model, the simulator, the command parser,
+# cooldowns and moderation, the viewer table, the hub, and a 100k-message stress run. Pure logic: built from the stream
+# sources alone (not okay::engine), so these tests build in seconds.
+set(OKAY_STREAM_TEST_SOURCES
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamEvents.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamText.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamCommands.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamModeration.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/ViewerTable.cpp ${PROJECT_SOURCE_DIR}/engine/src/Stream/SimProvider.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Stream/StreamHub.cpp)
+add_library(okay_stream_testlib STATIC ${OKAY_STREAM_TEST_SOURCES})
+target_compile_features(okay_stream_testlib PUBLIC cxx_std_17)
+target_include_directories(okay_stream_testlib PUBLIC ${PROJECT_SOURCE_DIR}/engine/include)
+foreach(_okl events sim parser rules viewers hub stress)
+    add_executable(test_okaylive_${_okl} test_okaylive_${_okl}.cpp)
+    target_link_libraries(test_okaylive_${_okl} PRIVATE okay_stream_testlib)
+    add_test(NAME okaylive_${_okl} COMMAND test_okaylive_${_okl})
+endforeach()
+
+# The shared Mobile layer (feature map 37.10): app lifecycle and run state, platform events into DeviceStatus, the services seam and
+# its desktop defaults, orientation / permission / vibration / safe-area rules, the phone tier in okay::hw, the Mobile settings and
+# their checks, the battery rule, phone folders, the asset reader seam and the Device.* script calls.
+add_executable(test_mobile test_mobile.cpp)
+target_link_libraries(test_mobile PRIVATE okay::engine)
+add_test(NAME mobile COMMAND test_mobile)
+
+# OkayConsole's system services (console/system, docs/platform/okayconsole.md "System services"): power actions and
+# their confirmation, battery state, the idle timer, start at sign-in through a fake registry, the boot-loop guard, the
+# escape holds with fake time and pads, and the notifications (okay::feed::Feed, shared/NotificationFeed.hpp, also the
+# launcher's bell). Headless; no Win32.
+if(TARGET okayconsole_system AND NOT WIN32)
+    add_executable(test_okayconsole_system test_okayconsole_system.cpp)
+    # okay_input: the test reads okay/Input/Input.hpp, which moved to okayinput/ in OkayInput stage 4 (#1494).
+    target_link_libraries(test_okayconsole_system PRIVATE okayconsole_system okay_input)
+    add_test(NAME okayconsole_system COMMAND test_okayconsole_system)
+    set_tests_properties(okayconsole_system PROPERTIES TIMEOUT 60)
+endif()
+
+# OkayConsole stage 2 (console/src/Pages.hpp, docs/platform/okayconsole.md): the Friends, Messages and Store pages and the install
+# queue's rows, headless; the on-screen keyboard the console types with (shared/OnScreenKeyboard.hpp, also the editor's phone
+# keyboard's rows); and the download queue the launcher and OkayConsole share (shared/DownloadQueue.cpp, a fake fetch, threads:
+# not built for Windows).
+add_executable(test_okayconsole_pages test_okayconsole_pages.cpp)
+target_include_directories(test_okayconsole_pages PRIVATE ${CMAKE_SOURCE_DIR}/console/src ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_okayconsole_pages PRIVATE cxx_std_17)
+add_test(NAME okayconsole_pages COMMAND test_okayconsole_pages)
+add_executable(test_onscreen_keyboard test_onscreen_keyboard.cpp)
+target_include_directories(test_onscreen_keyboard PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+target_compile_features(test_onscreen_keyboard PRIVATE cxx_std_17)
+add_test(NAME onscreen_keyboard COMMAND test_onscreen_keyboard)
+# The launcher and OkayConsole as one experience (docs/platform/okayconsole.md "One experience"): the program link (one copy of each,
+# the hand-off notes, Console mode / Return to desktop / Exit), the cross-program file lock (no lost update on launcher.cfg and
+# playtime.txt), one download queue for both (two in-process queues on one folder, a fake fetch), a detached game outliving its
+# starter, a sign-out seen by the other program, the shared notifications file and the news cards. Threads: not built for Windows.
+if(TARGET okay::engine AND NOT WIN32)
+    add_executable(test_program_link test_program_link.cpp ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
+        ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp ${CMAKE_SOURCE_DIR}/shared/GameLibrary.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    target_include_directories(test_program_link PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_program_link PRIVATE okay::engine)
+    target_compile_features(test_program_link PRIVATE cxx_std_17)
+    add_test(NAME program_link COMMAND test_program_link)
+    set_tests_properties(program_link PROPERTIES TIMEOUT 120)
+endif()
+if(TARGET okay::engine AND NOT WIN32)
+    add_executable(test_download_queue test_download_queue.cpp ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    target_include_directories(test_download_queue PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
+    target_link_libraries(test_download_queue PRIVATE okay::engine)
+    target_compile_features(test_download_queue PRIVATE cxx_std_17)
+    add_test(NAME download_queue COMMAND test_download_queue)
+    set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
+endif()
+
+# Engine C interface (okay/CApi/okay.h, engine/src/CApi, feature map 41.17): every call through the C header, the header
+# compiled as C, the engine headless, Automation by name with JSON, and the launcher's data on a temporary folder.
+if(TARGET okay_c)
+    add_executable(test_capi test_capi.cpp test_capi_profile.cpp test_capi_2d.cpp test_capi_header.c)
+    target_link_libraries(test_capi PRIVATE okay_c)
+    target_include_directories(test_capi PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/tests)
+    target_compile_definitions(test_capi PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    set_source_files_properties(test_capi_header.c PROPERTIES LANGUAGE C)
+    set_property(TARGET test_capi PROPERTY C_STANDARD 11)
+    add_test(NAME capi COMMAND test_capi)
+endif()
+
+# The editor's autosave model (editor/AutosaveModel.hpp, okay_editor_core): settings lines, a copy after N seconds of unsaved
+# edits, a simulated crash offering it at the next start, Restore and Discard, saved work dropping the copies.
+add_executable(test_autosave_model test_autosave_model.cpp)
+target_link_libraries(test_autosave_model PRIVATE okay_editor_core okay::engine)
+add_test(NAME autosave_model COMMAND test_autosave_model)
+
+# The player as a function (player/PlayerRun.hpp, okay_player_run; the mobile app's in-app player): a template project run
+# headless from its folder for N frames, the frame numbers and ms per system, a forced script error and a missing scene in the
+# on-screen error list, the debug views without F keys.
+if(TARGET okay_player_run)
+    add_executable(test_player_run test_player_run.cpp)
+    target_link_libraries(test_player_run PRIVATE okay_player_run okay_editor_core okay::engine)
+    add_test(NAME player_run COMMAND test_player_run)
+    set_tests_properties(player_run PROPERTIES TIMEOUT 120)
+endif()

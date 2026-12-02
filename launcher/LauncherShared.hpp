@@ -11,6 +11,8 @@
 #include "JoinPlan.hpp"                     // okay::joinplan::Candidate (MpJoinProjects)
 #include "okay/Platform/Messages.hpp"      // okay::Messages (chat helpers)
 #include "okay/Platform/Friends.hpp"       // okay::Friend (the friends list)
+#include "okay/Platform/Workshop.hpp"      // okay::kWorkshopKinds (the Marketplace's kinds)
+#include "ProfileColours.hpp"                // okay::profilecolours (kAccentPresets)
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -109,36 +111,36 @@ void MpLaunch(const okay::JoinLink& in);       // start the game to join a serve
 // Updates and versions (main.cpp).
 void GetNews(std::string& ver, std::string& lines);   // the latest release notes fetched by the update check
 int CompareVersions(const std::string& a, const std::string& b);   // <0, 0, >0 like strcmp
-// Marketplace listing types (workshop_items.kind).
+// Marketplace listing types (workshop_items.kind): the words are okay::kWorkshopKinds (Workshop.hpp, shared with the phone
+// app); the launcher adds a colour to each.
 struct MktKind { const char* key; const char* label; const char* plural; const char* desc; ImVec4 color; };
+#define OKAY_MKT_KIND(i, c) {okay::kWorkshopKinds[i].key, okay::kWorkshopKinds[i].label, okay::kWorkshopKinds[i].plural, okay::kWorkshopKinds[i].desc, c}
 // theme-allow-begin: the listing type colours (filled tiles and chips, with white text)
 static const MktKind kMktKinds[] = {
-    {"game",     "Full game",   "Games",       "A finished, playable game (File > Build Game).",   ImVec4(0.26f, 0.55f, 0.85f, 1)},
-    {"template", "Template",    "Templates",   "A starter project others build on.",               ImVec4(0.58f, 0.45f, 0.82f, 1)},
-    {"model",    "3D model",    "3D models",   "Meshes and characters (.obj, .gltf, .fbx ...).",   ImVec4(0.90f, 0.55f, 0.25f, 1)},
-    {"texture",  "Texture",     "Textures",    "Materials, PBR sets, skyboxes.",                   ImVec4(0.30f, 0.70f, 0.55f, 1)},
-    {"sprite",   "2D art",      "2D art",      "Sprites, tilesets, UI packs.",                     ImVec4(0.92f, 0.42f, 0.62f, 1)},
-    {"audio",    "Audio",       "Audio",       "Music, sound effects, voice.",                     ImVec4(0.95f, 0.75f, 0.25f, 1)},
-    {"script",   "Script",      "Scripts",     "OkayScript code, behaviours, visual graphs.",      ImVec4(0.35f, 0.80f, 0.85f, 1)},
-    {"tool",     "Tool",        "Tools",       "Editor tools, plugins and utilities.",             ImVec4(0.60f, 0.65f, 0.72f, 1)},
-    {"scene",    "Scene",       "Scenes",      "A single scene or level.",                         ImVec4(0.30f, 0.62f, 0.40f, 1)},
+    OKAY_MKT_KIND(0, ImVec4(0.26f, 0.55f, 0.85f, 1)),   // game
+    OKAY_MKT_KIND(1, ImVec4(0.58f, 0.45f, 0.82f, 1)),   // template
+    OKAY_MKT_KIND(2, ImVec4(0.90f, 0.55f, 0.25f, 1)),   // model
+    OKAY_MKT_KIND(3, ImVec4(0.30f, 0.70f, 0.55f, 1)),   // texture
+    OKAY_MKT_KIND(4, ImVec4(0.92f, 0.42f, 0.62f, 1)),   // sprite
+    OKAY_MKT_KIND(5, ImVec4(0.95f, 0.75f, 0.25f, 1)),   // audio
+    OKAY_MKT_KIND(6, ImVec4(0.35f, 0.80f, 0.85f, 1)),   // script
+    OKAY_MKT_KIND(7, ImVec4(0.60f, 0.65f, 0.72f, 1)),   // tool
+    OKAY_MKT_KIND(8, ImVec4(0.30f, 0.62f, 0.40f, 1)),   // scene
 };
+#undef OKAY_MKT_KIND
+static_assert(sizeof(kMktKinds) / sizeof(kMktKinds[0]) == (std::size_t)okay::kWorkshopKindN, "one colour per Workshop kind");
 // theme-allow-end
 static const int kMktKindN = (int)(sizeof(kMktKinds) / sizeof(kMktKinds[0]));
 int MktKindIndex(const std::string& k);       // the kMktKinds row of a kind key (unknown -> game)
-// Selectable accent colors (name, main, dim) — mirror the editor's accent presets.
+// Selectable accent colors (name, main, dim), from the one table the launcher and the Engine C interface share
+// (shared/ProfileColours.hpp).
 struct AccentPreset { const char* name; ImVec4 col; ImVec4 dim; };
-// theme-allow-begin: the accent colours people pick
-const AccentPreset kAccentPresets[] = {
-    {"Classic", ImVec4(0.235f, 0.475f, 0.800f, 1), ImVec4(0.172f, 0.360f, 0.600f, 1)},  // muted selection blue (default)
-    {"Blue",   ImVec4(0.26f, 0.59f, 0.98f, 1), ImVec4(0.19f, 0.43f, 0.72f, 1)},
-    {"Teal",   ImVec4(0.18f, 0.78f, 0.74f, 1), ImVec4(0.13f, 0.56f, 0.53f, 1)},
-    {"Violet", ImVec4(0.56f, 0.46f, 0.96f, 1), ImVec4(0.40f, 0.33f, 0.70f, 1)},
-    {"Green",  ImVec4(0.36f, 0.80f, 0.46f, 1), ImVec4(0.26f, 0.58f, 0.33f, 1)},
-    {"Amber",  ImVec4(0.95f, 0.66f, 0.26f, 1), ImVec4(0.70f, 0.48f, 0.19f, 1)},
-    {"Rose",   ImVec4(0.96f, 0.42f, 0.56f, 1), ImVec4(0.70f, 0.30f, 0.41f, 1)},
-};
-// theme-allow-end
+#define OKL_ACCENT(i) {okay::profilecolours::kAll[i].name, \
+    ImVec4(okay::profilecolours::kAll[i].r, okay::profilecolours::kAll[i].g, okay::profilecolours::kAll[i].b, 1), \
+    ImVec4(okay::profilecolours::kAll[i].dr, okay::profilecolours::kAll[i].dg, okay::profilecolours::kAll[i].db, 1)}
+const AccentPreset kAccentPresets[] = {OKL_ACCENT(0), OKL_ACCENT(1), OKL_ACCENT(2), OKL_ACCENT(3), OKL_ACCENT(4), OKL_ACCENT(5), OKL_ACCENT(6)};
+#undef OKL_ACCENT
+static_assert(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]) == okay::profilecolours::kCount, "one row per profile colour");
 // Multiplayer (main.cpp): joining and inviting, used by the chat and the profile page.
 void MpJoin(const std::string& link, const std::string& from);   // Multiplayer, below
 bool MpCanInvite();                                             // in a joinable match right now
@@ -297,7 +299,6 @@ extern okay::account::AccountService* g_presenceAccount;
 extern bool g_sharePresence;
 extern int g_themeIndex;
 bool UpsertNotif(const std::string& key, const std::string& title,
-                 const std::string& body, int kind, int gotoTab,
-                 const std::string& group = "", const std::string& who = "");   // add or update a notification (true = new or changed)
+                 const std::string& body, int kind, int gotoTab);   // add or update a notification (true = new or changed)
 extern std::string g_presText, g_presJoin;     // (guarded by g_presMutex) "" = no game running
 } // namespace okl

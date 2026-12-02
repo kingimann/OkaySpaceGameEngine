@@ -1,0 +1,286 @@
+# OkaySpace on AWS, round 1 of the move (docs/platform/okay_backend.md section 20): file storage. Deploy it once in the AWS console
+# (CloudFormation > Create stack > Upload a template file), as deploy/aws/README.md says. It makes:
+#   - three S3 buckets, none of them public: "public" (releases, test builds, downloads, chat, workshop, game content), "avatars"
+#     (profile pictures) and "projects" (cloud projects and test sessions: never served to anyone);
+#   - one CloudFront distribution that serves the public and avatars buckets over HTTPS, reading them through origin access control
+#     (only this distribution can read them; nobody can read a bucket directly);
+#   - two IAM users with the least they need, and NO access keys (you make the keys in the console and put them in GitHub secrets;
+#     a template that made keys would show the secret in its outputs):
+#       okayspace-publish: CI's release and test-build copies: write and remove under releases/ in the public bucket, list it, nothing else;
+#       okayspace-migrate: `okay backend migrate storage` on your own computer: read, list and write in the three buckets, never delete.
+# Outputs: the values to paste into config/backend.json "aws".
+#
+# Written by us from AWS's public CloudFormation resource reference (AWS::S3::Bucket, AWS::S3::BucketPolicy,
+# AWS::CloudFront::Distribution, AWS::CloudFront::OriginAccessControl, AWS::IAM::User, AWS::IAM::Policy) and the CloudFront guide
+# "Restricting access to an Amazon S3 origin". The cache policy id is AWS's documented managed "CachingOptimized" policy, which
+# follows the Cache-Control the publishers send (30 seconds for VERSION.txt and versions.json, an hour for the programs).
+AWSTemplateFormatVersion: "2010-09-09"
+Description: OkaySpace file storage (S3 buckets, CloudFront, least-privilege IAM users for publishing and migration)
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: okayspace
+    AllowedPattern: "^[a-z0-9-]{3,20}$"
+    Description: Start of every name (lowercase letters, digits and dashes). Bucket names get the account number added so they are unique.
+
+Resources:
+  PublicBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${NamePrefix}-public-${AWS::AccountId}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortUnfinishedUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  AvatarsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${NamePrefix}-avatars-${AWS::AccountId}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  ProjectsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${NamePrefix}-projects-${AWS::AccountId}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: KeepOldVersions30Days
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  OriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${NamePrefix}-s3-read"
+        Description: Lets only this CloudFront distribution read the public and avatars buckets
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Cdn:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "${NamePrefix} downloads and public files"
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: public
+            DomainName: !GetAtt PublicBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccess.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: avatars
+            DomainName: !GetAtt AvatarsBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccess.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: public
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6   # managed policy "CachingOptimized"
+        CacheBehaviors:
+          - PathPattern: "avatars/*"
+            TargetOriginId: avatars
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+
+  PublicBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PublicBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadThroughThisCloudFrontOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${PublicBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Cdn}"
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt PublicBucket.Arn, !Sub "${PublicBucket.Arn}/*"]
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  AvatarsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AvatarsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadThroughThisCloudFrontOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${AvatarsBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Cdn}"
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt AvatarsBucket.Arn, !Sub "${AvatarsBucket.Arn}/*"]
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  ProjectsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ProjectsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt ProjectsBucket.Arn, !Sub "${ProjectsBucket.Arn}/*"]
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  PublishUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub "${NamePrefix}-publish"
+
+  PublishPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${NamePrefix}-publish-releases"
+      Users: [!Ref PublishUser]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: WriteReleasesOnly
+            Effect: Allow
+            Action: [s3:PutObject, s3:GetObject, s3:DeleteObject]
+            Resource: !Sub "${PublicBucket.Arn}/releases/*"
+          - Sid: ListReleasesOnly
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt PublicBucket.Arn
+            Condition:
+              StringLike:
+                s3:prefix: ["releases/*"]
+
+  MigrateUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub "${NamePrefix}-migrate"
+
+  MigratePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${NamePrefix}-migrate-copy-only"
+      Users: [!Ref MigrateUser]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CopyAndCheckNeverDelete
+            Effect: Allow
+            Action: [s3:PutObject, s3:GetObject]
+            Resource:
+              - !Sub "${PublicBucket.Arn}/*"
+              - !Sub "${AvatarsBucket.Arn}/*"
+              - !Sub "${ProjectsBucket.Arn}/*"
+          - Sid: List
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: [!GetAtt PublicBucket.Arn, !GetAtt AvatarsBucket.Arn, !GetAtt ProjectsBucket.Arn]
+
+Outputs:
+  Region:
+    Description: '"region" in config/backend.json "aws"'
+    Value: !Ref AWS::Region
+  PublicBucket:
+    Description: '"publicBucket" in config/backend.json "aws"'
+    Value: !Ref PublicBucket
+  PrivateBucket:
+    Description: '"privateBucket" in config/backend.json "aws"'
+    Value: !Ref ProjectsBucket
+  AvatarsBucket:
+    Description: '"avatarsBucket" in config/backend.json "aws"'
+    Value: !Ref AvatarsBucket
+  Cdn:
+    Description: '"cdn" in config/backend.json "aws"'
+    Value: !Sub "https://${Cdn.DomainName}"
+  BackendJson:
+    Description: The whole "aws" block of config/backend.json, ready to paste
+    Value: !Sub '"aws": {"region": "${AWS::Region}", "publicBucket": "${PublicBucket}", "privateBucket": "${ProjectsBucket}", "avatarsBucket": "${AvatarsBucket}", "cdn": "https://${Cdn.DomainName}"}'
+  PublishUser:
+    Description: Make an access key for this user (IAM > Users) and put it in the GitHub secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+    Value: !Ref PublishUser
+  MigrateUser:
+    Description: Make an access key for this user only when you run okay backend migrate storage on your own computer; delete it afterwards
+    Value: !Ref MigrateUser

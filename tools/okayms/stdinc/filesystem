@@ -11,9 +11,9 @@
 //   lexically_normal and lexically_relative are written here from [fs.path.decompose], [fs.path.gen] and
 //   [fs.path.append].
 // - The operations that ask the operating system (exists, file_size, create_directories, remove, rename, the
-//   directory iterators, ...) are declared only. okay-ms's runtime does not define them yet, so a program that calls
-//   one links only against a library that does. Each has the std::error_code overload; there are no exceptions, so
-//   the overload without it reports nothing.
+//   directory iterators, ...) are declared here and defined by okay-ms's runtime in tools/okayms/runtime/fs.cpp
+//   (Round 42; before, a program that called one linked only against a library that defined it). Each has the
+//   std::error_code overload; there are no exceptions, so the overload without it reports nothing.
 // - file_time_type is a std::chrono::time_point of a file clock that counts 100-nanosecond steps since 1601-01-01, as
 //   Windows keeps file times ([fs.filesystem.syn]: a time_point of a trivial clock; Round 30). No space_info values,
 //   no permissions beyond the enumeration.
@@ -500,6 +500,22 @@ public:
     void permissions(perms p) { perms_ = p; }
 };
 
+// The questions asked of a file_status already got ([fs.op.exists] 1, [fs.op.is.dir] 1, [fs.op.is.regular.file] 1 and
+// the others of [fs.op.funcs]; Round 43). Before there were none, and okay-ms passed the file_status to the path forms
+// (Render/ModelImportProblem.cpp's `fs::exists(st)`); from Round 43 that is refused.
+inline bool status_known(file_status s) noexcept { return s.type() != file_type::none; }
+inline bool exists(file_status s) noexcept { return status_known(s) && s.type() != file_type::not_found; }
+inline bool is_directory(file_status s) noexcept { return s.type() == file_type::directory; }
+inline bool is_regular_file(file_status s) noexcept { return s.type() == file_type::regular; }
+inline bool is_symlink(file_status s) noexcept { return s.type() == file_type::symlink; }
+inline bool is_block_file(file_status s) noexcept { return s.type() == file_type::block; }
+inline bool is_character_file(file_status s) noexcept { return s.type() == file_type::character; }
+inline bool is_fifo(file_status s) noexcept { return s.type() == file_type::fifo; }
+inline bool is_socket(file_status s) noexcept { return s.type() == file_type::socket; }
+inline bool is_other(file_status s) noexcept {
+    return exists(s) && !is_regular_file(s) && !is_directory(s) && !is_symlink(s);
+}
+
 struct space_info {
     std::uintmax_t capacity;
     std::uintmax_t free;
@@ -524,7 +540,7 @@ struct __okay_file_clock {
 };
 typedef chrono::time_point<__okay_file_clock, chrono::duration<long long, ratio<1, 10000000> > > file_time_type;
 
-// The operations ([fs.op.funcs]): declarations only (see the top of this header).
+// The operations ([fs.op.funcs]): declared here, defined in runtime/fs.cpp (see the top of this header).
 bool exists(const path& p);
 bool exists(const path& p, error_code& ec);
 bool is_directory(const path& p);
@@ -537,6 +553,9 @@ bool is_empty(const path& p);
 bool is_empty(const path& p, error_code& ec);
 file_status status(const path& p);
 file_status status(const path& p, error_code& ec);
+// [fs.op.symlink.status] (Round 47): as status(), but a symbolic link is reported as itself, not followed.
+file_status symlink_status(const path& p);
+file_status symlink_status(const path& p, error_code& ec);
 std::uintmax_t file_size(const path& p);
 std::uintmax_t file_size(const path& p, error_code& ec);
 bool create_directory(const path& p);
@@ -544,6 +563,11 @@ bool create_directory(const path& p, error_code& ec);
 bool create_directories(const path& p);
 bool create_directories(const path& p, error_code& ec);
 void create_hard_link(const path& to, const path& link, error_code& ec);
+// Symbolic links (Round 45, runtime/fs_links.cpp; [fs.op.create.symlink], [fs.op.create.dir.symlk]).
+void create_symlink(const path& target, const path& link);
+void create_symlink(const path& target, const path& link, error_code& ec);
+void create_directory_symlink(const path& target, const path& link);
+void create_directory_symlink(const path& target, const path& link, error_code& ec);
 bool remove(const path& p);
 bool remove(const path& p, error_code& ec);
 std::uintmax_t remove_all(const path& p);
@@ -559,18 +583,33 @@ path absolute(const path& p, error_code& ec);
 path weakly_canonical(const path& p);
 path weakly_canonical(const path& p, error_code& ec);
 path canonical(const path& p, error_code& ec);
+path canonical(const path& p);  // Round 45
 path relative(const path& p, const path& base);
 path relative(const path& p, const path& base, error_code& ec);
 path current_path();
 path current_path(error_code& ec);
 void current_path(const path& p, error_code& ec);
+void current_path(const path& p);  // Round 42 (before, okay-ms took current_path(error_code&) for it)
 path temp_directory_path();
 path temp_directory_path(error_code& ec);
 file_time_type last_write_time(const path& p);
 file_time_type last_write_time(const path& p, error_code& ec);
+void last_write_time(const path& p, file_time_type t);  // set it ([fs.op.last.write.time] 4; Round 42)
+void last_write_time(const path& p, file_time_type t, error_code& ec);
 void permissions(const path& p, perms prms, perm_options opts, error_code& ec);
+// The other forms of permissions and equivalent ([fs.op.permissions], [fs.op.equivalent]; Round 44, tests/
+// test_playfab_own.cpp and test_sandbox.cpp): as the other overloads without an error_code, they report nothing.
+inline void permissions(const path& p, perms prms, perm_options opts = perm_options::replace) {
+    error_code ec;
+    permissions(p, prms, opts, ec);
+}
+inline void permissions(const path& p, perms prms, error_code& ec) { permissions(p, prms, perm_options::replace, ec); }
 space_info space(const path& p, error_code& ec);
 bool equivalent(const path& a, const path& b, error_code& ec);
+inline bool equivalent(const path& a, const path& b) {
+    error_code ec;
+    return equivalent(a, b, ec);
+}
 
 class directory_entry {
     filesystem::path path_;
@@ -597,12 +636,21 @@ public:
     file_time_type last_write_time(error_code& ec) const;  // (Round 33, AssetDatabase.cpp)
 };
 
-// A directory listing. Declarations only: the constructors that read a directory are not defined here.
+// A directory listing. Declared here; the constructors that read a directory are defined in runtime/fs.cpp.
 class directory_iterator {
     void* state_;
 
 public:
     directory_iterator() : state_(nullptr) {}
+    // Copies share one position and one open search ([fs.class.directory.iterator] 2, [fs.class.rec.dir.itr] 1: an
+    // input iterator); the search ends when the last copy goes (Round 46: before, an iterator left before its end, as
+    // in a loop that returns early, kept its directory's search handle open for the rest of the program, and Windows
+    // refuses to remove a directory that is still being searched).
+    directory_iterator(const directory_iterator& o);
+    directory_iterator(directory_iterator&& o);
+    directory_iterator& operator=(const directory_iterator& o);
+    directory_iterator& operator=(directory_iterator&& o);
+    ~directory_iterator();
     explicit directory_iterator(const path& p);
     directory_iterator(const path& p, error_code& ec);
     directory_iterator(const path& p, directory_options options, error_code& ec);
@@ -621,6 +669,15 @@ class recursive_directory_iterator {
 
 public:
     recursive_directory_iterator() : state_(nullptr) {}
+    // Copies share one position and one open search ([fs.class.directory.iterator] 2, [fs.class.rec.dir.itr] 1: an
+    // input iterator); the search ends when the last copy goes (Round 46: before, an iterator left before its end, as
+    // in a loop that returns early, kept its directory's search handle open for the rest of the program, and Windows
+    // refuses to remove a directory that is still being searched).
+    recursive_directory_iterator(const recursive_directory_iterator& o);
+    recursive_directory_iterator(recursive_directory_iterator&& o);
+    recursive_directory_iterator& operator=(const recursive_directory_iterator& o);
+    recursive_directory_iterator& operator=(recursive_directory_iterator&& o);
+    ~recursive_directory_iterator();
     explicit recursive_directory_iterator(const path& p);
     recursive_directory_iterator(const path& p, error_code& ec);
     recursive_directory_iterator(const path& p, directory_options options, error_code& ec);

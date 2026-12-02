@@ -19,6 +19,7 @@
 #include "CrashHandler.hpp"   // crash handlers + the crash context that fills okay_crash.txt (docs/online/crash_reports.md)
 #include "ActionExport.hpp"
 #include "MenuBarModel.hpp"          // the main menu bar and the Hierarchy menus as data (docs/editor/editor_menus.md)
+#include "ToolbarModel.hpp"          // the toolbar and the Scene view tools' state (also automation ops)
 #include "SaveShortcutModel.hpp"  // what Ctrl+S / Ctrl+Shift+S / Ctrl+Alt+S do
 #include "HierarchyContextModel.hpp"
 #include "SceneAddMenu.hpp"
@@ -26,14 +27,15 @@
 #include "VehicleEditorUi.hpp"      // GameObject > Vehicles and the Vehicle Controller Inspector tabs
 #include "MenuEntriesUI.hpp"          // draws those lists with Dear ImGui
 #include "ProjectState.hpp"           // project settings + build settings: the files inside the project folder
+#include "BuildSecrets.hpp"           // the game server passwords: per user, outside the project folder (protected file)
 #include "BuildSettingsWindow.hpp"     // the Build Settings window: pages, search, summary, checks, history (own files)
+#include "AndroidBuild.hpp"            // Build Settings > Android: the APK build, Build and Run, Debug (platform/android)
+#include "InstallerBuilderHook.hpp"    // File > Game Installer...: OkayInstaller's builder for exported games (own files, stage 4)
 #include "BuildGame.hpp"               // Build Game: the game, Web / Android / Xbox data and dedicated server exports (builder::)
 #include "Updater.hpp"                 // the self-updater and runtime fetcher (updater::)
-#include "UpdateView.hpp"               // the update view model shared with the launcher (okay::updateview)
 #include "WorkerCall.hpp"              // one call on its own thread: the update check and download (never inside a frame)
 #include "FindInFiles.hpp"             // Find in Files: the project-wide script search window
 #include "ScriptEditorAppHost.hpp"     // the Script Editor app (shared/ScriptIdeApp) in a window: the same one as the Script Editor program
-#include "ScriptLiveSyncHost.hpp"       // scripts and graphs saved by the Script Editor / Visual Script programs are loaded again here
 #include "VisualScriptAppHost.hpp"     // the Visual Script app (shared/VisualScriptApp) in a window: the same one as the Visual Script program
 #include "AssetManagerWindow.hpp"      // the Asset Manager window: Marketplace downloads into the project
 #include "PluginsWindow.hpp"           // editor plugins: the Plugins menu, the Plugin Manager, the per-frame tick
@@ -47,7 +49,7 @@
 #include "BehaviorTreeWindow.hpp"      // the Behavior Tree window (NPC AI trees, runner inspector)
 #include "okay/Components/PhysicsToyPresets.hpp"   // GameObject > 3D Object > Physics Toys
 #include "okay/Components/BehaviorTreeRunner.hpp"
-#include "okay/Net/DetectInspector.hpp"   // Anti-Cheat Config > Detection engine (fields, observe mode, text)
+#include "okay/AntiCheat/DetectInspector.hpp"   // Anti-Cheat Config > Detection engine (fields, observe mode, text)
 #include "okay/Core/Game.hpp"
 #include "okay/Core/AssetManager.hpp"   // CachedCount() for the crash report
 #include "okay/Render/TextureAsset.hpp"  // textures::Pump once a frame, hot reload, the texture rows of the Profiler
@@ -79,6 +81,7 @@
 #include "okay/Components/UIOwnerData.hpp"   // Inspector: which character a UI Text Bind / UI Bar Bind belongs to
 #include "okay/Render/LightingPresets.hpp"
 #include "okay/Render/LightProbeBake.hpp"
+#include "okay/Render/SceneLightBake.hpp"   // Bake Lighting / Clear Bake: one copy, shared with light.bake
 #include "okay/Render/GpuTexture.hpp"   // ShipCompressedCopy: a build ships the BC copy of `compress` pictures
 #include "okay/Render/Lightmap.hpp"    // offline lightmap/shadow/AO baking
 #include "okay/Modeling/EditTransform.hpp"   // G / R / S modal transforms in mesh edit mode
@@ -147,7 +150,6 @@
 #include "okay/Scene/DisplayNames.hpp"     // plain part names, groups and the Add Part search (the one display names table)
 #include "PrefabEdit.hpp"               // prefab actions: revert / apply / variants / unpack, with undo
 #include "InspectorModel.hpp"           // Hierarchy filter, drag-drop reparenting, mixed values (ImGui-free)
-#include "EditorContext.hpp"            // what the tools row and Object Settings show for the selection (pure model, step 5)
 #include "UIMenuModel.hpp"               // GameObject > UI as data (groups, tips)
 #include "UIGalleryWindow.hpp"           // the UI Gallery window (Browse All UI...)
 #include "okay/Scene/UIScreens.hpp"      // ready-made screens as data, and the Starter Pack
@@ -155,7 +157,7 @@
 #include "UIInspectorOverlay.hpp"       // modal / context menu / keybind inspectors
 #include "UIInspectorWidgetsMore.hpp"   // search, date, files, accordion, crumbs, pages, skeleton, sheet
 #include "OkayPanels.hpp"                // the panels drawn by OkayUI (Crash Log, Audio Mixer, History, Problems, Stats, Profiler, the Inspector's parts)
-#include "AntiCheatIntegrity.hpp"       // Build Game's Data/manifest.json (opt-in anti-cheat)
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"       // Build Game's Data/manifest.json (opt-in anti-cheat)
 #include "FileDialog.hpp"                // open / save / folder dialogs: the system's own, or our built-in browser (asset import)
 #include "PlatformClipboard.hpp"         // Play mode clipboard (through okay::platform)
 #ifdef OKAY_ENABLE_TEST_HOOKS
@@ -775,10 +777,13 @@ int main(int argc, char** argv) {
 #else
 
 #include "okay/Platform/Platform.hpp"   // okay::platform: windows, events, timers
+#include "okay/Core/HardwareStartup.hpp" // okay::hw: what this PC is, logged at start-up; Help > System Information
+#include "okay/Render/RHI/RHI.hpp"       // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Platform/WindowLogic.hpp" // first-run UI scale, focus hand-back decision
 #include "AppIcon.hpp"
 #include "OkayTheme.hpp"   // the design's palette for Dear ImGui (launcher + editor)
 #include "AppearanceUI.hpp"   // Edit > Appearance: the design picker and options (shared with the launcher)
+#include "ControllersPageUI.hpp"   // Project Settings > Input > Controllers (OkayInput stage 2, shared with the launcher)
 #include "imgui.h"
 #include "AnimatorPreview.hpp"          // inspector / graph live preview (not the Animation window's)
 #include "imgui_internal.h" // DockBuilder for the default layout
@@ -796,6 +801,7 @@ int main(int argc, char** argv) {
 #include "okay/Scripting/StarterScripts.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"          // Lua scripts: colours, checks and autocomplete (our own interpreter)
 #include "okay/JavaScript/JavaScriptVM.hpp"   // JavaScript scripts: the same (our own engine, okay::js)
+#include "okay/Scripting/CSharpScriptVM.hpp"  // C# scripts: the same (our own interpreter, the typed pipeline reading C#)
 #include "okay/Scene/EnsureCamera.hpp"       // every scene keeps a camera
 #include "EmbeddedFonts.hpp" // embedded Roboto Medium (Apache 2.0, the UI font) and JetBrains Mono (OFL, the code font)
 #include "ScriptAssist.hpp"     // Scripting Reference, completion, signatures, docs, C# members, palette (ScriptAssist.cpp)
@@ -970,6 +976,7 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "InputDebugger.hpp"       // View > Panels > Input: live keys, axes, actions, events, curves
 #include "InputActionsWindow.hpp" // View > Editors & Tools > Input Actions: author a .okayinput asset, live view
 #include "TemplateTable.hpp"        // template title -> scene builder (New Project)
+#include "MobileSettingsPanel.hpp"  // Project Settings > Mobile
 #include "ModulesPanelUI.hpp"      // Project Settings > Modules: which engine modules the project uses
 #include "AutoPerf.hpp"           // Auto for anti-aliasing and VSync (best value for this PC; tested)
 #include "EditorWidgets.hpp"       // accent, category tints, toolbar icons, icon/search buttons
@@ -978,6 +985,8 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "okay/Graphics/Image.hpp"
 #include "SceneManagerPanel.hpp"   // Scene Manager window + build-list bridge
 #include "NetSimPanel.hpp"         // net simulator + per-object traffic
+#include "DeviceEmulator.hpp"      // the Game view's device emulator (phones and tablets)
+#include "okay/Platform/Mobile.hpp"   // SafeAreaFromFractions: the UI view's safe-area outline on a picked phone
 #include "AntiCheatSetupUi.hpp"    // easy anti-cheat: presets, Add Anti-Cheat, checklist (logic: AntiCheatSetup.hpp)
 #include "UIPreviewPainter.hpp"    // the engine UI renderer drawn into ImGui (UI preview)
 #include "okay/UI/UIRenderer.hpp"
@@ -1014,7 +1023,11 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "ProjectList.hpp"        // okayproj::Normalized / IsSameOrInside / RootOfScene / SceneIn: the launcher's project rules (includes ProjectDelete.hpp)
 #include "WebRun.hpp"             // Build Settings > Web: the web build's size and the local Run in browser server
 #include "AutomationEditor.hpp"   // View > Automation Link: the automation commands for okay mcp, on this editor's state
+#if defined(OKAY_HAVE_CLI_PANEL)
+namespace okaycli { void AddAutomationCommands(okay::automation::Registry& r); }   // tools/okay-cli/AutomationCli.cpp
+#endif
 #include "AutomationOps.hpp"      // every menu item as an automation op (op.<id>), run here through the code below
+#include "AutosaveModel.hpp"      // File > Autosave and the recovery question: the model (okay_editor_core)
 #include "MenuActions.hpp"        // the menus' scene actions (Edit, GameObject, the Hierarchy menus), shared with the ops
 #include "LaunchFile.hpp"         // open a file with the system's program, in a text editor, or show it in the file manager (no shell)
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
@@ -1101,7 +1114,7 @@ bool          g_okayUIBack = false;      // Backspace pressed this frame (for Ok
 // time — if the Scene and Game views shared one texture, whichever drew last
 // would overwrite it and BOTH panels would show that content (the flicker seen
 // when splitting Scene + Game). A texture per slot keeps them independent.
-static const int kView3DSlots = 4;   // 0=Scene view, 1=Game view, 2=Camera preview, 3=Animation preview
+static const int kView3DSlots = 7;   // 0=Scene view, 1=Game view, 2=Camera preview, 3=Animation preview, 4-6=more emulated devices in the Game view
 okay::ui2d::Tex g_view3DTex[kView3DSlots] = {};
 bool g_view3DIsTarget[kView3DSlots] = {};   // created as a render target (direct GPU path)
 bool g_d3dDirect = false;                   // D3D11 renderer draws into the view textures (needs a shared device; the painters have none, so off)
@@ -1129,6 +1142,7 @@ bool g_vsync = false;    // the VSync in effect (resolved from g_vsyncMode at st
 int  g_aaMode = 0, g_vsyncMode = 0;   // 0 Auto (default), 1 Off, 2 On (see AutoPerf.hpp); saved as "aamode" / "vsyncmode"
 bool g_smoothFrameTime = true;   // Play steps by an evened-out frame time (Time::SmoothDelta)
 bool g_autoUpdate = false; // auto-install a newer build on startup (persisted)
+bool g_editorPadNav = false;   // Project Settings > Input > Controllers: move through the editor's menus with a controller (persisted; OFF so Play keeps the pad)
 
 // Sum the triangles of all active, visible solid meshes — a cheap proxy for how
 // expensive this frame is to rasterize (used to auto-scale anti-aliasing).
@@ -1928,6 +1942,8 @@ bool g_showUIThemer = false;     // UI Theme window (reusable styles applied acr
 bool g_focusGameOnPlay = false;  // pressing Play brings the Game tab forward
 bool g_showScriptDocs = false;   // OkayScript reference window
 bool g_showShortcuts = false;    // keyboard shortcut cheatsheet window
+bool g_showSysInfo = false;      // Help > System Information (okay::hw)
+okay::rhi::Caps g_glCaps;        // the editor's OpenGL context caps once it started (okay::hw)
 bool g_showModeling = false;     // dedicated 3D modeling panel (mesh build/edit)
 bool g_showUVEditor = false;     // UV layout of the mesh being edited, over its texture
 
@@ -2116,9 +2132,7 @@ static void ApplyPhysicsDebug() {
 }
 int  g_gameCustomW = 1280;       // custom Game-view width  (persisted)
 int  g_gameCustomH = 720;        // custom Game-view height (persisted)
-int  g_gameDevice = 0;           // Game-view mobile emulator device (0 = off; persisted)
-bool g_gameDeviceLandscape = false;   // emulator orientation (persisted)
-bool g_gameSafeArea = true;      // emulator: shade the notch / home-indicator areas (persisted)
+// The Game view's device emulator (picked device, turn, safe area...) lives in DeviceEmulator.cpp, saved per project.
 bool g_showUIOverlay = true;     // Scene view: overlay the screen-space UI (Canvas) on the 3D/2D scene, clickable + draggable (Scene "..." menu toggles it). The UI button on the Scene toolbar switches to the flat UI editing view.
 bool g_uiOnlyMode = false;       // Scene view: show ONLY the UI on a flat screen canvas
 bool g_showUIEditor = false;     // separate dockable "UI" window (Scene view locked to UI-only)
@@ -2500,10 +2514,8 @@ static void EmptyState(const char* glyph, const char* title, const char* hint = 
     centered(title, ImVec4(0.66f, 0.68f, 0.72f, 1.0f), 1.0f);
     if (hint) { ImGui::Spacing(); centered(hint, ImVec4(0.46f, 0.47f, 0.51f, 1.0f), 1.0f); }
 }
-bool g_autosave = true;          // recovery-folder autosave (File > Autosave)
-float  g_docAutosaveSec = 30.0f;     // seconds between recovery copies (graphs, scripts, scene)
-bool   g_autosaveToFile = false;     // also overwrite the real file (off unless chosen)
-double g_autosaveStamp = 0.0;    // time of the last successful autosave (for UI)
+okay::editor::autosave::Settings g_autosaveCfg;   // File > Autosave: on, the interval, also save the real file (editor/AutosaveModel.hpp)
+static okay::editor::autosave::Model& TheAutosave();   // the model behind it (below, with the recovery question)
 std::string g_recoverPath;       // a newer ".autosave" found on load (recovery prompt)
 std::uint64_t g_lastSavedAt = 0;        // okay::platform::TicksMs() of the last successful scene save (0 = none this session)
 bool g_quitRequested = false;    // quit pending (may prompt to save first)
@@ -2567,6 +2579,7 @@ void LoadSettings() {
     while (f >> k >> v) {
         if (k == "settingsver") ver = v;
         else if (k == "autoupdate") g_autoUpdate = (v != 0);
+        else if (k == "gamepadnav") g_editorPadNav = (v != 0);
         // (uibackend is no longer a setting: the editor is OkayUI only; an old line is ignored)
         else if (k == "autoperf") g_autoPerf = (v != 0);
         else if (k == "aamode") g_aaMode = oked::autoperf::ClampMode(v);
@@ -2608,21 +2621,14 @@ void LoadSettings() {
         else if (k == "physdebugrays") g_physDebugRays = (v != 0);
         else if (k == "gamecustomw") g_gameCustomW = (v < 16 ? 16 : (v > 8192 ? 8192 : v));
         else if (k == "gamecustomh") g_gameCustomH = (v < 16 ? 16 : (v > 8192 ? 8192 : v));
-        else if (k == "gamedevice") {   // the old, shorter device list: map to the new one
-            static const int kOld[] = {0, 3, 4, 5, 7, 8, 10, 16, 20, 21, 22};
-            g_gameDevice = (v >= 0 && v < (int)(sizeof(kOld) / sizeof(kOld[0]))) ? kOld[v] : 0;
-        }
-        else if (k == "gamedevice2") g_gameDevice = (v < 0 ? 0 : v);
-        else if (k == "gamedeviceland") g_gameDeviceLandscape = (v != 0);
-        else if (k == "gamesafearea") g_gameSafeArea = (v != 0);
+        else if (DevEmuLoadLegacySetting(k, v)) {}   // gamedevice, gamedevice2, gamedeviceland, gamesafearea (frozen names)
         else if (k == "uismartsnap") g_uiSmartSnap = (v != 0);
         else if (k == "uisubdiv") g_uiShowSubdiv = (v != 0);
         else if (k == "uisubdivx") g_uiSubdivX = (v < 1 ? 1 : (v > 32 ? 32 : v));
         else if (k == "uisubdivy") g_uiSubdivY = (v < 1 ? 1 : (v > 32 ? 32 : v));
         else if (k == "sidetabs") g_sideTabs = (v < 0 || v > 2) ? 0 : v;
         else if (ApplySideAnchorSetting(k)) {}
-        else if (k == "docautosave") g_docAutosaveSec = (float)(v < 5 ? 5 : (v > 600 ? 600 : v));
-        else if (k == "autosavetofile") g_autosaveToFile = (v != 0);
+        else if (g_autosaveCfg.Apply(k, v)) {}   // docautosave, autosavetofile
         else if (k == "consolecollapse") g_consoleCollapse = (v != 0);
         else if (ApplyPanelOpenSetting(k, v)) {}   // which panels (tabs) were open when the editor was last used
         else if (oked::AdvancedOpen().Apply(k, v)) {}   // which parts' Advanced sections are open (InspectorModel.hpp)
@@ -2642,6 +2648,7 @@ void SaveSettings() {
     std::ostringstream f;
     f << "settingsver 3\n"
       << "autoupdate " << (g_autoUpdate ? 1 : 0) << "\n"
+      << "gamepadnav " << (g_editorPadNav ? 1 : 0) << "\n"
       << "autoperf "   << (g_autoPerf ? 1 : 0) << "\n"
       << "vsyncmode "  << g_vsyncMode << "\n"
       << "smoothframetime " << (g_smoothFrameTime ? 1 : 0) << "\n"
@@ -2676,17 +2683,14 @@ void SaveSettings() {
       << "physdebugrays " << (g_physDebugRays ? 1 : 0) << "\n"
       << "gamecustomw " << g_gameCustomW << "\n"
       << "gamecustomh " << g_gameCustomH << "\n"
-      << "gamedevice2 " << g_gameDevice << "\n"
-      << "gamedeviceland " << (g_gameDeviceLandscape ? 1 : 0) << "\n"
-      << "gamesafearea " << (g_gameSafeArea ? 1 : 0) << "\n"
+      << DevEmuLegacySettingLines()
       << "uismartsnap " << (g_uiSmartSnap ? 1 : 0) << "\n"
       << "uisubdiv " << (g_uiShowSubdiv ? 1 : 0) << "\n"
       << "uisubdivx " << g_uiSubdivX << "\n"
       << "uisubdivy " << g_uiSubdivY << "\n"
       << "sidetabs " << g_sideTabs << "\n"
       << SideAnchorSettingLine()
-      << "docautosave " << (int)(g_docAutosaveSec + 0.5f) << "\n"
-      << "autosavetofile " << (g_autosaveToFile ? 1 : 0) << "\n"
+      << g_autosaveCfg.Write()
       << "consolecollapse " << (g_consoleCollapse ? 1 : 0) << "\n"
       << PanelOpenSettingLines();
     okayproj::WriteTextAtomic(EditorFile("okay_settings.txt"), f.str());   // whole or not at all: a crash never leaves a cut-off file
@@ -2866,6 +2870,7 @@ std::string g_matAssetPath;
 GameObject* g_newScriptGO = nullptr;
 bool  g_newScriptOpen = false;
 char  g_newScriptName[96] = "";
+std::string g_newScriptLang = "okayscript";   // "okayscript" (New Script...) or "csharp" (New C# Script...)
 
 // Extra panels / tools.
 bool  g_showStats = false;           // closed in the default layout; View menu opens it
@@ -2921,11 +2926,27 @@ bool g_buildProfilesLoaded = false;
 // What the last failed save of a project file said went wrong (shown by Save Project).
 static std::string g_lastSaveError;
 
+// The server passwords (Build Settings > Server) are not in the project files: they are kept per user in a protected
+// file in the editor's config folder (BuildSecrets.hpp). They are saved only for the project they were loaded for
+// (g_buildSecretsDir), and only when they changed, so a project whose Build Settings were never read keeps its file.
+static std::string g_buildSecretsDir, g_savedBuildSecretsText;
+static bool SaveBuildSecretsTo(const std::string& dir) {
+    if (dir.empty() || dir != g_buildSecretsDir) return true;
+    const std::string text = BuildSecretsText(dir, g_buildProfiles, g_build);
+    if (text == g_savedBuildSecretsText) return true;
+    const std::string file = BuildSecretsFile(EditorConfigDirPath(), dir);
+    if (file.empty()) return true;   // no per-user folder: the password is kept for this session only
+    if (!SaveBuildSecrets(file, text)) { g_lastSaveError = "couldn't save the server password to " + file; return false; }
+    g_savedBuildSecretsText = text;
+    return true;
+}
+
 static bool SaveBuildProfilesTo(const std::string& dir) {
     if (dir.empty()) return true;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dir) / ".okay", ec);
-    return okayproj::WriteTextAtomic(BuildProfilesFile(dir), WriteBuildProfiles(g_buildProfiles), &g_lastSaveError);
+    const bool secrets = SaveBuildSecretsTo(dir);
+    return okayproj::WriteTextAtomic(BuildProfilesFile(dir), WriteBuildProfiles(g_buildProfiles), &g_lastSaveError) && secrets;
 }
 static bool SaveBuildProfiles(EditorState& ed) { return SaveBuildProfilesTo(ed.projectDir()); }
 
@@ -2940,7 +2961,8 @@ static bool SaveBuildLiveTo(const std::string& dir) {
     if (dir.empty()) return true;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dir) / ".okay", ec);
-    return okayproj::WriteTextAtomic(BuildLiveFile(dir), CurrentBuildLiveText(), &g_lastSaveError);
+    const bool secrets = SaveBuildSecretsTo(dir);
+    return okayproj::WriteTextAtomic(BuildLiveFile(dir), CurrentBuildLiveText(), &g_lastSaveError) && secrets;
 }
 static bool SaveBuildLive(EditorState& ed) { return SaveBuildLiveTo(ed.projectDir()); }
 
@@ -2953,6 +2975,7 @@ static void LoadBuildProfilesFrom(const std::string& dir) {
     std::snprintf(g_buildDirBuf, sizeof(g_buildDirBuf), "%s", okayproj::layout::DefaultBuildDir("MyGame").c_str());
     g_buildPlatform = 0;
     g_buildProfilesLoaded = true;
+    g_buildSecretsDir = dir; g_savedBuildSecretsText.clear();
     if (dir.empty()) return;
     std::string text;
     if (okayproj::ReadText(BuildProfilesFile(dir), text)) g_buildProfiles = ParseBuildProfiles(text);
@@ -2966,6 +2989,16 @@ static void LoadBuildProfilesFrom(const std::string& dir) {
         if (g_buildPlatform > 3) g_buildPlatform = 0;   // a profile saved by a build with the Xbox target
 #endif
         for (std::size_t i = 0; i < g_buildProfiles.size(); ++i) if (g_buildProfiles[i].name == sel) g_buildProfileSel = (int)i;
+    }
+    // The server passwords: from the per-user secret file. A password an older editor left in the project files is moved
+    // there, and those files are rewritten without it, but only once the secret file is saved (nothing is lost).
+    const BuildSecretsLoad sec = LoadBuildSecrets(BuildSecretsFile(EditorConfigDirPath(), dir), dir, g_buildProfiles, g_build);
+    if (!(sec.profilesHadPlain || sec.liveHadPlain) || sec.migrated)
+        g_savedBuildSecretsText = BuildSecretsText(dir, g_buildProfiles, g_build);   // else left "" so the next save tries again
+    if (sec.migrated) {
+        if (sec.profilesHadPlain) SaveBuildProfilesTo(dir);
+        if (sec.liveHadPlain) SaveBuildLiveTo(dir);
+        ConsoleLog("Build Settings: moved the server password out of the project folder into your own protected settings.");
     }
 }
 static void LoadBuildProfiles(EditorState& ed) { LoadBuildProfilesFrom(ed.projectDir()); }
@@ -2999,7 +3032,9 @@ void LoadProjectSettingsFrom(const std::string& dir) {
         if (std::filesystem::is_directory(dir, ec)) SaveProjectSettingsTo(dir);
     }
     okay::Scene::SetProjectPhysicsRate(g_project.physicsHz, g_project.smoothPhysics);
+    DevEmuLoadProject(dir);   // the Game view's device emulator: <project>/ProjectSettings/device_emulator.cfg
 }
+std::string CurrentGameName() { return okay::devemu::GameDisplayName(g_buildNameBuf, g_settingsProjectDir); }
 // Give a layer a name (empty = back to the default), save the project file, or say why not in `err`. Shared by the
 // right-click rename in the layer lists and the Tags and Layers section of Project Settings.
 static bool TryRenameLayer(int layer, const std::string& name, std::string& err) {
@@ -3074,8 +3109,9 @@ static void TagRenameMenu(EditorState& ed, const std::string& tag) {
     if (!err.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", err.c_str());
     ImGui::Separator();
 }
-bool  g_snap = false;
-float g_snapSize = 1.0f;
+// The tool state lives in the toolbar model (ToolbarModel.hpp) so the automation ops change what is drawn here.
+bool&  g_snap = oked::toolbar::Current().snap;
+float& g_snapSize = oked::toolbar::Current().snapSize;
 int   g_uiGrid = 8;         // UI snap grid in pixels (Snap on)
 float g_uiSnapDist = 8.0f;  // alignment-snap distance for UI (canvas px)
 // UI authoring zoom: scale + pan the UI canvas in the Scene view so small widgets
@@ -3096,8 +3132,8 @@ inline void ApplyUIEditZoom(ImVec2& pos, ImVec2& size) {
 float g_uiGuideX = -1.0f;   // canvas-x of a vertical guide, or <0 = none
 float g_uiGuideY = -1.0f;   // canvas-y of a horizontal guide, or <0 = none
 // Active transform tool for the Scene view.
-enum class Tool { Move, Rotate, Scale };
-Tool  g_tool = Tool::Move;
+using Tool = oked::toolbar::Tool;
+Tool& g_tool = oked::toolbar::Current().tool;
 int   g_gizmoAxis = -1;     // axis being dragged: 0=X 1=Y 2=Z, 3=view, -1 = none
 bool  g_gizmoGrab = false;  // true while a gizmo handle is held
 // IK posing: with Move, dragging a bone keeps it attached and turns its parent and
@@ -3128,7 +3164,7 @@ bool  g_uiDragRawValid = false; // a UI move drag is accumulating into the below
 bool  g_uiResizeRawValid = false;   // a UI resize drag: the edges' true (unsnapped) screen positions
 float g_uiResizeRaw[4] = {0, 0, 0, 0};   // left, top, right, bottom
 Vec2  g_uiDragRaw{0, 0};
-bool  g_gizmoLocal = false; // gizmo axes in the object's local space
+bool& g_gizmoLocal = oked::toolbar::Current().gizmoLocal; // gizmo axes in the object's local space (ToolbarModel.hpp)
 bool  g_terrainSculpt = false; // terrain brush active in the 3D scene view
 bool& TerrainSculptRef() { return g_terrainSculpt; }   // LevelTools.cpp: its brushes and the sculpt brush take turns
 float g_terrainRadius = 6.0f;
@@ -4159,7 +4195,7 @@ bool AttachScriptAsset(okay::editor::EditorState& ed, okay::GameObject* go, cons
     std::string ext;
     if (auto d = path.find_last_of('.'); d != std::string::npos) ext = path.substr(d);
     for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
-    if (ext == ".okay" || ext == ".lua" || ext == ".js") {
+    if (ext == ".okay" || ext == ".lua" || ext == ".js" || ext == ".cs") {
         ed.PushUndo();
         // Always a new component (objects can hold several, even the same script twice).
         auto* nsc = go->AddComponent<okay::ScriptComponent>(okay::ScriptLanguageForExtension(ext));
@@ -6047,7 +6083,8 @@ static bool* MenuFlag(const std::string& id) {
         {"tool.modeling", &g_showModeling}, {"tool.uveditor", &g_showUVEditor}, {"tool.spriteeditor", &g_showSpriteEditor},
         {"tool.uieditor", &g_showUIEditor}, {"tool.uigallery", &okay::editor::UIGalleryOpenFlag()}, {"tool.uitheme", &g_showUIThemer}, {"tool.items", &g_showItemDatabase},
         {"tool.weapons", &g_showWeapons}, {"tool.localization", &g_showLocalization}, {"tool.inputactions", &g_showInputActions}, {"view.uionly", &g_uiOnlyMode},
-        {"view.automation", &oked::automation::PanelFlag()},   // View > Automation Link: the Connect to Claude panel (AutomationPanel.cpp)
+        {"view.automation", &oked::automation::PanelFlag()},
+        {"view.simulator", &DevEmuSimulatorShown()},   // View > Simulator: the device simulator window (DeviceEmulator.cpp)   // View > Automation Link: the Connect to Claude panel (AutomationPanel.cpp)
     };
     for (const auto& f : kFlags) if (id == f.first) return f.second;
     return nullptr;
@@ -6173,17 +6210,17 @@ static void DrawExampleMenuItems(EditorState& ed) {
 }
 
 static void DrawAutosaveMenuItems() {
-    ImGui::MenuItem("Enabled", nullptr, &g_autosave);
+    ImGui::MenuItem("Enabled", nullptr, &g_autosaveCfg.enabled);
     ImGui::SetNextItemWidth(150);
-    if (ImGui::SliderFloat("Interval (s)", &g_docAutosaveSec, 5.0f, 300.0f, "%.0f")) SaveSettings();
-    if (g_autosaveStamp > 0.0)
+    if (ImGui::SliderFloat("Interval (s)", &g_autosaveCfg.intervalSec, 5.0f, 300.0f, "%.0f")) SaveSettings();
+    if (TheAutosave().LastAutosave() > 0.0)
         ImGui::TextDisabled("Last autosave: %.0fs ago",
-                            okay::platform::TicksMs() / 1000.0 - g_autosaveStamp);
+                            okay::platform::TicksMs() / 1000.0 - TheAutosave().LastAutosave());
     ImGui::TextDisabled("Unsaved graphs, scripts and the scene go to the");
     ImGui::TextDisabled("recovery folder. Real files stay as you saved them.");
     ImGui::TextDisabled("A leftover <scene>.autosave is still offered on open");
     ImGui::TextDisabled("when it is newer than the scene. New ones are not written.");
-    if (ImGui::MenuItem("Also save the real file", nullptr, &g_autosaveToFile)) SaveSettings();
+    if (ImGui::MenuItem("Also save the real file", nullptr, &g_autosaveCfg.alsoSaveRealFile)) SaveSettings();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: recovery copies only. On: also overwrite the file you saved.");
 }
 
@@ -6336,9 +6373,12 @@ static void DrawRenderingMenuItems(EditorState& ed) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Frame rate limit")) {
-        const int caps[] = {0, 60, 90, 120, 144, 240};
+        // 5 and 10 are for testing a slow game (the sound must keep playing smoothly in Play mode, docs/audio/audio.md).
+        const int caps[] = {0, 5, 10, 60, 90, 120, 144, 240};
         for (int c : caps) {
-            char lb[32]; if (c == 0) std::snprintf(lb, sizeof(lb), "Off (as fast as it goes)"); else std::snprintf(lb, sizeof(lb), "%d FPS", c);
+            char lb[48]; if (c == 0) std::snprintf(lb, sizeof(lb), "Off (as fast as it goes)");
+            else if (c < 30) std::snprintf(lb, sizeof(lb), "%d FPS (test a slow game)", c);
+            else std::snprintf(lb, sizeof(lb), "%d FPS", c);
             if (ImGui::MenuItem(lb, nullptr, g_fpsCapEditor == c)) { g_fpsCapEditor = c; SaveSettings(); }
         }
         ImGui::TextDisabled("A limit makes the editor sleep, which frees the GPU and CPU.");
@@ -6361,23 +6401,9 @@ static GameObject* CreatePrimitiveByName(EditorState& ed, const std::string& mes
     ConsoleLog("Created " + label);
     return go;
 }
-static GameObject* AddLightObject(EditorState& ed, int kind) {   // 0 directional, 1 point, 2 spot
-    GameObject* go = nullptr;
-    if (kind == 0) {
-        go = ed.CreateEmpty("Directional Light");
-        go->AddComponent<Light>();
-        go->transform->localRotation = Quat::Euler({50, -30, 0}); // angled key light
-    } else if (kind == 1) {
-        go = ed.CreateEmpty("Point Light");
-        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Point; l->range = 12.0f;
-        go->transform->localPosition = {0, 3, 0};
-    } else {
-        go = ed.CreateEmpty("Spot Light");
-        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Spot; l->range = 16.0f; l->spotAngle = 50.0f;
-        go->transform->localPosition = {0, 5, 0};
-        go->transform->localRotation = Quat::Euler({90, 0, 0}); // aim down
-    }
-    ed.Select(go); ConsoleLog(std::string("Created ") + go->name);
+static GameObject* AddLightObject(EditorState& ed, int kind) {   // 0 directional, 1 point, 2 spot (EditorState::CreateLight)
+    GameObject* go = ed.CreateLight(kind);
+    ConsoleLog(std::string("Created ") + go->name);
     return go;
 }
 static GameObject* AddAudioSourceObject(EditorState& ed) {
@@ -6753,6 +6779,7 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
                                   [edp](const std::string& p) { MergeSceneIntoCurrent(*edp, p); });
     }
     else if (id == "file.build") g_showBuildGame = true;
+    else if (id == "file.installer") oked::instbuild::Open();
     else if (id == "file.exit") g_quitRequested = true;
     // Edit (undo, redo, the clipboard, duplicate, delete and select are MenuActions.cpp's)
     else if (id == "edit.darkmode" || id == "edit.lightmode") {   // the design's dark or light scheme (Edit > Appearance has the rest)
@@ -6773,12 +6800,17 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
         ConsoleLog("Checking for updates...");
         StartUpdateCheck(true);   // on its own thread; the Engine Update window opens with the answer (main loop)
     }
+    else if (id == "help.verify") {   // the launcher checks the files (it can replace the editor's, which this running editor cannot)
+        const std::string why = oked::OpenLauncherVerifyFiles();
+        ConsoleLog(why.empty() ? std::string("Opened the launcher to verify the files. To repair the editor's own files, close the editor when it asks.") : why);
+    }
     else if (id == "help.bug") {
         ImGui::SetClipboardText((std::string("OkaySpace v") + OKAY_ENGINE_VERSION + okay::testbuild::Suffix(OKAY_ENGINE_VERSION)).c_str());   // so the report can say which version (and that it is a test build)
         g_showCrashLog = true;   // the in-app crash path (no web page: the editor never opens GitHub, owner decision 2026-11-20)
         ConsoleLog(std::string("Opened the Crash Log. The version line (OkaySpace v") + OKAY_ENGINE_VERSION + okay::testbuild::Suffix(OKAY_ENGINE_VERSION) + ") is on the clipboard: paste it into the report.");
     }
     else if (id == "help.about") g_openAbout = true;
+    else if (id == "help.sysinfo") g_showSysInfo = true;
 }
 
 static void DrawMainMenus(EditorState& ed) {
@@ -6800,190 +6832,194 @@ static void DrawMainMenus(EditorState& ed) {
     }
 }
 
-// A thin frame round the World and Game views while the game runs (green; amber while paused), instead of darkening the whole
-// editor. Drawn on top, after the panels, only round a view that is on screen.
-static void DrawPlayFrame(EditorState& ed) {
-    if (!ed.isPlaying()) return;
-    const ImU32 col = g_paused ? IM_COL32(236, 170, 50, 235) : IM_COL32(70, 200, 105, 235);
-    for (const char* name : {"Scene", "Game"}) {
-        ImGuiWindow* w = ImGui::FindWindowByName(name);
-        if (!w || !(w->Active || w->WasActive) || (w->DockNode && !w->DockTabIsVisible)) continue;   // not shown: a hidden tab, a closed panel
-        ImGui::GetForegroundDrawList()->AddRect(ImVec2(w->Pos.x + 1.0f, w->Pos.y + 1.0f), ImVec2(w->Pos.x + w->Size.x - 1.0f, w->Pos.y + w->Size.y - 1.0f), col, 0.0f, 0, 3.0f);
-    }
-}
-
-// One button of the top bar: a drawn icon, then a word when there is room. `fill` is the button's own colour (alpha 0: none, only
-// a hover tint). Returns true when clicked.
-static bool TopBarButton(const char* id, okaypanels::Icon ic, const char* label, float w, float h, ImVec4 fill, ImU32 inkCol) {
-    ImGui::PushStyleColor(ImGuiCol_Button, fill);
-    const bool hit = ImGui::Button(id, ImVec2(w, h));
-    ImGui::PopStyleColor();
-    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float my = (mn.y + mx.y) * 0.5f;
-    if (label && *label) {
-        oked::DrawIcon(dl, ic, ImVec2(mn.x + h * 0.5f + 2.0f, my), h * 0.62f, inkCol);
-        dl->AddText(ImVec2(mn.x + h + 2.0f, my - ImGui::GetTextLineHeight() * 0.5f), inkCol, label);
-    } else {
-        oked::DrawIcon(dl, ic, ImVec2((mn.x + mx.x) * 0.5f, my), h * 0.62f, inkCol);
-    }
-    return hit;
-}
-
-// The width TopBarButton needs for `label` (just the square when the label is hidden).
-static float TopBarButtonWidth(const char* label, float h) {
-    return label && *label ? h + 2.0f + ImGui::CalcTextSize(label).x + h * 0.4f : h;
-}
-
 void DrawMenuAndToolbar(EditorState& ed) {
     SceneBuildSync(ed);
-    // The chrome keeps its own colours while the game runs; the World and Game views get a green frame instead (DrawPlayFrame).
+    // play tint: while the game runs, darken the editor chrome a
+    // touch so edit vs play is unmistakable at a glance. Only the custom dark
+    // theme (its palette constants are known); reset exactly on stop.
     if (g_darkMode) {
         ImGuiStyle& st = ImGui::GetStyle();
-        st.Colors[ImGuiCol_WindowBg]  = okaytheme::kBase;
-        st.Colors[ImGuiCol_MenuBarBg] = okaytheme::kSunken;
+        if (ed.isPlaying()) {
+            st.Colors[ImGuiCol_WindowBg]  = okaytheme::Mix(okaytheme::kBase, ImVec4(0, 0, 0, 1), 0.22f);
+            st.Colors[ImGuiCol_MenuBarBg] = okaytheme::Mix(okaytheme::kSunken, ImVec4(0, 0, 0, 1), 0.22f);
+        } else {
+            st.Colors[ImGuiCol_WindowBg]  = okaytheme::kBase;
+            st.Colors[ImGuiCol_MenuBarBg] = okaytheme::kSunken;
+        }
     }
     if (!ImGui::BeginMenuBar()) return;
     DrawMainMenus(ed);
 
-    // One row: the menus, then (when the project has languages) the preview language and (while playing) the playback speed, and at
-    // the right: Layout, Undo / Redo, the saved state, Export Game, then Pause, Step and a large Play / Stop. Every action is also in
-    // the menus with its shortcut; the version, the mode and the speed readout are in the status bar.
+    // Transport: one compact segmented pill of icon buttons, centered —
+    // [play/stop][pause][step] — then a quiet Build button. Colour only marks
+    // state (green while playing, amber while paused), like toolbar.
+    const ImU32 kIconWhite = IM_COL32(255, 255, 255, 235);
     const float tb = ImGui::GetFrameHeight();
-    const bool playing = ed.isPlaying();
-    const bool dirty = ed.dirty && !playing;
-    const ImU32 ink = IM_COL32(235, 238, 245, 245);
-    const ImU32 dimInk = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
-    const ImVec4 none(0, 0, 0, 0);
-    DrawLanguageToolbar(ed);   // the preview language (once the project has languages)
-
-    const std::string layoutLbl = g_layoutName.empty() ? std::string("Layout") : g_layoutName;
-    const float chev = ImGui::GetFontSize() * 0.9f;
-    const float layoutW = ImGui::CalcTextSize(layoutLbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + chev;
-    const char* savedWord = dirty ? "Not saved" : "Saved";
-    const char* playWord = playing ? "Stop" : "Play";
-    const float gap = 6.0f, group = 14.0f;
-    // The widths of the right-hand group, with the words and without (a narrow bar drops the words first).
-    auto clusterW = [&](bool words) {
-        float w = layoutW + group + tb * 2.0f + gap + group;
-        if (!playing) w += TopBarButtonWidth(words ? savedWord : nullptr, tb) + gap;
-        w += TopBarButtonWidth(words ? "Export Game" : nullptr, tb) + group;
-        w += tb * 1.15f * 2.0f + gap * 2.0f + TopBarButtonWidth(words ? "Stop" : nullptr, tb) + (words ? tb * 0.3f : 0.0f);
-        return w;
-    };
-    const float winW = ImGui::GetWindowWidth();
-    const float cursorX = ImGui::GetCursorPosX();
-    const bool words = winW - cursorX - 16.0f >= clusterW(true);
-    const float total = clusterW(words);
-    const float startX = std::max(cursorX + 8.0f, winW - total - 10.0f);
-
-    if (playing) {   // slow motion and "Run N frames", while the game runs, when the bar has room for them
-        const float groupW = 8.0f + tb * 2.0f + std::max(tb * 1.35f, ImGui::CalcTextSize("0.25x").x + 16.0f);
-        if (cursorX + groupW + 8.0f <= startX - 12.0f) DrawPlaybackSpeedControls(ed, tb);
+    const float bw = tb * 1.7f;                  // transport button width (a real hit target)
+    const float buildW = ImGui::CalcTextSize("Build").x + tb * 0.9f + 10.0f;
+    ImGui::SameLine(ImGui::GetWindowWidth() * 0.5f - (bw * 3.0f) * 0.5f);
+    {
+        ImVec2 gp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(gp, ImVec2(gp.x + bw * 3.0f, gp.y + tb),
+            ImGui::GetColorU32(ImGuiCol_FrameBg), tb * 0.3f);
     }
-
-    ImGui::SameLine(startX);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, tb * 0.3f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, ImGui::GetStyle().ItemSpacing.y));
-    {   // Layout dropdown: presets and saved layouts
-        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
-        if (ImGui::Button((layoutLbl + "##layoutdd").c_str(), ImVec2(layoutW, 0))) ImGui::OpenPopup("##layoutdd");
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        const ImVec2 c(mx.x - chev * 0.6f, (mn.y + mx.y) * 0.5f);
-        const float cs = ImGui::GetFontSize() * 0.2f;
-        ImVec2 v[3] = {ImVec2(c.x - cs, c.y - cs * 0.45f), ImVec2(c.x, c.y + cs * 0.55f), ImVec2(c.x + cs, c.y - cs * 0.45f)};
-        ImGui::GetWindowDrawList()->AddPolyline(v, 3, dimInk, 0, std::max(1.0f, cs * 0.45f));
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch the panel layout, or save this one");
-        ImGui::SetNextWindowPos(ImVec2(mx.x, mx.y + 2.0f), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
-        if (ImGui::BeginPopup("##layoutdd")) { DrawLayoutMenuItems(); ImGui::EndPopup(); }
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    auto iconC = [] { ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                      return ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f); };
+    const bool playing = ed.isPlaying();
+    // Play / Stop
+    if (playing) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.56f, 0.30f, 1.0f));
+    const bool playBlocked = !playing && ed.InPrefabMode();   // a prefab is open: there is no game to run
+    ImGui::BeginDisabled(playBlocked);
+    bool playHit = ImGui::Button("##tplay", ImVec2(bw, tb));
+    ImGui::EndDisabled();
+    if (playing) ImGui::PopStyleColor();
+    {
+        ImVec2 c = iconC(); float s = tb * 0.22f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (playing) dl->AddRectFilled(ImVec2(c.x - s * 0.85f, c.y - s * 0.85f), ImVec2(c.x + s * 0.85f, c.y + s * 0.85f), kIconWhite, 1.5f);
+        else dl->AddTriangleFilled(ImVec2(c.x - s * 0.7f, c.y - s), ImVec2(c.x - s * 0.7f, c.y + s),
+                                   ImVec2(c.x + s, c.y), IM_COL32(110, 220, 130, 255));
     }
-    ImGui::SameLine(0, group);
-    {   // Undo / Redo (the same actions as Edit > Undo / Redo; greyed while there is nothing to do or the game runs)
-        ImGui::BeginDisabled(!ed.CanUndo());
-        if (TopBarButton("##tundo", okaypanels::Icon::Undo, nullptr, tb, tb, none, dimInk)) RunMenuAction(ed, "edit.undo");
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", playing ? "Undo (not while the game runs)" : ed.CanUndo() ? ("Undo " + ed.UndoName() + "  (Ctrl+Z)").c_str() : "Nothing to undo");
-        ImGui::SameLine(0, 2.0f);
-        ImGui::BeginDisabled(!ed.CanRedo());
-        if (TopBarButton("##tredo", okaypanels::Icon::Redo, nullptr, tb, tb, none, dimInk)) RunMenuAction(ed, "edit.redo");
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", playing ? "Redo (not while the game runs)" : ed.CanRedo() ? ("Redo " + ed.RedoName() + "  (Ctrl+Y)").c_str() : "Nothing to redo");
+    if (playBlocked) { if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", ed.PlayBlockedReason().c_str()); }
+    else if (ImGui::IsItemHovered()) ImGui::SetTooltip(playing ? "Stop (Ctrl+P)" : "Play (Ctrl+P)");
+    if (playHit) {
+        if (!playing) {
+            if (g_clearConsoleOnPlay) ConsoleClear();
+            StopLivePreview(ed); StopAnimPreview(); StopModelScenePreview(ed); StopTimelinePreview();   // previews must not override Play
+            okay::editor::apreview::Stop(ed.scene());   // before the snapshot, so Play doesn't save the preview pose
+            CompileOpenScriptBuffers(ed.scene());
+            NavigationBeforePlay(ed);   // surfaces set to bake before Play
+            RequestPlay(ed);
+        } else {
+            RequestStop(ed);
+        }
     }
-    if (!playing) {   // the saved state: "Saved", or "Not saved" (a click saves)
-        ImGui::SameLine(0, group);
-        const char* lbl = words ? savedWord : nullptr;
-        const ImVec4 amber(0.36f, 0.29f, 0.10f, 0.85f);
-        if (TopBarButton("##tsaved", dirty ? okaypanels::Icon::Save : okaypanels::Icon::Saved, lbl, TopBarButtonWidth(lbl, tb), tb,
-                         dirty ? amber : none, dirty ? IM_COL32(250, 214, 120, 255) : IM_COL32(120, 205, 140, 235)) && dirty)
-            RunMenuAction(ed, "file.save");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", dirty ? "The scene has changes that are not saved. Click to save (Ctrl+S)." : "Everything is saved.");
-    }
-    ImGui::SameLine(0, group);
-    if (TopBarButton("##texport", okaypanels::Icon::Export, words ? "Export Game" : nullptr, TopBarButtonWidth(words ? "Export Game" : nullptr, tb), tb, none, dimInk))
-        g_showBuildGame = true;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Export Game (Ctrl+B): make a program of your game that others can run");
-    // Pause and Step: for the running game (Pause is the toggle; a Step runs one frame and pauses)
-    ImGui::SameLine(0, group);
-    if (TopBarButton("##tpause", okaypanels::Icon::Pause, nullptr, tb * 1.15f, tb, g_paused ? ImVec4(0.62f, 0.48f, 0.14f, 1.0f) : none,
-                     playing || g_paused ? IM_COL32(255, 255, 255, 240) : IM_COL32(200, 204, 212, 200)) && playing)
-        g_paused = !g_paused;
-    {   // A Step or "Run N frames" that has not run yet: its count sits on the button's corner, counting down.
+    // Pause
+    ImGui::SameLine();
+    if (g_paused) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.48f, 0.14f, 1.0f));
+    bool pauseHit = ImGui::Button("##tpause", ImVec2(bw, tb));
+    if (g_paused) ImGui::PopStyleColor();
+    {
+        ImVec2 c = iconC(); float s = tb * 0.2f, w = tb * 0.075f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImU32 col = playing || g_paused ? kIconWhite : IM_COL32(200, 204, 212, 200);
+        dl->AddRectFilled(ImVec2(c.x - w * 2.4f, c.y - s), ImVec2(c.x - w * 0.6f, c.y + s), col, 1.0f);
+        dl->AddRectFilled(ImVec2(c.x + w * 0.6f, c.y - s), ImVec2(c.x + w * 2.4f, c.y + s), col, 1.0f);
+        // A Step or "Run N frames" that has not run yet: its count sits on the button's corner, counting down.
         if (const int pend = playing ? ed.PendingFrames() : 0; pend > 0) {
             char pb[16]; std::snprintf(pb, sizeof(pb), "%d", pend);
-            ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 mx = ImGui::GetItemRectMax(), ts = ImGui::CalcTextSize(pb);
             const ImVec2 b1(mx.x - 2.0f, mx.y - 1.0f), b0(b1.x - ts.x - 6.0f, b1.y - ts.y - 1.0f);
             dl->AddRectFilled(b0, b1, IM_COL32(20, 22, 28, 235), 4.0f);
             dl->AddText(ImVec2(b0.x + 3.0f, b0.y), IM_COL32(245, 205, 90, 255), pb);
         }
     }
+    if (pauseHit && playing) g_paused = !g_paused;
     if (ImGui::IsItemHovered()) {
         const int pend = playing ? ed.PendingFrames() : 0;
         if (pend > 0) ImGui::SetTooltip("%s\n%d frame%s still to run (Step / Run N frames)", g_paused ? "Resume" : "Pause", pend, pend == 1 ? "" : "s");
         else ImGui::SetTooltip(!playing ? "Pause (while playing)" : g_paused ? "Resume" : "Pause");
     }
-    ImGui::SameLine(0, gap);
-    if (TopBarButton("##tstep", okaypanels::Icon::Step, nullptr, tb * 1.15f, tb, none, IM_COL32(200, 204, 212, 230))) {
-        g_paused = true; ed.StepFrame();   // one frame of 1/60 s, run by the next Play frame
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Advance one frame (pauses first)");
-    // Play / Stop: the large labelled button at the far right (green to start, red to stop)
-    ImGui::SameLine(0, gap);
+    // Step one frame
+    ImGui::SameLine();
+    bool stepHit = ImGui::Button("##tstep", ImVec2(bw, tb));
     {
-        const bool playBlocked = !playing && ed.InPrefabMode();   // a prefab is open: there is no game to run
-        const char* lbl = words ? playWord : nullptr;
-        ImGui::BeginDisabled(playBlocked);
-        const bool playHit = TopBarButton("##tplay", playing ? okaypanels::Icon::Stop : okaypanels::Icon::Play, lbl,
-                                          TopBarButtonWidth(lbl, tb) + (words ? tb * 0.3f : 0.0f), tb,
-                                          playing ? ImVec4(0.74f, 0.23f, 0.23f, 1.0f) : ImVec4(0.18f, 0.55f, 0.29f, 1.0f), IM_COL32(255, 255, 255, 250));
-        ImGui::EndDisabled();
-        if (playBlocked) { if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", ed.PlayBlockedReason().c_str()); }
-        else if (ImGui::IsItemHovered()) ImGui::SetTooltip(playing ? "Stop the game (Ctrl+P)" : "Play the game (Ctrl+P)");
-        if (playHit) {
-            if (!playing) {
-                if (g_clearConsoleOnPlay) ConsoleClear();
-                StopLivePreview(ed); StopAnimPreview(); StopModelScenePreview(ed); StopTimelinePreview();   // previews must not override Play
-                okay::editor::apreview::Stop(ed.scene());   // before the snapshot, so Play doesn't save the preview pose
-                CompileOpenScriptBuffers(ed.scene());
-                NavigationBeforePlay(ed);   // surfaces set to bake before Play
-                RequestPlay(ed);
-            } else {
-                RequestStop(ed);
-            }
-        }
+        ImVec2 c = iconC(); float s = tb * 0.19f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImU32 col = IM_COL32(200, 204, 212, 220);
+        dl->AddTriangleFilled(ImVec2(c.x - s * 1.1f, c.y - s), ImVec2(c.x - s * 1.1f, c.y + s), ImVec2(c.x + s * 0.5f, c.y), col);
+        dl->AddRectFilled(ImVec2(c.x + s * 0.75f, c.y - s), ImVec2(c.x + s * 0.75f + tb * 0.075f, c.y + s), col, 1.0f);
     }
+    if (stepHit) { g_paused = true; ed.StepFrame(); }   // one frame of 1/60 s, run by the next Play frame
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Advance one frame (pauses first)");
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+    if (playing) {   // slow motion and "Run N frames", while the game runs, when the bar has room for them
+        // What sits at the right of the bar (the Layout dropdown, the state dot and "v2.854.0  PLAYING  100 FPS") and the
+        // Build button that follows: the group must end, with Build after it, before them.
+        const float groupW = 8.0f + tb * 2.0f + std::max(tb * 1.35f, ImGui::CalcTextSize("0.25x").x + 16.0f);
+        const float rightEdge = ImGui::GetWindowPos().x + ImGui::GetWindowWidth()
+            - ImGui::CalcTextSize((std::string("v") + OKAY_ENGINE_VERSION + "   PAUSED   000 FPS").c_str()).x
+            - ImGui::GetFontSize() * 0.56f - 8.0f
+            - (ImGui::CalcTextSize(g_layoutName.empty() ? "Layout" : g_layoutName.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFontSize() * 0.9f) - 18.0f;
+        if (ImGui::GetItemRectMax().x + groupW + 8.0f + buildW <= rightEdge) DrawPlaybackSpeedControls(ed, tb);
+    }
+    // Build: a quiet outlined button beside the transport.
+    ImGui::SameLine(0, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Separator));
+    if (ImGui::Button("  Build", ImVec2(buildW, tb))) g_showBuildGame = true;
+    {   // little hammer-ish box glyph: a package outline
+        ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        float s = tb * 0.17f;
+        ImVec2 c(mn.x + tb * 0.45f, (mn.y + mx.y) * 0.5f);
+        ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRect(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x + s, c.y + s), col, 1.0f, 0, 1.4f);
+        dl->AddLine(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), col, 1.4f);
+        dl->AddLine(ImVec2(c.x + s, c.y - s * 0.7f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
+        dl->AddLine(ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Build Game (Ctrl+B) — export a standalone exe");
+    DrawLanguageToolbar(ed);   // the preview language (once the project has languages)
+
+    // Right-aligned status: a coloured state dot + a v<version> · MODE · FPS readout.
+    char status[96];
+    const char* mode = !ed.isPlaying() ? "EDIT" : (g_paused ? "PAUSED" : "PLAYING");
+    std::snprintf(status, sizeof(status), "%s   %s   %.0f FPS", EditorVersionLabel(ed.projectDir()).c_str(),   // "v2.850.0 (kept)" for a project kept at its version
+                  mode, ImGui::GetIO().Framerate);
+    ImVec4 dotCol = !ed.isPlaying() ? ImVec4(0.55f, 0.57f, 0.60f, 1.0f)
+                  : (g_paused ? ImVec4(0.95f, 0.70f, 0.20f, 1.0f) : ImVec4(0.35f, 0.85f, 0.42f, 1.0f));
+    // Draw the state dot as a real filled circle (the UI font has no ● glyph, which
+    // would otherwise render as tofu).
+    float dotR = ImGui::GetFontSize() * 0.28f;
+    float dotW = dotR * 2.0f + 8.0f;
+    const float statusX = ImGui::GetWindowWidth() - ImGui::CalcTextSize(status).x - dotW - 16;
+    {   // Layout dropdown (top-right): presets + saved layouts.
+        const std::string lbl = (g_layoutName.empty() ? std::string("Layout") : g_layoutName);
+        const float chev = ImGui::GetFontSize() * 0.9f;
+        const float lw = ImGui::CalcTextSize(lbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + chev;
+        ImGui::SameLine(statusX - lw - 18.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+        if (ImGui::Button((lbl + "##layoutdd").c_str(), ImVec2(lw, 0))) ImGui::OpenPopup("##layoutdd");
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        {   // chevron
+            const ImVec2 c(mx.x - chev * 0.6f, (mn.y + mx.y) * 0.5f);
+            const float cs = ImGui::GetFontSize() * 0.2f;
+            ImVec2 v[3] = {ImVec2(c.x - cs, c.y - cs * 0.45f), ImVec2(c.x, c.y + cs * 0.55f), ImVec2(c.x + cs, c.y - cs * 0.45f)};
+            ImGui::GetWindowDrawList()->AddPolyline(v, 3, ImGui::GetColorU32(ImGuiCol_Text, 0.8f), 0, std::max(1.0f, cs * 0.45f));
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch the panel layout, or save this one");
+        ImGui::SetNextWindowPos(ImVec2(mx.x, mx.y + 2.0f), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
+        if (ImGui::BeginPopup("##layoutdd")) { DrawLayoutMenuItems(); ImGui::EndPopup(); }
+    }
+    ImGui::SameLine(statusX);
+    // The dot and the text are centred on the bar's row (a frame tall, like the Layout button beside them): they sat at the
+    // row's top, higher than the menu names and the Layout label (round 10 audit, every UI scale).
+    ImVec2 dp = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddCircleFilled(
+        ImVec2(dp.x + dotR + 1.0f, dp.y + ImGui::GetFrameHeight() * 0.5f),
+        dotR, ImGui::GetColorU32(dotCol));
+    ImGui::Dummy(ImVec2(dotW - 6.0f, ImGui::GetFrameHeight()));
+    ImGui::SameLine(0, 6);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ed.isPlaying() ? ImVec4(0.75f, 0.9f, 0.78f, 1) : ImVec4(0.70f, 0.70f, 0.70f, 1),
+                       "%s", status);
     ImGui::EndMenuBar();
 }
 
 // Full-window host that hosts the dockspace + menu/toolbar.
-// A slim bottom status bar, one quiet line: what is open on the left (and a failed save), on the right the problems and messages
-// counts, the object count, the speed and the version.
+// A slim bottom status bar: the current selection on the left,
+// object count · active tool · edit/play mode · FPS on the right.
 void DrawStatusBar(EditorState& ed) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.135f, 0.135f, 0.145f, 1.0f));
     ImGui::BeginChild("##statusbar", ImVec2(0, ImGui::GetFrameHeight()), false,
@@ -6999,15 +7035,68 @@ void DrawStatusBar(EditorState& ed) {
         ImGui::PopStyleColor(3);
         return c;
     };
-    {   // What is open: the project and the scene file.
+    {   // What is open: project / scene file, then the selection.
         namespace fs = std::filesystem;
         std::string label = ed.projectDir().empty() ? std::string() : fs::path(ed.projectDir()).filename().string() + "  /  ";
         label += ed.path().empty() ? std::string("unsaved scene") : fs::path(ed.path()).filename().string();
         ImGui::TextUnformatted(label.c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", ed.path().empty() ? "This scene hasn't been saved yet (Ctrl+S)" : ed.path().c_str());
+        ImGui::SameLine(0, 10);
+        ImGui::TextDisabled("|");
+        ImGui::SameLine(0, 10);
     }
-    // (The selection is the Settings panel's title, and "Saved" / "Not saved" is in the top bar.)
+    // Left: the selection (click to frame it, like the Scene's Frame button).
+    if (GameObject* sel = ed.selected()) {
+        {   // accent dot, drawn (not a glyph) so it can't render as tofu
+            float r = ImGui::GetFontSize() * 0.24f;
+            ImVec2 dp = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddCircleFilled(
+                ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.60f), r,
+                ImGui::GetColorU32(AccentCol(1.0f)));
+            ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
+        }
+        ImGui::SameLine(0, 6);
+        const char* ty = sel->GetComponent<Camera>() ? "Camera"
+                       : sel->GetComponent<MeshRenderer>() ? "Mesh"
+                       : sel->GetComponent<SpriteRenderer>() ? "Sprite"
+                       : sel->GetComponent<TextRenderer>() ? "Text"
+                       : sel->GetComponent<Light>() ? "Light" : "Object";
+        if (flatBtn(sel->name.c_str())) {
+            Vec3 p = sel->transform->Position();
+            ed.camTarget = p; ed.cameraPos = {p.x, p.y};
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to frame this object (F)");
+        ImGui::SameLine(0, 6); ImGui::TextDisabled("(%s)", ty);
+    } else {
+        ImGui::TextDisabled("No selection");
+    }
+    // Unsaved-changes marker beside the selection (mirrors the Hierarchy's "*").
+    // The dot is drawn (not a glyph) so it can't render as tofu in the UI font.
+    if (ed.dirty && !ed.isPlaying()) {
+        ImGui::SameLine(0, 12);
+        const ImVec4 amber(0.95f, 0.80f, 0.35f, 1.0f);
+        float r = ImGui::GetFontSize() * 0.22f;
+        ImVec2 dp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddCircleFilled(
+            ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.60f), r,
+            ImGui::GetColorU32(amber));
+        ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
+        ImGui::SameLine(0, 4);
+        ImGui::TextColored(amber, "unsaved");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The scene has unsaved changes (Ctrl+S to save)");
+    } else if (!ed.isPlaying() && g_lastSaveError.empty() && g_lastSavedAt && okay::platform::TicksMs() - g_lastSavedAt < 5000) {
+        // A short confirmation after a save (it fades after five seconds; the Console keeps the record).
+        ImGui::SameLine(0, 12);
+        const ImVec4 ok(0.45f, 0.82f, 0.56f, 1.0f);
+        float r = ImGui::GetFontSize() * 0.22f;
+        ImVec2 dp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddCircleFilled(
+            ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.60f), r, ImGui::GetColorU32(ok));
+        ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
+        ImGui::SameLine(0, 4);
+        ImGui::TextColored(ok, "Saved");
+    }
     if (!g_saveNote.empty() && okay::platform::TicksMs() - g_saveNoteAt < 4000) { ImGui::SameLine(0, 12); ImGui::TextUnformatted(g_saveNote.c_str()); }
     {   // A failure belongs to the scene that was open when it happened: a different scene is a fresh start.
         static std::string s_errSeen, s_errScene;
@@ -7021,8 +7110,8 @@ void DrawStatusBar(EditorState& ed) {
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nClick for details", g_lastSaveError.c_str());
     }
-    // Right cluster: problems, warnings, errors, object count,
-    // FPS and version, right-aligned. The badges only appear when there is something.
+    // Right cluster: warnings/errors · object count · tool (click to cycle) · mode ·
+    // FPS · version, right-aligned. Console badges only appear when there's something.
     ImGuiStyle& st = ImGui::GetStyle();
     char c1[32], c3[24], cw[16] = "", ce[16] = "", cp[24] = "";
     std::snprintf(c1, sizeof(c1), "%d objects", (int)ed.scene().Objects().size());
@@ -7032,10 +7121,15 @@ void DrawStatusBar(EditorState& ed) {
     const DiagTotals prob = ProjectDiagTotals();
     if (prob.error > 0) std::snprintf(cp, sizeof(cp), "Problems %d", prob.error);
     else if (prob.warning > 0) std::snprintf(cp, sizeof(cp), "Problems %d", prob.warning);
+    const char* toolName = g_tool == Tool::Move ? "Move" : g_tool == Tool::Rotate ? "Rotate" : "Scale";
+    const char* mode = ed.isPlaying() ? "PLAY" : "EDIT";
     const std::string verLabel = EditorVersionLabel(ed.projectDir());   // "v2.850.0 (kept)" for a project kept at its version
     const char* ver = verLabel.c_str();
     const float gap = 16.0f;
-    float total = ImGui::CalcTextSize(c1).x + gap + ImGui::CalcTextSize(c3).x + gap + ImGui::CalcTextSize(ver).x;
+    float wTool = ImGui::CalcTextSize(toolName).x + st.FramePadding.x * 2.0f;
+    float total = ImGui::CalcTextSize(c1).x + gap + wTool + gap +
+                  ImGui::CalcTextSize(mode).x + gap + ImGui::CalcTextSize(c3).x +
+                  gap + ImGui::CalcTextSize(ver).x;
     if (cw[0]) total += ImGui::CalcTextSize(cw).x + st.FramePadding.x * 2.0f + gap;
     if (ce[0]) total += ImGui::CalcTextSize(ce).x + st.FramePadding.x * 2.0f + gap;
     if (cp[0]) total += ImGui::CalcTextSize(cp).x + st.FramePadding.x * 2.0f + gap;
@@ -7063,6 +7157,11 @@ void DrawStatusBar(EditorState& ed) {
         ImGui::SameLine(0, gap);
     }
     ImGui::TextDisabled("%s", c1);
+    ImGui::SameLine(0, gap);
+    if (flatBtn(toolName)) g_tool = (Tool)(((int)g_tool + 1) % 3);   // cycle Move→Rotate→Scale
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Transform tool — click to cycle (W/E/R)");
+    ImGui::SameLine(0, gap);
+    ImGui::TextColored(ed.isPlaying() ? ImVec4(0.45f, 0.85f, 0.5f, 1) : ImVec4(0.62f, 0.64f, 0.68f, 1), "%s", mode);
     ImGui::SameLine(0, gap);
     ImGui::TextDisabled("%s", c3);
     ImGui::SameLine(0, gap);
@@ -7153,11 +7252,14 @@ void DrawDockSpace(EditorState& ed) {
     }
     // Reserve one row at the bottom for the status bar, then draw it there. With
     // side tabs on, a vertical tab strip sits beside the dockspace at that edge.
-    const float dockH = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeight();
+    // The reserve is the bar's height plus the gap after an item: with the height alone the bar started that gap lower and
+    // ran past the window's bottom, its text cut at every UI scale (round 10 audit).
+    const float barReserve = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+    const float dockH = ImGui::GetContentRegionAvail().y - barReserve;
     if (g_sideTabs == 1) { DrawSideTabStrip(dockH); ImGui::SameLine(0, 0); }
     {
         TabPaddingScope tabPad;   // room for the panel icons on the tabs (see TabPaddingScope)
-        ImGui::DockSpace(dockId, ImVec2(g_sideTabs == 2 ? -SideStripWidth() : 0.0f, -ImGui::GetFrameHeight()), ImGuiDockNodeFlags_None);
+        ImGui::DockSpace(dockId, ImVec2(g_sideTabs == 2 ? -SideStripWidth() : 0.0f, -barReserve), ImGuiDockNodeFlags_None);
     }
     if (g_sideTabs == 2) { ImGui::SameLine(0, 0); DrawSideTabStrip(dockH); }
     DrawStatusBar(ed);
@@ -8160,7 +8262,7 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             float fs = ImGui::GetFontSize();
             float ix = mn.x + ImGui::GetTreeNodeToLabelSpacing() + fs * 0.5f;
-            DrawIcon(ImGui::GetWindowDrawList(), Icon::Folder, ImVec2(ix, (mn.y + mx.y) * 0.5f), fs * 0.95f,
+            DrawTbIcon(ImGui::GetWindowDrawList(), TbIcon::Folder, ImVec2(ix, (mn.y + mx.y) * 0.5f), fs * 0.95f,
                        isCur ? IM_COL32(250, 210, 110, 255) : IM_COL32(214, 178, 96, 230));
             if (pr.items > 0) {
                 char cnt[8]; std::snprintf(cnt, sizeof(cnt), "%d", pr.items);
@@ -8393,7 +8495,6 @@ static void DrawBrokenBadge(ImDrawList* dl, ImVec2 c, float r) {
 // every asset path in it (and in its undo history) is rewritten.
 static void ProjectApplyMoves(const okaypb::Result& r) {
     if (r.moved.empty() || !g_projEd || !g_pb) return;
-    if (g_pb) oked::ScriptLiveSyncNotifyMoved(g_pb->Root(), r.moved);   // open Script Editor / Visual Script programs follow the new paths
     EditorState& ed = *g_projEd;
     const std::string proj = g_assetLabelsProj;
     if (proj != "\x01" && !g_assetLabels.empty()) {
@@ -8972,6 +9073,12 @@ void DrawProject(EditorState& ed) {
             return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("okayscript"), extide::ClassIdent(stem)));
         }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
     };
+    auto mkCSharpScript = [&]{   // a C# MonoBehaviour (our own interpreter, docs/scripting/csharp.md)
+        askCreate("New C# script", "A C# script (a MonoBehaviour) you attach to objects.", "NewScript", ".cs", "C# script", [](const std::string& d, const std::string& n) {
+            std::string stem = fs::path(fs::u8path(n)).stem().string();
+            return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("csharp"), extide::ClassIdent(stem)));
+        }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
+    };
     auto mkMaterial = [&]{
         askCreate("New material", "How a surface looks.", "New Material", ".okaymat", "material", [](const std::string& d, const std::string& n) {
             std::error_code te;
@@ -9303,6 +9410,7 @@ void DrawProject(EditorState& ed) {
             const std::string what = act.substr(7);
             if      (what == "folder")       mkFolder();
             else if (what == "script")       mkScript();
+            else if (what == "csharp")       mkCSharpScript();
             else if (what == "visualscript") mkVisualScript();
             else if (what == "scene")        mkScene();
             else if (what == "prefab")       mkPrefab();
@@ -10007,7 +10115,6 @@ void DrawProject(EditorState& ed) {
         oked::projectpanel::AskDelete(pb, outer, [victims, outer, fromSelection]() {
             const okaypb::Result r = g_pb->Trash(outer);
             if (!r.ok) { ConsoleLog("Delete failed: " + r.error, 2); return; }
-            oked::ScriptLiveSyncNotifyRemoved(g_pb->Root(), outer);   // open programs must not save to the deleted path
             for (const std::string& v : victims) s_assetClip.erase(std::remove(s_assetClip.begin(), s_assetClip.end(), v), s_assetClip.end());
             if (fromSelection) { selected.clear(); s_multi.clear(); }
             else {   // only what was deleted leaves the selection
@@ -10185,7 +10292,7 @@ void DrawProject(EditorState& ed) {
         ImGui::SetCursorScreenPos(tbPos);
         bool prefsChanged = false;
         ImGui::BeginDisabled(!canEdit || s_smart >= 0);
-        bool openCreate = IconButton("##pcreate", Icon::Plus, "Create an asset in this folder");
+        bool openCreate = IconButton("##pcreate", TbIcon::Plus, "Create an asset in this folder");
         ImGui::SameLine();
         if (ImGui::Button("Import")) importHere();
         bool importHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -10218,13 +10325,13 @@ void DrawProject(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Thumbnail size");
             ImGui::SameLine();
         }
-        if (IconButton("##pview", (s_view == 0 && !oneCol) ? Icon::List : Icon::Grid, oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
+        if (IconButton("##pview", (s_view == 0 && !oneCol) ? TbIcon::List : TbIcon::Grid, oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
             if (oneCol) { g_view.projectColumns = 2; oneCol = false; s_view = 0; SaveSettings(); }   // tiles need the two-column layout
             else s_view ^= 1;
             prefsChanged = true;
         }
         ImGui::SameLine();
-        if (IconButton("##pmore", Icon::More, "View options")) ImGui::OpenPopup("##projopts");
+        if (IconButton("##pmore", TbIcon::More, "View options")) ImGui::OpenPopup("##projopts");
         if (ImGui::BeginPopup("##projopts")) {
             ImGui::TextDisabled("Layout");
             {
@@ -10777,9 +10884,83 @@ static void DrawLookSections(EditorState& ed) {
 // Lighting: the scene's look (UI font, sky, fog, lightmaps) plus the global
 // render pipeline switches and Scene-view debug overlays. Split out of Stats so
 // Stats stays a clean read-out.
-// The scene's Sky and Light (skybox, sky presets, ambient, fog, baked lighting). Drawn by the Lighting window and, with
-// nothing selected, by Object Settings (editor redesign step 5).
-void DrawSkyAndLightSection(EditorState& ed) {
+void DrawSceneSettings(EditorState& ed) {
+    if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
+        if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Lighting", &g_showSceneSettings, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
+    // Default UI font for this scene: every button/label/widget without its own
+    // font uses it (saved with the scene, so the built game matches). Drag a .ttf
+    // from the Project panel onto the field.
+    if (ImGui::CollapsingHeader("UI Font")) {
+        std::string& uf = ed.scene().uiFont;
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Default UI Font"); ImGui::SameLine();
+        if (AssetSlot("scenefont", uf, "Font", {".ttf", ".otf"})) ed.dirty = true;
+        bool pixel = uf == "pixel";
+        if (ImGui::Checkbox("Classic pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
+        if (uf.empty())             ImGui::TextDisabled("The OkaySpace launcher font (Roboto), built in.");
+        else if (pixel)             ImGui::TextDisabled("Built-in 8x8 bitmap font.");
+        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f,0.85f,0.5f,1.0f), "TTF font loaded.");
+        else                        ImGui::TextColored(ImVec4(0.9f,0.5f,0.4f,1.0f), "Font not found / failed to load.");
+        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("UI Quality"); ImGui::SameLine();
+        if (ImGui::Combo("##uiquality", &ed.scene().uiQuality, kQ, 4)) ed.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How carefully the in-game UI is drawn: sharper text, smooth shadows and filtered pictures. Saved with the scene; the built game matches.");
+    }
+
+    // Lighting presets: one click sets the sky, ambient, fog, post look and the lights (sun / moon, lamps, panel, lantern).
+    if (ImGui::CollapsingHeader("Lighting Presets", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextWrapped("One click sets the sky, ambient light, fog and the lights. Lights it adds are named \"Lighting: ...\" "
+                           "(select and edit them like any light); a preset replaces them. Ctrl+Z undoes it.");
+        int np = 0; const okay::LightingPresetInfo* presets = okay::LightingPresetList(np);
+        for (int pi = 0; pi < np; ++pi) {
+            if (pi) ImGui::SameLine(0, 6);
+            if (pi == 3) ImGui::NewLine();
+            if (ImGui::Button(presets[pi].name)) {
+                ed.PushUndo();
+                okay::ApplyLightingPreset(ed.scene(), presets[pi].name);
+                ed.dirty = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[pi].blurb);
+        }
+        auto& prs = ed.scene().renderSettings;
+        if (ImGui::Checkbox("Auto brightness", &prs.autoBrightness)) ed.dirty = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("For lights set to Real world units (lux, lumens): scale everything so the scene's brightest light\n"
+                              "shows as fully lit, like an eye adapting. Off = a fixed level (a bright overcast day).");
+        bool classicLook = okay::ClassicLighting();
+        if (ImGui::Checkbox("Classic lighting look", &classicLook)) okay::ClassicLighting() = classicLook;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Goes back to the lighting before the 2026-11 upgrade (hard light clamp, straight spot ramp, fixed shadow blur,\n"
+                              "no stable cascades) so you can compare. Software renderer only. Not saved. Env var OKAY_CLASSIC_LIGHTING=1 does the same.");
+        DrawRendererNote(okay::RenderFeature::LightShapes);
+    }
+
+    // Light probes: ambient light that changes from place to place, baked here and saved with the scene.
+    if (ImGui::CollapsingHeader("Light Probes")) {
+        auto& pg = ed.scene().renderSettings.probes;
+        static float probeSpacing = 2.0f;
+        ImGui::TextWrapped("A grid of baked light samples. Surfaces get their ambient light from the probes around them, so a room under a roof "
+                           "is darker than open ground and a red wall tints the floor beside it.");
+        ImGui::SliderFloat("Probe spacing##probes", &probeSpacing, 0.5f, 8.0f, "%.1f m");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Distance between probes. Smaller = more detail, slower bake (the grid is at most 12 x 6 x 12).");
+        if (ImGui::Button("Bake probes")) {
+            ed.PushUndo();
+            const okay::LightProbeBakeResult br = okay::BakeLightProbes(ed.scene(), pg, probeSpacing);
+            ConsoleLog(br.message, br.ok ? 0 : 2);
+            if (br.ok) ed.dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bakes the scene's lights, sky and walls into the probes. Bake again after you move things or change the lights.");
+        if (pg.Baked()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
+            if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
+            ImGui::TextDisabled("%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
+        } else {
+            ImGui::TextDisabled("No probes baked: the flat / hemisphere ambient is used.");
+        }
+        ImGui::TextDisabled("Drawn by the software renderer only for now (OpenGL and Direct3D 11 keep the normal ambient).");
+    }
+
     // Environment: the scene's skybox + ambient, saved with the scene so the
     // built game renders the same sky and base light.
     if (ImGui::CollapsingHeader("Environment (Sky & Light)", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -10880,31 +11061,12 @@ void DrawSkyAndLightSection(EditorState& ed) {
         // Bake the scene's lighting + cast shadows + AO into every mesh's per-face
         // colors, then render them unlit for near-zero runtime cost.
         if (ImGui::Button("Bake Lighting")) {
+            // One copy of the bake (okay/Render/SceneLightBake.hpp), shared with the light.bake automation command.
             ed.PushUndo();
-            okay::ApplySceneLight(ed.scene());
-            struct BTri { Vec3 a, b, c; };
-            std::vector<BTri> soup;
-            for (const auto& up : ed.scene().Objects()) {
-                auto* mr = up->GetComponent<MeshRenderer>();
-                if (!mr || !up->active || !mr->enabled || mr->wireframe) continue;
-                Mat4 M = up->transform->LocalToWorldMatrix();
-                const auto& tr = mr->DisplayMesh().triangles; const auto& vs = mr->DisplayMesh().vertices;
-                for (std::size_t i = 0; i + 2 < tr.size(); i += 3) {
-                    if (tr[i] < 0 || tr[i+1] < 0 || tr[i+2] < 0) continue;
-                    if ((std::size_t)tr[i] >= vs.size() || (std::size_t)tr[i+1] >= vs.size() || (std::size_t)tr[i+2] >= vs.size()) continue;
-                    soup.push_back({M.MultiplyPoint(vs[tr[i]]), M.MultiplyPoint(vs[tr[i+1]]), M.MultiplyPoint(vs[tr[i+2]])});
-                }
-            }
-            auto occluded = [&soup](const Vec3& o, const Vec3& d, float maxD) {
-                float t; for (const auto& tr : soup) if (okay::RayTriangle(o, d, tr.a, tr.b, tr.c, maxD, t)) return true; return false;
-            };
-            int baked = 0;
-            for (const auto& up : ed.scene().Objects()) {
-                auto* mr = up->GetComponent<MeshRenderer>();
-                if (!mr || !mr->enabled || mr->wireframe || mr->mesh.triangles.empty()) continue;
-                okay::BakeFaceLighting(mr->mesh, up->transform->LocalToWorldMatrix(), mr->color, occluded);
-                mr->unlit = true; ++baked;
-            }
+            okay::SceneLightBake bake;
+            bake.Begin(ed.scene());
+            while (!bake.Step(64)) {}
+            const int baked = bake.Apply(ed.scene());
             ed.dirty = true;
             ConsoleLog("Baked lighting + shadows into " + std::to_string(baked) + " meshes");
         }
@@ -10912,97 +11074,12 @@ void DrawSkyAndLightSection(EditorState& ed) {
         ImGui::SameLine();
         if (ImGui::Button("Clear Bake")) {
             ed.PushUndo();
-            int cleared = 0;
-            for (const auto& up : ed.scene().Objects()) {
-                auto* mr = up->GetComponent<MeshRenderer>();
-                if (!mr || !mr->mesh.HasFaceColors()) continue;
-                mr->mesh.triColors.clear(); mr->unlit = false; ++cleared;
-            }
+            const int cleared = okay::ClearSceneLightBake(ed.scene());
             ed.dirty = true;
             ConsoleLog("Cleared baked lighting on " + std::to_string(cleared) + " meshes");
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove baked face colors and return meshes to real-time lighting.");
     }
-}
-
-void DrawSceneSettings(EditorState& ed) {
-    if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
-        if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Lighting", &g_showSceneSettings, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
-    // Default UI font for this scene: every button/label/widget without its own
-    // font uses it (saved with the scene, so the built game matches). Drag a .ttf
-    // from the Project panel onto the field.
-    if (ImGui::CollapsingHeader("UI Font")) {
-        std::string& uf = ed.scene().uiFont;
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Default UI Font"); ImGui::SameLine();
-        if (AssetSlot("scenefont", uf, "Font", {".ttf", ".otf"})) ed.dirty = true;
-        bool pixel = uf == "pixel";
-        if (ImGui::Checkbox("Classic pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
-        if (uf.empty())             ImGui::TextDisabled("The OkaySpace launcher font (Roboto), built in.");
-        else if (pixel)             ImGui::TextDisabled("Built-in 8x8 bitmap font.");
-        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f,0.85f,0.5f,1.0f), "TTF font loaded.");
-        else                        ImGui::TextColored(ImVec4(0.9f,0.5f,0.4f,1.0f), "Font not found / failed to load.");
-        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("UI Quality"); ImGui::SameLine();
-        if (ImGui::Combo("##uiquality", &ed.scene().uiQuality, kQ, 4)) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How carefully the in-game UI is drawn: sharper text, smooth shadows and filtered pictures. Saved with the scene; the built game matches.");
-    }
-
-    // Lighting presets: one click sets the sky, ambient, fog, post look and the lights (sun / moon, lamps, panel, lantern).
-    if (ImGui::CollapsingHeader("Lighting Presets", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::TextWrapped("One click sets the sky, ambient light, fog and the lights. Lights it adds are named \"Lighting: ...\" "
-                           "(select and edit them like any light); a preset replaces them. Ctrl+Z undoes it.");
-        int np = 0; const okay::LightingPresetInfo* presets = okay::LightingPresetList(np);
-        for (int pi = 0; pi < np; ++pi) {
-            if (pi) ImGui::SameLine(0, 6);
-            if (pi == 3) ImGui::NewLine();
-            if (ImGui::Button(presets[pi].name)) {
-                ed.PushUndo();
-                okay::ApplyLightingPreset(ed.scene(), presets[pi].name);
-                ed.dirty = true;
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[pi].blurb);
-        }
-        auto& prs = ed.scene().renderSettings;
-        if (ImGui::Checkbox("Auto brightness", &prs.autoBrightness)) ed.dirty = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("For lights set to Real world units (lux, lumens): scale everything so the scene's brightest light\n"
-                              "shows as fully lit, like an eye adapting. Off = a fixed level (a bright overcast day).");
-        bool classicLook = okay::ClassicLighting();
-        if (ImGui::Checkbox("Classic lighting look", &classicLook)) okay::ClassicLighting() = classicLook;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Goes back to the lighting before the 2026-11 upgrade (hard light clamp, straight spot ramp, fixed shadow blur,\n"
-                              "no stable cascades) so you can compare. Software renderer only. Not saved. Env var OKAY_CLASSIC_LIGHTING=1 does the same.");
-        DrawRendererNote(okay::RenderFeature::LightShapes);
-    }
-
-    // Light probes: ambient light that changes from place to place, baked here and saved with the scene.
-    if (ImGui::CollapsingHeader("Light Probes")) {
-        auto& pg = ed.scene().renderSettings.probes;
-        static float probeSpacing = 2.0f;
-        ImGui::TextWrapped("A grid of baked light samples. Surfaces get their ambient light from the probes around them, so a room under a roof "
-                           "is darker than open ground and a red wall tints the floor beside it.");
-        ImGui::SliderFloat("Probe spacing##probes", &probeSpacing, 0.5f, 8.0f, "%.1f m");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Distance between probes. Smaller = more detail, slower bake (the grid is at most 12 x 6 x 12).");
-        if (ImGui::Button("Bake probes")) {
-            ed.PushUndo();
-            const okay::LightProbeBakeResult br = okay::BakeLightProbes(ed.scene(), pg, probeSpacing);
-            ConsoleLog(br.message, br.ok ? 0 : 2);
-            if (br.ok) ed.dirty = true;
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bakes the scene's lights, sky and walls into the probes. Bake again after you move things or change the lights.");
-        if (pg.Baked()) {
-            ImGui::SameLine();
-            if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
-            if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
-            ImGui::TextDisabled("%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
-        } else {
-            ImGui::TextDisabled("No probes baked: the flat / hemisphere ambient is used.");
-        }
-        ImGui::TextDisabled("Drawn by the software renderer only for now (OpenGL and Direct3D 11 keep the normal ambient).");
-    }
-
-    DrawSkyAndLightSection(ed);
 
     DrawLookSections(ed);
 
@@ -11208,6 +11285,40 @@ void DrawQuitPrompt(EditorState& ed, bool& running) {
         }
         ImGui::EndPopup();
     }
+}
+
+// Help > System Information: everything okay::hw found (docs/engine/hardware_detection.md), the renderer in use and the quality
+// profile. Read once when the window opens (and on "Detect again"), with the open project's folder added to the drive list.
+static void DrawSystemInfoWindow(const EditorState& ed) {
+    static std::string s_text;
+    static bool s_wasOpen = false;
+    if (!g_showSysInfo) { s_wasOpen = false; return; }
+    auto detect = [&ed]() {
+        okay::hw::DetectOptions opt;
+        if (!ed.projectDir().empty()) opt.folders.push_back({"Project", ed.projectDir()});
+        if (!EditorConfigDirPath().empty()) opt.folders.push_back({"Editor settings", EditorConfigDirPath()});
+        okay::hw::Snapshot snap = okay::hw::Detect(opt);
+        snap.renderer = okay::hw::Current().renderer;   // the renderer that started this session
+        okay::hw::SetCurrent(snap);
+        const okay::hw::ResolvedProfile r = okay::hw::ResolveProfile(snap, -1, std::getenv("OKAY_QUALITY"));
+        s_text = okay::hw::Report(snap);
+        s_text += "  In effect for games you build: the game's own settings until the player picks a level in its Settings screen\n"
+                  "  (that level is marked \"(recommended)\" there); OKAY_QUALITY=low|medium|high|auto overrides it for one run.\n";
+        if (r.source == okay::hw::ProfileSource::Override) s_text += std::string("  OKAY_QUALITY is set: ") + okay::hw::ProfileName(r.profile) + "\n";
+        s_text += "  This information stays on this PC.\n";
+    };
+    if (!s_wasOpen) { detect(); s_wasOpen = true; }
+    ImGui::SetNextWindowSize(ImVec2(640, 520), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("System Information", &g_showSysInfo)) {
+        if (ImGui::Button("Copy")) { ImGui::SetClipboardText(s_text.c_str()); ConsoleLog("System information copied to the clipboard."); }
+        ImGui::SameLine();
+        if (ImGui::Button("Detect again")) detect();
+        ImGui::Separator();
+        ImGui::BeginChild("sysinfo_text", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::TextUnformatted(s_text.c_str());
+        ImGui::EndChild();
+    }
+    ImGui::End();
 }
 
 // Keyboard shortcut cheatsheet (Help > Keyboard Shortcuts): every binding in one searchable place, grouped by the panel it applies
@@ -11716,6 +11827,7 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::EndPopup();
     }
 
+    oked::instbuild::DrawWindow({{ed.projectDir(), g_buildNameBuf, g_build.version, g_build.company, g_buildDirBuf}, OkayExeDir()});   // File > Game Installer...
     if (g_showBuildGame) {
         ImGui::OpenPopup("Build Settings"); g_showBuildGame = false;
         // Load this project's saved build profiles the first time the dialog opens.
@@ -11731,6 +11843,10 @@ void DrawFileDialogs(EditorState& ed) {
         for (const BuildScene& bs : g_build.scenes) if (bs.on) ++bctx.enabledScenes;
         bctx.estimateBytes = g_buildDryBytes;
         bctx.openFolder = [](const std::string& p) { extide::RevealInFiles(p); };
+        static int s_androidThen = -1;   // the Android page's Build APK (0) / Build and Run (1) / Debug (2): export, then the APK build
+        bctx.androidBuild = [](int then) { s_androidThen = then; };
+        bctx.mobile = &g_project.mobile;                   // one set of Android values: Project Settings > Mobile
+        bctx.mobileChanged = [] { SaveProjectSettings(); };
         if (g_buildPlatform == 3) ImGui::TextDisabled("Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts");
         else ImGui::TextDisabled("Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)");
         ImGui::Spacing();
@@ -11809,23 +11925,24 @@ void DrawFileDialogs(EditorState& ed) {
 #if defined(OKAY_XBOX_UWP_EXPORT)
         if (g_xboxRunner) g_xboxRunner->Tick();   // keep the one-click Xbox build moving whichever page is shown
 #endif
+        oked::andr::Tick();   // keep the Android build (and its logcat) moving whichever page is shown
         // ---- Target platform first ----
         // Target platform: Desktop ships a Windows .exe; Web/Android export a
         // ready-to-build project (the editor can't run Emscripten / the Android NDK
         // itself, so it lays down the data + build script + instructions).
         #if defined(OKAY_XBOX_UWP_EXPORT)
         const int kPlatCount = 5;
-        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (project)", "Dedicated Server", "Xbox One (experimental, Developer Mode)"};
+        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (APK)", "Dedicated Server", "Xbox One (experimental, Developer Mode)"};
 #else
         const int kPlatCount = 4;
-        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (project)", "Dedicated Server"};
+        const char* plats[] = {"Desktop (Windows .exe)", "Web (WebGL / WASM)", "Android (APK)", "Dedicated Server"};
 #endif
         {   // Segmented platform picker (clearer than a dropdown for a few options).
             const char* platShort[] = {"Desktop", "Web", "Android", "Server", "Xbox (exp.)"};
             const char* platTip[] = {
                 "Build a runnable Windows .exe right here.",
                 "Export game data + an Emscripten build script/README;\nfinish the build with Emscripten (WebGL / WASM).",
-                "Export an Android Studio project;\nfinish the build with Android Studio + NDK.",
+                "Build an Android APK with the Android SDK and NDK (Get the Android tools on the Android page),\nsign it, and install and start it on a phone or emulator.",
                 "A headless multiplayer server for Linux or Windows: the game runs with no window\n"
                 "and players connect to it. Comes with server.cfg, start scripts, a one-command\n"
                 "deploy to a Linux VPS, a Dockerfile and a README.",
@@ -11886,8 +12003,11 @@ void DrawFileDialogs(EditorState& ed) {
         }
         // ---- Sections: a sidebar on the left, the chosen page on the right ----
         static int s_buildSec = 0;
-        if (const char* e = std::getenv("OKAY_UI_BUILDSEC")) { static bool once = false; if (!once) { once = true; s_buildSec = std::atoi(e); } }
-        if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : 0;
+        if (const char* e = std::getenv("OKAY_UI_BUILDSEC")) {   // dev: open on this page (kept trying while OKAY_UI_BUILDPLATFORM switches the platform)
+            static int tries = 0;
+            if (tries < 240) { ++tries; if (oked::bsm::PageShown(std::atoi(e), g_buildPlatform)) { s_buildSec = std::atoi(e); tries = 240; } }
+        }
+        if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : g_buildPlatform == 2 ? oked::bsm::kAndroid : 0;
         float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + 150.0f;   // 150 = the summary panel
         if (!g_vsBuildErrors.empty() || !g_buildWarnings.empty())   // room for the Problems block above the buttons
             buildFooterH += kVsErrListH + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 3.0f + 16.0f;
@@ -11899,6 +12019,8 @@ void DrawFileDialogs(EditorState& ed) {
         oked::DrawBuildPageHeader(bctx, s_buildSec);   // the page tip and "Reset page to defaults"
         ImGui::Separator();
         oked::DrawBuildPageExtra(bctx, s_buildSec);    // the Game and Advanced pages
+        if (s_buildSec == oked::bsm::kAndroid)
+            if (const char* sc = std::getenv("OKAY_UI_BUILDSCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)std::atof(sc));   // dev: screenshots
         if (s_buildSec == 0) {   // ---- Scenes In Build ----
             namespace fs = std::filesystem;
             auto& L = g_build.scenes;
@@ -12352,16 +12474,27 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::SameLine();
         // Footer buttons, right-aligned (dialog convention): Cancel, then the
         // green primary Build/Export in the corner.
-        const char* buildLabel = (g_buildPlatform == 0 || g_buildPlatform == 3) ? "Build" : (g_buildPlatform == 4 ? "Build Xbox package" : "Export");
+        const char* buildLabel = (g_buildPlatform == 0 || g_buildPlatform == 3) ? "Build" : g_buildPlatform == 4 ? "Build Xbox package" : g_buildPlatform == 2 ? "Build APK" : "Export";
         const float bw = 120.0f;
         const bool  desktop = (g_buildPlatform == 0);
         // Cancel, [Build & Run], Build/Export — right-aligned. Build & Run only
         // makes sense for the desktop target (we can launch the .exe we produced).
         float footW = bw * 2.0f + ImGui::GetStyle().ItemSpacing.x;
         if (desktop) footW += (bw + ImGui::GetStyle().ItemSpacing.x) * 2.0f;
+        if (g_buildPlatform == 2) footW += bw + ImGui::GetStyle().ItemSpacing.x;   // Android: Build and Run beside Build APK
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - footW);
         if (ImGui::Button("Cancel", ImVec2(bw, 0))) ImGui::CloseCurrentPopup();
         bool doBuild = false, doRun = false;
+        int androidThen = -1;   // Android: 0 build, 1 build and run, 2 debug
+        if (s_androidThen >= 0 && g_buildPlatform == 2) { doBuild = true; androidThen = s_androidThen; doRun = androidThen > 0; }
+        s_androidThen = -1;
+        if (g_buildPlatform == 2) {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(oked::andr::Current().running);
+            if (ImGui::Button("Build and Run", ImVec2(bw, 0))) { doBuild = true; doRun = true; androidThen = 1; }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Build the APK, install it on the phone or emulator, start it and show its log in the Console.");
+        }
         if (desktop) {
             ImGui::SameLine();
             if (ImGui::Button("Dry Run", ImVec2(bw, 0))) { doBuild = true; g_buildDryRun = true; }
@@ -12443,6 +12576,19 @@ void DrawFileDialogs(EditorState& ed) {
             g_buildReport = builder::BuildReport{};
             g_buildStatus = builder::ExportForPlatform(ed, g_buildDirBuf, g_buildNameBuf, wo, g_buildPlatform);
             ConsoleLog("Export (" + std::string(plats[g_buildPlatform]) + "): " + g_buildStatus);
+            if (g_buildPlatform == 2) {   // Android: the data is exported; now the APK (and Run / Debug) moves on in oked::andr::Tick, shown on the Android page
+                const std::string outDir = okayproj::layout::ResolveInProject(ed.projectDir(), g_buildDirBuf);
+                std::error_code aec;
+                if (std::filesystem::exists(std::filesystem::path(outDir) / "assets" / "game.okayscene", aec)) {
+                    oked::andr::StartRequest ar;
+                    ar.settings = g_build; ar.mobile = g_project.mobile; ar.productName = g_buildNameBuf; ar.exportDir = outDir;
+                    ar.editorDir = oked::andr::EditorDir(); ar.home = oked::andr::Home();
+                    ar.then = androidThen == 2 ? oked::andr::Then::Debug : (doRun || androidThen == 1) ? oked::andr::Then::Run : oked::andr::Then::Nothing;
+                    std::string aerr;
+                    if (!oked::andr::StartBuild(ar, aerr)) { g_buildStatus += " The APK build did not start: " + aerr; ConsoleLog("Android: " + aerr, 2); }
+                }
+                s_buildSec = oked::bsm::kAndroid;   // the page shows the progress and the log; the window stays open
+            }
 #if defined(OKAY_XBOX_UWP_EXPORT)
             if (g_buildPlatform == 4) {   // one click: SDK check, export, compile, shaders, pack, sign, (install). The popup stays open and shows the log.
                 namespace xb = okay::xbox;
@@ -12466,13 +12612,15 @@ void DrawFileDialogs(EditorState& ed) {
                     g_xboxRunner.reset(new xb::BuildRunner(xb::PlanBuild(pi), *g_xboxHost));
                     g_xboxRunner->Start(); g_xboxShowRunner = true; s_buildSec = 7;
                 }
-            } else {
+            } else if (g_buildPlatform != 2) {   // Android stays open on its page (progress, log)
                 g_openBuildResult = true;
                 ImGui::CloseCurrentPopup();
             }
 #else
-            g_openBuildResult = true;
-            ImGui::CloseCurrentPopup();
+            if (g_buildPlatform != 2) {   // Android stays open on its page (progress, log)
+                g_openBuildResult = true;
+                ImGui::CloseCurrentPopup();
+            }
 #endif
           } else {
             builder::Options o = builder::OptionsFromSettings(g_build, g_project);
@@ -13327,7 +13475,13 @@ static void DrawTagsAndLayersSettings(EditorState& ed) {
 // quick "apply to current scene" for physics/rendering.
 void DrawProjectSettings(EditorState& ed) {
     if (!g_showProjectSettings) return;
-    if (std::getenv("OKAY_UI_PROJECT")) {
+    const char* uiProject = std::getenv("OKAY_UI_PROJECT");
+    const bool mobileShot = uiProject && std::string(uiProject) == "mobile";   // dev screenshot hook: only the Mobile section, open
+    if (mobileShot) {
+        ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(760, 740), ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+    } else if (uiProject) {
         // A floating window becomes its own viewport and is missing from a
         // renderer screenshot. Dock it into the Inspector, which is on screen.
         if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
@@ -13341,6 +13495,7 @@ void DrawProjectSettings(EditorState& ed) {
         ImGui::TextWrapped("Defaults a new build/scene inherits. Saved with the project as you change it.");
         ImGui::PopStyleColor();
         // Player, Physics, Rendering and Tags and Layers are drawn by OkayUI only (editor/OkayPanels.cpp); the rules are here.
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::PlayerSettingsModel pm;
             pm.company = g_project.company; pm.companySize = sizeof(g_project.company);
@@ -13349,6 +13504,7 @@ void DrawProjectSettings(EditorState& ed) {
             okaypanels::PlayerSettingsIntent pin;
             oked::DrawPlayerSettingsOkayUI(pm, pin);   // edited in place; saved with the project when it changes
         }
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::PhysicsSettingsModel pm;
             pm.gravity2D = g_project.gravity2D; pm.gravity3D = g_project.gravity3D;
@@ -13381,6 +13537,7 @@ void DrawProjectSettings(EditorState& ed) {
                 ed.dirty = true; ConsoleLog("Applied project physics to the scene");
             }
         }
+        if (mobileShot) ImGui::SetNextItemOpen(false, ImGuiCond_Always);
         if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
             okaypanels::RenderingSettingsModel rm;
             rm.ambient = &g_project.ambient; rm.skybox = &g_project.skybox;
@@ -13392,10 +13549,31 @@ void DrawProjectSettings(EditorState& ed) {
                 ed.dirty = true; ConsoleLog("Applied project rendering to the scene");
             }
         }
+        if (ImGui::CollapsingHeader("Input")) {   // OkayInput stage 2 (docs/engine/input_plan.md decision 4): the Controllers page
+            ImGui::TextUnformatted("Controllers");
+            static okaycontrollers::PageState s_ctrlPage;
+            // The remapping editor under the test view (OkayInput stage 5) edits this game's own profile, which the game
+            // and Play load before the player's (okay/Input/PadRemap.hpp). No project open: no editor.
+            const std::string remapFile = ed.projectDir().empty() ? std::string() : ed.projectDir() + "/" + okay::padremap::kProjectRef;
+            if (s_ctrlPage.remapPath != remapFile) {
+                s_ctrlPage.remapPath = remapFile;
+                s_ctrlPage.remapWhere = "This game's own controller layout (" + std::string(okay::padremap::kProjectRef) +
+                    "): the built game and Play use it; a player's own layout wins over it.";
+            }
+            if (okaycontrollers::DrawControllersPage(s_ctrlPage, &g_editorPadNav,
+                    "An editor setting (not saved with the project), off by default: while it is on, a controller moves through the "
+                    "editor's menus and windows (D-pad or left stick, the bottom button selects, the right one goes back, LB / RB switch "
+                    "tabs). It always stops during Play, so the game gets the controller."))
+                SaveSettings();
+        }
         if (ImGui::CollapsingHeader("Tags and Layers")) DrawTagsAndLayersSettings(ed);
         if (ImGui::CollapsingHeader("Modules")) {   // engine modules this project uses (editor/ModulesPanelUI.hpp)
             static std::string modulesNote;
             if (okaymod::DrawModulesSettings(g_project.modules, ed.scene(), modulesNote)) SaveProjectSettings();
+        }
+        if (const char* pv = std::getenv("OKAY_UI_PROJECT"); pv && std::string(pv) == "mobile") ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // dev screenshot hook
+        if (ImGui::CollapsingHeader("Mobile")) {   // Android and iOS: orientation, battery, tiers, ids, permissions, signing (okay/Platform/MobileSettings.hpp)
+            if (oked::DrawMobileProjectSettings(g_project.mobile)) SaveProjectSettings();
         }
         if (ImGui::CollapsingHeader("Loading screen")) {   // drawn by OkayUI only (editor/OkayPanels.cpp); edited in place
             okaypanels::LoadingScreenModel lm;
@@ -13437,58 +13615,26 @@ void DrawUpdatePopup(EditorState& ed) {
             ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.5f, 1), "Update check failed");
             ImGui::TextWrapped("%s", u.error.c_str());
         } else if (u.available) {
-            // The same view as the launcher's Software Update dialog (launcher/UpdateView.hpp, UpdateReport.hpp): what changes from X to Y with the
-            // What's New of every version between, then the file's state (downloading with MB and speed, checking the fingerprint), and a failure in
-            // plain words that says the old version is kept. Only the drawing is here.
-            namespace UV = okay::updateview;
-            const int st = updater::g_installProgress.state.load();
-            UV::Inputs ui;
-            ui.fromVersion = u.current; ui.toVersion = u.latest;
-            ui.history = UV::ParseChangelog(u.notes);
-            ui.step = "Downloading editor (OkayEngine)"; ui.stepIndex = 0; ui.stepCount = 1;
-            UV::Item it; it.file = "OkayEngine.exe"; it.size = updater::g_installProgress.bytesTotal.load(); it.bytesNow = updater::g_installProgress.bytesNow.load();
-            it.secondsIn = (double)(updater::NowMs() - updater::g_installProgress.startedMs.load()) / 1000.0;
-            it.state = (UV::ItemState)std::clamp(st, 0, 7);
-            const bool failedNow = !g_installingUpdate && st == 6;
-            if (g_installingUpdate || failedNow) ui.items.push_back(it);
-            ui.bytesNow = it.bytesNow; ui.bytesTotal = it.size; ui.secondsInStep = it.secondsIn;
-            ui.error = failedNow ? g_updateStatus : std::string();
-            ui.phase = failedNow ? UV::Phase::Failed : !g_installingUpdate ? UV::Phase::Available : st >= 2 ? UV::Phase::Verifying : UV::Phase::Downloading;
-            const UV::View v = UV::Evaluate(ui);
-            ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.6f, 1), "%s", v.title.c_str());
+            ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.6f, 1), "Update available!");
             ImGui::Text("Installed: v%s", u.current.c_str());
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.4f, 1), "  ->  v%s", u.latest.c_str());
-            for (const UV::ItemRow& r : v.rows) {
-                ImGui::Text("%s", r.label.c_str());
-                ImGui::SameLine(0, 16.0f);
-                ImGui::TextDisabled("%s%s%s", r.status.c_str(), r.detail.empty() ? "" : "   ", r.detail.c_str());
-                if (r.progress >= 0.0f) ImGui::ProgressBar(r.progress, ImVec2(-1, 6), "");
-            }
-            if (!v.speedLine.empty()) ImGui::TextDisabled("%s%s%s", v.speedLine.c_str(), v.etaLine.empty() ? "" : "  -  ", v.etaLine.c_str());
-            if (!v.error.empty()) {
-                ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.5f, 1), "%s", v.error.c_str());
-                if (!v.details.empty() && ImGui::TreeNode("Details")) { ImGui::TextDisabled("%s", v.details.c_str()); ImGui::TreePop(); }
-            } else if (!g_installingUpdate && !g_updateStatus.empty()) ImGui::TextWrapped("%s", g_updateStatus.c_str());
-            if (!v.changes.notes.empty() || !u.notes.empty()) {
+            if (!u.notes.empty()) {
                 ImGui::Separator();
-                ImGui::TextDisabled(v.changes.notes.size() > 1 ? "What's new in each version" : "What's new");
+                ImGui::TextDisabled("Release notes");
                 ImGui::BeginChild("notes", ImVec2(0, 200), true);
-                if (!v.changes.notes.empty()) {
-                    for (const UV::ChangeBlock& b : v.changes.notes) {
-                        ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.4f, 1), "v%s%s%s", b.version.c_str(), b.title.empty() ? "" : "   ", b.title.c_str());
-                        for (const std::string& l : b.lines) ImGui::BulletText("%s", l.c_str());
-                        ImGui::Spacing();
-                    }
-                } else ImGui::TextWrapped("%s", u.notes.c_str());
+                ImGui::TextWrapped("%s", u.notes.c_str());
                 ImGui::EndChild();
             }
             ImGui::Separator();
             if (ImGui::Checkbox("Automatically install future updates", &g_autoUpdate)) SaveSettings();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("On launch, save your work and update on its own -\nno need to confirm next time.");
+                ImGui::SetTooltip("On launch, save your work and update on its own —\nno need to confirm next time.");
+            if (!g_updateStatus.empty())
+                ImGui::TextWrapped("%s", g_updateStatus.c_str());
             ImGui::BeginDisabled(g_installingUpdate);
-            if (ImGui::Button(g_installingUpdate ? "Installing..." : UV::ButtonLabel(v.primary), ImVec2(180, 0))) {
+            if (ImGui::Button(g_installingUpdate ? "Installing..." : "Download & Install",
+                              ImVec2(180, 0))) {
                 // Save first so nothing is lost when the new build relaunches. The download runs on its own thread.
                 SaveAllBeforeExit(ed);
                 StartUpdateInstall(u.latest, u.ref);
@@ -13506,33 +13652,105 @@ void DrawUpdatePopup(EditorState& ed) {
     }
 }
 
-// Which icon a Hierarchy row shows: the first match of the object's components decides (the drawing is in shared/EditorIcons.hpp).
-static okaypanels::Icon HierKindOf(GameObject* go) {
-    using okaypanels::Icon;
-    if (go->GetComponent<Camera>()) return Icon::Camera;
-    if (go->GetComponent<Light>()) return Icon::Light;
-    if (go->GetComponent<Canvas>()) return Icon::Canvas;
-    if (go->GetComponent<UIButton>()) return Icon::Button;
-    if (go->GetComponent<UIToggle>()) return Icon::Toggle;
-    if (go->GetComponent<UISlider>() || go->GetComponent<UIProgressBar>()) return Icon::Bar;
-    if (go->GetComponent<UIInputField>() || go->GetComponent<UIDropdown>()) return go->GetComponent<UIDropdown>() ? Icon::Dropdown : Icon::Field;
-    if (go->GetComponent<UIImage>() || go->GetComponent<UIRawImage>()) return Icon::Image;
-    if (go->GetComponent<UIPanel>() || go->GetComponent<UIScrollView>() || go->GetComponent<UITabs>()) return Icon::Panel;
-    if (go->GetComponent<UIRadialProgress>()) return Icon::Radial;
-    if (go->GetComponent<EventSystem>()) return Icon::EventSystem;
-    if (go->GetComponent<MeshRenderer>()) return Icon::Mesh;
-    if (go->GetComponent<TextRenderer>()) return Icon::Text;
-    if (go->GetComponent<ParticleSystem>()) return Icon::Particles;
-    if (go->GetComponent<Tilemap>()) return Icon::Tilemap;
-    if (go->GetComponent<SpriteRenderer>()) return Icon::Sprite;
-    if (go->GetComponent<AudioSource>()) return Icon::Audio;
-    if (go->transform && go->transform->ChildCount() > 0 && go->Components().size() <= 1) return Icon::Group;   // an empty group of children
-    return Icon::Dot;
-}
-
-// Small drawn type icon for a Hierarchy row, in the icon's own colour.
+// Small drawn type icon for a Hierarchy row (replaces the old "[Cam]"-style
+// text prefixes): camera, light, cube, text, particles, tilemap, sprite, audio.
 static void HierKindIcon(GameObject* go, const ImVec2& pos, float sz, ImDrawList* dl) {
-    oked::DrawIcon(dl, HierKindOf(go), ImVec2(pos.x + sz * 0.5f, pos.y + sz * 0.55f), sz, 0);
+    ImVec2 c(pos.x + sz * 0.5f, pos.y + sz * 0.55f);
+    float r = sz * 0.36f;
+    auto col = [](int cr, int cg, int cb) { return IM_COL32(cr, cg, cb, 235); };
+    if (go->GetComponent<Camera>()) {
+        ImU32 ic = col(120, 170, 250);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.7f), ImVec2(c.x + r * 0.45f, c.y + r * 0.7f), ic, 1.5f, 0, 1.6f);
+        dl->AddTriangleFilled(ImVec2(c.x + r * 0.5f, c.y), ImVec2(c.x + r, c.y - r * 0.55f),
+                              ImVec2(c.x + r, c.y + r * 0.55f), ic);
+    } else if (go->GetComponent<Light>()) {
+        ImU32 ic = col(250, 215, 120);
+        dl->AddCircleFilled(c, r * 0.5f, ic, 10);
+        for (int k = 0; k < 8; ++k) {
+            float a = (float)k * 0.785398f;
+            dl->AddLine(ImVec2(c.x + std::cos(a) * r * 0.72f, c.y + std::sin(a) * r * 0.72f),
+                        ImVec2(c.x + std::cos(a) * r * 1.05f, c.y + std::sin(a) * r * 1.05f), ic, 1.4f);
+        }
+    } else if (go->GetComponent<Canvas>()) {                 // UI canvas: a screen
+        ImU32 ic = col(120, 200, 235);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.75f), ImVec2(c.x + r, c.y + r * 0.55f), ic, 1.5f, 0, 1.5f);
+        dl->AddLine(ImVec2(c.x - r * 0.4f, c.y + r * 0.95f), ImVec2(c.x + r * 0.4f, c.y + r * 0.95f), ic, 1.5f);
+    } else if (go->GetComponent<UIButton>()) {               // button: rounded box with a click point
+        ImU32 ic = col(110, 170, 250);
+        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.55f), ic, r * 0.45f);
+        dl->AddCircleFilled(c, r * 0.22f, IM_COL32(20, 24, 32, 255), 8);
+    } else if (go->GetComponent<UIToggle>()) {               // switch
+        ImU32 ic = col(110, 200, 150);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x + r, c.y + r * 0.5f), ic, r * 0.5f, 0, 1.4f);
+        dl->AddCircleFilled(ImVec2(c.x + r * 0.45f, c.y), r * 0.32f, ic, 10);
+    } else if (go->GetComponent<UISlider>() || go->GetComponent<UIProgressBar>()) {   // bar
+        ImU32 ic = col(110, 200, 150);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.28f), ImVec2(c.x + r, c.y + r * 0.28f), ic, r * 0.28f, 0, 1.3f);
+        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.28f), ImVec2(c.x + r * 0.15f, c.y + r * 0.28f), ic, r * 0.28f);
+    } else if (go->GetComponent<UIInputField>() || go->GetComponent<UIDropdown>()) {   // field
+        ImU32 ic = col(170, 180, 200);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.55f), ic, 2.0f, 0, 1.4f);
+        if (go->GetComponent<UIDropdown>())
+            dl->AddTriangleFilled(ImVec2(c.x + r * 0.2f, c.y - r * 0.15f), ImVec2(c.x + r * 0.7f, c.y - r * 0.15f), ImVec2(c.x + r * 0.45f, c.y + r * 0.2f), ic);
+        else dl->AddLine(ImVec2(c.x - r * 0.55f, c.y - r * 0.3f), ImVec2(c.x - r * 0.55f, c.y + r * 0.3f), ic, 1.4f);
+    } else if (go->GetComponent<UIImage>() || go->GetComponent<UIRawImage>()) {   // picture
+        ImU32 ic = col(130, 220, 150);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.8f), ImVec2(c.x + r, c.y + r * 0.8f), ic, 1.5f, 0, 1.4f);
+        dl->AddTriangleFilled(ImVec2(c.x - r * 0.7f, c.y + r * 0.6f), ImVec2(c.x, c.y - r * 0.1f), ImVec2(c.x + r * 0.7f, c.y + r * 0.6f), ic);
+    } else if (go->GetComponent<UIPanel>() || go->GetComponent<UIScrollView>() || go->GetComponent<UITabs>()) {
+        ImU32 ic = col(150, 165, 195);                        // panel: a card
+        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.75f), ImVec2(c.x + r, c.y + r * 0.75f), IM_COL32(150, 165, 195, 60), 2.5f);
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.75f), ImVec2(c.x + r, c.y + r * 0.75f), ic, 2.5f, 0, 1.4f);
+    } else if (go->GetComponent<UIRadialProgress>()) {
+        ImU32 ic = col(110, 200, 150);
+        dl->AddCircle(c, r * 0.8f, IM_COL32(110, 200, 150, 90), 16, 1.6f);
+        dl->PathArcTo(c, r * 0.8f, -1.57f, 1.2f, 10); dl->PathStroke(ic, 0, 1.8f);
+    } else if (go->GetComponent<EventSystem>()) {            // pointer arrow
+        ImU32 ic = col(170, 180, 200);
+        const ImVec2 pts[] = {ImVec2(c.x - r * 0.6f, c.y - r), ImVec2(c.x - r * 0.6f, c.y + r * 0.6f), ImVec2(c.x - r * 0.15f, c.y + r * 0.2f), ImVec2(c.x + r * 0.5f, c.y + r * 0.2f)};
+        dl->AddPolyline(pts, 4, ic, ImDrawFlags_Closed, 1.4f);
+    } else if (go->GetComponent<MeshRenderer>()) {
+        ImU32 ic = col(120, 170, 250);   // little isometric cube
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.45f), ImVec2(c.x + r * 0.45f, c.y + r), ic, 0, 0, 1.5f);
+        dl->AddLine(ImVec2(c.x - r, c.y - r * 0.45f), ImVec2(c.x - r * 0.45f, c.y - r), ic, 1.5f);
+        dl->AddLine(ImVec2(c.x - r * 0.45f, c.y - r), ImVec2(c.x + r, c.y - r), ic, 1.5f);
+        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + r, c.y + r * 0.45f), ic, 1.5f);
+        dl->AddLine(ImVec2(c.x + r, c.y + r * 0.45f), ImVec2(c.x + r * 0.45f, c.y + r), ic, 1.5f);
+        dl->AddLine(ImVec2(c.x + r * 0.45f, c.y - r * 0.45f), ImVec2(c.x + r, c.y - r), ic, 1.2f);
+    } else if (go->GetComponent<TextRenderer>()) {
+        ImU32 ic = col(190, 160, 250);
+        dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y - r), ic, 1.8f);
+        dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), ic, 1.8f);
+    } else if (go->GetComponent<ParticleSystem>()) {
+        ImU32 ic = col(250, 170, 110);
+        dl->AddCircleFilled(ImVec2(c.x - r * 0.5f, c.y + r * 0.45f), r * 0.30f, ic, 8);
+        dl->AddCircleFilled(ImVec2(c.x + r * 0.45f, c.y - r * 0.05f), r * 0.24f, ic, 8);
+        dl->AddCircleFilled(ImVec2(c.x - r * 0.05f, c.y - r * 0.6f), r * 0.18f, ic, 8);
+    } else if (go->GetComponent<Tilemap>()) {
+        ImU32 ic = col(110, 210, 210);
+        dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ic, 0, 0, 1.4f);
+        dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), ic, 1.2f);
+        dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), ic, 1.2f);
+    } else if (go->GetComponent<SpriteRenderer>()) {
+        ImU32 ic = col(130, 220, 150);   // picture: frame + sun + mountain
+        dl->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ic, 1.5f, 0, 1.4f);
+        dl->AddCircleFilled(ImVec2(c.x - r * 0.4f, c.y - r * 0.4f), r * 0.2f, ic, 8);
+        dl->AddTriangleFilled(ImVec2(c.x - r * 0.7f, c.y + r * 0.8f), ImVec2(c.x + r * 0.1f, c.y - r * 0.1f),
+                              ImVec2(c.x + r * 0.85f, c.y + r * 0.8f), ic);
+    } else if (go->GetComponent<AudioSource>()) {
+        ImU32 ic = col(250, 170, 110);
+        dl->AddRectFilled(ImVec2(c.x - r, c.y - r * 0.45f), ImVec2(c.x - r * 0.25f, c.y + r * 0.45f), ic, 1.0f);
+        dl->AddTriangleFilled(ImVec2(c.x - r * 0.35f, c.y), ImVec2(c.x + r * 0.5f, c.y - r * 0.8f),
+                              ImVec2(c.x + r * 0.5f, c.y + r * 0.8f), ic);
+    } else if (go->transform && go->transform->ChildCount() > 0 && go->Components().size() <= 1) {
+        ImU32 ic = col(170, 175, 190);   // an empty group of children: a folder
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x + r, c.y + r * 0.75f), ic, 1.5f, 0, 1.3f);
+        dl->AddLine(ImVec2(c.x - r, c.y - r * 0.55f), ImVec2(c.x - r * 0.6f, c.y - r * 0.9f), ic, 1.3f);
+        dl->AddLine(ImVec2(c.x - r * 0.6f, c.y - r * 0.9f), ImVec2(c.x - r * 0.05f, c.y - r * 0.9f), ic, 1.3f);
+        dl->AddLine(ImVec2(c.x - r * 0.05f, c.y - r * 0.9f), ImVec2(c.x + r * 0.15f, c.y - r * 0.55f), ic, 1.3f);
+    } else {
+        dl->AddCircleFilled(c, r * 0.32f, IM_COL32(150, 155, 165, 200), 8);
+    }
 }
 
 static char g_hierFilter[96] = "";
@@ -13879,14 +14097,14 @@ void DrawHierarchy(EditorState& ed) {
     // Hierarchy panel is collapsed or a hidden background tab.
     if (!ImGui::Begin("Hierarchy", &g_showHierarchy)) { ImGui::End(); return; }
     // One toolbar row: [+] [search.............] [...]
-    if (IconButton("##hcreate", Icon::Plus, "Create object")) ImGui::OpenPopup("HierCreate");
+    if (IconButton("##hcreate", TbIcon::Plus, "Create object")) ImGui::OpenPopup("HierCreate");
     ImGui::SameLine();
     SearchField("##hfilter", g_hierFilter, sizeof(g_hierFilter), "Search",
                 -(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     if (ImGui::IsItemHovered() && !g_hierFilter[0])
         ImGui::SetTooltip("Search by name, tag or type: camera, light, mesh, script, ui...\nt:enemy  finds a tag      c:rigidbody  finds a component\nl:water  finds a layer    is:off / locked / static / prefab\n-word leaves matches out. Parent/Child lists every object that path names.");
     ImGui::SameLine();
-    if (IconButton("##hmore", Icon::More, "Hierarchy options", g_hierSort)) ImGui::OpenPopup("##hieropts");
+    if (IconButton("##hmore", TbIcon::More, "Hierarchy options", g_hierSort)) ImGui::OpenPopup("##hieropts");
     if (ImGui::BeginPopup("##hieropts")) {
         if (ImGui::MenuItem("Expand all"))   g_hierExpand = 1;
         if (ImGui::MenuItem("Collapse all")) g_hierExpand = 2;
@@ -15662,8 +15880,7 @@ bool AnimGlyphButton(const char* id, int kind, const char* tip, bool active, ImU
     case 11: { ImVec2 st4[10];                                                                                               // presets (star)
                for (int i = 0; i < 10; ++i) { float ang = -1.5708f + i * 0.6283f, rr = (i % 2) ? s * 0.5f : s * 1.15f;
                    st4[i] = ImVec2(c.x + std::cos(ang) * rr, c.y + std::sin(ang) * rr); }
-               for (int i = 0; i < 10; i += 2) dl->AddTriangleFilled(c, st4[i], st4[(i + 1) % 10], col);
-               for (int i = 0; i < 10; i += 2) dl->AddTriangleFilled(c, st4[i], st4[(i + 9) % 10], col); break; }
+               dl->AddConcavePolyFilled(st4, 10, col); break; }   // one outline: no seams between its points
     case 12: dl->AddTriangleFilled(ImVec2(c.x - s, c.y - s), ImVec2(c.x - s, c.y + s), ImVec2(c.x + s * 0.5f, c.y), col);   // last
              dl->AddRectFilled(ImVec2(c.x + s * 0.65f, c.y - s), ImVec2(c.x + s, c.y + s), col); break;
     case 13: dl->PathArcTo(c, s * 1.05f, 0.6f, 5.9f, 14);                                                                   // loop
@@ -23091,6 +23308,22 @@ static bool s_uniformScale = false;
 // returned table for Lua (LuaScriptVM::Settings runs the chunk once per source text); the exported class's
 // fields for JavaScript (JavaScriptVM::Settings, the same way).
 static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::string& src) {
+    if (sc->Language() == okay::CSharpScriptVM::kLanguage || sc->Language() == "cs") {
+        // C#: the MonoBehaviour's public and [SerializeField] fields, from the compiled script (CSharpScriptVM::Settings)
+        static std::unordered_map<std::size_t, std::vector<ScriptField>> s_csCache;
+        const std::size_t h = std::hash<std::string>{}(src);
+        if (auto it = s_csCache.find(h); it != s_csCache.end()) return it->second;
+        if (s_csCache.size() > 64) s_csCache.clear();
+        std::vector<ScriptField> out;
+        for (const auto& st : okay::CSharpScriptVM::Settings(src)) {
+            ScriptField f;
+            f.name = st.name; f.type = st.type; f.def = st.defaultText;
+            f.header = st.header; f.tooltip = st.tooltip;
+            f.hasRange = st.hasRange; f.rmin = st.rangeMin; f.rmax = st.rangeMax;
+            out.push_back(f);
+        }
+        return s_csCache[h] = out;
+    }
     const bool js = sc->Language() == okay::JavaScriptVM::kLanguage;
     if (sc->Language() != okay::LuaScriptVM::kLanguage && !js) return ParseScriptFields(src);
     static std::unordered_map<std::size_t, std::vector<ScriptField>> s_cache;
@@ -23150,14 +23383,10 @@ void DrawInspector(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep showing this object while you select others");
         // The engine's own names (Rigidbody3D) instead of the plain ones (Physics Body); off by default, saved with the settings.
         oked::InspectorTechnicalNames() = g_view.technicalNames;
-        oked::AdvancedOpen().showAll = g_view.showAllSettings;   // every "More settings" fold-out open (View prefs key showallsettings)
         ImGui::SameLine();
         bool tech = g_view.technicalNames;
         if (ImGui::Checkbox(okay::displaynames::Word("Technical names").c_str(), &tech)) { g_view.technicalNames = tech; oked::InspectorTechnicalNames() = tech; SaveSettings(); }
         if (ImGui::IsItemHovered()) if (const auto* w = okay::displaynames::FindWord("Technical names")) ImGui::SetTooltip("%s", w->tooltip.c_str());
-        bool all = g_view.showAllSettings;
-        if (ImGui::Checkbox("Show all settings", &all)) { g_view.showAllSettings = all; oked::AdvancedOpen().showAll = all; SaveSettings(); }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open every \"More settings\" section at once. For when you know where things are.");
     }
     const bool s_locked = s_lock.locked;
 
@@ -23206,20 +23435,8 @@ void DrawInspector(EditorState& ed) {
         return;
     }
     if (!go) {
-        // Nothing selected: the scene's own settings (name, Sky and Light) and a short hint (EditorContext.hpp, Kind::Nothing).
-        {
-            const oked::ctx::Context cx = oked::ctx::Decide({});
-            if (cx.HasSection(oked::ctx::Section::SceneName)) {
-                SectionHeader("Scene");
-                char sn[128]; std::snprintf(sn, sizeof sn, "%s", ed.scene().Name().c_str());
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::InputText("##scenename", sn, sizeof sn)) { ed.scene().SetName(sn); ed.dirty = true; }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The name of this scene");
-            }
-            if (cx.HasSection(oked::ctx::Section::EmptyHint)) ImGui::TextDisabled("Click an object, or press + to add one.");
-            ImGui::Spacing();
-            if (cx.HasSection(oked::ctx::Section::SceneSkyAndLight)) DrawSkyAndLightSection(ed);
-        }
+        EmptyState("\xE2\x97\x88", "Nothing selected",
+                   "Select an object in the Hierarchy or Scene to edit it.");
         ImGui::PopStyleVar(4); g_inspSectionGap = 0.0f;
         ImGui::End();
         return;
@@ -23321,12 +23538,7 @@ void DrawInspector(EditorState& ed) {
         if (!newTagErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", newTagErr.c_str());
         ImGui::EndCombo();
     }
-    // The header shows Show, Name and Tag (editor redesign 4.2 rule 7). Layer, Fixed Object, Lock and Save as Object Template are one
-    // click away under "..." (nothing removed).
-    SameLineOrWrap(ImGui::GetFrameHeight() * 1.4f);
-    if (ImGui::Button("...##objmore", ImVec2(ImGui::GetFrameHeight() * 1.4f, 0))) ImGui::OpenPopup("##objmoremenu");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("More about this object: Layer, Fixed Object, Lock, Save as Object Template");
-    if (ImGui::BeginPopup("##objmoremenu")) {
+    SameLineOrWrap(comboW + tagLblW);
     // Layer dropdown: which of the 32 named layers the object sits on. Right-click a layer to rename it.
     ImGui::SetNextItemWidth(comboW);
     if (ImGui::BeginCombo("Layer", okay::Layers::Name(go->layer).c_str())) {
@@ -23341,7 +23553,7 @@ void DrawInspector(EditorState& ed) {
         }
         ImGui::EndCombo();
     }
-    if (ImGui::Checkbox((okay::displaynames::Word("Static") + "##static").c_str(), &go->isStatic)) ed.dirty = true;   // "Fixed Object"
+    if (ImGui::Checkbox("Static", &go->isStatic)) ed.dirty = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Marks the object as non-moving (saved with the scene)");
     {
         bool lk = go->editorLocked;
@@ -23349,7 +23561,16 @@ void DrawInspector(EditorState& ed) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Lock this object in the Scene view: it (and its children) can't be click-selected there");
     }
-    if (ImGui::Button(("Save as " + okay::displaynames::Word("Prefab")).c_str())) {   // "Save as Object Template"
+    float btnW = ImGui::CalcTextSize("Save as Prefab").x + ImGui::GetStyle().FramePadding.x * 2;
+    {   // right-aligned, on the Lock row when it fits, else on its own row
+        const bool same = SameLineOrWrap(btnW);
+        float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > btnW) {
+            if (same) ImGui::SameLine(ImGui::GetCursorPosX() + (avail - btnW));
+            else ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - btnW));
+        }
+    }
+    if (ImGui::Button("Save as Prefab")) {
         std::string p = go->name + ".okayprefab";
         if (!ed.projectDir().empty()) {   // into the project's Assets folder, where the Project panel shows it
             std::error_code pe;
@@ -23361,8 +23582,6 @@ void DrawInspector(EditorState& ed) {
             go->prefabSource = p;   // link the live object so it becomes an instance
             ed.dirty = true;
         } else ConsoleLog("Prefab save failed");
-    }
-    ImGui::EndPopup();
     }
     ImGui::EndChild();
     // Drop a Project asset onto the object header to attach it: a .okay script
@@ -25619,7 +25838,7 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("The most round trip a shot is allowed for: lag compensation looks back at most 0.2 s plus this, and the target's slack is its speed x this. A player whose pings are slower still gets this much.");
                 ImGui::TreePop();
             }
-            if (ImGui::TreeNode("Detection engine##acd")) {   // detect.* (docs/online/anticheat.md "Detection engine"); logic: okay/Net/DetectInspector.hpp
+            if (ImGui::TreeNode("Detection engine##acd")) {   // detect.* (docs/online/anticheat.md "Detection engine"); logic: okay/AntiCheat/DetectInspector.hpp
                 using namespace okay::detectui;
                 DetectSettings& d = s.detect;
                 static std::map<const void*, ObserveMemory> observeMem;   // what observe mode replaced, per component
@@ -25814,6 +26033,18 @@ void DrawInspector(EditorState& ed) {
             char mbuf[200]; std::snprintf(mbuf, sizeof(mbuf), "%s", pm->mainMenuScene.c_str());
             if (ImGui::InputText("Main Menu Scene##pm", mbuf, sizeof(mbuf))) { pm->mainMenuScene = mbuf; ed.dirty = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Optional .okayscene to load from a 'Main Menu' button (blank = no button).");
+            // Saved with the scene since the pausemenu record was fixed (they were lost on every save before).
+            if (ImGui::Checkbox("Restart button##pm", &pm->showRestart)) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("A Restart button that loads the Restart Scene (needs one set).");
+            char rbuf[200]; std::snprintf(rbuf, sizeof(rbuf), "%s", pm->restartScene.c_str());
+            if (ImGui::InputText("Restart Scene##pm", rbuf, sizeof(rbuf))) { pm->restartScene = rbuf; ed.dirty = true; }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(".okayscene the Restart button loads (blank = no button).");
+            if (ImGui::Checkbox("Volume sliders##pm", &pm->showVolume)) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Volume, Music and Effects sliders on the menu.");
+            char hbuf[200]; std::snprintf(hbuf, sizeof(hbuf), "%s", pm->hint.c_str());
+            if (!pmLoc && ImGui::InputText("Hint##pm", hbuf, sizeof(hbuf))) { pm->hint = hbuf; ed.dirty = true; }
+            if (!pmLoc && ImGui::IsItemHovered()) ImGui::SetTooltip("Small line at the bottom of the menu (blank = none).");
+            ImGui::TextDisabled("Buttons, sliders and the hint are made with the menu UI: to see a change on an existing\nmenu, delete 'PauseMenu UI' and press Create Editable Menu UI.");
             float dc[4] = {pm->dimColor.r, pm->dimColor.g, pm->dimColor.b, pm->dimColor.a};
             if (ImGui::ColorEdit4("Backdrop##pm", dc)) { pm->dimColor = {dc[0],dc[1],dc[2],dc[3]}; ed.dirty = true; }
             oked::FieldTip("Backdrop##pm");
@@ -32709,10 +32940,15 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::SliderFloat("Opacity##cv", &cv->opacity, 0.0f, 1.0f)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Master fade for this canvas's UI (drive at runtime for fade in/out).");
             ImGui::Separator();
-            const char* modes[] = {"Constant Pixel Size", "Scale With Screen Size"};
+            const char* modes[] = {"Constant Pixel Size", "Scale With Screen Size", "Constant Physical Size"};
             int m = (int)cv->scaleMode;
-            if (ImGui::Combo("UI Scale Mode##cv", &m, modes, 2)) { cv->scaleMode = (Canvas::ScaleMode)m; ed.dirty = true; }
+            if (ImGui::Combo("UI Scale Mode##cv", &m, modes, 3)) { cv->scaleMode = (Canvas::ScaleMode)m; ed.dirty = true; }
             oked::FieldTip("UI Scale Mode##cv");
+            if (cv->scaleMode == Canvas::ScaleMode::ConstantPhysicalSize) {   // the same size under the thumb on every phone
+                if (ImGui::DragFloat("Reference DPI##cv", &cv->referenceDpi, 1.0f, 1.0f, 2000.0f, "%.0f")) ed.dirty = true;
+                oked::FieldTip("Reference DPI##cv");
+                ImGui::TextDisabled("A design pixel is 1/%.0f inch on a phone or tablet; a desktop draws it 1:1.", cv->referenceDpi);
+            }
 
             if (cv->scaleMode == Canvas::ScaleMode::ScaleWithScreenSize) {
                 float ref[2] = {cv->referenceResolution.x, cv->referenceResolution.y};
@@ -32798,7 +33034,7 @@ void DrawInspector(EditorState& ed) {
                 } else {
                     ImGui::TextDisabled("Safe Area: \"%s\" keeps its widgets clear of notches.", safe->name.c_str());
                 }
-                if (g_gameDevice <= 0) ImGui::TextDisabled("Pick a phone in the Game view to preview it.");
+                if (!DevEmuActive()) ImGui::TextDisabled("Pick a phone in the UI view or the Game view to preview it.");
             }
 
             // Live readout of the resulting scale for the current view.
@@ -32818,6 +33054,8 @@ void DrawInspector(EditorState& ed) {
             SectionHeader("Pointer");
             if (ImGui::DragFloat("Drag Threshold##es", &es->dragThreshold, 0.5f, 0.0f, 200.0f, "%.0f px")) ed.dirty = true;
             oked::FieldTip("Drag Threshold##es");
+            if (ImGui::DragFloat("Min Touch Target##es", &es->minTouchTarget, 0.5f, 0.0f, 120.0f, "%.0f dp")) ed.dirty = true;
+            oked::FieldTip("Min Touch Target##es");
             if (ImGui::Checkbox("Block World Clicks##es", &es->blockWorldClicks)) ed.dirty = true;
             oked::FieldTip("Block World Clicks##es");
             SectionHeader("Keyboard and Gamepad");
@@ -35464,15 +35702,20 @@ void DrawInspector(EditorState& ed) {
                     if (!e.is_regular_file()) continue;
                     std::string ext = e.path().extension().string();
                     for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
-                    if (ext != ".okay" && ext != ".okayvs") continue;
+                    if (ext != ".okay" && ext != ".okayvs" && ext != ".lua" && ext != ".js" && ext != ".cs") continue;
                     std::string full = e.path().string();
                     std::string rel = fs::relative(e.path(), assets, ec).string();
-                    std::string lbl = rel + (ext == ".okayvs" ? "  (visual)" : "");
+                    std::string lbl = rel + (ext == ".okayvs" ? "  (visual)" : ext == ".cs" ? "  (C#)" : ext == ".lua" ? "  (Lua)"
+                                             : ext == ".js" ? "  (JavaScript)" : "");
                     if (item(true, lbl.c_str())) AttachScriptAsset(ed, go, full);
                 }
             }
             if (item(true, "New Script...")) {
-                g_newScriptGO = go; g_newScriptOpen = true;
+                g_newScriptGO = go; g_newScriptOpen = true; g_newScriptLang = "okayscript";
+                std::snprintf(g_newScriptName, sizeof(g_newScriptName), "%sScript", go->name.c_str());
+            }
+            if (item(true, "New C# Script...")) {   // our own C# interpreter (docs/scripting/csharp.md)
+                g_newScriptGO = go; g_newScriptOpen = true; g_newScriptLang = okay::CSharpScriptVM::kLanguage;
                 std::snprintf(g_newScriptName, sizeof(g_newScriptName), "%sScript", go->name.c_str());
             }
             if (item(true, "New Visual Script (nodes)")) {
@@ -35759,14 +36002,19 @@ void DrawInspector(EditorState& ed) {
     // to the target object.
     if (g_newScriptOpen && !ImGui::IsPopupOpen("New Script")) ImGui::OpenPopup("New Script");
     if (ImGui::BeginPopupModal("New Script", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextDisabled("Creates Assets/<name>.okay and attaches it.");
+        const std::string nsExt = "." + extide::ExtFor(g_newScriptLang);   // .okay or .cs
+        auto withExt = [&](std::string b) {
+            if (b.size() < nsExt.size() || b.substr(b.size() - nsExt.size()) != nsExt) b += nsExt;
+            return b;
+        };
+        ImGui::TextDisabled(g_newScriptLang == "csharp" ? "Creates Assets/<name>.cs (a C# MonoBehaviour) and attaches it."
+                                                        : "Creates Assets/<name>.okay and attaches it.");
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool enter = ImGui::InputText("Name", g_newScriptName, sizeof(g_newScriptName),
                                       ImGuiInputTextFlags_EnterReturnsTrue);
         {   // Live preview of the file that will be created (+ duplicate warning).
             namespace fs = std::filesystem;
-            std::string base = g_newScriptName[0] ? g_newScriptName : "MyScript";
-            if (base.size() < 5 || base.substr(base.size() - 5) != ".okay") base += ".okay";
+            std::string base = withExt(g_newScriptName[0] ? g_newScriptName : "MyScript");
             ImGui::TextDisabled("-> Assets/%s", base.c_str());
             fs::path assets = ed.projectDir().empty() ? fs::path("Assets")
                                                       : fs::path(ed.projectDir()) / "Assets";
@@ -35783,17 +36031,19 @@ void DrawInspector(EditorState& ed) {
             fs::path assets = ed.projectDir().empty() ? fs::path("Assets")
                                                       : fs::path(ed.projectDir()) / "Assets";
             std::error_code se; fs::create_directories(assets, se);
-            std::string base = g_newScriptName;
-            if (base.size() < 5 || base.substr(base.size() - 5) != ".okay") base += ".okay";
+            std::string base = withExt(g_newScriptName);
             fs::path p = assets / base;
             if (fs::exists(p, se)) {
                 ConsoleLog("Script already exists: " + p.string());
             } else {
                 // Class name follows the file name.
-                std::ofstream(p) << extide::StarterScriptNamed("okayscript", p.stem().string());
+                std::ofstream(p) << extide::StarterScriptNamed(g_newScriptLang, p.stem().string());
             }
-            auto* nsc = g_newScriptGO->AddComponent<ScriptComponent>("okayscript");
+            auto* nsc = g_newScriptGO->AddComponent<ScriptComponent>(g_newScriptLang);
             std::string err; nsc->LoadFile(p.string(), &err); nsc->SetPath(p.string());
+            if (!err.empty()) ConsoleLog("Script error in " + p.string() + ": " + err, 2);
+            SetCodeBuffer(nsc, nsc->Source());
+            if (g_newScriptLang == "csharp") { OpenScriptFileInEditor(p.string()); g_showScriptEditor = true; }   // straight into the Script Editor
             ConsoleLog("Created + attached " + p.string());
             ed.dirty = true;
             g_newScriptOpen = false; g_newScriptGO = nullptr; ImGui::CloseCurrentPopup();
@@ -38843,16 +39093,20 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
         okay::visibility::RenderViewFovY() = g_editorFov;
     }
     okay::ui2d::Tex stackTex = nullptr;
+    // An emulated device renders the game at its own resolution (scaled to the view), into its own texture slot.
+    int devW = 0, devH = 0;
+    const bool devRes = gameView && DevEmuRenderSize(canvasSize.x, canvasSize.y, dpi, devW, devH);
+    const int gameSlot = gameView ? DevEmuRenderSlot() : 0;
     if (gameView) {
-        const int fw = std::max(1, (int)(canvasSize.x * dpi));
-        const int fh = std::max(1, (int)(canvasSize.y * dpi));
-        stackTex = RenderCameraStackView(ed.scene(), fw, fh, 1, viewIgnore);
+        const int fw = devRes ? devW : std::max(1, (int)(canvasSize.x * dpi));
+        const int fh = devRes ? devH : std::max(1, (int)(canvasSize.y * dpi));
+        stackTex = RenderCameraStackView(ed.scene(), fw, fh, gameSlot, viewIgnore);
     }
     if (stackTex)
         dl->AddImage((ImTextureID)stackTex, canvasPos, canvasEnd);
     else if (okay::ui2d::Tex tex = Render3DTexture(ed.scene(), vp, eye,
-                                           (int)(v3w * dpi), (int)(v3h * dpi),
-                                           gameView ? 1 : 0, viewIgnore))
+                                           devRes ? devW : (int)(v3w * dpi), devRes ? devH : (int)(v3h * dpi),
+                                           gameSlot, viewIgnore))
         dl->AddImage((ImTextureID)tex, view3dMin, view3dMax);
     for (GameObject* g : isoHidden) g->active = true;
     // Reference images (blueprint planes): each one a flat picture in the world (front, side or top), drawn over the view
@@ -41233,59 +41487,11 @@ static const GameResPreset kGameResPresets[] = {
 static constexpr int kGameResCount     = (int)(sizeof(kGameResPresets) / sizeof(kGameResPresets[0]));
 static constexpr int kGameResCustomIdx = kGameResCount - 1;
 
-// ---- Mobile emulator ----------------------------------------------------------
-// Real phone / tablet screens (portrait pixels) with what eats into them: rounded
-// corners, the notch / Dynamic Island / punch-hole camera, and the home indicator.
-// Picking one in the Game view makes it the game screen (the UI editor too),
-// drawn inside the device's frame; Rotate flips it to landscape.
-enum class DevCutout { None, Notch, Island, PunchHole, HomeButton };
-struct MobileDevice {
-    const char* name; int w, h;
-    float corner;        // screen corner radius, fraction of the short side
-    DevCutout cutout;
-    float safeTop, safeBottom;   // unsafe insets in portrait, fraction of the long side
-    bool tablet;
-};
-static const MobileDevice kMobileDevices[] = {
-    {"Off (no device)",          0,    0,    0.00f, DevCutout::None,       0.000f, 0.000f, false},
-    {"iPhone 16 Pro",            1206, 2622, 0.14f, DevCutout::Island,     0.047f, 0.013f, false},
-    {"iPhone 16 Pro Max",        1320, 2868, 0.14f, DevCutout::Island,     0.045f, 0.012f, false},
-    {"iPhone 15 / 15 Pro / 16",  1179, 2556, 0.14f, DevCutout::Island,     0.046f, 0.013f, false},
-    {"iPhone 15 Pro Max",        1290, 2796, 0.14f, DevCutout::Island,     0.044f, 0.012f, false},
-    {"iPhone 13 / 14",           1170, 2532, 0.13f, DevCutout::Notch,      0.047f, 0.013f, false},
-    {"iPhone 13 mini",           1080, 2340, 0.13f, DevCutout::Notch,      0.050f, 0.014f, false},
-    {"iPhone SE",                750,  1334, 0.00f, DevCutout::HomeButton, 0.030f, 0.000f, false},
-    {"Pixel 8",                  1080, 2400, 0.10f, DevCutout::PunchHole,  0.035f, 0.010f, false},
-    {"Pixel 8 Pro",              1344, 2992, 0.10f, DevCutout::PunchHole,  0.032f, 0.009f, false},
-    {"Galaxy S24",               1080, 2340, 0.09f, DevCutout::PunchHole,  0.033f, 0.010f, false},
-    {"Galaxy S24 Ultra",         1440, 3120, 0.05f, DevCutout::PunchHole,  0.030f, 0.009f, false},
-    {"Galaxy A54 / A-series",    1080, 2340, 0.08f, DevCutout::PunchHole,  0.034f, 0.010f, false},
-    {"Galaxy Z Flip (open)",     1080, 2640, 0.08f, DevCutout::PunchHole,  0.033f, 0.010f, false},
-    {"OnePlus 12",               1440, 3168, 0.09f, DevCutout::PunchHole,  0.031f, 0.009f, false},
-    {"Xiaomi 14",                1200, 2670, 0.09f, DevCutout::PunchHole,  0.032f, 0.009f, false},
-    {"Small Android (720p)",     720,  1600, 0.07f, DevCutout::PunchHole,  0.035f, 0.010f, false},
-    {"Old Android (16:9)",       720,  1280, 0.00f, DevCutout::None,       0.025f, 0.000f, false},
-    {"iPad Pro 12.9\"",          2048, 2732, 0.05f, DevCutout::None,       0.018f, 0.010f, true},
-    {"iPad Pro 11\"",            1668, 2388, 0.06f, DevCutout::None,       0.019f, 0.010f, true},
-    {"iPad Air / iPad 10",       1640, 2360, 0.06f, DevCutout::None,       0.020f, 0.010f, true},
-    {"iPad mini",                1488, 2266, 0.06f, DevCutout::None,       0.020f, 0.010f, true},
-    {"Galaxy Tab S9",            1600, 2560, 0.04f, DevCutout::PunchHole,  0.016f, 0.008f, true},
-    {"Pixel Fold (open)",        1840, 2208, 0.05f, DevCutout::PunchHole,  0.020f, 0.008f, true},
-    {"Amazon Fire HD 10",        1200, 1920, 0.02f, DevCutout::None,       0.018f, 0.000f, true},
-};
-static constexpr int kMobileDeviceCount = (int)(sizeof(kMobileDevices) / sizeof(kMobileDevices[0]));
-static const MobileDevice* ActiveDevice() {
-    return (g_gameDevice > 0 && g_gameDevice < kMobileDeviceCount) ? &kMobileDevices[g_gameDevice] : nullptr;
-}
-
 // Resolve the current selection to aspect + pixel size. Pure-aspect presets report
 // w=h=0 (aspect only); fixed and Custom presets carry real pixel dimensions.
 static void CurrentGameRes(float& aspect, int& w, int& h) {
-    if (const MobileDevice* d = ActiveDevice()) {   // the emulated device's screen wins
-        w = g_gameDeviceLandscape ? d->h : d->w; h = g_gameDeviceLandscape ? d->w : d->h;
-        aspect = (float)w / (float)h;
-        return;
-    }
+    DevEmuScreenPixels(w, h);   // the emulated device's screen wins (DeviceEmulator.cpp)
+    if (w > 0 && h > 0) { aspect = (float)w / (float)h; return; }
     int i = g_gameResPreset; if (i < 0 || i >= kGameResCount) i = 0;
     w = kGameResPresets[i].w; h = kGameResPresets[i].h;
     if (i == kGameResCustomIdx) { w = g_gameCustomW; h = g_gameCustomH; }
@@ -41296,13 +41502,12 @@ static void CurrentGameRes(float& aspect, int& w, int& h) {
 // aspect fills the region. Also returns the CanvasScaler resolution-scale a fixed-
 // resolution HUD previews at (UIResolutionScale = on-screen height / target
 // height) so a Constant-Pixel-Size canvas looks identical in the editor and the game.
+// With an emulated device it is the device's screen, fitted with room for its frame (`fitOnly`: the UI editor; the
+// Game view passes false for the device's zoom).
 static void LetterboxGameScreen(ImVec2 origin, ImVec2 avail,
-                                ImVec2& outPos, ImVec2& outSize, float& outResScale) {
+                                ImVec2& outPos, ImVec2& outSize, float& outResScale, bool fitOnly = true) {
+    if (DevEmuPlace(origin, avail, fitOnly, outPos, outSize, outResScale)) return;
     float aspect; int w, h; CurrentGameRes(aspect, w, h);
-    if (ActiveDevice()) {   // leave room for the device frame around the screen
-        const float m = std::min(avail.x, avail.y) * 0.06f + 10.0f;
-        origin.x += m; origin.y += m; avail.x = std::max(40.0f, avail.x - 2 * m); avail.y = std::max(40.0f, avail.y - 2 * m);
-    }
     ImVec2 size = avail, pos = origin;
     if (aspect > 0.0f) {
         float boxW = avail.x, boxH = avail.x / aspect;
@@ -41353,53 +41558,21 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     // The tools, planned as one row: [Move Rotate Scale IK] | [Space Snap] | [Frame]. Each has a tooltip (name +
     // shortcut) always; "Toolbar labels" (the ... menu) adds the name beside the icon. A narrow view first drops
     // the labels, then moves the last tools into the ... menu, so nothing is ever cut off or unreachable.
-    struct ToolEntry { const char* id; Icon icon; const char* label; std::string tip; bool active; int group; bool textBtn; };
+    struct ToolEntry { const char* id; TbIcon icon; const char* label; std::string tip; bool active; int group; bool textBtn; };
     const bool ikOn = g_ikPose;
     std::vector<ToolEntry> tools = {
-        {"##tmove",  Icon::Move,   "Move",   "Move (W)",   g_tool == Tool::Move,   0, false},
-        {"##trot",   Icon::Rotate, "Rotate", "Rotate (E)", g_tool == Tool::Rotate, 0, false},
-        {"##tscale", Icon::Scale,  "Scale",  "Scale (R)",  g_tool == Tool::Scale,  0, false},
-        {"IK##tikpose", Icon::Move, "IK", ikOn ? "IK posing on: moving a hand, foot or any bone bends the two bones\nabove it to reach (elbow / knee), instead of pulling the bone loose."
+        {"##tmove",  TbIcon::Move,   "Move",   "Move (W)",   g_tool == Tool::Move,   0, false},
+        {"##trot",   TbIcon::Rotate, "Rotate", "Rotate (E)", g_tool == Tool::Rotate, 0, false},
+        {"##tscale", TbIcon::Scale,  "Scale",  "Scale (R)",  g_tool == Tool::Scale,  0, false},
+        {"IK##tikpose", TbIcon::Move, "IK", ikOn ? "IK posing on: moving a hand, foot or any bone bends the two bones\nabove it to reach (elbow / knee), instead of pulling the bone loose."
                                                 : "IK posing: drag a hand or foot and the arm / leg bends to follow.", ikOn, 0, true},
-        {"##tspace", g_gizmoLocal ? Icon::Local : Icon::Global, g_gizmoLocal ? "Local" : "Global",
+        {"##tspace", g_gizmoLocal ? TbIcon::Local : TbIcon::Global, g_gizmoLocal ? "Local" : "Global",
          g_gizmoLocal ? "Handles: Local (object axes). Click or X for Global" : "Handles: Global (world axes). Click or X for Local", false, 1, false},
-        {"##tsnap",  Icon::Snap,   "Snap",   "Snap to increments (or hold Ctrl while dragging)", g_snap, 1, false},
-        {"##tframe", Icon::Frame,  "Frame",  "Frame selected (F), or the whole scene with nothing selected", false, 2, false},
-        {"Look through##tlook", Icon::Frame, "Look through", "Put the selected camera where you are looking now (Align camera to view)", false, 2, true},
-    };
-    // Which tools the row shows for what is selected (EditorContext.hpp, the plan's table 4.1). The rest stay in the "..." menu.
-    // Same order as `tools`: Move, Turn, Size, Pose (IK), Axes (Global / Local), Snap, Zoom To (Frame), Look through.
-    static const oked::ctx::Tool kToolMap[] = {oked::ctx::Tool::Move, oked::ctx::Tool::Turn, oked::ctx::Tool::Size, oked::ctx::Tool::Pose,
-                                               oked::ctx::Tool::Axes, oked::ctx::Tool::Snap, oked::ctx::Tool::ZoomTo, oked::ctx::Tool::LookThrough};
-    oked::ctx::Context tcx;
-    {
-        std::vector<const GameObject*> sel;
-        for (GameObject* g : ed.MultiSelection()) if (g) sel.push_back(g);
-        if (sel.empty() && ed.selected()) sel.push_back(ed.selected());
-        oked::ctx::Mode cm;
-        cm.playing = ed.isPlaying();   // (mesh edit mode keeps the row: its Move / Turn / Size gizmos are these tools)
-        tcx = oked::ctx::Decide(sel, cm);
-    }
-    std::vector<std::size_t> vis;   // the indices of `tools` the row may show
-    for (std::size_t k = 0; k < tools.size(); ++k) if (tcx.HasTool(kToolMap[k])) vis.push_back(k);
-    auto alignCameraToView = [&] {
-        if (!(ed.view3D && ed.selected() && ed.selected()->GetComponent<Camera>())) return;
-        float yawR = ed.camYaw * Mathf::Deg2Rad, pitchR = ed.camPitch * Mathf::Deg2Rad;
-        Vec3 dir{Mathf::Cos(pitchR) * Mathf::Sin(yawR), Mathf::Sin(pitchR), Mathf::Cos(pitchR) * Mathf::Cos(yawR)};
-        Vec3 eye = ed.camTarget + dir * ed.camDist;
-        Transform* t = ed.selected()->transform;
-        t->SetPosition(eye);
-        t->localRotation = Quat::LookRotation((ed.camTarget - eye).Normalized(), Vec3::Up);
-        ed.dirty = true;
+        {"##tsnap",  TbIcon::Snap,   "Snap",   "Snap to increments (or hold Ctrl while dragging)", g_snap, 1, false},
+        {"##tframe", TbIcon::Frame,  "Frame",  "Frame selected (F)", false, 2, false},
     };
     auto frameSelected = [&] {
-        if (!ed.selected()) {   // nothing selected: Zoom To the scene (the middle of its top-level objects)
-            Vec3 sum{0, 0, 0}; int n = 0;
-            for (const auto& up : ed.scene().Objects())
-                if (up && !up->IsDestroyed() && up->transform && !up->transform->Parent()) { sum = sum + up->transform->Position(); ++n; }
-            if (n > 0) { Vec3 c = sum * (1.0f / (float)n); ed.camTarget = c; ed.cameraPos = {c.x, c.y}; }
-            return;
-        }
+        if (!ed.selected()) return;
         if (uiOnly && g_lastUICanvas.x > 1.0f && g_lastUICanvas.y > 1.0f) {
             // UI view: zoom + center the canvas on the widget (uses last frame's canvas size).
             Vec2 fo, fsz;
@@ -41426,39 +41599,32 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             case 4: g_gizmoLocal = !g_gizmoLocal; break;
             case 5: g_snap = !g_snap; break;
             case 6: frameSelected(); break;
-            case 7: alignCameraToView(); break;
         }
     };
     const float tbH = ImGui::GetFrameHeight();
     const float tbPad = vst.FramePadding.x;
     std::vector<okay::edlayout::ToolbarItem> planIn;
-    for (std::size_t vk : vis) {
-        const ToolEntry& te = tools[vk];
+    for (const ToolEntry& te : tools) {
         okay::edlayout::ToolbarItem ti;
         if (te.textBtn) ti.iconW = ti.labelW = ImGui::CalcTextSize(te.label).x + tbPad * 2.0f;
         else { ti.iconW = tbH; ti.labelW = tbH + ImGui::CalcTextSize(te.label).x + tbPad * 1.4f; }
         ti.group = te.group;
         planIn.push_back(ti);
     }
-    for (std::size_t vi = 0; vi < vis.size(); ++vi)
-        if (vis[vi] == 5) { planIn[vi].iconW += 1.0f + tbH * 0.55f; planIn[vi].labelW += 1.0f + tbH * 0.55f; }   // Snap carries its arrow
+    planIn[5].iconW += 1.0f + tbH * 0.55f; planIn[5].labelW += 1.0f + tbH * 0.55f;   // Snap carries its arrow
     float tbReserve = tbH + vst.ItemSpacing.x * 2.0f;   // the ... button
     if (g_isolate && !uiPanel) tbReserve += ImGui::CalcTextSize(("Isolated: " + g_isolate->name + "  x").c_str()).x + vst.FramePadding.x * 2.0f + vst.ItemSpacing.x;
     else if (uiPanel) tbReserve += ImGui::CalcTextSize("UI Editing").x + vst.ItemSpacing.x;
     if (g_max.on && !uiPanel) tbReserve += ImGui::CalcTextSize("Restore panels").x + vst.FramePadding.x * 2.0f + vst.ItemSpacing.x;
     const float tbAvail = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX();
     const okay::edlayout::ToolbarPlan tbPlan = okay::edlayout::PlanToolbar(planIn, tbAvail, g_view.toolbarLabels, 2.0f, vst.ItemSpacing.x * 3.0f + 1.0f, tbReserve);
-    std::vector<bool> inRow(tools.size(), false);   // drawn in the row (not hidden by the context, not squeezed out)
-    for (std::size_t vi = 0; vi < vis.size(); ++vi) if (tbPlan.shown[vi]) inRow[vis[vi]] = true;
-    if (tcx.dimTools) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);   // playing: the tool row dims (keys still work)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y));
     bool tbFirst = true;
-    for (std::size_t vi = 0; vi < vis.size(); ++vi) {
-        if (!tbPlan.shown[vi]) continue;
-        const std::size_t k = vis[vi];
+    for (std::size_t k = 0; k < tools.size(); ++k) {
+        if (!tbPlan.shown[k]) continue;
         const ToolEntry& te = tools[k];
         if (!tbFirst) {
-            if (tbPlan.dividerBefore[vi]) { ImGui::PopStyleVar(); toolGap(); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y)); }
+            if (tbPlan.dividerBefore[k]) { ImGui::PopStyleVar(); toolGap(); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y)); }
             else ImGui::SameLine();
         }
         tbFirst = false;
@@ -41468,7 +41634,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             hit = AccentToggleButton(te.id, te.active, ImVec2(0, ImGui::GetFrameHeight()));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", te.tip.c_str());
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y));
-        } else if ((int)vi < tbPlan.labelCount) {
+        } else if ((int)k < tbPlan.labelCount) {
             hit = IconLabelButton(te.id, te.icon, te.label, te.tip.c_str(), te.active);
         } else {
             hit = IconButton(te.id, te.icon, te.tip.c_str(), te.active);
@@ -41483,7 +41649,6 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
     }
     ImGui::PopStyleVar();
-    if (tcx.dimTools) ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##snapsettingspop")) {
         ImGui::TextDisabled("SNAP INCREMENTS");
         ImGui::Separator();
@@ -41533,14 +41698,14 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Scene fills the editor. Click (or Shift+Space) to bring the other panels back.");
             ImGui::SameLine();
         }
-        if (IconButton("##viewmore", Icon::More, "View options: overlays, names, toolbar labels, maximize", !uiPanel && g_uiOnlyMode))
+        if (IconButton("##viewmore", TbIcon::More, "View options: overlays, names, toolbar labels, maximize", !uiPanel && g_uiOnlyMode))
             ImGui::OpenPopup("##viewopts");
     }
     if (ImGui::BeginPopup("##viewopts")) {
-        if (std::find(inRow.begin(), inRow.end(), false) != inRow.end()) {   // tools the row does not show for this selection, or that did not fit
-            ImGui::TextDisabled("More tools");
+        if (tbPlan.overflowed > 0) {   // tools that did not fit the row
+            ImGui::TextDisabled("Tools");
             for (std::size_t k = 0; k < tools.size(); ++k) {
-                if (inRow[k]) continue;
+                if (tbPlan.shown[k]) continue;
                 if (ImGui::MenuItem(tools[k].label, nullptr, tools[k].active)) runTool((int)k);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tools[k].tip.c_str());
             }
@@ -41582,7 +41747,16 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         ImGui::Separator();
         bool camSel = ed.view3D && ed.selected() && ed.selected()->GetComponent<Camera>();
         // Align With View: snap the selected Camera to the editor eye.
-        if (ImGui::MenuItem("Align camera to view", nullptr, false, camSel)) alignCameraToView();
+        if (ImGui::MenuItem("Align camera to view", nullptr, false, camSel)) {
+            float yawR = ed.camYaw * Mathf::Deg2Rad, pitchR = ed.camPitch * Mathf::Deg2Rad;
+            Vec3 dir{Mathf::Cos(pitchR) * Mathf::Sin(yawR), Mathf::Sin(pitchR),
+                     Mathf::Cos(pitchR) * Mathf::Cos(yawR)};
+            Vec3 eye = ed.camTarget + dir * ed.camDist;
+            Transform* t = ed.selected()->transform;
+            t->SetPosition(eye);
+            t->localRotation = Quat::LookRotation((ed.camTarget - eye).Normalized(), Vec3::Up);
+            ed.dirty = true;
+        }
         if (!camSel && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Select a Camera in a 3D view first");
         if (!uiPanel && ed.view3D) DrawLevelViewMenu(ed);
@@ -41627,11 +41801,20 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         ImGui::SameLine();
         if (oked::TipButton("Zoom in", "+##uizp", ImVec2(ImGui::GetFrameHeight(), 0))) g_uiEditZoom = Mathf::Clamp(g_uiEditZoom + 0.1f, 0.25f, 4.0f);
         ImGui::PopStyleVar();
-        ImGui::SameLine();
+        // The row wraps instead of running off a narrow view: each later control goes on the next line when it does not fit.
+        auto rowNext = [&](float w) {
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
+        };
+        auto textW = [&](const char* t) { return ImGui::CalcTextSize(t).x + vst.FramePadding.x * 2.0f; };
+        rowNext(150.0f + ImGui::GetFrameHeight() + vst.ItemSpacing.x);   // the device dropdown (and Rotate)
         // The screen the UI is laid out against = the SAME resolution the Game view
-        // renders at, so the UI editor and the Game tab always agree.
-        ImGui::SetNextItemWidth(140);
-        {
+        // renders at, so the UI editor and the Game tab always agree. A picked phone
+        // (the device simulator) wins: its dropdown and rotate button replace the screen list.
+        const bool uiDevice = DevEmuUIEditToolbar();
+        if (!uiDevice) {
+            rowNext(140.0f);
+            ImGui::SetNextItemWidth(140);
             int gi = g_gameResPreset; if (gi < 0 || gi >= kGameResCount) gi = 0;
             if (ImGui::BeginCombo("##uiscreen", kGameResPresets[gi].name)) {
                 for (int i = 0; i < kGameResCount; ++i) {
@@ -41641,17 +41824,17 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
                 ImGui::EndCombo();
             }
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "The game screen the UI is laid out against (same as the Game view).\nWidgets that run off-screen are outlined red. 'Free Aspect' uses the whole panel.");
-        if (g_gameResPreset == kGameResCustomIdx) {   // custom W/H, mirrored from the Game tab
-            ImGui::SameLine(); ImGui::SetNextItemWidth(64);
+        if (!uiDevice && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "The game screen the UI is laid out against (same as the Game view).\nWidgets that run off-screen are outlined red. 'Free Aspect' uses the whole panel.");
+        if (!uiDevice && g_gameResPreset == kGameResCustomIdx) {   // custom W/H, mirrored from the Game tab
+            rowNext(64.0f); ImGui::SetNextItemWidth(64);
             if (ImGui::DragInt("##uicw", &g_gameCustomW, 1.0f, 16, 8192, "W %d")) SaveSettings();
-            ImGui::SameLine(); ImGui::SetNextItemWidth(64);
+            rowNext(64.0f); ImGui::SetNextItemWidth(64);
             if (ImGui::DragInt("##uich", &g_gameCustomH, 1.0f, 16, 8192, "H %d")) SaveSettings();
             g_gameCustomW = g_gameCustomW < 16 ? 16 : g_gameCustomW;
             g_gameCustomH = g_gameCustomH < 16 ? 16 : g_gameCustomH;
         }
         // Overlays (guides, bounds, safe area, subdivision grid) in one dropdown.
-        ImGui::SameLine();
+        rowNext(textW("Overlays"));
         bool anyOverlay = g_uiShowGuides || g_uiShowAllBounds || g_uiShowSafeArea || g_uiShowSubdiv;
         if (AccentToggleButton("Overlays", anyOverlay)) ImGui::OpenPopup("##uioverlays");
         if (ImGui::BeginPopup("##uioverlays")) {
@@ -41659,7 +41842,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             ImGui::Checkbox("All bounds", &g_uiShowAllBounds);
             // NOTE: pass text containing '%' via "%s" (a bare "5%" as a format crashes MinGW's CRT).
             ImGui::Checkbox("Safe area", &g_uiShowSafeArea);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Show a 5% safe-area inset (TV overscan / phone notch margin)");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Outline the safe area: the picked phone's (clear of its notch, rounded corners and home bar),\nor a 5% inset (TV overscan) with no device.");
             if (ImGui::Checkbox("Subdivide screen", &g_uiShowSubdiv)) SaveSettings();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Divide the game screen into an even grid of cells (with Snap on, UI edges/centers snap to it).");
             if (g_uiShowSubdiv) {
@@ -41677,7 +41860,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         if (ed.selected()) {
             UIRect ar = GetUIRect(ed.selected());
             if (ar.anchorPtr && ar.position) {
-                ImGui::SameLine();
+                rowNext(textW("Anchor"));
                 if (ImGui::Button("Anchor")) ImGui::OpenPopup("##anchorpreset");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap this UI element to a canvas anchor (corner / edge / center)");
                 if (ImGui::BeginPopup("##anchorpreset")) {
@@ -41709,7 +41892,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         // Align & distribute the multi-selection (Ctrl/Shift-click widgets to build it).
         if (ed.MultiSelection().size() >= 2) {
-            ImGui::SameLine();
+            rowNext(textW("Align"));
             if (ImGui::Button("Align")) ImGui::OpenPopup("##uialign");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Align, distribute, match sizes, stack into a row / column, or wrap the selected widgets in a panel");
             if (ImGui::BeginPopup("##uialign")) {
@@ -41856,6 +42039,14 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     // from the zoomed canvas size; Constant-Pixel-Size ones need it here. Reset at the end
     // of the UI-Only branch so the scale never leaks into the Scene 3D/2D draw.
     okay::UIResolutionScale() = uiResScale * (uiOnly ? g_uiEditZoom : 1.0f);
+    // A picked phone: its safe area, density, orientation and theme are the screen facts while this view edits and draws the UI
+    // (DevEmuUIEditBegin, DeviceEmulator.cpp), at the zoomed screen; DevEmuUIEditEnd below puts the Game view's back.
+    bool uiDeviceOn = false;
+    if (uiOnly) {
+        ImVec2 zp = uiCanvasPos, zs = uiCanvasSize;
+        ApplyUIEditZoom(zp, zs);
+        uiDeviceOn = DevEmuUIEditBegin(zp, ImVec2(zp.x + zs.x, zp.y + zs.y));
+    }
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(canvasPos, canvasEnd, ed.InPrefabMode() ? IM_COL32(16, 38, 58, 255) : IM_COL32(15, 15, 30, 255));   // prefab mode: a blue-green ground and frame, so you know you are not in the scene
@@ -41988,6 +42179,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         // Dark backdrop over the whole panel; the letterbox margins OUTSIDE the game
         // screen are darkened so it's obvious what is off-screen (not part of the game).
         dl->AddRectFilled(canvasPos, canvasEnd, IM_COL32(12, 12, 16, 255));
+        if (uiDeviceOn) DevEmuUIEditBody(dl);   // the phone's body around its screen
         // The game "screen" rect: this is exactly what the player sees. UI is edited
         // against it, so anything you place inside it is guaranteed visible in-game.
         dl->AddRectFilled(viewPos, uiEnd, IM_COL32(28, 28, 32, 255));
@@ -42019,6 +42211,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         OKAY_BREADCRUMB(uiPanel ? "UItab:overlay" : "UIonly:overlay");
         DrawUIOverlay(ed, dl, uiCanvasPos, uiCanvasSize, /*gameView=*/false);
+        if (uiDeviceOn) DevEmuUIEditOverlay(dl);   // over the UI: its corners, cut-out, bars and the parts they cover
         // Outline every UI element's rect so the whole layout is visible at a glance.
         // A widget outside the screen rect is flagged in RED — that's UI that runs off
         // screen in the built game (so "is my UI visible?" is answerable at a glance).
@@ -42049,10 +42242,18 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         // viewPos/viewSize the screen rect above uses, so it's a uniform border. To make
         // that unmistakable, the margin BETWEEN the screen edge and the safe area is
         // tinted (like a TV-overscan mask) and the inset is a bright dashed green box.
+        // With a picked phone it is the phone's own safe area (UISafeInsets, set by DevEmuUIEditBegin), the same rect a Safe
+        // Area container fills, so the outline shows exactly where the notch, corners and home bar stop.
         if (g_uiShowSafeArea) {
             float mx = viewSize.x * 0.05f, my = viewSize.y * 0.05f;
             ImVec2 sa0(viewPos.x + mx, viewPos.y + my);      // safe-area top-left
             ImVec2 sa1(uiEnd.x - mx,  uiEnd.y - my);         // safe-area bottom-right
+            if (uiDeviceOn) {
+                const okay::UISafeInsetFractions& f = okay::UISafeInsets();
+                const okay::mobile::SafeArea sa = okay::mobile::SafeAreaFromFractions(viewSize.x, viewSize.y, f.left, f.top, f.right, f.bottom);
+                sa0 = ImVec2(viewPos.x + sa.x, viewPos.y + sa.y);
+                sa1 = ImVec2(sa0.x + sa.w, sa0.y + sa.h);
+            }
             // Tint the four margin bands (screen edge -> safe area) so the unsafe zone reads.
             ImU32 mask = IM_COL32(70, 200, 120, 30);
             dl->AddRectFilled(viewPos, ImVec2(uiEnd.x, sa0.y), mask);            // top band
@@ -42088,6 +42289,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     } else {
         DrawScene2D(ed, dl, canvasPos, canvasSize, canvasEnd, hovered, io);
     }
+    if (uiDeviceOn) DevEmuUIEditEnd();   // the Game view's screen facts again
     okay::UIResolutionScale() = 1.0f;   // never leak the UI-Only preview scale past this view
 
     drawAxisGizmo();
@@ -42469,86 +42671,14 @@ void DrawProfiler(EditorState& ed) {
     if (in.copyCsv) ConsoleLog("Profiler frame copied as CSV.");
 }
 
-// The phone / tablet body behind the emulated screen (drawn before the game).
-static void DrawDeviceBody(ImDrawList* dl, ImVec2 sp, ImVec2 se, const MobileDevice& d, bool land) {
-    const float sw = se.x - sp.x, sh = se.y - sp.y, shortSide = std::min(sw, sh);
-    const float bezel = std::max(6.0f, shortSide * (d.tablet ? 0.045f : 0.035f));
-    float bt = bezel, bb = bezel, bl = bezel, br = bezel;
-    if (d.cutout == DevCutout::HomeButton) {   // old-style phone: tall forehead + chin
-        if (land) { bl = br = shortSide * 0.20f; } else { bt = bb = shortSide * 0.20f; }
-    }
-    const ImVec2 b0(sp.x - bl, sp.y - bt), b1(se.x + br, se.y + bb);
-    const float bodyR = shortSide * d.corner + bezel;
-    dl->AddRectFilled(ImVec2(b0.x + 3, b0.y + 6), ImVec2(b1.x + 3, b1.y + 6), IM_COL32(0, 0, 0, 90), bodyR + 4);   // shadow
-    dl->AddRectFilled(b0, b1, IM_COL32(28, 29, 34, 255), bodyR + 2);
-    dl->AddRect(b0, b1, IM_COL32(92, 96, 108, 255), bodyR + 2, 0, 2.0f);       // metal rim
-    // Side buttons (volume / power), on the long edges.
-    const ImU32 btn = IM_COL32(70, 73, 82, 255);
-    if (!land) {
-        const float x0 = b0.x - 3, x1 = b1.x;
-        dl->AddRectFilled(ImVec2(x0, b0.y + (b1.y - b0.y) * 0.22f), ImVec2(x0 + 3, b0.y + (b1.y - b0.y) * 0.30f), btn, 1.5f);
-        dl->AddRectFilled(ImVec2(x0, b0.y + (b1.y - b0.y) * 0.32f), ImVec2(x0 + 3, b0.y + (b1.y - b0.y) * 0.40f), btn, 1.5f);
-        dl->AddRectFilled(ImVec2(x1, b0.y + (b1.y - b0.y) * 0.27f), ImVec2(x1 + 3, b0.y + (b1.y - b0.y) * 0.37f), btn, 1.5f);
-    } else {
-        const float y0 = b0.y - 3, y1 = b1.y;
-        dl->AddRectFilled(ImVec2(b0.x + (b1.x - b0.x) * 0.70f, y0), ImVec2(b0.x + (b1.x - b0.x) * 0.78f, y0 + 3), btn, 1.5f);
-        dl->AddRectFilled(ImVec2(b0.x + (b1.x - b0.x) * 0.60f, y0), ImVec2(b0.x + (b1.x - b0.x) * 0.68f, y0 + 3), btn, 1.5f);
-        dl->AddRectFilled(ImVec2(b0.x + (b1.x - b0.x) * 0.63f, y1), ImVec2(b0.x + (b1.x - b0.x) * 0.73f, y1 + 3), btn, 1.5f);
-    }
-    if (d.cutout == DevCutout::HomeButton) {   // the round home button in the chin
-        const ImVec2 c = land ? ImVec2(se.x + br * 0.5f, (sp.y + se.y) * 0.5f) : ImVec2((sp.x + se.x) * 0.5f, se.y + bb * 0.5f);
-        const float r = shortSide * 0.075f;
-        dl->AddCircle(c, r, IM_COL32(90, 94, 104, 255), 40, 2.0f);
-    }
-}
-
-// What sits ON the screen (drawn after the game): rounded screen corners, the
-// notch / island / punch-hole, the home indicator and, optionally, the unsafe
-// areas a game's UI should keep clear of.
-static void DrawDeviceScreenOverlay(ImDrawList* dl, ImVec2 sp, ImVec2 se, const MobileDevice& d, bool land, bool safeArea) {
-    const float sw = se.x - sp.x, sh = se.y - sp.y, shortSide = std::min(sw, sh), longSide = std::max(sw, sh);
-    const ImU32 body = IM_COL32(28, 29, 34, 255), black = IM_COL32(0, 0, 0, 255);
-    const float r = shortSide * d.corner;
-    if (safeArea) {   // unsafe insets, tinted + outlined
-        const float top = longSide * d.safeTop, bot = longSide * d.safeBottom;
-        const ImU32 tint = IM_COL32(255, 80, 80, 40), line = IM_COL32(255, 110, 110, 150);
-        if (!land) {
-            if (top > 0) { dl->AddRectFilled(sp, ImVec2(se.x, sp.y + top), tint); dl->AddLine(ImVec2(sp.x, sp.y + top), ImVec2(se.x, sp.y + top), line, 1.0f); }
-            if (bot > 0) { dl->AddRectFilled(ImVec2(sp.x, se.y - bot), se, tint); dl->AddLine(ImVec2(sp.x, se.y - bot), ImVec2(se.x, se.y - bot), line, 1.0f); }
-        } else {   // landscape: the cutout side is on the left, the home indicator at the bottom
-            if (top > 0) { dl->AddRectFilled(sp, ImVec2(sp.x + top, se.y), tint); dl->AddLine(ImVec2(sp.x + top, sp.y), ImVec2(sp.x + top, se.y), line, 1.0f);
-                           dl->AddRectFilled(ImVec2(se.x - top, sp.y), se, tint); dl->AddLine(ImVec2(se.x - top, sp.y), ImVec2(se.x - top, se.y), line, 1.0f); }
-            if (bot > 0) { dl->AddRectFilled(ImVec2(sp.x, se.y - bot), se, tint); dl->AddLine(ImVec2(sp.x, se.y - bot), ImVec2(se.x, se.y - bot), line, 1.0f); }
-        }
-    }
-    if (r > 1.0f) {   // (after the tint) mask the square corners outside the rounded screen
-        const float t = r * 0.75f + 2.0f;
-        dl->AddRect(ImVec2(sp.x - t * 0.5f, sp.y - t * 0.5f), ImVec2(se.x + t * 0.5f, se.y + t * 0.5f), body, r + t * 0.5f, 0, t);
-    }
-    // Camera cutout.
-    const ImVec2 mid((sp.x + se.x) * 0.5f, (sp.y + se.y) * 0.5f);
-    switch (d.cutout) {
-        case DevCutout::Island: {
-            const float L = shortSide * 0.31f, W = shortSide * 0.095f, off = shortSide * 0.035f;
-            if (!land) dl->AddRectFilled(ImVec2(mid.x - L / 2, sp.y + off), ImVec2(mid.x + L / 2, sp.y + off + W), black, W / 2);
-            else       dl->AddRectFilled(ImVec2(sp.x + off, mid.y - L / 2), ImVec2(sp.x + off + W, mid.y + L / 2), black, W / 2);
-        } break;
-        case DevCutout::Notch: {
-            const float L = shortSide * 0.42f, W = shortSide * 0.085f;
-            if (!land) dl->AddRectFilled(ImVec2(mid.x - L / 2, sp.y - 1), ImVec2(mid.x + L / 2, sp.y + W), body, W * 0.6f, ImDrawFlags_RoundCornersBottom);
-            else       dl->AddRectFilled(ImVec2(sp.x - 1, mid.y - L / 2), ImVec2(sp.x + W, mid.y + L / 2), body, W * 0.6f, ImDrawFlags_RoundCornersRight);
-        } break;
-        case DevCutout::PunchHole: {
-            const float rr = shortSide * 0.028f, off = shortSide * 0.05f;
-            dl->AddCircleFilled(land ? ImVec2(sp.x + off, mid.y) : ImVec2(mid.x, sp.y + off), rr, black, 24);
-        } break;
-        default: break;
-    }
-    if (d.cutout != DevCutout::HomeButton) {   // home indicator bar
-        const float L = shortSide * 0.36f, W = std::max(3.0f, shortSide * 0.012f), off = shortSide * 0.025f;
-        const ImU32 bar = IM_COL32(235, 235, 240, 150);
-        dl->AddRectFilled(ImVec2(mid.x - (land ? L * 0.8f : L) / 2, se.y - off - W), ImVec2(mid.x + (land ? L * 0.8f : L) / 2, se.y - off), bar, W / 2);
-    }
+// The surface the game is shown on this frame (the Game view, or the Simulator window): anchored UI resolves to its size,
+// and the built-in OkayUI overlays (dialogue box, quest tracker) land on it. OkayUI draws in window pixels; with
+// viewports on, ImGui positions are desktop ones.
+static void PublishGameCanvas(ImVec2 canvasPos, ImVec2 canvasSize) {
+    UICanvas::Set(canvasSize.x, canvasSize.y);
+    okay::ScriptUIOriginX() = canvasPos.x - ImGui::GetMainViewport()->Pos.x;
+    okay::ScriptUIOriginY() = canvasPos.y - ImGui::GetMainViewport()->Pos.y;
+    okay::ScriptUICanvasW() = canvasSize.x; okay::ScriptUICanvasH() = canvasSize.y;
 }
 
 void DrawGameView(EditorState& ed) {
@@ -42556,6 +42686,12 @@ void DrawGameView(EditorState& ed) {
     // behind the Scene view. SetWindowFocus() must be called before Begin().
     if (g_focusGameOnPlay) { ImGui::SetNextWindowFocus(); g_focusGameOnPlay = false; }
     if (!ImGui::Begin("Game", &g_showGame, ImGuiWindowFlags_NoNavInputs)) { ImGui::End(); return; }   // the game gets Tab and Space, not a focus walk
+    if (DevEmuSimulatorHostsGame()) {   // the Simulator window shows the game on the device (DeviceEmulator.cpp); one surface feeds the input
+        ImGui::TextDisabled("The game is shown in the Simulator window.");
+        if (ImGui::Button("Close the Simulator")) { DevEmuSimulatorShown() = false; SaveSettings(); }
+        ImGui::End();
+        return;
+    }
 
     Camera* mc = SceneCamera(ed.scene());
     bool persp = mc && mc->projection == Camera::Projection::Perspective;
@@ -42565,30 +42701,13 @@ void DrawGameView(EditorState& ed) {
     // table so the Game tab and the UI-Only editor always frame UI against the same screen.
     int& s_aspect = g_gameResPreset;   // persisted across sessions
     if (s_aspect < 0 || s_aspect >= kGameResCount) s_aspect = 0;
-    // Mobile emulator: test on phone / tablet screens (size, notch, safe area).
-    if (g_gameDevice < 0 || g_gameDevice >= kMobileDeviceCount) g_gameDevice = 0;
-    // The toolbar: the Device and Screen dropdowns, then on / off switches that show their state (ToggleChip); what does not
-    // fit the row moves into a "..." menu (PlanToolbar, like the Scene toolbar), so nothing runs off the right edge.
-    ImGui::SetNextItemWidth(160);
-    if (BeginDropdown("##device", g_gameDevice ? kMobileDevices[g_gameDevice].name : "Device: off")) {
-        for (int i = 0; i < kMobileDeviceCount; ++i) {
-            if (i == 1 || i == 8) ImGui::Separator();   // off / phones / tablets
-            char lbl[96];
-            if (i == 0) std::snprintf(lbl, sizeof lbl, "%s", kMobileDevices[i].name);
-            else std::snprintf(lbl, sizeof lbl, "%s   %dx%d", kMobileDevices[i].name, kMobileDevices[i].w, kMobileDevices[i].h);
-            if (ImGui::Selectable(lbl, g_gameDevice == i)) { g_gameDevice = i; SaveSettings(); }
-        }
-        ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mobile emulator: play the game on a phone or tablet screen\n(real resolution, rounded corners, notch, safe area). The mouse acts as your finger.");
+    // The toolbar: the Device dropdown and, with a device picked, its own controls (DeviceEmulator.cpp), else the Screen
+    // dropdown; then on / off switches that show their state (ToggleChip); what does not fit the row moves into a "..."
+    // menu (PlanToolbar, like the Scene toolbar), so nothing runs off the right edge.
+    const bool devOn = DevEmuToolbar(ed.isPlaying());
     ImGui::SameLine();
     int curW = 0, curH = 0;
-    if (ActiveDevice()) {
-        if (ImGui::Button(g_gameDeviceLandscape ? "Landscape" : "Portrait")) { g_gameDeviceLandscape = !g_gameDeviceLandscape; SaveSettings(); }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotate the device");
-        ImGui::SameLine();
-        if (ToggleChip("Safe area##gamesafe", &g_gameSafeArea, "Tint the areas the notch / camera and the home indicator cover:\nkeep buttons and text out of them.")) SaveSettings();
-    } else {
+    if (!devOn) {
     char resPv[64]; std::snprintf(resPv, sizeof resPv, "Screen: %s", kGameResPresets[s_aspect].name);
     ImGui::SetNextItemWidth(std::max(150.0f, ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2));
     if (BeginDropdown("##gameres", resPv)) {
@@ -42611,7 +42730,7 @@ void DrawGameView(EditorState& ed) {
         curW = g_gameCustomW; curH = g_gameCustomH;
     }
     }   // no device
-    if (ActiveDevice()) { float da; CurrentGameRes(da, curW, curH); }
+    if (devOn) { float da; CurrentGameRes(da, curW, curH); }
     const bool  kFixedRes  = (curW > 0 && curH > 0);
     {
         const ImGuiStyle& gst = ImGui::GetStyle();
@@ -42652,7 +42771,7 @@ void DrawGameView(EditorState& ed) {
             next();
             if (ToggleChip("Stats##gamestats", &g_gameStatsOverlay, kStatsTip)) SaveSettings();
             ImGui::SameLine(0, 2);
-            if (IconButton("##statsopts", Icon::More, "What the stats overlay shows")) ImGui::OpenPopup("##statsoptspop");
+            if (IconButton("##statsopts", TbIcon::More, "What the stats overlay shows")) ImGui::OpenPopup("##statsoptspop");
             if (ImGui::BeginPopup("##statsoptspop")) { statsParts(); ImGui::EndPopup(); }
         }
         if (plan.shown[kPhys]) { next(); if (ToggleChip("Physics##gamephys", &g_physDebug, kPhysTip)) { ApplyPhysicsDebug(); SaveSettings(); } }
@@ -42669,7 +42788,7 @@ void DrawGameView(EditorState& ed) {
         }
         if (plan.overflowed > 0) {   // the switches that did not fit, as ticks in a menu
             next();
-            if (IconButton("##gamemore", Icon::More, "More: the switches that do not fit")) ImGui::OpenPopup("##gamemorepop");
+            if (IconButton("##gamemore", TbIcon::More, "More: the switches that do not fit")) ImGui::OpenPopup("##gamemorepop");
             if (ImGui::BeginPopup("##gamemorepop")) {
                 if (!plan.shown[kCap] && ImGui::MenuItem("Capture mouse", nullptr, &g_gameMouseCapture)) capChanged();
                 if (!plan.shown[kStats]) {
@@ -42687,13 +42806,39 @@ void DrawGameView(EditorState& ed) {
     if (avail.x < 50) avail.x = 50;
     if (avail.y < 50) avail.y = 50;
     ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // Dark letterbox bars over the whole region (the device frames and the camera background go on top).
+    dl->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), IM_COL32(8, 8, 10, 255));
+    // More devices beside the emulated one (DeviceEmulator.cpp, "More devices beside it"): each is drawn first, the main
+    // device last, so the screen the game reads (UICanvas, the safe area) ends as the main device's.
+    ImVec2 mainOrigin = origin, mainAvail = avail;
+    if (const int extras = DevEmuExtraCount(); extras > 0) {
+        mainOrigin = DevEmuCell(origin, avail, 0, mainAvail);
+        for (int i = 0; i < extras; ++i) {
+            ImVec2 cellSize;
+            const ImVec2 cellPos = DevEmuCell(origin, avail, i + 1, cellSize);
+            ImVec2 ep, es; float er = 1.0f;
+            if (!DevEmuBeginExtra(i, cellPos, cellSize, ep, es, er)) continue;
+            const ImVec2 ee(ep.x + es.x, ep.y + es.y);
+            DevEmuDrawBody(dl, ep, ee);
+            const Color ebg = mc ? mc->backgroundColor : Color::Black;
+            dl->AddRectFilled(ep, ee, IM_COL32((int)(ebg.r * 255), (int)(ebg.g * 255), (int)(ebg.b * 255), 255));
+            okay::UIResolutionScale() = er;
+            if (mc && persp) DrawScene3D(ed, dl, ep, es, ee, false, ImGui::GetIO(), /*gameView*/ true);
+            else if (mc) DrawScene2D(ed, dl, ep, es, ee, false, ImGui::GetIO(), /*gameView*/ true);
+            DevEmuDrawOverlay(dl, ep, ee, ed.isPlaying(), false);
+            DevEmuEndExtra(dl);
+        }
+        okay::UIResolutionScale() = 1.0f;
+    }
 
     // Letterbox the game screen centered in the available region — the SAME helper the
     // UI-Only editor uses, so the two views are pixel-identical. resScale is applied
-    // just below for fixed-resolution HUD previews.
+    // just below for fixed-resolution HUD previews. An emulated device takes its zoom (Fit, 100%, ...).
     ImVec2 canvasSize, canvasPos; float resScale = 1.0f;
-    LetterboxGameScreen(origin, avail, canvasPos, canvasSize, resScale);
+    LetterboxGameScreen(mainOrigin, mainAvail, canvasPos, canvasSize, resScale, /*fitOnly*/ false);
     ImVec2 canvasEnd(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y);
+    const bool devOnView = DevEmuActive();
 
     // The Game view is the surface the running game is shown on, so feed mouse
     // input relative to it (see the main loop).
@@ -42703,24 +42848,20 @@ void DrawGameView(EditorState& ed) {
     g_gameCanvasHovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(canvasPos, canvasEnd);
     g_gameCanvasHoveredFrame = ImGui::GetFrameCount();
 
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    // Dark letterbox bars over the whole region, then the camera background.
-    dl->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), IM_COL32(8, 8, 10, 255));
-    const MobileDevice* device = ActiveDevice();
-    if (device) DrawDeviceBody(dl, canvasPos, canvasEnd, *device, g_gameDeviceLandscape);
+    // The emulated device: a zoomed screen larger than its part of the view is clipped to it; the rotate animation turns
+    // everything from the frame to the overlay.
+    if (devOnView) {
+        dl->PushClipRect(mainOrigin, ImVec2(mainOrigin.x + mainAvail.x, mainOrigin.y + mainAvail.y), true);
+        DevEmuRotateBegin(dl);
+        DevEmuDrawBody(dl, canvasPos, canvasEnd);
+    }
     Color bg = mc ? mc->backgroundColor : Color::Black;
     dl->AddRectFilled(canvasPos, canvasEnd,
                       IM_COL32((int)(bg.r * 255), (int)(bg.g * 255), (int)(bg.b * 255), 255));
 
     ImGui::InvisibleButton("gamecanvas", avail);
     ImGuiIO& io = ImGui::GetIO();
-    // Publish the canvas size so anchored UI resolves to this view.
-    UICanvas::Set(canvasSize.x, canvasSize.y);
-    // Built-in OkayUI overlays (dialogue box, quest tracker) land on the game image.
-    // OkayUI draws in window pixels; with viewports on, ImGui positions are desktop ones.
-    okay::ScriptUIOriginX() = canvasPos.x - ImGui::GetMainViewport()->Pos.x;
-    okay::ScriptUIOriginY() = canvasPos.y - ImGui::GetMainViewport()->Pos.y;
-    okay::ScriptUICanvasW() = canvasSize.x; okay::ScriptUICanvasH() = canvasSize.y;
+    PublishGameCanvas(canvasPos, canvasSize);
 
     // Preview a fixed-resolution HUD at the picked resolution: a Constant-Pixel-Size
     // canvas authored for the target height should shrink/grow with the on-screen size,
@@ -42738,7 +42879,12 @@ void DrawGameView(EditorState& ed) {
         DrawScene2D(ed, dl, canvasPos, canvasSize, canvasEnd, false, io, /*gameView*/ true);
     }
     okay::UIResolutionScale() = 1.0f;   // never leak the preview scale outside the Game view
-    if (device) DrawDeviceScreenOverlay(dl, canvasPos, canvasEnd, *device, g_gameDeviceLandscape, g_gameSafeArea);
+    if (devOnView) {
+        DevEmuDrawOverlay(dl, canvasPos, canvasEnd, ed.isPlaying(), g_gameCanvasHovered);
+        DevEmuDrawAppLayer(dl, g_gameCanvasHovered);   // the home / lock / call screens and the volume pop-up
+        DevEmuRotateEnd(dl, mainOrigin, mainAvail);
+        dl->PopClipRect();
+    }
     // After the scene image, so the picture does not cover the hint.
     if (ed.isPlaying() && (g_gameMouseCapture || Cursor::IsLocked() || Cursor::IsConfined())) {
         const char* hint = g_gameCursorReleased ? "Click to capture the cursor" : "Esc to release the cursor";
@@ -42763,11 +42909,7 @@ void DrawGameView(EditorState& ed) {
 
     // On an emulated device the labels go below the notch / rounded corner.
     float labelDrop = 0.0f, labelIn = 0.0f;
-    if (device) {
-        const float shortSide = std::min(canvasSize.x, canvasSize.y), longSide = std::max(canvasSize.x, canvasSize.y);
-        if (!g_gameDeviceLandscape) labelDrop = longSide * device->safeTop + 4.0f;
-        labelIn = shortSide * device->corner * 0.45f + (g_gameDeviceLandscape ? longSide * device->safeTop : 0.0f);
-    }
+    if (devOnView) DevEmuLabelOffsets(labelDrop, labelIn);
     // Everything drawn in the view's top-left corner (the resolution readout, the PLAYING / PAUSED pill, the FPS label,
     // the idle hint) is remembered here, so the Stats and Timers boxes at the top-right move below it instead of
     // drawing over it when the view is narrow.
@@ -42970,6 +43112,67 @@ void DrawGameView(EditorState& ed) {
     ImGui::End();
 }
 
+// The Simulator window (View > Simulator, feature map 12.9.5): the game on the picked device in its own window, like a
+// phone simulator, with the device's buttons on top and the sensors and environment panel on the right. The device parts
+// are DeviceEmulator.cpp's; this draws the game into the device screen the same way the Game view does, and while it is
+// shown it is the game's surface (the mouse, touches and the UI canvas follow it; the Game view shows a note).
+void DrawSimulatorWindow(EditorState& ed) {
+    bool& open = DevEmuSimulatorShown();
+    static bool s_wasOpen = false;
+    if (open && !s_wasOpen && !DevEmuActive()) DevEmuOpenSimulator();   // just opened (View > Simulator) with no device: pick one
+    s_wasOpen = open;
+    if (!open) return;
+    ImGui::SetNextWindowSize(ImVec2(820, 860), ImGuiCond_FirstUseEver);
+    const bool wasOpen = open;
+    if (!ImGui::Begin("Simulator", &open, ImGuiWindowFlags_NoNavInputs)) { ImGui::End(); if (wasOpen != open) SaveSettings(); return; }
+    if (wasOpen != open) SaveSettings();
+    DevEmuSimulatorToolbar(ed.isPlaying());
+    if (!DevEmuActive()) { ImGui::TextDisabled("Pick a device above."); ImGui::End(); return; }
+    DevEmuMarkSimulatorDrawn();
+    Camera* mc = SceneCamera(ed.scene());
+    const bool persp = mc && mc->projection == Camera::Projection::Perspective;
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    avail.x = std::max(avail.x, 120.0f); avail.y = std::max(avail.y, 120.0f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float side = DevEmuSidePanelWidth(avail.x);
+    const ImVec2 view(std::max(80.0f, avail.x - side), avail.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(origin, ImVec2(origin.x + view.x, origin.y + view.y), IM_COL32(8, 8, 10, 255));
+    ImVec2 canvasPos, canvasSize; float resScale = 1.0f;
+    LetterboxGameScreen(origin, view, canvasPos, canvasSize, resScale, /*fitOnly*/ false);
+    const ImVec2 canvasEnd(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y);
+    g_playCanvasPos = canvasPos;
+    g_playCanvasSize = canvasSize;
+    g_playPersp = persp;
+    g_gameCanvasHovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(canvasPos, canvasEnd);
+    g_gameCanvasHoveredFrame = ImGui::GetFrameCount();
+    dl->PushClipRect(origin, ImVec2(origin.x + view.x, origin.y + view.y), true);
+    DevEmuRotateBegin(dl);
+    DevEmuDrawBody(dl, canvasPos, canvasEnd);
+    const Color bg = mc ? mc->backgroundColor : Color::Black;
+    dl->AddRectFilled(canvasPos, canvasEnd, IM_COL32((int)(bg.r * 255), (int)(bg.g * 255), (int)(bg.b * 255), 255));
+    ImGui::InvisibleButton("simcanvas", view);
+    PublishGameCanvas(canvasPos, canvasSize);
+    okay::UIResolutionScale() = resScale;
+    if (!mc) dl->AddText(ImVec2(canvasPos.x + 10, canvasPos.y + 40), IM_COL32(200, 120, 120, 255), "No main Camera in the scene.");
+    else if (persp) DrawScene3D(ed, dl, canvasPos, canvasSize, canvasEnd, false, ImGui::GetIO(), /*gameView*/ true);
+    else DrawScene2D(ed, dl, canvasPos, canvasSize, canvasEnd, false, ImGui::GetIO(), /*gameView*/ true);
+    okay::UIResolutionScale() = 1.0f;
+    DevEmuDrawOverlay(dl, canvasPos, canvasEnd, ed.isPlaying(), g_gameCanvasHovered);
+    DevEmuDrawAppLayer(dl, g_gameCanvasHovered);
+    DevEmuRotateEnd(dl, origin, view);
+    if (!ed.isPlaying())
+        dl->AddText(ImVec2(origin.x + 8, origin.y + view.y - ImGui::GetTextLineHeight() - 6), IM_COL32(170, 176, 190, 200), "Edit mode  \xc2\xb7  Play to run on the device");
+    dl->PopClipRect();
+    if (side > 0.0f) {
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + view.x + 6.0f, origin.y));
+        ImGui::BeginChild("##simside", ImVec2(side - 6.0f, view.y), true);
+        DevEmuSimulatorSidePanel(ed.isPlaying());
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
 // ---- Saving ------------------------------------------------------------------
 // Where a never-saved scene goes: <project>/Assets/Scenes/<scene name>.okayscene (<user data>/Scenes with no project open).
 static std::string DefaultScenePath(EditorState& ed) {
@@ -43036,19 +43239,13 @@ static std::string EditorDataDir(const char* name, const char* oldName) {
     if (!fs::exists(dir, ec) && fs::is_directory(oldName, ec)) fs::copy(oldName, dir, fs::copy_options::recursive, ec);
     return dir.u8string();
 }
-static okay::RecoveryManager& DocRecovery() {
-    static okay::RecoveryManager* r = nullptr;
-    if (!r) {
-        okay::RecoveryManager::Config cfg;
-        cfg.directory = EditorDataDir("Recovery", "okay_recovery");
-        cfg.baseName = "editor";
-        cfg.intervalSeconds = 30.0f;
-        cfg.slots = 3;
-        r = new okay::RecoveryManager(cfg);
-    }
-    return *r;
+// Autosave and the recovery copies (editor/AutosaveModel.hpp, okay_editor_core): made on first use, in the editor's
+// Recovery folder. Its offers are read once at start, one per crashed session.
+static okay::editor::autosave::Model& TheAutosave() {
+    static okay::editor::autosave::Model* m = nullptr;
+    if (!m) m = new okay::editor::autosave::Model(okay::editor::autosave::DefaultConfig(EditorDataDir("Recovery", "okay_recovery")));
+    return *m;
 }
-static std::vector<okay::editor::docrec::Offer> g_docRecover;   // read once at start (MakeOffers), one per crashed session
 static bool g_docCompare = false;
 static std::vector<std::string> g_docCompareRows;              // read when Compare is pressed, not every frame
 static std::string g_docRestoreError;                          // why the last Restore did not finish (the copy is kept)
@@ -43325,7 +43522,7 @@ static void DrawActionPrompt(EditorState& ed) {
     ImGui::EndPopup();
 }
 // Restore puts each recovered buffer back where it belongs (editor/DocRecovery.hpp routes them and collects failures).
-static okay::editor::docrec::RestoreOutcome ApplyRecoveredBundle(EditorState& ed, const std::vector<okay::editor::docrec::Buffer>& docs) {
+static okay::editor::docrec::RestoreOutcome ApplyRecoveredBundle(EditorState& ed) {
     okay::editor::docrec::RestoreSinks to;
     bool graphs = false;
     to.graph = [&graphs](const okay::editor::docrec::Buffer& b, std::string&) {
@@ -43339,11 +43536,7 @@ static okay::editor::docrec::RestoreOutcome ApplyRecoveredBundle(EditorState& ed
         ScriptEditorRestore(b.key, b.text);   // a tab with the recovered text, unsaved
         return true;
     };
-    to.scene = [&ed](const okay::editor::docrec::Buffer& b, std::string& err) {
-        const std::string keep = (b.key == "untitled-scene") ? std::string() : b.key;
-        return ed.LoadRecoveredText(b.text, keep, &err);
-    };
-    const okay::editor::docrec::RestoreOutcome r = okay::editor::docrec::ApplyBundle(docs, to);
+    const okay::editor::docrec::RestoreOutcome r = TheAutosave().RestoreFront(ed, to);   // the scene goes into `ed`
     if (graphs) g_showVisualScript = true;
     if (!r.Ok()) ConsoleLog("Some recovered work could not be restored (the recovery copy was kept):\n" + r.Describe(), 2);
     return r;
@@ -43355,12 +43548,12 @@ static bool DocRecoveryMayAsk(EditorState& ed, bool projectsAllowed) {
            !ProjectGateBusy() && !ed.isPlaying();
 }
 static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
-    if (g_docRecover.empty() || !DocRecoveryMayAsk(ed, projectsAllowed)) return;
+    if (TheAutosave().Offers().empty() || !DocRecoveryMayAsk(ed, projectsAllowed)) return;
     if (!okayed::modalguard::OpenModalWhenFree("Restore recovered work?")) return;   // after "Recover Autosave" is answered (DrawRecoveryPopup)
     ImGui::SetNextWindowSize(ImVec2(640, 0), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal("Restore recovered work?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    const okay::editor::docrec::Offer& o = g_docRecover.front();
+    const okay::editor::docrec::Offer& o = TheAutosave().Offers().front();
     const ImVec4 red(1, 0.5f, 0.45f, 1);
     ImGui::TextWrapped("The editor closed without a clean exit. A recovery copy from that session is still here.");
     ImGui::TextDisabled("%s", o.label.c_str());
@@ -43382,9 +43575,9 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     }
     ImGui::Spacing();
     auto finish = [](bool discard) {
-        if (discard && okay::editor::docrec::DiscardOffer(DocRecovery(), g_docRecover.front()) > 0)
+        if (!discard) TheAutosave().KeepFront();
+        else if (TheAutosave().DiscardFront() > 0)
             ConsoleLog("Couldn't delete every recovery file of that session (in the okay_recovery folder).", 1);
-        g_docRecover.erase(g_docRecover.begin());
         g_docCompare = false; g_docCompareRows.clear(); g_docRestoreError.clear();
         ImGui::CloseCurrentPopup();
     };
@@ -43392,7 +43585,7 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     bool restored = false;
     ImGui::BeginDisabled(!o.readable || tried);
     if (ImGui::Button("Restore", ImVec2(120, 0))) {
-        const okay::editor::docrec::RestoreOutcome r = ApplyRecoveredBundle(ed, o.docs);
+        const okay::editor::docrec::RestoreOutcome r = ApplyRecoveredBundle(ed);
         if (r.Ok()) restored = true;   // the copy is deleted below, once nothing here reads `o` any more
         else g_docRestoreError = r.Describe();
     }
@@ -43504,6 +43697,7 @@ static void SyncProjectFiles(EditorState& ed, bool force = false) {
         if (SaveBuildLive(ed)) g_savedBuildLiveText = live;
         else if (force) ConsoleLog("Couldn't save the build settings: " + g_lastSaveError, 2);
     }
+    if (!SaveBuildSecretsTo(ed.projectDir()) && force) ConsoleLog("Couldn't save the build settings: " + g_lastSaveError, 2);   // a changed server password
 }
 
 } // namespace oked
@@ -43989,7 +44183,7 @@ static void UpdateCrashContext(EditorState& ed, bool slow) {
     okaycrash::ctx::SetUiBackend("okayui");
     // "Recovery copy": did this session write a recovery autosave (the recovery folder), or does the scene have an older-style .autosave beside it?
     std::error_code ec;
-    const bool recovered = DocRecovery().AutosaveCount() > 0 || (!ed.path().empty() && std::filesystem::exists(ed.path() + ".autosave", ec));
+    const bool recovered = TheAutosave().Recovery().AutosaveCount() > 0 || (!ed.path().empty() && std::filesystem::exists(ed.path() + ".autosave", ec));
     okaycrash::ctx::SetAutosave(recovered ? 1 : 0);
 }
 
@@ -44001,13 +44195,6 @@ struct EditorStartSplash {
     okay::SplashFinish finish;
     okay::SplashStyle style;   // the project's look, kept from the last start-up frame
     std::string project;       // the project being opened or created ("" = none)
-    // After the project is open: its pictures are read before the editor shows (a real count), then the panels are built and
-    // a full frame is drawn behind the splash, so what appears is the finished editor.
-    bool texListed = false;                 // the scene's pictures were listed
-    std::vector<std::string> textures;      // the pictures the scene names (as it names them: the renderers ask for these names)
-    std::size_t texNext = 0;                // the next one to read
-    bool inLayout = false;                  // the pictures are read: the frames drawn from now on count
-    int layoutFrames = 0;                   // complete editor frames drawn behind the splash since then
 };
 static EditorStartSplash& StartSplash() { static EditorStartSplash s; return s; }
 static okay::SplashProgress StartSplashProgress() {
@@ -44017,71 +44204,26 @@ static okay::SplashProgress StartSplashProgress() {
     StartSplash().steps.Apply(st);
     return st;
 }
-static bool StartSplashIsPicture(const std::string& name) {
-    const std::size_t dot = name.rfind('.');
-    if (dot == std::string::npos) return false;
-    std::string e = name.substr(dot + 1);
-    for (char& c : e) c = (char)std::tolower((unsigned char)c);
-    return e == "png" || e == "jpg" || e == "jpeg" || e == "bmp" || e == "tga" || e == "dds" || e == "hdr";
-}
-// After main()'s own steps: the sign-in check, the project the launcher asked for, then the ready checks: the scene's
-// pictures read (counted), the panels laid out, one complete frame drawn behind the splash. The editor is ready, and the
-// splash may fade, only when all of it is done. Each call does a small slice of the picture reading (a time budget per
-// frame keeps the splash moving).
-static void StartSplashLateStep(EditorState* ed) {
+// After main()'s own steps: the sign-in check, then the project the launcher asked for. True while one still runs.
+static bool StartSplashLateStep() {
     EditorStartSplash& s = StartSplash();
-    if (s.steps.Failed() || s.steps.Ready()) return;
-    if (g_errOpen) { s.steps.Fail(g_errTitle.empty() ? std::string("Something went wrong") : g_errTitle); return; }
+    if (s.steps.Failed()) return false;
+    if (g_errOpen) { s.steps.Fail(g_errTitle.empty() ? std::string("Something went wrong") : g_errTitle); return false; }
     const bool opening = !g_openScenePath.empty() || !g_newProjectRoot.empty();
-    if (g_signin == oked::signin::Phase::Checking) { s.steps.Begin("Checking your sign-in", "Checking your sign-in"); return; }
+    if (g_signin == oked::signin::Phase::Checking) { s.steps.Begin("Checking your sign-in"); return true; }
     if (opening && oked::signin::ProjectsAllowed(g_signin)) {
         s.steps.Begin("Opening the project", (g_openScenePath.empty() ? "Creating project " : "Opening project ") + s.project);
-        if (!g_openScenePath.empty()) s.steps.Detail(std::filesystem::path(g_openScenePath).filename().string());
-        return;
+        return true;
     }
-    if (!oked::signin::ProjectsAllowed(g_signin) || !ed) { s.steps.Finish(); return; }   // the sign-in window needs the person: the editor shows
-    // The project's pictures: the ones the scene names, read now (under the names the renderers ask for), counted.
-    if (!s.texListed) {
-        s.texListed = true;
-        std::vector<std::string> refs;
-        std::string err;
-        if (!ed->path().empty())
-            if (auto job = okay::SceneLoadJob::OpenFile(ed->path(), true, okay::Vec3{0, 0, 0}, &err, &refs))
-                for (const std::string& r : refs)
-                    if (StartSplashIsPicture(r) && std::find(s.textures.begin(), s.textures.end(), r) == s.textures.end()) s.textures.push_back(r);
-    }
-    if (s.texNext < s.textures.size()) {
-        s.steps.Begin("Loading textures", "Loading textures");
-        const std::uint64_t t0 = okay::platform::PerfCounter();
-        do {
-            s.steps.Detail(s.textures[s.texNext]);
-            (void)okay::textures::ForRender(s.textures[s.texNext]);
-            ++s.texNext;
-            s.steps.Count((int)s.texNext, (int)s.textures.size());
-        } while (s.texNext < s.textures.size() &&
-                 (double)(okay::platform::PerfCounter() - t0) / (double)okay::platform::PerfFrequency() < 0.012);   // about 12 ms a frame
-        return;
-    }
-    // Panels and the first full frame: the frames the main loop draws behind the splash are the editor's real layout.
-    s.inLayout = true;
-    if (s.layoutFrames < 3) {
-        const std::string scene = ed->path().empty() ? std::string() : std::filesystem::path(ed->path()).filename().string();
-        const int n = (int)ed->scene().Objects().size();
-        if (s.layoutFrames < 2) s.steps.Begin("Building the layout", "Building the layout");
-        else s.steps.Begin("Drawing the first frame", "Drawing the first frame");
-        s.steps.Detail(scene.empty() ? std::string() : scene + ": " + std::to_string(n) + (n == 1 ? " object" : " objects"));
-        return;
-    }
-    s.steps.Finish();
+    s.steps.Finish();   // nothing left, or the sign-in window needs the person: the editor shows
+    return false;
 }
 // Drawn over the main loop's frame, just before it is presented.
-static void DrawStartSplashOverlay(okay::platform::Painter* painter, EditorState& ed) {
+static void DrawStartSplashOverlay(okay::platform::Painter* painter) {
     EditorStartSplash& s = StartSplash();
     if (s.finish.Done()) return;
-    if (s.inLayout && !s.steps.Ready() && !s.steps.Failed()) ++s.layoutFrames;   // the frame just built and drawn was a complete one
-    StartSplashLateStep(&ed);
-    const float op = s.finish.Update((double)okay::platform::TicksMs(), !s.steps.Ready(), s.steps.Failed(), s.steps.Mark() * 8 + s.layoutFrames);
-    if (s.finish.TimedOut()) s.steps.FailTimedOut();   // a step made no progress for the limit: the splash names it
+    const bool hold = StartSplashLateStep();
+    const float op = s.finish.Update((double)okay::platform::TicksMs(), hold, s.steps.Failed());
     if (op <= 0.0f) return;
     okay::SplashProgress st = StartSplashProgress();
     st.opacity = op;
@@ -44125,6 +44267,11 @@ int main(int argc, char** argv) {
     if (int code = okay::restart::DispatchHelper(argc, argv); code >= 0) return code;
     if (int code = okay::selfupdate::SelfCheck(argc, argv, OKAY_ENGINE_VERSION); code >= 0) return code;   // `--okay-selfcheck <v>`: the updater asks the new file who it is
     okay::restart::RememberArguments(argc, argv);
+    // The editor model (okay_editor_core) knows nothing of file dialogs or the okay command line: the editor hands it both.
+    okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
+#if defined(OKAY_HAVE_CLI_PANEL)
+    oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
+#endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program
     okay::ownswitches::Startup();   // View > Rendering & Performance > Experimental (same file as the launcher's Settings page): set the variables before anything reads them
@@ -44222,6 +44369,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<okay::platform::AudioDevice> audioDev;
     if (okay::platform::Backend* pb = okay::platform::Default()) audioDev = pb->OpenAudio(want, false, nullptr, &have);
     if (audioDev) { AudioMixer::sampleRate = have.freq; audioDev->Pause(false); }
+    AudioFeed audioFeed;   // tops the device queue up each frame in Play mode (shared with the player)
 
     // Create the window HIDDEN so the OS never composites a black, uninitialized
     // rectangle during the window + renderer setup. We paint the first splash
@@ -44266,7 +44414,6 @@ int main(int argc, char** argv) {
         steps.Add("Starting Direct3D 11", 2);
 #endif
         steps.Add("Loading your settings and layouts", 1); steps.Add("Checking your sign-in", 2); steps.Add("Opening the project", 4);
-        steps.Add("Loading textures", 2); steps.Add("Building the layout", 1); steps.Add("Drawing the first frame", 1);
         if (!g_openScenePath.empty()) StartSplash().project = ProjectRootOfScene(g_openScenePath).filename().string();
         else if (!g_newProjectRoot.empty()) {
             std::filesystem::path p(g_newProjectRoot);
@@ -44295,8 +44442,8 @@ int main(int argc, char** argv) {
         return st;
     };
     // One loading frame: begin start-up step `step` (the steps before it count as done) and show it.
-    auto splashFrame = [&](const char* step, const char* detail = nullptr) {
-        if (step) { StartSplash().steps.Begin(step); StartSplash().steps.Detail(detail ? detail : ""); okay::StartupMark("[startup] editor", std::string("step: ") + step); }   // OKAY_STARTUP_REPORT
+    auto splashFrame = [&](const char* step) {
+        if (step) { StartSplash().steps.Begin(step); okay::StartupMark("[startup] editor", std::string("step: ") + step); }   // OKAY_STARTUP_REPORT
         StartSplash().style = splashStyle();
         const okay::SplashProgress st = StartSplashProgress();
         int sw = 1280, sh = 800; okay::pb::OutputSize(renderer, &sw, &sh);
@@ -44307,7 +44454,7 @@ int main(int argc, char** argv) {
     // hidden, reveal the window, then draw once more so the shown frame is the
     // splash (not a black frame), whatever the platform's show/present ordering.
     {
-        splashFrame("Loading fonts", "Roboto Medium and JetBrains Mono");
+        splashFrame("Loading fonts");
         winSeam->Show();
         winSeam->Raise();
         splashFrame(nullptr);
@@ -44354,11 +44501,11 @@ int main(int argc, char** argv) {
     }
     // Re-present the (animated) splash between heavy init steps so the loading
     // frame keeps moving instead of sitting frozen until the first real frame.
-    auto splashTick = [&](const char* step, const char* detail = nullptr) {
-        splashFrame(step, detail);
+    auto splashTick = [&](const char* step) {
+        splashFrame(step);
         plat->PumpEvents();
     };
-    splashTick("Setting up the editor", "Menus, panels and tools");
+    splashTick("Setting up the editor");
     // (Project settings were already loaded above, before the first splash, so
     // the loading screen could use the project's custom splash.)
     // Route the node editor's log messages to the editor console.
@@ -44491,7 +44638,7 @@ int main(int argc, char** argv) {
     // Optional GPU (OpenGL) 3D renderer on an ISOLATED hidden context, so the GPU
     // can rasterize the Scene view (hardware MSAA + depth) without touching the
     // editor's painter. If any step fails we silently keep the software path.
-    splashTick("Starting the GPU renderer", "Asking the graphics card for an OpenGL context");
+    splashTick("Starting the GPU renderer");
     {
         // Ask for a 3.2 *compatibility* context: it guarantees core framebuffer
         // objects, multisample renderbuffers + blit, and VAOs, while still accepting
@@ -44511,6 +44658,7 @@ int main(int argc, char** argv) {
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     g_glRenderer = new okay::GLRenderer();
                     g_glReady = true;
+                    g_glCaps = okay::rhi::QueryOpenGLCaps();   // GL_RENDERER / GL_VERSION / limits, for okay::hw (the context is current here)
                     ConsoleLog("GPU renderer available (View > GPU Renderer).");
                     {   // the GPU, the vendor and the OpenGL version go into every crash report (the UI crash shows on some drivers only)
                         using GetStringFn = const unsigned char* (*)(unsigned int);   // (64-bit: one calling convention) GL_VENDOR 0x1F00, GL_RENDERER 0x1F01, GL_VERSION 0x1F02
@@ -44540,7 +44688,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     // Optional Direct3D 11 3D renderer on its own isolated device (offscreen → readback),
     // selectable alongside the OpenGL path. Falls back to software if unavailable.
-    splashTick("Starting Direct3D 11", "Shaders are compiled once and kept for the next start");
+    splashTick("Starting Direct3D 11");
     {
         // Compiled shaders are kept in the per-user folder: D3DCompile of the whole set runs once per renderer version, not at every
         // start (the owner's log, 2026-11-25: the first 3D frame took 7-9 s). UNVERIFIED on Windows.
@@ -44559,7 +44707,24 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    splashTick("Loading your settings and layouts", "Settings, recent projects and panel layouts");
+    {   // What this PC is and which renderer started (okay::hw, docs/engine/hardware_detection.md): "[hw]" lines in the log and the
+        // Console; Help > System Information shows all of it. Nothing leaves the machine.
+        splashTick("Checking this PC");
+        std::vector<std::pair<std::string, std::string>> folders;
+        if (!EditorConfigDirPath().empty()) folders.push_back({"editor settings", EditorConfigDirPath()});
+        okay::hwstartup::Begin(folders, false);
+        okay::rhi::Caps used;   // default: Software
+#if defined(_WIN32)
+        if (g_d3dReady && g_d3dRenderer) used = okay::rhi::QueryD3D11Caps(g_d3dRenderer->DeviceForPresent());
+        else
+#endif
+        if (g_glReady) used = g_glCaps;
+        okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
+        ConsoleLog("This PC: " + okay::hw::SummaryLine(okay::hw::Current()) + ". Quality profile Auto would pick: " +
+                   okay::hwstartup::ProfileText(okay::hwstartup::Resolved()) + " (Help > System Information).");
+    }
+
+    splashTick("Loading your settings and layouts");
     // Start empty; the New Project chooser pops up on launch (2D / 3D / Empty).
     EditorState ed;
     g_previewEd = &ed;
@@ -44619,7 +44784,7 @@ int main(int argc, char** argv) {
         OkayUI::design::Set(o); OkayUI::design::SaveUserFile();
     }
     ApplyTheme();   // re-apply now that the saved design and UI scale are loaded
-    StartSplashLateStep(&ed);   // the sign-in check or the project open is next (or nothing: ready)
+    StartSplashLateStep();   // the sign-in check or the project open is next (or nothing: ready)
     splashTick(nullptr);     // keep the loading frame moving right up to the first real frame (DrawStartSplashOverlay takes over)
 
     // Route engine logs (and script print/log/debug output) into the Console
@@ -44680,35 +44845,25 @@ int main(int argc, char** argv) {
     bool running = true;
     std::string lastTitle;
     std::uint64_t last = okay::platform::PerfCounter();
-    DocRecovery().SetInterval(g_docAutosaveSec);
-    DocRecovery().SetEnabled(true);
-    DocRecovery().SetProvider([&](std::string& payload, std::string& label) {
-        std::vector<okay::editor::docrec::Buffer> docs;
-        okay::editor::vsed::VsCollectUnsaved(docs);
-        for (const auto& kt : ScriptEditorUnsavedTexts()) {
-            okay::editor::docrec::Buffer b;
-            b.kind = "script";
-            b.key = kt.first;
-            b.text = kt.second;
-            docs.push_back(std::move(b));
-        }
-        for (const auto& c : okay::editor::docrec::ClosedStack()) {
-            if (c.kind != "script") continue;
-            docs.push_back({"closed-script", c.key, c.text});   // "closed" alone is a closed graph (VsCollectUnsaved)
-        }
-        if (ed.dirty && !ed.isPlaying() && !ed.InPrefabMode()) {   // (a prefab being edited has no recovery copy; its Save is explicit)
-            okay::editor::docrec::Buffer b;
-            b.kind = "scene";
-            b.key = ed.path().empty() ? "untitled-scene" : ed.path();
-            b.text = SceneSerializer::Serialize(ed.scene());
-            docs.push_back(std::move(b));
-        }
-        if (docs.empty()) return false;
-        payload = okay::editor::docrec::EncodeBundle(docs);
-        label = std::to_string(docs.size()) + " unsaved";
-        return true;
-    });
-    if (DocRecovery().StartSession()) g_docRecover = okay::editor::docrec::MakeOffers(DocRecovery(), DocRecovery().FindRecoverable());
+    {   // Autosave (editor/AutosaveModel.hpp): the model writes the unsaved scene; the editor adds its graphs and scripts,
+        // saves the real files when "Also save the real file" is on, and says what is unsaved.
+        okay::editor::autosave::Model& as = TheAutosave();
+        as.hooks.collectDocs = [](std::vector<okay::editor::docrec::Buffer>& docs) {
+            okay::editor::vsed::VsCollectUnsaved(docs);
+            for (const auto& kt : ScriptEditorUnsavedTexts()) docs.push_back({"script", kt.first, kt.second});
+            for (const auto& c : okay::editor::docrec::ClosedStack()) {
+                if (c.kind != "script") continue;
+                docs.push_back({"closed-script", c.key, c.text});   // "closed" alone is a closed graph (VsCollectUnsaved)
+            }
+        };
+        as.hooks.saveRealFiles = [&ed] {
+            okay::editor::vsed::VsSaveAllTabs(ed.projectDir());
+            ScriptEditorSaveAll(true);   // the changed tabs that have a file
+            if (ed.dirty && !ed.isPlaying() && !ed.InPrefabMode() && !ed.path().empty()) SaveSceneTo(ed, ed.path());
+        };
+        as.hooks.anyUnsaved = [&ed] { return AnyUnsavedWork(ed); };
+        as.Start(ed);
+    }
 #ifdef OKAY_ENABLE_TEST_HOOKS
     okay::testhooks::Runner testHooks;
     testHooks.Start(plat, winSeam->Id());
@@ -44833,20 +44988,22 @@ int main(int argc, char** argv) {
             if (e.type == EvT::Quit) g_quitRequested = true;
             if (e.type == EvT::GamepadAdded) g_pads.Add(e.deviceId);
             if (e.type == EvT::GamepadRemoved) g_pads.Remove(e.deviceId);
+            if (e.type == EvT::KeyDown || e.type == EvT::MouseButtonDown || e.type == EvT::MouseWheel)
+                okay::DeviceRegistry::NoteActive(okay::DeviceKind::Keyboard);   // prompts follow the device used last (OkayInput stage 2)
             if (e.type == EvT::RenderTargetsReset || e.type == EvT::RenderDeviceReset)
                 ResetViewTextures(e.type == EvT::RenderDeviceReset);
             if (e.type == EvT::WindowClose && e.windowId == winSeam->Id())
                 g_quitRequested = true;
             if (e.type == EvT::WindowFocusLost) {
                 if (ed.isPlaying()) g_gameCursorReleased = true;   // alt-tab: never leave the pointer trapped
-                if (g_autosave) DocRecovery().Autosave();
+                TheAutosave().FocusLost(g_autosaveCfg);
             }
             // Route typed characters to the playing game's UI input fields (but not
             // while an ImGui field — inspector/markup box — is capturing text).
             if (e.type == EvT::TextInput && ed.isPlaying() && !ImGui::GetIO().WantTextInput)
                 Input::FeedText(e.text.c_str());
-            if (e.type == EvT::MouseWheel && ed.isPlaying())
-                Input::FeedMouseWheel(e.wheelFlipped ? -e.wheelY : e.wheelY);   // the OS's own scrolling direction
+            if (e.type == EvT::MouseWheel && ed.isPlaying() && !DevEmuTouchOnly())   // a simulated phone has no wheel
+                okay::FeedMouseWheelEvent(e);   // both wheels (the sideways one too), the OS's own scrolling direction, as the player
             if (((e.type == EvT::FingerDown || e.type == EvT::FingerMotion) && ed.isPlaying()) || e.type == EvT::FingerUp) {
                 // Touches relative to the Game view, like the mouse; a finger must land on it
                 // (a lift always goes through so a touch never sticks after Stop).
@@ -45030,6 +45187,16 @@ int main(int argc, char** argv) {
 
             // F-keys, Tab, the navigation block and left / right modifiers, as the player feeds them.
             if (okay::platform::Backend* pb = okay::platform::Default()) okay::AppendExtendedKeys(*pb, down);
+            {   // the device emulator's on-screen keyboard and Android Back button (DeviceEmulator.cpp): one frame each
+                if (DevEmuTakeBack()) down.push_back((char)27);   // Back is Escape, as on Android
+                if (DevEmuTakeBackspaces() > 0) { down.push_back((char)8); g_okayUIBack = true; }
+                if (DevEmuTakeEnter()) down.push_back('\r');
+                if (const std::string typed = DevEmuTakeTyped(); !typed.empty()) {
+                    Input::FeedText(typed);
+                    const size_t have = std::strlen(g_okayUITyped);
+                    std::strncat(g_okayUITyped, typed.c_str(), sizeof(g_okayUITyped) - 1 - have);
+                }
+            }
             g_pads.Feed(down);   // every controller; the first also types WASD / Space
             Input::FeedKeys(down);
 
@@ -45065,6 +45232,11 @@ int main(int argc, char** argv) {
             const bool confined = Cursor::IsConfined() && !gameModal && !g_gameCursorReleased;
             bool capture = (g_gameMouseCapture || Cursor::IsLocked()) && !gameModal && !g_gameCursorReleased && !confined;
             static Vec2 s_gameVMouse{0, 0};
+            // A remapping profile's stick-to-mouse and button-to-mouse lines (okay/Input/PadRemap.hpp, stage 5): this
+            // program only, added to the real mouse as the player does.
+            const Vec2 padMove = okay::PadOutputs::TakeMouseMove();
+            const unsigned padButtons = okay::PadOutputs::MouseButtons();
+            static okay::PadPointer s_padPointer;
             if (okay::platform::Backend* cb = okay::platform::Default()) cb->ShowCursor(!capture);
             if (capture) {
                 // Relative mode only on the transition. Calling it every frame
@@ -45084,11 +45256,9 @@ int main(int argc, char** argv) {
                     s_gameVMouse.x += (float)dxp;
                     s_gameVMouse.y += (float)dyp;
                 }
-                unsigned mask = 0;
-                if (rmb & okay::platform::MouseMask(okay::platform::MouseLeft))   mask |= 1u << 0;
-                if (rmb & okay::platform::MouseMask(okay::platform::MouseRight))  mask |= 1u << 1;
-                if (rmb & okay::platform::MouseMask(okay::platform::MouseMiddle)) mask |= 1u << 2;
-                Input::FeedMouse(s_gameVMouse, mask);
+                s_gameVMouse.x += padMove.x;
+                s_gameVMouse.y += padMove.y;
+                Input::FeedMouse(s_gameVMouse, okay::InputMouseMask(rmb) | padButtons);   // all five buttons, the side buttons too (as the player)
             } else {
                 if (s_playLookLocked) {
                     { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
@@ -45122,22 +45292,33 @@ int main(int argc, char** argv) {
                 // click in the game (place a block, fire...). A drag that started on the
                 // Game view keeps its button held until it's released.
                 const bool overGame = g_gameCanvasHovered && ImGui::GetFrameCount() - g_gameCanvasHoveredFrame <= 1;
-                static bool s_heldFromGame[3] = {false, false, false};
+                // Left, right and middle from the UI's mouse state; the two side buttons (which the UI does not track)
+                // from the platform's held buttons, with their press edge worked out here.
+                static unsigned s_heldFromGame = 0, s_prevSide = 0;
                 const ImGuiMouseButton kButtons[3] = {ImGuiMouseButton_Left, ImGuiMouseButton_Right, ImGuiMouseButton_Middle};
-                unsigned mask = 0;
+                unsigned down = 0, pressed = 0;
                 for (int b = 0; b < 3; ++b) {
-                    if (!ImGui::IsMouseDown(kButtons[b])) { s_heldFromGame[b] = false; continue; }
-                    if (ImGui::IsMouseClicked(kButtons[b])) s_heldFromGame[b] = overGame;
-                    if (s_heldFromGame[b]) mask |= 1u << b;
+                    if (ImGui::IsMouseDown(kButtons[b])) down |= 1u << b;
+                    if (ImGui::IsMouseClicked(kButtons[b])) pressed |= 1u << b;
                 }
+                unsigned side = 0;
+                if (okay::platform::Backend* pb = okay::platform::Default()) side = okay::InputMouseMask(pb->MouseState(nullptr, nullptr)) & 0x18u;
+                down |= side;
+                pressed |= side & ~s_prevSide;
+                s_prevSide = side;
+                unsigned mask = okay::GameViewButtons(down, pressed, overGame, s_heldFromGame);   // (not const: DevEmuFeedPointer may change the buttons)
                 if (confined) {
                     if (rx < 0.0f) rx = 0.0f;
                     if (ry < 0.0f) ry = 0.0f;
                     if (rx > g_playCanvasSize.x) rx = g_playCanvasSize.x;
                     if (ry > g_playCanvasSize.y) ry = g_playCanvasSize.y;
                 }
-                s_playLookAnchor = {rx, ry};
-                Input::FeedMouse(Vec2{rx, ry}, mask);
+                // On an emulated phone the mouse is a finger (DeviceEmulator.cpp): touch events, no hover, the left button
+                // only while a finger is down; Alt puts a second finger down (pinch, rotate), Alt+Shift pans with two.
+                if (!confined) DevEmuFeedPointer(rx, ry, mask, io.KeyAlt, io.KeyShift);
+                const Vec2 fedPos = s_padPointer.Apply(Vec2{rx, ry}, padMove, g_playCanvasSize.x, g_playCanvasSize.y);
+                s_playLookAnchor = fedPos;
+                Input::FeedMouse(fedPos, mask | padButtons);
             }
             g_playPointerGrabbed = capture;
             // The same touch controls the built player samples, from the SDL finger
@@ -45157,6 +45338,9 @@ int main(int argc, char** argv) {
             s_playLookLocked = false;
             g_playPointerGrabbed = false;
             if (okay::platform::Default() && okay::platform::Default()->IsRelativeMouse()) { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
+            // Play hides the system pointer with ShowCursor(false) while the mouse is captured; nothing else shows it
+            // again, so give it back here (it stayed hidden after Play > Stop, or while a game text field had focus).
+            if (okay::platform::Backend* cb = okay::platform::Default()) { if (!cb->IsCursorShown()) cb->ShowCursor(true); }
         } else if (!ed.isPlaying()) {
             s_playLookLocked = false;
             g_playPointerGrabbed = false;
@@ -45168,6 +45352,9 @@ int main(int argc, char** argv) {
             // Keep the Capture mouse choice for the next Play; just free the pointer and
             // forget the last run's cursor lock.
             if (okay::platform::Default() && okay::platform::Default()->IsRelativeMouse()) { if (okay::platform::Backend* pb = okay::platform::Default()) pb->SetRelativeMouse(false); }
+            // Play hides the system pointer with ShowCursor(false) while the mouse is captured; nothing else shows it
+            // again, so give it back here (it stayed hidden after Play > Stop, or while a game text field had focus).
+            if (okay::platform::Backend* cb = okay::platform::Default()) { if (!cb->IsCursorShown()) cb->ShowCursor(true); }
             g_gameCursorReleased = false;
             if (Cursor::IsLocked() || !Cursor::visible) Cursor::Capture(false);
         }
@@ -45307,53 +45494,26 @@ int main(int argc, char** argv) {
 
         // Recovery copies of dirty graphs, scripts and the scene. The real files
         // are overwritten only when "Also save the real file" is on.
-        DocRecovery().SetInterval(g_docAutosaveSec);
-        DocRecovery().SetEnabled(g_autosave);
-        if (g_autosave && DocRecovery().Tick(dt)) {
-            g_autosaveStamp = okay::platform::TicksMs() / 1000.0;
-            if (g_autosaveToFile) {
-                okay::editor::vsed::VsSaveAllTabs(ed.projectDir());
-                ScriptEditorSaveAll(true);   // the changed tabs that have a file
-                if (ed.dirty && !ed.isPlaying() && !ed.InPrefabMode() && !ed.path().empty()) SaveSceneTo(ed, ed.path());
-            }
-        }
-        // The unsaved-work check serializes the whole scene and hashes it whenever the dirty flag is
-        // down (the normal state while playing or after a save), so paying it every frame costs real
-        // frame time on large scenes. Like the prefab bar's forgotten-edit sweep, run it every 20th
-        // frame: autosave writes are interval-gated anyway, and clearing stale recovery copies a
-        // third of a second later is invisible. OnSaved() then fires only when work actually went
-        // from unsaved to saved, instead of touching the file system on every clean frame.
-        static int s_unsavedTick = 0;
-        static bool s_hadUnsaved = true;   // assume unsaved, so a clean session still clears old copies once
-        if ((s_unsavedTick++ % 20) == 0) {
-            const bool unsaved = AnyUnsavedWork(ed);
-            if (s_hadUnsaved && !unsaved) DocRecovery().OnSaved();
-            s_hadUnsaved = unsaved;
-        }
+        TheAutosave().Tick(dt, okay::platform::TicksMs() / 1000.0, g_autosaveCfg);
+        // The unsaved-work check serializes the whole scene and hashes it whenever the dirty flag is down (the normal state
+        // while playing or after a save), so the model runs it every 20th frame; when work went from unsaved to saved the
+        // recovery copies are dropped.
+        TheAutosave().UnsavedCheck();
         SyncProjectFiles(ed);   // project + build settings follow their edits to disk
 
-        // Pump audio while playing (stereo float, queued). Top the queue up to a
-        // fixed ~70 ms rather than rendering dt worth, which drifts against the
-        // sound card and crackles.
+        // Pump audio while playing through the shared feed (the player uses the same one): it tops the queue up to a
+        // lead that follows the frame time, so slow frames in Play mode do not run the sound card dry.
         if (audioDev) {
             if (ed.isPlaying()) {
-                const int ch = have.channels >= 2 ? 2 : 1;
-                const int target = have.freq / 14;
-                const int queued = (int)(audioDev->QueuedBytes() / (sizeof(float) * ch));
-                const int n = std::min(target - queued, 8192);
-                if (n > 0) {
-                    // Listener = the scene's main camera (for 3D/spatial sources).
-                    if (Camera* mc = SceneCamera(ed.scene())) {
-                        Transform* lt = mc->gameObject->transform;
-                        AudioMixer::SetListener(lt->Position(), lt->Right());
-                    }
-                    std::vector<float> st((size_t)n * 2);
-                    AudioMixer::RenderStereo(ed.scene(), st.data(), n);
-                    if (ch == 1) for (int i = 0; i < n; ++i) st[i] = 0.5f * (st[2 * i] + st[2 * i + 1]);
-                    audioDev->Queue(st.data(), (uint32_t)((size_t)n * ch * sizeof(float)));
+                // Listener = the scene's main camera (for 3D/spatial sources).
+                if (Camera* mc = SceneCamera(ed.scene())) {
+                    Transform* lt = mc->gameObject->transform;
+                    AudioMixer::SetListener(lt->Position(), lt->Right());
                 }
+                audioFeed.Pump(ed.scene(), *audioDev);
             } else {
                 audioDev->ClearQueued();
+                audioFeed.Reset();
                 AudioMixer::ResetSpatial();
             }
         }
@@ -45425,7 +45585,6 @@ int main(int argc, char** argv) {
             (void)s_texHot;
             okay::textures::Pump();
         }
-        oked::ScriptLiveSyncTick(ed);   // a script or graph saved by the Script Editor / Visual Script program: loaded again, checked, told in the Console
         oked::webrun::Shared().Poll();   // Build Settings > Web > Run in browser: answer the browser (never waits)
         static const bool s_opHooks = (InstallAutomationOpHooks(), true);
         (void)s_opHooks;
@@ -45433,6 +45592,18 @@ int main(int argc, char** argv) {
         {
             TabPaddingScope tabPad;   // floating panel groups lay their tabs out in NewFrame()
             if (OkayUI::design::Poll(ImGui::GetTime()) || s_themeRevision != OkayUI::design::Revision()) ApplyTheme();   // another program changed the design
+            {   // Controllers (OkayInput stage 2): outside Play the device model is kept current here (Play's Feed does it then);
+                // connect / disconnect toasts; menu navigation with a controller only when switched on and never during Play.
+                if (!ed.isPlaying()) g_pads.Watch();
+                okay::DeviceRegistry::Tick();
+                std::string padToast;
+                while (okaycontrollers::NextToast(padToast)) if (!ed.isPlaying()) OkayUI::Toast(padToast.c_str(), 3);
+                static OkayUI::GamepadNavRepeat s_padNavRepeat;
+                const bool padNav = g_editorPadNav && !ed.isPlaying();
+                OkayUI::SetGamepadNavEnabled(padNav);
+                const OkayUI::GamepadNav nav = s_padNavRepeat.Step(okaycontrollers::HeldFromPads(), ImGui::GetTime());
+                if (padNav) OkayUI::SubmitGamepadNav(nav);
+            }
             ImGui::NewFrame();
         }
         // Dear ImGui's framed widgets and text rows for the whole frame (the editor's code is written for them; as the launcher does)
@@ -45563,6 +45734,7 @@ int main(int argc, char** argv) {
             }
             NavigationDevHooks(ed);   // OKAY_UI_NAV / NAVBAKE / NAVAGENT / NAVSEND / NAVDEST
             InspectAllDevHook(ed);    // OKAY_UI_INSPECTALL
+            DevEmuDevHook();          // OKAY_UI_SIM: the Simulator with a device, turned, a permission dialog
             if (std::getenv("OKAY_UI_TIMERS")) {
                 g_showTimers = true;
                 if (s_focusFrames == 40) {
@@ -45595,6 +45767,10 @@ int main(int argc, char** argv) {
                 ed.Play(); g_paused = false; ConsoleLog("Play");
                 g_playTextHandoff = true; ImGui::ClearActiveID();
             }
+            // OKAY_UI_DEMO=mobileui with OKAY_UI_PLAY: the text field takes the focus once playing (the keyboard picture).
+            if (const char* dm = std::getenv("OKAY_UI_DEMO"); dm && std::string(dm) == "mobileui" && ed.isPlaying() && s_focusFrames == 75)
+                if (GameObject* fg = ed.scene().Find("Name Field"))
+                    if (auto* in = fg->GetComponent<UIInputField>()) in->BeginEdit();
             // OKAY_UI_UIADD=Lobby: the UI editing view with that prebuilt screen added
             // (screenshots of the UI editor and its "+ Add" menu).
             if (const char* ua = std::getenv("OKAY_UI_UIADD"); ua && s_focusFrames == 32) {
@@ -45667,8 +45843,13 @@ int main(int argc, char** argv) {
                     const std::string mode = us;
                     if (mode != "open") {
                         const bool lua = mode == "lua" || mode == "luaerr";
-                        auto* scr = g->AddComponent<ScriptComponent>(lua ? "lua" : "okayscript");
-                        std::string src = extide::StarterScriptNamed(lua ? "lua" : "okayscript", "Player");
+                        const bool cs = mode == "cs" || mode == "cserr";   // =cs: a C# starter; =cserr: C# with an unsupported feature
+                        const char* lang = lua ? "lua" : cs ? "csharp" : "okayscript";
+                        auto* scr = g->AddComponent<ScriptComponent>(lang);
+                        std::string src = extide::StarterScriptNamed(lang, "Player");
+                        if (mode == "cserr")
+                            src = "using UnityEngine;\n\npublic class Player : MonoBehaviour\n{\n    Quaternion turn;\n\n"
+                                  "    void Update()\n    {\n        try { transform.Rotate(0, 1, 0); } catch { }\n    }\n}\n";
                         if (mode == "luaerr")
                             src = "local Player = { speed = 5 }\n\nfunction Player:Update(dt)\n"
                                   "    if Input.GetKeyy(\"space\") then\n        self.transform:Translate(0, self.speed * dt, 0)\n"
@@ -45744,6 +45925,50 @@ int main(int argc, char** argv) {
                         pip->transform->localRotation = Quat::Identity;   // looks down -Z, at the blue sphere
                     }
                     if (ed.scene().mainCamera == oc && mainCam) ed.scene().mainCamera = mainCam;
+                } else if (which == "mobileui") {
+                    // The UI view laid out on a phone (headless pictures of the device preview): a full-bleed background, a
+                    // Safe Area holding a top bar and a bottom row of buttons, and one button put straight on the canvas at
+                    // the top-left (under the notch: what the safe area is for). Pick the phone with okay_settings.txt's
+                    // "gamedevice2" and "gamedeviceland" lines; OKAY_UI_FOCUS=Scene brings the view to the front.
+                    GameObject* root = ed.scene().CreateGameObject("Canvas");
+                    auto* cv = root->AddComponent<Canvas>();
+                    cv->scaleMode = Canvas::ScaleMode::ConstantPhysicalSize;   // one dp per design pixel on the phone
+                    auto panel = [&](GameObject* parent, const char* name, UIAnchor a, okay::Vec2 pos, okay::Vec2 size, okay::Color c) {
+                        GameObject* g = ed.scene().CreateGameObject(name);
+                        g->transform->SetParent(parent->transform, false);
+                        auto* pn = g->AddComponent<UIPanel>();
+                        pn->anchor = a; pn->position = pos; pn->size = size; pn->color = c;
+                        return g;
+                    };
+                    panel(root, "Background", UIAnchor::StretchFull, {0, 0}, {0, 0}, okay::Color(0.10f, 0.14f, 0.22f, 1.0f));
+                    GameObject* safe = ed.scene().CreateGameObject("Safe Area");
+                    safe->AddComponent<UISafeArea>();
+                    safe->transform->SetParent(root->transform, false);
+                    GameObject* bar = panel(safe, "Top Bar", UIAnchor::StretchHorizontal, {0, 0}, {0, 56}, okay::Color(0.20f, 0.45f, 0.85f, 1.0f));
+                    for (int i = 0; i < 3; ++i) {
+                        GameObject* b = ed.scene().CreateGameObject(i == 0 ? "Play" : i == 1 ? "Shop" : "Settings");
+                        b->transform->SetParent(safe->transform, false);
+                        auto* ub = b->AddComponent<UIButton>();
+                        ub->anchor = i == 0 ? UIAnchor::BottomLeft : i == 1 ? UIAnchor::BottomCenter : UIAnchor::BottomRight;
+                        ub->position = {i == 0 ? 12.0f : i == 1 ? 0.0f : -12.0f, -8.0f};
+                        ub->size = {100, 48};
+                        ub->label = b->name;
+                        ub->fontScale = 1.5f;
+                    }
+                    {   // a text field low on the screen: with OKAY_UI_PLAY it gets the focus, the keyboard opens and it moves above it
+                        GameObject* fg = ed.scene().CreateGameObject("Name Field");
+                        fg->transform->SetParent(root->transform, false);
+                        auto* in = fg->AddComponent<UIInputField>();
+                        in->anchor = UIAnchor::TopLeft; in->position = {40, 640}; in->size = {300, 44};
+                    }
+                    GameObject* risky = ed.scene().CreateGameObject("Not In Safe Area");
+                    risky->transform->SetParent(root->transform, false);
+                    auto* rb = risky->AddComponent<UIButton>();
+                    rb->anchor = UIAnchor::TopLeft; rb->position = {0, 0}; rb->size = {90, 40}; rb->label = "Menu"; rb->fontScale = 1.5f;
+                    rb->color = okay::Color(0.85f, 0.30f, 0.25f, 1.0f);
+                    g_uiOnlyMode = true;
+                    g_uiShowSafeArea = true;
+                    ed.Select(bar);
                 } else if (which == "lod") {
                     GameObject* prop = ed.scene().CreateGameObject("LOD Near");
                     prop->transform->localPosition = {-1.2f, 1.0f, 6};
@@ -46049,6 +46274,8 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            if (const char* bp = std::getenv("OKAY_UI_BUILDPLATFORM"); bp && s_focusFrames == 45)   // dev: Build Settings on a platform (2 = Android) for a screenshot (after OKAY_UI_BUILD opened it)
+                g_buildPlatform = std::max(0, std::min(3, std::atoi(bp)));
             if (const char* bs = std::getenv("OKAY_UI_BUILDSERVER"); bs && s_focusFrames == 33) {   // dev: Server build page + export
                 g_buildPlatform = 3; g_showBuildGame = true;
                 if (*bs) {
@@ -46081,6 +46308,7 @@ int main(int argc, char** argv) {
         PollLauncherAlive();                // the launcher that started us has gone: close (the save prompt first)
         { OKAY_PROFILE("UI.UpdatePopup"); DrawUpdatePopup(ed); }
         { OKAY_PROFILE("UI.AboutPopup"); DrawAboutPopup(); }
+        { OKAY_PROFILE("UI.SystemInfo"); DrawSystemInfoWindow(ed); }
         { OKAY_PROFILE("UI.RecoveryPopup"); DrawRecoveryPopup(ed); DrawDocRecoveryPopup(ed, SignInAllowsProjects()); }
         { OKAY_PROFILE("UI.ProjectSettings"); DrawProjectSettings(ed); }
         oked::WatchEditUndo(ed);   // one undo step for every Inspector / Hierarchy field edit
@@ -46103,6 +46331,7 @@ int main(int argc, char** argv) {
         { OKAY_PROFILE("UI.DataAssetEditor"); DrawDataAssetEditor(); }
         { OKAY_PROFILE("UI.MaterialEditor"); DrawMaterialEditor(ed); }
         { OKAY_PROFILE("UI.GameView"); if (g_showGame)      DrawGameView(ed); }
+        { OKAY_PROFILE("UI.Simulator"); DrawSimulatorWindow(ed); }   // View > Simulator (draws nothing while closed)
         { OKAY_PROFILE("UI.Profiler"); if (g_showProfiler)  DrawProfiler(ed); }
         if (g_showTimers) {   // OkayUI draws the window (no Dear ImGui version; docs/ui/own_ui_toolkit.md section 30)
             if (std::getenv("OKAY_UI_TIMERS")) {
@@ -46167,7 +46396,6 @@ int main(int argc, char** argv) {
         if (std::getenv("OKAY_UI_DIAG") && g_showVisualScript && g_sceneDockId)
             ImGui::SetNextWindowDockID(g_sceneDockId, ImGuiCond_Always);
         { OKAY_PROFILE("UI.VisualScript"); DrawVisualScriptApp(ed); }   // VisualScriptAppHost.cpp: the shared Visual Script app
-        oked::ScriptLiveSyncDrawPrompt();   // "changed outside the editor": Keep Mine / Use Theirs / Compare
         { OKAY_PROFILE("UI.Modeling"); if (g_showModeling)  DrawModeling(ed); }
         { OKAY_PROFILE("UI.UVEditor"); if (g_showUVEditor)  DrawUVEditor(ed); }
         { OKAY_PROFILE("UI.FindInFiles"); DrawFindInFiles(ed); }
@@ -46188,17 +46416,21 @@ int main(int argc, char** argv) {
         { OKAY_PROFILE("UI.Scenes"); if (g_showScenes)    DrawSceneManager(ed); }
         { OKAY_PROFILE("UI.Net"); if (g_showNet) DrawNetPanel(&g_showNet); }
         DrawPanelTabsExtras();   // tab icons, overflow lists, side tabs, Ctrl+Tab, right-click tab menu
-        {   // UI Safe Area containers keep clear of the emulated phone's notch / home bar
-            auto& f = okay::UISafeInsets();
-            f = {};
-            if (const MobileDevice* d = ActiveDevice()) {
-                if (g_gameDeviceLandscape) { f.left = f.right = d->safeTop; f.bottom = d->safeBottom * (float)d->h / (float)d->w; }
-                else { f.top = d->safeTop; f.bottom = d->safeBottom; }
-            }
-        }
+        // The emulated device's screen for the next tick (DeviceEmulator.cpp): UI Safe Area containers keep clear of its
+        // notch, status bar, home bar and keyboard; scripts read its size, dpi and turn; the tilt control is the motion
+        // sensor; the network condition; the desktop's values again when the emulator is off.
+        DevEmuPublish(ed.isPlaying(), &ed.scene());
         TickTweenPreview(ed, ImGui::GetIO().DeltaTime);
 
-        DrawPlayFrame(ed);   // a green (paused: amber) frame round the World and Game views while the game runs
+        // Play-mode tint: a colored border around the whole window so it's
+        // obvious the game is running (green) or paused (amber) —.
+        if (ed.isPlaying()) {
+            ImGuiViewport* mv = ImGui::GetMainViewport();
+            ImU32 c = g_paused ? IM_COL32(220, 180, 60, 200) : IM_COL32(70, 200, 110, 200);
+            ImGui::GetForegroundDrawList()->AddRect(mv->WorkPos,
+                ImVec2(mv->WorkPos.x + mv->WorkSize.x, mv->WorkPos.y + mv->WorkSize.y),
+                c, 0.0f, 0, 3.0f);
+        }
 
         okay::filedialog::DrawBuiltin();   // the built-in file browser, when no system dialog is available
         InputProbeEndFrame();   // clicks arriving and landing nowhere: what Dear ImGui thinks, to okay_editor_perf.log
@@ -46241,19 +46473,51 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
             }
         }
+        {   // the device emulator's screenshot: the device screen cut out of the window (DeviceEmulator.cpp; Logs/Screenshots)
+            std::string devShot; int dx = 0, dy = 0, dw = 0, dh = 0;
+            if (DevEmuTakeShot(devShot, dx, dy, dw, dh)) {
+                int sw = 0, sh = 0;
+                std::vector<std::uint8_t> px;
+                int cw = 0, ch = 0;
+                std::vector<std::uint8_t> cut;
+                if (okay::pb::ReadPixels(renderer, px, sw, sh) && sw > 0 && sh > 0)
+                    cut = okay::devemu::CropRgba(px, sw, sh, dx, dy, dw, dh, cw, ch);
+                if (!cut.empty()) {
+                    okay::Image img;
+                    img.Set(cw, ch, std::move(cut));
+                    if (img.SavePNG(devShot)) ConsoleLog("Saved the device screenshot " + devShot);
+                    else ConsoleLog("Couldn't save the device screenshot " + devShot, 1);
+                } else ConsoleLog("Couldn't take the device screenshot (the screen could not be read).", 1);
+            }
+        }
+        {   // the device simulator's screen recording: the device screen cut out of the window, 15 times a second (Logs/Recordings)
+            int rx = 0, ry = 0, rw = 0, rh = 0;
+            if (DevEmuRecordDue(rx, ry, rw, rh)) {
+                int sw = 0, sh = 0, cw = 0, ch = 0;
+                std::vector<std::uint8_t> px;
+                if (okay::pb::ReadPixels(renderer, px, sw, sh) && sw > 0 && sh > 0)
+                    DevEmuRecordFrame(okay::devemu::CropRgba(px, sw, sh, rx, ry, rw, rh, cw, ch), cw, ch);
+            }
+        }
 #ifdef OKAY_ENABLE_TEST_HOOKS
         for (const std::string& shot : testHooks.TakeShots())
             if (!okay::testhooks::SavePicture(*okay::pb::For(renderer), shot)) std::fprintf(stderr, "[test-hook] could not save %s\n", shot.c_str());
 #endif
-        DrawStartSplashOverlay(okay::pb::For(renderer), ed);   // the loading screen over the first frames, then its fade (after the pictures above: they show the editor)
+        DrawStartSplashOverlay(okay::pb::For(renderer));   // the loading screen over the first frames, then its fade (after the pictures above: they show the editor)
         { OKAY_PROFILE("Present"); okay::pb::Present(renderer); }
         okay::MemoryReportTick("[memory] editor", (double)okay::platform::TicksMs() / 1000.0);   // OKAY_MEMORY_REPORT: while it runs
         okay::StartupMark("[startup] editor", "first frame drawn");                              // OKAY_STARTUP_REPORT
         if (StartSplash().finish.Done()) okay::StartupMark("[startup] editor", "interactive (loading screen gone)");
 
 
+        {   // The device simulator's low-end throttle (off by default): pad the frame as a slower phone would take longer. A rough
+            // stand-in, not the phone's real speed (DeviceEmulator.cpp, Performance).
+            const double work = (double)(okay::platform::PerfCounter() - g_frameT0) / (double)okay::platform::PerfFrequency();
+            const double pad = DevEmuThrottleSleep(work, ed.isPlaying());
+            if (pad >= 0.001) { OKAY_PROFILE("Pacing.DeviceThrottle"); okay::platform::DelayMs((uint32_t)(pad * 1000.0)); }
+        }
         {   // Frame limiter (View > Rendering, off by default) and idle throttle (on by default): sleep out the rest of the frame budget.
-            const okay::editor::perf::PacingSettings ps{g_fpsCapEditor, g_idleThrottle, g_idleFps, 0.75};
+            const okay::editor::perf::PacingSettings ps{DevEmuFpsCap(g_fpsCapEditor, ed.isPlaying()), g_idleThrottle, g_idleFps, 0.75};   // a slow emulated device caps Play lower
             if (!winSeam->HasInputFocus()) g_keysHeld = 0;   // a key released in another window sends no KeyUp here
             okay::editor::perf::IdleWake wake;
             wake.playing = ed.isPlaying();
@@ -46307,7 +46571,7 @@ int main(int argc, char** argv) {
         if (updater::pendingQuit) running = false; // auto-update relaunched
     }
     if (okay::MemoryReportWanted()) okay::EmitMemoryReport("[memory] editor at exit");   // before anything is freed
-    DocRecovery().EndSession(true);   // clean exit: the user saved or chose not to
+    TheAutosave().End(true);   // clean exit: the user saved or chose not to
     FinishFrozenTick();   // quitting while frozen at a breakpoint: let that frame end first
     SyncProjectFiles(ed, true);   // the project's settings and build settings are never lost with the window
     SaveDockLayout(true); SaveSettings();   // the panel layout and the open panels, for the next start

@@ -17,7 +17,28 @@ std::vector<MemFnType>& memfn_types() {
     return types;
 }
 
+const std::vector<FuncType>*& func_types_for_names() {
+    static const std::vector<FuncType>* types = nullptr;
+    return types;
+}
+
 std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
+    const std::vector<FuncType>* fts = func_types_for_names();
+    if (type.func_id >= 0 && type.pointers == 1 && !type.is_ref && type.memfn < 0 && fts != nullptr &&
+        static_cast<size_t>(type.func_id) < fts->size() && !(*fts)[static_cast<size_t>(type.func_id)].member) {
+        // A pointer to a function (Round 44): P6A (pointer to a function, the one x64 calling convention), the result
+        // (?A before a class returned by value, as for a function's own result), the parameters (X for none, else each
+        // and @, or Z after a ... list) and Z. From the public decoration rules. Before, the function's type was left out
+        // ("PEAH", a pointer to int), so f(int (*)(int)) and f(int (*)(int, int)) were one signature and
+        // is_invocable<F&, ...> for two lambdas that decay to function pointers was one class instance.
+        const FuncType& ft = (*fts)[static_cast<size_t>(type.func_id)];
+        std::string out = "P6A";
+        if (ft.ret.base == 3 && ft.ret.pointers == 0 && !ft.ret.is_ref) out += "?A";
+        out += cxx_type(ft.ret, structs);
+        if (ft.params.empty()) return out + (ft.vararg ? "ZZ" : "XZ");
+        for (const Type& p : ft.params) out += cxx_type(p, structs);
+        return out + (ft.vararg ? "ZZ" : "@Z");
+    }
     if (type.memfn >= 0 && type.memfn < static_cast<int>(memfn_types().size()) && !type.is_ref && type.pointers == 1) {
         // R (C::*)(P...) (Round 31): P8, the class's name and @@, E (a 64-bit this), A or B (this not const or const),
         // A (the calling convention), the result (?A before a class), the parameters (X for none, else each and @),
@@ -97,7 +118,8 @@ std::string cxx_type(const Type& type, const std::vector<StructDef>* structs) {
 // The name part of a decorated name: "f@" for a function f, and the operator code for an operator function
 // ("??H" for operator+, from the public MSVC decoration table: ?4 = ?5 >> ?6 << ?7 ! ?8 == ?9 != ?A [] ?B
 // conversion ?C -> ?D * ?E ++ ?F -- ?G - ?H + ?I & ?K / ?L % ?M < ?N <= ?O > ?P >= ?Q , ?R () ?S ~ ?T ^ ?U |
-// ?V && ?W || ?X *= ?Y += ?Z -= ?_0 /= ?_1 %= ?_2 >>= ?_3 <<= ?_4 &= ?_5 |= ?_6 ^=). The result of an operator
+// ?V && ?W || ?X *= ?Y += ?Z -= ?_0 /= ?_1 %= ?_2 >>= ?_3 <<= ?_4 &= ?_5 |= ?_6 ^=, and ?2 new ?3 delete ?_U new[]
+// ?_V delete[]). The result of an operator
 // is "?" and the code, with no '@' after it.
 std::string name_part(const std::string& name) {
     if (name.compare(0, 8, "operator") != 0 || name.size() == 8) return name + "@";
@@ -110,6 +132,11 @@ std::string name_part(const std::string& name) {
         {"&=", "?_4"}, {"|=", "?_5"}, {"^=", "?_6"}};
     const std::string rest = name.substr(8);
     if (rest.compare(0, 5, " conv") == 0) return "?B";
+    // The allocation functions (Round 42; the same public table: ?2 new, ?3 delete, ?_U new[], ?_V delete[]).
+    if (rest == " new") return "?2";
+    if (rest == " delete") return "?3";
+    if (rest == " new[]") return "?_U";
+    if (rest == " delete[]") return "?_V";
     for (const auto& entry : table)
         if (rest == entry[0]) return entry[1];
     return name + "@";

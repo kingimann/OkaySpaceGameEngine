@@ -84,6 +84,153 @@ void AntiAliasTests() {
     }
 }
 
+// Round 10 review: where the soft edges went too far.
+int Red(const Bitmap& b, int x, int y) { return (int)((PixelAt(b, x, y) >> 24) & 255u); }
+// Distance from (px, py) to the segment a..b.
+float SegDist(float px, float py, Vec2 a, Vec2 b) {
+    const float dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    float t = l2 > 0.0f ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float ex = a.x + t * dx - px, ey = a.y + t * dy - py;
+    return std::sqrt(ex * ex + ey * ey);
+}
+bool InsidePoly(float px, float py, const Vec2* p, int n) {   // even-odd crossing test
+    bool in = false;
+    for (int i = 0, j = n - 1; i < n; j = i++)
+        if ((p[i].y > py) != (p[j].y > py) && px < (p[j].x - p[i].x) * (py - p[i].y) / (p[j].y - p[i].y) + p[i].x) in = !in;
+    return in;
+}
+void ReviewEdgeTests() {
+    Sim sim(160, 120);
+    const UI::DrawList& dl = UI::GetWindowDrawList();
+    {   // a 1-px line along the grid at a whole coordinate is one full-strength row (it was two rows at half strength)
+        const Bitmap h = Render(sim, [&] { dl.AddLine({10, 10}, {50, 10}, kRed, 1.0f); });
+        int full = 0; for (int x = 0; x < 160; ++x) for (int y = 0; y < 120; ++y) if (Red(h, x, y) == 255) ++full;
+        CHECK(Partial(h) == 0 && full == 40 && Red(h, 20, 10) == 255);
+        const Bitmap v = Render(sim, [&] { dl.AddLine({30, 20}, {30, 60}, kRed, 1.0f); dl.AddLine({60, 20}, {60, 60}, kRed, 3.0f); });
+        CHECK(Partial(v) == 0 && Red(v, 30, 40) == 255 && Red(v, 59, 40) == 255 && Red(v, 61, 40) == 255);
+        const Bitmap f = Render(sim, [&] { dl.AddLine({10, 10.5f}, {50, 10.5f}, kRed, 1.0f); dl.AddLine({10, 30}, {50, 30}, kRed, 2.0f); });
+        CHECK(Partial(f) == 0 && Lit(f) == 40 + 80);                                  // the lines that were crisp stay where they were
+    }
+    {   // a filled star (one concave outline) has no lighter seams inside, only its soft rim
+        Vec2 st[10];
+        for (int k = 0; k < 10; ++k) {
+            const float a = -1.5707963f + k * 0.6283185f, r = k % 2 == 0 ? 50.0f : 20.0f;
+            st[k] = Vec2{80.3f + std::cos(a) * r, 62.7f + std::sin(a) * r};
+        }
+        const Bitmap b = Render(sim, [&] { dl.AddConcavePolyFilled(st, 10, kRed); });
+        int seams = 0, inside = 0;
+        for (int y = 0; y < 120; ++y) for (int x = 0; x < 160; ++x) {
+            const float px = x + 0.5f, py = y + 0.5f;
+            if (!InsidePoly(px, py, st, 10)) continue;
+            float d = 1e9f; for (int k = 0; k < 10; ++k) d = std::min(d, SegDist(px, py, st[k], st[(k + 1) % 10]));
+            if (d < 1.0f) continue;   // the rim's ramp
+            ++inside; if (Red(b, x, y) != 255) ++seams;
+        }
+        CHECK(inside > 1000 && seams == 0);
+        if (seams) std::fprintf(stderr, "  star: %d of %d inner pixels lighter than the fill\n", seams, inside);
+        double area = 0; for (int k = 0; k < 10; ++k) area += st[k].x * st[(k + 1) % 10].y - st[(k + 1) % 10].x * st[k].y;
+        area = std::fabs(area) * 0.5;
+        CHECK(std::fabs(Coverage(b) - area) < 0.02 * area);                           // the area is the star's
+        CHECK(Partial(b) > 100);                                                      // and its outline is soft
+        // a stand-alone triangle keeps its soft edges
+        const Bitmap t = Render(sim, [&] { dl.AddTriangleFilled({30, 20}, {30, 80}, {90, 47}, kRed); });
+        CHECK(Partial(t) > 60);
+    }
+    {   // a thick small ring, translucent: no pixel is blended twice (darker than one blend)
+        const UI::Color32 half = UI::RGBA(255, 0, 0, 128);
+        const Bitmap b = Render(sim, [&] { dl.AddCircle({40.3f, 40.6f}, 4.0f, half, 0, 3.75f); dl.AddCircle({80.0f, 40.0f}, 6.0f, half, 0, 5.6f); });
+        int maxRed = 0; for (int y = 0; y < 120; ++y) for (int x = 0; x < 160; ++x) maxRed = std::max(maxRed, Red(b, x, y));
+        CHECK(maxRed > 100 && maxRed <= 129);
+        if (maxRed > 129) std::fprintf(stderr, "  thick ring: a pixel at red %d (one blend is 128)\n", maxRed);
+    }
+    {   // an explicit segment count is kept (an octagon stays an octagon); the automatic count stays smooth
+        const float r = 30.0f, oct = 2.0f * std::sqrt(2.0f) * r * r;
+        const Bitmap o = Render(sim, [&] { dl.AddCircleFilled({80.0f, 60.0f}, r, kRed, 8); });
+        CHECK(std::fabs(Coverage(o) - oct) < 0.01 * oct);
+        if (std::fabs(Coverage(o) - oct) >= 0.01 * oct) std::fprintf(stderr, "  octagon: area %.0f, an octagon's %.0f\n", Coverage(o), oct);
+        const Bitmap c = Render(sim, [&] { dl.AddCircleFilled({80.0f, 60.0f}, r, kRed, 0); });
+        CHECK(std::fabs(Coverage(c) - 3.14159265 * r * r) < 0.01 * 3.14159265 * r * r);
+        const float rc = r - 1.0f, per = 16.0f * rc * std::sin(3.14159265f / 8.0f);   // an octagon's outline along the stroke's centre
+        const Bitmap ro = Render(sim, [&] { dl.AddCircle({80.0f, 60.0f}, r, kRed, 8, 2.0f); });
+        CHECK(std::fabs(Coverage(ro) - per * 2.0) < 0.02 * per * 2.0);
+    }
+}
+
+// More clip and texture changes in a frame than the span table holds (round 10: a browser page drew a product card's text with the
+// shapes' texture, garbled letters). Every run of sharp text has the font's own texture, so each item below is two changes. Nothing may
+// be drawn with another texture than its own: what does not fit is dropped and counted in DrawData::dropped, never drawn wrong.
+void SpanOverflowTests() {
+    Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+    for (const int items : {900, 6000}) {
+        Sim sim(640, 480);
+        sim.Frame([&] {
+            const UI::DrawList& dl = UI::GetWindowDrawList();
+            for (int i = 0; i < items; ++i) {
+                const float x = (float)(i % 20) * 30.0f, y = (float)((i / 20) % 30) * 15.0f;
+                dl.AddRectFilled({x, y}, {x + 4, y + 4}, kRed);   // the shapes' texture (its white texel)
+                dl.AddText({x + 6, y}, kGreen, "Ag");               // the font face's own texture
+            }
+        });
+        const UI::DrawData d = UI::GetDrawData();
+        const UI::DrawVertex* v = static_cast<const UI::DrawVertex*>(d.vertices);
+        int wrong = 0, glyphIdx = 0;
+        for (int c = 0; c < d.cmdCount; ++c) {
+            const bool font = UI::FallbackFontOf(d.cmds[c].texture) != nullptr;
+            for (int k = d.cmds[c].idxOffset; k < d.cmds[c].idxOffset + d.cmds[c].idxCount; ++k) {
+                const UI::DrawVertex& p = v[d.indices[k]];
+                const bool text = p.g == 255 && p.r == 0;
+                if (text && font) ++glyphIdx;
+                if (text != font) ++wrong;
+            }
+        }
+        CHECK(wrong == 0);
+        if (wrong) std::fprintf(stderr, "  %d items: %d indices drawn with another texture than their own\n", items, wrong);
+        if (items == 900) CHECK(glyphIdx == items * 2 * 6 && d.dropped == 0);   // 1,800 changes: all fit
+        else CHECK(glyphIdx > 0 && d.dropped > 0);                              // 12,000: the rest is dropped and counted
+    }
+    UI::UseLauncherLook(false);
+}
+
+// The span table runs out inside a channel split (round 10 review): the point after which geometry is dropped must follow the geometry
+// when channels move it, or a merge drops good triangles of another channel and keeps wrongly textured ones.
+void SpanOverflowChannelTests() {
+    Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+    Sim sim(640, 480);
+    const int before = 4020, blues = 50;   // 8,040 spans before the split: the table (8,060) is nearly full
+    sim.Frame([&] {
+        const UI::DrawList& dl = UI::GetWindowDrawList();
+        for (int i = 0; i < before; ++i) {
+            const float x = (float)(i % 20) * 30.0f, y = (float)((i / 20) % 30) * 15.0f;
+            dl.AddRectFilled({x, y}, {x + 4, y + 4}, kRed);
+            dl.AddText({x + 6, y}, kGreen, "Ag");
+        }
+        dl.ChannelsSplit(2);
+        dl.ChannelsSetCurrent(1);   // drawn first, laid down last: it runs out of spans
+        for (int i = 0; i < 40; ++i) { dl.AddRectFilled({10, 300}, {14, 304}, kRed); dl.AddText({20, 300}, kGreen, "Ag"); }
+        dl.ChannelsSetCurrent(0);   // one texture change, then plain rectangles: it fits
+        for (int i = 0; i < blues; ++i) { const float x = 10.0f + (float)i * 6.0f; dl.AddRectFilled({x, 400}, {x + 4, 404}, kBlue); }
+        dl.ChannelsMerge();
+    });
+    const UI::DrawData d = UI::GetDrawData();
+    const UI::DrawVertex* v = static_cast<const UI::DrawVertex*>(d.vertices);
+    int wrong = 0, blueIdx = 0;
+    for (int c = 0; c < d.cmdCount; ++c) {
+        const bool font = UI::FallbackFontOf(d.cmds[c].texture) != nullptr;
+        for (int k = d.cmds[c].idxOffset; k < d.cmds[c].idxOffset + d.cmds[c].idxCount; ++k) {
+            const UI::DrawVertex& p = v[d.indices[k]];
+            const bool text = p.g == 255 && p.r == 0;
+            if (p.b == 255 && p.r == 0 && p.g == 0) ++blueIdx;
+            if (text != font) ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+    CHECK(blueIdx == blues * 6);   // channel 0's rectangles all drawn
+    CHECK(d.dropped > 0);          // channel 1's overflow dropped and counted
+    if (wrong || blueIdx != blues * 6) std::fprintf(stderr, "  channels: %d indices with another texture, %d of %d blue indices drawn\n", wrong, blueIdx, blues * 6);
+    UI::UseLauncherLook(false);
+}
+
 void ShapeTests() {
     Sim sim(160, 120);
     const UI::DrawList& dl = UI::GetWindowDrawList();
@@ -701,6 +848,9 @@ int main() {
     ColourTests();
     ShapeTests();
     AntiAliasTests();
+    SpanOverflowTests();
+    SpanOverflowChannelTests();
+    ReviewEdgeTests();
     PathTests();
     TextAndClipTests();
     ForegroundTests();

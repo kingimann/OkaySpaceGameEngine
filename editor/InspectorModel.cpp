@@ -631,58 +631,6 @@ AdvancedOpenState& AdvancedOpen() {
     return s;
 }
 
-std::string MoreSettingsLabel(const std::string& typeName, int count) {
-    const std::string word = okay::displaynames::Word("Advanced");   // "More settings"
-    return (count > 0 ? word + " (" + std::to_string(count) + " more)" : word + " (all settings)") + "###adv_" + typeName;
-}
-
-namespace {
-/// What a freshly made part of this type holds, by property name. Made once per type in a scratch scene and kept.
-const std::map<std::string, PropertyValue>& FreshValues(const ComponentTypeInfo& info) {
-    static std::map<std::string, std::map<std::string, PropertyValue>> cache;
-    auto it = cache.find(info.name);
-    if (it != cache.end()) return it->second;
-    std::map<std::string, PropertyValue> vals;
-    if (info.add && !info.objectLevel) {
-        Scene scratch("defaults");
-        if (GameObject* g = scratch.CreateGameObject("defaults")) {
-            if (Component* c = info.add(*g)) for (const PropertyDesc& d : info.properties) vals[d.name] = d.Get(*c);
-        }
-    }
-    return cache.emplace(info.name, std::move(vals)).first->second;
-}
-}
-
-bool ValueChangedFromDefault(const ComponentTypeInfo& info, const PropertyDesc& d, const PropertyValue& now) {
-    if (info.name == "Transform" || d.IsRuntimeOnly() || d.IsDerived() || !now.IsValid()) return false;
-    PropertyValue def = d.defaultValue;
-    if (!def.IsValid()) {
-        const auto& fresh = FreshValues(info);
-        auto it = fresh.find(d.name);
-        if (it == fresh.end()) return false;
-        def = it->second;
-    }
-    return def.IsValid() && !(now == def);
-}
-
-bool SettingChanged(const ComponentTypeInfo& info, const PropertyDesc& d, const Component& c) {
-    if (!d.getter) return false;
-    return ValueChangedFromDefault(info, d, d.Get(c));
-}
-
-std::vector<const PropertyDesc*> ChangedSettings(const ComponentTypeInfo& info, const Component& c, bool playing) {
-    std::vector<const PropertyDesc*> out;
-    const FieldSplit split = SplitFields(info, playing);
-    for (const auto* list : {&split.basic, &split.advanced})
-        for (const PropertyDesc* d : *list) if (SettingChanged(info, *d, c)) out.push_back(d);
-    return out;
-}
-
-bool ChangedInMoreSettings(const ComponentTypeInfo& info, const Component& c, bool playing) {
-    for (const PropertyDesc* d : SplitFields(info, playing).advanced) if (SettingChanged(info, *d, c)) return true;
-    return false;
-}
-
 std::vector<std::string> MixedPropertyNames(const std::vector<GameObject*>& objs, const std::string& typeName, int index) {
     std::vector<std::string> out;
     auto info = PropertyRegistry::FindByName(typeName);

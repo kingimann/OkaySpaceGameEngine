@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "okay/UI/OkayUIImGuiNames.hpp"   // OkayUI, in Dear ImGui's names
@@ -36,20 +37,37 @@ struct Host {
     std::uint64_t runningMainCount = 0;          ///< this build's place on main (OKAY_MAIN_COUNT; 0 = not known): releases behind a running test build say so
     std::function<void()> channelChanged;        ///< the channel was switched: look for updates again
     /// "" when the editor and the player next to this launcher are its version; otherwise the plain sentence saying which one is not and how to
-    /// fix it (okayupdater::MismatchSentence, from the programs' own version resource).
+    /// fix it (okayupdater::MismatchSentence, from the programs' own version resource), and the tool programs missing from this install
+    /// (okayupdater::MissingToolsSentence: OkayConsole after an install made before it shipped).
     std::string programsNote;
-    std::function<void()> repair;                ///< download this version's editor and player again (the "Repair" button under programsNote)
+    std::function<void()> repair;                ///< download this version's editor, player and missing tool programs again (the "Repair" button under programsNote)
     std::function<void()> testBuildsChanged;     ///< "Get test builds" was switched on the page: save it and look for updates again (as Settings > Behavior does)
     /// An editor download finished (ok) or failed (`message` says why). Set: it tells the person (a desktop notification
     /// or the toast, launcher/DesktopNotify.hpp) instead of the plain toast.
     std::function<void(const std::string& version, bool ok, const std::string& message)> downloadDone;
     okayversions::FetchTextFn fetchText;         ///< a small text file ("" url or unreachable: false)
+    // "Verify files" (launcher/InstallVerify.cpp, launcher/VerifyFilesJob.cpp): check every installed file and repair the bad ones.
+    std::filesystem::path selfExe;               ///< the running launcher's own file (repaired through the self-update restart path)
+    bool updateBusy = false;                     ///< the launcher's own update is checking or installing: no repair meanwhile
+    std::function<void()> launcherRepaired;      ///< the running launcher's file was replaced: restart it the way an update does
+    std::function<void(const std::string& line)> log;   ///< a line for okay_update.log
+    // Read every few seconds with the installed list (not every frame). Unset: not shown.
+    std::function<std::vector<okayversions::ProjectStamp>()> projects;   ///< the launcher's projects and the version each was saved with
+    /// The release notes the launcher has seen (What's New history: version label, lines), newest first.
+    std::function<std::vector<std::pair<std::string, std::vector<std::string>>>()> releaseNotes;
+    /// Free bytes on the launcher's drive; false = not known. Unset: asked of the file system (tests set a fixed answer).
+    std::function<bool(std::uint64_t& freeBytes)> freeSpace;
 };
 
 /// `--versions <version>` (or the editor's "Open launcher"): the page is shown and that version highlighted. "" = just the page.
 void RequestPage(const std::string& version);
 /// True once after RequestPage: the caller switches to the Versions page.
 bool TakePageRequest();
+/// `--verify-files [<version>]` (the editor's Help > Verify Files): show the page and check the files of that version's install (an editor
+/// version under Versions/ when it is one of those, else the launcher's own install).
+void RequestVerify(const std::string& version);
+/// A "Verify files" check or repair is running.
+bool VerifyRunning();
 /// Once per frame (whatever page is showing): collects a finished download or version-list job and tells the person.
 void Tick(const Host& host);
 /// The page body, under the launcher's section header.
@@ -67,5 +85,9 @@ const std::vector<std::string>& InstalledVersionsCached(const std::filesystem::p
 void InvalidateInstalled();
 /// Cancels a running download and joins the threads. Call before the launcher closes.
 void Shutdown();
+/// At launcher start, before the first frame (stage 7, follow-up 14): recover version installs a crash or a power cut cut off. Nothing at all
+/// when no version folder has a journal; otherwise the recovery runs on a worker thread, Tick collects it, and until then every list skips
+/// those folders.
+void BeginStartupRecovery(const std::filesystem::path& launcherDir);
 
 }  // namespace okayversionsui

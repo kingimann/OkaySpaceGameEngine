@@ -13,6 +13,7 @@
 // that hasn't run social.sql.
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Backend/SupabaseRoutes.hpp"
+#include "okay/Platform/TextFilter.hpp"   // titles, descriptions and reviews are checked before they are sent
 #include "okay/Core/Json.hpp"
 #include <string>
 #include <filesystem>
@@ -25,6 +26,22 @@
 #include <ctime>
 
 namespace okay {
+
+/// The listing kinds (workshop_items.kind) in the Marketplace's order, with their words: one table for the launcher (which adds
+/// each kind's colour: launcher/LauncherShared.hpp kMktKinds) and the phone app (engine/src/CApi/Marketplace.cpp).
+struct WorkshopKind { const char* key; const char* label; const char* plural; const char* desc; };
+inline constexpr WorkshopKind kWorkshopKinds[] = {
+    {"game",     "Full game", "Games",     "A finished, playable game (File > Build Game)."},
+    {"template", "Template",  "Templates", "A starter project others build on."},
+    {"model",    "3D model",  "3D models", "Meshes and characters (.obj, .gltf, .fbx ...)."},
+    {"texture",  "Texture",   "Textures",  "Materials, PBR sets, skyboxes."},
+    {"sprite",   "2D art",    "2D art",    "Sprites, tilesets, UI packs."},
+    {"audio",    "Audio",     "Audio",     "Music, sound effects, voice."},
+    {"script",   "Script",    "Scripts",   "OkayScript code, behaviours, visual graphs."},
+    {"tool",     "Tool",      "Tools",     "Editor tools, plugins and utilities."},
+    {"scene",    "Scene",     "Scenes",    "A single scene or level."},
+};
+inline constexpr int kWorkshopKindN = (int)(sizeof(kWorkshopKinds) / sizeof(kWorkshopKinds[0]));
 
 struct WorkshopItem {
     long        id = 0;
@@ -41,6 +58,11 @@ struct WorkshopItem {
     bool        reviewsLocked = false;
     bool        featured = false;
     long        created = 0;
+    // Where it runs (docs/sql/workshop_platforms.sql): "windows", "android", "ios", "web"; and what the file is:
+    // "windows_exe" (an exported Windows program), "data" (a data-folder game the player runs), "scene", "template".
+    // A server without that file reads as a Windows program, so a phone never lists it.
+    std::vector<std::string> platforms{"windows"};
+    std::string packageKind = "windows_exe";
 };
 
 struct WorkshopReview {
@@ -61,6 +83,35 @@ public:
     // when the server could not be asked or refused (offline, not set up), so a caller can tell that from "nothing listed".
     std::vector<WorkshopItem> List(bool* reached = nullptr) {
         return Query("&order=featured.desc,created_at.desc", "&order=created_at.desc", reached);
+    }
+    /// Games this device can run, newest first: `platform` is "windows", "android", "ios" or "web". The server filters by
+    /// the platforms column and the list is checked again here (RunsOn), so a phone never lists a Windows program. Empty
+    /// (with *reached false) on a server without docs/sql/workshop_platforms.sql.
+    std::vector<WorkshopItem> ListFor(const std::string& platform, bool* reached = nullptr) {
+        std::vector<WorkshopItem> out;
+        if (reached) *reached = false;
+        if (!IsPlatform(platform)) return out;
+        auto r = acct_.Api(std::string("/rest/v1/workshop_items?select=id,author,author_name,title,description,kind,storage_path,downloads,"
+                                       "created_at,status,review_note,reviews_locked,featured,platforms,package_kind"
+                                       "&kind=eq.game&platforms=cs.%7B") + platform + "%7D&order=featured.desc,created_at.desc", "GET");
+        if (!r.ok) return out;
+        if (reached) *reached = true;
+        for (WorkshopItem& w : ParseItems(r.body, acct_.ServerUrl(), true))
+            if (RunsOn(w, platform)) out.push_back(std::move(w));
+        return out;
+    }
+    static bool IsPlatform(const std::string& p) { return p == "windows" || p == "android" || p == "ios" || p == "web"; }
+    /// Can `platform` run this listing? It must be a game that names the platform; anywhere but Windows it must be a
+    /// data-folder game whose file is not a Windows program (.exe).
+    static bool RunsOn(const WorkshopItem& w, const std::string& platform) {
+        if (w.kind != "game" || !IsPlatform(platform)) return false;
+        bool named = false;
+        for (const std::string& p : w.platforms) named = named || p == platform;
+        if (!named) return false;
+        if (platform == "windows") return true;
+        std::string lower = w.url;
+        for (char& c : lower) c = (char)std::tolower((unsigned char)c);
+        return w.packageKind == "data" && !(lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".exe") == 0);
     }
     /// Listings with a review status (mods see every status; RLS shows others
     /// only approved ones + their own). Empty status = all.
@@ -125,6 +176,7 @@ public:
             w.url         = Field(obj, "storage_path");
             if (!IsOwnStorageUrl(serverUrl, w.url)) w.url.clear();
             w.downloads   = std::atol(Field(obj, "downloads").c_str());
+            ReadPlatforms(obj, w);
             if (!w.title.empty()) out.push_back(w);
         }
         return out;
@@ -132,14 +184,19 @@ public:
     /// A public file in the 'workshop' bucket of our own server: "<serverUrl>/storage/v1/object/public/workshop/<path>",
     /// the only links the server's workshop_items_guard lets an author save (docs/sql/admin.sql). No "..", no
     /// backslash, no spaces, quotes or control characters, and nothing when the server is unknown.
-    static bool IsOwnStorageUrl(std::string serverUrl, const std::string& url) {
-        while (!serverUrl.empty() && serverUrl.back() == '/') serverUrl.pop_back();
-        if (serverUrl.empty() || (serverUrl.rfind("https://", 0) != 0 && serverUrl.rfind("http://", 0) != 0)) return false;
-        const std::string prefix = serverUrl + okay::backend::supabase::routes::StoragePublic("workshop", "");
-        if (url.size() <= prefix.size() || url.compare(0, prefix.size(), prefix) != 0) return false;
-        if (url.find("..") != std::string::npos || url.find('\\') != std::string::npos) return false;
-        for (unsigned char c : url) if (c <= ' ' || c == '"' || c == '\'' || c == '<' || c == '>' || c == 0x7F) return false;
-        return true;
+    /// platforms / package_kind of one row (docs/sql/workshop_platforms.sql); a row without them keeps the Windows defaults.
+    static void ReadPlatforms(const std::string& obj, WorkshopItem& w) {
+        okay::json::Value v;
+        if (!okay::json::Parse(obj, v) || !v.IsObject()) return;
+        if (const okay::json::Value* p = v.Get("platforms"); p && p->IsArray()) {
+            std::vector<std::string> list;
+            for (const auto& e : p->array) if (e.IsString() && IsPlatform(e.string)) list.push_back(e.string);
+            if (!list.empty()) w.platforms = list;
+        }
+        if (const okay::json::Value* k = v.Get("package_kind"); k && k->IsString() && !k->string.empty()) w.packageKind = k->string;
+    }
+    static bool IsOwnStorageUrl(const std::string& serverUrl, const std::string& url) {
+        return okay::backend::supabase::routes::IsServerPublicObjectUrl(serverUrl, "workshop", url);
     }
 
     // Publish a new item. The author uuid defaults to auth.uid() server-side,
@@ -147,23 +204,61 @@ public:
     bool Publish(const std::string& title, const std::string& description,
                  const std::string& kind, const std::string& url,
                  std::string* err = nullptr) {
+        return PublishWith(title, description, kind, url, {}, err);
+    }
+    /// Publish a game for these platforms (IsPlatform words). `packageKind` "windows_exe" (an exported Windows program:
+    /// Windows only) or "data" (a data-folder game; required for android, ios and web, and its file must not be an .exe).
+    /// The server checks the same (docs/sql/workshop_platforms.sql).
+    bool PublishFor(const std::string& title, const std::string& description, const std::string& url,
+                    const std::vector<std::string>& platforms, const std::string& packageKind, std::string* err = nullptr) {
+        std::string why;
+        const std::string extra = PlatformFields(platforms, packageKind, url, &why);
+        if (extra.empty()) { if (err) *err = why; return false; }
+        return PublishWith(title, description, "game", url, extra, err);
+    }
+    /// The extra JSON fields of PublishFor (",\"platforms\":[...],\"package_kind\":\"...\""), or "" with *why when the
+    /// combination cannot run (pure, for tests).
+    static std::string PlatformFields(const std::vector<std::string>& platforms, const std::string& packageKind,
+                                      const std::string& url, std::string* why) {
+        auto no = [why](const char* w) { if (why) *why = w; return std::string(); };
+        if (platforms.empty()) return no("Pick at least one platform.");
+        if (packageKind != "windows_exe" && packageKind != "data") return no("Unknown package kind.");
+        WorkshopItem probe;
+        probe.kind = "game"; probe.platforms = platforms; probe.packageKind = packageKind; probe.url = url;
+        std::string list;
+        for (const std::string& p : platforms) {
+            if (!IsPlatform(p)) return no("Unknown platform.");
+            if (!RunsOn(probe, p))
+                return no("Phones and the web run only data-folder games (no Windows program): export the game as a data folder.");
+            list += (list.empty() ? "" : ",") + JStr(p);
+        }
+        return ",\"platforms\":[" + list + "],\"package_kind\":" + JStr(packageKind);
+    }
+
+private:
+    bool PublishWith(const std::string& title, const std::string& description, const std::string& kind, const std::string& url,
+                     const std::string& extraFields, std::string* err) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to publish."; return false; }
         if (title.empty())       { if (err) *err = "A title is required.";  return false; }
+        if (!textfilter::Default().Allowed(title) || !textfilter::Default().Allowed(description)) { if (err) *err = textfilter::RefusalText(); return false; }
         std::string body = "{\"title\":" + JStr(title) +
                            ",\"description\":" + JStr(description) +
                            ",\"kind\":" + JStr(kind.empty() ? "game" : kind) +
                            ",\"storage_path\":" + JStr(url) +
-                           ",\"author_name\":" + JStr(acct_.CurrentSession().username) + "}";
+                           ",\"author_name\":" + JStr(acct_.CurrentSession().username) + extraFields + "}";
         auto r = acct_.Api("/rest/v1/workshop_items", "POST", body);
         if (!r.ok && err) *err = r.body.empty() ? "Publish failed." : r.body;
         return r.ok;
     }
+
+public:
 
     // Edit one of my own items (RLS "edit own item" blocks editing others').
     bool Update(long id, const std::string& title, const std::string& description,
                 const std::string& kind, const std::string& url, std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to edit."; return false; }
         if (id <= 0 || title.empty()) { if (err) *err = "A title is required."; return false; }
+        if (!textfilter::Default().Allowed(title) || !textfilter::Default().Allowed(description)) { if (err) *err = textfilter::RefusalText(); return false; }
         std::string body = "{\"title\":" + JStr(title) +
                            ",\"description\":" + JStr(description) +
                            ",\"kind\":" + JStr(kind.empty() ? "game" : kind) +
@@ -234,6 +329,7 @@ public:
                       std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to review."; return false; }
         if (itemId <= 0 || rating < 1 || rating > 5) { if (err) *err = "Pick 1-5 stars."; return false; }
+        if (!textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return false; }
         acct_.Api("/rest/v1/workshop_reviews?item_id=eq." + std::to_string(itemId) +
                   "&reviewer=eq." + Url(MyUid()), "DELETE");   // only mine (mods may delete any review)
         std::string payload = "{\"item_id\":" + std::to_string(itemId) +

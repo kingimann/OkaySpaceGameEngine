@@ -82,7 +82,10 @@ Result<CompileOutput> compile_c(const CompileInput& input) {
     {
         const std::pair<const char*, const char*> predefined[] = {
             {"_WIN32", "1"}, {"_WIN64", "1"}, {"_M_X64", "100"}, {"_M_AMD64", "100"}, {"_MSC_VER", "1916"},
-            {"_MSC_FULL_VER", "191627045"}, {"_MSVC_LANG", "201703L"}, {"_INTEGRAL_MAX_BITS", "64"},
+            {"_MSC_FULL_VER", "191627045"}, {"_MSVC_LANG", "201703L"},
+            // Round 42: the aligned allocation functions are there ([cpp.predefined], [support.limits.general]; Microsoft's
+            // compiler defines it in C++17 mode as well).
+            {"__cpp_aligned_new", "201606L"}, {"_INTEGRAL_MAX_BITS", "64"},
             {"__cplusplus", "201703L"}};
         for (const auto& p : predefined) {
             if (std::find(input.undefines.begin(), input.undefines.end(), p.first) != input.undefines.end()) continue;
@@ -138,6 +141,11 @@ Result<CompileOutput> compile_c(const CompileInput& input) {
         tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(end), startup.begin(), startup.end());
     }
     Parser parser{tokens, 0, {}, {}, {}, {}, {}, {}, {}, {}, nullptr, {}, {}};
+    // cxx_type reads the parser's function types for pointers to functions (Round 44) while this parser lives.
+    struct FuncTypesForNames {
+        explicit FuncTypesForNames(const std::vector<FuncType>* t) { func_types_for_names() = t; }
+        ~FuncTypesForNames() { func_types_for_names() = nullptr; }
+    } func_types_scope{&parser.func_types};
     {
         // bool is a one-byte unsigned type whose stored value is 0 or 1 ([basic.fundamental]).
         Type boolean;

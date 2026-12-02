@@ -19,6 +19,10 @@ InstallDir "$LOCALAPPDATA\OkaySpace"
 InstallDirRegKey HKCU "Software\OkaySpace" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+; The programs share most of their engine code but are 60-90 MB each: an 8 MB window (the default) cannot reach
+; the copy in the previous program, so the installer passed 100 MB (the storage limit) once OkayConsole.exe was added.
+; A 128 MB window finds it. Unpacking needs that much memory once, which any PC that runs the editor has.
+SetCompressorDictSize 128
 BrandingText "OkaySpace ${VERSION}"
 
 Var IsUpdate                 ; 1 when an existing OkaySpace install was found
@@ -121,6 +125,9 @@ Section "OkaySpace" SecMain
   ${If} ${FileExists} "$INSTDIR\Tools\OkaySpaceBrowser.exe"
     CreateShortcut "$SMPROGRAMS\OkaySpace Browser.lnk" "$INSTDIR\Tools\OkaySpaceBrowser.exe" "" "$INSTDIR\Tools\OkaySpaceBrowser.exe" 0
   ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\Tools\OkayConsole.exe"
+    CreateShortcut "$SMPROGRAMS\OkayConsole.lnk" "$INSTDIR\Tools\OkayConsole.exe" "" "$INSTDIR\Tools\OkayConsole.exe" 0
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -142,6 +149,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\OkaySpace Script Editor.lnk"
   Delete "$SMPROGRAMS\OkaySpace Visual Script.lnk"
   Delete "$SMPROGRAMS\OkaySpace Browser.lnk"
+  Delete "$SMPROGRAMS\OkayConsole.lnk"
   ; Remove what setup installed (and the launcher's own settings and official
   ; game), never the whole folder: the launcher and the editor create projects
   ; in Projects\ and Tools\Projects\ by default, and community\ / downloads\
@@ -164,6 +172,8 @@ Section "Uninstall"
   Delete "$INSTDIR\Tools\OkaySpaceBrowser.exe"
   Delete "$INSTDIR\Tools\OkaySpaceScriptEditor.exe"
   Delete "$INSTDIR\Tools\OkaySpaceVisualScript.exe"
+  Delete "$INSTDIR\Tools\OkayConsole.exe"
+  Delete "$INSTDIR\Tools\okay.exe"
   Delete "$INSTDIR\Tools\okayspace-relay.exe"
   Delete "$INSTDIR\Tools\okayui_d3d11_demo.exe"
   Delete "$INSTDIR\Tools\SDL2.dll"

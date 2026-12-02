@@ -4,7 +4,7 @@ These are new areas the owner did not ask for yet: things a complete engine and 
 The owner decides which to adopt, reorder or drop; the suggested priority is only a starting point. Verified against origin/main as of 2026-11-09 (up to #587 and #585 merged; a number after a part is the PR that added it). The loop and time passes (#581, #585) already build part of 46 (replay), 50.3 (video capture) and 58 (frame statistics); nothing in this file is In flight any more.
 Things that turned out to exist already (world streaming, crash reports, Steam and PlayFab cloud calls, a launcher template gallery, a Git menu, a Terrain scatter button) are Partial or Basic here, not Planned. Numbers 43 to 58 are proposals; sub-area IDs follow the same rules as the rest of the map.
 
-## 43. 2D tools
+## 43. 2D tools (OkayRender)
 
 ### 43.1 Tilemaps and tilesets
 - **System:** Sprites and Tilemaps
@@ -13,8 +13,8 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 43.1.1 Tilemap data - `Components/Tilemap` - grid of integer tile ids with cell and world conversion; saved in scene files as a `tilemap` record
   - 43.1.2 Tilemap collider - `Components/TilemapCollider2D` - builds static boxes from solid tiles, merging runs in a row
   - 43.1.3 Script editing - `Scripting/OkayScriptVM` - `set_tile`, `get_tile`, `tile_resize`, `tile_w`, `tile_h` on a sibling Tilemap
-  - 43.1.4 Drawing - `player/main.cpp`, `editor/main.cpp` - each non-empty cell is drawn as a coloured square chosen by id (`TileColor`); there is no tileset image
-- **Code:** `Components/Tilemap`, `Components/TilemapCollider2D`, `Scripting/OkayScriptVM`, `player/main.cpp`, `editor/main.cpp`
+  - 43.1.4 Drawing - `player/PlayerRun.cpp`, `editor/main.cpp` - each non-empty cell is drawn as a coloured square chosen by id (`TileColor`); there is no tileset image
+- **Code:** `Components/Tilemap`, `Components/TilemapCollider2D`, `Scripting/OkayScriptVM`, `player/PlayerRun.cpp`, `editor/main.cpp`
 - **API:** `Tilemap::Resize`, `SetTile`, `GetTile`, `CellToWorld`, `WorldToCell`; script `set_tile(x, y, id)`
 - **Editor:** GameObject > 2D Object > Tilemap (a 12-tile ground row), Add Component > Tilemap Collider 2D; no tile painting window or Inspector section (searched `editor/main.cpp`)
 - **Docs:** `docs/scripting/scripting.md` (tile built-ins)
@@ -91,7 +91,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** a dark cave level looks the same as a bright one; torches do nothing to sprites
 - **Ask me like:** "add 2D point lights that light sprites"
 
-## 44. Level design and blockout tools
+## 44. Level design and blockout tools (OkayGameplay)
 
 ### 44.1 Blockout and grid placement
 - **System:** Level Design Tools - Grey-box shapes on a grid, a prefab brush and measuring tools for laying out levels.
@@ -181,11 +181,11 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** need a reverb zone for a cave; need a navigation area that costs more
 - **Ask me like:** "add a reverb zone for the cave"
 
-## 45. Open-world streaming and world partition
+## 45. Open-world streaming and world partition (OkayStream)
 
 ### 45.1 Cell authoring and baking
 - **System:** World Streaming - Splits a big world into cells that load and unload as the player moves (mostly planned).
-  Home: `engine/include/okay/Components/WorldStreamer.hpp`, `engine/include/okay/Optimize/StreamingGrid.hpp`, `engine/include/okay/Texture/Stream.hpp`, `engine/include/okay/Audio/AudioStream.hpp`. Entry: `engine/include/okay/Components/WorldStreamer.hpp`. Also called: WorldStreamer, World Partition, level streaming, chunk streaming, StreamingGrid. Fix: One okay/World folder (architecture.md): WorldStreamer, StreamingGrid, Texture/Stream, Audio/AudioStream.
+  Home: `engine/include/okay/Components/WorldStreamer.hpp`, `engine/include/okay/Optimize/StreamingGrid.hpp`, `engine/include/okay/Texture/Stream.hpp`, `engine/include/okay/Audio/AudioStream.hpp`. Entry: `engine/include/okay/Components/WorldStreamer.hpp`. Also called: OkayStream, WorldStreamer, World Partition, level streaming, chunk streaming, StreamingGrid. Fix: One okay/World folder (architecture.md): WorldStreamer, StreamingGrid, Texture/Stream, Audio/AudioStream.
 - **What:** Split one big scene into streaming cells and manage them, so open worlds can be edited as one map.
 - **Parts:**
   - 45.1.1 Streamer component - `Components/WorldStreamer` - streams cells named `<prefix>_<x>_<z>.okayprefab` within a radius of the camera (on `Optimize/StreamingGrid`, through the asset streamer: no hitches, see 27.4); hysteresis between load and unload radius
@@ -266,7 +266,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** pop-in at the edge of fog; far mountains missing
 - **Ask me like:** "generate merged far-distance meshes per cell"
 
-## 46. Replay system
+## 46. Replay system (OkaySim)
 
 ### 46.1 Input recording and playback
 - **System:** Replays - Records a play session and plays it back, including killcams (planned).
@@ -331,7 +331,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** no way to share a replay
 - **Ask me like:** "define a replay file format"
 
-## 47. Mod support
+## 47. Mod support (OkayPlugins)
 
 ### 47.1 Mod loader and content overrides
 - **System:** Mods - Lets players add or replace game content from a Mods folder (planned).
@@ -341,8 +341,8 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 47.1.1 Data-driven content - `Inventory/ItemDatabase`, `Core/DataAsset` - items, recipes and loot tables are text files the game loads; `.okaydata` assets
   - 47.1.2 Asset base folder - `Core/Paths` - one asset base directory with change listeners (#571); no list of search folders
   - 47.1.3 Packed data - `Core/DataPack` - optional obfuscation of shipped data (not security)
-  - 47.1.4 Build integrity manifest - `shared/AntiCheatIntegrity.hpp` - Data/manifest.json lists every shipped file's SHA-256 when anti-cheat is on, which a mod would change
-- **Code:** `Inventory/ItemDatabase`, `Core/DataAsset`, `Core/Paths`, `Core/DataPack`, `shared/AntiCheatIntegrity.hpp`
+  - 47.1.4 Build integrity manifest - `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp` - Data/manifest.json lists every shipped file's SHA-256 when anti-cheat is on, which a mod would change
+- **Code:** `Inventory/ItemDatabase`, `Core/DataAsset`, `Core/Paths`, `Core/DataPack`, `engine/include/okay/AntiCheat/AntiCheatIntegrity.hpp`
 - **API:** `ItemDatabase::Load`, `DataAsset::Load`, `Paths::SetAssetBaseDir`
 - **Editor:** none
 - **Docs:** `docs/release/packaging.md`, `docs/online/anticheat.md`
@@ -396,7 +396,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** no place to find or install mods
 - **Ask me like:** "add a mod item kind to the Workshop"
 
-## 48. Crash reporting and telemetry
+## 48. Crash reporting and telemetry (OkayDebug)
 
 ### 48.1 Crash reports
 - **System:** Crash Reports and Telemetry
@@ -405,9 +405,9 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 48.1.1 Editor crash handlers - `shared/CrashHandler.hpp`, `shared/CrashContext.hpp`, `editor/main.cpp` - a Windows exception filter, `std::terminate` and abort hooks and a Linux/macOS signal handler write `okay_crash.txt` (version, build, last step, exception, module, OS, CPU, RAM, GPU, scene name, the last steps, the last 200 Console lines, backtrace) and append `okay_crashlog.txt`
   - 48.1.2 Crash Log tab - `editor/main.cpp` - View > Crash Log shows past reports with a copy button for support
   - 48.1.3 Launcher crash page - `shared/CrashReports.hpp`, `launcher/main.cpp` - Settings > Crash reports parses the log, names the exception (for example "Access violation") and notifies once per new crash
-  - 48.1.4 Player crash handler - `player/main.cpp` - no crash handler found in the player (`okaycrash::handler::Install` is written to be reused there)
+  - 48.1.4 Player crash handler - `player/PlayerRun.cpp` - no crash handler found in the player (`okaycrash::handler::Install` is written to be reused there)
   - 48.1.5 Sending and issues - `shared/CrashScrub.hpp`, `shared/CrashUpload.hpp`, `scripts/crash_to_issue.py`, `docs/sql/crash_reports.sql` - scrubbed upload to an insert-only table, a GitHub job (opt-in by the repository variable `CRASH_ISSUES_ENABLED`) that makes one issue per crash signature, a Report on GitHub button (17.16); consent switch on by default with a one-time notice, `OKAY_CRASH_UPLOAD=0`
-- **Code:** `editor/main.cpp`, `shared/CrashHandler.hpp`, `shared/CrashContext.hpp`, `shared/CrashReports.hpp`, `shared/CrashScrub.hpp`, `shared/CrashUpload.hpp`, `launcher/main.cpp`, `scripts/crash_to_issue.py`, `player/main.cpp`
+- **Code:** `editor/main.cpp`, `shared/CrashHandler.hpp`, `shared/CrashContext.hpp`, `shared/CrashReports.hpp`, `shared/CrashScrub.hpp`, `shared/CrashUpload.hpp`, `launcher/main.cpp`, `scripts/crash_to_issue.py`, `player/PlayerRun.cpp`
 - **API:** `OKAY_BREADCRUMB("step")`, `okaycrash::handler::Install`, `okaycrash::ParseLog`, `okaycrash::Load`, `okaycrash::ExceptionName`, `okaycrash::Signature`, `okaycrash::Scrub`, `okaycrash::upload::Run`
 - **Editor:** View > Crash Log
 - **Docs:** `docs/online/crash_reports.md`, `docs/editor/editor.md`, `docs/online/multiplayer.md`
@@ -571,7 +571,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** need to tweak a value without an update
 - **Ask me like:** "load cvars from a remote JSON file at startup"
 
-## 50. Capture and media
+## 50. Capture and media (OkayRender)
 
 ### 50.1 Screenshots
 - **System:** Screenshots and Video - Screenshots, photo mode and video recording and playback.
@@ -581,7 +581,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 50.1.1 Image saving - `Graphics/Image` - `Image::SavePNG`
   - 50.1.2 Scene view capture - `editor/main.cpp` - the Scene view options have a debug button "Save Scene view -> PNG" that writes `scene_capture.png` from the software renderer's raw pixels
   - 50.1.3 Software scene render (#572) - `Testing/Regression` - `RenderSceneToImage` renders meshes to an `Image`
-  - 50.1.4 In-game screenshot key - `player/main.cpp` - no screenshot key found in the player
+  - 50.1.4 In-game screenshot key - `player/PlayerRun.cpp` - no screenshot key found in the player
 - **Code:** `Graphics/Image`, `editor/main.cpp`, `Testing/Regression`
 - **API:** `Image::SavePNG`, `RenderSceneToImage`
 - **Editor:** Scene view options > Save Scene view -> PNG (debug)
@@ -744,7 +744,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** I cannot find what a component does
 - **Ask me like:** "add a help button to every component header"
 
-## 52. Simulation extras (cloth, soft bodies, fluids, destruction, crowds)
+## 52. Simulation extras (cloth, soft bodies, fluids, destruction, crowds) (OkayPhysics)
 
 ### 52.1 Cloth and hair
 - **System:** Physics
@@ -846,7 +846,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** a hundred NPCs make the game slow
 - **Ask me like:** "make 200 nav agents run at a steady frame rate"
 
-## 53. Day-night and weather hooks
+## 53. Day-night and weather hooks (OkayWorld)
 
 ### 53.1 Time-of-day events and gameplay
 - **System:** Sky, Weather and Time of Day
@@ -910,11 +910,11 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** have to press Play to see dusk
 - **Ask me like:** "add a time-of-day slider to the Scene view"
 
-## 54. Debug draw, gizmos, dev console and cheats
+## 54. Debug draw, gizmos, dev console and cheats (OkayDebug)
 
 ### 54.1 Debug draw API
 - **System:** Debug Drawing and Console - Lines and shapes drawn to show what the game is thinking, component gizmos, and an in-game console for typing commands and cheats.
-  Home: `engine/include/okay/Debug/`, `engine/include/okay/Core/DebugOverlay.hpp`. Entry: `engine/include/okay/Debug/Debug.hpp`. Also called: Debug Draw and Dev Console, debug draw, gizmos, dev console, cheats, DebugOverlay. Fix: Move Core/DebugOverlay.hpp into Debug/ with a forwarding header.
+  Home: `engine/include/okay/Debug/`, `engine/include/okay/Core/DebugOverlay.hpp`. Entry: `engine/include/okay/Debug/Debug.hpp`. Also called: OkayDebug, Debug Draw and Dev Console, debug draw, gizmos, dev console, cheats, DebugOverlay. Fix: Move Core/DebugOverlay.hpp into Debug/ with a forwarding header.
 - **What:** Draw lines, boxes, spheres and text in the world from code or scripts for a moment, to see what the game is thinking.
 - **Parts:**
   - 54.1.1 Physics debug records - `Physics/PhysicsDebug` - the physics step records contacts and query rays for the editor overlay when `Collect()` is on
@@ -962,7 +962,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
   - 54.3.1 Console and cvar model (merged #571) - `Core/Console`, `Core/Cvar` - command registry (`help`, `list`, `set`, `get`, `toggle`, `reset`, `history`, `echo`), cvars with ranges and change callbacks, saved persistent values, command-line `--cvar`
   - 54.3.2 Command line - `Core/CommandLine` - `--flag`, `--key=value` parsing used by the player
   - 54.3.3 In-game console window - `-` - not built: neither the editor nor the player calls `Console` or `Cvars`; the player's F1 overlay is a widget demo (Test UI)
-- **Code:** `Core/Console`, `Core/Cvar`, `Core/CommandLine`, `player/main.cpp`
+- **Code:** `Core/Console`, `Core/Cvar`, `Core/CommandLine`, `player/PlayerRun.cpp`
 - **API:** `Console::Register`, `Console::Execute`, `Cvars::Int`, `Cvars::Bool`
 - **Editor:** none
 - **Docs:** `docs/engine/core_tools.md`
@@ -981,9 +981,9 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **What:** Commands such as god mode, give item, teleport, set time, available in development builds.
 - **Parts:**
   - 54.4.1 Cvar convention - `Core/Cvar` - the docs use `cheat.god` as an example name; no cheat is implemented
-  - 54.4.2 Anti-cheat (different thing) - `Net/AntiCheat` - the "cheat" code in the engine is about detecting cheating players in multiplayer
+  - 54.4.2 Anti-cheat (different thing) - `AntiCheat/AntiCheat` - the "cheat" code in the engine is about detecting cheating players in multiplayer
   - 54.4.3 Command set - `-` - not built
-- **Code:** `Core/Cvar`, `Net/AntiCheat`
+- **Code:** `Core/Cvar`, `AntiCheat/AntiCheat`
 - **API:** `Console::Register`
 - **Editor:** none
 - **Docs:** `docs/engine/core_tools.md`, `docs/online/anticheat.md`
@@ -997,7 +997,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** testing a late level means playing from the start
 - **Ask me like:** "add god, give and teleport console commands for dev builds"
 
-## 55. Script debugging and profiling
+## 55. Script debugging and profiling (OkayScript, OkayProfiler)
 
 ### 55.1 Breakpoints and stepping for text scripts
 - **System:** OkayScript
@@ -1060,7 +1060,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** the Scripts bar is big and I do not know which script
 - **Ask me like:** "show per-script time in the Profiler"
 
-## 56. Platform targets and store packaging
+## 56. Platform targets and store packaging (OkayPackage)
 
 ### 56.1 Desktop packaging
 - **System:** Windows Build and Installer
@@ -1209,7 +1209,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Seen as:** need a browser to read the manual
 - **Ask me like:** "show docs pages inside the editor"
 
-## 58. Performance budgets and CI perf tests
+## 58. Performance budgets and CI perf tests (OkayProfiler, OkayTest)
 
 ### 58.1 Performance budgets
 - **System:** Performance Checks - Frame-time and size budgets, benchmark scenes and build-size reports.

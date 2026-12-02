@@ -1,11 +1,11 @@
-# 42. Examples, samples & sandbox
+# 42. Examples, samples & sandbox (OkayPlayer)
 
 What a new person can run to see the engine do something: the console sandbox, two console feature demos, a reference account
 server, two editor plugins, the standalone player that runs every built game, and the starter assets. Files: `sandbox/`,
 `examples/`, `player/` and `assets/`. The sandbox and the two C++ demos draw in the terminal; they are not the editor. The
 player is the real runtime, with about 2,670 lines of its own. Nobody is touching these now.
 
-## 42. Examples, samples & sandbox
+## 42. Examples, samples & sandbox (OkayPlayer)
 
 ### 42.1 Sandbox demo (solar system)
 - **System:** Examples - Example scenes, demos, starter assets and sample plugins people can open and learn from.
@@ -105,25 +105,27 @@ player is the real runtime, with about 2,670 lines of its own. Nobody is touchin
 
 ### 42.6 Standalone player runtime
 - **System:** Game Player - The program that plays a built game (`OkaySpacePlayer.exe` or `<Game>.exe`).
-  Home: `player/`. Entry: `player/main.cpp`. Also called: OkaySpacePlayer.exe, player, runtime.
+  Home: `player/`. Entry: `player/PlayerRun.hpp`. Also called: OkayPlayer, OkaySpacePlayer.exe, player, runtime, okay_player_run, in-app player.
 - **What:** `okay-player` (shipped as `OkaySpacePlayer.exe` or `<Game>.exe`): the runtime that plays a built game with only our own code (the `okay::platform` backend and its software painter; no SDL2 since 2026-11-27, no ImGui). It loads `game.okayscene` next to it, draws 2D and 3D, plays audio, reads keyboard, mouse and gamepad, and also runs headless as the dedicated server.
 - **Parts:**
-  - 42.6.1 Startup and game files - `player/main.cpp` (`main` near L1110) - finds `Data/` or the flat layout, reads `game.okayconfig` (window, scene list, fullscreen toggle on Alt+Enter and F11), picks the startup scene (command line, config, `game.okayscene`), save folder, language
-  - 42.6.2 Rendering - `player/main.cpp` (L1495-1640) - hidden window plus a branded boot splash, optional GPU renderer (Direct3D 11 on Windows, OpenGL elsewhere) with a software fallback, in-engine UI pass, Z-buffered 3D
-  - 42.6.3 Multiplayer entry points - `player/main.cpp` (L1187, L1214) - `--join LINK`, `--connect HOST:PORT`, `--password`, `--room`, `--find-match`, `--server` (dedicated), `--login`, `--logout`, `--log FILE`
-  - 42.6.4 In-game windows - `player/main.cpp` (L371, L545) - "Find a server" browser window (`net_browser_open()`), "Finding a match" banner
-  - 42.6.5 Launcher link - `player/main.cpp` (L1674-1780) - once a second writes presence and join link to the launcher through GameIpc, accepts join requests, Shift+Tab asks the launcher for the invite window
-  - 42.6.6 Anti-cheat start - `player/main.cpp` (L1405-1480, L1750) - manifest check, runtime checks and the one client report (39.4, 39.5)
-  - 42.6.7 Item and inventory drawing - `player/main.cpp` (about L110-1100) - icons, tooltips, grid inventory, crafting, chests drawn on the platform painter
-  - 42.6.8 F1 test panel and OkayUI - `player/main.cpp`, `shared/OkayScriptUIBridge.hpp`, `shared/OkayTestPanel.hpp` - F1 toggles a panel with every OkayUI widget; script `ui_*` calls draw OkayUI widgets
+  - 42.6.1 Startup and game files - `player/PlayerRun.cpp` (`RunPlayer`) - finds `Data/` or the flat layout, reads `game.okayconfig` (window, scene list, fullscreen toggle on Alt+Enter and F11), picks the startup scene (command line, config, `game.okayscene`), save folder, language; a project folder (`ProjectSettings/project.okayproj`) runs as it is, on its main scene (`okayproj::MainScene` in `shared/ProjectCreate.hpp`, shared with the okay program)
+  - 42.6.10 The player as a function - `player/PlayerRun.hpp`, library `okay_player_run` - `okay::player::Run(RunOptions)`: a game or project folder, a scene, headless (no window, renderer or sound), a frame count, a frame callback with the F3 overlay text and ms per system (`FrameStats`); `main()` (`player/main.cpp`, two lines) and Android's `okay_player_main` call `RunCommandLine`; the mobile app's in-app player calls `Run`
+  - 42.6.11 Debug views without F keys and the on-screen error list - `player/PlayerRun.hpp` - `CycleOverlay` / `SetOverlay` (F3's pages), `ToggleConsole` (the ` console, only where it is allowed), `SetErrorListOpen` (an OkayUI window of script errors with line and column, load errors and missing files, from the log through `okay::ConsoleModel`, repeats counted once), `Errors()`, `ClassifyError`
+  - 42.6.2 Rendering - `player/PlayerRun.cpp` (L1495-1640) - hidden window plus a branded boot splash, optional GPU renderer (Direct3D 11 on Windows, OpenGL elsewhere) with a software fallback, in-engine UI pass, Z-buffered 3D
+  - 42.6.3 Multiplayer entry points - `player/PlayerRun.cpp` (L1187, L1214) - `--join LINK`, `--connect HOST:PORT`, `--password`, `--room`, `--find-match`, `--server` (dedicated), `--login`, `--logout`, `--log FILE`
+  - 42.6.4 In-game windows - `player/PlayerRun.cpp` (L371, L545) - "Find a server" browser window (`net_browser_open()`), "Finding a match" banner
+  - 42.6.5 Launcher link - `player/PlayerRun.cpp` (L1674-1780) - once a second writes presence and join link to the launcher through GameIpc, accepts join requests, Shift+Tab asks the launcher for the invite window
+  - 42.6.6 Anti-cheat start - `player/PlayerRun.cpp` (L1405-1480, L1750) - manifest check, runtime checks and the one client report (39.4, 39.5)
+  - 42.6.7 Item and inventory drawing - `player/PlayerRun.cpp` (about L110-1100) - icons, tooltips, grid inventory, crafting, chests drawn on the platform painter
+  - 42.6.8 F1 test panel and OkayUI - `player/PlayerRun.cpp`, `shared/OkayScriptUIBridge.hpp`, `shared/OkayTestPanel.hpp` - F1 toggles a panel with every OkayUI widget; script `ui_*` calls draw OkayUI widgets
   - 42.6.9 Build targets - `player/CMakeLists.txt` - `okay-player` (renamed `OkaySpacePlayer` and a GUI app on Windows), links OkayUI when present; a separate Emscripten branch builds `okay-player.html` (18.2)
-- **Code:** `player/main.cpp`, `player/CMakeLists.txt`
-- **API:** `okay-player [scene.okayscene] [--join LINK | --connect HOST:PORT] | --server [options]`, `game.okayconfig`, `OKAY_ANTICHEAT`, F1, Alt+Enter, F11, Shift+Tab
+- **Code:** `player/main.cpp`, `player/PlayerRun.hpp`, `player/PlayerRun.cpp`, `player/CMakeLists.txt`
+- **API:** `okay-player [scene.okayscene] [--game-dir DIR] [--join LINK | --connect HOST:PORT] | --server [options]`, `okay::player::Run` (C++; the C interface for the app is listed in `docs/engine/automation.md` "Mobile app entry points"), `game.okayconfig`, `OKAY_ANTICHEAT`, F1, F3, Alt+Enter, F11, Shift+Tab
 - **Editor:** File > Build Settings builds the folder that contains it (18.6); Play in the editor is a different code path
 - **Docs:** `docs/release/packaging.md`, `docs/platform/web_mobile.md`, `docs/online/dedicated-server.md`
-- **Tests:** `dedicated_server` covers the `--server` argument parsing it uses; nothing else tests `main.cpp`; the CI "Build player runtime" step compiles it and the export check (18.6) runs it
+- **Tests:** `player_run` (a template project run headless from its folder for 30 frames: stats every frame, a forced script error in the list with its line, a missing scene as a load error, the callback stopping the run, the debug toggles); `dedicated_server` covers the `--server` argument parsing it uses; the CI "Build player runtime" step compiles it and the export check (18.6) runs it
 - **Status:** Works - the shipping runtime; compiled by CI on every PR and run by the export check
-- **Open:** 2,674 lines in one file, with UI drawing, matchmaking windows and server startup mixed in (19.4); behaviour differs slightly from Play in the editor (separate code paths); no automated test of its command line
+- **Open:** about 3,400 lines in `PlayerRun.cpp`, with UI drawing, matchmaking windows and server startup mixed in (19.4); behaviour differs slightly from Play in the editor (separate code paths); no automated test of its command line or of a windowed `Run`; a project run does not read the Scene Manager's list for `load_scene_index`; the error list's kinds are sorted by words in the log line; a windowed `Run` on a phone was never tried
 - **Related:** 18.2, 18.6, 16.5, 17.15, 39.4, 15.3
 - **Words:** player, okay-player, OkaySpacePlayer, runtime, standalone, game.okayconfig, --server, --join, boot splash, fullscreen toggle, F1 test panel, Find a server window
 - **Seen as:** a built game behaves differently from Play in the editor; the game window flashes black at start; fullscreen toggle doesn't work; no console output on Windows (use `--log`)

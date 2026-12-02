@@ -16,10 +16,10 @@ namespace OkayUI {
 /// gave none). OkayUI has one viewport, so there is no per-window or multi-monitor variant.
 struct Viewport {
     Vec2 pos, size;
-    Vec2 Pos, Size, WorkPos, WorkSize;   // the same values under Dear ImGui's field names (filled by GetMainViewport; the work area is the whole display)
+    Vec2 Pos, Size, WorkPos, WorkSize;   // the same values under Dear ImGui's field names (filled by GetMainViewport); the work area is the safe rect (SetSafeArea)
     Vec2 GetCenter() const { return Vec2{ pos.x + size.x * 0.5f, pos.y + size.y * 0.5f }; }
-    Vec2 GetWorkPos() const { return pos; }
-    Vec2 GetWorkSize() const { return size; }
+    Vec2 GetWorkPos() const { return WorkPos; }
+    Vec2 GetWorkSize() const { return WorkSize; }
     const Viewport* operator->() const { return this; }   // so `GetMainViewport()->GetCenter()` compiles as it does with Dear ImGui's pointer
     // What a host reads and writes on a viewport (docs/ui/own_ui_toolkit.md 6.22): the id, two handles the host keeps for itself (OkayUI never touches
     // them) and the frame's draw data (what GetDrawData() converts to). These three persist in the one main-viewport object that the pointer

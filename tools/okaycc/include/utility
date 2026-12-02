@@ -24,6 +24,10 @@ struct pair {
     pair(U &&a, W &&b) : first(std::forward<U>(a)), second(std::forward<W>(b)) {}
     template <typename U, typename W>
     pair(const pair<U, W> &o) : first(o.first), second(o.second) {}
+    // [pairs.pair] p20: from another pair's parts, moved (a pair<K, unique_ptr<T>> into a map's
+    // pair<const K, unique_ptr<T>>)
+    template <typename U, typename W>
+    pair(pair<U, W> &&o) : first(std::move(o.first)), second(std::move(o.second)) {}
     bool operator==(const pair<A, B> &o) const { return first == o.first && second == o.second; }
     bool operator!=(const pair<A, B> &o) const { return !(*this == o); }
     bool operator<(const pair<A, B> &o) const { return first < o.first || (!(o.first < first) && second < o.second); }
@@ -33,6 +37,8 @@ struct pair {
 };
 template <typename A, typename B>
 pair<A, B> make_pair(A a, B b) {
-    return pair<A, B>(a, b);
+    // (the parameters are this function's own copies: moved into the pair, so make_pair(k,
+    // std::move(p)) works for a std::unique_ptr p, [pairs.spec] p16)
+    return pair<A, B>(std::move(a), std::move(b));
 }
 }  // namespace std

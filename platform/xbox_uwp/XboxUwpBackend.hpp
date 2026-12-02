@@ -10,11 +10,13 @@
 #include "XboxClipboard.hpp"
 #include "XboxInput.hpp"
 #include "XboxKeyLayout.hpp"
-#include "XboxLifecycle.hpp"
+#include "XboxDisplay.hpp"
+#include "okay/Platform/Lifecycle.hpp"   // the shared app lifecycle (was XboxLifecycle.hpp)
 #include "XboxPadHub.hpp"
 #include "XboxPaths.hpp"
 #include "XboxTouch.hpp"
 #include "okay/Platform/Platform.hpp"
+#include "okay/Platform/SystemWindow.hpp"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -25,6 +27,11 @@
 #include <set>
 
 namespace okay::xbox {
+
+// The app lifecycle is the engine's shared one (okay/Platform/Lifecycle.hpp); these names keep the Xbox code and tests unchanged.
+using platform::AppPhase;
+using platform::Lifecycle;
+using platform::LifecyclePending;
 
 /// What the backend needs from the Windows side.
 struct UwpHost {
@@ -45,35 +52,23 @@ struct UwpHost {
 
 class UwpBackend;
 
-class UwpWindow : public platform::Window {
+/// A UWP window is sized by the system, always full screen and has no OpenGL (SystemWindow answers those calls).
+class UwpWindow : public platform::SystemWindow {
 public:
     explicit UwpWindow(UwpBackend* b) : b_(b) {}
     std::uint32_t Id() const override { return 1; }
     void* NativeHandle() const override;
     void GetSize(int& w, int& h) const override;
-    void GetPosition(int& x, int& y) const override { x = y = 0; }
     void SetTitle(const std::string& t) override;
-    void SetSize(int, int) override {}                      // a UWP window is sized by the system
-    void SetPosition(int, int) override {}
-    void SetMinimumSize(int, int) override {}
-    void Show() override {} void Hide() override {} void Raise() override {} void Minimize() override {} void Restore() override {}
-    void SetFullscreen(bool) override {}
     bool IsFocused() const override;
-    bool IsFullscreen() const override { return true; }     // an Xbox UWP app is always full screen
     bool PresentPixels(const std::uint8_t* rgba, int w, int h) override;
-    bool CreateGLContext(const platform::GLAttributes&) override { return false; }   // no OpenGL in UWP
-    void DestroyGLContext() override {}
-    bool MakeCurrent() override { return false; }
-    void SwapBuffers() override {}
-    bool SetSwapInterval(int) override { return false; }
-    void GetDrawableSize(int& w, int& h) const override { GetSize(w, h); }
 private:
     UwpBackend* b_;
 };
 
-class UwpBackend : public platform::Backend {
+class UwpBackend : public platform::SystemBackend {
 public:
-    UwpBackend(UwpHost* host, const PathRoots& roots) : host_(host), roots_(roots), t0_(std::chrono::steady_clock::now()) {}
+    UwpBackend(UwpHost* host, const PathRoots& roots) : host_(host), roots_(roots) {}
 
     // ---- pushed by the Windows glue from CoreWindow / CoreApplication handlers ----
     Lifecycle& Life() { return life_; }
@@ -142,7 +137,6 @@ public:
     std::function<void()> onResume;
 
     // ---- Backend ----
-    platform::BackendKind Kind() const override { return platform::BackendKind::Own; }
     bool Init(const platform::InitFlags&) override { inited_ = true; err_.clear(); RefreshKeyLayout(); return true; }
     /// The key layout KeyForChar / KeyLabel follow (XboxKeyLayout.hpp). Init and RefreshKeyLayout take it from the host's language tag
     /// (US when the host says nothing we know); SetKeyLayout overrides it. UNVERIFIED on a console: the real language tag is the shell's.
@@ -153,10 +147,6 @@ public:
     std::string KeyLabel(platform::Key k) const { return KeyName(layout_, (int)k); }
     void Shutdown() override { inited_ = false; }
     std::string LastError() const override { return err_; }
-    std::uint64_t TicksMs() override { return (std::uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0_).count(); }
-    std::uint64_t PerfCounter() override { return (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0_).count(); }
-    std::uint64_t PerfFrequency() override { return 1000000000ull; }
-    void DelayMs(std::uint32_t) override {}   // a UWP game loop paces itself with Present(1); a sleep would stall the dispatcher
     std::unique_ptr<platform::Window> MakeWindow(const platform::WindowDesc&) override { return std::unique_ptr<platform::Window>(new UwpWindow(this)); }
 
     bool PollEvent(platform::Event& out) override {
@@ -164,8 +154,6 @@ public:
         if (q_.empty()) return false;
         out = q_.front(); q_.pop_front(); return true;
     }
-    void* GLProcAddress(const char*) override { return nullptr; }
-    void ReleaseCurrent() override {}
     void StartTextInput() override { textInput_ = true; }
     void StopTextInput() override { if (comp_.Cancel() && textInput_) q_.push_back(Base(platform::EventType::TextEditing)); textInput_ = false; }
     void SetTextInputRect(int x, int y, int w, int h) override { imeRect_[0] = x; imeRect_[1] = y; imeRect_[2] = w; imeRect_[3] = h; }   // where the app wants the on-screen keyboard / candidates
@@ -341,11 +329,16 @@ private:
         }
         if (p.resized) { platform::Event e = Base(platform::EventType::WindowResized); e.width = life_.Size().w; e.height = life_.Size().h; q_.push_back(e); }
         if (p.resumed) { q_.push_back(Base(platform::EventType::WindowFocusGained)); if (onResume) onResume(); }
+        {   // the shared lifecycle events (AppWillSuspend, AppSuspended, AppResumed, AppLowMemory) for the game loop (okay/Platform/Lifecycle.hpp)
+            std::vector<platform::EventType> lev;
+            platform::LifecycleEvents(p, lev);
+            for (platform::EventType t : lev) q_.push_back(Base(t));
+        }
         if (p.back && !quitSent_) ++backPresses_;
         if (p.exitRequested && !quitSent_) { quitSent_ = true; q_.push_back(Base(platform::EventType::Quit)); }
     }
     friend class UwpWindow;
-    UwpHost* host_; PathRoots roots_; std::chrono::steady_clock::time_point t0_;
+    UwpHost* host_; PathRoots roots_;
     Lifecycle life_; std::deque<platform::Event> q_; std::set<int> keys_; std::vector<BackendPad*> pads_; int nextPadId_ = 1; std::unique_ptr<PadHub> hub_; std::vector<SlotProxy> proxies_;
     std::deque<std::string> log_; UwpClipboard clip_; std::string err_;
     int mx_ = 0, my_ = 0, relDx_ = 0, relDy_ = 0; std::uint32_t mouse_ = 0;

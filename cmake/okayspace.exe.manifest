@@ -9,6 +9,15 @@
       </requestedPrivileges>
     </security>
   </trustInfo>
+  <!-- Paths longer than 260 characters (MAX_PATH): this program can take them. Windows only lets it when the PC's own
+       "LongPathsEnabled" setting is on (Windows 10 1607 and later); we never change that setting. OkayInstaller's core does
+       not need it: it uses the "\\?\" form for long paths itself (installer/core LongPath.hpp). Written from Microsoft's
+       "Application manifests" and "Maximum Path Length Limitation" pages. -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
   <!-- Tells Windows which versions this program was written for (Windows 7 to 11),
        so it does not apply old-program compatibility shims. -->
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

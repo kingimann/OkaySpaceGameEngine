@@ -5,7 +5,7 @@
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Net/NetSim.hpp"
 #include "okay/Net/SessionTicket.hpp"
-#include "AntiCheatCrypto.hpp"   // shared/: ed25519 for the host identity (#269)
+#include "okay/AntiCheat/AntiCheatCrypto.hpp"   // ed25519 for the host identity (#269)
 #include "OfficialGame.hpp"      // shared/: SafeRelPath / ResolveInside for network prefab paths
 #include "okay/Components/NetworkPlayerSpawner.hpp"
 #include <cstdio>
@@ -110,8 +110,15 @@ void NetworkManager::ClientTick(float dt) {
             if (m_keyed) p.Write(kJoinVersion);
             // Live Updates: our versions, after the resume token (0 when we have none, so a server reads them in place).
             const std::string live = netlive::Line(EffectiveLiveVersions());
-            if (m_resumeToken || !live.empty()) WriteU64(p, m_resumeToken);   // rejoining: take our old state back
-            if (!live.empty()) p.Write(live);
+            // The device id (bans, docs/online/anticheat.md "Bans: account, address, device") goes last and only in a
+            // sealed join: it is encrypted under the key exchange, never sent in the clear. An older server ignores it.
+            const bool sendDevice = m_keyed && !deviceId.empty() && deviceId.size() <= 128;
+            // A plaintext join ends with what we do (kJoinCapCookieAll): the token and line go too, so it sits in place.
+            const bool sendCaps = !m_keyed;
+            if (m_resumeToken || !live.empty() || sendDevice || sendCaps) WriteU64(p, m_resumeToken);   // rejoining: take our old state back
+            if (!live.empty() || sendDevice || sendCaps) p.Write(live);
+            if (sendDevice) p.Write(deviceId);
+            if (sendCaps) p.Write(kJoinCapCookieAll);
             // Step 2 of the sealed join goes encrypted; the plaintext Join is pre-handshake.
             SendDatagram(m_serverEp, p.Data(), p.Size(), /*allowEncrypt=*/m_keyed);
             m_joinTimer = 0.5f;
@@ -316,6 +323,7 @@ void NetworkManager::ClientTick(float dt) {
             std::string channel = p.ReadString();
             std::string data    = p.ReadString();
             net::Packet ack(ReliableAck); ack.Write(seq);
+            if (m_sessionCookie) WriteU64(ack, m_sessionCookie);
             SendDatagram(m_serverEp, ack.Data(), ack.Size());
             if (m_relSeen.Accept(seq)) Deliver(0, channel, data);
         } else if (type == ReliableAck) {
@@ -431,12 +439,14 @@ void NetworkManager::ClientTick(float dt) {
             net::Packet r(ClockPong);
             WriteU64(r, nonce); r.Write(seq); WriteU64(r, ms);
             r.Write(net::ClockCheck::Answer(key, nonce, seq, ms));
+            if (m_sessionCookie) WriteU64(r, m_sessionCookie);
             SendDatagram(m_serverEp, r.Data(), r.Size());
         } else if (type == Ping) {
             // The host measures its side of the link too: answer with its stamp.
             const float stamp = p.ReadF32();
             if (!p.Ok()) continue;
             net::Packet pong(Pong); pong.Write(stamp);
+            if (m_sessionCookie) WriteU64(pong, m_sessionCookie);
             SendDatagram(m_serverEp, pong.Data(), pong.Size());
         } else if (type == Pong) {
             float stamp = p.ReadF32();

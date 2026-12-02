@@ -1,3 +1,16 @@
 // <new> for okay-cc (ISO/IEC 14882 [support.dynamic]). Our own header. Placement new
-// (new (p) T(args)) is built into the compiler, so there is nothing to declare here yet.
+// (new (p) T(args)) is built into the compiler; new (std::nothrow) T is read as new T (the compiler
+// drops the "(std::nothrow)": its allocation gives a null pointer rather than throwing).
 #pragma once
+namespace std {
+struct nothrow_t {
+    explicit nothrow_t() = default;
+};
+inline constexpr nothrow_t nothrow{};
+// std::launder ([ptr.launder], Round 43): a pointer to an object made in storage that held another object. okay-cc
+// keeps no knowledge of what a pointer points at between statements, so the pointer itself is the answer.
+template <class T>
+constexpr T *launder(T *p) noexcept {
+    return p;
+}
+}  // namespace std

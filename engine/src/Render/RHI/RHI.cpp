@@ -2,6 +2,7 @@
 // (with texture state tracking) and the device's deferred destruction. Design:
 // docs/rendering/rhi.md. Written by us; see RHI.hpp for the sources.
 #include "okay/Render/RHI/RHI.hpp"
+#include "okay/Platform/Hardware.hpp"   // hw::RendererInfo (ToHardwareInfo)
 
 #include <algorithm>
 #include <cstring>
@@ -17,8 +18,23 @@ const char* BackendName(Backend b) {
         case Backend::D3D12: return "Direct3D 12";
         case Backend::Vulkan: return "Vulkan";
         case Backend::WebGPU: return "WebGPU";
+        case Backend::Metal: return "Metal";
     }
     return "?";
+}
+
+hw::RendererInfo ToHardwareInfo(const Caps& c) {
+    hw::RendererInfo r;
+    r.backend = BackendName(c.backend);
+    r.device = c.deviceName;
+    if (r.device.rfind("OpenGL: ", 0) == 0) r.device = r.device.substr(8);   // the backend name is already in `backend`
+    r.version = c.version;
+    r.vendor = c.vendor;
+    r.maxTextureSize = c.maxTextureSize;
+    r.floatRenderTargets = c.floatRenderTargets;
+    r.depthTextures = c.depthTextures;
+    r.gpu = c.backend != Backend::Software;
+    return r;
 }
 
 bool IsDepth(Format f) { return f == Format::Depth; }

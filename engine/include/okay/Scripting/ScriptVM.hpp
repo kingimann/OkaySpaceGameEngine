@@ -127,19 +127,19 @@ public:
     std::vector<std::string> GlobalNames() const override;
 
 /// Names of the script backends in this build: "okayscript" (our own VM), "lua"
-/// (our own Lua interpreter, okay::lua) and "javascript" (our own JavaScript engine, okay::js).
+/// (our own Lua interpreter, okay::lua), "javascript" (our own JavaScript engine, okay::js) and
+/// "csharp" (our own C# interpreter on the typed pipeline, engine/src/Script; "cs" is an alias).
 std::vector<std::string> AvailableScriptLanguages();
 
 /// Create a VM for the given language, or nullptr if unsupported in this build.
 std::unique_ptr<IScriptVM> CreateScriptVM(const std::string& language);
 
-/// Old scenes and projects may still name the removed third-party Mono backend
-/// ("csharp"/"cs"). Returns a clear "no longer supported" message for those
-/// language names, or an empty string for any other name. Loading such a script
-/// fails with this message instead of failing silently.
+/// A clear "no longer supported" message for a script language that was removed, or an empty
+/// string for any other name. Since the C# interpreter of our own (2026-11-30) "csharp" and "cs"
+/// run again, so no language name is removed today; the hook stays for the next one.
 std::string RemovedScriptLanguageMessage(const std::string& language);
 
-/// The language id for a script file's extension (".lua" -> "lua", ".js" -> "javascript", ".cs" -> "cs",
+/// The language id for a script file's extension (".lua" -> "lua", ".js" -> "javascript", ".cs" -> "csharp",
 /// ".okay" and anything else -> "okayscript"; case is ignored, the dot is optional).
 /// The one place the editor and the engine pick a script language from a file name.
 const char* ScriptLanguageForExtension(const std::string& ext);

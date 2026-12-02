@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 29 headers, 152 names.
+Back to the [code index](../code_index.md). 30 headers, 155 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -144,6 +144,12 @@ Back to the [code index](../code_index.md). 29 headers, 152 names.
 - `SceneGraphStats` struct, line 34: What a scene holds, counted in one pass (Scene::Stats): enough for a debug overlay or a log line.
 - `Scene` class, line 56: Owns a graph of GameObjects and drives their lifecycle and rendering.
 - `ScriptsRun` function, line 757: True when 'go''s scene lets scripts run (see Scene::runScripts).
+
+## `engine/include/okay/Scene/SceneDeviceEvents.hpp`
+
+- `ForEachScriptedObject` function, line 14: Call 'fn(GameObject*)' for every live object of 'scene' whose scripts run (ScriptsRun), by index, so a handler may
+- `DispatchDeviceEvents` function, line 27: Call each event's handler on every running script of 'scene': OkayScript and the typed languages get
+- `DeviceEventPascalName` function, line 30: "on_application_pause" -> "OnApplicationPause".
 
 ## `engine/include/okay/Scene/SceneDiff.hpp`
 

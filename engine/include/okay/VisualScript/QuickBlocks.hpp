@@ -25,7 +25,7 @@ namespace okay::vs {
 
 /// What a field is, so the editor can draw the right widget: a number you can drag or type, text, a key to press, an
 /// object to pick, a fixed list of choices, a colour swatch, or the presets list (a field that fills the others in).
-enum class QbKind { Text, Number, Key, Object, Choice, Colour, Preset, Name, Direction, Position };   // Name: a saved value's name (typed, or picked from the names already used); Direction: three numbers right, up, forward (a push); Position: three numbers X, Y, Z (a spot, an amount). Both are saved as one text "a,b,c" ({vp0.1} reads the parts)
+enum class QbKind { Text, Number, Key, Object, Choice, Colour, Preset, Name };   // Name: a saved value's name (typed, or picked from the names already used)
 struct QbField {
     const char* name;
     const char* def;
@@ -70,6 +70,7 @@ inline const std::vector<QbRuleEntry>& QbRuleConditions() {
         {"key", "a key is held (type the key)", "N k Key {0}\nN b Branch\nW b 0 k 0\nIN b\nOUT b 0\n"},
         {"score", "the score is at least (type the score)", "N s ScoreGet\nN c Compare >=\nW c 0 s 0\nD c 1 {v0}\nN b Branch\nW b 0 c 0\nIN b\nOUT b 0\n"},
         {"chance", "by chance (type 0 to 1)", "N k Chance {0}\nN b Branch\nW b 0 k 0\nIN b\nOUT b 0\n"},
+        {"below", "this is lower than (type the height)", "N y GetY\nN c Compare <\nW c 0 y 0\nD c 1 {v0}\nN b Branch\nW b 0 c 0\nIN b\nOUT b 0\n"},
     };
     return t;
 }
@@ -96,6 +97,7 @@ inline const std::vector<QbRuleEntry>& QbRuleActions() {
         {"checkpoint", "save a checkpoint", "N a CheckpointSave\nIN a\nOUT a 0\n"},
         {"win", "win the game", "N a Win\nIN a\n"},
         {"lose", "lose the game", "N a Lose\nIN a\n"},
+        {"restart", "start the scene again", "N a RestartScene\nIN a\n"},
     };
     return t;
 }
@@ -124,7 +126,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
          "N t Translate\nW t 0 f 0\nW t 1 k 0\nD t 2 0\nX u 0 t\nIN u\n"},
         {"QbMoveToward", "Move To Spot", "Movement",
          "Walks this object toward a spot (right, up, forward), all the time.", "Walk to the spot 5 steps right.", false, false,
-         {{"Spot", "5,0,0", QbKind::Position}, {"Speed", "2", QbKind::Number}},
+         {{"Spot", "5,0,0"}, {"Speed", "2", QbKind::Number}},
          "N u OnUpdate\nE OnUpdate u\nN a GlMoveToPosition\nD a 0 {vp0.0}\nD a 1 {vp0.1}\nD a 2 {vp0.2}\nD a 3 {v1}\nX u 0 a\nIN u\n"},
         {"QbFollowObject", "Follow Object", "Movement",
          "Walks toward the object with this name, all the time.", "A ghost follows the object named Player.", false, false,
@@ -199,7 +201,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
          "N a OnUpdate\nE OnUpdate a\nN b SpawnEvery {0}\nD b 0 {v1}\nX a 0 b\nIN a\n"},
         {"QbSpawnCopyAt", "Spawn Copy At", "World",
          "Makes a copy of a saved object at a spot (right, up, forward).", "Drop a coin 2 steps up.", true, true,
-         {{"What", "Assets/coin.okayprefab"}, {"Spot", "0,0,0", QbKind::Position}},
+         {{"What", "Assets/coin.okayprefab"}, {"Spot", "0,0,0"}},
          "N a Spawn {0}\nD a 0 {vp1.0}\nD a 1 {vp1.1}\nD a 2 {vp1.2}\nIN a\nOUT a 0\n"},
         {"QbRemoveAfter", "Remove After A While", "World",
          "Takes this object away after some seconds.", "A bullet disappears after 3 seconds.", false, false,
@@ -307,11 +309,11 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
          "N u OnUpdate\nE OnUpdate u\nN a Bob\nD a 0 {v0}\nD a 1 {v1}\nX u 0 a\nIN u\n"},
         {"QbTeleportTo", "Teleport To Spot", "Movement",
          "Puts this object at a spot (right, up, forward) straight away.", "Teleport the player back to the start.", true, true,
-         {{"Spot", "0,0,0", QbKind::Position}},
+         {{"Spot", "0,0,0"}},
          "N a Teleport self\nD a 0 {vp0.0}\nD a 1 {vp0.1}\nD a 2 {vp0.2}\nIN a\nOUT a 0\n"},
         {"QbLaunch", "Launch This Object", "Movement",
          "Gives this object a sudden push (right, up, forward).", "A spring flings the player up.", true, true,
-         {{"Push", "0,8,0", QbKind::Direction}},
+         {{"Push", "0,8,0"}},
          "N a AddImpulse\nD a 0 {vp0.0}\nD a 1 {vp0.1}\nD a 2 {vp0.2}\nIN a\nOUT a 0\n"},
         {"QbCountdownThenDo", "Count Down Then Do", "Flow",
          "Counts down, then does the next thing.", "Count down 3 seconds, then start the race.", true, true,
@@ -408,7 +410,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
          {{"Set health to 100", {"health", "100"}}, {"Set lives to 3", {"lives", "3"}}, {"Set score to 0", {"score", "0"}}, {"Set time to 60", {"time", "60"}}}},
         {"QbMoveTurnResize", "Move Turn Or Resize", "Movement",
          "Moves, turns or resizes this object by an amount (right, up, forward). For Turn, the first number is the degrees.", "Move up 2, or turn 90 degrees.", true, true,
-         {{"Do", "Translate", QbKind::Choice, "move~Translate|turn~Rotate|resize~SetScale"}, {"Amount", "0,1,0", QbKind::Position}},
+         {{"Do", "Translate", QbKind::Choice, "move~Translate|turn~Rotate|resize~SetScale"}, {"Amount", "0,1,0"}},
          "N a {0}\nD a 0 {vp1.0}\n!Rotate D a 1 {vp1.1}\n!Rotate D a 2 {vp1.2}\nIN a\nOUT a 0\n"},
         {"QbShowHide", "Show Or Hide This", "World",
          "Shows or hides this object.", "Hide the coin after it is picked up.", true, true,
@@ -656,50 +658,6 @@ inline bool QbApplyPreset(const QuickBlock& b, const std::string& name, std::vec
     return false;
 }
 
-// ---- Vector fields: "0,8,0" saved as one text, shown as three labelled numbers -------------------------------------------------
-/// The three parts of a vector field's text ("0, 8, 0" -> "0", "8", "0"); missing parts are "0". More than three, or an empty text, gives none.
-inline std::vector<std::string> QbVectorParts(const std::string& text) {
-    std::vector<std::string> out;
-    std::size_t at = 0;
-    while (true) {
-        const std::size_t c = text.find(',', at);
-        out.push_back(qb_detail::Trim(text.substr(at, c == std::string::npos ? std::string::npos : c - at)));
-        if (c == std::string::npos) break;
-        at = c + 1;
-    }
-    if (out.size() > 3 || (out.size() == 1 && out[0].empty())) return {};
-    while (out.size() < 3) out.push_back("0");
-    return out;
-}
-/// The text a vector field saves: its three parts joined with commas, no spaces (the form the graph file already has).
-inline std::string QbVectorJoin(const std::string& a, const std::string& b, const std::string& c) { return a + "," + b + "," + c; }
-inline bool QbIsVectorKind(QbKind k) { return k == QbKind::Direction || k == QbKind::Position; }
-/// The names of the three boxes: Right, Up, Forward for a direction; X, Y, Z for a spot.
-inline const char* QbVectorLabel(QbKind k, int axis) {
-    static const char* dir[3] = {"Right", "Up", "Forward"};
-    static const char* pos[3] = {"X", "Y", "Z"};
-    return (k == QbKind::Direction ? dir : pos)[axis < 0 ? 0 : axis > 2 ? 2 : axis];
-}
-/// What a box's tooltip says: the name and the axis letter ("Right (X)").
-inline std::string QbVectorTip(QbKind k, int axis) {
-    static const char* letter[3] = {"X", "Y", "Z"};
-    const int a = axis < 0 ? 0 : axis > 2 ? 2 : axis;
-    return k == QbKind::Direction ? std::string(QbVectorLabel(k, a)) + " (" + letter[a] + ")" : std::string(letter[a]);
-}
-/// The line a block shows for a vector field: "Push: Right 0, Up 8, Forward 0". With `maxLen` > 0 a long one shortens
-/// ("Push: R 0, U 8, F 0", then "Push: 0, 8, 0").
-inline std::string QbVectorSummary(const std::string& name, QbKind k, const std::string& value, std::size_t maxLen = 0) {
-    const std::vector<std::string> p = QbVectorParts(value);
-    if (p.empty()) return name + ": " + value;
-    std::string full = name + ":";
-    for (int i = 0; i < 3; ++i) full += std::string(i ? ", " : " ") + QbVectorLabel(k, i) + " " + p[(std::size_t)i];
-    if (maxLen == 0 || full.size() <= maxLen) return full;
-    std::string shortForm = name + ":";
-    for (int i = 0; i < 3; ++i) shortForm += std::string(i ? ", " : " ") + QbVectorLabel(k, i)[0] + " " + p[(std::size_t)i];
-    if (shortForm.size() <= maxLen) return shortForm;
-    return name + ": " + p[0] + ", " + p[1] + ", " + p[2];
-}
-
 /// True when `value` is acceptable for the kind of field (the editor refuses to store anything else).
 inline bool QbValidate(QbKind kind, const std::string& value, const char* choices = "") {
     switch (kind) {
@@ -721,11 +679,6 @@ inline bool QbValidate(QbKind kind, const std::string& value, const char* choice
         case QbKind::Name: {
             const std::string bare = (!value.empty() && value[0] == '*') ? value.substr(1) : value;   // a leading * means "everyone can see this"
             return !qb_detail::Trim(bare).empty() && bare.find_first_of("\"# \t*") == std::string::npos;
-        }
-        case QbKind::Direction: case QbKind::Position: {   // up to three numbers, "a,b,c"
-            const auto parts = QbVectorParts(value);
-            for (const std::string& p : parts) if (!QbValidate(QbKind::Number, p)) return false;
-            return !parts.empty();
         }
         case QbKind::Preset: case QbKind::Object: case QbKind::Text: return true;
     }

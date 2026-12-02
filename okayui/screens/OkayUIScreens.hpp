@@ -9,7 +9,6 @@
 // reserve the rectangle in its own layout and call BeginFrame / EndFrame around the frame.
 #include "okay/UI/OkayUI.hpp"
 #include "okay/Debug/ConsoleModel.hpp"
-#include "ReleaseNotes.hpp"   // shared/: the notes parser and the fold state
 
 #include <cstdint>
 #include <functional>
@@ -31,9 +30,7 @@ enum class UpdateState {
 
 struct Release {
     std::string version;                 // "v2.859.0"
-    std::vector<std::string> notes;      // one bullet each (a line may also be a section word or carry a "- ": okay::relnotes::Parse reads them)
-    std::string date;                    // "2026-11-24", empty when not known
-    bool isNew = false;                  // the person has not opened this release yet: shows a "New" badge
+    std::vector<std::string> notes;      // one bullet each
 };
 
 struct WhatsNewModel {
@@ -55,12 +52,6 @@ struct WhatsNewModel {
     std::vector<std::string> testNotes;  // the newest test build's notes (dev/NOTES-DEV.txt)
 };
 
-/// What the page remembers between frames; the host keeps one for the page's lifetime.
-struct WhatsNewState {
-    char search[96] = "";                // the search box
-    okay::relnotes::FoldState fold;      // which releases are open
-};
-
 /// What the person did this frame, and where the controls are (screen pixels, for the host and for tests).
 struct WhatsNewResult {
     bool checkForUpdates = false;        // "Check for updates" pressed
@@ -74,18 +65,24 @@ struct WhatsNewResult {
     bool checkAgain = false;             // "Check again" (the test builds' list could not be read)
     OkayUI::Rect sectionButtons[2];      // where the two section buttons are
     std::string statusLine;              // the update status line as drawn (for the host's tests)
-    OkayUI::Rect searchField;            // zero when the page has nothing to search
-    std::vector<std::string> openedVersions;   // releases whose notes were showing this frame (the host marks them as seen)
-    int releasesListed = 0;              // releases shown after the search (the newest card and the folded headers)
-    int bulletsShown = 0;                // note bullets drawn this frame (all of them unless a search narrows the page)
+    int headingsDrawn = 0;               // notes lines drawn as group headings (NotesHeading), for tests
 };
+
+/// A notes line that is a group heading ("New:", "Improved:", "Fixed:"; scripts/fast_release.py grouped_lines writes them, the
+/// launcher keeps them as plain lines): the heading without its ':', or "" for an ordinary note, which is drawn as a bullet.
+/// A heading is a short line (at most kNotesHeadingMax bytes before the ':') that ends in ':'.
+inline constexpr std::size_t kNotesHeadingMax = 24;
+inline std::string NotesHeading(const std::string& line) {
+    if (line.size() < 2 || line.size() > kNotesHeadingMax + 1 || line.back() != ':') return {};
+    return line.substr(0, line.size() - 1);
+}
 
 /// The page's title line, shown above the content. Kept as text so the host and the tests agree on it.
 inline const char* WhatsNewTitle() { return "What's New"; }
 inline const char* WhatsNewSubtitle() { return "Release notes for OkaySpace, newest first."; }
 
 /// Draw the page inside (x, y, w, h). Call between OkayUI::BeginFrame and EndFrame.
-WhatsNewResult DrawWhatsNew(const WhatsNewModel& model, WhatsNewState& state, float x, float y, float w, float h);
+WhatsNewResult DrawWhatsNew(const WhatsNewModel& model, float x, float y, float w, float h);
 
 // ---- Console (the editor's panel of that name) ---------------------------------------------------------------------------
 

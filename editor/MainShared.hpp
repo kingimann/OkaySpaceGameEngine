@@ -62,9 +62,9 @@ void AddAnimationsFromFilesUI(okay::editor::EditorState& ed, okay::GameObject* m
 
 // Scene-view snapping (Snap toggle, or Ctrl held) and gizmo axes; the spline point
 // gizmo follows them like the move gizmo does.
-extern bool  g_snap;
-extern float g_snapSize;
-extern bool  g_gizmoLocal;
+extern bool&  g_snap;        // references into oked::toolbar::Current() (ToolbarModel.hpp)
+extern float& g_snapSize;
+extern bool&  g_gizmoLocal;
 // An image file (or "proc:" texture) as a cached painter texture, null when it can't load.
 okay::ui2d::Tex GetThumb(const std::string& path);
 
@@ -98,6 +98,9 @@ void OpenExternal(const std::string& path);   // in a text editor of the system 
 // The open project's settings (main.cpp; the struct is in ProjectState.hpp).
 struct ProjectSettings;
 extern ProjectSettings g_project;
+// The game's name now (main.cpp): Build Settings' product name when set, else the open project's folder name, else "".
+// Read it when it is needed (a project opened later changes it).
+std::string CurrentGameName();
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

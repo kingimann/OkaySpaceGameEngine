@@ -31,7 +31,7 @@ static int runCapture(const std::string& bin, const std::string& outPath) {
 static std::vector<std::vector<unsigned char>> loadLibc() {
     const char* files[] = {"lib/write.c", "lib/exit.c", "lib/mem.c", "lib/str.c", "lib/printf.c", "lib/extra.c",
                            "lib/alloc.c", "lib/eh.c", "lib/m.c", "lib/stdio.c", "lib/time.c", "lib/signal.c",
-                           "lib/net.c"};
+                           "lib/net.c", "lib/sys.c"};
     std::vector<std::string> inc = {"include"};
     std::vector<std::vector<unsigned char>> objs;
     for (const char* path : files) {
@@ -164,11 +164,19 @@ static void linkTwo() {
 // both objects (a weak symbol).
 // Round 17 adds engine/src/UI/FocusGraph.cpp (std::vector, <algorithm>, lambdas, enum class,
 // default member initializers, default arguments, range-for, auto), with our own headers.
+// Round 40: the driver may be one of the engine's own unit tests (tests/test_*.cpp, which print
+// their checks), with the engine files it needs (the closure tools/okaycc/enginetests.py found).
+static void engineDiffFiles(const std::vector<const char*>& files);
 static void engineDiff(const char* driver, const char* engineFile, const char* engineFile2 = nullptr) {
     std::vector<const char*> files = {driver};
     if (engineFile) files.push_back(engineFile);  // (none: the driver tests a header-only part)
     if (engineFile2) files.push_back(engineFile2);
-    std::vector<std::string> inc = {"../../engine/include", "include"};
+    engineDiffFiles(files);
+}
+static void engineDiffFiles(const std::vector<const char*>& files) {
+    const char* driver = files[0];
+    const char* engineFile = files.size() > 1 ? files[1] : nullptr;
+    std::vector<std::string> inc = {"../../engine/include", "../../okayinput/include", "../../okayscript/include", "include"};
     std::vector<std::vector<unsigned char>> objs;
     for (const char* path : files) {
         okaycc::Diagnostics d;
@@ -201,7 +209,7 @@ static void engineDiff(const char* driver, const char* engineFile, const char* e
         out.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
     }
     chmod((folder + "/ours").c_str(), 0755);
-    std::string gccCmd = "g++ -std=c++17 -O0 -w -I ../../engine/include -o " + folder + "/gccb";
+    std::string gccCmd = "g++ -std=c++17 -O0 -w -I ../../engine/include -I ../../okayinput/include -I ../../okayscript/include -o " + folder + "/gccb";
     for (const char* f : files) gccCmd += std::string(" ") + f;
     gccCmd += " -lm >" + folder + "/gcc.txt 2>&1";
     if (std::system(gccCmd.c_str()) != 0) {
@@ -210,8 +218,9 @@ static void engineDiff(const char* driver, const char* engineFile, const char* e
         ++okaycc_test::gFail;
         return;
     }
-    int e1 = runCapture(folder + "/ours", folder + "/o1");
-    int e2 = runCapture(folder + "/gccb", folder + "/o2");
+    // (in the temporary folder: an engine test may write files where it runs)
+    int e1 = runCapture("cd " + folder + " && ./ours", folder + "/o1");
+    int e2 = runCapture("cd " + folder + " && ./gccb", folder + "/o2");
     std::string s1 = readFile(folder + "/o1");
     std::string s2 = readFile(folder + "/o2");
     std::system(("rm -rf " + folder).c_str());
@@ -253,6 +262,37 @@ static void expectStaticAssert() {
         return;
     }
     ++gOk;
+}
+
+// Round 42: programs that must be refused (tests/progs_cpp_err). The first line of each is
+// "// expect: <text>": okay-cc must fail with that text in its message, and g++ must refuse it too.
+static void expectErrors() {
+    DIR* dir = opendir("tests/progs_cpp_err");
+    if (!dir) return;
+    while (dirent* ent = readdir(dir)) {
+        std::string name = ent->d_name;
+        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".cpp") != 0) continue;
+        std::string path = "tests/progs_cpp_err/" + name;
+        std::string src = readFile(path);
+        const std::string tag = "// expect: ";
+        std::string want = src.compare(0, tag.size(), tag) == 0 ? src.substr(tag.size(), src.find('\n') - tag.size()) : "";
+        okaycc::Diagnostics d;
+        okaycc::compileToObject(src, d, path, {"include"});
+        if (want.empty() || d.ok() || d.format().find(want) == std::string::npos) {
+            std::fprintf(stderr, "FAIL %s should be refused with '%s', gave: %s\n", name.c_str(), want.c_str(),
+                         d.format().c_str());
+            ++okaycc_test::gFail;
+            continue;
+        }
+        std::string gcc = "g++ -std=c++17 -fsyntax-only " + path + " >/dev/null 2>&1";
+        if (std::system(gcc.c_str()) == 0) {
+            std::fprintf(stderr, "FAIL %s: g++ accepts it\n", name.c_str());
+            ++okaycc_test::gFail;
+            continue;
+        }
+        ++gOk;
+    }
+    closedir(dir);
 }
 
 // Round 27: a chain of operators is checked in time that grows with its length, not twice over per
@@ -304,6 +344,7 @@ int main() {
         linkTwo();
         expectNewArrayError();
         expectStaticAssert();
+        expectErrors();
         compileTime();
         engineDiff("tests/progs_cpp_engine/font_main.cpp", "../../engine/src/Graphics/Font.cpp");
         engineDiff("tests/progs_cpp_engine/focus_main.cpp", "../../engine/src/UI/FocusGraph.cpp");
@@ -317,7 +358,7 @@ int main() {
         engineDiff("tests/progs_cpp_engine/dyntree_main.cpp", "../../engine/src/Physics/Core/DynamicTree.cpp");
         engineDiff("tests/progs_cpp_engine/spatialfx_main.cpp", "../../engine/src/Audio/SpatialFx.cpp");
         // Round 20: GestureRecognizer.cpp (if-condition declarations, remove_if and erase of a range).
-        engineDiff("tests/progs_cpp_engine/gesture_main.cpp", "../../engine/src/Input/GestureRecognizer.cpp");
+        engineDiff("tests/progs_cpp_engine/gesture_main.cpp", "../../okayinput/src/GestureRecognizer.cpp");
         engineDiff("tests/progs_cpp_engine/bc_main.cpp", "../../engine/src/Texture/Bc.cpp");
         // Round 21:
         engineDiff("tests/progs_cpp_engine/wav_main.cpp", "../../engine/src/Audio/WavDecoder.cpp");
@@ -333,6 +374,26 @@ int main() {
         // another file (arrays of it call them through the helpers made at the end of the class).
         engineDiff("tests/progs_cpp_engine/easing_main.cpp", nullptr);
         engineDiff("tests/progs_cpp_multi/later25_main.cpp", "tests/progs_cpp_multi/later25_def.cpp");
+        // Round 40: static locals of functions in two files, one in an inline function of a header.
+        engineDiff("tests/progs_cpp_multi/statics40_main.cpp", "tests/progs_cpp_multi/statics40_b.cpp");
+        // Round 41: namespace-scope constants of a header two files include (internal linkage).
+        engineDiff("tests/progs_cpp_multi/link41_main.cpp", "tests/progs_cpp_multi/link41_b.cpp");
+        // Round 41: a class of one name in the unnamed namespace of each of two files (internal linkage).
+        engineDiff("tests/progs_cpp_multi/anon41_main.cpp", "tests/progs_cpp_multi/anon41_b.cpp");
+        // Round 42: inline static data members of class type and a thread_local shared by two files.
+        engineDiff("tests/progs_cpp_multi/inl42_main.cpp", "tests/progs_cpp_multi/inl42_b.cpp");
+        // Round 40: four of the engine's own unit tests, with the engine files each needs (the closure
+        // tools/okaycc/enginetests.py found); test_browser_css guards the conditional-lvalue fix.
+        engineDiffFiles({"../../tests/test_base64.cpp"});
+        engineDiffFiles({"../../tests/test_brotli.cpp", "../../engine/src/Core/Brotli.cpp"});
+        engineDiffFiles({"../../tests/test_backup.cpp", "../../engine/src/Core/SaveFile.cpp", "../../engine/src/Core/Backup.cpp"});
+        engineDiffFiles({"../../tests/test_browser_css.cpp", "../../engine/src/Browser/Html.cpp",
+                         "../../engine/src/Browser/Encoding.cpp", "../../engine/src/Browser/Layout.cpp",
+                         "../../engine/src/Browser/Css.cpp"});
+        // Round 41: two that crashed with round 40 (a pair<std::string, Value> member built by
+        // assignment inside json::Value; a switch condition's temporary in AccountService).
+        engineDiffFiles({"../../tests/test_chat_json.cpp"});
+        engineDiffFiles({"../../tests/test_blocks_privacy.cpp"});
     }
     if (files == 0) {
         std::fprintf(stderr, "FAIL no programs\n");

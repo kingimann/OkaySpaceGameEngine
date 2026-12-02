@@ -5,7 +5,6 @@
 #include "VisualScriptApp.hpp"
 #include "VisualScriptModel.hpp"
 #include "VisualScriptCustomNodes.hpp"   // Edit node, Make a custom version (feature map 24.3)
-#include "ScriptLiveSync.hpp"   // NoticePoller: the editor renamed or deleted a file this program has open
 #include "OkayUIAppKit.hpp"         // the colours, the dialog box, the tab strip
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
@@ -135,24 +134,6 @@ struct VisualScriptApp::Impl {
     bool nodeMoved = false;                       // the block being dragged has moved (let go: it may go onto a wire)
     const okay::vs::NodeGraph* live = nullptr;    // the running copy of the shown graph (this frame), and the object it runs on
     std::string liveName;
-    // ---- reusable blocks (editor/VsCollapse.hpp): the project's block files, "My Blocks" in the Add Block list, Make Reusable Block ----
-    std::vector<vsed::VsBlockDef> blocks;         // the project's blocks, read from its Blocks folder
-    std::string blocksFolder;                     // the folder they were read from
-    double blocksAt = -1.0;
-    int blocksRev = 0;                            // goes up when the list changed (the Add Block list is made again)
-    bool blockBox = false, blockFocus = false;    // Make Reusable Block: asking for the name
-    char blockBuf[64] = "";
-    std::string blockFolder() const;              // where this project's blocks live ("" when there is no project)
-    void refreshBlocks(bool force);
-    bool makeBlockFromSelection(const std::string& name);
-    bool openBlockOf(int node);                   // double-click a block: its definition opens in a tab
-    void syncBlocksAfterSave(const std::string& path);   // a block's file was saved: every graph of the project that uses it follows
-    void drawBlockBox(float X, float Y, float W, float H);
-    okay::vstrace::Tracker tracker;               // the editor's live-run trace (the program): run counts, value snapshots
-    okay::vstrace::Pulses pulses;                 // the wires that carried flow lately: a spot travels along each and its glow fades
-    std::set<int> tracePending;                   // blocks that ran since the canvas last looked
-    double tracePolledAt = -1.0;
-    void pollTraceLink();
     std::string keyWait;                          // the key field waiting for the next key press ("" none)
     char declName[64] = "", newStruct[64] = "", newField[64] = "";   // the saved values panel
     int declScope = 0;
@@ -208,7 +189,7 @@ struct VisualScriptApp::Impl {
     void requestClose(int index);
     void answerPrompt(int answer);
     void requestQuit();
-    bool modalOpen() const { return openBox || saveAsBox || promptOpen || renameBox || recipeBox || templateBox || blockBox; }
+    bool modalOpen() const { return openBox || saveAsBox || promptOpen || renameBox || recipeBox || templateBox; }
     void note(const std::string& line, int level = 0);
     void saveSettings();
     void frame(float X, float Y, float W, float H);
@@ -238,8 +219,6 @@ struct VisualScriptApp::Impl {
     void followCustomNodes(bool rescan);   // the project's custom-node scripts: found, and reloaded when saved
     std::string lastScriptOpened;          // "path:line" of the last Edit node / Make a custom version
     double customScanAt = -1.0;
-    okay::livesync::NoticePoller liveNotices;
-    void followLiveNotices();              // the editor renamed, moved or deleted a graph that a tab has open: the tab follows, or stops saving to the dead path
     void openPalette(float sx, float sy, float wx, float wy);
     void buildPalette();
     bool pickPalette(std::size_t index);

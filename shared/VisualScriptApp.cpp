@@ -144,7 +144,6 @@ bool VisualScriptApp::Impl::saveTab(int index) {
     settings.NoteFile(s.g.path);
     saveSettings();
     note("Saved " + FileName(s.g.path));
-    if (fs::u8path(s.g.path).extension().u8string() == okay::editor::vsed::kBlockExt) syncBlocksAfterSave(s.g.path);   // editing a block updates every use
     if (cfg.saved) cfg.saved(s.g.path);
     return true;
 }
@@ -366,10 +365,6 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 }
                 std::string why;
                 cmd("Collapse to Function", "vs.collapseToFunction", nullptr, vsed::VsCanCollapse(s.g, s.sel, &why));
-                if (UI::MenuItem("Make Reusable Block...", nullptr, false, vsed::VsCanMakeBlock(s.g, s.sel, &why))) {
-                    std::snprintf(blockBuf, sizeof blockBuf, "%s", vsed::VsUniqueFunctionName(s.g, "MyBlock").c_str());
-                    blockBox = true; blockFocus = true;
-                }
                 UI::MenuSeparator();
                 cmd("Toggle Bookmark", "vs.toggleBookmark", "Ctrl+B", any);
                 cmd("Next Bookmark", "vs.nextBookmark", "F2");
@@ -539,7 +534,7 @@ void VisualScriptApp::Impl::drawSidePane(float X, float Y, float W, float H, boo
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + th), kPanel);
         dl->AddLine(UI::Vec2(X, Y), UI::Vec2(X, Y + th), kLine);
-        dl->AddLine(UI::Vec2(X, Y + th - 1), UI::Vec2(X + W, Y + th - 1), kLine);
+        dl->AddLine(UI::Vec2(X, Y + th - 2), UI::Vec2(X + W, Y + th - 2), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         const char* names[] = {"Details", "Blocks"};
         const UI::Vec2 m = UI::GetMousePos();
         float x = X + 8;
@@ -815,97 +810,6 @@ void VisualScriptApp::Impl::drawPrompt(float X, float Y, float W, float H) {
     UI::End();
 }
 
-// ---- reusable blocks ------------------------------------------------------------------------------------------------------------
-
-std::string VisualScriptApp::Impl::blockFolder() const { return vsed::VsBlockFolder(project()); }
-
-// The project's blocks, read from its Blocks folder (again when the project changes, after one is made or saved, and every few seconds
-// for a file that arrived another way).
-void VisualScriptApp::Impl::refreshBlocks(bool force) {
-    const std::string f = blockFolder();
-    const double now = UI::GetTime();
-    if (!force && f == blocksFolder && blocksAt >= 0 && now - blocksAt < 3.0) return;
-    blocksAt = now;
-    std::vector<vsed::VsBlockDef> fresh = vsed::VsLoadBlocks(f);
-    bool same = f == blocksFolder && fresh.size() == blocks.size();
-    for (std::size_t i = 0; same && i < fresh.size(); ++i) same = fresh[i].name == blocks[i].name && fresh[i].text == blocks[i].text;
-    blocksFolder = f;
-    if (same) return;
-    blocks = std::move(fresh);
-    ++blocksRev;
-}
-
-bool VisualScriptApp::Impl::makeBlockFromSelection(const std::string& name) {
-    vsed::VsEditState& s = st();
-    const vsed::VsMakeBlockResult r = vsed::VsMakeReusableBlock(s.g, s.sel, name, blockFolder());
-    if (!r.ok) { note("Can't make a block: " + r.why, 1); return false; }
-    s.sel = {r.callNode}; s.selected = r.callNode; s.focusNode = r.callNode;
-    refreshBlocks(true);
-    note("Made the block " + r.name + " (" + std::to_string(r.params) + " in, " + std::to_string(r.returns) + " out). Find it under My Blocks in the Add Block list; double-click it to change what it does.");
-    return true;
-}
-
-// Double-click a block: its definition opens in a tab. A graph copied from another project may use a block this project does not have:
-// the file is made from the graph's own copy first.
-bool VisualScriptApp::Impl::openBlockOf(int node) {
-    vsed::VsEditState& s = st();
-    const vsed::VsEditNode* n = s.g.find(node);
-    if (!n || !vsed::VsIsBlockCall(s.g, *n)) return false;
-    refreshBlocks(true);
-    std::string path;
-    for (const auto& b : blocks) if (b.name == n->arg) path = b.path;
-    if (path.empty()) {
-        const vsed::VsEditGraph::BlockUse* use = s.g.blockUse(n->arg);
-        const std::string folder = blockFolder();
-        if (!use || folder.empty()) { note("Save the project first: blocks are kept in the project's Blocks folder", 1); return false; }
-        vsed::VsBlockDef d;
-        d.name = n->arg; d.path = (fs::u8path(folder) / (n->arg + vsed::kBlockExt)).u8string();
-        d.text = "# OkayVS block " + n->arg + " (a reusable block: edit it in the Visual Script editor)\n" +
-                 vsed::VsSelectionText(s.g, std::set<int>(use->ids.begin(), use->ids.end()));
-        if (!vsed::VsWriteBlockFile(d)) { note("The block's file could not be written", 2); return false; }
-        path = d.path;
-        refreshBlocks(true);
-    }
-    return openFile(path);
-}
-
-// A block's file was saved: the open graphs that use it, and the project's graph files, get the new copy.
-void VisualScriptApp::Impl::syncBlocksAfterSave(const std::string& path) {
-    refreshBlocks(true);
-    const vsed::VsBlockDef* def = nullptr;
-    for (const auto& b : blocks) if (vsed::VsSamePath(b.path, path)) def = &b;
-    if (!def) { note("This block's file is not a valid block (it needs exactly one function with the file's name)", 1); return; }
-    int open = 0, files = 0;
-    std::set<std::string> skip;
-    for (auto& tab : vsed::Session().tabs) {
-        if (!tab) continue;
-        skip.insert(fs::u8path(tab->g.path).u8string());
-        if (vsed::VsSamePath(tab->g.path, path)) continue;
-        if (vsed::VsSyncBlock(tab->g, *def)) { ++open; tab->checkedText.clear(); }
-    }
-    files = vsed::VsSyncBlockFiles(project(), *def, skip);
-    if (open + files > 0) note("Updated " + std::to_string(open + files) + (open + files == 1 ? " graph" : " graphs") + " that use the block " + def->name);
-}
-
-void VisualScriptApp::Impl::drawBlockBox(float X, float Y, float W, float H) {
-    float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_makeblock", X, Y, W, H, 460.0f, 150.0f, bx, by)) {
-        UI::SetCursorScreenPos(UI::Vec2(bx, by));
-        UI::TextUnformatted("Name the new block");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(420.0f);
-        if (blockFocus) { UI::SetKeyboardFocusHere(); blockFocus = false; }
-        const bool enter = UI::InputText("##vsapp_blockname", blockBuf, (int)sizeof blockBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::TextDisabled(Fit("The selection becomes one block every graph of this project can use.", 420.0f).c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
-        if ((UI::Button("Make Block##vsapp_blockname") || enter) && blockBuf[0]) { if (makeBlockFromSelection(blockBuf)) blockBox = false; }
-        UI::SameLine();
-        if (UI::Button("Cancel##vsapp_blockname") || UI::IsKeyPressed(UI::KeyId_Escape, false)) blockBox = false;
-    }
-    UI::End();
-}
-
 void VisualScriptApp::Impl::drawRenameBox(float X, float Y, float W, float H) {
     vsed::VsEditState& s = st();
     if (s.renameComment < 0 || s.renameComment >= (int)s.g.comments.size()) { renameBox = false; return; }
@@ -1044,30 +948,10 @@ void VisualScriptApp::Impl::followCustomNodes(bool rescan) {
     }
 }
 
-// The editor (the other program, or the editor window) renamed, moved or deleted a graph: an open tab follows it. A deleted graph's tab
-// keeps its blocks, has no file any more and counts as changed, so Save asks for a new name instead of writing to the dead path.
-void VisualScriptApp::Impl::followLiveNotices() {
-    const std::string p = project();
-    for (const okay::livesync::Notice& n : liveNotices.Tick(UI::GetTime(), p)) {
-        bool touched = false;
-        for (auto& tab : vsed::Session().tabs) {
-            if (!tab || tab->g.path.empty() || !okay::livesync::Touches(n, tab->g.path)) continue;
-            const std::string name = okay::livesync::FileName(tab->g.path);
-            const std::string np = okay::livesync::Follow(n, tab->g.path);
-            tab->g.path = np;
-            if (np.empty()) { tab->g.dirty = true; notice = name + " was deleted. Save asks for a new name."; }
-            else notice = name + " was moved or renamed: this tab follows it.";
-            touched = true;
-        }
-        if (touched) vsed::VsSaveTabList();
-    }
-}
-
 void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     const bool modal = modalOpen();
     shortcuts(modal);
     followCustomNodes(false);
-    followLiveNotices();
     vsed::VsEditState& s = st();
     if (UI::GetTime() - lastCheckAt > 0.25) { lastCheckAt = UI::GetTime(); checkNow(); }   // checked again only when the graph changed
     if (s.refuseTime > 0) s.refuseTime -= UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f;
@@ -1107,7 +991,6 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (openBox) drawOpenBox(X, Y, W, H);
     if (saveAsBox) drawSaveAsBox(X, Y, W, H);
     if (renameBox) drawRenameBox(X, Y, W, H);
-    if (blockBox) drawBlockBox(X, Y, W, H);
     if (promptOpen) drawPrompt(X, Y, W, H);
     vsed::VsTrackUndo(s, !UI::IsMouseDown(0) && !UI::IsAnyItemActive());
     wantsKeys = canvasFocused || UI::WantsTextInput() || modalOpen() || !keyWait.empty();

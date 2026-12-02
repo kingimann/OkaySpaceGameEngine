@@ -10,19 +10,19 @@
 namespace oked::modeltools {
 
 namespace {
-Icon IconFor(PageIcon p) {
+TbIcon IconFor(PageIcon p) {
     switch (p) {
-        case PageIcon::Star:    return Icon::Star;
-        case PageIcon::Shapes:  return Icon::Shapes;
-        case PageIcon::Steps:   return Icon::Steps;
-        case PageIcon::Spin:    return Icon::Spin;
-        case PageIcon::Resize:  return Icon::Scale;
-        case PageIcon::Bend:    return Icon::Bend;
-        case PageIcon::Brush:   return Icon::Brush;
-        case PageIcon::Sparkle: return Icon::Sparkle;
-        case PageIcon::Import:  return Icon::Import;
+        case PageIcon::Star:    return TbIcon::Star;
+        case PageIcon::Shapes:  return TbIcon::Shapes;
+        case PageIcon::Steps:   return TbIcon::Steps;
+        case PageIcon::Spin:    return TbIcon::Spin;
+        case PageIcon::Resize:  return TbIcon::Scale;
+        case PageIcon::Bend:    return TbIcon::Bend;
+        case PageIcon::Brush:   return TbIcon::Brush;
+        case PageIcon::Sparkle: return TbIcon::Sparkle;
+        case PageIcon::Import:  return TbIcon::Import;
     }
-    return Icon::More;
+    return TbIcon::More;
 }
 // The open page gets an accent bar on its left edge (on top of the normal selected fill), so it stands out in both themes.
 void DrawOpenPageBar(ImDrawList* dl, ImVec2 a, ImVec2 b, float scale) {
@@ -59,7 +59,7 @@ PageListResult DrawPageList(SidebarState& s, int current, const std::function<co
         const float b = kFoldBtn * uiScale;
         if (ImGui::Button("##mdlfold", ImVec2(folded ? -FLT_MIN : b, b))) { SidebarToggle(s); r.toggled = true; }
         const ImVec2 a = ImGui::GetItemRectMin(), z = ImGui::GetItemRectMax();
-        DrawIcon(dl, Icon::PanelLeft, ImVec2((a.x + z.x) * 0.5f, (a.y + z.y) * 0.5f), b * 0.5f, ImGui::GetColorU32(ImGuiCol_Text));
+        DrawTbIcon(dl, TbIcon::PanelLeft, ImVec2((a.x + z.x) * 0.5f, (a.y + z.y) * 0.5f), b * 0.5f, ImGui::GetColorU32(ImGuiCol_Text));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s  (Ctrl+\\)", s.folded ? "Show the page names" : "Show icons only");
         if (!folded) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("Pages"); }
     }
@@ -78,7 +78,7 @@ PageListResult DrawPageList(SidebarState& s, int current, const std::function<co
             ImGui::EndDisabled();
             const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
             if (sel) DrawOpenPageBar(dl, a, b, uiScale);
-            DrawIcon(dl, IconFor(pi.icon), ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), 18.0f * uiScale, tc);
+            DrawTbIcon(dl, IconFor(pi.icon), ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), 18.0f * uiScale, tc);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s\n%s", pi.name, usable ? pi.desc : why);
             ImGui::PopID();
             continue;
@@ -91,7 +91,7 @@ PageListResult DrawPageList(SidebarState& s, int current, const std::function<co
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         if (sel) DrawOpenPageBar(dl, a, b, uiScale);
         const float padX = kRowPadX * uiScale, iconW = kIconColW * uiScale, rowH = b.y - a.y;
-        DrawIcon(dl, IconFor(pi.icon), ImVec2(a.x + padX + iconW * 0.5f - 2.0f * uiScale, (a.y + b.y) * 0.5f), 18.0f * uiScale, tc);
+        DrawTbIcon(dl, IconFor(pi.icon), ImVec2(a.x + padX + iconW * 0.5f - 2.0f * uiScale, (a.y + b.y) * 0.5f), 18.0f * uiScale, tc);
         const float tx = a.x + padX + iconW, ty = a.y + (rowH - 2.0f * lineH) * 0.5f;
         dl->AddText(ImVec2(tx, ty), tc, pi.name);
         dl->AddText(ImVec2(tx, ty + lineH), ImGui::GetColorU32(ImGuiCol_TextDisabled), pi.desc);

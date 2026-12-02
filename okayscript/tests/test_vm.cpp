@@ -3,6 +3,10 @@
 // tree walker the machine replaced, before the walker was deleted, so the machine keeps its exact behaviour. Listings
 // check what the compiler makes: folded constants, fused tests, locals in slots, and no node left without code.
 //
+// Every program also runs from a bytecode file (BytecodeFile.hpp): compiled, saved to bytes, read back (checked by the
+// verifier) and run, then once more saved and read again from the loaded program; its imported modules are compiled to
+// bytecode too. Each must give the same recorded output: one compiler, one instruction set, one meaning.
+//
 // `test_okayscript_lang_vm --record <file>` writes the current outputs to <file> (for a deliberate language change).
 #include "TestKit.hpp"
 #include "okayscript/Bytecode.hpp"
@@ -16,6 +20,24 @@
 
 namespace {
 
+/// How a program runs: from source, from its bytecode file, or from the file saved again from the loaded program.
+enum class Path { Source, Bytecode, BytecodeTwice };
+Path g_path = Path::Source;
+
+std::string ToBytecode(const std::string& text, const std::string& name) {
+    okayscript::Program prog;
+    okayscript::ParseSource(text, prog);   // a syntax error is reported as when the source runs
+    std::string bytes = okayscript::WriteBytecode(prog, name);
+    if (g_path == Path::BytecodeTwice) {
+        okayscript::Program again;
+        okayscript::ReadBytecode(bytes, again);
+        // Another name in the file: `static` variables are shared by runs of the same bytes, as by runs of the same
+        // source text, so this pass must not share the first one's.
+        bytes = okayscript::WriteBytecode(again, name + " (saved again)");
+    }
+    return bytes;
+}
+
 // import "x.okay" in these programs: found under the CLI cases folder, as the CLI finds it next to the file.
 bool LoadCase(const std::string& path, const std::string& from, std::string& resolved, std::string& source, std::string& error) {
     std::filesystem::path p(path);
@@ -26,6 +48,9 @@ bool LoadCase(const std::string& path, const std::string& from, std::string& res
     std::stringstream ss;
     ss << f.rdbuf();
     source = ss.str();
+    if (g_path != Path::Source) {   // the module as bytecode; one with a syntax error stays source, so the error reads the same
+        try { source = ToBytecode(source, resolved); } catch (const okayscript::SyntaxError&) {}
+    }
     return true;
 }
 
@@ -39,7 +64,8 @@ std::string RunProgram(const std::string& src, long long loopLimit = 1000000) {
     try {
         // A blank line more: `static` variables are shared by runs of the same source text, so no other test's run
         // of the same program may share them.
-        in.Run(src + "\n\n", "test.okay");
+        const std::string text = src + "\n\n";
+        in.Run(g_path == Path::Source ? text : ToBytecode(text, "test.okay"), "test.okay");
     } catch (const okayscript::SyntaxError& e) {
         o << "ERROR syntax " << e.line << ": " << e.what();
     } catch (const okayscript::RuntimeError& e) {
@@ -373,6 +399,19 @@ int main(int argc, char** argv) {
         if (it == expected.end()) continue;
         oktest::CheckEq(RunProgram(c.src, c.loopLimit), it->second, "bytecode", "recorded", c.name.c_str(), 0);
     }
+    // ---- The same programs from bytecode files ----
+    for (Path path : {Path::Bytecode, Path::BytecodeTwice}) {
+        g_path = path;
+        const char* how = path == Path::Bytecode ? "from .okbc" : "from .okbc saved again";
+        for (const Case& c : programs) {
+            const std::string name = c.name + " (" + how + ")";
+            oktest::g_test = name.c_str();
+            auto it = expected.find(c.name);
+            if (it == expected.end()) continue;
+            oktest::CheckEq(RunProgram(c.src, c.loopLimit), it->second, how, "recorded", c.name.c_str(), 0);
+        }
+    }
+    g_path = Path::Source;
 
     // ---- Constant folding ----
     TEST("folding");

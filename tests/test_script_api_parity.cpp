@@ -39,6 +39,21 @@ static Sample SampleFor(const ScriptApiParam& p) {
     if (p.name == "fallback" && p.type == ScriptApiType::String) return str("fb");  // live_config
     if (p.name == "fallback" && p.type == ScriptApiType::Float) return Sample{"1.5", "1.5f"};
     if (p.name == "fallback" && p.type == ScriptApiType::Bool) return Sample{"true", "true"};
+    // The Mobile system's Device.* calls (engine/src/Platform/MobileScriptApi.cpp)
+    if (p.name == "ms") return Sample{"30", "30"};
+    if (p.name == "strength") return Sample{"0.5", "0.5f"};
+    if (p.name == "pattern") return str("100,50,100");
+    if (p.name == "permission") return str("camera");
+    if (p.name == "orientation") return str("portrait");
+    if (p.name == "orientations") return str("portrait,landscape");
+    if (p.name == "on") return Sample{"true", "true"};
+    if (p.name == "text") return str("Hello");
+    if (p.name == "subject") return str("Hi");
+    if (p.name == "id") return str("parity");                               // device_notify, device_cancel_notification
+    if (p.name == "title") return str("Parity");
+    if (p.name == "payload") return str("p");
+    if (p.name == "seconds") return Sample{"60", "60"};
+    if (p.name == "url") return str("https://example.invalid/");
     if (p.type == ScriptApiType::Vector3) return Sample{"vec3(1, 2, 3)", "new Vector3(1, 2, 3)"};
     return Sample{"", "", false};
 }

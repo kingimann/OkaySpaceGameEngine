@@ -2,6 +2,7 @@
 #include "okay/Components/UIKeybindField.hpp"
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/UIModal.hpp"
+#include "okay/Components/UITouchScroll.hpp"   // UITouchNearRect: the touch-target margin
 #include "okay/Core/Prefs.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/InputActions.hpp"
@@ -92,7 +93,8 @@ void UIKeybindField::Bind(char k) {
 
 void UIKeybindField::Update(float) {
     if (!interactable || UIModal::Blocks(gameObject)) { m_hover = false; m_listening = false; return; }
-    m_hover = Contains(Input::MousePosition());
+    m_hover = Contains(Input::MousePosition()) ||   // a finger just outside a small field still reaches it
+              (Input::PointerIsTouch() && UITouchNearRect(gameObject, anchor, position, size, Input::MousePosition()));
     if (m_listening) {
         if (m_skipFrame) { m_skipFrame = false; return; }
         if (Input::GetKeyDown((char)27)) { m_listening = false; return; }       // Escape: keep the old key

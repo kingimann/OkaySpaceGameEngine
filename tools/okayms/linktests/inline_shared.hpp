@@ -75,6 +75,46 @@ struct Palette {
     explicit Palette(int h) : hue(h) { StartCalls(); }
 };
 inline const Palette Palette::Default{12};
+// Round 41: static data members declared in the class and defined outside it with `inline` and `=` (Log.hpp's `inline
+// Log::Level Log::minLevel = Log::Level::Trace;` and `inline Log::Sink Log::sink = nullptr;`): one object each in the
+// program. Before, every object that included the header defined the symbol ("duplicate symbol").
+struct LogLike {
+    static int level;
+    static std::string tag;
+};
+inline int LogLike::level = 3;
+inline std::string LogLike::tag = "log";
+// Round 42: static data members declared in the class without a definition there ([class.static.data] 3): the one
+// definition is in inline_part.cpp, and this file only refers to them. Before, every object that included the class
+// defined them ("duplicate symbol ?s_current@Input@@...", Input.hpp in two engine files). A class template's static
+// member defined in the header is one object in the program ([temp.static] 1). An inline function whose result type is
+// written through a namespace alias stays inline ("duplicate symbol ?DefaultConfigDir@account@okay@@...").
+struct Declared {
+    static int count;
+    static int table[4];
+    static std::string label;
+    static const char* const kName;
+};
+template <class T>
+struct PerType {
+    static int seen;
+    static int zero;
+};
+template <class T>
+int PerType<T>::seen = 7;
+template <class T>
+int PerType<T>::zero;
+namespace boxes {
+struct Box {
+    int v;
+};
+}  // namespace boxes
+namespace bx = boxes;
+inline bx::Box MakeBox(int v) {
+    bx::Box b;
+    b.v = v * 2;
+    return b;
+}
 inline Tracked& SharedTracked() {
     static Tracked t(9);
     return t;
@@ -83,6 +123,8 @@ inline Tracked& SharedTracked() {
 namespace part {
 int InlineVarsFromPart();  // inline_part.cpp
 int StartupFromPart();     // inline_part.cpp
+int LogLikeFromPart();     // inline_part.cpp
+int DeclaredFromPart();    // inline_part.cpp (Round 42)
 int AddFromPart(const char* name);  // inline_part.cpp
 int CounterFromPart();
 std::string GreetingFromPart();

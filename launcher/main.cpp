@@ -16,6 +16,11 @@
 #include "OwnStack.hpp"   // OKAY_OWN_STACK=1 dogfood switch + the one-line startup stack report
 #include "OkayTheme.hpp"  // the design's palette for Dear ImGui (launcher + editor)
 #include "AppearanceUI.hpp"  // Settings > Appearance: the design picker and the person's options (shared with the editor)
+#include "ControllersPageUI.hpp"   // Settings > Controllers: connected controllers, live test, gamepad menu navigation (OkayInput stage 2)
+#include "GameLibrary.hpp"   // the game library, play history and playtime (shared with OkayConsole)
+#include "CoverArt.hpp"     // NameColor (shared with OkayConsole)
+#include "AccountSetup.hpp"  // which account server (shared with OkayConsole: one sign-in)
+#include "TextFit.hpp"       // FitText (shared with OkayConsole)
 #include "NavSidebarLayout.hpp"   // which sidebar layout fits a short window (pure maths, tested)
 #include "LauncherDemo.hpp"   // okay::IsLauncherDemoMode(): the one list of demo / screenshot env variables
 #include "StartupUpdate.hpp"  // the start-up "Checking for updates" screen: when it runs, what it says (docs/release/updater.md)
@@ -24,19 +29,25 @@
 #include "CrashUpload.hpp"    // scrub + send crash reports (docs/online/crash_reports.md)
 #include "OfficialGame.hpp"   // the official game: manifest, diff and the safe update swap (Play page)
 #include "OfficialAdmin.hpp"  // the Official game admin tab's requests (releases bucket, official/)
-#include "AntiCheatIntegrity.hpp"   // opt-in anti-cheat: check a game against its Data/manifest.json before it starts
-#include "AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals (Admin > Anti-cheat, the ban banner)
-#include "AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence (Admin > Anti-cheat)
+#include "okay/AntiCheat/AntiCheatIntegrity.hpp"   // opt-in anti-cheat: check a game against its Data/manifest.json before it starts
+#include "okay/AntiCheat/AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals (Admin > Anti-cheat, the ban banner)
+#include "okay/AntiCheat/AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence (Admin > Anti-cheat)
 #include "UserReports.hpp"          // "Report" for players, messages, posts, listings, servers (Admin > Reports)
-#include "AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
-#include "TicketClient.hpp"         // session tickets: the ban / ticket check before a game is started to join a server
+#include "okay/AntiCheat/AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
+#include "okay/AntiCheat/TicketClient.hpp"         // session tickets: the ban / ticket check before a game is started to join a server
 #include "ProjectDelete.hpp"  // Create page: which folders "Delete project" may remove
 #include "ProjectList.hpp"    // Create page: the project list, "Remove from list", prefs lines
 #include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's version (Play page details)
 #include "ProjectCreate.hpp"  // Create page: template list, name and version checks
+#include "NotificationFeed.hpp"   // the bell's feed and notifications.cfg (okay::feed::Feed, shared with OkayConsole)
+#include "SavedSecret.hpp"    // the Tenor GIF key: its own protected file in the per-user folder, not a line in launcher.cfg
 #include "CommandLine.hpp"    // the Projects page's Git buttons: git with an argument list, no shell (RunGitSteps)
 #include "BrowserPage.hpp"   // the Browser page (sidebar > Browser): the browser program's browser inside the launcher
+#include "DownloadQueue.hpp"   // shared/: the download queue (shared with OkayConsole)
+#include "ChatSeen.hpp"        // shared/: which chat messages were read, chat_seen_<account>.cfg (shared with OkayConsole)
+#include "ProgramLink.hpp"     // shared/: one launcher, and the hand-off with OkayConsole (Console mode, Return to desktop, Exit)
+#include "FileLock.hpp"        // shared/: launcher.cfg and notifications.cfg are written under the lock OkayConsole takes too
 #include "NetGuard.hpp"   // Content-Length parsing, GIF dims bounds, SSRF host guard (tests/test_net_guard.cpp)
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/NativeFetch.hpp"   // the HTTP seam: WinHTTP / our own client (downloads, size probes)
@@ -117,7 +128,6 @@
 #include "VersionsUI.hpp"
 #include "CommandLineUI.hpp"   // Create > Command line: run okay inside the launcher, and "Open command line"
 #include "ChatPlacement.hpp"    // chat inside the launcher or popped out: the decisions (tested by launcher_tray)
-#include "ChatTimeline.hpp"      // message runs, the New messages divider and jump button, friend notes (tested by chat_timeline)
 #include "FriendsList.hpp"      // the chat window's Friends list and your own status: the decisions (tested by launcher_friends)
 #include "TrayWin32.hpp"       // the system tray: TrayLogic.hpp decisions + the Win32 shell (Settings > Behavior)
 #include "DesktopNotify.hpp"   // desktop notifications: the decisions and the queue (Settings > Chat & Notifications)
@@ -133,6 +143,7 @@
 #include "ChatText.hpp"         // emoji, chat text formatting, link previews
 #include "AntiCheatPages.hpp"   // Admin > Anti-cheat, my bans and appeals, session tickets
 #include "CoverArtAvatars.hpp"  // game cover art, avatar textures
+#include "PictureCache.hpp"     // DropPicture: forget every size copy of a picture
 #include "NavIcons.hpp"         // the sidebar's line icons, round icon buttons, stars
 #include "okay/Core/Random.hpp"   // the welcome screen's star field
 #include "UpdateView.hpp"       // what the Software Update dialog shows for the updater's state (tested headless)
@@ -188,8 +199,10 @@ namespace okl {
 
 std::string g_exeDir = ".";
 std::string g_selfPath;   // absolute path of the running launcher exe
-std::vector<std::string> g_libraryDirs;  // extra folders to scan for games (persisted)
+okaygames::History g_history;   // favourites, recently played, play counts, library folders (launcher.cfg; OkayConsole reads them too)
+std::vector<std::string>& g_libraryDirs = g_history.libraryDirs;  // extra folders to scan for games (persisted)
 okay::pb::Renderer* g_renderer = nullptr;      // set in main(); used to upload cover-art textures
+static okay::pb::Renderer* g_mainRenderer = nullptr;   // the launcher window's renderer (g_renderer is the chat window's while it draws)
 // The chat can live in its own OS window (Steam-style) with its own
 // renderer. Textures belong to one renderer, so every texture cache keeps a
 // copy per "render slot": 0 = launcher window, 1 = chat window. g_renderer and
@@ -307,27 +320,6 @@ std::string GetUpChangelog() {
     std::string c; if (g_upMutex) okay::thr::LockMutex(g_upMutex);
     c = g_upChangelog; if (g_upMutex) okay::thr::UnlockMutex(g_upMutex); return c;
 }
-// The files of this update with their state, and the What's New text of every version between (okay::updateview, UpdateReport.hpp). The worker
-// writes, the dialog reads a copy; both under g_upMutex. Empty = not known (a repair, a check that found nothing): the dialog then shows what it always did.
-std::vector<okay::updateview::Item> g_upItems;
-std::vector<okay::updateview::ChangeBlock> g_upHistory;
-void SetUpPlan(std::vector<okay::updateview::Item> items, std::vector<okay::updateview::ChangeBlock> history) {
-    if (g_upMutex) okay::thr::LockMutex(g_upMutex);
-    g_upItems = std::move(items); g_upHistory = std::move(history);
-    if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
-}
-void GetUpPlan(std::vector<okay::updateview::Item>& items, std::vector<okay::updateview::ChangeBlock>& history) {
-    if (g_upMutex) okay::thr::LockMutex(g_upMutex);
-    items = g_upItems; history = g_upHistory;
-    if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
-}
-// Move one file (by its name, "" = every file in state `from`) to a new state.
-void SetUpItemState(const std::string& file, okay::updateview::ItemState to, okay::updateview::ItemState from = okay::updateview::ItemState::Waiting, bool onlyFrom = false) {
-    if (g_upMutex) okay::thr::LockMutex(g_upMutex);
-    for (okay::updateview::Item& it : g_upItems)
-        if ((file.empty() || it.file == file) && (!onlyFrom || it.state == from)) it.state = to;
-    if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
-}
 void SetUpTag(const std::string& t) {
     if (g_upMutex) okay::thr::LockMutex(g_upMutex);
     g_upTag = t;
@@ -390,36 +382,8 @@ void NoteReleaseDates(const okayversions::Index& idx) {
     if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
 }
 
-// URLs reach the browser through a shell command
-// line wrapped in quotes, and many come from other people (chat links, GIFs,
-// stickers, marketplace items). Only let through an http(s) URL made of plain
-// URL characters: nothing that can close the quotes or expand inside them
-// (" ' ` $ \ spaces, control bytes), "%" only as a %XX escape, and no
-// %name% pair that cmd.exe would expand to an environment value.
-bool ShellSafeUrl(const std::string& url) {
-    if (url.size() < 8 || url.size() > 4096) return false;
-    if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) return false;
-    static const char* kOk = "-._~:/?#[]@!*+,;=&()";
-    for (std::size_t i = 0; i < url.size(); ++i) {
-        const unsigned char c = (unsigned char)url[i];
-        if (std::isalnum(c) || std::strchr(kOk, c)) continue;
-        if (c == '%' && i + 2 < url.size() &&
-            std::isxdigit((unsigned char)url[i + 1]) && std::isxdigit((unsigned char)url[i + 2])) continue;
-        return false;
-    }
-    for (std::size_t a = url.find('%'); a != std::string::npos; ) {
-        const std::size_t b = url.find('%', a + 1);
-        if (b == std::string::npos) break;
-        std::string name = url.substr(a + 1, b - a - 1), up;
-        for (char ch : name) up += (char)std::toupper((unsigned char)ch);
-        static const char* kDynamic[] = {"CD", "DATE", "TIME", "RANDOM", "ERRORLEVEL", "CMDEXTVERSION",
-                                         "CMDCMDLINE", "HIGHESTNUMANODENUMBER", "__CD__", "__APPDIR__"};
-        for (const char* dv : kDynamic) if (up == dv) return false;
-        if (!name.empty() && std::getenv(name.c_str())) return false;
-        a = b;
-    }
-    return true;
-}
+// A URL that is safe to hand to the shell / browser (the rule is in launcher/NetGuard.hpp).
+bool ShellSafeUrl(const std::string& url) { return okay::netguard::ShellSafeUrl(url); }   // launcher/NetGuard.hpp (OkayConsole's downloads use it too)
 
 // Defeat the download server CDN cache (which can serve a stale VERSION.txt or .exe
 // for minutes after a release) with a unique query string per request.
@@ -469,114 +433,17 @@ bool Download(const std::string& url, const fs::path& out, const std::function<v
 }
 
 // ---- Download manager ------------------------------------------------------
-// A background download queue the Marketplace "Get" flow feeds into: each item
-// downloads to <launcher>/downloads/ through the HTTP seam (NativeFetch.hpp), and the
-// Downloads tab shows live progress, cancel, open-folder and (for .zip) an
-// extract-to-Community action. SDL threads again (no std::thread on MinGW).
-//
-// A download runs on its own SDL thread; the seam polls the item's cancel flag
-// and reports bytes as they arrive. All shared fields are guarded by g_dlMutex.
+// The Marketplace "Get" flow feeds the download queue (shared/DownloadQueue.hpp, shared with OkayConsole's Store and install
+// queue): each item downloads to <launcher>/downloads/ through the HTTP seam on a worker of its own, and the Downloads tab shows
+// live progress, pause, resume, cancel, open-folder and (for .zip) an extract-to-Community action.
+std::unique_ptr<okaydl::Queue> g_dlQueue;   // made in main(), stopped before teardown
 
-// A HEAD request for the Content-Length (0 if unknown / chunked / failed), through
-// the HTTP seam; parses the response headers (last Content-Length wins, so a
-// redirect chain reports the final resource's size).
-long long HeadSize(const std::string& url) {
-    if (!ShellSafeUrl(url)) return 0;
-    std::string dump;   // the HTTP seam: WinHTTP / our own client
-    if (!okay::http::HeadDump(url, "OkaySpace-Launcher", dump)) return 0;
-    return okay::netguard::ParseLastContentLength(dump);
-}
-
-struct DlItem {
-    int         id = 0;
-    std::string url, title, dest, part;
-    long long   total = 0, received = 0;
-    int         status = 0;            // 0 queued, 1 downloading, 2 done, 3 failed, 4 canceled
-    bool        cancelReq = false;
-    okay::thr::Thread* th = nullptr;
-};
-
-std::vector<std::shared_ptr<DlItem>> g_dls;
-okay::thr::Mutex* g_dlMutex = nullptr;
-int g_dlNextId = 1;
-
-// Hard cap for launcher downloads (2 GiB): a malicious or wrong URL must not
-// be able to fill the user's disk. Enforced both as the download's size cap and
-// against the HEAD-probed Content-Length.
-static constexpr long long kMaxDownloadBytes = 2ll << 30;
-
-int DlWorker(void* data) {
-    DlItem* d = static_cast<DlItem*>(data);
-    auto set = [&](std::function<void()> fn){ okay::thr::LockMutex(g_dlMutex); fn(); okay::thr::UnlockMutex(g_dlMutex); };
-    set([&]{ d->status = 1; });
-    long long total = HeadSize(d->url);
-    set([&]{ d->total = total; });
-    // HeadSize is a hard limit, not just a progress hint: refuse to download
-    // anything that already announced itself larger than the cap.
-    if (total > kMaxDownloadBytes) { set([&]{ d->status = 3; }); return 0; }
-
-    std::error_code ec; fs::remove(d->part, ec);
-    if (!ShellSafeUrl(d->url)) { set([&]{ d->status = 3; }); return 0; }
-    // The HTTP seam: WinHTTP / our own client (a drop resumes with Range).
-    okay::http::OwnDownloadSpec sp;
-    sp.userAgent = "OkaySpace-Launcher"; sp.maxBytes = (uint64_t)kMaxDownloadBytes; sp.retries = 2;
-    sp.onBytes = [&](uint64_t n) { set([&]{ d->received = (long long)n; }); };
-    sp.cancelled = [&] { bool c; okay::thr::LockMutex(g_dlMutex); c = d->cancelReq; okay::thr::UnlockMutex(g_dlMutex); return c; };
-    const okay::http::OwnDownloadResult r = okay::http::FetchToFile(d->url, fs::path(d->part), sp);
-    if (r.outcome == okay::http::OwnOutcome::Cancelled) { fs::remove(d->part, ec); set([&]{ d->status = 4; }); return 0; }
-    if (r.outcome == okay::http::OwnOutcome::Ok && r.bytes > 0) {
-        fs::remove(d->dest, ec); fs::rename(d->part, d->dest, ec);
-        set([&]{ d->received = (long long)r.bytes; if (d->total <= 0) d->total = (long long)r.bytes; d->status = ec ? 3 : 2; });
-    } else { fs::remove(d->part, ec); set([&]{ d->status = 3; }); }
-    return 0;
-}
-
-// Pick a filename from a URL (its last path segment, query stripped).
-std::string FileNameFromUrl(const std::string& url, const std::string& fallback) {
-    std::string u = url;
-    auto q = u.find('?'); if (q != std::string::npos) u = u.substr(0, q);
-    auto h = u.find('#'); if (h != std::string::npos) u = u.substr(0, h);
-    while (!u.empty() && u.back() == '/') u.pop_back();
-    auto s = u.find_last_of('/');
-    std::string name = (s == std::string::npos) ? u : u.substr(s + 1);
-    if (name.empty()) name = fallback;
-    std::string out;                           // sanitize for the filesystem
-    for (char c : name) out += (std::isalnum((unsigned char)c) || c=='.' || c=='-' || c=='_') ? c : '_';
-    if (out.empty()) out = "download";
-    return out;
-}
-
-// Queue a download; returns its id (0 if the manager isn't ready).
-// Writes a "<file>.okayasset" sidecar (title / author / kind / item id) so the
-// editor's Asset Manager can list marketplace downloads with real names and types.
+// Queue a download; returns its id (0 if the queue isn't ready). The queue writes a "<file>.okayasset" note (title / author /
+// kind / item id) so the editor's Asset Manager can list marketplace downloads with real names and types.
 int StartDownload(const std::string& url, const std::string& title,
                   const std::string& kind = "", const std::string& author = "",
                   const std::string& itemId = "") {
-    if (!g_dlMutex || url.empty()) return 0;
-    std::error_code ec;
-    fs::path dir = fs::path(g_exeDir) / "downloads";
-    fs::create_directories(dir, ec);
-    std::string base = FileNameFromUrl(url, title.empty() ? "download" : title);
-    fs::path dest = dir / base;
-    for (int n = 1; fs::exists(dest, ec); ++n)  // avoid clobbering an existing file
-        dest = dir / (std::to_string(n) + "_" + base);
-
-    auto d = std::make_shared<DlItem>();
-    okay::thr::LockMutex(g_dlMutex);
-    d->id = g_dlNextId++;
-    d->url = url; d->title = title.empty() ? base : title;
-    d->dest = dest.string(); d->part = dest.string() + ".part";
-    {
-        std::ofstream meta(dest.string() + ".okayasset");
-        auto clean = [](std::string v) { for (char& c : v) if (c == '\n' || c == '\r') c = ' '; return v; };
-        meta << "title=" << clean(d->title) << "\n" << "author=" << clean(author) << "\n"
-             << "kind=" << clean(kind) << "\n" << "id=" << clean(itemId) << "\n"
-             << "url=" << clean(url) << "\n" << "time=" << (long long)std::time(nullptr) << "\n";
-    }
-    g_dls.push_back(d);
-    okay::thr::UnlockMutex(g_dlMutex);
-    d->th = okay::thr::CreateThread(DlWorker, "okay-dl", d.get());
-    return d->id;
+    return g_dlQueue ? g_dlQueue->Add(url, title, kind, author, itemId) : 0;
 }
 
 // ---- Git for projects (clone / pull / commit+push / publish) ---------------
@@ -625,33 +492,8 @@ static bool StartGit(GitJob* job) {
     return true;
 }
 
-// Extract a .zip into destDir, best-effort, using whatever's on the system.
-bool ExtractZip(const std::string& zip, const std::string& destDir) {
-    std::error_code ec; fs::create_directories(destDir, ec);
-#if defined(_WIN32)
-    // Windows 10+ ships bsdtar; fall back to PowerShell's Expand-Archive.
-    std::string c1 = "tar -xf \"" + zip + "\" -C \"" + destDir + "\"";
-    if (RunCmd(c1, true) == 0) return true;
-    std::string c2 = "powershell -NoProfile -Command \"Expand-Archive -Force -LiteralPath '" +
-                     zip + "' -DestinationPath '" + destDir + "'\"";
-    return RunCmd(c2, true) == 0;
-#else
-    std::string c1 = "unzip -o \"" + zip + "\" -d \"" + destDir + "\" >/dev/null 2>&1";
-    if (RunCmd(c1, true) == 0) return true;
-    std::string c2 = "tar -xf \"" + zip + "\" -C \"" + destDir + "\" 2>/dev/null";
-    return RunCmd(c2, true) == 0;
-#endif
-}
-
 // Count of downloads still in flight (for the nav badge).
-int ActiveDownloads() {
-    if (!g_dlMutex) return 0;
-    int n = 0;
-    okay::thr::LockMutex(g_dlMutex);
-    for (auto& d : g_dls) if (d->status == 0 || d->status == 1) ++n;
-    okay::thr::UnlockMutex(g_dlMutex);
-    return n;
-}
+int ActiveDownloads() { return g_dlQueue ? g_dlQueue->Active() : 0; }
 
 // Compare dotted versions ("2.855.0"); returns -1 / 0 / 1 for a<b / a==b / a>b. The rules are the editor's too (shared/ProjectVersion.hpp):
 // text that is not a version ("dev", "") is older than every release.
@@ -748,17 +590,13 @@ void UpFail(const std::string& reason) {
 // The live file is not touched here; CommitFile swaps it in once every file has been staged.
 bool StageFile(const std::string& name, const std::string& url, const fs::path& dest, bool progress,
                const okayversions::FileInfo* check) {
-    namespace UVs = okay::updateview;
-    SetUpItemState(name, UVs::ItemState::Downloading);
     const okayupdater::Outcome o = okayupdater::Stage(name, url, dest, check,
         [&](const std::string& u, const fs::path& to, std::string& err) {
             const bool got = progress ? DownloadProgress(u, to) : Download(u, to);
             if (!got) err = okay::thr::AtomicGet(&g_dlStalled) ? std::string(okay::startupupdate::kDownloadStalledReason)
                                                        : std::string("the server could not be reached or the file was not found");
-            else SetUpItemState(name, UVs::ItemState::Checking);   // the size and SHA-256 check follows (okayupdater::Stage)
             return got;
         });
-    SetUpItemState(name, o.ok ? UVs::ItemState::Checked : UVs::ItemState::Failed);
     if (!o.ok) UpFail(o.reason);
     return o.ok;
 }
@@ -1126,22 +964,6 @@ int RunUpdateCheck(void*) {
         return 0;
     }
 
-    // The "what changes" list for the dialog (okay::updateview): each file this update replaces with its published size and whether the installed file
-    // already is the published one, and the What's New text of every version between this one and the new one (v<ver>/CHANGELOG.txt).
-    // Reading only: the checksum list is loaded by the same call as before and nothing here decides whether anything is installed.
-    okayversions::Index vindex; bool vindexLoaded = false;
-    auto loadIndex = [&] { if (!vindexLoaded) { vindex = target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile); vindexLoaded = true; } };
-    SetUpPlan({}, {});
-    if (newer) {
-        loadIndex();
-        const okayversions::Entry* pe = vindex.ok ? vindex.Find(latest) : nullptr;
-        const fs::path pdir(g_exeDir);
-        auto where = [&](const char* n) -> fs::path { const std::string f = FindExe({n}); return f.empty() ? fs::path() : fs::path(f); };
-        std::string changelogText;
-        if (!base.empty()) FetchTextFile(base + "CHANGELOG.txt", changelogText);
-        SetUpPlan(okayupdater::PlanItems(pe, where("OkayEngine.exe"), where("OkaySpacePlayer.exe"), okayupdater::PlanTools(pe, pdir, false), SelfProgramPath()),
-                  okay::updateview::ParseChangelog(changelogText));
-    }
     if (newer) {   // skipped, a release this test build already has, or one whose order is not known without the person's Install now: not installed
         const okayupdater::Offer offer = OfferFor(target, g_upSettings, g_upConfirmNow, g_upGoBackNow);
         if (offer.kind != okayupdater::Offer::Install) {
@@ -1171,7 +993,7 @@ int RunUpdateCheck(void*) {
     // The download steps: engine, player, the tool programs the version list has (okayupdater::PlanTools), launcher.
     // versions.json lists the size and SHA-256 of every file and the update REQUIRES them: no index, no entry for this version or a
     // file without a checksum is a refusal with a reason (never "skip the check"). See launcher/UpdaterCore.hpp.
-    loadIndex();
+    const okayversions::Index vindex = target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile);
     if (!target.test) NoteReleaseDates(vindex);
     const okayversions::Entry* ventry = vindex.ok ? vindex.Find(latest) : nullptr;
     auto checkFor = [&](const char* name) -> const okayversions::FileInfo* {
@@ -1263,10 +1085,8 @@ int RunUpdateCheck(void*) {
     if (!ok && okay::thr::AtomicGet(&g_dlStalled)) recordFailure = okay::startupupdate::CountsTowardAutoRetry(okay::startupupdate::FailKind::Network);
     if (!ok) {
         for (const Item& it : items) okayupdater::Discard(it.dest);   // nothing was replaced: the install is as it was
-        SetUpItemState("", okay::updateview::ItemState::NotInstalled, okay::updateview::ItemState::Checked, true);
     } else {
         SetUpMsg("Installing...");
-        SetUpItemState("", okay::updateview::ItemState::Installing, okay::updateview::ItemState::Checked, true);
         // The launcher goes first (the swap most likely to be refused: a security scanner holding the file) and the others only if it worked;
         // if any swap fails everything already swapped is put back, so the install stays whole (okayupdater::CommitAll).
         std::vector<okayupdater::CommitItem> order;
@@ -1275,16 +1095,9 @@ int RunUpdateCheck(void*) {
         const okayupdater::Outcome co = okayupdater::CommitAll(order, 100000);
         okay::thr::AtomicSet(&g_upCommitting, 0);
         if (!co.ok) {
-            {   // the file the swap named failed; every other one was put back
-                std::string first;
-                for (const okayupdater::CommitItem& ci : order) { if (first.empty()) first = ci.name; if (co.reason.find(ci.name) != std::string::npos) { first = ci.name; break; } }
-                SetUpItemState("", okay::updateview::ItemState::NotInstalled, okay::updateview::ItemState::Installing, true);
-                SetUpItemState(first, okay::updateview::ItemState::Failed);
-            }
             UpFail(co.reason + " The launcher's own file could not be replaced while it is running (security software often locks it); your current version is unchanged.");
             ok = false;
         } else {
-            SetUpItemState("", okay::updateview::ItemState::Done, okay::updateview::ItemState::Installing, true);
             for (const Item& it : items) if (it.name == "OkaySpace.exe") launcherOk = true;
         }
     }
@@ -1313,6 +1126,8 @@ int RunUpdateCheck(void*) {
         // Ask the programs which version they are now: an update that left one behind is said plainly, with what fixes it, never "complete".
         const auto behind = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
         const std::string behindNote = okayupdater::MismatchSentence(latest, behind);
+        // A tool program still missing now is one this version does not publish (OkayConsole in a version made before it shipped): say so.
+        const std::string notInNote = okayupdater::NotInVersionSentence(latest, okayupdater::ToolsNotInVersion(ventry, dir));
         if (!behindNote.empty()) okay::restart::AppendLog(dir / "okay_update.log", "after the update: " + behindNote);
         SetUpStep(!behindNote.empty() ? "Update incomplete: a program is still the old version"
                   : launcherOk ? "Update complete — restart to finish"
@@ -1321,8 +1136,10 @@ int RunUpdateCheck(void*) {
             ? "Updated to v" + latest + okay::testbuild::Suffix(latest) + " — restart the launcher to finish."
             : (newer ? "Updated engine & player to v" + latest + "."
                      : !skewed.empty() ? "Replaced the programs that were another version: everything is " + okay::testbuild::DisplayVersion(local) + " now."
+                     : items.empty()   ? "Nothing to download: no missing program is part of " + okay::testbuild::DisplayVersion(local) + "."
                                        : "Downloaded the missing programs (v" + local + ").")) +
-                 (behindNote.empty() ? std::string() : " " + behindNote) + (keepNote.empty() ? std::string() : " " + keepNote));
+                 (behindNote.empty() ? std::string() : " " + behindNote) + (notInNote.empty() ? std::string() : " " + notInNote) +
+                 (keepNote.empty() ? std::string() : " " + keepNote));
         SetState(Up_Updated);
     } else {
         if (keptNow) okayversions::DiscardKept(dir, local);   // the copy only duplicates what is still running
@@ -1585,36 +1402,27 @@ static std::string PlaytimeFile() { return okay::Achievements::Dir() + "/playtim
 void LoadPlaytime() {
     if (g_playtimeLoaded) return;
     g_playtimeLoaded = true;
-    std::ifstream f(PlaytimeFile());
-    std::string line;
-    while (std::getline(f, line)) {
-        std::vector<std::string> parts; std::stringstream ss(line); std::string t;
-        while (std::getline(ss, t, '|')) parts.push_back(t);
-        if (parts.size() < 3 || parts[0].empty()) continue;
-        okay::PlaytimeEntry e; e.key = parts[0]; e.title = parts[1];
-        e.seconds = std::atol(parts[2].c_str()); e.lastPlayed = parts.size() > 3 ? std::atol(parts[3].c_str()) : 0;
-        g_playtime.push_back(e);
-    }
+    for (const okay::PlaytimeEntry& e : okaygames::ReadPlaytime(PlaytimeFile())) g_playtime.push_back(e);   // shared/GameLibrary.cpp (OkayConsole reads it too)
 }
-static void SavePlaytime() {
-    std::ofstream f(PlaytimeFile(), std::ios::trunc);
-    for (const auto& e : g_playtime) f << e.key << '|' << e.title << '|' << e.seconds << '|' << e.lastPlayed << '\n';
-}
+// Read, add, write (shared/GameLibrary.cpp): OkayConsole credits the same file, so neither overwrites the other's time.
 static void CreditPlaytime(const std::string& key, const std::string& title, long secs) {
     if (secs <= 0) return;
     LoadPlaytime();
-    auto it = std::find_if(g_playtime.begin(), g_playtime.end(), [&](const okay::PlaytimeEntry& e) { return e.key == key; });
-    if (it == g_playtime.end()) { okay::PlaytimeEntry e; e.key = key; e.title = title; g_playtime.push_back(e); it = g_playtime.end() - 1; }
-    it->seconds += secs; it->lastPlayed = (long)std::time(nullptr);
-    if (!title.empty()) it->title = title;
-    std::sort(g_playtime.begin(), g_playtime.end(), [](const okay::PlaytimeEntry& a, const okay::PlaytimeEntry& b) { return a.seconds > b.seconds; });
-    SavePlaytime();
+    okaygames::CreditPlaytime(PlaytimeFile(), key, title, secs, (long)std::time(nullptr), &g_playtime);
     g_playtimeDirty = true;
 }
-static std::string PlaytimeLabel(std::string s) {   // safe for the '|' file and the server
-    for (char& c : s) if (c == '|' || c == '\n' || c == '\r') c = '/';
-    return s.substr(0, 120);
+// What OkayConsole wrote meanwhile: the play history in launcher.cfg and the playtime file, read again when their time changes
+// (every few seconds; shared/GameLibrary.hpp MergeHistory). SavePrefs folds the history in before it writes too.
+static fs::file_time_type g_cfgStamp, g_playtimeStamp;   // the files' times when this program last read or wrote them
+static void FoldHistoryFromDisk() {
+    std::error_code ec;
+    const fs::path cfg = fs::path(g_exeDir) / "launcher.cfg";
+    const fs::file_time_type t = fs::last_write_time(cfg, ec);
+    if (!ec && t != g_cfgStamp) { g_cfgStamp = t; okaygames::MergeHistory(g_history, okaygames::ReadHistory(cfg)); }
+    const fs::file_time_type pt = fs::last_write_time(PlaytimeFile(), ec);
+    if (!ec && pt != g_playtimeStamp && g_playtimeLoaded) { g_playtimeStamp = pt; g_playtime = okaygames::ReadPlaytime(PlaytimeFile()); }
 }
+static std::string PlaytimeLabel(std::string s) { return okaygames::PlaytimeLabel(std::move(s)); }   // safe for the '|' file and the server
 // Start `exe args` and track how long it runs. False if it couldn't start.
 bool SpawnTracked(const std::string& exe, const std::string& args, const std::string& key, const std::string& title) {
     if (UpdateBlocksLaunch()) return false;   // an update is being installed
@@ -1710,18 +1518,7 @@ bool PlaytimeRunning(const std::string& key) {
     return false;
 }
 // A readable game title from its scene path ("…/Asteroids/main.okayscene" -> "Asteroids").
-std::string GameTitleFromPath(const std::string& path) {
-    fs::path p(path);
-    std::string stem = p.stem().string(), low = stem;
-    for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-    if ((low == "main" || low == "scene" || low == "game" || low == "index" || low == "start") && p.has_parent_path()) {
-        stem = p.parent_path().filename().string();
-        // An exported game keeps its scene in Data/ or <Game>_Data/ (editor/BuildGame.cpp): the game is the folder above.
-        if (stem == "Data" && p.parent_path().has_parent_path()) stem = p.parent_path().parent_path().filename().string();
-        else if (stem.size() > 5 && stem.compare(stem.size() - 5, 5, "_Data") == 0) stem.resize(stem.size() - 5);
-    }
-    return stem.empty() ? std::string("Game") : stem;
-}
+std::string GameTitleFromPath(const std::string& path) { return okaygames::GameTitleFromPath(path); }   // shared/GameLibrary.cpp
 
 // ---- Anti-cheat (opt-in; docs/online/anticheat.md) -----------------------------------
 // Settings > Behavior > Anti-cheat. Off (the default) checks nothing. Otherwise a
@@ -1753,11 +1550,7 @@ static bool AntiCheatAllowsLaunch(const fs::path& gameRoot, const std::string& n
 // game.okayconfig beside it, or it's in the game's Data/ folder).
 bool AntiCheatAllowsSceneLaunch(const std::string& scene) {
     if (g_antiCheatMode == 0 || scene.empty()) return true;
-    std::error_code ec;
-    const fs::path dir = fs::u8path(scene).parent_path();
-    fs::path root;
-    if (dir.filename() == "Data" && fs::exists(dir / "game.okayconfig", ec)) root = dir.parent_path();
-    else if (fs::exists(dir / "Data" / "game.okayconfig", ec) || fs::exists(dir / "game.okayconfig", ec)) root = dir;
+    const fs::path root = okaygames::BuiltGameRoot(scene);   // shared/GameLibrary.cpp (OkayConsole checks the same way: CheckGameLaunch)
     if (root.empty()) return true;   // a project scene, not a built game
     return AntiCheatAllowsLaunch(root, root.filename().u8string());
 }
@@ -1873,6 +1666,7 @@ bool LaunchEditorVersion(const std::string& version, const std::string& scene) {
     if (exe.empty() || scene.empty() || !fs::is_regular_file(exe, ec)) return false;
     if (!SpawnTracked(exe.string(), okayversions::JoinArgs(okayversions::OpenWithArgs(CurrentPid(), scene)), "editor", "OkaySpace Editor")) return false;
     g_editorStartedVersion = okayver::NormalizeVersion(version);
+    okayversions::MarkUsed(LauncherDirPath(), version, (long long)std::time(nullptr));   // the Versions page's "Last used"
     return true;
 }
 // An "Open with" that waits for the open editor to close (the "Close the editor first" window, action 4).
@@ -2027,12 +1821,8 @@ static bool IsOfficialDir(const fs::directory_entry& e) {
 // Scan a few likely folders for built games (*.okayscene).
 // The folders overlap (the launcher's folder holds the other three), so each file is listed once
 // (shared/LibraryScan.hpp); it used to show every community game twice.
-std::vector<fs::path> FindScenes() {
-    fs::path base(g_exeDir);
-    std::vector<fs::path> roots = {base, base / "games", base / "Projects",
-                                   base / "community"};   // installed/shared community content
-    for (const auto& d : g_libraryDirs) roots.push_back(fs::path(d));   // user-added libraries
-    return okaylib::FindScenesUnder(roots, [](const fs::directory_entry& e) { return IsOfficialDir(e); });
+std::vector<fs::path> FindScenes() {   // shared/GameLibrary.cpp (OkayConsole scans the same folders)
+    return okaygames::FindScenes(fs::path(g_exeDir), g_libraryDirs, [](const fs::directory_entry& e) { return IsOfficialDir(e); });
 }
 
 // Scan the same folders for HTML5 / JavaScript web games — a folder containing
@@ -2040,72 +1830,17 @@ std::vector<fs::path> FindScenes() {
 // loose *.html file. Returns the path to the .html to open; playing one just
 // opens it in the system's default browser (OpenExternal).
 std::vector<fs::path> FindWebGames() {
-    std::vector<fs::path> out;
-    std::error_code ec;
-    auto scan = [&](const fs::path& dir) {
-        if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
-        for (auto it = fs::recursive_directory_iterator(dir, ec);
-             it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (IsOfficialDir(*it)) { it.disable_recursion_pending(); continue; }
-            if (!it->is_regular_file(ec)) continue;
-            std::string ext;
-            for (char c : it->path().extension().string()) ext += (char)std::tolower((unsigned char)c);
-            if (ext != ".html" && ext != ".htm") continue;
-            std::string stem;
-            for (char c : it->path().stem().string()) stem += (char)std::tolower((unsigned char)c);
-            // Prefer index.html per folder; a loose single .html also counts.
-            if (stem == "index") out.push_back(it->path());
-            else {
-                // Only include a non-index .html if its folder has no index.html.
-                std::error_code iec;
-                if (!fs::exists(it->path().parent_path() / "index.html", iec) &&
-                    !fs::exists(it->path().parent_path() / "index.htm", iec))
-                    out.push_back(it->path());
-            }
-        }
-    };
-    fs::path base(g_exeDir);
-    scan(base / "games");
-    scan(base / "community");
-    scan(base / "Projects");
-    scan(base / "webgames");
-    for (const auto& d : g_libraryDirs) scan(fs::path(d));
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-    return out;
+    return okaygames::FindWebGames(fs::path(g_exeDir), g_libraryDirs, [](const fs::directory_entry& e) { return IsOfficialDir(e); });
 }
 
 // ---- Exported games: the only things the launcher plays (owner, 2026-11-28) -------------------------------------
 // The rule is okaylib::IsExportedGame (shared/LibraryScan.hpp: what the editor's Build writes, tested in
 // tests/test_library_scan.cpp). It looks in folders, so the answer is kept per path for a few seconds, together with what
 // the Play page shows about the game: its title (title= in game.okayconfig), its folder, version and size on disk.
-struct ExportInfo {
-    bool exported = false;
-    fs::path root;                    // the export's folder (the program's)
-    std::string title, version;       // "" = not known
-    unsigned long long bytes = 0; bool sized = false;
-    std::uint32_t checkedAt = 0;
-};
-static std::map<std::string, ExportInfo> g_exportInfo;
-static void ForgetExportInfo() { g_exportInfo.clear(); }   // Refresh, a drop, a removal
-static ExportInfo& ExportInfoOf(const fs::path& scene) {
-    ExportInfo& e = g_exportInfo[scene.string()];
-    const std::uint32_t now = okay::platform::TicksMs32();
-    if (e.checkedAt != 0 && now - e.checkedAt < 10000) return e;
-    e.checkedAt = now ? now : 1;
-    e.root = okaylib::ExportedGameRoot(scene);
-    e.exported = !e.root.empty();
-    e.title.clear();
-    if (e.exported) {
-        std::ifstream cf(scene.parent_path() / "game.okayconfig", std::ios::binary);   // a packed (encrypted) config just has no title= line
-        std::string line;
-        for (int n = 0; n < 200 && std::getline(cf, line); ++n)
-            if (line.rfind("title=", 0) == 0) { e.title = line.substr(6); while (!e.title.empty() && (e.title.back() == '\r' || e.title.back() == ' ')) e.title.pop_back(); break; }
-        if (e.title.empty()) e.title = e.root.filename().string();
-        if (e.version.empty()) e.version = okay::buildpipe::ManifestVersionNear("", scene.string());
-    }
-    return e;
-}
+using ExportInfo = okaygames::ExportInfo;   // shared/GameLibrary.hpp
+static okaygames::ExportCache g_exportCache;
+static void ForgetExportInfo() { g_exportCache.Forget(); }   // Refresh, a drop, a removal
+static ExportInfo& ExportInfoOf(const fs::path& scene) { return g_exportCache.Of(scene, okay::platform::TicksMs32()); }
 bool IsExportedGame(const fs::path& scene) { return ExportInfoOf(scene).exported; }
 bool PlayerMayRun(const std::string& scene) {
     if (IsExportedGame(fs::u8path(scene))) return true;
@@ -2114,18 +1849,7 @@ bool PlayerMayRun(const std::string& scene) {
     return false;
 }
 // The size of an exported game's folder, walked once (at most 20000 files) and kept until Refresh.
-static unsigned long long ExportBytes(const fs::path& scene) {
-    ExportInfo& e = ExportInfoOf(scene);
-    if (e.sized || !e.exported) return e.bytes;
-    std::error_code ec;
-    int n = 0;
-    for (auto f = fs::recursive_directory_iterator(e.root, ec); !ec && f != fs::recursive_directory_iterator() && n < 20000; f.increment(ec), ++n) {
-        std::error_code fe;
-        if (f->is_regular_file(fe)) e.bytes += f->file_size(fe);
-    }
-    e.sized = true;
-    return e.bytes;
-}
+static unsigned long long ExportBytes(const fs::path& scene) { return g_exportCache.Bytes(scene, okay::platform::TicksMs32()); }
 
 // How many playable games the library holds: exported games + web games. Editor
 // projects / loose dev scenes don't count. Cached (re-checked every 2s or when
@@ -2175,28 +1899,13 @@ std::string InstallToCommunity(const std::string& src) {
 
 // The community sub-folder a given scene path belongs to (the item to reveal/remove).
 // Empty if the path isn't under the community library.
-fs::path CommunityItemRoot(const fs::path& scenePath) {
-    std::error_code ec;
-    fs::path comm = fs::weakly_canonical(CommunityDir(), ec);
-    fs::path p = fs::weakly_canonical(scenePath, ec);
-    fs::path acc;
-    for (auto it = p.begin(); it != p.end(); ++it) {
-        acc /= *it;
-        if (fs::weakly_canonical(acc, ec) == comm) {
-            ++it;
-            if (it != p.end()) return acc / *it;   // community/<item>
-            break;
-        }
-    }
-    return {};
-}
+fs::path CommunityItemRoot(const fs::path& scenePath) { return okaygames::CommunityItemRoot(CommunityDir(), scenePath); }
 
 // Friends-tab personalization, persisted in launcher.cfg: pinned (favorite)
 // friends float to the top, and a private per-friend nickname overrides the
 // name you see (Discord/Steam-style; only you see it).
 std::set<std::string>              g_favFriends;   // favorited friend uids
 std::map<std::string,std::string>  g_friendNicks;  // uid -> private nickname
-std::map<std::string,std::string>  g_friendNotes;  // uid -> private note about a friend (okaychat::CleanNote); only you see it
 // Chat conversation state (client-side, persisted): pinned float to the top,
 // muted never raise an unread badge, archived hide until you show archived.
 std::set<std::string>              g_pinnedChats;
@@ -2288,14 +1997,31 @@ std::map<std::string, std::string> g_blockedNames;   // uid -> name, for the Blo
 std::string g_toastMsg;
 std::uint32_t g_toastUntil = 0;
 int g_toastKind = 0;
+bool g_toastPad = false;   // the toast is about a controller: a little pad picture instead of the dot (ControllerToast)
+// Controllers (OkayInput stage 2, Settings > Controllers): every connected pad, the page's state and gamepad menu navigation
+// (on by default here; saved as gamepad_nav in launcher.cfg).
+okay::PadSet g_pads;
+okaycontrollers::PageState g_ctrlPage;
+OkayUI::GamepadNavRepeat g_padNavRepeat;
+bool g_padNav = true;
+// OkayConsole (console/, its own program): the fullscreen, controller-first home screen. Started by the sidebar's "Console mode",
+// `--console`, the pad's Guide / Home button while the launcher has the focus, or at start with Settings > Controllers
+// "Start OkayConsole with the launcher" (console_start in launcher.cfg).
+bool g_consoleStart = false;
 void Toast(const std::string& m, int kind = 0) {
+    g_toastPad = false;
     const std::uint32_t now = okay::platform::TicksMs32();
     if (kind < 2 && now < g_toastHoldUntil) return;   // keep an anti-cheat warning readable
     g_toastMsg = m; g_toastKind = kind;
     g_toastUntil = now + std::max<std::uint32_t>(2600, now < g_toastHoldUntil ? g_toastHoldUntil - now : 0);
 }
-std::vector<std::string> g_favorites;   // favorited game paths (persisted)
-std::vector<std::string> g_recent;       // recently played, most-recent first (persisted)
+// "DualSense Wireless Controller connected": an info toast with the pad picture (DrawGamepadIcon, our own drawing).
+void ControllerToast(const std::string& m) {
+    Toast(m, 0);
+    if (g_toastMsg == m) g_toastPad = true;   // (not when an anti-cheat warning holds the corner)
+}
+std::vector<std::string>& g_favorites = g_history.favorites;   // favorited game paths (persisted)
+std::vector<std::string>& g_recent = g_history.recent;         // recently played, most-recent first (persisted)
 int g_playSort = 0;               // 0 Favorites first, 1 Name A–Z, 2 Recently played, 3 Most played
 int g_playView = 0;               // 0 List rows, 1 Grid tiles
 int g_playShelf = 0;              // okay::launcherlayout::PlayShelf: 0 All, 1 Favourites, 2 Recently played, 3 Installed, 4 Your games, 5 Web
@@ -2303,8 +2029,8 @@ std::string g_wizardTemplateRequest;   // a Templates-page card asks the Create 
 int g_lastTab = 0;                // section shown when the launcher was last closed
 
 // Per-game play stats (persisted): how many times launched + when last played.
-struct PlayStat { int count = 0; long last = 0; };
-std::map<std::string, PlayStat> g_stats;
+using PlayStat = okaygames::PlayStat;
+std::map<std::string, PlayStat>& g_stats = g_history.stats;
 // Set by the Play tab's "Publish to Marketplace" action; the Market tab reads it
 // once to prefill + open its publish form, then clears it.
 std::string g_pendingPublishTitle;
@@ -2321,53 +2047,46 @@ std::map<std::string, long> g_chatSeenDm;   // friend uid -> newest DM id I've v
 std::map<long, long> g_chatSeenGroup;       // group id -> newest message id I've viewed
 static std::string g_chatSeenUser;          // whose file is loaded
 static long g_chatUnreadFloor = 0;          // nothing at or below this counts as unread (the old global mark; okay::chat::SeenWithFloor)
-// An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
-static std::string SafeUserFileName(const std::string& user) {
-    std::string safe;
-    for (char c : user) safe += (std::isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.') ? c : '_';
-    return safe;
+// The file and its rules are shared/ChatSeen.hpp (OkayConsole reads and writes the same file).
+static std::string SafeUserFileName(const std::string& user) { return okaychat::SafeUserFileName(user); }
+static fs::path ChatSeenFile(const std::string& user) { return okaychat::SeenFile(fs::path(g_exeDir), user); }
+static okaychat::SeenMarks ChatSeenNow() {
+    okaychat::SeenMarks m;
+    m.dm = g_chatSeenDm; m.group = g_chatSeenGroup; m.floor = g_chatUnreadFloor; m.haveFloor = true;
+    return m;
 }
-static fs::path ChatSeenFile(const std::string& user) { return fs::path(g_exeDir) / ("chat_seen_" + SafeUserFileName(user) + ".cfg"); }
-static long ChatSeenSum() {
-    long h = (long)(g_chatSeenDm.size() * 31 + g_chatSeenGroup.size()) + g_chatUnreadFloor * 7;
-    for (const auto& [k, v] : g_chatSeenDm) h = h * 131 + v + (long)k.size();
-    for (const auto& [k, v] : g_chatSeenGroup) h = h * 131 + v + k;
-    return h;
-}
-// Load the signed-in account's markers when it changes; save them when they change.
+// Load the signed-in account's markers when it changes; save them when they change. What OkayConsole wrote to the file
+// meanwhile is folded in first (the newer id wins), so neither program undoes the other's reading.
 // Called once a frame from the main loop (cheap: a checksum every ~2 s).
 void SyncChatSeen(const std::string& user) {
     static long savedSum = 0;
     static std::uint32_t nextCheck = 0;
+    static fs::file_time_type stamp;   // the file's time when this program last read or wrote it
+    std::error_code ec;
     if (user != g_chatSeenUser) {
-        g_chatSeenDm.clear(); g_chatSeenGroup.clear();
         g_chatSeenUser = user;
-        g_chatUnreadFloor = 0;
-        bool haveFloor = false;
-        if (!user.empty()) {
-            std::ifstream f(ChatSeenFile(user));
-            std::string kind, key; long id = 0;
-            while (f >> kind >> key >> id) {
-                if (kind == "d") g_chatSeenDm[key] = id;
-                else if (kind == "g") { try { g_chatSeenGroup[std::stol(key)] = id; } catch (...) {} }
-                else if (kind == "f") { g_chatUnreadFloor = id; haveFloor = true; }
-            }
-        }
-        savedSum = ChatSeenSum();
+        okaychat::SeenMarks m;
+        if (!user.empty()) { m = okaychat::ReadSeen(ChatSeenFile(user)); stamp = fs::last_write_time(ChatSeenFile(user), ec); }
+        g_chatSeenDm = m.dm; g_chatSeenGroup = m.group; g_chatUnreadFloor = m.floor;
+        savedSum = okaychat::SeenChecksum(ChatSeenNow());
         // First run with unread numbers: what the old badge already counted as seen stays seen (saved below).
-        if (!user.empty() && !haveFloor) { g_chatUnreadFloor = std::max(0L, (long)g_lastDmId); savedSum = 0; }
+        if (!user.empty() && !m.haveFloor) { g_chatUnreadFloor = std::max(0L, (long)g_lastDmId); savedSum = 0; }
         return;
     }
     if (user.empty() || okay::platform::TicksMs32() < nextCheck) return;
     nextCheck = okay::platform::TicksMs32() + 2000;
-    const long sum = ChatSeenSum();
+    const fs::path file = ChatSeenFile(user);
+    okaychat::SeenMarks m = ChatSeenNow();
+    const fs::file_time_type t = fs::last_write_time(file, ec);
+    if (!ec && t != stamp) {   // OkayConsole wrote it: fold its marks in
+        stamp = t;
+        if (okaychat::MergeSeen(m, okaychat::ReadSeen(file))) { g_chatSeenDm = m.dm; g_chatSeenGroup = m.group; g_chatUnreadFloor = m.floor; }
+    }
+    const long sum = okaychat::SeenChecksum(m);
     if (sum == savedSum) return;
-    std::ofstream f(ChatSeenFile(user), std::ios::trunc);
-    if (!f) return;
-    for (const auto& [k, v] : g_chatSeenDm) if (v > 0 && !k.empty() && k.find_first_of(" \t\n") == std::string::npos) f << "d " << k << ' ' << v << '\n';
-    for (const auto& [k, v] : g_chatSeenGroup) if (v > 0) f << "g " << k << ' ' << v << '\n';
-    f << "f - " << g_chatUnreadFloor << '\n';
+    if (!okaychat::WriteSeen(file, m)) return;
     savedSum = sum;
+    stamp = fs::last_write_time(file, ec);
 }
 // Unread numbers per conversation and in total (okay::chat::CountUnread over the newest messages the poll threads read,
 // Messages::UnreadRows). The rows come from PollWorker (about every 30 s) and the chat poll (every 6 s while it is open).
@@ -2431,33 +2150,68 @@ bool g_sharePresence = true; // share "Playing X" with friends (persisted)
 bool g_partyFollow = true;    // party members follow the leader into games (persisted)
 
 // ---- Notifications area -------------------------------------------------
-// The feed behind the sidebar Notifications page and its bell. The model (items, kinds, read and cleared marks, grouping,
-// filters, the seen rule, notifications.cfg text) is launcher/NotifFeed.hpp (tests: tests/test_launcher_notify.cpp);
-// this file keeps the file IO, what raises items, and the drawing (DrawNotificationsPage).
-okl::feed::Feed g_feed;                  // newest first; read and cleared marks are saved in notifications.cfg beside the launcher
-okl::feed::SeenTracker g_notifSeen;      // UI: an unread row counts as read after it stayed on screen a moment
-ImVec2 g_notifBellMin, g_notifBellMax;   // UI: sidebar bell row (clicks there toggle, not "outside")
+// A unified notifications feed behind a bell button in the sidebar. Items are
+// synthesized from live signals (friend requests, unread DMs, finished updates,
+// release news) and keyed so the unread count stays stable across frames.
+// The feed, its read / cleared marks and notifications.cfg are okay::feed::Feed (shared/NotificationFeed.hpp, shared
+// with OkayConsole); these names keep the launcher's code as it was. Saved across launches beside the launcher, keyed by
+// "key\nbody", so a relaunch doesn't bring cleared ones back or mark everything unread again.
+using Notif = okay::feed::Item;
+okay::feed::Feed g_notifFeed;
+std::vector<Notif>& g_notifs = g_notifFeed.items;   // newest first
+std::set<std::string>& g_notifReadSigs = g_notifFeed.readSigs;
+std::set<std::string>& g_notifGoneSigs = g_notifFeed.goneSigs;
+static std::string NotifSig(const Notif& n) { return okay::feed::Feed::Sig(n); }
+// One notifications.cfg for the launcher and OkayConsole: read, merged (okay::feed::Feed::MergeFrom) and written under the
+// file's lock, and read again when OkayConsole changed it (NotifsFromDisk), so read and cleared marks show in both at once.
+static std::set<std::string> g_notifKnown;   // keys this launcher has had (a notification it dropped is not brought back)
+static std::string g_notifDiskText;          // the file as last read or written
 void SaveNotifs() {
-    std::ofstream f(fs::path(g_exeDir) / "notifications.cfg", std::ios::trunc);
-    if (f) f << g_feed.Save();
+    g_notifFeed.unsavedPrefixes = {"dyn:", "demo:"};   // live counts are rebuilt each run
+    g_notifFeed.AddKeysTo(g_notifKnown);
+    okayfile::RewriteLocked(fs::path(g_exeDir) / "notifications.cfg", [](std::string& text) {
+        okay::feed::Feed disk;
+        disk.FromText(text, okay::platform::TicksMs32(), (long)std::time(nullptr));
+        g_notifFeed.MergeFrom(disk, g_notifKnown);
+        text = g_notifFeed.ToText();
+        g_notifDiskText = text;
+        return true;
+    });
+}
+// What OkayConsole wrote to notifications.cfg since the last look (every two seconds): its notifications, read and cleared marks.
+static void NotifsFromDisk() {
+    static std::uint32_t next = 0;
+    const std::uint32_t now = okay::platform::TicksMs32();
+    if ((std::int32_t)(now - next) < 0) return;
+    next = now + 2000;
+    const std::string text = okayfile::ReadAll(fs::path(g_exeDir) / "notifications.cfg");
+    if (text == g_notifDiskText) return;
+    g_notifDiskText = text;
+    okay::feed::Feed disk;
+    disk.FromText(text, now, (long)std::time(nullptr));
+    g_notifFeed.AddKeysTo(g_notifKnown);
+    g_notifFeed.MergeFrom(disk, g_notifKnown);
 }
 void LoadNotifs() {
-    std::ifstream f(fs::path(g_exeDir) / "notifications.cfg");
-    if (!f) return;
-    std::stringstream ss; ss << f.rdbuf();
-    g_feed.Load(ss.str(), (long)std::time(nullptr));
+    if (!g_notifFeed.Load((fs::path(g_exeDir) / "notifications.cfg").u8string(), okay::platform::TicksMs32(), (long)std::time(nullptr))) return;
+    g_notifFeed.AddKeysTo(g_notifKnown);
+    for (auto& n : g_notifs)
+        if (n.title.rfind("What's new in vv", 0) == 0) n.title.erase(14, 1);   // saved by an older launcher with a doubled "v"
 }
-int NotifUnread() { return g_feed.Unread(); }
+std::set<std::string> g_notifFresh; // UI: keys that were unread when the panel opened (shown as new)
+ImVec2 g_notifBellMin, g_notifBellMax;   // UI: sidebar bell row (clicks there toggle, not "outside")
+
+int NotifUnread() { return g_notifFeed.Unread(); }
 
 // Upsert a notification by key (new ones land at the top, unread). Returns true
 // if a brand-new notification was created (so a toast can be shown once).
 bool UpsertNotif(const std::string& key, const std::string& title,
-                 const std::string& body, int kind, int gotoTab, const std::string& group, const std::string& who) {
-    return g_feed.Upsert(key, title, body, kind, gotoTab, (long)std::time(nullptr), group, who);
+                 const std::string& body, int kind, int gotoTab) {
+    return g_notifFeed.Upsert(key, title, body, kind, gotoTab, okay::platform::TicksMs32(), (long)std::time(nullptr));
 }
 // Drop a dynamic notification whose condition no longer holds (e.g. the last
 // friend request was accepted).
-void RemoveNotif(const std::string& key) { g_feed.Remove(key); }
+void RemoveNotif(const std::string& key) { g_notifFeed.Remove(key); }
 
 // ---- Editor crash reports --------------------------------------------------
 // The editor's crash handler writes okay_crashlog.txt beside the editor; the launcher
@@ -2542,11 +2296,17 @@ void RefreshNotifs() {
     if (g_upMutex) okay::thr::UnlockMutex(g_upMutex);
     if (!nv.empty() && !nl.empty()) {
         std::string first = nl.substr(0, nl.find('\n'));
-        UpsertNotif("news:" + nv, "What's new in " + okayver::WithV(nv), first, okl::feed::kNews, 0);   // (nv is "v2.903.6" already: never "vv")
+        UpsertNotif("news:" + nv, "What's new in " + okayver::WithV(nv), first, 0, 0);   // (nv is "v2.903.6" already: never "vv")
     }
+    NotifsFromDisk();   // OkayConsole's changes (one notifications.cfg for both programs)
     // Remember what has been read, and save when the feed changes.
     static std::size_t lastHash = 0;
-    const std::size_t h = g_feed.Fingerprint();
+    std::size_t h = g_notifs.size();
+    for (auto& n : g_notifs) {
+        if (n.read && g_notifReadSigs.insert(NotifSig(n)).second) h += 7;
+        h = h * 131 + std::hash<std::string>()(n.key) + (n.read ? 1 : 0) + std::hash<std::string>()(n.body);
+    }
+    h = h * 131 + g_notifGoneSigs.size();
     if (h != lastHash) { if (lastHash != 0) SaveNotifs(); lastHash = h; }
 }
 // Floating Chat window (DMs as a tabbed window). The friend "Message" buttons
@@ -2574,19 +2334,14 @@ std::string AgoText(long when) {
     return b;
 }
 
-bool IsFavorite(const std::string& p) {
-    return std::find(g_favorites.begin(), g_favorites.end(), p) != g_favorites.end();
-}
+bool IsFavorite(const std::string& p) { return okaygames::IsFavorite(g_history, p); }
 void ToggleFavorite(const std::string& p) {
     auto it = std::find(g_favorites.begin(), g_favorites.end(), p);
     if (it != g_favorites.end()) g_favorites.erase(it);
     else g_favorites.push_back(p);
 }
 // Index in the recent list (0 = most recent), or a large number if not present.
-std::size_t RecentRank(const std::string& p) {
-    auto it = std::find(g_recent.begin(), g_recent.end(), p);
-    return it == g_recent.end() ? (std::size_t)1e9 : (std::size_t)(it - g_recent.begin());
-}
+std::size_t RecentRank(const std::string& p) { return okaygames::RecentRank(g_history, p); }
 
 // ---- Collections (Steam-style library categories) ------------------------
 // name -> game paths. Persisted; names can't contain '|' (the save delimiter).
@@ -2623,14 +2378,7 @@ static std::string GameNameFromPath(const std::string& p) {
 }
 
 void RecordPlayed(const std::string& p) {
-    auto it = std::find(g_recent.begin(), g_recent.end(), p);
-    if (it != g_recent.end()) g_recent.erase(it);
-    g_recent.insert(g_recent.begin(), p);
-    if (g_recent.size() > 16) g_recent.resize(16);
-
-    PlayStat& st = g_stats[p];   // bump the lifetime play count + last-played time
-    st.count += 1;
-    st.last = (long)std::time(nullptr);
+    okaygames::RecordPlay(g_history, p, (long)std::time(nullptr));   // recently played, the play count and time (shared with OkayConsole)
 
     // Let friends see what I'm playing, and drop it in the activity feed —
     // unless I'm Invisible (status 2), in which case stay quiet.
@@ -2698,24 +2446,7 @@ static void LoadAppearance() {
 
 // Stable pastel color hashed from a name — every game/template gets its own
 // hue so lists read as a gallery instead of a wall of identical rows.
-ImVec4 NameColor(const std::string& s) {
-    unsigned h = 2166136261u;
-    for (char ch : s) h = (h ^ (unsigned char)ch) * 16777619u;
-    float hue = (float)(h % 360u) / 360.0f;
-    const float v = 0.80f, sat = 0.52f;
-    float i = std::floor(hue * 6.0f), f = hue * 6.0f - i;
-    float p = v * (1.0f - sat), q = v * (1.0f - sat * f), t = v * (1.0f - sat * (1.0f - f));
-    float r, g, b;
-    switch ((int)i % 6) {
-        case 0:  r = v; g = t; b = p; break;
-        case 1:  r = q; g = v; b = p; break;
-        case 2:  r = p; g = v; b = t; break;
-        case 3:  r = p; g = q; b = v; break;
-        case 4:  r = t; g = p; b = v; break;
-        default: r = v; g = p; b = q; break;
-    }
-    return ImVec4(r, g, b, 1.0f);
-}
+ImVec4 NameColor(const std::string& s) { return okaycover::NameColor(s); }   // shared/CoverArt.cpp
 
 // Day bucket (YYYYMMDD in local time) for a unix timestamp — used to draw a
 // date separator in chat when the day rolls over between messages.
@@ -3128,7 +2859,10 @@ std::string ExpandCustomEmoji(const std::string& text) {
 }
 
 // ---- GIF search (Tenor) -----------------------------------------------------------
-std::string g_tenorKey;            // persisted (tenor_key=); empty = search off
+std::string g_tenorKey;            // persisted in tenor_key.txt (okaysecret::TenorKeyFile, protected); empty = search off
+static bool g_tenorLoaded = false;          // LoadPrefs has run: only then may SavePrefs touch the key's file
+static std::string g_tenorSaved;            // the key as tenor_key.txt holds it now (saved again only when it changes)
+static fs::path TenorKeyPath() { return okaysecret::TenorKeyFile(okay::account::DefaultConfigDir(fs::path(g_exeDir))); }
 struct GifResult { std::string preview, full, desc; int w = 0, h = 0; };
 static okay::thr::Mutex* g_gifMutex = nullptr;
 static std::vector<GifResult> g_gifResults;   // (guarded)
@@ -3509,7 +3243,7 @@ static void LoadNotifyPref(const std::string& k, const std::string& v) {
     else if (k == "notify_sound") n.sound = on;
     else if (k == "notify_update_seen") { g_notifyUpdateSeen = v; g_notifyCentre.MarkSeenOnce("update:" + v); }
 }
-static void SaveNotifyPrefs(std::ofstream& f) {
+static void SaveNotifyPrefs(std::ostream& f) {
     const okl::notify::Settings& n = g_notifyCentre.settings;
     f << "notify_on=" << (n.enabled ? 1 : 0) << "\nnotify_messages=" << (n.messages ? 1 : 0)
       << "\nnotify_friend_requests=" << (n.friendRequests ? 1 : 0) << "\nnotify_invites=" << (n.invites ? 1 : 0)
@@ -3519,7 +3253,7 @@ static void SaveNotifyPrefs(std::ofstream& f) {
 }
 void LoadPrefs() {
     std::ifstream f(fs::path(g_exeDir) / "launcher.cfg");
-    std::string line;
+    std::string line, cfgTenor;
     while (std::getline(f, line)) {
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -3535,6 +3269,8 @@ void LoadPrefs() {
         // person turns it on again, which is saved under the new key.
         else if (k == "tray_minimize") g_minimizeToTray = (v == "1");
         else if (k == "close_to_tray") g_closeToTray = (v != "0");
+        else if (k == "gamepad_nav") g_padNav = (v != "0");   // Settings > Controllers
+        else if (k == "console_start") g_consoleStart = (v == "1");   // Settings > Controllers: start OkayConsole with the launcher
         else if (k == "tray_hint_shown") g_trayHintShown = (v == "1");
         else if (k == "last_startup_check") { try { g_suLastCheckEpoch = std::stoll(v); } catch (...) {} }
         else if (k == "official_auto_update") g_officialAutoUpdate = (v != "0");
@@ -3545,7 +3281,7 @@ void LoadPrefs() {
         else if (k == "crash_notice") g_crashNoticeSeen = (v == "1");
         else if (k == "link_previews") g_linkPreviews = (v != "0");
         else if (k == "voice_speed") g_voiceSpeed = std::clamp(std::atoi(v.c_str()), 0, 2);
-        else if (k == "tenor_key") g_tenorKey = v;
+        else if (k == "tenor_key") cfgTenor = v;   // older launchers kept the key here in plain text: moved out below
         else if (k == "chat_list_folded") g_chatListFolded = (v == "1");
         else if (k == "play_sort") { try { g_playSort = std::stoi(v); } catch (...) {} }
         else if (k == "online_status") { try { g_onlineStatus = std::stoi(v); } catch (...) {} }
@@ -3564,7 +3300,7 @@ void LoadPrefs() {
             long id = 0, when = 0;
             if (std::sscanf(v.c_str() + 2, "%ld|%ld", &id, &when) >= 1 && id > 0) (v[0] == 'g' ? g_pinsGroup : g_pinsDm)[id] = when;
         }
-        else if (k == "fav" && !v.empty()) g_favorites.push_back(v);
+        else if (okaygames::ApplyHistoryPref(k, v, g_history)) {}   // fav, recent, libdir, stat (shared/GameLibrary.cpp)
         else if (k == "favfriend" && !v.empty()) g_favFriends.insert(v);
         else if (k == "pinchat" && !v.empty()) g_pinnedChats.insert(v);
         else if (k == "mutechat" && !v.empty()) g_mutedChats.insert(v);
@@ -3594,25 +3330,12 @@ void LoadPrefs() {
         else if (k == "forums_sections_folded") g_foSectionsFolded = (v != "0");
         else if (k == "market_rail_folded") g_mktRailFolded = (v != "0");
         else if (k == "nick" && !v.empty()) { auto bar = v.find('|'); if (bar != std::string::npos && bar + 1 < v.size()) g_friendNicks[v.substr(0, bar)] = v.substr(bar + 1); }
-        else if (k == "note") { std::string nu, nt; if (okaychat::DecodeNote(v, nu, nt)) g_friendNotes[nu] = nt; }
-        else if (k == "recent" && !v.empty()) g_recent.push_back(v);
-        else if (k == "libdir" && !v.empty()) g_libraryDirs.push_back(v);
         else if (k == "wish" && !v.empty()) { try { g_wishlist.push_back(std::stol(v)); } catch (...) {} }
         else if (k == "collname" && !v.empty()) g_collections[v];   // ensure (possibly empty) collection
         else if (k == "coll" && !v.empty()) {
             auto bar = v.find('|');
             if (bar != std::string::npos)
                 g_collections[v.substr(0, bar)].push_back(v.substr(bar + 1));
-        }
-        else if (k == "stat" && !v.empty()) {
-            // stat=<count>|<lastunix>|<path>  (path may itself contain '|')
-            auto a = v.find('|'), b = (a == std::string::npos) ? a : v.find('|', a + 1);
-            if (a != std::string::npos && b != std::string::npos) {
-                PlayStat st; std::string path = v.substr(b + 1);
-                try { st.count = std::stoi(v.substr(0, a)); } catch (...) {}
-                try { st.last  = std::stol(v.substr(a + 1, b - a - 1)); } catch (...) {}
-                if (!path.empty()) g_stats[path] = st;
-            }
         }
         else if (k == "win_w") { try { g_winW = std::stoi(v); } catch (...) {} }
         else if (k == "chat_window") g_chatSeparate = (v != "0");
@@ -3655,15 +3378,42 @@ void LoadPrefs() {
     if (g_themeIndex < 0 || g_themeIndex > 2) g_themeIndex = 0;
     if (g_uiScale < 0.8f) g_uiScale = 0.8f;
     if (g_uiScale > 1.6f) g_uiScale = 1.6f;
+    f.close();
+    // The Tenor key lives in its own protected file. An old plain tenor_key= line is moved there, then removed from
+    // launcher.cfg (only that line); if the file cannot be saved the line stays, so the key is not lost.
+    const bool drop = okaysecret::LoadOrMigrateSecret(TenorKeyPath(), cfgTenor, g_tenorKey);
+    g_tenorSaved = (drop || cfgTenor.empty()) ? g_tenorKey : std::string();
+    g_tenorLoaded = true;
+    if (drop) {
+        const fs::path file = fs::path(g_exeDir) / "launcher.cfg";
+        okayfile::RewriteLocked(file, [](std::string& text) { text = okaysecret::DropKeyLines(text, "tenor_key"); return true; });   // under the shared lock
+    }
 }
+static void WritePrefLines(std::ostream& f);
+// launcher.cfg is written under its lock (shared/FileLock.hpp): OkayConsole records plays in it with the same lock
+// (okaygames::RecordPlayInFile), so the history it wrote is folded in while nothing else can write, and neither loses the other's write.
 void SavePrefs() {
-    std::ofstream f(fs::path(g_exeDir) / "launcher.cfg", std::ios::trunc);
+    FoldHistoryFromDisk();   // (and the playtime file) what OkayConsole wrote since this program last read them
+    const fs::path cfg = fs::path(g_exeDir) / "launcher.cfg";
+    okayfile::RewriteLocked(cfg, [](std::string& text) {
+        okaygames::MergeHistory(g_history, okaygames::HistoryFromText(text));   // a play recorded since the look above is kept too
+        std::ostringstream f;
+        WritePrefLines(f);
+        text = f.str();
+        return true;
+    });
+    std::error_code ec;
+    g_cfgStamp = fs::last_write_time(cfg, ec);
+}
+static void WritePrefLines(std::ostream& f) {
     f << "accent=" << g_accentIndex << "\n";
     f << "theme=" << g_themeIndex << "\n";
     f << "ui_scale=" << g_uiScale << "\n";
     f << "update_on_launch=" << (g_updateOnLaunch ? 1 : 0) << "\n";
     f << "tray_minimize=" << (g_minimizeToTray ? 1 : 0) << "\nclose_to_tray=" << (g_closeToTray ? 1 : 0)
       << "\ntray_hint_shown=" << (g_trayHintShown ? 1 : 0) << "\n";
+    f << "gamepad_nav=" << (g_padNav ? 1 : 0) << "\n";
+    f << "console_start=" << (g_consoleStart ? 1 : 0) << "\n";
     if (g_suLastCheckEpoch > 0) f << "last_startup_check=" << g_suLastCheckEpoch << "\n";
     okayversions::WriteSettings(okayversions::GlobalSettings(), f);
     f << "official_auto_update=" << (g_officialAutoUpdate ? 1 : 0) << "\n";
@@ -3674,7 +3424,11 @@ void SavePrefs() {
     f << "crash_notice=" << (g_crashNoticeSeen ? 1 : 0) << "\n";
     f << "voice_speed=" << g_voiceSpeed << "\n";
     f << "link_previews=" << (g_linkPreviews ? 1 : 0) << "\n";
-    if (!g_tenorKey.empty()) f << "tenor_key=" << g_tenorKey << "\n";
+    if (g_tenorLoaded && g_tenorKey != g_tenorSaved) {   // the Tenor key: its own protected file (tenor_key.txt), never launcher.cfg
+        if (okaysecret::SaveSecret(TenorKeyPath(), g_tenorKey)) g_tenorSaved = g_tenorKey;
+    }
+    if (g_tenorLoaded && g_tenorKey != g_tenorSaved && !g_tenorKey.empty())
+        f << "tenor_key=" << g_tenorKey << "\n";   // only when that file could not be saved: kept as before, so it is not lost
     f << "chat_list_folded=" << (g_chatListFolded ? 1 : 0) << "\n";
     f << "play_sort=" << g_playSort << "\n";
     f << "online_status=" << g_onlineStatus << "\n";
@@ -3730,7 +3484,6 @@ void SavePrefs() {
     f << "forums_sections_folded=" << (g_foSectionsFolded ? 1 : 0) << "\n";
     f << "market_rail_folded=" << (g_mktRailFolded ? 1 : 0) << "\n";
     for (const auto& kv : g_friendNicks) if (!kv.second.empty()) f << "nick=" << kv.first << "|" << kv.second << "\n";
-    for (const auto& kv : g_friendNotes) { const std::string nl = okaychat::EncodeNote(kv.first, kv.second); if (!nl.empty()) f << "note=" << nl << "\n"; }
     for (const auto& p : g_recent)       f << "recent=" << p << "\n";
     for (const auto& p : g_libraryDirs)  f << "libdir=" << p << "\n";
     for (long id : g_wishlist)           f << "wish=" << id << "\n";
@@ -3758,40 +3511,17 @@ std::string ChatPreview(const std::string& body, std::size_t n) {
 
 // The first http(s) URL in `body` that points at an image (by extension), so a
 // chat message containing an image link renders an inline preview.
-std::string FirstImageUrl(const std::string& body) {
-    std::size_t i = 0, n = body.size();
-    while (i < n) {
-        while (i < n && (body[i]==' '||body[i]=='\n')) ++i;
-        std::size_t j = i; while (j < n && body[j]!=' ' && body[j]!='\n') ++j;
-        std::string tok = body.substr(i, j - i); i = j;
-        if (tok.rfind("http://",0)==0 || tok.rfind("https://",0)==0) {
-            std::string low = tok; for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-            std::size_t q = low.find('?'); if (q != std::string::npos) low.erase(q);
-            for (std::string ext : {".png",".jpg",".jpeg",".bmp",".gif",".webp"})
-                if (low.size() >= ext.size() && low.compare(low.size()-ext.size(), ext.size(), ext) == 0)
-                    return tok;
-        }
-    }
-    return "";
-}
+std::string FirstImageUrl(const std::string& body) { return okay::chat::FirstImageUrl(body); }   // ChatDelivery.hpp
 
 // ---- File attachment messages -----------------------------------------------
 // A file message body is "[File] <name> (<size>) <url>" (okay::Messages::
 // FileMessageBody). Older clients show it as text + a link; here it renders as
 // a tappable file card.
-bool ParseChatFile(const std::string& body, ChatFileInfo& out) {
-    if (body.rfind("[File] ", 0) != 0) return false;
-    std::size_t us = body.find_last_of(' ');
-    if (us == std::string::npos || us < 7) return false;
-    out.url = body.substr(us + 1);
-    if (out.url.rfind("http", 0) != 0) return false;
-    std::string mid = body.substr(7, us - 7);               // "<name> (<size>)"
-    std::size_t lp = mid.rfind(" (");
-    if (lp != std::string::npos && !mid.empty() && mid.back() == ')') {
-        out.name = mid.substr(0, lp);
-        out.size = mid.substr(lp + 2, mid.size() - lp - 3);
-    } else { out.name = mid; out.size.clear(); }
-    return !out.name.empty();
+bool ParseChatFile(const std::string& body, ChatFileInfo& out) {   // okay::chat::ParseFileMessage (ChatDelivery.hpp)
+    okay::chat::FileMessage f;
+    if (!okay::chat::ParseFileMessage(body, f)) return false;
+    out.name = f.name; out.size = f.size; out.url = f.url;
+    return true;
 }
 float ChatFileCardWidth(const ChatFileInfo& f, float maxW) {
     float w = std::max(ImGui::CalcTextSize(f.name.c_str()).x, ImGui::CalcTextSize(f.size.c_str()).x) + 50.0f;
@@ -3836,19 +3566,7 @@ static const ImVec4& kChatSideBg  = okaytheme::kSunken;
 #define kChatSideSel okaytheme::Mix(okaytheme::kSunken, okaytheme::Current().ink, 0.07f)   // side bg + the selected-row wash
 
 // Truncate to fit maxW pixels with an ellipsis, never splitting a UTF-8 sequence.
-std::string FitText(const std::string& s, float maxW) {
-    if (maxW <= 0.0f) return std::string();
-    if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
-    const char* ell = "\xE2\x80\xA6";
-    const float ew = ImGui::CalcTextSize(ell).x;
-    std::size_t n = s.size();
-    while (n > 0) {
-        --n;
-        while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
-        if (ImGui::CalcTextSize(s.c_str(), s.c_str() + n).x + ew <= maxW) break;
-    }
-    return s.substr(0, n) + ell;
-}
+std::string FitText(const std::string& s, float maxW) { return okaytext::FitText(s, maxW); }   // shared/TextFit.hpp (OkayConsole's too)
 
 // One line of text with emoji drawn inline (Unicode, custom, shortcodes),
 // clipped to maxW with an ellipsis — for previews (AddText alone would show
@@ -6906,11 +6624,8 @@ static void DrawChatFriendsColumn(ChatFriendsColumn& c) {
                 else if (p.kind != Kind::Friend) OpenPublicProfile(p.id, p.username, p.name, p.avatar);
             }
             const bool hov = ImGui::IsItemHovered();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && p.kind == Kind::Friend) {
-                const auto nt = g_friendNotes.find(p.id);
-                if (nt != g_friendNotes.end()) ImGui::SetTooltip("%s\n@%s\nNote: %s", p.name.c_str(), p.username.c_str(), nt->second.c_str());
-                else ImGui::SetTooltip("%s\n@%s", p.name.c_str(), p.username.c_str());
-            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && p.kind == Kind::Friend)
+                ImGui::SetTooltip("%s\n@%s", p.name.c_str(), p.username.c_str());
             {   // dev screenshot hook: OKAY_CHAT_DEMO_FRIENDS=menu opens one friend's menu
                 static bool demoMenu = c.demo && std::getenv("OKAY_CHAT_DEMO_FRIENDS") && std::strcmp(std::getenv("OKAY_CHAT_DEMO_FRIENDS"), "menu") == 0;
                 if (demoMenu && p.id == "u-maya") { demoMenu = false; ImGui::OpenPopup("##frmenu"); }
@@ -8283,24 +7998,6 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     if (ImGui::Button("Clear##nick")) { g_friendNicks.erase(selUid); nickBuf[0] = '\0'; SavePrefs(); }
                     ImGui::EndMenu();
                 }
-                if (ImGui::BeginMenu("Note")) {   // a private note about this person (kept on this PC)
-                    static char noteBuf[256] = ""; static std::string noteFor;
-                    if (noteFor != selUid) {
-                        noteFor = selUid;
-                        auto nt = g_friendNotes.find(selUid);
-                        std::snprintf(noteBuf, sizeof(noteBuf), "%s", nt != g_friendNotes.end() ? nt->second.c_str() : "");
-                    }
-                    ImGui::SetNextItemWidth(220);
-                    ImGui::InputTextWithHint("##note", "Note (only you see it)", noteBuf, sizeof(noteBuf));
-                    if (ImGui::Button("Save##note")) {
-                        const std::string cleaned = okaychat::CleanNote(noteBuf);
-                        if (!cleaned.empty()) g_friendNotes[selUid] = cleaned; else g_friendNotes.erase(selUid);
-                        SavePrefs(); ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Clear##note")) { g_friendNotes.erase(selUid); noteBuf[0] = '\0'; SavePrefs(); }
-                    ImGui::EndMenu();
-                }
                 if (MpCanInvite() && ImGui::MenuItem(("Invite to " + MpGameTitle()).c_str())) MpInviteUser(selUid, selName);
                 if (ImGui::MenuItem(MpPartyId().empty() ? "Start a party with them" : "Invite to party")) MpPartyInvite(selUid, selName);
                 if (ImGui::MenuItem("Starred messages")) openStarred = true;
@@ -8478,8 +8175,10 @@ void DrawChatWindow(okay::account::AccountService& account) {
             // lets the poller mark it read and tell the peer we're in the chat.
             if (!selUid.empty() && lw::AnyKeyboardFocus()) g_chatViewMs = okay::platform::TicksMs32();
             // Mark everything seen locally (clears the unread dot for this chat).
-            const long firstUnread = okaychat::FirstUnreadId(log, seenId[selUid]);
-            const int unreadNow = okaychat::UnreadAfter(log, seenId[selUid]);
+            long firstUnread = 0;
+            for (const auto& m : log) {
+                if (!m.mine && m.id > seenId[selUid] && firstUnread == 0) firstUnread = m.id;
+            }
             for (const auto& m : log) if (!m.mine && m.id > seenId[selUid]) seenId[selUid] = m.id;
             // id -> message, for rendering reply quotes.
             std::map<long, const okay::DirectMessage*> byId;
@@ -8546,7 +8245,6 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 }
             }
             long prevDay = 0; bool prevMine = false; long prevWhen = 0; bool first = true;
-            bool dividerDrawn = false; float dividerY = 0.0f;   // where "New messages" was drawn this frame (for the jump button)
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const float avatarW = 28.0f, avatarGap = 6.0f, padX = 14.0f, padY = 8.0f;
             int matches = 0;
@@ -8578,7 +8276,6 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 if (firstUnread != 0 && m.id == firstUnread) {
                     ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
                     ImVec2 up = ImGui::GetCursorScreenPos(); float uw = ImGui::GetContentRegionAvail().x;
-                    dividerDrawn = true; dividerY = up.y;
                     ImU32 uc = ImGui::GetColorU32(kAccent);
                     const char* ul = "New messages"; float ulw = ImGui::CalcTextSize(ul).x;
                     float uy = up.y + ImGui::GetTextLineHeight()*0.5f;
@@ -8587,9 +8284,8 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     ImGui::SetCursorPosX(baseX + (uw-ulw)*0.5f);
                     ImGui::PushStyleColor(ImGuiCol_Text, uc); ImGui::TextUnformatted(ul); ImGui::PopStyleColor();
                     ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 2));
-                    first = true;   // a run does not continue across the divider
                 }
-                bool grouped = okaychat::ContinuesRun(first, prevMine == m.mine, prevWhen, m.when);
+                bool grouped = !first && prevMine == m.mine && (m.when - prevWhen) < 300 && (m.when > 0);
                 ImGui::Dummy(ImVec2(0, grouped ? 2.0f : 9.0f));
 
                 int ecount = 0; bool emojiOnly = IsEmojiOnly(mb, ecount);
@@ -9016,22 +8712,6 @@ void DrawChatWindow(okay::account::AccountService& account) {
             // Floating "jump to latest" button while scrolled up. It's the LAST
             // child of the log, so it renders above the message bubbles (each
             // bubble is itself a child window and would otherwise cover it).
-            if (okaychat::ShowJumpToUnread(dividerDrawn, dividerY, logRectMin.y) && msFilt.empty()) {
-                // "N new messages" at the top while the divider is scrolled off above: one click scrolls to it.
-                ImVec2 keep = ImGui::GetCursorPos();
-                const std::string jl = okaychat::NewMessagesLabel(std::max(unreadNow, 1)) + "  \xE2\x80\xA2  Jump";
-                const float jw = ImGui::CalcTextSize(jl.c_str()).x + 28.0f;
-                ImGui::SetCursorScreenPos(ImVec2(logRectMin.x + (logRectMax.x - logRectMin.x - jw) * 0.5f, logRectMin.y + 8.0f));
-                ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14.0f);
-                if (ImGui::Button((jl + "##jumpunread").c_str(), ImVec2(jw, 26.0f))) {
-                    ImGui::SetScrollY(okaychat::ScrollForDivider(ImGui::GetScrollY(), logRectMin.y, dividerY, 36.0f));
-                    stickBottom = 0; wantScrollBottom = false;
-                }
-                ImGui::PopStyleVar(); ImGui::PopStyleColor();
-                ImGui::SetCursorPos(keep);
-                ImGui::Dummy(ImVec2(0, 0));
-            }
             if (scrolledUp) {
                 ImVec2 keep = ImGui::GetCursorPos();
                 float sbw = ImGui::GetStyle().ScrollbarSize;
@@ -9464,34 +9144,16 @@ static void OkayMsgHook(void* userdata, void* hWnd, unsigned int msg, uint64_t w
 #endif
 
 // ---- Single instance -------------------------------------------------------
-// Only one launcher may run at a time. Returns true if this process is the
-// first/only instance (continue starting up); false if another is already
-// running — in which case we've asked that one to surface itself and should exit.
+// Only one launcher may run at a time. Returns true if this process is the first/only instance (continue starting up);
+// false if another is already running: the caller asks that one to come forward (okaylink::Ask) and exits. The lock and the
+// hand-off are shared/ProgramLink.hpp (moved there from here; OkayConsole uses the same for itself and to reach us).
+static okaylink::Instance g_singleInstance;
+static bool AcquireSingleInstance() {
 #if defined(_WIN32)
-static HANDLE g_singletonMutex = nullptr;
-static bool AcquireSingleInstance() {
-    g_showMsg = RegisterWindowMessageA("OkaySpaceLauncherShowWindow");
-    g_singletonMutex = CreateMutexA(nullptr, FALSE, "Local\\OkaySpaceLauncherSingleton");
-    if (g_singletonMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (g_showMsg) PostMessageA(HWND_BROADCAST, g_showMsg, 0, 0);
-        return false;
-    }
-    return true;   // we hold the mutex (released when the process exits)
-}
-#else
-static int g_singletonFd = -1;
-static bool AcquireSingleInstance() {
-    std::error_code ec;
-    fs::path lock = fs::temp_directory_path(ec) / "okayspace_launcher.lock";
-    g_singletonFd = ::open(lock.c_str(), O_CREAT | O_RDWR, 0600);
-    if (g_singletonFd < 0) return true;   // can't lock → don't block startup
-    if (::flock(g_singletonFd, LOCK_EX | LOCK_NB) != 0) {
-        ::close(g_singletonFd); g_singletonFd = -1;
-        return false;   // another instance holds the lock
-    }
-    return true;   // lock held for the process lifetime
-}
+    g_showMsg = okaylink::ShowMessage(okaylink::Program::Launcher);   // "OkaySpaceLauncherShowWindow", as before
 #endif
+    return g_singleInstance.Hold(okaylink::Program::Launcher);
+}
 
 // ---- Background friends/DM poll --------------------------------------------
 // The nav badges (pending friend requests + unread DMs) used to be fetched on
@@ -9844,6 +9506,16 @@ int FriendsListWorker(void*) {
     } catch (...) {}
     g_frFetching = false;
     return 0;
+}
+// Start the Friends worker when it is time (every 10 s while a page wants the list: the Friends page, console mode).
+static void KickFriendsList(std::uint32_t now, std::uint32_t& nextAt) {
+    if (!g_frMutex) g_frMutex = okay::thr::CreateMutex();
+    if (now >= nextAt && !g_frFetching) {
+        g_frFetching = true; nextAt = now + 10000;
+        if (okay::thr::Thread* t = okay::thr::CreateThread(FriendsListWorker, "okay-frlist", nullptr))
+            okay::thr::DetachThread(t);
+        else g_frFetching = false;
+    }
 }
 
 
@@ -10777,12 +10449,19 @@ static void DrawToastOverlay() {
             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
             ImGuiWindowFlags_AlwaysAutoResize)) {
-            // Status dot in the toast's kind color (info/success/error).
+            // Status dot in the toast's kind color (info/success/error); a controller toast shows a little pad instead.
             float r = ImGui::GetFontSize() * 0.24f;
             ImVec2 dp = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddCircleFilled(
-                ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.55f), r,
-                ImGui::GetColorU32(ImVec4(tcol.x, tcol.y, tcol.z, alpha)));
+            if (g_toastPad) {
+                const float s = ImGui::GetTextLineHeight() * 1.3f;
+                DrawGamepadIcon(ImGui::GetWindowDrawList(), ImVec2(dp.x + s * 0.5f, dp.y + ImGui::GetTextLineHeight() * 0.55f), s,
+                                ImGui::GetColorU32(ImVec4(tcol.x, tcol.y, tcol.z, alpha)));
+                r = s * 0.5f;
+            } else {
+                ImGui::GetWindowDrawList()->AddCircleFilled(
+                    ImVec2(dp.x + r, dp.y + ImGui::GetTextLineHeight() * 0.55f), r,
+                    ImGui::GetColorU32(ImVec4(tcol.x, tcol.y, tcol.z, alpha)));
+            }
             ImGui::Dummy(ImVec2(r * 2.0f + 2.0f, ImGui::GetTextLineHeight()));
             ImGui::SameLine(0, 6);
             ImGui::TextUnformatted(g_toastMsg.c_str());
@@ -10803,6 +10482,8 @@ struct ChatWindowHost {
     ImFont* mono = nullptr; std::uint32_t id = 0; bool shown = false;
 };
 static ChatWindowHost g_chatHost;
+// The renderer a render slot's textures belong to (0: the launcher window, 1: the chat's own window).
+static okay::pb::Renderer* SlotRenderer(int slot) { return slot == 1 ? g_chatHost.ren : g_mainRenderer; }
 
 // ---- The memory report's owners (OKAY_MEMORY_REPORT, okay/Core/Memory.hpp) ----
 // Each texture cache keeps one copy per render slot (0 = the launcher window, 1 = the chat window): the bytes of the textures
@@ -10810,7 +10491,7 @@ static ChatWindowHost g_chatHost;
 static std::size_t TextureMapBytes(const std::map<std::string, okay::ui2d::Tex>* slots) {
     std::size_t n = 0;
     for (int s = 0; s < 2; ++s) {
-        okay::pb::Renderer* ren = s == 0 ? g_renderer : g_chatHost.ren;
+        okay::pb::Renderer* ren = SlotRenderer(s);
         if (!ren) continue;
         for (const auto& kv : slots[s]) {
             int w = 0, h = 0;
@@ -10954,7 +10635,11 @@ static bool ChatHostFocused() {
 // (UpsertNotif), shows the in-app toast when the launcher is in front (or there is no tray icon), or queues a desktop
 // pop-up. NotifyPump shows the queued pop-ups one at a time through the tray icon's balloon (TrayWin32.cpp Notify);
 // a click on one (NIN_BALLOONUSERCLICK) brings the launcher back and opens NotifyOpenTarget's page.
-// The Notifications page: the feed kind of a pop-up is okl::notify::FeedKindOf; NotifyGotoTab is the page a click opens.
+// The Notifications tab's filter kind (0 system, 1 friend, 2 message, 3 update) and page for a pop-up.
+static int NotifyTabKind(okl::notify::Kind k) {
+    using K = okl::notify::Kind;
+    return k == K::FriendRequest ? 1 : (k == K::Message || k == K::Invite) ? 2 : (k == K::Update || k == K::Download) ? 3 : 0;
+}
 static int NotifyGotoTab(const okl::notify::Target& t) {
     using P = okl::notify::Place;
     switch (t.place) {
@@ -10991,8 +10676,7 @@ PostResult Post(const Event& ev) {
     if (r.route == Route::Drop) return r;
     if (ev.kind != Kind::Test)   // every pop-up is also in the Notifications tab (one row per burst; a caller's own key keeps one row)
         UpsertNotif(ev.tabKey.empty() ? "notify:" + BurstKeyOf(ev) : ev.tabKey,
-                    r.title, r.body, okl::notify::FeedKindOf(ev.kind), NotifyGotoTab(r.target),
-                    ev.kind == Kind::Message && !ev.fromUid.empty() ? "msg:" + ev.fromUid : std::string(), ev.fromName);
+                    r.title, r.body, NotifyTabKind(ev.kind), NotifyGotoTab(r.target));
     if (r.route == Route::InApp) Toast(r.body.empty() ? r.title : r.title + ": " + r.body, ev.failure ? 2 : 1);
     if (ev.onceKey.rfind("update:", 0) == 0) { g_notifyUpdateSeen = ev.onceKey.substr(7); SavePrefs(); }
     return r;
@@ -11081,12 +10765,10 @@ static void NotifyChatEvent(const okay::chat::Event& e, const std::string& group
 // Marketplace downloads (the Downloads page) that finished or failed since the last look.
 static void NotifyDownloads() {
     static std::set<int> told;
-    if (!g_dlMutex) return;
-    std::vector<std::pair<std::string, int>> done;   // (title, status)
-    okay::thr::LockMutex(g_dlMutex);
-    for (auto& d : g_dls)
-        if ((d->status == 2 || d->status == 3) && told.insert(d->id).second) done.push_back({d->title, d->status});
-    okay::thr::UnlockMutex(g_dlMutex);
+    if (!g_dlQueue) return;
+    std::vector<std::pair<std::string, int>> done;   // (title, status: 2 done, 3 failed)
+    for (const okaydl::View& d : g_dlQueue->Items())
+        if ((d.status == okaydl::Status::Done || d.status == okaydl::Status::Failed) && told.insert(d.id).second) done.push_back({d.title, (int)d.status});
     for (const auto& [title, status] : done) {
         okl::notify::Event ev;
         ev.kind = okl::notify::Kind::Download;
@@ -11169,7 +10851,7 @@ static int PlaytimeSyncWorker(void*) {
 static void PlaytimeTick(bool loggedIn) {
     static std::uint32_t nextPump = 0, nextSync = 0;
     const std::uint32_t now = okay::platform::TicksMs32();
-    if (now >= nextPump) { nextPump = now + 1000; PumpPlaytime(); }
+    if (now >= nextPump) { nextPump = now + 1000; PumpPlaytime(); FoldHistoryFromDisk(); }
     if (g_playtimeDirty && g_sharePlaytime && loggedIn && !g_playtimeSyncing && now >= nextSync && !g_pollCfgDir.empty()) {
         g_playtimeDirty = false; nextSync = now + 120000;   // at most every 2 minutes
         g_playtimeJob = g_playtime; g_playtimeSyncing = true;
@@ -11453,15 +11135,13 @@ static std::string OfficialCoverPath() {   // the installed cover, else the publ
     OffLocked([&] { c = g_off.coverPreview; });
     return c;
 }
-// Forget the card's cover texture (the image on disk changed or went away).
-static void OfficialDropCover(const std::string& path) {
-    for (auto& cache : g_coverCaches) {
-        auto it = cache.find(path);
-        if (it == cache.end()) continue;
-        if (it->second) okay::pb::DestroyTexture(g_renderer, it->second);
-        cache.erase(it);
-    }
+// Forget a picture in both slots' caches: the copy as loaded and every smaller copy (PictureCache.hpp), each texture freed with the
+// renderer that made it.
+static void DropPictureEverywhere(std::map<std::string, okay::ui2d::Tex> (&caches)[2], const std::string& key) {
+    DropPicture(caches, 2, key, [](int slot, okay::ui2d::Tex t) { okay::pb::DestroyTexture(SlotRenderer(slot), t); });
 }
+// Forget the card's cover texture (the image on disk changed or went away).
+static void OfficialDropCover(const std::string& path) { DropPictureEverywhere(g_coverCaches, path); }
 static std::string OfficialPlayKey() { return "game:" + (g_offInstalled.name.empty() ? std::string("Official") : g_offInstalled.name); }
 
 // The installed game is running: launched from here (tracked for playtime), or,
@@ -11565,25 +11245,44 @@ static void OfficialTick(bool onPlayPage) {
 
 // The card at the top of the Play page. Hidden until there is something to show
 // (nothing published yet, or offline and not installed).
+// The official game's state for this frame (the Play page's card and console mode's tile read it the same way).
+struct OfficialView {
+    int job = Off_Idle; bool install = false, hasRemote = false, running = false;
+    og::Manifest remote;                       // the header only: the file list can be long
+    long long bNow = 0, bTot = 0; int fDone = 0, fTot = 0;
+    std::string lastError;
+    bool installing = false, updateReady = false;
+    bool Visible() const { return g_offIsInstalled || hasRemote || installing; }   // hidden: nothing published yet, or offline and not installed
+    const og::Manifest& Shown() const { return g_offIsInstalled ? g_offInstalled : remote; }
+};
+static OfficialView OfficialNow() {
+    OfficialView v;
+    if (!g_offMutex) return v;
+    OffLocked([&] {
+        v.job = g_off.job; v.install = g_off.install; v.hasRemote = g_off.hasRemote; v.running = g_off.gameRunning;
+        if (v.hasRemote) {
+            v.remote.name = g_off.remote.name; v.remote.version = g_off.remote.version;
+            v.remote.notes = g_off.remote.notes; v.remote.size = g_off.remote.size;
+        }
+        v.bNow = g_off.bytesNow; v.bTot = g_off.bytesTotal; v.fDone = g_off.filesDone; v.fTot = g_off.filesTotal;
+        v.lastError = g_off.lastError;
+    });
+    v.installing = v.job != Off_Idle && v.install;
+    v.updateReady = g_offIsInstalled && v.hasRemote && og::CompareVersions(v.remote.version, g_offInstalled.version) > 0;
+    return v;
+}
+
 static void DrawOfficialCard() {
     if (!g_offMutex) return;
-    int job; bool install, hasRemote, running;
-    og::Manifest remote;
-    long long bNow, bTot; int fDone, fTot;
-    std::string lastError;
-    OffLocked([&] {
-        job = g_off.job; install = g_off.install; hasRemote = g_off.hasRemote; running = g_off.gameRunning;
-        if (hasRemote) {   // (the header only: the file list can be long)
-            remote.name = g_off.remote.name; remote.version = g_off.remote.version;
-            remote.notes = g_off.remote.notes; remote.size = g_off.remote.size;
-        }
-        bNow = g_off.bytesNow; bTot = g_off.bytesTotal; fDone = g_off.filesDone; fTot = g_off.filesTotal;
-        lastError = g_off.lastError;
-    });
-    const bool installing = job != Off_Idle && install;
-    if (!g_offIsInstalled && !hasRemote && !installing) return;
-    const og::Manifest& shown = g_offIsInstalled ? g_offInstalled : remote;
-    const bool updateReady = g_offIsInstalled && hasRemote && og::CompareVersions(remote.version, g_offInstalled.version) > 0;
+    const OfficialView ov = OfficialNow();
+    if (!ov.Visible()) return;
+    const int job = ov.job; const bool running = ov.running;
+    const og::Manifest& remote = ov.remote;
+    const long long bNow = ov.bNow, bTot = ov.bTot; const int fDone = ov.fDone, fTot = ov.fTot;
+    const std::string& lastError = ov.lastError;
+    const bool installing = ov.installing;
+    const og::Manifest& shown = ov.Shown();
+    const bool updateReady = ov.updateReady;
 
     ImGui::PushID("official");
     const float W = ImGui::GetContentRegionAvail().x, pad = 16.0f;
@@ -12370,6 +12069,28 @@ static const okayversionsui::Host& VersionsHost() {
             if (okl::notify::Post(ev).route == okl::notify::Route::TabOnly) Toast(msg, ok ? 1 : 2);   // switched off: the toast as before
         };
         h.fetchText = [](const std::string& url, std::string& out) { return FetchTextFile(url, out); };
+        h.log = [](const std::string& line) { okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", line); };
+        // The Versions page's rows: which projects were saved with each version, and each release's What's New lines (read every few seconds).
+        h.projects = [] {
+            std::vector<okayversions::ProjectStamp> out;
+            for (const auto& lp : okayproj::ScanProjects(fs::path(ProjectsLocation()), g_hiddenProjects, g_extraProjects))
+                out.push_back({lp.name, okayver::ReadProjectVersion(okayproj::SceneRoot(lp.scene).string())});
+            return out;
+        };
+        h.releaseNotes = [] {
+            std::vector<std::pair<std::string, std::vector<std::string>>> out;
+            for (const okl::NewsRelease& r : okl::g_newsHistory) out.push_back({r.ver, r.lines});
+            return out;
+        };
+        // "Verify files" replaced the running launcher's own file: the same restart as after a self-update (the helper waits for this
+        // process, checks the new file is this version, and puts the previous one back if it does not start).
+        h.launcherRepaired = [] {
+            const std::string v = LocalVersion();
+            SetUpVers(v, v);
+            RecordSelfUpdate(v, v, true, "");
+            g_upRelaunchNeeded = true;
+            SetState(Up_Updated);
+        };
     }
     if (builtAt == 0 || now - builtAt > 1000) {
         builtAt = now;
@@ -12377,9 +12098,17 @@ static const okayversionsui::Host& VersionsHost() {
         h.currentVersion = LocalVersion();
         h.launcherVersion = OKAY_ENGINE_VERSION;
         h.sources = VersionSources();
+        h.selfExe = SelfProgramPath();
+        { const UpState us = GetState(); h.updateBusy = us == Up_Checking || us == Up_Downloading; }
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
         h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
+        // Tool programs missing from this install (OkayConsole after an install made before it shipped): Repair gets the ones this version has.
+        // (A development build has no version and nothing published to repair from: no note.)
+        if (const std::string miss = okayver::NormalizeVersion(h.currentVersion).empty() ? std::string()
+                                   : okayupdater::MissingToolsSentence(h.currentVersion, okayupdater::MissingTools(fs::path(g_exeDir)));
+            !miss.empty())
+            h.programsNote += (h.programsNote.empty() ? "" : " ") + miss;
     }
     h.skippedUpdate = SkippedOfferVersion();   // (every frame: a skip or an install changes it at once)
     h.accent = kAccent;
@@ -12414,8 +12143,6 @@ static const okaylcli::Host& CommandLineHost() {
 // The What's New page's data beyond the release history: the test builds, the newest one's notes, the release dates and
 // whether "Get test builds" is on. One copy for the Dear ImGui page and the OkayUI one.
 static int g_wnSection = 0;   // the page's section: 0 Releases, 1 Test builds
-static okayuiscreens::WhatsNewState g_wnState;       // the What's New page's search box and which releases are open
-static std::vector<std::string> g_wnPendingSeen;     // releases shown on the page; they stop being "New" when the person leaves it
 static void WhatsNewData(std::vector<DevBuildRow>& devRows, std::string& devNotes, int& devState, std::map<std::string, std::string>& relDates, bool& testsOn) {
     GetDevBuilds(devRows, devNotes, devState, relDates);
     testsOn = okayversions::GlobalSettings().testBuilds;
@@ -12547,20 +12274,13 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
     }
     if (demoUser) { friendNames = {"maya", "jonas"}; playing = {{"maya", "Playing Orbit Hopper"}, {"jonas", "In the editor"}}; }
 
-    // The list for this view.
+    // The list for this view (PageLayout.hpp ShowcaseOrder: the phone app's Community uses the same rule). Approved only here
+    // (view 4 is the library page, not the showcase).
+    std::vector<okay::launcherlayout::MarketEntry> entries;
+    for (const auto& w : items) entries.push_back({w.created, w.downloads, avgOf(w.id), w.featured, w.author, w.status});
     std::vector<const okay::WorkshopItem*> list;
-    for (const auto& w : items) {
-        if (view == 3 && !friendNames.count(w.author)) continue;
-        if (view == 4 && (me.empty() || w.author != me)) continue;
-        if (!okay::launcherlayout::MarketFeaturable(w.status)) continue;   // approved only (yours in review show in Your creations / Your listings)
-        list.push_back(&w);
-    }
-    if (view == 0) {   // Featured: the ones staff featured, then the best rated
-        std::stable_sort(list.begin(), list.end(), [&](const okay::WorkshopItem* a, const okay::WorkshopItem* b) {
-            if (a->featured != b->featured) return a->featured;
-            return avgOf(a->id) > avgOf(b->id); });
-    } else if (view == 1) std::stable_sort(list.begin(), list.end(), [](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return a->created > b->created; });
-    else if (view == 2) std::stable_sort(list.begin(), list.end(), [](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return a->downloads > b->downloads; });
+    for (std::size_t i : okay::launcherlayout::ShowcaseOrder(entries, view, [&](const std::string& n) { return friendNames.count(n) > 0; }, me))
+        if (okay::launcherlayout::MarketFeaturable(items[i].status)) list.push_back(&items[i]);
 
     const float W = ImGui::GetContentRegionAvail().x, lh = ImGui::GetTextLineHeight();
     const PL::Showcase sc = PL::LayoutShowcase(W, UiPx(300.0f), UiPx(20.0f), UiPx(280.0f), UiPx(28.0f), UiPx(1240.0f));
@@ -12728,10 +12448,8 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
             ImGui::Dummy(ImVec2(0, UiPx(16.0f)));
         };
         railCard("##topcreators", "TOP CREATORS", [&]() {
-            std::map<std::string, std::pair<long, int>> by;   // downloads, creations
-            for (const auto& w : items) if (!w.author.empty()) { by[w.author].first += w.downloads; by[w.author].second += 1; }
-            std::vector<std::pair<std::string, std::pair<long, int>>> v(by.begin(), by.end());
-            std::sort(v.begin(), v.end(), [](const auto& x, const auto& y) { return x.second.first > y.second.first; });
+            std::vector<std::pair<std::string, std::pair<long, int>>> v;   // name, (downloads, creations): PageLayout.hpp TopCreators
+            for (const PL::CreatorStat& c : PL::TopCreators(entries, 5)) v.push_back({c.name, {c.downloads, c.creations}});
             if (v.empty()) ImGui::TextDisabled("No creators yet.");
             for (std::size_t i = 0; i < v.size() && i < 5; ++i) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -12777,56 +12495,56 @@ static void HostOkayPage(const char* itemId, ImVec2 ra, Draw draw) {
 }
 
 // ---- The Notifications page (sidebar > Notifications; it replaced the flyout over the current page, owner 2026-11-25) ----------
-// Search, Mark all read / Clear all, filter chips (All, Unread and the kinds that have items), pending friend requests with
-// Accept / Decline, then the feed grouped Today / Yesterday / Earlier (model: launcher/NotifFeed.hpp). Returns the tab a clicked row asks for (-1 none).
+// Header actions (Mark all read, Clear), filter chips, pending friend requests with Accept / Decline, then the feed grouped
+// Today / Yesterday / Earlier as roomy rows with the whole text wrapped. Returns the tab a clicked row asks for (-1 none).
 // Where things go: launcher/PageLayout.hpp (tests/test_launcher_page_layout.cpp).
-static okl::feed::Filter s_ntFilter = okl::feed::Filter::All;
-static char s_ntSearch[64] = "";
+static int s_ntFilter = 0;   // 0 All, 1 Unread, 2 Friends, 3 Messages, 4 Updates, 5 System
 static int DrawNotificationsPage(okay::account::AccountService& account) {
     namespace PL = okay::launcherlayout;
-    namespace nf = okl::feed;
     const bool demo = std::getenv("OKAY_UI_DEMO_USER") != nullptr;
     int gotoTab = -1;
+    std::set<std::string>& ntHidden = g_notifGoneSigs;   // cleared items ("key\nbody"), saved so they stay gone
     const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     const ImVec4 accLt = okaytheme::AccentText(kAccent);
-    const int totalN = g_feed.Total(), unreadN = g_feed.Unread();
-    const bool searching = s_ntSearch[0] != 0;
+    auto sigOf    = [](const Notif& n) { return n.key + "\n" + n.body; };
+    auto isHidden = [&](const Notif& n) { return ntHidden.count(sigOf(n)) != 0; };
+    auto isUnread = [&](const Notif& n) { return !n.read || g_notifFresh.count(n.key) != 0; };
+    auto kindOf   = [](const Notif& n) { return (n.kind >= 1 && n.kind <= 3) ? n.kind : 0; };
+    int totalN = 0, unreadN = 0;
+    for (const auto& n : g_notifs) if (!isHidden(n)) { ++totalN; if (isUnread(n)) ++unreadN; }
     const float W = ImGui::GetContentRegionAvail().x, gap = UiPx(10.0f);
     const float btnH = ImGui::GetFrameHeight() + UiPx(6.0f);
 
-    // ---- Search and the two list actions on one line (the actions drop under the search when they do not fit), then the chips.
+    // ---- Chips on the left, Mark all read / Clear on the right (under the chips when they do not fit beside them).
     {
-        const float markW = FitButtonW("Mark all read"), clearW = FitButtonW("Clear all");
+        std::vector<Chip> chips;
+        const char* chipLbl[] = {"All", "Unread", "Friends", "Messages", "Updates", "System"};
+        float chipsW = 0;
+        for (int k = 0; k < 6; ++k) {
+            Chip c; c.label = chipLbl[k];
+            if (k == 1 && unreadN > 0) { c.count = unreadN; c.countBadge = true; }
+            chips.push_back(c);
+            chipsW += ImGui::CalcTextSize(chipLbl[k]).x + UiPx(22.0f) + UiPx(8.0f) + (k == 1 && unreadN > 0 ? UiPx(30.0f) : 0.0f);
+        }
+        const float markW = FitButtonW("Mark all read"), clearW = FitButtonW("Clear");
         const float actW = markW + gap + clearW;
-        const bool beside = W - actW - gap >= UiPx(180.0f);
+        const bool beside = chipsW + gap * 2 + actW <= W;
         const ImVec2 o = ImGui::GetCursorScreenPos();
-        SearchPill("##ntsearch", "Search notifications", s_ntSearch, sizeof(s_ntSearch), beside ? W - actW - gap : W, 0, btnH);
-        const float rowBottom = ImGui::GetCursorScreenPos().y;
-        ImGui::SetCursorScreenPos(beside ? ImVec2(o.x + W - actW, o.y) : ImVec2(o.x + W - actW, rowBottom + gap));
+        const int hit = ChipRow("##ntchips", chips, s_ntFilter, beside ? W - actW - gap * 2 : W);
+        if (hit >= 0) s_ntFilter = hit;
+        const float chipsBottom = ImGui::GetCursorScreenPos().y;
+        const float ay = beside ? o.y + std::max(0.0f, (chipsBottom - o.y - btnH) * 0.5f) : chipsBottom + gap;
+        ImGui::SetCursorScreenPos(ImVec2(o.x + W - actW, ay));
         ImGui::BeginDisabled(unreadN == 0);
-        if (ImGui::Button("Mark all read", ImVec2(markW, btnH))) g_feed.MarkAllRead();
+        if (ImGui::Button("Mark all read", ImVec2(markW, btnH))) { for (auto& n : g_notifs) n.read = true; g_notifFresh.clear(); }
         ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Mark every notification as read");
         ImGui::SameLine(0, gap);
         ImGui::BeginDisabled(totalN == 0);
-        if (ImGui::Button("Clear all", ImVec2(clearW, btnH))) g_feed.ClearAll();
+        if (ImGui::Button("Clear", ImVec2(clearW, btnH))) { for (auto& n : g_notifs) { ntHidden.insert(sigOf(n)); n.read = true; } g_notifFresh.clear(); }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Remove every notification from this list");
-        ImGui::SetCursorScreenPos(ImVec2(o.x, std::max(rowBottom, beside ? o.y + btnH : rowBottom + gap + btnH) + UiPx(10.0f)));
+        ImGui::SetCursorScreenPos(ImVec2(o.x, std::max(chipsBottom, ay + btnH) + UiPx(16.0f)));
         ImGui::Dummy(ImVec2(0, 0));
-
-        const std::vector<nf::Filter> shown = g_feed.VisibleFilters(s_ntFilter);
-        std::vector<Chip> chips;
-        int sel = 0;
-        for (std::size_t i = 0; i < shown.size(); ++i) {
-            Chip c; c.label = nf::FilterLabel(shown[i]);
-            if (shown[i] == nf::Filter::Unread && unreadN > 0) { c.count = unreadN; c.countBadge = true; }
-            if (shown[i] == s_ntFilter) sel = (int)i;
-            chips.push_back(c);
-        }
-        const int hit = ChipRow("##ntchips", chips, sel, W);
-        if (hit >= 0 && hit < (int)shown.size()) s_ntFilter = shown[(std::size_t)hit];
-        ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
     }
 
     ImGui::BeginChild("##ntpage", ImVec2(0, ImGui::GetContentRegionAvail().y - PageFooterH()), false);
@@ -12835,7 +12553,7 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
     ImDrawList* ld = ImGui::GetWindowDrawList();
 
     // ---- Friend requests waiting for an answer (Accept / Decline right here) ----
-    if ((s_ntFilter == nf::Filter::All || s_ntFilter == nf::Filter::Friends) && !searching) {
+    if (s_ntFilter == 0 || s_ntFilter == 2) {
         struct Req { std::string name; long rowId; };
         std::vector<Req> reqs;
         if (demo) reqs = {{"alexr", 0}, {"nova_builds", 0}};
@@ -12889,32 +12607,41 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
         }
     }
 
-    // ---- The feed, newest first, grouped Today / Yesterday / Earlier; repeated items from one sender are one row ----
+    // ---- The feed, newest first, grouped Today / Yesterday / Earlier ----
+    const std::uint32_t nowT = okay::platform::TicksMs32();
     const long nowUnix = (long)std::time(nullptr);
-    std::vector<nf::Row> rows = g_feed.View(s_ntFilter, nowUnix, DayKey);
-    if (searching)
-        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const nf::Row& r) { return !nf::TextMatches(r, s_ntSearch); }), rows.end());
-    const float timeW = ImGui::CalcTextSize("00 min ago").x + UiPx(20.0f);
-    int lastGroup = -1;
-    std::vector<std::string> visibleUnread;   // first keys of the unread rows on screen (the "seen" rule)
-    std::vector<std::vector<std::string>> visibleKeys;
-    for (std::size_t ri = 0; ri < rows.size(); ++ri) {
-        const nf::Row& r = rows[ri];
-        const int kind = r.kind;
-        const bool un = r.unread;
-        const int grp = (int)r.day;
+    const long today = DayKey(nowUnix), yday = DayKey(nowUnix - 86400);
+    std::vector<int> order;
+    for (int i = 0; i < (int)g_notifs.size(); ++i) {
+        const Notif& n = g_notifs[(std::size_t)i];
+        if (isHidden(n)) continue;
+        if (!PL::NotifMatches(s_ntFilter, kindOf(n), isUnread(n))) continue;
+        order.push_back(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        return (std::uint32_t)(nowT - g_notifs[(std::size_t)a].time) < (std::uint32_t)(nowT - g_notifs[(std::size_t)b].time);
+    });
+    const float timeW = ImGui::CalcTextSize("00m").x + UiPx(28.0f);
+    int lastGroup = -1, dismissIdx = -1;
+    for (int idx : order) {
+        Notif& n = g_notifs[(std::size_t)idx];
+        const int kind = kindOf(n);
+        const bool un = isUnread(n);
+        const std::uint32_t ageS = (std::uint32_t)(nowT - n.time) / 1000u;
+        const long dk = DayKey(nowUnix - (long)ageS);
+        const int grp = dk == today ? 0 : dk == yday ? 1 : 2;
         if (grp != lastGroup) {
             if (lastGroup != -1) ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
-            SectionLabel(r.day == nf::Day::Today ? "TODAY" : r.day == nf::Day::Yesterday ? "YESTERDAY" : "EARLIER", -1);
+            SectionLabel(grp == 0 ? "TODAY" : grp == 1 ? "YESTERDAY" : "EARLIER", -1);
             ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
             lastGroup = grp;
         }
-        ImGui::PushID(r.keys.front().c_str());
+        ImGui::PushID(n.key.c_str());
         const ImVec2 rp = ImGui::GetCursorScreenPos();
         const float tx = rp.x + pad + icD + UiPx(14.0f);
         const float textW = std::max(UiPx(80.0f), LW - (tx - rp.x) - timeW - pad);
-        const float bodyW = std::max(UiPx(80.0f), LW - (tx - rp.x) - pad);   // the body may run under the time column
-        const float bodyH = r.body.empty() ? 0.0f : std::min(2.0f * th, ImGui::CalcTextSize(r.body.c_str(), nullptr, false, bodyW).y);
+        const std::string body = n.body;
+        const float bodyH = body.empty() ? 0.0f : ImGui::CalcTextSize(body.c_str(), nullptr, false, textW).y;
         const float rh = std::max(icD + 2 * pad, pad + th + UiPx(4.0f) + bodyH + pad);
         ImGui::SetNextItemAllowOverlap();
         const bool click = ImGui::InvisibleButton("##ntrow", ImVec2(LW, rh));
@@ -12924,81 +12651,70 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
         CardBackground(ld, rp, ImVec2(rp.x + LW, rp.y + rh), hov);
         if (un) ld->AddRectFilled(rp, ImVec2(rp.x + LW, rp.y + rh), ImGui::GetColorU32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.08f)), UiPx(12.0f));
         if (focus) ld->AddRect(rp, ImVec2(rp.x + LW, rp.y + rh), ImGui::GetColorU32(kAccent), UiPx(12.0f), 0, 1.5f);
-        const ImVec4 kc = kind == nf::kFriend ? okaytheme::Current().info : kind == nf::kMessage ? okaytheme::SuccessFill()
-                        : kind == nf::kUpdate ? okaytheme::Current().info : kind == nf::kAccount ? kAccent : okaytheme::WarningFill();
+        const ImVec4 kc = kind == 1 ? okaytheme::Current().info : kind == 2 ? okaytheme::SuccessFill()
+                        : kind == 3 ? okaytheme::Current().info : okaytheme::WarningFill();
         const ImVec2 ic(rp.x + pad + icD * 0.5f, rp.y + pad + icD * 0.5f);
         ld->AddCircleFilled(ic, icD * 0.5f, ImGui::GetColorU32(ImVec4(kc.x, kc.y, kc.z, 0.17f)), 32);
-        const int icon = kind == nf::kFriend ? 6 : kind == nf::kMessage ? kIcoChat : kind == nf::kUpdate ? kIcoRefresh
-                       : kind == nf::kNews ? kIcoSpark : kind == nf::kAccount ? kIcoShield : kIcoBell;
+        const int icon = kind == 1 ? 6 : kind == 2 ? kIcoChat : kind == 3 ? kIcoRefresh : kIcoBell;
         DrawNavIcon(ld, icon, ic, ImGui::GetColorU32(ImVec4(kc.x * 0.8f + 0.2f, kc.y * 0.8f + 0.2f, kc.z * 0.8f + 0.2f, 1.0f)));
-        const std::string title = FitText(r.title.empty() ? std::string("Notification") : r.title, textW);
+        const std::string title = FitText(n.title.empty() ? std::string("Notification") : n.title, textW);
         const ImU32 tcol = un ? cText : ImGui::GetColorU32(ImGuiCol_Text, 0.82f);
         ld->AddText(ImVec2(tx, rp.y + pad), tcol, title.c_str());
-        if (un) ld->AddText(ImVec2(tx + 0.7f, rp.y + pad), tcol, title.c_str());   // bold for what is new
-        if (!r.body.empty()) {
-            const float by = rp.y + pad + th + UiPx(4.0f);
-            ld->PushClipRect(ImVec2(tx, by), ImVec2(tx + bodyW, by + bodyH + 1.0f), true);
-            ld->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(tx, by), cDim, r.body.c_str(), nullptr, bodyW);
-            ld->PopClipRect();
-        }
+        if (un) ld->AddText(ImVec2(tx + 0.7f, rp.y + pad), tcol, title.c_str());
+        if (!body.empty()) ld->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(tx, rp.y + pad + th + UiPx(4.0f)), cDim, body.c_str(), nullptr, textW);
+        char rt[16];
+        if (ageS < 60) std::snprintf(rt, sizeof(rt), "now");
+        else if (ageS < 3600) std::snprintf(rt, sizeof(rt), "%um", (unsigned)(ageS / 60));
+        else if (ageS < 86400) std::snprintf(rt, sizeof(rt), "%uh", (unsigned)(ageS / 3600));
+        else std::snprintf(rt, sizeof(rt), "%ud", (unsigned)(ageS / 86400));
         const float rx = rp.x + LW - pad;
-        bool actionHit = false;
-        if (hov) {   // the row's own actions: mark read / unread, clear (right-click has the same and Open)
+        if (hov) {
             const float xd = UiPx(26.0f);
-            ImGui::SetCursorScreenPos(ImVec2(rx - xd, rp.y + pad - UiPx(4.0f)));
-            if (RoundIconButton("##ntx", kRibClose, xd, okaytheme::Ink(14), okaytheme::Ink(34), cText, "Clear")) { g_feed.Clear(r.keys); actionHit = true; }
-            ImGui::SetCursorScreenPos(ImVec2(rx - 2 * xd - UiPx(6.0f), rp.y + pad - UiPx(4.0f)));
-            if (!actionHit && RoundIconButton("##ntrd", kRibCheck, xd, okaytheme::Ink(14), okaytheme::Ink(34), cText, un ? "Mark as read" : "Mark as unread")) {
-                g_feed.MarkRead(r.keys, un); actionHit = true;
-            }
+            const ImVec2 xp(rx - xd, rp.y + pad - UiPx(4.0f));
+            ImGui::SetCursorScreenPos(xp);
+            if (RoundIconButton("##ntx", kRibClose, xd, okaytheme::Ink(14), okaytheme::Ink(34), cText, "Dismiss")) dismissIdx = idx;
         } else {
-            const std::string age = nf::AgeText(nowUnix - r.wall);
-            const ImVec2 ts = ImGui::CalcTextSize(age.c_str());
-            ld->AddText(ImVec2(rx - ts.x, rp.y + pad), un ? ImGui::GetColorU32(accLt) : cDim, age.c_str());
+            const ImVec2 ts = ImGui::CalcTextSize(rt);
+            ld->AddText(ImVec2(rx - ts.x, rp.y + pad), un ? ImGui::GetColorU32(accLt) : cDim, rt);
         }
-        if (un) ld->AddCircleFilled(ImVec2(rx - UiPx(5.0f), rp.y + pad + th + UiPx(10.0f)), UiPx(4.5f), ImGui::GetColorU32(kAccent), 14);   // the unread dot
-        if (ImGui::BeginPopupContextItem("##ntctx")) {
-            if (r.gotoTab >= 0 && ImGui::MenuItem("Open")) { g_feed.MarkRead(r.keys, true); gotoTab = r.gotoTab; }
-            if (ImGui::MenuItem(un ? "Mark as read" : "Mark as unread")) { g_feed.MarkRead(r.keys, un); actionHit = true; }
-            if (ImGui::MenuItem("Clear")) { g_feed.Clear(r.keys); actionHit = true; }
-            ImGui::EndPopup();
+        if (un) ld->AddCircleFilled(ImVec2(rx - UiPx(5.0f), rp.y + pad + th + UiPx(10.0f)), UiPx(4.5f), ImGui::GetColorU32(kAccent), 14);
+        if (click && dismissIdx != idx) {   // open its target and mark it read
+            n.read = true; g_notifFresh.erase(n.key);
+            if (n.gotoTab >= 0) gotoTab = n.gotoTab;
+            if (n.key.rfind("crash:", 0) == 0) g_setCatJump = 9;   // straight to Crash reports
+            if (n.kind == 2 && n.gotoTab == 6) g_chatWinOpen = true;   // a message opens the chat
         }
-        if (click && !actionHit) {   // open where it points and mark it read
-            g_feed.MarkRead(r.keys, true);
-            if (r.gotoTab >= 0) gotoTab = r.gotoTab;
-            if (r.keys.front().rfind("crash:", 0) == 0) g_setCatJump = 9;   // straight to Crash reports
-            if (kind == nf::kMessage && r.gotoTab == 6) g_chatWinOpen = true;   // a message opens the chat
-        }
-        if (un && ImGui::IsRectVisible(rp, ImVec2(rp.x + LW, rp.y + rh))) { visibleUnread.push_back(r.keys.front()); visibleKeys.push_back(r.keys); }
         ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + rh + UiPx(8.0f)));
         ImGui::Dummy(ImVec2(0, 0));
         ImGui::PopID();
     }
-    // Opening the page does not read everything: a row counts as read after it stayed on screen for a moment.
-    if (!visibleUnread.empty() && NotifyAppFocused()) {
-        for (const std::string& k : g_notifSeen.Tick(visibleUnread, ImGui::GetIO().DeltaTime))
-            for (std::size_t i = 0; i < visibleUnread.size(); ++i)
-                if (visibleUnread[i] == k) g_feed.MarkRead(visibleKeys[i], true);
-    } else g_notifSeen.Reset();
-    if (rows.empty()) {   // ---- Empty states ----
+    if (dismissIdx >= 0 && dismissIdx < (int)g_notifs.size()) {
+        Notif& n = g_notifs[(std::size_t)dismissIdx];
+        ntHidden.insert(sigOf(n)); n.read = true; g_notifFresh.erase(n.key);
+    }
+    // Static notifications that were dismissed can go for good; the re-synced ones (dyn:/news:) stay hidden via ntHidden.
+    for (auto it = g_notifs.begin(); it != g_notifs.end();) {
+        const bool synced = it->key.rfind("dyn:", 0) == 0 || it->key.rfind("news:", 0) == 0;
+        if (!synced && isHidden(*it)) it = g_notifs.erase(it);
+        else ++it;
+    }
+    if (order.empty()) {   // ---- Empty states ----
         const bool signedOut = !account.IsLoggedIn() && !demo;
-        const bool caughtUp = (totalN == 0 || s_ntFilter == nf::Filter::Unread) && !searching;
-        const char* hint = searching ? "Nothing matches your search."
-                         : signedOut ? "Sign in to get friend requests, messages and invites here. Update and download notices show up either way."
-                         : totalN == 0 ? "Friend requests, messages, updates and news show up here."
-                         : s_ntFilter == nf::Filter::Unread ? "You have read everything."
-                         : s_ntFilter == nf::Filter::Friends ? "No friend notifications."
-                         : s_ntFilter == nf::Filter::Messages ? "No message notifications."
-                         : s_ntFilter == nf::Filter::Updates ? "No update notifications."
-                         : s_ntFilter == nf::Filter::News ? "No news."
-                         : s_ntFilter == nf::Filter::Account ? "No account notifications." : "No system notifications.";
-        EmptyState(kIcoBell, searching ? "No results" : PL::NotifEmptyTitle(signedOut, totalN, (int)s_ntFilter), hint, UiPx(40.0f), caughtUp && !signedOut);
-        const char* btn = searching ? "Clear search" : signedOut && totalN == 0 ? "Sign in" : (!caughtUp && s_ntFilter != nf::Filter::All) ? "Show all" : nullptr;
+        const bool caughtUp = totalN == 0 || s_ntFilter == 1;
+        const char* hint = signedOut ? "Sign in to get friend requests, messages and invites here. Update and download notices show up either way."
+                         : totalN == 0 ? "Friend requests, messages and updates show up here."
+                         : s_ntFilter == 1 ? "No unread notifications."
+                         : s_ntFilter == 2 ? "No friend notifications."
+                         : s_ntFilter == 3 ? "No message notifications."
+                         : s_ntFilter == 4 ? "No update notifications."
+                                           : "No system notifications.";
+        EmptyState(kIcoBell, PL::NotifEmptyTitle(signedOut, totalN, s_ntFilter), hint, UiPx(40.0f), caughtUp && !signedOut);
+        const char* btn = signedOut && totalN == 0 ? "Sign in" : (!caughtUp && s_ntFilter != 0) ? "Show all" : nullptr;
         if (btn) {
             const float bw = FitButtonW(btn, UiPx(140.0f));
             ImGui::Dummy(ImVec2(0, UiPx(10.0f)));
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
-            if (PrimaryButton(btn, ImVec2(bw, btnH))) { if (searching) s_ntSearch[0] = 0; else if (signedOut) gotoTab = 3; else s_ntFilter = nf::Filter::All; }
+            if (PrimaryButton(btn, ImVec2(bw, btnH))) { if (signedOut) gotoTab = 3; else s_ntFilter = 0; }
         }
     }
     ImGui::EndChild();
@@ -13398,45 +13114,57 @@ static void DrawWelcomeScreen(okay::account::AccountService& account, okay::sign
     }
 }
 
-// The start-up loading screen (shared/Splash.hpp): the launcher's start-up as named steps, then it holds over the first
-// frames until the launcher is ready (the saved sign-in answered, the pages built, a complete frame drawn behind it), and
-// fades into them. A step with no progress for the limit shows its name and an error instead of hanging.
-struct LauncherStartSplash {
-    okay::SplashSteps steps;
-    okay::SplashFinish finish;
-    okay::SplashStyle style;
-    int frames = 0;   // complete launcher frames drawn behind the splash once the sign-in check had answered
-};
-static LauncherStartSplash& StartSplash() { static LauncherStartSplash s; return s; }
-static okay::SplashProgress StartSplashProgress() {
-    okay::SplashProgress st;
-    st.title = "OkaySpace";
-    st.footer = std::string("OkaySpace Launcher  v") + OKAY_ENGINE_VERSION;
-    st.failNote = "The launcher will open anyway.";
-    StartSplash().steps.Apply(st);
-    return st;
+// ---- The Play page's library, shared with console mode (launcher/ConsoleMode.hpp) ----
+// Only exported games (IsExportedGame) and HTML games, with what the launcher keeps about each (favourite, recent, plays, playtime).
+static std::vector<fs::path> g_playWebGames;          // web games found (FindWebGames), rescanned on g_webNeedRescan
+static bool g_playWebScanned = false;
+static std::map<std::string, bool> g_playInstalled;   // path -> in the community folder (Marketplace, Downloads, a drop)
+static void ForgetPlayLibrary() { g_playWebScanned = false; g_playInstalled.clear(); }
+static std::vector<okay::launcherlayout::PlayGame> PlayLibrary(const std::vector<fs::path>& scenes) {
+    if (!g_playWebScanned || g_webNeedRescan) { g_playWebGames = FindWebGames(); g_playWebScanned = true; g_webNeedRescan = false; g_webGameCount = (int)g_playWebGames.size(); }
+    LoadPlaytime();
+    std::map<std::string, long> secsByKey;
+    for (const auto& e : g_playtime) secsByKey[e.key] = e.seconds;
+    auto installed = [](const std::string& path) {
+        auto ins = g_playInstalled.find(path);
+        if (ins == g_playInstalled.end()) ins = g_playInstalled.emplace(path, !CommunityItemRoot(fs::path(path)).empty()).first;
+        return ins->second;
+    };
+    auto inCollection = [](const std::string& path) { return g_collFilter.empty() || InCollection(g_collFilter, path); };
+    return okaygames::CollectLibrary(scenes, g_playWebGames, g_exportCache, okay::platform::TicksMs32(), g_history, secsByKey, installed, inCollection);
 }
-// Drawn over the main loop's frame, just before it is presented. `signingIn`: the saved session is still being checked.
-static void DrawStartSplashOverlay(okay::platform::Painter* painter, bool signingIn) {
-    LauncherStartSplash& s = StartSplash();
-    if (s.finish.Done()) return;
-    if (!s.steps.Failed() && !s.steps.Ready()) {
-        if (signingIn) { s.steps.Begin("Signing in", "Signing in"); s.steps.Detail("Checking your saved session with the server"); }
-        else {
-            ++s.frames;   // the frame just built and drawn behind the splash was a complete one
-            if (s.frames == 1) { s.steps.Begin("Building the pages", "Building the pages"); s.steps.Detail(""); }
-            else if (s.frames == 2) s.steps.Begin("Drawing the first frame", "Drawing the first frame");
-            else s.steps.Finish();
-        }
+// Play one library game the way the Play page does (a web game opens in the browser).
+static void PlayLibraryGame(const okay::launcherlayout::PlayGame& g, const std::string& player) {
+    if (g.web) { OpenExternal(g.path); RecordPlayed(g.path); SavePrefs(); Toast("Opening " + g.name + " in your browser", 1); return; }
+    if (player.empty()) { Toast("The game player is missing: reinstall this version from Versions.", 2); return; }
+    if (Launch(player, g.path)) { RecordPlayed(g.path); SavePrefs(); Toast("Playing " + g.name); }
+}
+
+// Start OkayConsole (console/main.cpp), the program beside this one, and step aside (minimised) while it runs.
+// Not installed: a press downloads it for this version (the same repair as Versions > Repair: only the missing programs this version's list has,
+// checked); a version made before OkayConsole shipped does not have it, and the repair's result says to update to a newer test build.
+static void StartOkayConsole(okay::platform::Window* w, bool pressed = true) {
+    const std::string exe = FindExe({"OkayConsole.exe", "OkayConsole"});
+    switch (okaylink::DecideConsoleOpen(okaylink::IsRunning(okaylink::Program::Console), !exe.empty())) {   // shared/ProgramLink.hpp
+        case okaylink::ConsoleOpen::BringForward:   // already running (perhaps in the background after Return to desktop): never a second copy
+            okaylink::Ask(okaylink::Program::Console, "show", "", (long long)std::time(nullptr));
+            lw::Minimize(w);
+            return;
+        case okaylink::ConsoleOpen::Start: break;
+        case okaylink::ConsoleOpen::Install: break;
     }
-    const float op = s.finish.Update((double)okay::platform::TicksMs(), !s.steps.Ready(), s.steps.Failed(), s.steps.Mark() * 8 + s.frames);
-    if (s.finish.TimedOut()) s.steps.FailTimedOut();   // a step made no progress for the limit: the splash names it
-    if (op <= 0.0f || !painter) return;
-    okay::SplashProgress st = StartSplashProgress();
-    st.opacity = op;
-    st.present = false;
-    int sw = 1280, sh = 800; painter->OutputSize(&sw, &sh);
-    okay::DrawSplashStyled(painter, sw, sh, s.style, &st);
+    if (exe.empty()) {
+        if (!pressed) { Toast("OkayConsole isn't installed. Press Console mode to download it, or update to a newer test build.", 2); return; }
+        const UpState us = GetState();
+        if (us == Up_Checking || us == Up_Downloading) { Toast("OkayConsole isn't installed. An update is running: try again when it has finished.", 2); return; }
+        Toast("OkayConsole isn't installed: getting it for this version. If this version doesn't include it, update to a newer test build.", 2);
+        g_upRepairMissing = true;
+        StartUpdateCheck(true);
+        return;
+    }
+    if (!Launch(exe)) { Toast("Couldn't start OkayConsole", 2); return; }
+    Toast("Starting OkayConsole", 1);
+    lw::Minimize(w);
 }
 
 int main(int argc, char** argv) {
@@ -13482,7 +13210,10 @@ int main(int argc, char** argv) {
     // forward (restoring it from the tray / taskbar) and then exits quietly.
     // With --versions it also leaves a note for the running one to open that page.
     if (!AcquireSingleInstance()) {
-        if (launchArgs.versions) okayversions::WriteHandoff(okayversions::HandoffFile(), launchArgs, (long long)std::time(nullptr));
+        const long long now = (long long)std::time(nullptr);
+        if (launchArgs.versions) okayversions::WriteHandoff(okayversions::HandoffFile(), launchArgs, now);
+        if (launchArgs.console) okaylink::Ask(okaylink::Program::Launcher, "console", "", now);   // `--console`: the running launcher opens OkayConsole
+        else okaylink::Ask(okaylink::Program::Launcher, "show", "", now);                          // come forward (and the broadcast, as before)
         plat->Shutdown();
         return 0;
     }
@@ -13499,7 +13230,8 @@ int main(int argc, char** argv) {
     // and mislead with "up to date". Updates are now opt-in via the button below.
     okay::thr::AtomicSet(&g_upState, (int)Up_UpToDate);
     g_upMutex = okay::thr::CreateMutex();
-    g_dlMutex = okay::thr::CreateMutex();
+    g_dlQueue.reset(new okaydl::Queue(fs::path(g_exeDir) / "downloads", okaydl::DefaultFetch(), 3));   // shared/DownloadQueue.hpp
+    g_dlQueue->Share();   // one queue with OkayConsole: whichever program runs first runs the downloads, the other shows and steers them
     g_gitMutex = okay::thr::CreateMutex();
     SetUpMsg("OkaySpace v" + LocalVersion());
     ApplyStartupUpdateVerdict();   // was the last launcher update confirmed, not applied, or rolled back? Say so before anything else.
@@ -13534,7 +13266,7 @@ int main(int argc, char** argv) {
     TrayApplySettings();   // Settings > Behavior: the icon is there while either tray option is on
     okay::pb::Renderer* renderer = okay::pb::CreateRenderer(*mainWinOwner, true);   // accelerated with vsync, else any; its painter owns it
     if (!renderer) return 1;
-    g_renderer = renderer;   // lets GameCover() upload cover-art textures
+    g_renderer = renderer; g_mainRenderer = renderer;   // lets GameCover() upload cover-art textures
     okay::StartupMark("[startup] launcher", "window and painter made");
     if (okay::MemoryReportWanted()) AddLauncherMemoryCounters();
     // Paint a loading frame into the back buffer, reveal the window, then present
@@ -13561,31 +13293,16 @@ int main(int argc, char** argv) {
         st.logo = g_splashLogoTex; st.showProgress = g_splashShowBar;
         return st;
     };
-    {   // the start-up steps (weights: roughly how long each takes)
-        okay::SplashSteps& steps = StartSplash().steps;
-        steps.Add("Opening the window", 1); steps.Add("Loading fonts", 2); steps.Add("Finding your games", 1);
-        steps.Add("Signing in", 3); steps.Add("Starting background services", 1); steps.Add("Starting the update check", 1);
-        steps.Add("Building the pages", 2); steps.Add("Drawing the first frame", 1);
-        StartSplash().finish.maxHoldMs = 20000.0;   // the sign-in check is a network call: allow it more time than a local step
-    }
-    // One loading frame: begin start-up step `step` (the steps before it count as done) with a second line, draw and present it,
-    // and let the window system breathe so the screen keeps moving between the heavy parts.
-    auto splashStep = [&](const char* step, const char* detail, bool pump) {
-        if (step) { StartSplash().steps.Begin(step); StartSplash().steps.Detail(detail ? detail : ""); okay::StartupMark("[startup] launcher", std::string("step: ") + step); }
-        else if (detail) StartSplash().steps.Detail(detail);
-        StartSplash().style = splashStyle();
-        const okay::SplashProgress st = StartSplashProgress();
+    auto firstSplash = [&]() {
         int sw = g_winW, sh = g_winH; okay::pb::OutputSize(renderer, &sw, &sh);
-        okay::DrawSplashStyled(renderer, sw, sh, StartSplash().style, &st);
-        if (pump) plat->PumpEvents();
+        okay::DrawSplashStyled(renderer, sw, sh, splashStyle());
     };
-    splashStep("Opening the window", "Window and painter are ready", false);   // draw + present while still hidden
+    firstSplash();                 // draw + present while still hidden
     lw::Show(window);        // reveal with the splash already composited
     lw::Raise(window);
-    splashStep(nullptr, nullptr, false);   // present once more so the shown frame is the splash
+    firstSplash();                 // present once more so the shown frame is the splash
     okay::StartupMark("[startup] launcher", "first frame drawn (loading screen)");   // OKAY_STARTUP_REPORT
 
-    splashStep("Loading fonts", "Roboto Medium and JetBrains Mono", true);
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr; // the launcher has a fixed layout
@@ -13611,12 +13328,10 @@ int main(int argc, char** argv) {
     OkayUI::Style().textScale = 17.0f / 8.0f;   // the launcher's text: Roboto Medium 17 px
     OkayUI::UseImGuiCoordinates(true);           // the launcher's code places things by Dear ImGui's coordinate rules
 
-    splashStep("Finding your games", "Looking for the editor, the player and your projects", true);
     std::string editor = FindExe(EDITOR_EXE_NAMES);
     std::string player = FindExe({"OkaySpacePlayer.exe", "okay-player.exe", "okay-player"});
     std::vector<fs::path> scenes = FindScenes();
     okay::StartupMark("[startup] launcher", "games found");
-    splashStep(nullptr, (std::to_string(scenes.size()) + (scenes.size() == 1 ? " game found" : " games found")).c_str(), true);
     bool rescannedAfterUpdate = false;
 
     // `tmpl` is the editor's New Project template title (passed via --template).
@@ -13629,27 +13344,13 @@ int main(int argc, char** argv) {
         {"Multiplayer",    "Host / join networked starter.",        "Multiplayer"},
     };
 
-    splashStep("Signing in", "Setting up your account", true);
     // ---- Account ----
     // Online when an auth server URL is configured; with an API key too it's a
     // managed backend (Supabase). Config comes from env vars or files next to
     // the launcher (account_server.txt / account_apikey.txt). With nothing
     // configured, a local on-device account works for development.
     namespace acct = okay::account;
-    auto trimEol = [](std::string& s) {
-        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' '))
-            s.pop_back();
-    };
-    auto fromEnvOrFile = [&](const char* env, const char* file) {
-        std::string v;
-        if (const char* e = std::getenv(env)) v = e;
-        if (v.empty()) {
-            std::ifstream f(fs::path(g_exeDir) / file);
-            if (f) std::getline(f, v);
-        }
-        trimEol(v);
-        return v;
-    };
+    auto fromEnvOrFile = [&](const char* env, const char* file) { return okayaccountsetup::FromEnvOrFile(fs::path(g_exeDir), env, file); };   // shared/AccountSetup.hpp (OkayConsole reads the same)
     std::string serverUrl = fromEnvOrFile("OKAY_ACCOUNT_SERVER", "account_server.txt");
     std::string apiKey    = fromEnvOrFile("OKAY_ACCOUNT_API_KEY", "account_apikey.txt");
     // Fall back to values baked into the build. Ignore an empty or junk server
@@ -13684,7 +13385,6 @@ int main(int argc, char** argv) {
     // shows "Signing you in" until it answers, then the pages, or the blocked screen when the server could not be reached.
     StartSessionCheck(*accountPtr);
 
-    splashStep("Starting background services", "Friends, messages and servers", true);
     // Start the background friends/DM poll (its own service, read from disk each
     // cycle) so the nav badges never block the UI on the network.
     g_pollCfgDir = acctCfgDir.string(); g_pollUrl = serverUrl; g_pollKey = apiKey;
@@ -13733,8 +13433,11 @@ int main(int argc, char** argv) {
     int tab = RestoreTab(g_lastTab);   // any sidebar page up to the Browser page, never Admin
     if (const char* dt = std::getenv("OKAY_UI_DEMO_TAB")) tab = std::atoi(dt);   // dev screenshot hook
     if (launchArgs.versions) { okayversionsui::RequestPage(launchArgs.version); tab = 15; }
+    if (launchArgs.verify) okayversionsui::RequestVerify(launchArgs.version);   // --verify-files (the editor's Help > Verify Files)
+    // Version installs a crash or a power cut cut off are recovered now, before any list or "Open with" is drawn (off this thread; the lists
+    // skip those folders until it is done). Nothing runs when no version folder has a journal.
+    okayversionsui::BeginStartupRecovery(LauncherDirPath());
     bool focusSearch = false;     // Ctrl+F jumps to the current tab's search box
-    splashStep("Starting the update check", "", true);
     StartupUpdateBegin();   // check at start-up (default on; OKAY_UPDATE_ON_LAUNCH=0 / the Settings toggle turn it off) and show the start-up screen
     if (std::getenv("OKAY_CHAT_DEMO")) g_chatWinOpen = true;   // dev screenshot hook: open the chat
     if (std::getenv("OKAY_CHAT_DOCKED")) g_chatSeparate = false;
@@ -13783,8 +13486,10 @@ int main(int argc, char** argv) {
         }
         if (fx.quit) quitLauncher();
     };
+    g_pads.OpenAll();   // controllers already plugged in (Settings > Controllers; GamepadAdded / GamepadRemoved keep it current)
     std::uint64_t lastEventCounter = okay::platform::PerfCounter();   // when the last event of any kind arrived
     okay::SettledPicture settledPicture;                               // has the launcher's picture stopped changing?
+    if (launchArgs.console || g_consoleStart) StartOkayConsole(window, false);   // `--console`, or Settings > Controllers "Start OkayConsole with the launcher"
     okay::StartupMark("[startup] launcher", "main loop starts");
     while (running) {
         okay::thr::AtomicSet(&g_programsRunning, AnyProgramRunning() ? 1 : 0);   // every frame, minimized or not (the update worker reads it before swapping files)
@@ -13814,6 +13519,10 @@ int main(int argc, char** argv) {
             lastEventCounter = okay::platform::PerfCounter();   // (the idle frame rate below: any event is input)
             if (ChatHostEvent(e)) continue;   // belonged to the chat's own window
             FeedImGuiEvent(g_imguiFeed, e);
+            // Controllers come and go; a key or the mouse makes the keyboard the device prompts follow (OkayInput stage 2).
+            if (e.type == EvT::GamepadAdded) g_pads.Add(e.deviceId);
+            else if (e.type == EvT::GamepadRemoved) g_pads.Remove(e.deviceId);
+            else if (e.type == EvT::KeyDown || e.type == EvT::MouseButtonDown || e.type == EvT::MouseWheel) okay::DeviceRegistry::NoteActive(okay::DeviceKind::Keyboard);
             // Clicking the window's [X] (or Alt+F4) asks whether to exit or just
             // minimize, rather than quitting outright. (With the chat window
             // around, SDL reports the launcher's [X] as a window close, not a quit.)
@@ -13898,6 +13607,7 @@ int main(int argc, char** argv) {
         }
         {   // Desktop notifications: the next queued pop-up, and a click on one brings the launcher back on its page
             NotifyInvites();
+            if (g_dlQueue) g_dlQueue->Pump((double)okay::platform::TicksMs32() / 1000.0);   // start what may start; the speeds
             NotifyDownloads();
             const okl::notify::Target clicked = NotifyPump();
             if (clicked.place != okl::notify::Place::None) { RestoreLauncher(window); NotifyOpenTarget(clicked, tab); }
@@ -14028,10 +13738,18 @@ int main(int argc, char** argv) {
             static std::uint32_t nextHandoff = 0;
             if (okay::platform::TicksMs32() >= nextHandoff) {
                 nextHandoff = okay::platform::TicksMs32() + 400;
-                okayversions::LauncherArgs ha;
-                if (okayversions::TakeHandoff(okayversions::HandoffFile(), (long long)std::time(nullptr), &ha)) {
-                    okayversionsui::RequestPage(ha.version);
-                    RestoreLauncher(window);
+                // The notes a second launcher, the editor or OkayConsole left (shared/ProgramLink.hpp): open a page, come forward, open OkayConsole.
+                for (const okaylink::Note& n : okaylink::TakeNotes(okayversions::HandoffFile(), (long long)std::time(nullptr))) {
+                    okayversions::LauncherArgs ha;
+                    if (okayversions::HandoffFromNote(n, &ha)) {
+                        okayversionsui::RequestPage(ha.version);
+                        if (ha.verify) okayversionsui::RequestVerify(ha.version);
+                        RestoreLauncher(window);
+                    } else if (n.kind == "show") {
+                        RestoreLauncher(window);   // OkayConsole's Return to desktop / Exit, or a second start
+                    } else if (n.kind == "console") {
+                        StartOkayConsole(window, false);
+                    }
                 }
             }
             if (okayversionsui::TakePageRequest()) { tab = 15; ClosePublicProfile(); }
@@ -14165,6 +13883,25 @@ int main(int argc, char** argv) {
         okay::StartupMark("[startup] launcher", "first page starts");
         g_imguiFeed.NewFrame(ImGui::GetIO());
         if (OkayUI::design::Poll(ImGui::GetTime()) || s_designRevision != OkayUI::design::Revision()) DarkTheme();   // another program, or Settings, changed the design
+        {   // Controllers (OkayInput stage 2): battery, live controls and the device used last; connect / disconnect toasts;
+            // menu navigation with any controller (D-pad or left stick, A select, B back, LB / RB switch) when it is on.
+            g_pads.Watch();
+            std::string padToast;
+            while (okaycontrollers::NextToast(padToast)) ControllerToast(padToast);
+            OkayUI::SetGamepadNavEnabled(g_padNav);
+            const OkayUI::GamepadNavHeld held = okaycontrollers::HeldFromPads();
+            const OkayUI::GamepadNav nav = g_padNavRepeat.Step(held, (double)okay::platform::TicksMs() / 1000.0);
+            if (g_padNav) OkayUI::SubmitGamepadNav(nav);
+            {   // The Guide / Home button starts OkayConsole (only while the launcher has the focus: a game in front keeps its pad).
+                static bool s_guideWas = false;
+                bool guide = false;
+                for (const okay::DeviceIdentity& d : okay::DeviceRegistry::Gamepads()) guide = guide || okay::DeviceRegistry::Live(d.slot).Down(okay::Input::PadGuide);
+                if (guide && !s_guideWas && lw::HasInputFocus(window)) StartOkayConsole(window);
+                s_guideWas = guide;
+            }
+            if (held.up || held.down || held.left || held.right || held.accept || held.back || held.prevTab || held.nextTab)
+                lastEventCounter = okay::platform::PerfCounter();   // a held button keeps the full frame rate (repeats, the live test view)
+        }
         ImGui::NewFrame();
         OkayUI::PushStyleVar(OkayUI::StyleVar_FramedWidgets, 1.0f);   // Dear ImGui's layout rules for children, fields and combos (popped before Render)
         OkayUI::PushStyleVar(OkayUI::StyleVar_TextRowHeight, -1.0f);  // and its text rows: a line of text is the text's own height
@@ -14326,46 +14063,27 @@ int main(int argc, char** argv) {
                      : us == Up_UpToDate ? UV::Phase::UpToDate : UV::Phase::Idle;
             ui.skipped = ui.phase == UV::Phase::Available && g_upAvailableSkipped;
             ui.note = ui.phase == UV::Phase::Available ? g_upAvailableNote : ui.phase == UV::Phase::UpToDate ? g_upAheadNote : std::string();
-            GetUpPlan(ui.items, ui.history);   // the files and their states, and the What's New of every version in between
-            for (UV::Item& it : ui.items)
-                if (it.state == UV::ItemState::Downloading) { it.bytesNow = ui.bytesNow; it.secondsIn = ui.secondsInStep; }
-            if (const char* d = std::getenv("OKAY_UI_DEMO_UPDATE_VIEW")) {   // dev screenshot hook: available downloading verifying ready failed failedsha uptodate checking
+            if (const char* d = std::getenv("OKAY_UI_DEMO_UPDATE_VIEW")) {   // dev screenshot hook: available downloading verifying ready failed uptodate checking
                 const std::string s = d;
-                ui.fromVersion = "2.903.9"; ui.toVersion = "2.904.1";
-                ui.history = UV::ParseChangelog("v2.904.1\n  Browser and better editors\n  - Browser: our own web browser, in the launcher and as its own program.\n  - Editor: a Command Line panel that runs commands inside the editor.\n  - Launcher: you can skip an update with Skip this version.\n\n"
-                                                "v2.904.0\n  The editor works again, and faster\n  - The editor signs in again on Windows and opens your project.\n  - Opening a project and the Problems list are much faster.\n\n"
-                                                "v2.903.9\n  Older\n  - Not shown: you already have this one.\n");
-                ui.items.assign(4, UV::Item());
-                const char* names[4] = {"OkayEngine.exe", "OkaySpacePlayer.exe", "OkaySpaceBrowser.exe", "OkaySpace.exe"};
-                const long long sizes[4] = {36700160, 10485760, 6291456, 21000000};
-                for (int i = 0; i < 4; ++i) { ui.items[i].file = names[i]; ui.items[i].size = sizes[i]; }
-                ui.items[1].changed = false;
-                const bool inFlight = s == "downloading" || s == "verifying", fail = s == "failed" || s == "failedsha", done = s == "ready";
-                for (int i = 0; i < 4; ++i)
-                    ui.items[i].state = done ? UV::ItemState::Done : fail ? (i == 0 ? UV::ItemState::Failed : i == 3 ? UV::ItemState::Waiting : UV::ItemState::Checked)
-                                      : inFlight ? (i == 0 ? UV::ItemState::Checked : i == 1 ? (s == "verifying" ? UV::ItemState::Checking : UV::ItemState::Downloading) : UV::ItemState::Waiting)
-                                                 : UV::ItemState::Waiting;
-                if (s == "failedsha") ui.error = "The downloaded OkayEngine.exe is not the published file (the SHA-256 does not match). Nothing was installed and your current version is unchanged.";
-                if (ui.items[1].state == UV::ItemState::Downloading) { ui.items[1].bytesNow = 4400000; ui.items[1].secondsIn = 3.0; }
+                ui.fromVersion = "2.903.9"; ui.toVersion = "2.904.0";
                 ui.phase = s == "available" ? UV::Phase::Available : s == "downloading" ? UV::Phase::Downloading : s == "verifying" ? UV::Phase::Verifying
-                         : s == "ready" ? UV::Phase::Ready : (s == "failed" || s == "failedsha") ? UV::Phase::Failed : s == "uptodate" ? UV::Phase::UpToDate : UV::Phase::Checking;
+                         : s == "ready" ? UV::Phase::Ready : s == "failed" ? UV::Phase::Failed : s == "uptodate" ? UV::Phase::UpToDate : UV::Phase::Checking;
                 ui.step = "Downloading editor (OkayEngine)"; ui.stepIndex = 1; ui.stepCount = 3;
                 ui.bytesNow = 13002342; ui.bytesTotal = 36700160; ui.secondsInStep = 4.0;
-                if (s != "failedsha") ui.error = "Update refused. versions.json has no SHA-256 for OkayEngine.exe (HTTP 200, schema 3).";
+                ui.error = "Update refused. versions.json has no SHA-256 for OkayEngine.exe (HTTP 200, schema 3).";
                 ui.restartNeeded = true; ui.lastCheckedUnix = ui.nowUnix - 300;
             }
             const UV::View v = UV::Evaluate(ui);
             std::string notes = GetUpChangelog();
             if (std::getenv("OKAY_UI_DEMO_UPDATE_VIEW") && notes.empty())
                 notes = "Launcher: the Marketplace is a shop now, with an item page\nLauncher: sign in before using the launcher\nEditor: faster scene loading for big projects\nFixed: the notifications list no longer draws over What's New\n";
-            const bool showNotes = (!notes.empty() || !v.changes.notes.empty()) && v.error.empty();
+            const bool showNotes = !notes.empty() && (v.error.empty());
             const ImGuiViewport* vpU = ImGui::GetMainViewport();
             const float lh = ImGui::GetTextLineHeight(), padX = UiPx(24.0f), btnH = ImGui::GetFrameHeight() + UiPx(12.0f);
             const float b1 = v.primary != UV::Button::None ? FitButtonW(UV::ButtonLabel(v.primary), UiPx(110.0f)) : 0.0f;
             const float b2 = v.secondary != UV::Button::None ? FitButtonW(UV::ButtonLabel(v.secondary), UiPx(90.0f)) : 0.0f;
             const float b3 = v.tertiary != UV::Button::None ? FitButtonW(UV::ButtonLabel(v.tertiary), UiPx(120.0f)) : 0.0f;
-            const float listH = ((float)v.rows.size() + (float)v.changes.rows.size() + (v.changes.rows.empty() ? 0.0f : 1.5f)) * (lh + UiPx(7.0f)) + (float)v.summary.lines.size() * lh * (v.summary.ok ? 1.4f : 0.0f);   // the file list, the "what changes" table and the summary
-            const float fixedH = UiPx(260.0f) + listH + (v.error.empty() ? 0.0f : lh * 3);
+            const float fixedH = UiPx(260.0f) + (v.error.empty() ? 0.0f : lh * 3);
             const UV::DialogBox box = UV::LayoutDialog(vpU->WorkSize.x, vpU->WorkSize.y, UiPx(560.0f), UiPx(20.0f), fixedH, showNotes,
                                                        UiPx(80.0f), UiPx(320.0f), b1, b2, UiPx(8.0f), padX, b3);
             ImGui::SetNextWindowPos(vpU->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -14409,37 +14127,9 @@ int main(int argc, char** argv) {
                     }
                     ImGui::Dummy(ImVec2(cw, h));
                 };
-                // Before installing: from X to Y, each file with its size and whether it changes (okay::updateview::ChangesView).
-                if (!v.changes.rows.empty()) {
-                    ImGui::TextUnformatted(v.changes.title.c_str());
-                    ImGui::TextDisabled("%s", v.changes.summary.c_str());
-                    for (const UV::ChangeRow& r : v.changes.rows) {
-                        ImGui::TextUnformatted(r.label.c_str());
-                        const std::string right = r.size + "   " + r.state;
-                        ImGui::SameLine(); ImGui::SetCursorPosX(ImGui::GetCursorStartPos().x + cw - ImGui::CalcTextSize(right.c_str()).x);
-                        if (r.changed) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(kAccent)), "%s", right.c_str()); else ImGui::TextDisabled("%s", right.c_str());
-                    }
-                    ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
-                }
-                // While it runs and after: one row per file with its state (waiting, downloading with MB and speed, checking the fingerprint, installing, done, failed).
-                if (!v.rows.empty()) {
-                    for (const UV::ItemRow& r : v.rows) {
-                        if (r.current) ImGui::TextUnformatted(r.label.c_str()); else ImGui::TextDisabled("%s", r.label.c_str());
-                        const std::string right = r.detail.empty() ? r.status : r.status + "   " + r.detail;
-                        ImGui::SameLine(); ImGui::SetCursorPosX(ImGui::GetCursorStartPos().x + cw - ImGui::CalcTextSize(right.c_str()).x);
-                        if (r.state == UV::ItemState::Failed) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(okaytheme::DangerU32()), "%s", right.c_str());
-                        else if (r.current || r.state == UV::ItemState::Done) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(kAccent)), "%s", right.c_str());
-                        else ImGui::TextDisabled("%s", right.c_str());
-                        if (r.progress >= 0.0f) bar(r.progress, UiPx(4.0f));
-                    }
-                    if (!v.etaLine.empty()) ImGui::TextDisabled("%s  \xC2\xB7  %s", v.speedLine.c_str(), v.etaLine.c_str());
-                    ImGui::Dummy(ImVec2(0, UiPx(4.0f)));
-                }
-                // After: what was updated, the versions, that every fingerprint was checked, and whether a restart is needed.
-                if (v.summary.ok) for (const std::string& l : v.summary.lines) { ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("%s", l.c_str()); }
-                if (!v.stepLine.empty() && v.rows.empty()) ImGui::TextUnformatted(v.stepLine.c_str());
-                if (v.file != -1.0f && v.rows.empty()) { bar(v.file >= 0.0f ? v.file : -1.0f, UiPx(10.0f)); }
-                if ((!v.bytesLine.empty() || !v.speedLine.empty()) && v.rows.empty()) {
+                if (!v.stepLine.empty()) ImGui::TextUnformatted(v.stepLine.c_str());
+                if (v.file != -1.0f) { bar(v.file >= 0.0f ? v.file : -1.0f, UiPx(10.0f)); }
+                if (!v.bytesLine.empty() || !v.speedLine.empty()) {
                     const std::string right = v.speedLine + (v.etaLine.empty() ? "" : "  \xC2\xB7  " + v.etaLine);
                     ImGui::TextDisabled("%s", v.bytesLine.c_str());
                     if (!right.empty()) { ImGui::SameLine(); ImGui::SetCursorPosX(ImGui::GetCursorStartPos().x + cw - ImGui::CalcTextSize(right.c_str()).x); ImGui::TextDisabled("%s", right.c_str()); }
@@ -14467,23 +14157,12 @@ int main(int argc, char** argv) {
                 // What's new in that version: every note, wrapped, in a scroll area.
                 if (showNotes) {
                     ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
-                    const bool manyVersions = !v.changes.notes.empty();   // every version between this one and the new one, newest first
-                    SectionLabel(manyVersions ? (v.changes.notes.size() > 1 ? "WHAT'S NEW IN EACH VERSION" : ("WHAT'S NEW IN " + okayver::WithV(v.changes.notes[0].version)).c_str())
-                                 : ui.toVersion.empty() ? "WHAT'S NEW" : ("WHAT'S NEW IN " + okayver::WithV(ui.toVersion)).c_str(), -1);
+                    SectionLabel(ui.toVersion.empty() ? "WHAT'S NEW" : ("WHAT'S NEW IN " + okayver::WithV(ui.toVersion)).c_str(), -1);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kSunken);
                     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, UiPx(10.0f));
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UiPx(14.0f), UiPx(10.0f)));
                     ImGui::BeginChild("##upnotes", ImVec2(cw, box.notesH), ImGuiChildFlags_AlwaysUseWindowPadding);
-                    if (manyVersions) {
-                        bool first = true;
-                        for (const UV::ChangeBlock& b : v.changes.notes) {
-                            if (!first) ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
-                            first = false;
-                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(kAccent)), "%s", (okayver::WithV(b.version) + (b.title.empty() ? "" : "   " + b.title)).c_str());
-                            for (const std::string& l : b.lines) { ImGui::Bullet(); ImGui::SameLine(); ImGui::BeginGroup(); ImGui::TextWrapped("%s", l.c_str()); ImGui::EndGroup(); }
-                        }
-                    }
-                    for (std::size_t s0 = 0; !manyVersions && s0 < notes.size();) {
+                    for (std::size_t s0 = 0; s0 < notes.size();) {
                         std::size_t e0 = notes.find('\n', s0); if (e0 == std::string::npos) e0 = notes.size();
                         if (e0 > s0) {
                             ImGui::Bullet(); ImGui::SameLine();
@@ -14557,23 +14236,20 @@ int main(int argc, char** argv) {
                     {"demo:mention", "Game Jam Crew", "You were mentioned in #game-jam: \"@kingimann can you take the menus and the pause screen?\"", 0, 190, false, 8},
                     {"demo:acc", "priya accepted your friend request", "You can now chat and see when priya is playing.", 1, 26 * 60, false, 6},
                     {"demo:dms", "New messages", "3 unread direct messages from jonas", 2, 30 * 60, false, 6},
-                    {"demo:news", "What's new in v2.776", "Servers get channel tabs, faster chat and a refreshed notifications panel.", 4, 3 * 1440, false, 0},
-                    {"demo:acct", "New sign-in to your account", "Signed in from a new computer. If this was not you, change your password.", 5, 8 * 60, false, 3},
+                    {"demo:news", "What's new in v2.776", "Servers get channel tabs, faster chat and a refreshed notifications panel.", 0, 3 * 1440, false, 0},
                     {"demo:dl", "Download finished", "Orbit Hopper (42 MB) is ready to play in your Library.", 3, 5 * 1440, false, 1},
                 };
-                const long t0 = (long)std::time(nullptr);
-                auto add = [&](const std::string& key, const std::string& title, const std::string& body, int kind, std::uint32_t agoMin, bool unread, int go,
-                               const std::string& group = "", const std::string& who = "") {
-                    g_feed.Upsert(key, title, body, kind, go, t0 - (long)agoMin * 60, group, who);
-                    g_feed.MarkRead(key, !unread);
+                const std::uint32_t t0 = okay::platform::TicksMs32();
+                auto add = [&](const std::string& key, const std::string& title, const std::string& body, int kind, std::uint32_t agoMin, bool unread, int go) {
+                    Notif n; n.key = key; n.title = title; n.body = body; n.kind = kind;
+                    n.time = t0 - agoMin * 60000u;   // may wrap: ages are always computed as (now - time) mod 2^32
+                    n.read = !unread; n.gotoTab = go;
+                    g_notifs.push_back(n);
                 };
                 for (const Seed& s : seed) add(s.key, s.title, s.body, s.kind, s.agoMin, s.unread, s.go);
-                add("demo:sam1", "Sam", "are you free to test the new level?", 2, 5, true, 6, "msg:sam", "Sam");
-                add("demo:sam2", "Sam", "I fixed the door bug", 2, 4, true, 6, "msg:sam", "Sam");
-                add("demo:sam3", "Sam", "ping", 2, 3, true, 6, "msg:sam", "Sam");
                 if (ntDemo == "many")
                     for (int i = 0; i < 30; ++i)
-                        add("demo:many" + std::to_string(i), "Friend " + std::to_string(i) + " is now playing", "Orbit Hopper  \xC2\xB7  join from their profile", i % 6, 300u + (std::uint32_t)i * 400u, i < 4, 6);
+                        add("demo:many" + std::to_string(i), "Friend " + std::to_string(i) + " is now playing", "Orbit Hopper  \xC2\xB7  join from their profile", i % 4, 300u + (std::uint32_t)i * 400u, i < 4, 6);
                 if (ntDemo == "long") {
                     add("demo:long1", "averyveryverylongusername_2026 sent you a message with a really long title that will not fit",
                         "This body text is long on purpose: it keeps going past the end of the first line, past the second line too, and should be cut "
@@ -14836,6 +14512,8 @@ int main(int argc, char** argv) {
         if (navRow("##navbrowser", "Browser", kIcoGlobe, tab == kBrowserTab && !g_pfOpen, 0, 0)) { tab = kBrowserTab; ClosePublicProfile(); }
         if (navRow("##navver", "Versions", kIcoRefresh, tab == 15 && !g_pfOpen, okayversionsui::InstallRunning() ? 1 : 0, navAccent)) { tab = 15; ClosePublicProfile(); }
         if (navRow("##navcli", "Command line", kIcoTerminal, tab == 17 && !g_pfOpen, 0, 0)) { tab = 17; ClosePublicProfile(); }
+        if (navRow("##navconsole", "Console mode", kIcoGamepad, false, 0, 0)) StartOkayConsole(window);   // OkayConsole: fullscreen, for a controller
+        if (!g_navCollapsed && ImGui::IsItemHovered()) ImGui::SetTooltip("Start OkayConsole: the fullscreen home screen for playing with a controller");
         // The Script Editor and Visual Script are programs of their own: these rows start them (shown only when installed).
         for (const okaylcli::FoundProgram& p : CommandLineHost().programs) {
             const int ico = p.label == "Script Editor" ? kIcoCode : p.label == "Visual Script" ? kIcoNodes : -1;
@@ -14855,12 +14533,6 @@ int main(int argc, char** argv) {
         tabRow(5);
         navSection("LEARN");
         SyncNewsHistory();
-        {   // the releases the person saw on What's New stop carrying the "New" badge once they leave the page
-            static bool wasOnNews = false;
-            const bool onNews = tab == 12 && !g_pfOpen;
-            if (wasOnNews && !onNews && !g_wnPendingSeen.empty()) { MarkNewsReleasesSeen(g_wnPendingSeen); g_wnPendingSeen.clear(); }
-            wasOnNews = onNews;
-        }
         const bool newsUnseen = !g_newsHistory.empty() && g_newsHistory[0].ver != g_newsSeen;
         if (navRow("##navnews", "What's New", kIcoSpark, tab == 12 && !g_pfOpen, newsUnseen ? -1 : 0, navAccent)) { tab = 12; ClosePublicProfile(); }
         if (navSignedIn && g_myRank >= 1) {
@@ -16041,18 +15713,7 @@ int main(int argc, char** argv) {
             else if (us == Up_Failed) { wn.state = okayuiscreens::UpdateState::Failed; wn.message = GetUpMsg(); }
             else if (!g_upAheadNote.empty()) { wn.state = okayuiscreens::UpdateState::UpToDate; wn.message = g_upAheadNote; }   // a test build ahead of the release
             else if (!g_upLatest.empty() && CompareVersions(OKAY_ENGINE_VERSION, g_upLatest) >= 0) wn.state = okayuiscreens::UpdateState::UpToDate;
-            std::vector<DevBuildRow> devRows; std::string devNotes; int devState = 0; std::map<std::string, std::string> relDates; bool testsOn = false;
-            WhatsNewData(devRows, devNotes, devState, relDates, testsOn);
-            for (const NewsRelease& r : g_newsHistory) {
-                // the date from the version list (it may key "v2.903" or "v2.903.0"), the "New" badge from news.cfg
-                std::string date;
-                for (const std::string& k : {r.ver, r.ver.size() > 2 && r.ver.compare(r.ver.size() - 2, 2, ".0") == 0 ? r.ver.substr(0, r.ver.size() - 2) : r.ver}) {
-                    auto it = relDates.find(k);
-                    if (it != relDates.end()) { date = it->second.substr(0, 10); break; }
-                }
-                okayuiscreens::Release rel{r.ver, r.lines, date, IsNewsReleaseNew(r.ver)};
-                wn.releases.push_back(rel);
-            }
+            for (const NewsRelease& r : g_newsHistory) wn.releases.push_back({r.ver, r.lines});
             if (wn.releases.empty()) {
                 wn.placeholder = true;
                 wn.releases.push_back({"Highlights", {
@@ -16067,6 +15728,8 @@ int main(int argc, char** argv) {
             ImVec2 ra = ImGui::GetContentRegionAvail();
             ra.x = std::max(ra.x, 8.0f); ra.y = std::max(ra.y - 58.0f, 8.0f);
             {   // the two sections, as on the Dear ImGui page
+                std::vector<DevBuildRow> devRows; std::string devNotes; int devState = 0; std::map<std::string, std::string> relDates; bool testsOn = false;
+                WhatsNewData(devRows, devNotes, devState, relDates, testsOn);
                 using TV = okayuiscreens::WhatsNewModel::TestView;
                 using LV = okay::launcherlayout::TestBuildsView;
                 const LV lv = okay::launcherlayout::TestBuildsViewOf(testsOn, devState, devRows.size());
@@ -16081,8 +15744,7 @@ int main(int argc, char** argv) {
                 }
             }
             okayuiscreens::WhatsNewResult wr;
-            HostOkayPage("##okayui_whatsnew", ra, [&](ImVec2 p, ImVec2 a) { wr = okayuiscreens::DrawWhatsNew(wn, g_wnState, p.x, p.y, a.x, a.y); });
-            for (const std::string& v : wr.openedVersions) if (std::find(g_wnPendingSeen.begin(), g_wnPendingSeen.end(), v) == g_wnPendingSeen.end()) g_wnPendingSeen.push_back(v);
+            HostOkayPage("##okayui_whatsnew", ra, [&](ImVec2 p, ImVec2 a) { wr = okayuiscreens::DrawWhatsNew(wn, p.x, p.y, a.x, a.y); });
             if (wr.sectionClicked >= 0) g_wnSection = wr.sectionClicked;
             if (wr.openUpdateSettings) { tab = 4; g_setCatJump = 3; }
             if (wr.checkAgain) StartUpdateCheck();
@@ -16117,47 +15779,10 @@ int main(int argc, char** argv) {
             const char* kDot = "  \xC2\xB7  ";
 
             // Web games (HTML / JavaScript): a folder with an index.html or a loose .html plays in the default browser.
-            static std::vector<fs::path> s_webGames; static bool s_webScanned = false;
-            if (!s_webScanned || g_webNeedRescan) { s_webGames = FindWebGames(); s_webScanned = true; g_webNeedRescan = false; g_webGameCount = (int)s_webGames.size(); }
-            static std::map<std::string, bool> s_playInstalled;   // path -> in the community folder (Marketplace, Downloads, a drop)
-            auto refreshPlay = [&]() { scenes = FindScenes(); s_webScanned = false; s_playInstalled.clear(); ForgetExportInfo(); };
+            auto refreshPlay = [&]() { scenes = FindScenes(); ForgetPlayLibrary(); ForgetExportInfo(); };
 
-            // ---- The library: exported games and web games, with what the launcher keeps about each ----
-            LoadPlaytime();
-            std::map<std::string, long> secsByKey;
-            for (const auto& e : g_playtime) secsByKey[e.key] = e.seconds;
-            std::vector<PL::PlayGame> games;
-            auto fillStats = [&](PL::PlayGame& g) {
-                g.favorite = IsFavorite(g.path);
-                const std::size_t rr = RecentRank(g.path);
-                g.recentRank = rr < g_recent.size() ? rr : PL::kPlayNotRecent;
-                g.plays = PlayCount(g.path);
-                g.lastPlayed = LastPlayed(g.path);
-                auto it = secsByKey.find(PlaytimeLabel("game:" + GameTitleFromPath(g.path)));   // SpawnTracked's key
-                g.seconds = it == secsByKey.end() ? 0 : it->second;
-                g.inCollection = g_collFilter.empty() || InCollection(g_collFilter, g.path);
-            };
-            for (const fs::path& sc : scenes) {
-                const ExportInfo& ei = ExportInfoOf(sc);
-                if (!ei.exported) continue;   // a project or a loose scene: not playable here
-                PL::PlayGame g;
-                g.path = sc.string();
-                g.name = ei.title.empty() ? GameTitleFromPath(g.path) : ei.title;
-                auto ins = s_playInstalled.find(g.path);
-                if (ins == s_playInstalled.end()) ins = s_playInstalled.emplace(g.path, !CommunityItemRoot(sc).empty()).first;
-                g.installed = ins->second;
-                g.bytes = ei.sized ? ei.bytes : 0;
-                fillStats(g);
-                games.push_back(g);
-            }
-            for (const fs::path& wg : s_webGames) {
-                PL::PlayGame g;
-                g.path = wg.string(); g.web = true;
-                g.name = wg.parent_path().filename().string();
-                if (g.name.empty() || g.name == "community" || g.name == "games" || g.name == "webgames") g.name = wg.stem().string();
-                fillStats(g);
-                games.push_back(g);
-            }
+            // ---- The library: exported games and web games, with what the launcher keeps about each (PlayLibrary, shared with console mode) ----
+            std::vector<PL::PlayGame> games = PlayLibrary(scenes);
             const PL::PlayShelf shelf = (PL::PlayShelf)std::clamp(g_playShelf, 0, (int)PL::PlayShelf::Count - 1);
             const std::string needle = okay::str::LowerAscii(playFilter);
             const std::vector<std::size_t> order = PL::PlayOrder(games, g_playSort, shelf, needle);
@@ -16170,11 +15795,7 @@ int main(int argc, char** argv) {
             for (std::size_t i = 0; i < games.size(); ++i) if (games[i].path == s_playSel) { sel = (int)i; break; }
             if (sel < 0) s_playSel.clear();
 
-            auto playGame = [&](const PL::PlayGame& g) {
-                if (g.web) { OpenExternal(g.path); RecordPlayed(g.path); SavePrefs(); Toast("Opening " + g.name + " in your browser", 1); return; }
-                if (player.empty()) { Toast("The game player is missing: reinstall this version from Versions.", 2); return; }
-                if (Launch(player, g.path)) { RecordPlayed(g.path); SavePrefs(); Toast("Playing " + g.name); }
-            };
+            auto playGame = [&](const PL::PlayGame& g) { PlayLibraryGame(g, player); };
             auto gameFolder = [&](const PL::PlayGame& g) { const fs::path gp(g.path); return g.web ? gp.parent_path() : ExportInfoOf(gp).root; };
             auto select = [&](const PL::PlayGame& g) { s_playSel = g.path; };
             // The game's menu: right-click on a tile, a row or the banner, and "..." in the details.
@@ -16345,7 +15966,7 @@ int main(int argc, char** argv) {
                     chips[(std::size_t)i].label = PL::PlayShelfName((PL::PlayShelf)i);
                     chips[(std::size_t)i].count = PL::PlayShelfCount(games, (PL::PlayShelf)i);
                 }
-                if (s_webGames.empty() && shelf != PL::PlayShelf::Web) chips.pop_back();   // no web games: no Web chip
+                if (g_playWebGames.empty() && shelf != PL::PlayShelf::Web) chips.pop_back();   // no web games: no Web chip
                 const int hit = ChipRow("##playshelves", chips, (int)shelf, TW);
                 if (hit >= 0 && hit != g_playShelf) { g_playShelf = hit; SavePrefs(); }
                 // Collections (Steam-style): All, one chip per collection, + New collection, Delete for the active one.
@@ -17180,7 +16801,7 @@ int main(int argc, char** argv) {
                     g_acSaveDone = false;
                     okay::thr::UnlockMutex(g_acMutex);
                     if (ok) {
-                        if (saved.avatar != g_acOrig.avatar) { g_avatarCache.erase(saved.avatar); s_myAvatar = saved.avatar; }
+                        if (saved.avatar != g_acOrig.avatar) { DropPictureEverywhere(g_avatarCaches, saved.avatar); s_myAvatar = saved.avatar; }
                         g_acOrig = saved;
                         g_myStatus = saved.status; g_myStatusKnown = true;
                         Toast("Profile saved", 1);
@@ -17875,10 +17496,16 @@ int main(int argc, char** argv) {
                 {"Voice & Audio",        kIcoChat,    "Microphone, speakers and voice calls."},
                 {"Crash reports",        kIcoAlert,   "What went wrong when the editor closed unexpectedly."},
                 {"Experimental",         kIcoRefresh, "Switches for new parts of our own code. Each starts on; untick one to turn it off."},
+                {"Controllers",          kIcoGamepad, "Connected controllers, a live button test, and moving through menus with a controller."},
             };
-            static const int kSetOrder[] = {0, 1, 7, 8, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat)
+            static const int kSetOrder[] = {0, 1, 7, 8, 11, 2, 3, 4, 10, 5, 9, 6};   // rail order (new pages sit with Chat; Controllers after Voice & Audio)
             const int nCats = (int)(sizeof(kSetCats) / sizeof(kSetCats[0]));
             setCat = std::clamp(setCat, 0, nCats - 1);
+            if (const int padStep = OkayUI::GamepadTabStep(true)) {   // a controller's LB / RB: the category above / below in the rail
+                int at = 0;
+                for (int oi = 0; oi < nCats; ++oi) if (kSetOrder[oi] == setCat) at = oi;
+                setCat = kSetOrder[((at + padStep) % nCats + nCats) % nCats];
+            }
             const float availW = ImGui::GetContentRegionAvail().x;
             const float bodyH = ImGui::GetContentRegionAvail().y - PageFooterH();
             const bool iconOnly = availW < 600.0f;
@@ -17936,6 +17563,28 @@ int main(int argc, char** argv) {
                 ImGui::PopTextWrapPos();
                 ImGui::Dummy(ImVec2(0, 8));
 
+                if (setCat == 11) {   // ---- Controllers (OkayInput stage 2; shared/ControllersPageUI.hpp, also the editor's page) ----
+                    cardBegin("##sc_pads", "CONTROLLERS");
+                    if (g_ctrlPage.remapPath.empty()) {   // the remapping editor (OkayInput stage 5): the player's layout for every game
+                        g_ctrlPage.remapPath = okay::padremap::SharedUserFile();
+                        g_ctrlPage.remapWhere = "Your controller layout for every game on this computer (" + g_ctrlPage.remapPath +
+                            "). It wins over a game's own layout; a game whose save folder has its own input.okayremap uses that one instead.";
+                    }
+                    if (okaycontrollers::DrawControllersPage(g_ctrlPage, &g_padNav,
+                            "D-pad or left stick: move.  A (Cross on PlayStation, B on Nintendo pads: the bottom button): select.  "
+                            "The right button: back.  LB / RB: switch category. Prompts on this page follow the device you used last."))
+                        SavePrefs();
+                    {   // OkayConsole (console/): the fullscreen home screen for a controller; started with the launcher when this is on.
+                        ImGui::Dummy(ImVec2(0, UiPx(6.0f)));
+                        if (ToggleSwitch("##consolestart", &g_consoleStart)) SavePrefs();
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted("Start OkayConsole with the launcher");
+                        ImGui::SameLine(0, UiPx(16.0f));
+                        if (ImGui::Button("Start OkayConsole now", ImVec2(FitButtonW("Start OkayConsole now", UiPx(180.0f)), 0))) StartOkayConsole(window);
+                        ImGui::TextDisabled("Fullscreen, made for a controller. The Guide / Home button or --console starts it too; its menu returns to the desktop.");
+                    }
+                    cardEnd();
+                } else
                 if (setCat == 0) {   // ---- Appearance ----
                     // The design picker and the person's options (shared/AppearanceUI.hpp, the same controls as the editor's
                     // Edit > Appearance). Changes apply at once here and in every other open program (appearance.json).
@@ -17969,7 +17618,7 @@ int main(int argc, char** argv) {
                     cardEnd();
 
                     cardBegin("##sc_notif", "NOTIFICATIONS");
-                    settingRow("Notifications list", "One list for friend requests, messages, updates and news. Open it from the bell in the sidebar.", 96.0f, 30.0f, [&](float) {
+                    settingRow("Notification center", "Friend requests, update notes and finished downloads collect here.", 96.0f, 30.0f, [&](float) {
                         if (ImGui::Button("Open", ImVec2(okl::FitButtonW("Open", okl::UiPx(96.0f)), okl::UiPx(30.0f)))) tab = 16;
                     });
                     cardEnd();
@@ -17979,27 +17628,27 @@ int main(int argc, char** argv) {
                         const bool trayOk = g_tray && g_tray->Supported();
                         cardBegin("##sc_desk", "DESKTOP NOTIFICATIONS");
                         settingRow("Show desktop notifications", trayOk
-                                       ? "Small pop-ups in the corner of the screen while the launcher is in the background. Turn this off and nothing pops up; everything is still kept in the Notifications list."
-                                       : "Pop-ups in the corner of the screen need the tray icon (Windows, Settings > Behavior). Until then they show inside the launcher.",
+                                       ? "Pop-ups in the bottom-right corner of the screen when the launcher is in the background or in the tray. In front, they show inside the launcher. Everything is also kept in the Notification center."
+                                       : "Pop-ups in the corner of the screen need the tray icon (Windows, Settings > Behavior). Here they show inside the launcher.",
                                    40.0f, 22.0f, [&](float) { if (ToggleSwitch("##ntf_on", &ns.enabled)) SavePrefs(); });
                         rowDivider();
                         ImGui::BeginDisabled(!ns.enabled);
                         struct KindRow { const char* label; const char* desc; const char* id; bool* v; };
                         const KindRow rows[] = {
-                            {"Messages", "Pop up when a friend or group sends you a message you are not reading.", "##ntf_msg", &ns.messages},
-                            {"Friend requests", "Pop up when someone wants to be your friend.", "##ntf_fr", &ns.friendRequests},
-                            {"Invites", "Pop up when a friend invites you to a game or a party.", "##ntf_inv", &ns.invites},
-                            {"Updates", "Pop up when a new version is ready (once per version) or an update finishes or fails.", "##ntf_up", &ns.updates},
-                            {"Downloads", "Pop up when a download finishes or fails.", "##ntf_dl", &ns.downloads},
+                            {"Messages", "A new direct message, unless you are reading that chat.", "##ntf_msg", &ns.messages},
+                            {"Friend requests", "Someone wants to be your friend.", "##ntf_fr", &ns.friendRequests},
+                            {"Invites", "A friend invites you to a game or a party.", "##ntf_inv", &ns.invites},
+                            {"Updates", "A new version is ready (once per version), or an update finished or failed.", "##ntf_up", &ns.updates},
+                            {"Downloads", "A download finished or failed.", "##ntf_dl", &ns.downloads},
                         };
                         for (const KindRow& kr : rows) {
                             settingRow(kr.label, kr.desc, 40.0f, 22.0f, [&](float) { if (ToggleSwitch(kr.id, kr.v)) SavePrefs(); });
                             rowDivider();
                         }
-                        settingRow("Do not disturb", "No pop-ups at all, for every kind above. They are still kept in the Notifications list. Being Invisible does the same.",
+                        settingRow("Do not disturb", "No pop-ups at all; they still go to the Notification center. Being Invisible does the same.",
                                    40.0f, 22.0f, [&](float) { if (ToggleSwitch("##ntf_dnd", &ns.doNotDisturb)) SavePrefs(); });
                         rowDivider();
-                        settingRow("Notification sound", "Play the Windows notification sound when a pop-up shows.",
+                        settingRow("Notification sound", "Play the Windows notification sound with a pop-up.",
                                    40.0f, 22.0f, [&](float) { if (ToggleSwitch("##ntf_snd", &ns.sound)) SavePrefs(); });
                         ImGui::EndDisabled();
                         rowDivider();
@@ -19173,13 +18822,7 @@ int main(int argc, char** argv) {
                     // EVERYTHING network for this tab (ensure-profile, presence, my code,
                     // list, feed) runs on the Friends worker thread — the tab never
                     // blocks on the network, so switching to Friends can't freeze.
-                    if (!g_frMutex) g_frMutex = okay::thr::CreateMutex();
-                    if (now >= fNextRefresh && !g_frFetching) {
-                        g_frFetching = true; fNextRefresh = now + 10000;
-                        if (okay::thr::Thread* t = okay::thr::CreateThread(FriendsListWorker, "okay-frlist", nullptr))
-                            okay::thr::DetachThread(t);
-                        else g_frFetching = false;
-                    }
+                    KickFriendsList(now, fNextRefresh);
                     if (g_frMutex) {
                         okay::thr::LockMutex(g_frMutex);
                         if (g_frReady) { fCache = g_frList; fFeed = g_frFeed; fCode = g_frCode; g_frReady = false; }
@@ -20052,8 +19695,15 @@ int main(int argc, char** argv) {
                     if (PL::MarketMatches(mq, MktKindIndex(w.kind), avgOf(w.id), IsWishlisted(w.id), mine, mlo(w.title + " " + w.description + " " + w.author)))
                         order.push_back(&w);
                 }
-                if (wSort == 1) std::stable_sort(order.begin(), order.end(), [](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return a->downloads > b->downloads; });
-                else if (wSort == 2) std::stable_sort(order.begin(), order.end(), [&](const okay::WorkshopItem* a, const okay::WorkshopItem* b) { return avgOf(a->id) > avgOf(b->id); });
+                {   // the sort (PageLayout.hpp MarketSort: the phone app's Marketplace uses the same rule)
+                    std::vector<PL::MarketEntry> me;
+                    std::vector<std::size_t> ix;
+                    for (std::size_t i = 0; i < order.size(); ++i) { me.push_back({order[i]->created, order[i]->downloads, avgOf(order[i]->id), order[i]->featured, order[i]->author, order[i]->status}); ix.push_back(i); }
+                    PL::MarketSort(ix, me, wSort);
+                    std::vector<const okay::WorkshopItem*> sorted;
+                    for (std::size_t i : ix) sorted.push_back(order[i]);
+                    order.swap(sorted);
+                }
                 const okay::WorkshopItem* detailItem = nullptr;
                 for (const auto& w : wCache) if (w.id == mq.detail) detailItem = &w;
                 if (mq.detail && !detailItem && wLoaded) mq.Back();   // the listing went away
@@ -22714,8 +22364,8 @@ int main(int argc, char** argv) {
                 if (!seeded && kUiDemoUser && std::getenv("OKAY_UI_DEMO_DL")) {
                     seeded = true;
                     auto add = [](const char* t, const char* dest, long long rec, long long tot, int st) {
-                        auto d = std::make_shared<DlItem>(); d->id = g_dlNextId++; d->title = t; d->dest = dest; d->received = rec; d->total = tot; d->status = st;
-                        okay::thr::LockMutex(g_dlMutex); g_dls.push_back(d); okay::thr::UnlockMutex(g_dlMutex); };
+                        okaydl::View d; d.title = t; d.dest = dest; d.received = rec; d.total = tot; d.status = (okaydl::Status)st;
+                        if (g_dlQueue) g_dlQueue->AddForDemo(d); };
                     add("Orbit Hopper", "orbit_hopper.zip", 13000000, 36700000, 1);
                     add("Crystal Caverns (level)", "crystal_caverns.zip", 8200000, 8200000, 2);
                     add("Low-poly Trees Pack", "trees.zip", 0, 52000000, 0);
@@ -22728,27 +22378,14 @@ int main(int argc, char** argv) {
                 OpenExternal(ddir.string());
             }
             ImGui::SameLine();
+            // A copy of the list (the queue's lock is held only while it is copied).
+            const std::vector<okaydl::View> snap = g_dlQueue ? g_dlQueue->Items() : std::vector<okaydl::View>();
             bool anyDone = false;
-            okay::thr::LockMutex(g_dlMutex);
-            for (auto& d : g_dls) if (d->status >= 2) { anyDone = true; break; }
-            okay::thr::UnlockMutex(g_dlMutex);
+            for (const okaydl::View& d : snap) if (okaydl::Finished(d.status)) { anyDone = true; break; }
             ImGui::BeginDisabled(!anyDone);
-            if (FitButton("Clear finished", 0.0f)) {
-                okay::thr::LockMutex(g_dlMutex);
-                for (auto it = g_dls.begin(); it != g_dls.end(); ) {
-                    if ((*it)->status >= 2) { if ((*it)->th) okay::thr::WaitThread((*it)->th, nullptr); it = g_dls.erase(it); }
-                    else ++it;
-                }
-                okay::thr::UnlockMutex(g_dlMutex);
-            }
+            if (FitButton("Clear finished", 0.0f) && g_dlQueue) g_dlQueue->ClearFinished();
             ImGui::EndDisabled();
             ImGui::Dummy(ImVec2(0, 6));
-
-            // Snapshot the list under the lock so the UI iterates safely.
-            std::vector<std::shared_ptr<DlItem>> snap;
-            okay::thr::LockMutex(g_dlMutex);
-            snap = g_dls;
-            okay::thr::UnlockMutex(g_dlMutex);
 
             ImGui::BeginChild("##dllist", ImVec2(0, ImGui::GetContentRegionAvail().y - PageFooterH()), false);
             if (snap.empty()) {
@@ -22758,35 +22395,26 @@ int main(int argc, char** argv) {
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
                 if (PrimaryButton("Browse Marketplace", ImVec2(bw, ImGui::GetFrameHeight() + UiPx(14.0f)))) { tab = 7; g_lastTab = 7; SavePrefs(); }
             }
-            auto humanBytes = [](long long b) {
-                char out[32];
-                if (b <= 0) std::snprintf(out, sizeof(out), "--");
-                else if (b < 1024) std::snprintf(out, sizeof(out), "%lld B", b);
-                else if (b < 1024*1024) std::snprintf(out, sizeof(out), "%.1f KB", b/1024.0);
-                else if (b < 1024LL*1024*1024) std::snprintf(out, sizeof(out), "%.1f MB", b/(1024.0*1024));
-                else std::snprintf(out, sizeof(out), "%.2f GB", b/(1024.0*1024*1024));
-                return std::string(out);
-            };
+            auto humanBytes = [](long long b) { return okaydl::HumanBytes(b); };
             // One card per download: the title and its state on the first line, a thin progress bar, then
             // "12.4 MB of 35.0 MB" and the actions on the right.
-            for (auto& d : snap) {
-                long long rec, tot; int stt; std::string title, dest;
-                okay::thr::LockMutex(g_dlMutex);
-                rec = d->received; tot = d->total; stt = d->status; title = d->title; dest = d->dest;
-                okay::thr::UnlockMutex(g_dlMutex);
-                ImGui::PushID(d->id);
+            for (const okaydl::View& d : snap) {
+                const long long rec = d.received, tot = d.total;
+                const int stt = (int)d.status;   // 0 queued, 1 downloading, 2 done, 3 failed, 4 canceled, 5 paused
+                const std::string& title = d.title;
+                const std::string& dest = d.dest;
+                ImGui::PushID(d.id);
                 const float lh = ImGui::GetTextLineHeight(), pad = UiPx(16.0f), btnH = ImGui::GetFrameHeight();
                 const float W = ImGui::GetContentRegionAvail().x, cardH = pad + lh + UiPx(10.0f) + UiPx(6.0f) + UiPx(10.0f) + btnH + pad;
                 const ImVec2 a0 = ImGui::GetCursorScreenPos(), a1(a0.x + W, a0.y + cardH);
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 CardBackground(dl, a0, a1, ImGui::IsMouseHoveringRect(a0, a1) && ImGui::IsWindowHovered());
-                const char* stTxt = stt == 0 ? "Queued" : stt == 1 ? "Downloading" : stt == 2 ? "Completed" : stt == 3 ? "Failed" : "Canceled";
+                const char* stTxt = okaydl::StatusText(d.status);
                 const ImU32 stCol = stt == 2 ? okaytheme::SuccessU32() : stt == 3 ? okaytheme::DangerU32() : stt == 4 ? okaytheme::WarningU32()
                                   : stt == 1 ? ImGui::GetColorU32(okaytheme::AccentText(kAccent)) : okaytheme::TextDimU32();
-                const ImU32 barCol = stt == 2 ? okaytheme::SuccessFillU32() : stt == 3 ? okaytheme::DangerFillU32() : stt == 4 ? okaytheme::WarningFillU32()
+                const ImU32 barCol = stt == 2 ? okaytheme::SuccessFillU32() : stt == 3 ? okaytheme::DangerFillU32() : (stt == 4 || stt == 5) ? okaytheme::WarningFillU32()
                                    : ImGui::GetColorU32(kAccent);
-                float frac = (tot > 0) ? (float)rec / (float)tot : (stt == 2 ? 1.0f : 0.0f);
-                frac = std::clamp(frac, 0.0f, 1.0f);
+                const float frac = d.Fraction();
                 const ImVec2 stS = ImGui::CalcTextSize(stTxt);
                 dl->AddText(ImVec2(a0.x + pad, a0.y + pad), okaytheme::TextU32(), FitText(title, W - 3 * pad - stS.x).c_str());
                 dl->AddText(ImVec2(a1.x - pad - stS.x, a0.y + pad), stCol, stTxt);
@@ -22794,15 +22422,19 @@ int main(int argc, char** argv) {
                 dl->AddRectFilled(ImVec2(a0.x + pad, by), ImVec2(a1.x - pad, by + bh), okaytheme::Ink(22), bh * 0.5f);
                 if (frac > 0.0f) dl->AddRectFilled(ImVec2(a0.x + pad, by), ImVec2(a0.x + pad + (W - 2 * pad) * frac, by + bh), barCol, bh * 0.5f);
                 char sizes[96];
-                if (tot > 0) std::snprintf(sizes, sizeof(sizes), "%s of %s  (%d%%)", humanBytes(rec).c_str(), humanBytes(tot).c_str(), (int)(frac * 100.0f));
+                const std::string left = stt == 1 ? okaydl::TimeLeftText(okaydl::SecondsLeft(rec, tot, d.bytesPerSec)) : std::string();
+                if (tot > 0) std::snprintf(sizes, sizeof(sizes), "%s of %s  (%d%%)%s%s", humanBytes(rec).c_str(), humanBytes(tot).c_str(), (int)(frac * 100.0f),
+                                           left.empty() ? "" : "  \xC2\xB7  ", left.c_str());
                 else std::snprintf(sizes, sizeof(sizes), "%s", humanBytes(rec).c_str());
                 const float ly = by + bh + UiPx(10.0f);
                 dl->AddText(ImVec2(a0.x + pad, ly + (btnH - lh) * 0.5f), okaytheme::TextDimU32(), sizes);
                 // Actions, right-aligned.
                 std::vector<const char*> acts;
-                const bool isZip = dest.size() > 4 && (dest.substr(dest.size() - 4) == ".zip" || dest.substr(dest.size() - 4) == ".ZIP");
-                if (stt == 0 || stt == 1) acts.push_back("Cancel");
+                const bool isZip = d.IsZip();
+                if (stt == 0 || stt == 1) { acts.push_back("Pause"); acts.push_back("Cancel"); }
+                else if (stt == 5) { acts.push_back("Resume"); acts.push_back("Cancel"); }
                 else {
+                    if (stt == 3 || stt == 4) acts.push_back("Retry");
                     if (stt == 2) { acts.push_back("Open folder"); if (isZip) acts.push_back("Install to Community"); }
                     acts.push_back("Remove");
                 }
@@ -22816,18 +22448,16 @@ int main(int argc, char** argv) {
                     x -= UiPx(8.0f);
                     if (!hit) continue;
                     const std::string what = acts[(std::size_t)k];
-                    if (what == "Cancel") { okay::thr::LockMutex(g_dlMutex); d->cancelReq = true; okay::thr::UnlockMutex(g_dlMutex); }
+                    if (!g_dlQueue) break;
+                    if (what == "Cancel") g_dlQueue->Cancel(d.id);
+                    else if (what == "Pause") g_dlQueue->Pause(d.id);
+                    else if (what == "Resume" || what == "Retry") g_dlQueue->Resume(d.id);
                     else if (what == "Open folder") OpenExternal(ddir.string());
                     else if (what == "Install to Community") {
                         fs::path sub = CommunityDir() / fs::path(dest).stem();
-                        if (ExtractZip(dest, sub.string())) { Toast("Installed to Community", 1); scenes = FindScenes(); }
+                        if (okaydl::ExtractZip(dest, sub.string())) { Toast("Installed to Community", 1); scenes = FindScenes(); }
                         else Toast("Couldn't extract the archive", 2);
-                    } else if (what == "Remove") {
-                        okay::thr::LockMutex(g_dlMutex);
-                        for (auto it = g_dls.begin(); it != g_dls.end(); ++it)
-                            if ((*it)->id == d->id) { if ((*it)->th) okay::thr::WaitThread((*it)->th, nullptr); g_dls.erase(it); break; }
-                        okay::thr::UnlockMutex(g_dlMutex);
-                    }
+                    } else if (what == "Remove") g_dlQueue->Remove(d.id);
                 }
                 ImGui::SetCursorScreenPos(ImVec2(a0.x, a1.y + UiPx(12.0f)));
                 ImGui::Dummy(ImVec2(0, 0));
@@ -22835,10 +22465,13 @@ int main(int argc, char** argv) {
             }
             ImGui::EndChild();
         } else if (tab == 16) {                           // ---- Notifications ----
-            sectionHeader("Notifications", "Friend requests, messages, updates and news, newest first. Items count as read once you have seen them.");
-            {   // Opening the page does not read anything: a row counts as read after it stayed on screen (DrawNotificationsPage).
+            sectionHeader("Notifications", "Friend requests, messages, updates and news, newest first.");
+            {   // Opening the page reads everything: what was unread stays highlighted ("new") while the page is open.
                 static int s_ntLastFrame = -10;
-                if (s_ntLastFrame != ImGui::GetFrameCount() - 1) g_notifSeen.Reset();   // the page was away: start the timers again
+                if (s_ntLastFrame != ImGui::GetFrameCount() - 1) {
+                    g_notifFresh.clear();
+                    for (auto& n : g_notifs) { if (!n.read) g_notifFresh.insert(n.key); n.read = true; }
+                }
                 s_ntLastFrame = ImGui::GetFrameCount();
             }
             const int to = DrawNotificationsPage(account);
@@ -22890,7 +22523,6 @@ int main(int argc, char** argv) {
 #endif
         const std::uint64_t tPresent = okay::platform::PerfCounter();
         okay::StartupMark("[startup] launcher", "first page painted (before its present)");
-        DrawStartSplashOverlay(okay::pb::For(renderer), gateState == okay::signingate::State::Checking);   // the loading screen over the first frames, then its fade (after the pictures above: they show the launcher)
         okay::pb::Present(renderer);
         {   // OKAY_PERF_DUMP: every 120 frames, the average ms of each part of the frame (the editor prints the same with its profiler)
             static const bool dump = std::getenv("OKAY_PERF_DUMP") != nullptr;
@@ -22923,7 +22555,7 @@ int main(int argc, char** argv) {
             const double activeFps = focused ? 60.0 : 20.0;
             const double sinceEvent = (double)(okay::platform::PerfCounter() - lastEventCounter) / (double)okay::platform::PerfFrequency();
             const bool mayIdle = !g_voice.Active() && !g_chatHost.shown;
-            const double fps = okay::UiFrameRate(activeFps, 20.0, sinceEvent, mayIdle && settledPicture.Settled() && StartSplash().finish.Done());
+            const double fps = okay::UiFrameRate(activeFps, 20.0, sinceEvent, mayIdle && settledPicture.Settled());
             const double targetMs = 1000.0 / fps;
             double elapsed = (double)(okay::platform::PerfCounter() - frameStart) * 1000.0
                            / (double)okay::platform::PerfFrequency();
@@ -22957,16 +22589,7 @@ int main(int argc, char** argv) {
     okaylcli::Shutdown();         // ends a command still running on the Command line page
     ShutdownBrowser();            // saves the browser's profile, stops its games, frees its textures (the renderer still exists)
     // Stop any in-flight downloads and join their worker threads before teardown.
-    if (g_dlMutex) {
-        okay::thr::LockMutex(g_dlMutex);
-        for (auto& d : g_dls) d->cancelReq = true;
-        std::vector<okay::thr::Thread*> threads;
-        for (auto& d : g_dls) if (d->th) threads.push_back(d->th);
-        okay::thr::UnlockMutex(g_dlMutex);
-        for (okay::thr::Thread* t : threads) okay::thr::WaitThread(t, nullptr);
-        g_dls.clear();
-        okay::thr::DestroyMutex(g_dlMutex); g_dlMutex = nullptr;
-    }
+    if (g_dlQueue) { g_dlQueue->Shutdown(); g_dlQueue.reset(); }
     if (g_tray) g_tray->Shutdown();   // no stray tray icon after exit
     okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO());
     g_imguiFeed.Shutdown(ImGui::GetIO());

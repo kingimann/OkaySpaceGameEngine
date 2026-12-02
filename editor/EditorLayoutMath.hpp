@@ -9,7 +9,7 @@
 //     selected object's name sits just above the object, clear of the gizmo's handles
 //   - Density metrics: Compact / Comfortable spacing for the Inspector, and the width the
 //     value column gets at the Inspector's narrow widths
-//   - Toolbar planning: icons only or icons + text, and what moves into the "..." menu
+//   - Toolbar planning: icons only or icons + text, and what moves into the "..." menu; a search box that takes its own row
 //   - Maximize: Shift+Space keeps the layout to come back to
 //   - The view preferences those features save in okay_settings.txt
 // No <mutex> / <thread> here and no names that clash with the Windows headers.
@@ -381,6 +381,27 @@ inline ToolbarPlan PlanToolbar(const std::vector<ToolbarItem>& items, float avai
     return p;
 }
 
+// ---- A tool row that starts with a search box --------------------------------------------------
+
+/// The Console's top row: a search box that takes what the other tools leave of `avail`. `fixedW` is the tools that always stay on
+/// the row (Clear, the category list, the "..." button) with their gaps; `movable` the tools that may move into the "..." menu (the
+/// level pills, Collapse), in the order they sit, with `gap` between items of one group and `divider` between groups (as for
+/// PlanToolbar); `divider` is also the space between the box and the first tool.
+/// When the box would get less than `searchMin` it gets a row of its own, the full width, and the tools go on the row under it:
+/// shrinking the box past its smallest width pushed the last tools (Collapse, the "..." menu) past the panel's right edge at
+/// 125% and 150% (round 10 audit). When the tools do not fit that row either (a 400-pixel Console at 150%), the last movable ones go
+/// into the "..." menu (`tools.shown` false), as PlanToolbar does for the Scene toolbar (round 10 review).
+struct SearchRow { bool ownRow = false; float searchW = 0; ToolbarPlan tools; };
+inline SearchRow PlanSearchRow(float avail, float fixedW, const std::vector<ToolbarItem>& movable, float gap, float divider, float searchMin) {
+    SearchRow r;
+    r.tools = PlanToolbar(movable, 1.0e9f, false, gap, divider, 0.0f);   // every tool on the row
+    const float left = avail - fixedW - r.tools.used - divider;
+    if (left >= searchMin) { r.searchW = left; return r; }
+    r.ownRow = true; r.searchW = avail > 0.0f ? avail : 0.0f;
+    r.tools = PlanToolbar(movable, avail, false, gap, divider, fixedW);
+    return r;
+}
+
 // ---- Maximize the viewport ------------------------------------------------------------------------
 
 /// Shift+Space: the Scene fills the editor; pressing it again brings the previous panels back. This holds what
@@ -422,7 +443,6 @@ struct ViewPrefs {
     int modelingSidebar = 0;        // Modeling window page list: 0 = open (auto-fold when narrow), 1 = folded by choice, 2 = open by choice
     int projectColumns = 2;         // Project panel layout: 1 = one column (folders open in place), 2 = two columns (tree + contents); see ProjectLayout.hpp
     int layoutPreset = 0;           // the built-in layout on screen when the editor closed (-1 = a saved or custom arrangement)
-    bool showAllSettings = false;   // Object Settings: every "More settings" fold-out is open (key showallsettings; InspectorModel.hpp AdvancedOpenState::showAll)
     bool technicalNames = false;    // Inspector and Add Part show the engine's own names (Rigidbody3D) instead of the plain ones (okay/Scene/DisplayNames.hpp)
 
     /// One "key value" line of the settings file. False when the key is not one of these.
@@ -443,7 +463,6 @@ struct ViewPrefs {
         if (k == "projectcolumns")     { projectColumns = v == 1 ? 1 : 2; return true; }
         if (k == "layoutpreset")       { layoutPreset = v < -1 ? -1 : (v > 99 ? 99 : v); return true; }
         if (k == "technicalnames")     { technicalNames = v != 0; return true; }
-        if (k == "showallsettings")    { showAllSettings = v != 0; return true; }
         return false;
     }
     /// The settings lines for all of these.
@@ -463,8 +482,7 @@ struct ViewPrefs {
           << "modelingsidebarfolded " << modelingSidebar << "\n"
           << "projectcolumns " << projectColumns << "\n"
           << "layoutpreset " << layoutPreset << "\n"
-          << "technicalnames " << (technicalNames ? 1 : 0) << "\n"
-          << "showallsettings " << (showAllSettings ? 1 : 0) << "\n";
+          << "technicalnames " << (technicalNames ? 1 : 0) << "\n";
         return o.str();
     }
     /// Read a whole settings text, picking out the keys that are ours.

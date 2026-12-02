@@ -112,6 +112,36 @@ public:
         new (&x->kv) value_type(kv.first, kv.second);
         return pair<node *, bool>(link(x, __hash(kv.first)), true);
     }
+    // The same, moving the mapped value out of kv (insert(P&&), emplace: [unord.map.modifiers]).
+    pair<node *, bool> insertMoved(value_type &&kv) {
+        node *had = findNode(kv.first);
+        if (had) return pair<node *, bool>(had, false);
+        node *x = (node *)malloc(sizeof(node));
+        new (&x->kv) value_type(kv.first, std::move(kv.second));
+        return pair<node *, bool>(link(x, __hash(kv.first)), true);
+    }
+    // Insert a copy of kv even when its key is there, next to the equal ones, so the elements of
+    // one key stay together in a walk (unordered_multimap: [unord.req.general] p6). A rehash
+    // moves a chain node by node and keeps such a group together.
+    node *insertMulti(const value_type &kv) {
+        if (__n + 1 > __nb) rehash(__nb * 2);
+        unsigned long c = __hash(kv.first);
+        node *x = (node *)malloc(sizeof(node));
+        new (&x->kv) value_type(kv.first, kv.second);
+        x->code = c;
+        node **at = &__b[c % __nb];
+        for (node *y = *at; y; y = y->next)
+            if (y->code == c && __eq(y->kv.first, kv.first)) {
+                x->next = y->next;
+                y->next = x;
+                ++__n;
+                return x;
+            }
+        x->next = *at;
+        *at = x;
+        ++__n;
+        return x;
+    }
     // The node for k, made with a default V if it is not there (operator[]).
     node *get(const K &k) {
         node *had = findNode(k);
@@ -143,6 +173,17 @@ public:
     }
     void copyFrom(const __hash_table<K, V, H, E> &o) {
         for (iterator it = o.begin(); it != o.end(); ++it) insertValue(*it);
+    }
+    // [container.reqmts] swap: the two tables change contents (the buckets change hands).
+    void swapWith(__hash_table<K, V, H, E> &o) {
+        node **b = __b;
+        unsigned long nb = __nb, n = __n;
+        __b = o.__b;
+        __nb = o.__nb;
+        __n = o.__n;
+        o.__b = b;
+        o.__nb = nb;
+        o.__n = n;
     }
     void takeFrom(__hash_table<K, V, H, E> &o) {
         __b = o.__b;

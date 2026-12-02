@@ -72,7 +72,7 @@ word Assets = Files | Your pictures, sounds, models and scripts. Drag one into t
 word Build = Export Game | Make a game file other people can play without the editor. | also: Build, Build Game
 word Console = Messages | What the game and the editor have to tell you, including mistakes. | also: Console
 word Static = Fixed Object | Tick when this object never moves. Its light and shadows can then be drawn faster. | also: Static
-word Advanced = More settings | Settings most games never change. Open it when you need finer control. | also: Advanced
+word Advanced = Advanced | Settings most games never change. Open it when you need finer control. | also: More settings
 word Technical names = Show technical names | Show the engine's own names (Rigidbody3D, AudioSource) instead of the plain names. | also: Developer names
 )WORDS",
 
@@ -1322,6 +1322,7 @@ also: Canvas | UI Canvas
 basic: scaleMode referenceResolution visible opacity
 field scaleMode: Fit to Window | How the screen grows and shrinks with the window size.
 field referenceResolution: Designed For Size | The window size you designed the screen for.
+field referenceDpi: Pixels Per Inch | With Constant Physical Size: how many of your pixels make one inch (160 is a phone's dp).
 field visible: Show | Untick to hide the whole screen.
 field opacity: See-Through | 1 is solid, 0 is invisible.
 
@@ -1546,6 +1547,7 @@ also: Event System | EventSystem
 basic: navigation blockWorldClicks
 field navigation: Keys and Gamepad | Lets the player move between buttons with keys or a gamepad.
 field blockWorldClicks: Stop Clicks Behind | A click on a button does not also click the world behind it.
+field minTouchTarget: Finger Target Size | A small button still takes a finger this close (in dp, 1/160 inch).
 
 part UIDocument = Screen From File
 in: Screen & Menus (UI)

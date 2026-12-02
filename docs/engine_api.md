@@ -552,6 +552,8 @@ Keyboard, mouse and gamepad.
 | `Input.pinchScale` | `Input.pinchScale` | value | - | pinchScale (Number) | How far apart two fingers are compared with where the pinch began. 1 means unchanged. Greater than 1 means they moved apart. |
 | `Input.twistDegrees` | `Input.twistDegrees` | value | - | twistDegrees (Number) | How far two fingers have twisted, in degrees. Positive is counter-clockwise. |
 | `Input.touchScreen` | `Input.touchScreen` | value | - | touchScreen (Bool) | True once a touch screen has been used or reported. |
+| `Input.acceleration` | `Input.acceleration` | value | - | acceleration (Vector3) | Gravity as the device feels it, in g (upright: 0, -1, 0; flat face up: 0, 0, -1; no sensor: 0, 0, 0). |
+| `Input.gyroRate` | `Input.gyroRate` | value | - | gyroRate (Vector3) | How fast the device is turning, radians a second about its x (across the screen), y (up) and z (out of the screen) axes; 0 with no gyroscope. |
 | `Input.GetAxis(axis)` | `Input.GetAxis/1` | value | axis (Text) | Result (Number) | "Horizontal" (A/D, left/right, stick) or "Vertical" (W/S, up/down, stick): -1 to 1. |
 | `Input.GetMouseButton(button)` | `Input.GetMouseButton/1` | value | button (Number) | Result (Bool) | True while the mouse button is held (0 left, 1 right, 2 middle). |
 | `Input.GetMouseButtonDown(button)` | `Input.GetMouseButtonDown/1` | value | button (Number) | Result (Bool) | True on the frame the mouse button is pressed. |
@@ -959,6 +961,77 @@ Maths helpers.
 | In a script | Node | Kind | Inputs | Gives | What it does |
 |---|---|---|---|---|---|
 | `Automation.Call(command, params)` | `Automation.Call/2` | step | command (Text), params (Text) | Result (Text) | Run an automation command (its name and its parameters as JSON text) and give its answer as JSON text {ok, data | error}. Only inside a script that the automation command script.run runs; scripts use automation_call(name, params). |
+
+## Screen
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Screen.width` | `Screen.width` | value | - | width (Number) | The screen's width in pixels. |
+| `Screen.height` | `Screen.height` | value | - | height (Number) | The screen's height in pixels. |
+| `Screen.dpi` | `Screen.dpi` | value | - | dpi (Number) | Screen pixels per inch (96 on a desktop): a button of dpi / 2.54 pixels is one centimetre wide. |
+| `Screen.orientation` | `Screen.orientation` | value | - | orientation (Text) | "portrait", "landscape_left", "portrait_upside_down" or "landscape_right". |
+| `Screen.safeAreaX` | `Screen.safeAreaX` | value | - | safeAreaX (Number) | Left edge of the safe area (the part no notch, rounded corner or home bar covers), in pixels. |
+| `Screen.safeAreaY` | `Screen.safeAreaY` | value | - | safeAreaY (Number) | Top edge of the safe area, in pixels from the top. |
+| `Screen.safeAreaWidth` | `Screen.safeAreaWidth` | value | - | safeAreaWidth (Number) | Width of the safe area in pixels. |
+| `Screen.safeAreaHeight` | `Screen.safeAreaHeight` | value | - | safeAreaHeight (Number) | Height of the safe area in pixels (the on-screen keyboard, when shown, is outside it). |
+| `Screen.darkMode` | `Screen.darkMode` | value | - | darkMode (Bool) | True when the device is set to its dark appearance. |
+| `Screen.keyboardHeight` | `Screen.keyboardHeight` | value | - | keyboardHeight (Number) | Height in pixels of the on-screen keyboard covering the bottom of the screen (0 when hidden). |
+
+## Device
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Device.batteryLevel` | `Device.batteryLevel` | value | - | batteryLevel (Number) | Battery charge 0..1, or -1 when unknown (a desktop). |
+| `Device.batteryCharging` | `Device.batteryCharging` | value | - | batteryCharging (Bool) | True while the device is plugged in and charging. |
+| `Device.networkReachability` | `Device.networkReachability` | value | - | networkReachability (Text) | The connection: "none", "cellular", "wifi" or "unknown". |
+| `Device.systemLanguage` | `Device.systemLanguage` | value | - | systemLanguage (Text) | The device's language code ("en", "fr", "pt-BR"), or "" when unknown. |
+| `Device.volume` | `Device.volume` | value | - | volume (Number) | The device's volume 0..1, or -1 when unknown. The volume buttons also call on_device_button("volume_up" / "volume_down"). |
+| `Device.appPaused` | `Device.appPaused` | value | - | appPaused (Bool) | True while the app is in the background, the screen is locked or a call is on (on_application_pause(true) ran). |
+| `Device.allowedOrientations` | `Device.allowedOrientations` | value | - | allowedOrientations (Text) | The orientations the screen may turn to, comma separated. |
+| `Device.thermalState` | `Device.thermalState` | value | - | thermalState (Text) | How hot the device is: "nominal", "fair", "serious" or "critical" (always nominal on a desktop). |
+| `Device.lowPowerMode` | `Device.lowPowerMode` | value | - | lowPowerMode (Bool) | True while the phone's Low Power Mode or Battery Saver is on. |
+| `Device.qualityTier` | `Device.qualityTier` | value | - | qualityTier (Text) | How capable this device is: "low", "medium" or "high" (the engine's automatic quality pick). |
+| `Device.model` | `Device.model` | value | - | model (Text) | The device's model ("Pixel 8", "iPhone16,1"); "" on a desktop. |
+| `Device.kind` | `Device.kind` | value | - | kind (Text) | "phone", "tablet", "desktop", "console" or "web". |
+| `Device.Vibrate()` | `Device.Vibrate/0` | step | - | Result (Bool) | Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off). |
+| `Device.Vibrate(ms)` | `Device.Vibrate/1` | step | ms (Number) | Result (Bool) | Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off). |
+| `Device.Vibrate(ms, strength)` | `Device.Vibrate/2` | step | ms (Number), strength (Number) | Result (Bool) | Vibrate the phone for ms milliseconds (1..5000) at strength 0..1. False when the device cannot (a desktop, a phone with vibration off). |
+| `Device.VibratePattern(pattern)` | `Device.VibratePattern/1` | step | pattern (Text) | Result (Bool) | Vibrate in a pattern of on and off times in milliseconds, "100,50,100" (on 100, off 50, on 100); 5 seconds at most. |
+| `Device.VibratePattern(pattern, strength)` | `Device.VibratePattern/2` | step | pattern (Text), strength (Number) | Result (Bool) | Vibrate in a pattern of on and off times in milliseconds, "100,50,100" (on 100, off 50, on 100); 5 seconds at most. |
+| `Device.CancelVibration()` | `Device.CancelVibration/0` | step | - | - | Stop a vibration that is playing. |
+| `Device.PermissionStatus(permission)` | `Device.PermissionStatus/1` | step | permission (Text) | Result (Text) | Where a permission stands: "not_determined" (never asked), "granted", "denied", "denied_always" (only the app's settings page can change it) or "restricted". Permissions: camera, microphone, location, notifications, photos, motion, bluetooth. |
+| `Device.RequestPermission(permission)` | `Device.RequestPermission/1` | step | permission (Text) | Result (Bool) | Ask the player for a permission. The answer arrives later as on_permission_result("camera:granted"). False when this platform cannot ask. |
+| `Device.PermissionRationale(permission)` | `Device.PermissionRationale/1` | step | permission (Text) | Result (Text) | The project's text saying why the game needs a permission (Project Settings > Mobile), to show before asking; "" when none. |
+| `Device.ShouldShowPermissionRationale(permission)` | `Device.ShouldShowPermissionRationale/1` | step | permission (Text) | Result (Bool) | True when the player refused once and the game should explain why before asking again (Android; always false on iOS). |
+| `Device.LockOrientation(orientation)` | `Device.LockOrientation/1` | step | orientation (Text) | Result (Bool) | Keep the screen in one orientation. False when this device cannot turn its screen (a desktop). |
+| `Device.AllowOrientations(orientations)` | `Device.AllowOrientations/1` | step | orientations (Text) | Result (Bool) | Let the screen turn to these orientations: "portrait,landscape", "sensor" or "all". |
+| `Device.KeepScreenOn(on)` | `Device.KeepScreenOn/1` | step | on (Bool) | Result (Bool) | Keep the screen from dimming and locking while the game runs (on), or let it again (off). False when this platform cannot. |
+| `Device.OpenAppSettings()` | `Device.OpenAppSettings/0` | step | - | Result (Bool) | Open this game's page in the phone's settings (where a refused permission can be turned on). |
+| `Device.ShareText(text)` | `Device.ShareText/1` | step | text (Text) | Result (Bool) | Open the system share sheet with this text (and a subject, for e-mail). False when this platform has none. |
+| `Device.ShareText(text, subject)` | `Device.ShareText/2` | step | text (Text), subject (Text) | Result (Bool) | Open the system share sheet with this text (and a subject, for e-mail). False when this platform has none. |
+| `Device.Notify(id, title, text)` | `Device.Notify/3` | step | id (Text), title (Text), text (Text) | Result (Bool) | Show a notification on this phone now. Tapping it opens the game with on_notification_opened(payload). The same id replaces the one shown before. False when it cannot be shown (no permission yet: Android 13 and newer then ask for it; a desktop). |
+| `Device.Notify(id, title, text, payload)` | `Device.Notify/4` | step | id (Text), title (Text), text (Text), payload (Text) | Result (Bool) | Show a notification on this phone now. Tapping it opens the game with on_notification_opened(payload). The same id replaces the one shown before. False when it cannot be shown (no permission yet: Android 13 and newer then ask for it; a desktop). |
+| `Device.NotifyLater(id, title, text, seconds)` | `Device.NotifyLater/4` | step | id (Text), title (Text), text (Text), seconds (Number) | Result (Bool) | Show a notification this many seconds from now (1 second to 30 days), also when the game is closed by then. False when this platform cannot schedule one (iOS can; Android cannot yet). |
+| `Device.NotifyLater(id, title, text, seconds, payload)` | `Device.NotifyLater/5` | step | id (Text), title (Text), text (Text), seconds (Number), payload (Text) | Result (Bool) | Show a notification this many seconds from now (1 second to 30 days), also when the game is closed by then. False when this platform cannot schedule one (iOS can; Android cannot yet). |
+| `Device.CancelNotification(id)` | `Device.CancelNotification/1` | step | id (Text) | Result (Bool) | Take away a notification that is shown or waiting to be shown. |
+| `Device.OpenUrl(url)` | `Device.OpenUrl/1` | step | url (Text) | Result (Bool) | Open a web (https://...) or mail (mailto:...) link in the phone's browser or mail app. False when nothing could open it. |
+| `Device.ShowKeyboard()` | `Device.ShowKeyboard/0` | step | - | Result (Bool) | Show the on-screen keyboard (a text field does this itself). False when there is none (a desktop). |
+| `Device.HideKeyboard()` | `Device.HideKeyboard/0` | step | - | Result (Bool) | Hide the on-screen keyboard. |
+
+## Location
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Location.enabled` | `Location.enabled` | value | - | enabled (Bool) | True when the location service is on and has a position. |
+| `Location.latitude` | `Location.latitude` | value | - | latitude (Number) | Latitude in degrees (north positive); 0 when there is no position. |
+| `Location.longitude` | `Location.longitude` | value | - | longitude (Number) | Longitude in degrees (east positive); 0 when there is no position. |
+| `Location.accuracy` | `Location.accuracy` | value | - | accuracy (Number) | How far off the position may be, in metres. |
 
 ## LiveUpdate
 

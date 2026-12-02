@@ -18,6 +18,18 @@ on:
         description: "Run only the pull-request check (Cross-compile Windows build), not the full suite"
         type: boolean
         default: false
+      publish_app:
+        description: "Also publish the OkaySpace app's Android build to our server and list it in the app versions list (main only)"
+        type: boolean
+        default: false
+      app_notes:
+        description: "What is new in this app build (shown in the app's update notice)"
+        type: string
+        default: ""
+      app_minimum_build:
+        description: "Oldest Android app build still supported (empty = keep the listed one)"
+        type: string
+        default: ""
 
 # A new push cancels the older run of the same PR, or the older run of main, so stale runs don't hold the runners
 # (2026-11-23: seven old runs of main, about 110 jobs, were queued in front of every PR). The nightly run has its own group.
@@ -567,7 +579,8 @@ jobs:
           ninja -C build-own -t targets all | grep -oE '^test_[a-z0-9_]+' | sort -u \
             | grep -E '^test_([a-z0-9_]*(reader|hostile|fbx|3ds|bvh|collada|glb|gltf|obj_import)[a-z0-9_]*|model_(readers|readers_fuzz|corpus|import_rig)|own_[a-z0-9_]+|platform[a-z0-9_]*|net_crypto_own|net_crypto|anticheat_[a-z0-9_]+|net_anticheat[a-z0-9_]*|okayui[a-z0-9_]*)$' > own-stack-targets.txt
           wc -l own-stack-targets.txt
-          cmake --build build-own -j 2 --target $(cat own-stack-targets.txt | tr '\n' ' ')
+          # anticheat_rules_tool (matched by the ctest filter) runs the okayac-rules program, which is not a test_ target.
+          cmake --build build-own -j 2 --target $(cat own-stack-targets.txt | tr '\n' ' ') okayac-rules
           echo "OWN_STACK_TESTS=^($(sed 's/^test_//' own-stack-targets.txt | tr '\n' '|' | sed 's/|$//')|release_refuses_own_crypto)" >> "$GITHUB_ENV"
 
       - name: Show the stack line (the job must be testing our own stack)
@@ -591,7 +604,7 @@ jobs:
           path: .ccache
           key: ccache-ubuntu-ownstack-${{ github.sha }}
 
-  # The no-libsodium path of the anti-cheat and launcher crypto: shared/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto
+  # The no-libsodium path of the anti-cheat and launcher crypto: engine/include/okay/AntiCheat/AntiCheatCrypto.hpp is a thin wrapper over okay::crypto
   # (our own Ed25519 and SHA-512; the TweetNaCl-derived port is deleted). These targets do not link the engine, so this is quick.
   # okay::crypto has not had its outside review yet (CLAUDE.md rule 18); libsodium stays the preferred path where it is built.
   anticheat-crypto-nosodium:
@@ -829,6 +842,121 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build-msvc -R "^(math|scene|serialize|material|actionlist|prefs|physics3d|core_features|charctrl|transform_input)$" --output-on-failure --timeout 150
 
+  # OkayLink, our own linker (tools/okayms, docs/platform/okaylink.md), against Microsoft's link.exe. NOT required, like
+  # the MSVC job beside it: the same test programs (tools/okayms/linkcompat/) are compiled with cl.exe, linked once with
+  # link.exe and once with okay-link (built here with cl.exe), run, and compared (stdout, stderr, exit code), and the
+  # images' imports, exports, TLS and exception tables are compared with our okay-pedump. Nothing ships from this job;
+  # production keeps linking with MinGW's ld.
+  okaylink-compat:
+    name: OkayLink vs link.exe (not required)
+    if: github.event_name != 'pull_request' && !inputs.pr_check_only
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build OkayLink with MSVC, link the test programs with link.exe and OkayLink, compare
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/okayms/linkcompat/run_linkexe_compat.ps1 -Work "${{ runner.temp }}\okaylink-compat"
+
+  # Android (platform/android, docs/platform/android.md): the game library for arm64-v8a with the NDK's CMake toolchain file,
+  # the host APK tool, and a debug APK of the web job's test game, uploaded as an artifact; then the OkaySpace app (the Rust
+  # app) as a second debug APK. NOT required (continue-on-error):
+  # a red step here does not make the full run red. The SDK and NDK are downloaded from dl.google.com by our script into a
+  # cache outside the checkout (checked against Google's checksums; the licence accepted with the script's flag, owner
+  # decision 2026-11-30); no SDK file is uploaded. Nothing runs on a device or an emulator here.
+  android-build:
+    if: github.event_name != 'pull_request' && !inputs.pr_check_only
+    name: Android build (NDK, not required)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install ccache and Ninja
+        run: sudo apt-get install -y --no-install-recommends ccache ninja-build
+      - name: Restore the Android SDK and NDK
+        uses: actions/cache@v5
+        with:
+          path: ~/android-sdk-cache/sdk
+          key: android-sdk-${{ hashFiles('platform/android/tools/get_android_sdk.sh') }}
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-android-${{ github.sha }}
+          restore-keys: |
+            ccache-android-
+      - name: Get the Android SDK and NDK
+        run: bash platform/android/tools/get_android_sdk.sh "$HOME/android-sdk-cache" --accept-license
+      # One debug signing key for every CI build, so a phone can install a newer app build over an older one (Android refuses an
+      # update signed with another key). A debug key (password "android", Google's documented debug values), not a secret: the
+      # owner's own release key replaces it later. If GitHub drops this cache (7 days unused), the next key differs and a phone
+      # must uninstall the app once.
+      - name: Keep one debug signing key
+        uses: actions/cache@v5
+        with:
+          path: build-android/apk-work/debug.keystore
+          key: android-debug-keystore-v1
+      - name: Build libokayplayer.so (arm64-v8a), okay-apk and a debug APK
+        run: bash platform/android/tools/build_android.sh --sdk "$HOME/android-sdk-cache/sdk" --abi arm64-v8a --jobs 4 --out build-android/okayspace-test-debug.apk
+      - name: Upload the debug APK
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: okayspace-android-debug-apk
+          path: |
+            build-android/okayspace-test-debug.apk
+            build-android/arm64-v8a/platform/android/libokayplayer.so
+          if-no-files-found: ignore
+      # The OkaySpace app (the Rust app in rust/) as an APK: the same engine build folder, the crate as a static library for
+      # aarch64-linux-android (rustup, preinstalled on the runner), libokayapp.so, packed with no game (package com.okayspace.app).
+      - name: Add Rust's Android target
+        run: rustup target add aarch64-linux-android
+      - name: Build libokayapp.so (arm64-v8a) and the OkaySpace app's debug APK
+        env:
+          # The app's version and build number (its update check compares them; versionCode = the build) and the public update key
+          # its versions list and content must be signed with (a repository variable, as dev-build.yml builds in).
+          OKAY_APP_VERSION: "1.0.0"
+          OKAY_APP_BUILD: ${{ github.run_number }}
+          OKAY_UPDATE_TRUSTED_KEYS: ${{ vars.OKAY_UPDATE_TRUSTED_KEYS }}
+        run: bash platform/android/tools/build_android.sh --app --sdk "$HOME/android-sdk-cache/sdk" --abi arm64-v8a --jobs 4 --out build-android/okayspace-app-debug.apk
+      - name: Upload the app's debug APK
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: okayspace-android-app-apk
+          path: build-android/okayspace-app-debug.apk
+          if-no-files-found: ignore
+      # Publishing the app build (scripts/publish-app-build.sh): only when this run was started BY HAND on main with publish_app ticked, never
+      # on a push, a schedule or a branch. The file goes to releases/app/android/<build>/ (never replacing one), then the signed app versions
+      # list. Secrets as dev-build.yml's publish step uses them; nothing is printed.
+      - name: Publish the app's Android build (by hand, main only)
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.publish_app && github.ref == 'refs/heads/main' }}
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_URL: ${{ vars.OKAY_DEFAULT_ACCOUNT_URL }}
+          OKAY_UPDATE_SIGNING_SEED: ${{ secrets.OKAY_UPDATE_SIGNING_SEED }}
+          APP_NOTES: ${{ inputs.app_notes }}
+          APP_MINIMUM_BUILD: ${{ inputs.app_minimum_build }}
+          BUILD_NO: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$APP_NOTES" > "$RUNNER_TEMP/app-notes.txt"
+          cp build-android/okayspace-app-debug.apk "$RUNNER_TEMP/OkaySpace.apk"
+          bash scripts/publish-app-build.sh --platform android --file "$RUNNER_TEMP/OkaySpace.apk" --version 1.0.0 --build "$BUILD_NO" \
+            --notes-file "$RUNNER_TEMP/app-notes.txt" --minimum-build "$APP_MINIMUM_BUILD"
+      - name: Save compiler cache (main only)
+        if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-android-${{ github.sha }}
+
   web-build:
     if: github.event_name != 'pull_request' && !inputs.pr_check_only   # full suite: nightly and on main; PRs are checked before the push (CLAUDE.md rule 6)
     name: WebGL build (Emscripten)
@@ -963,6 +1091,15 @@ jobs:
           done
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # OkayGateway end to end: the okay-gateway function's TypeScript with every database call going to the real
+      # docs/sql files in this job's Postgres (supabase/functions/okay-gateway/gateway_pg_test.ts). A skip (77) fails here.
+      - name: Gateway against the real SQL
+        run: bash tests/scripts/test_gateway_pg.sh
+
   # The ticket service's signing code (supabase/functions/session-ticket/ticket.ts) against Web Crypto's Ed25519 on
   # a current Node, the signed-update tool (scripts/sign_index.py) with its guards, and the reference account server's
   # limits. They were run by hand before.
@@ -983,6 +1120,17 @@ jobs:
         run: |
           node --version
           node --experimental-strip-types ticket_test.ts
+          node --experimental-strip-types bans_test.ts
+
+      - name: Gateway function unit tests (Node)
+        working-directory: supabase/functions/okay-gateway
+        run: node --experimental-strip-types --test gateway_test.ts
+
+      - name: No privileged secrets in shipped sources (scanner self-test, then the source folders)
+        run: |
+          python3 -I scripts/check_shipped_secrets.py --self-test
+          python3 -I scripts/check_shipped_secrets.py --source
+          python3 -I scripts/gateway_sign.py --self-test
 
       - name: Update signing tool and the publish script's guards
         run: bash tests/scripts/test_sign_index.sh
@@ -1062,7 +1210,8 @@ jobs:
         run: |
           TESTS=$(grep -ohE 'add_executable\((test_(net_anticheat[a-z0-9_]*|anticheat_[a-z_]+|ticket_client|update_signature|account|self_update|launcher_versions))' tests/CMakeLists.txt | cut -c16- | sort -u | tr '\n' ' ')
           echo "$TESTS"
-          cmake --build build -j 4 --target $TESTS
+          # anticheat_rules_tool (matched by the ctest filter below) runs the okayac-rules program, not a test_ target.
+          cmake --build build -j 4 --target $TESTS okayac-rules
 
       - name: Test
         run: |

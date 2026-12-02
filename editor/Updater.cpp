@@ -21,8 +21,6 @@ namespace fs = std::filesystem;
 // builds the per-file URL.
 
 std::atomic<bool> pendingQuit{false}; // set true after a successful self-update relaunch
-InstallProgress g_installProgress;
-long long NowMs() { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // Absolute path of the running executable.
 std::string SelfPath() {
@@ -64,7 +62,6 @@ bool Download(const std::string& url, const fs::path& outPath) {
     std::error_code ec; fs::remove(outPath, ec);
     okay::http::OwnDownloadSpec sp;
     sp.userAgent = "OkaySpace-Updater"; sp.headers = {"Cache-Control: no-cache", "Pragma: no-cache"}; sp.retries = 2;   // a drop resumes with Range
-    sp.onBytes = [](uint64_t n) { g_installProgress.bytesNow = (long long)n; };   // the Engine Update window's MB and speed
     return okay::http::FetchToFile(BustCache(url), outPath, sp).outcome == okay::http::OwnOutcome::Ok;
 }
 
@@ -142,62 +139,45 @@ void Relaunch(const std::string& path) {
     (void)rc;
 }
 
-// The release server's checksum list (versions.json), read through the HTTP seam. An old signed list replayed is refused
-// (shared/UpdateGuard.hpp); the floor sits beside this program.
-static okayversions::Index LoadReleaseIndex(okayversions::Sources& src) {
+// Download one published file (`asset`: "OkayEngine.exe" or "OkaySpacePlayer.exe") of `version` to `dest`.new and check it against the
+// release server's checksum list (versions.json). Without that list, an entry for the version, or a SHA-256 for the file nothing is
+// downloaded or installed: the reason comes back in `reason`. `dest` itself is never touched here.
+bool FetchVerified(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
+    okayversions::Sources src;
     src.bucketBase = SupabaseReleasesBase();
-    const fs::path self = okay::restart::CurrentExecutable();
-    if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
+    {   // an old signed list replayed is refused (shared/UpdateGuard.hpp); the floor sits beside this program
+        const fs::path self = okay::restart::CurrentExecutable();
+        if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
+    }
+    std::error_code ec;
     static unsigned n = 0;
-    return okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
-        std::error_code ec;
+    const okayversions::Index index = okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
         const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_idx_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
         const bool got = Download(url, tmp);
         if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
         fs::remove(tmp, ec);
         return got;
     });
-}
-
-// One download through the HTTP seam, for okayupdater's staging (which checks the size and SHA-256 after it).
-static bool DownloadForStaging(const std::string& u, const fs::path& to, std::string& err) {
-    const bool got = Download(u, to);
-    if (!got) err = "the server could not be reached or the file was not found";
-    return got;
-}
-
-// Download one published file (`asset`: "OkayEngine.exe" or "OkaySpacePlayer.exe") of `version` to `dest`.new and check it against the
-// release server's checksum list (versions.json). Without that list, an entry for the version, or a SHA-256 for the file nothing is
-// downloaded or installed: the reason comes back in `reason`. `dest` itself is never touched here.
-bool FetchVerified(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
-    okayversions::Sources src;
-    const okayversions::Index index = LoadReleaseIndex(src);
-    const okayupdater::ListedFile lf = okayupdater::FindListedFile(index, version, src.bucketBase, asset, false);
-    okayupdater::Outcome o;
-    if (lf.reason.empty()) {
-        // The update window's row for this file (UpdateView / UpdateReport): Downloading, then Checking, then Checked or Failed.
-        g_installProgress.bytesNow = 0; g_installProgress.bytesTotal = (long long)lf.check.size;
-        g_installProgress.startedMs = NowMs(); g_installProgress.state = 1;   // Downloading
-        o = okayupdater::StageFromUrls(asset, lf.urls, dest, &lf.check,
-            [](const std::string& u, const fs::path& to, std::string& err) {
-                const bool got = DownloadForStaging(u, to, err);
-                if (got) g_installProgress.state = 2;   // Checking: the size and SHA-256 follow (okayupdater::Stage)
+    std::string v = okayver::NormalizeVersion(version);
+    if (v.empty() || !index.Find(v)) v = index.ok ? index.latest : std::string();
+    const okayversions::Entry* entry = index.ok && !v.empty() ? index.Find(v) : nullptr;
+    if (const std::string why = okayupdater::IndexProblem(index, entry, v.empty() ? version : v); !why.empty()) { reason = why; return false; }
+    const okayversions::InstallPlan plan = okayversions::PlanInstall(index, v, src.bucketBase, {}, false);
+    if (!plan.ok) { reason = plan.error; return false; }
+    for (const okayversions::PlanFile& pf : plan.files) {
+        if (pf.indexName != asset) continue;
+        okayversions::FileInfo check; check.size = pf.size; check.sha256 = pf.sha256;
+        const okayupdater::Outcome o = okayupdater::StageFromUrls(asset, pf.urls, dest, &check,
+            [&](const std::string& u, const fs::path& to, std::string& err) {
+                const bool got = Download(u, to);
+                if (!got) err = "the server could not be reached or the file was not found";
                 return got;
             });
-    } else o.reason = lf.reason;
-    g_installProgress.state = o.ok ? 3 : 6;   // Checked / Failed
-    if (!o.ok) reason = o.reason;
-    return o.ok;
-}
-
-// Put the published `asset` at `dest`, checked by size and SHA-256 (okayupdater::FetchListedTo): a matching file already there is kept,
-// anything else is downloaded, checked and moved in, and a mismatch deletes the bad file. `version`'s copy, else the newest release's.
-bool FetchVerifiedInto(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
-    okayversions::Sources src;
-    const okayversions::Index index = LoadReleaseIndex(src);
-    const okayupdater::Outcome o = okayupdater::FetchListedTo(okayupdater::FindListedFile(index, version, src.bucketBase, asset, true), asset, dest, DownloadForStaging);
-    if (!o.ok) reason = o.reason;
-    return o.ok;
+        if (!o.ok) reason = o.reason;
+        return o.ok;
+    }
+    reason = asset + " is not in the version list for v" + v + ", so it can't be checked and was not downloaded.";
+    return false;
 }
 
 // Download the published editor and swap it in for the running .exe, then
@@ -216,9 +196,7 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
     // download or a mismatch all stop here with the reason, and the running program is untouched.
     {
         std::string reason;
-        g_installProgress.state = 0;
         if (!FetchVerified(latest, "OkayEngine.exe", self, reason)) {
-            g_installProgress.state = 6;
             okay::restart::AppendLog(self.parent_path() / "okay_update.log", "editor update refused: " + reason);
             return "Update to v" + latest + " was not installed. " + reason;
         }
@@ -226,7 +204,6 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
     const auto downloadedBytes = fs::file_size(newFile, ec);
     if (ec || downloadedBytes < 100000) {
         fs::remove(newFile, ec);
-        g_installProgress.state = 6;
         return "Downloaded file looked invalid; update aborted.";
     }
     // Reject a cached HTML/error page: a real Windows .exe begins with "MZ".
@@ -235,7 +212,6 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
         char magic[2] = {0, 0}; chk.read(magic, 2);
         if (magic[0] != 'M' || magic[1] != 'Z') {
             fs::remove(newFile, ec);
-            g_installProgress.state = 6;
             return "Downloaded file wasn't a valid program (CDN cache?). Try again.";
         }
     }
@@ -259,11 +235,8 @@ std::string InstallUpdate(const std::string& latest, const std::string& ref) {
     req.expectVersion = latest;          // the helper asks the new file for its version before starting it; a bad one is rolled back
     req.rollbackTarget = self;
     std::string err;
-    if (!okay::restart::StartHelper(req, err)) {
-        g_installProgress.state = 6;
+    if (!okay::restart::StartHelper(req, err))
         return "Couldn't start the updater (" + err + "). This version is unchanged. See okay_update.log next to the app.";
-    }
-    g_installProgress.state = 5;   // Done: the helper swaps the file once this program has closed
     pendingQuit = true;
     return "Updating to v" + latest + "... reopening.";
 }

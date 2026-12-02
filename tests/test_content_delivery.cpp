@@ -178,6 +178,7 @@ struct MemStorage : okay::backend::Storage {
         if (it == objects.end()) { okay::backend::Response r; r.reached = true; r.status = 404; return r; }
         return Ok(it->second);
     }
+    okay::backend::Response Read(const std::string& b, const std::string& p) override { return ReadPublic(b, p, {}); }
     okay::backend::Response List(const std::string& b, const okay::backend::ListOptions& o) override {
         std::set<std::string> folders; std::vector<std::pair<std::string, std::size_t>> files;
         const std::string pre = b + "/" + o.prefix;

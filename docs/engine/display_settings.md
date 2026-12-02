@@ -89,10 +89,26 @@ cascades, bloom and ambient occlusion are read by the software renderer and the 
 (OpenGL and Direct3D 11 through `ShadowSetup.hpp`; Direct3D 12 reads the map size); FXAA and
 per-pixel lighting only change the software path. (With Shadows on, the software renderer lights per pixel while a shadow map exists even if per-pixel lighting is off: `ShadowsUsePerPixel()`, default on.)
 
-The preset is applied once the **player chose a level** (`QualityChosen()`: `SetQuality` was
-called, or a saved `video.quality` was loaded). Until then `ApplyQuality()` does nothing, so
+The preset is applied once a **level was chosen** (`QualityChosen()`: `SetQuality` was
+called, a saved `video.quality` was loaded, or the automatic first-run pick was applied with `SetQualityAuto`). Until then `ApplyQuality()` does nothing, so
 a game's own render settings (Build Settings: shadow distance, bloom...) are not overwritten the
 first time the player toggles vsync. `ApplyPreset(q)` applies a level regardless.
+
+**For this run only and the recommended level** (2026-11-29, [hardware_detection.md](hardware_detection.md)):
+`SetQualityForThisRun(q)` applies a level at once (the player calls it for `OKAY_QUALITY=low|medium|high|auto`);
+`ApplyQuality()` keeps applying it, but `Save()` keeps writing what the player saved (or nothing), and `SetQuality` or
+`Load` ends it. `SetDetectedQuality(q)` records the automatic pick of `okay::hw` for this PC; it applies nothing, and
+`QualityOptionLabel(q)` turns that level's name into "High (recommended)", which the Settings screen's Quality list shows.
+
+**The automatic pick on a game's first run** (round H3, owner approval 2026-11-29, [hardware_detection.md](hardware_detection.md)):
+`SetQualityAuto(q)` applies a level and saves it as `video.quality` plus `video.quality.auto=1`, meaning "the automatic
+pick, not the player's choice". `QualityAuto()` says whether the saved level carries that mark, `PlayerQuality()` gives
+the level the player chose (-1 when none, or when the saved one is the automatic pick). A saved `video.quality` with no
+mark (every settings file from before H3) is the player's choice. `SetQuality` removes the mark; `UseAutoQuality()` is
+the way back (the detected level, applied and saved with the mark). `SetAutoQualityEnabled` records whether the game
+allows the pick (the player's start-up step sets it from Build Settings); only then does the Settings screen's Quality
+list get a fourth row, `AutoQualityLabel()` = "Auto (High)", after Low / Medium / High (so scripts that set index 0 to 2
+keep working). Opening Settings keeps a run-only level in force (it used to end it).
 
 ## Saved settings at start-up
 

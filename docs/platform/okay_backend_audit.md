@@ -130,8 +130,8 @@ the Edge Functions skip a step whose table does not exist.
 | `engine/include/okay/Platform/Servers.hpp` | 35, 52, 61, 71, 81, 96, 134, 141 ... | 19 | launcher | Database: channel_messages, channels, message_reactions, profiles, server_members, servers; RPC: create_server, join_server | user JWT | okay::http::Send | chat_json (parsers only) |
 | `engine/include/okay/Platform/Workshop.hpp` | 69, 73, 78, 83, 93, 134, 148, 156 ... | 18 | launcher | Database: profiles, workshop_items, workshop_reviews; Storage: workshop (upload, public links) | none (public URL), user JWT | okay::http::Send | chat_json, public_name (parsers only) |
 | `engine/src/Net/Matchmaker.cpp` | 60, 72, 91, 94 | 4 | engine | RPC: queue_host_ready, queue_join, queue_leave, queue_poll | user JWT | okay::http::Send | matchmaker, net_races |
-| `shared/AntiCheatAdminTools.hpp` | 26, 65, 86 | 3 | launcher | RPC: ac_ban_with_devices, ac_linked_accounts; Database: ac_reports | user JWT | okay::http::Send | anticheat_wiring |
-| `shared/AntiCheatBackend.hpp` | 21, 156, 210, 221, 232, 242, 253, 270 ... | 16 | engine, launcher, player | Database: ac_appeals, ac_bans, ac_reports, profiles; RPC: ac_file_appeal, ac_my_bans; Functions: session-ticket | user JWT | okay::http::Send | anticheat_backend, ticket_client |
+| `engine/include/okay/AntiCheat/AntiCheatAdminTools.hpp` | 26, 65, 86 | 3 | launcher | RPC: ac_ban_with_devices, ac_linked_accounts; Database: ac_reports | user JWT | okay::http::Send | anticheat_wiring |
+| `engine/include/okay/AntiCheat/AntiCheatBackend.hpp` | 21, 156, 210, 221, 232, 242, 253, 270 ... | 16 | engine, launcher, player | Database: ac_appeals, ac_bans, ac_reports, profiles; RPC: ac_file_appeal, ac_my_bans; Functions: session-ticket | user JWT | okay::http::Send | anticheat_backend, ticket_client |
 | `shared/CrashUpload.hpp` | 49 | 1 | launcher, tools | Database: crash_reports (insert only) | anon (sent with `ApiAnon`) | okay::http::Send | crash_upload |
 | `shared/MemberModeration.hpp` | 87, 110 | 2 | launcher | RPC: ban_member, kick_member, set_member_role, unban_member (from a variable); Database: community_bans | user JWT | okay::http::Send | member_moderation |
 | `shared/UserReports.hpp` | 82, 152, 164 | 3 | launcher | Database: reports | user JWT | okay::http::Send | user_reports |
@@ -186,6 +186,17 @@ Every RPC the code calls is defined in `docs/sql/`.
 | `chat` | yes | players (attachments, voice notes), under their own id folder | `docs/sql/chat_media.sql` |
 | `workshop` | yes | players (listing files), under their own id folder | `docs/sql/social.sql` |
 | `game-content` | yes | `scripts/publish-content.sh` (service role) | made by the script; no SQL rules |
+| `projects` | **no** (private) | players (cloud project contents, `<owner>/<project>/<sha256>`); read by the owner and by joined testers of a live test session | `docs/sql/project_sync.sql` (added 2026-12-01, `claude/mobile-backend`) |
+| `avatars` | yes (by address; nobody lists other folders) | players (profile pictures, own folder, 1 MB, PNG / JPEG / WebP, 10 kept) | `docs/sql/avatars.sql` (added 2026-12-01) |
+
+**Added for the mobile app (2026-12-01, branch `claude/mobile-backend`; not deployed, the owner runs the SQL):** tables
+`cloud_projects`, `cloud_project_files` (`project_sync.sql`), `test_sessions`, `test_session_files`, `test_session_testers`,
+`test_feedback` (`test_sessions.sql`), `notifications` (`notifications.sql`), and the columns `workshop_items.platforms` and
+`package_kind` (`workshop_platforms.sql`); RPCs `project_commit`, `test_session_publish`, `test_session_revoke`,
+`test_session_invite`, `test_session_join`, `notifications_mark_read`. Clients: `okay/Platform/ProjectSync.hpp`,
+`TestSessions.hpp`, `Notifications.hpp`, `Friends::UploadAvatar`, `Workshop::ListFor` / `PublishFor`, all through OkayBackend
+(Database, and Storage's new signed-in `Read` of a private object: `/storage/v1/object/authenticated/<bucket>/<path>`).
+Tested by `tests/scripts/test_mobile_backend_sql.sh` (local Postgres) and `test_mobile_backend` (fake server).
 
 **Auth endpoints:** `POST /auth/v1/signup`, `POST /auth/v1/token?grant_type=password`, `POST /auth/v1/token?grant_type=refresh_token`,
 `GET /auth/v1/user`, `PUT /auth/v1/user` (change email, username in metadata, password), `POST /auth/v1/recover`,
@@ -295,7 +306,7 @@ key means Supabase; an address and no key means a "custom" server (the Python re
 | Account facade | `engine/include/okay/Platform/Account/Account.hpp`, `engine/src/Platform/Account/Account.cpp` | Process-wide `okay::Account` for editor, player and scripts | none (stays; it sits on top) |
 | Online services interface | `engine/include/okay/Net/NetBackend.hpp` (`INetBackend`, `NetBackend`) | Game-facing calls (sign-in, cloud saves, leaderboards, sessions) with providers Native, PlayFab (stub), Custom (stub) | Game level only; stays the game-facing facade and moves onto OkayBackend underneath |
 | HTTP seam | `engine/include/okay/Platform/NativeFetch.hpp` (`okay::http::Send`), `OwnHttp*.hpp`, `NativeHttp.hpp` | One client: WinHTTP on Windows, our own HTTP/1.1 client elsewhere | none (OkayBackend's HTTP transport) |
-| Request builders as data | `shared/TicketClient.hpp`, `shared/AntiCheatBackend.hpp`, `shared/CrashUpload.hpp`, `AccountData.hpp`, `shared/MemberModeration.hpp` | Build a request struct (method, path, body, header) that tests can compare | Already the right shape: OkayBackend makes every call site work this way |
+| Request builders as data | `engine/include/okay/AntiCheat/TicketClient.hpp`, `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`, `shared/CrashUpload.hpp`, `AccountData.hpp`, `shared/MemberModeration.hpp` | Build a request struct (method, path, body, header) that tests can compare | Already the right shape: OkayBackend makes every call site work this way |
 | Reference account server | `examples/account-server/server.py` (Python) | `/register`, `/login`, cloud saves and leaderboards, rate limits, token expiry, versioned password hashing | Python and partial; the Local backend replaces it (then it is deleted) |
 | Local web server | `editor/WebRun.hpp` / `.cpp` (`PreviewServer`) | Our own non-blocking HTTP/1.1 server on 127.0.0.1, written from RFC 9112, GET and HEAD | Only GET/HEAD, one answer per connection, lives in `editor/`. The Local backend's server starts from it |
 | Relay | `relay/main.cpp`, `engine/include/okay/Net/RelayServer.hpp` | A small server program of our own (UDP) | Shows the shape for a second small server program; not reused for HTTP |

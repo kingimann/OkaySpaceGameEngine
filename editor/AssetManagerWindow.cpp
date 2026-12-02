@@ -4,7 +4,7 @@
 #include "AssetManagerWindow.hpp"
 #include "MainShared.hpp"          // g_showAssetManager, g_showProject, g_pingAsset, OkayExeDir, IsModelExt, SysNoWindow, GetThumb, extide (main.cpp)
 #include "ConsolePanel.hpp"        // ConsoleLog
-#include "EditorWidgets.hpp"       // IconButton, AccentToggleButton, SearchField, Icon
+#include "EditorWidgets.hpp"       // IconButton, AccentToggleButton, SearchField, TbIcon
 #include "okay/Platform/Platform.hpp"   // okay::platform
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
 
@@ -132,11 +132,11 @@ void DrawAssetManager(EditorState& ed) {
     // Toolbar: [search............] [view] [refresh] [open folder]
     SearchField("##amsearch", s_search, sizeof(s_search), "Search downloads", -(fh * 3.0f + st.ItemSpacing.x * 3.0f));
     ImGui::SameLine();
-    if (IconButton("##amgrid", s_grid ? Icon::List : Icon::Grid, s_grid ? "List view" : "Grid view")) s_grid = !s_grid;
+    if (IconButton("##amgrid", s_grid ? TbIcon::List : TbIcon::Grid, s_grid ? "List view" : "Grid view")) s_grid = !s_grid;
     ImGui::SameLine();
-    if (IconButton("##amrefresh", Icon::Rotate, "Rescan the downloads folder")) s_nextScan = 0;
+    if (IconButton("##amrefresh", TbIcon::Rotate, "Rescan the downloads folder")) s_nextScan = 0;
     ImGui::SameLine();
-    if (IconButton("##amfolder", Icon::Folder, "Open the downloads folder")) {
+    if (IconButton("##amfolder", TbIcon::Folder, "Open the downloads folder")) {
         std::error_code ec; fs::create_directories(AssetDownloadsDir(), ec);
         extide::RevealInFiles(AssetDownloadsDir());
     }

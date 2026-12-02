@@ -2,6 +2,10 @@
 // toolbar icons and the icon / search / toggle buttons every panel uses.
 #include "EditorCommon.hpp"
 #include "EditorWidgets.hpp"
+#include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the editor's sizing rules)
+#include <algorithm>
+#include <cstring>
+#include <string>
 #include "ImGuiDropdown.hpp"   // the dropdown look shared with the launcher
 #include "okay/UI/OkayUIDesign.hpp"   // the accent of the design in force
 
@@ -65,46 +69,195 @@ bool AccentToggleButton(const char* label, bool active, const ImVec2& size) {
     return clicked;
 }
 
-// The Pen of shared/EditorIcons.hpp on a Dear ImGui draw list: the editor's icons are drawn once, in that header, for both toolkits.
-namespace {
-struct ImPen {
-    ImDrawList* dl;
-    void line(float x0, float y0, float x1, float y1, ImU32 c, float t) { dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), c, t); }
-    void rect(float x0, float y0, float x1, float y1, ImU32 c, float r, float t) { dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), c, r, 0, t); }
-    void rectFilled(float x0, float y0, float x1, float y1, ImU32 c, float r) { dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), c, r); }
-    void circle(float cx, float cy, float r, ImU32 c, int seg, float t) { dl->AddCircle(ImVec2(cx, cy), r, c, seg, t); }
-    void circleFilled(float cx, float cy, float r, ImU32 c, int seg) { dl->AddCircleFilled(ImVec2(cx, cy), r, c, seg); }
-    void triangleFilled(float ax, float ay, float bx, float by, float cx, float cy, ImU32 c) {
-        dl->AddTriangleFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), c);
+// Compact square toolbar buttons with drawn vector glyphs (the UI font has no
+// icon glyphs). Panels use these instead of rows of text buttons and checkboxes:
+// the primary actions stay one click away and everything else lives in a "more"
+// menu, so toolbars fit on one line like other editors.
+void DrawTbIcon(ImDrawList* dl, TbIcon ic, ImVec2 c, float s, ImU32 col) {
+    const float t = 1.6f;
+    switch (ic) {
+    case TbIcon::More:
+        for (int i = -1; i <= 1; ++i) dl->AddCircleFilled(ImVec2(c.x + i * s * 0.36f, c.y), s * 0.1f, col);
+        break;
+    case TbIcon::Plus:
+        dl->AddLine(ImVec2(c.x - s * 0.4f, c.y), ImVec2(c.x + s * 0.4f, c.y), col, t + 0.4f);
+        dl->AddLine(ImVec2(c.x, c.y - s * 0.4f), ImVec2(c.x, c.y + s * 0.4f), col, t + 0.4f);
+        break;
+    case TbIcon::Move: {
+        float r = s * 0.48f, a = s * 0.16f;
+        dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col, t);
+        dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), col, t);
+        dl->AddTriangleFilled(ImVec2(c.x + r + 1, c.y), ImVec2(c.x + r - a, c.y - a), ImVec2(c.x + r - a, c.y + a), col);
+        dl->AddTriangleFilled(ImVec2(c.x - r - 1, c.y), ImVec2(c.x - r + a, c.y + a), ImVec2(c.x - r + a, c.y - a), col);
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - r - 1), ImVec2(c.x + a, c.y - r + a), ImVec2(c.x - a, c.y - r + a), col);
+        dl->AddTriangleFilled(ImVec2(c.x, c.y + r + 1), ImVec2(c.x - a, c.y + r - a), ImVec2(c.x + a, c.y + r - a), col);
+        break; }
+    case TbIcon::Rotate: {
+        float r = s * 0.38f;
+        dl->PathArcTo(c, r, IM_PI * 0.15f, IM_PI * 1.75f, 18);
+        dl->PathStroke(col, 0, t);
+        ImVec2 e(c.x + r * std::cos(IM_PI * 0.15f), c.y + r * std::sin(IM_PI * 0.15f));
+        float a = s * 0.17f;
+        dl->AddTriangleFilled(ImVec2(e.x - a, e.y - a * 0.2f), ImVec2(e.x + a, e.y - a * 0.2f), ImVec2(e.x, e.y + a * 1.1f), col);
+        break; }
+    case TbIcon::Scale: {
+        float r = s * 0.42f;
+        dl->AddRect(ImVec2(c.x - r, c.y - r * 0.1f), ImVec2(c.x + r * 0.1f, c.y + r), col, 1.0f, 0, t);
+        dl->AddLine(ImVec2(c.x - r * 0.1f, c.y + r * 0.1f), ImVec2(c.x + r, c.y - r), col, t);
+        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + r * 0.35f, c.y - r), col, t);
+        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x + r, c.y - r * 0.35f), col, t);
+        break; }
+    case TbIcon::Global: {
+        float r = s * 0.42f;
+        dl->AddCircle(c, r, col, 20, t);
+        dl->AddEllipse(c, ImVec2(r * 0.42f, r), col, 0.0f, 16, t * 0.8f);
+        dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), col, t * 0.8f);
+        break; }
+    case TbIcon::Local: {   // isometric cube outline
+        float r = s * 0.42f, h = r * 0.5f;
+        ImVec2 top(c.x, c.y - r), lft(c.x - r, c.y - h), rgt(c.x + r, c.y - h), mid(c.x, c.y);
+        ImVec2 bl(c.x - r, c.y + h), br(c.x + r, c.y + h), bot(c.x, c.y + r);
+        ImVec2 hex[6] = {top, rgt, br, bot, bl, lft};
+        dl->AddPolyline(hex, 6, col, ImDrawFlags_Closed, t);
+        dl->AddLine(lft, mid, col, t); dl->AddLine(rgt, mid, col, t); dl->AddLine(mid, bot, col, t);
+        break; }
+    case TbIcon::Snap: {    // magnet
+        float r = s * 0.3f, top = c.y - s * 0.4f;
+        dl->PathArcTo(ImVec2(c.x, c.y + s * 0.05f), r, 0.0f, IM_PI, 14);
+        dl->PathStroke(col, 0, t + 1.6f);
+        dl->AddLine(ImVec2(c.x - r, c.y + s * 0.05f), ImVec2(c.x - r, top), col, t + 1.6f);
+        dl->AddLine(ImVec2(c.x + r, c.y + s * 0.05f), ImVec2(c.x + r, top), col, t + 1.6f);
+        dl->AddLine(ImVec2(c.x - r, top + s * 0.18f), ImVec2(c.x - r, top), IM_COL32(230, 90, 90, 255), t + 1.8f);
+        dl->AddLine(ImVec2(c.x + r, top + s * 0.18f), ImVec2(c.x + r, top), IM_COL32(230, 90, 90, 255), t + 1.8f);
+        break; }
+    case TbIcon::Frame: {   // corner brackets around a dot
+        float r = s * 0.44f, k = s * 0.2f;
+        for (int sx = -1; sx <= 1; sx += 2)
+            for (int sy = -1; sy <= 1; sy += 2) {
+                ImVec2 p(c.x + sx * r, c.y + sy * r);
+                dl->AddLine(p, ImVec2(p.x - sx * k, p.y), col, t);
+                dl->AddLine(p, ImVec2(p.x, p.y - sy * k), col, t);
+            }
+        dl->AddCircleFilled(c, s * 0.12f, col);
+        break; }
+    case TbIcon::Search: {
+        float r = s * 0.27f;
+        ImVec2 o(c.x - s * 0.08f, c.y - s * 0.08f);
+        dl->AddCircle(o, r, col, 14, t);
+        dl->AddLine(ImVec2(o.x + r * 0.7f, o.y + r * 0.7f), ImVec2(c.x + s * 0.4f, c.y + s * 0.4f), col, t + 0.6f);
+        break; }
+    case TbIcon::Clear: {   // circle with a slash ("clear all")
+        float r = s * 0.38f;
+        dl->AddCircle(c, r, col, 18, t);
+        dl->AddLine(ImVec2(c.x - r * 0.7f, c.y + r * 0.7f), ImVec2(c.x + r * 0.7f, c.y - r * 0.7f), col, t);
+        break; }
+    case TbIcon::Expand: case TbIcon::Collapse: {
+        float r = s * 0.3f, d = (ic == TbIcon::Expand) ? 1.0f : -1.0f;
+        for (int k = 0; k < 2; ++k) {
+            float y = c.y + (k ? s * 0.22f : -s * 0.22f);
+            dl->AddLine(ImVec2(c.x - r, y - d * r * 0.5f), ImVec2(c.x, y + d * r * 0.5f), col, t);
+            dl->AddLine(ImVec2(c.x, y + d * r * 0.5f), ImVec2(c.x + r, y - d * r * 0.5f), col, t);
+        }
+        break; }
+    case TbIcon::Folder: {
+        float w = s * 0.46f, h = s * 0.34f;
+        dl->AddRect(ImVec2(c.x - w, c.y - h * 0.6f), ImVec2(c.x + w, c.y + h), col, 1.5f, 0, t);
+        dl->AddLine(ImVec2(c.x - w, c.y - h * 0.6f), ImVec2(c.x - w, c.y - h * 1.1f), col, t);
+        dl->AddLine(ImVec2(c.x - w, c.y - h * 1.1f), ImVec2(c.x - w * 0.15f, c.y - h * 1.1f), col, t);
+        dl->AddLine(ImVec2(c.x - w * 0.15f, c.y - h * 1.1f), ImVec2(c.x + w * 0.05f, c.y - h * 0.6f), col, t);
+        break; }
+    case TbIcon::Grid: {
+        float g = s * 0.17f, o = s * 0.2f;
+        for (int i = -1; i <= 1; i += 2)
+            for (int j = -1; j <= 1; j += 2)
+                dl->AddRectFilled(ImVec2(c.x + i * o - g, c.y + j * o - g), ImVec2(c.x + i * o + g, c.y + j * o + g), col, 1.0f);
+        break; }
+    case TbIcon::List: {
+        for (int k = -1; k <= 1; ++k) {
+            float y = c.y + k * s * 0.26f;
+            dl->AddCircleFilled(ImVec2(c.x - s * 0.36f, y), s * 0.06f, col);
+            dl->AddLine(ImVec2(c.x - s * 0.22f, y), ImVec2(c.x + s * 0.42f, y), col, t);
+        }
+        break; }
+    case TbIcon::Star: {    // five points: the Easy page
+        ImVec2 pts[10];
+        for (int k = 0; k < 10; ++k) {
+            const float a = -IM_PI * 0.5f + k * IM_PI / 5.0f, r = (k & 1) ? s * 0.2f : s * 0.46f;
+            pts[k] = ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r + s * 0.04f);
+        }
+        dl->AddPolyline(pts, 10, col, ImDrawFlags_Closed, t);
+        break; }
+    case TbIcon::Shapes: {  // a ball in front of a box: add shapes
+        const float r = s * 0.24f;
+        dl->AddRect(ImVec2(c.x - s * 0.44f, c.y - s * 0.44f), ImVec2(c.x + s * 0.08f, c.y + s * 0.08f), col, 1.0f, 0, t);
+        dl->AddCircle(ImVec2(c.x + s * 0.16f, c.y + s * 0.16f), r, col, 16, t);
+        break; }
+    case TbIcon::Steps: {   // a staircase: step by step
+        const float u = s * 0.28f, x0 = c.x - s * 0.42f, y0 = c.y + s * 0.42f;
+        ImVec2 p[8] = {ImVec2(x0, y0), ImVec2(x0, y0 - u), ImVec2(x0 + u, y0 - u), ImVec2(x0 + u, y0 - 2 * u),
+                       ImVec2(x0 + 2 * u, y0 - 2 * u), ImVec2(x0 + 2 * u, y0 - 3 * u), ImVec2(x0 + 3 * u, y0 - 3 * u), ImVec2(x0 + 3 * u, y0)};
+        dl->AddPolyline(p, 8, col, ImDrawFlags_Closed, t);
+        break; }
+    case TbIcon::Spin: {    // a profile spun round an axis: make shapes
+        dl->AddLine(ImVec2(c.x, c.y - s * 0.48f), ImVec2(c.x, c.y + s * 0.48f), col, t * 0.7f);
+        dl->AddEllipse(ImVec2(c.x, c.y - s * 0.22f), ImVec2(s * 0.42f, s * 0.13f), col, 0.0f, 18, t);
+        dl->AddEllipse(ImVec2(c.x, c.y + s * 0.26f), ImVec2(s * 0.28f, s * 0.1f), col, 0.0f, 18, t);
+        break; }
+    case TbIcon::Bend: {    // a bar bent round a corner, with a cut mark: bend and cut
+        dl->PathArcTo(ImVec2(c.x - s * 0.42f, c.y + s * 0.42f), s * 0.62f, -IM_PI * 0.5f, 0.0f, 14);
+        dl->PathStroke(col, 0, t + 0.4f);
+        dl->AddLine(ImVec2(c.x + s * 0.06f, c.y - s * 0.44f), ImVec2(c.x + s * 0.44f, c.y - s * 0.06f), col, t);
+        break; }
+    case TbIcon::Brush: {   // a brush: fix the surface (pick, sculpt, paint)
+        dl->AddLine(ImVec2(c.x + s * 0.42f, c.y - s * 0.42f), ImVec2(c.x - s * 0.02f, c.y + s * 0.02f), col, t + 0.6f);
+        dl->AddCircleFilled(ImVec2(c.x - s * 0.2f, c.y + s * 0.2f), s * 0.17f, col);
+        dl->AddLine(ImVec2(c.x - s * 0.3f, c.y + s * 0.3f), ImVec2(c.x - s * 0.44f, c.y + s * 0.44f), col, t + 1.0f);
+        break; }
+    case TbIcon::Sparkle: { // a four-point sparkle and a small one: effects
+        auto spark = [&](ImVec2 o, float r) {
+            dl->AddTriangleFilled(ImVec2(o.x, o.y - r), ImVec2(o.x + r * 0.22f, o.y), ImVec2(o.x - r * 0.22f, o.y), col);
+            dl->AddTriangleFilled(ImVec2(o.x, o.y + r), ImVec2(o.x - r * 0.22f, o.y), ImVec2(o.x + r * 0.22f, o.y), col);
+            dl->AddTriangleFilled(ImVec2(o.x - r, o.y), ImVec2(o.x, o.y - r * 0.22f), ImVec2(o.x, o.y + r * 0.22f), col);
+            dl->AddTriangleFilled(ImVec2(o.x + r, o.y), ImVec2(o.x, o.y + r * 0.22f), ImVec2(o.x, o.y - r * 0.22f), col);
+        };
+        spark(ImVec2(c.x - s * 0.08f, c.y + s * 0.06f), s * 0.38f);
+        spark(ImVec2(c.x + s * 0.3f, c.y - s * 0.3f), s * 0.16f);
+        break; }
+    case TbIcon::Import: {  // an arrow down into a tray: bring in a model
+        const float w = s * 0.44f;
+        dl->AddLine(ImVec2(c.x, c.y - s * 0.46f), ImVec2(c.x, c.y + s * 0.08f), col, t);
+        dl->AddTriangleFilled(ImVec2(c.x, c.y + s * 0.18f), ImVec2(c.x - s * 0.17f, c.y - s * 0.02f), ImVec2(c.x + s * 0.17f, c.y - s * 0.02f), col);
+        ImVec2 tray[4] = {ImVec2(c.x - w, c.y + s * 0.06f), ImVec2(c.x - w, c.y + s * 0.42f), ImVec2(c.x + w, c.y + s * 0.42f), ImVec2(c.x + w, c.y + s * 0.06f)};
+        dl->AddPolyline(tray, 4, col, 0, t);
+        break; }
+    case TbIcon::PanelLeft: {   // a window with its left column marked: show / hide the page list
+        const ImVec2 a(c.x - s * 0.44f, c.y - s * 0.36f), b(c.x + s * 0.44f, c.y + s * 0.36f);
+        dl->AddRect(a, b, col, 2.0f, 0, t);
+        dl->AddRectFilled(ImVec2(a.x, a.y), ImVec2(a.x + s * 0.3f, b.y), col, 2.0f);
+        break; }
+    case TbIcon::Sort: {
+        for (int k = 0; k < 3; ++k) {
+            float y = c.y - s * 0.3f + k * s * 0.3f, w = s * (0.25f + 0.2f * k);
+            dl->AddLine(ImVec2(c.x - s * 0.42f, y), ImVec2(c.x - s * 0.42f + w, y), col, t);
+        }
+        break; }
     }
-    void polyline(const float* xy, int n, ImU32 c, bool closed, float t) {
-        dl->AddPolyline(reinterpret_cast<const ImVec2*>(xy), n, c, closed ? ImDrawFlags_Closed : 0, t);
-    }
-    void arc(float cx, float cy, float r, float a0, float a1, int seg, ImU32 c, float t) {
-        dl->PathArcTo(ImVec2(cx, cy), r, a0, a1, seg); dl->PathStroke(c, 0, t);
-    }
-};
-} // namespace
-
-void DrawIcon(ImDrawList* dl, Icon ic, ImVec2 c, float s, ImU32 col) {
-    ImPen pen{dl};
-    okaypanels::DrawIcon(pen, ic, c.x, c.y, s, col);
 }
 // Square icon button (frame-height); accent-tinted while `active`. `tip` shows on hover.
-bool IconButton(const char* id, Icon ic, const char* tip, bool active) {
+bool IconButton(const char* id, TbIcon ic, const char* tip, bool active) {
     float h = ImGui::GetFrameHeight();
     bool clicked = AccentToggleButton(id, active, ImVec2(h, h));
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImU32 col = ImGui::GetColorU32(active ? ImVec4(1, 1, 1, 1)
                                           : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (!active && !ImGui::IsItemHovered()) col = ImGui::GetColorU32(ImGuiCol_Text, 0.8f);
-    DrawIcon(ImGui::GetWindowDrawList(), ic, ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f),
+    DrawTbIcon(ImGui::GetWindowDrawList(), ic, ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f),
                h * 0.5f, col);
     if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
     return clicked;
 }
 // Icon + text button: the icon at the left, the name after it. The width is the icon plus the text.
-bool IconLabelButton(const char* id, Icon ic, const char* label, const char* tip, bool active) {
+bool IconLabelButton(const char* id, TbIcon ic, const char* label, const char* tip, bool active) {
     const float h = ImGui::GetFrameHeight();
     const float textW = ImGui::CalcTextSize(label).x;
     bool clicked = AccentToggleButton(id, active, ImVec2(h + textW + ImGui::GetStyle().FramePadding.x * 1.4f, h));
@@ -113,7 +266,7 @@ bool IconLabelButton(const char* id, Icon ic, const char* label, const char* tip
     ImU32 col = ImGui::GetColorU32(active ? ImVec4(1, 1, 1, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (!active && !hot) col = ImGui::GetColorU32(ImGuiCol_Text, 0.8f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    DrawIcon(dl, ic, ImVec2(mn.x + h * 0.5f, (mn.y + mx.y) * 0.5f), h * 0.5f, col);
+    DrawTbIcon(dl, ic, ImVec2(mn.x + h * 0.5f, (mn.y + mx.y) * 0.5f), h * 0.5f, col);
     dl->AddText(ImVec2(mn.x + h, mn.y + (mx.y - mn.y - ImGui::GetTextLineHeight()) * 0.5f), col, label);
     if (tip && hot) ImGui::SetTooltip("%s", tip);
     return clicked;
@@ -146,7 +299,7 @@ bool SearchField(const char* id, char* buf, std::size_t bufSize, const char* hin
     ImGui::PopStyleVar();
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    DrawIcon(dl, Icon::Search, ImVec2(mn.x + h * 0.5f, (mn.y + mx.y) * 0.5f), h * 0.42f,
+    DrawTbIcon(dl, TbIcon::Search, ImVec2(mn.x + h * 0.5f, (mn.y + mx.y) * 0.5f), h * 0.42f,
                ImGui::GetColorU32(ImGuiCol_TextDisabled));
     if (buf[0]) {   // clear button drawn over the right edge of the field
         ImVec2 xc(mx.x - h * 0.5f, (mn.y + mx.y) * 0.5f);
@@ -247,6 +400,41 @@ void PopClearTabColors() { ImGui::PopStyleColor(kClearTabColorCount); }
 // Right-align the next `w` pixels of items on the current line.
 void SameLineRight(float w) {
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - w);
+}
+
+static float VisibleTextWidth(const char* label) {
+    if (!label) return 0.0f;
+    const char* hh = std::strstr(label, "##");
+    const std::string vis = hh ? std::string(label, hh) : std::string(label);
+    return vis.empty() ? 0.0f : ImGui::CalcTextSize(vis.c_str()).x;
+}
+float FitComboWidth(const char* label, const char* const* items, int count) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float widest = 0.0f;
+    for (int i = 0; i < count; ++i) if (items[i]) widest = std::max(widest, ImGui::CalcTextSize(items[i]).x);
+    const float labelW = VisibleTextWidth(label);
+    const float gap = labelW > 0.0f ? st.ItemInnerSpacing.x : 0.0f;
+    const float frame = okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
+                                                    ImGui::GetContentRegionAvail().x, labelW, gap);
+    return frame + gap + labelW;
+}
+bool FitCombo(const char* label, int* current, const char* const* items, int count) {
+    ImGui::SetNextItemWidth(FitComboWidth(label, items, count));
+    return ImGui::Combo(label, current, items, count);
+}
+bool FitCombo(const char* label, int* current, const char* zs) {
+    const char* items[64]; int count = 0;
+    for (const char* p = zs; p && *p && count < 64; p += std::strlen(p) + 1) items[count++] = p;
+    return FitCombo(label, current, items, count);
+}
+void SameLineIfFits(float w) {
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float regionRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (okaypanels::FitsOnLine(ImGui::GetItemRectMax().x, spacing, w, regionRight)) ImGui::SameLine();
+}
+float ButtonWidth(const char* label, bool small) {
+    (void)small;   // a small button only loses its vertical padding
+    return VisibleTextWidth(label) + 2.0f * ImGui::GetStyle().FramePadding.x;
 }
 
 } // namespace oked

@@ -6,6 +6,7 @@
 >
 > **Last checked:** 2026-11-29 (every page listed exists; the one-line descriptions against the pages' current state).
 
+- [OkayConsole](okayconsole.md): Internal design note for the full-screen TV program; "System services" (power, start at sign-in, the boot-loop guard, return to the desktop, notifications) is feature map 17.22.
 - [Browser plan](browser_plan.md): Internal design note for our own browser (feature map 17.18): step 1 page engine done, native OkaySpace web games next.
 - [Our own crypto (okay::crypto): stage 1, side by side, off by default](crypto.md): **UNREVIEWED. NOT THE DEFAULT.** This code was written from the RFCs by the engine team.
 - [okay::crypto: package for an outside security review](crypto_review_package.md): **Status: UNREVIEWED, off by default.** This is what a reviewer needs to work from.
@@ -21,3 +22,4 @@
 - [SHA-256: three copies compared, one kept](sha256_comparison.md): Owner decision 2026-11-15: "Yes merge duplicates, but make sure to compare and see which one is better" (found by Grok, issue #888).
 - [Web & mobile builds](web_mobile.md): Mostly outdated: the web player runs on our own web backend now; the SDL2 mobile notes no longer apply.
 - [Xbox One export (experimental)](xbox_uwp.md): The experimental Xbox One (UWP, Developer Mode) export, its audit, and where our own code is used in it.
+- [iOS platform code](ios.md): The iOS port written against Apple's frameworks (not compiled, not exported): what each part is and whether it was compiled on Linux, written only, or needs a device.

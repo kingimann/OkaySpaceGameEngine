@@ -33,9 +33,8 @@ endif()
 if(OKAY_BUILD_TESTS AND OKAY_BUILD_OKAYUI_TESTS AND TARGET okay_ui_render AND NOT WIN32)
     # The app drawn standalone and in a host's rectangle (goldens), opening, editing and saving graphs, the Add Block list, wiring
     # plugs, the IDE tools, the host hooks and the settings file (okayui/tests/test_okayui_visual_script_app.cpp).
-    add_executable(test_okayui_visual_script_app ${CMAKE_SOURCE_DIR}/okayui/tests/test_okayui_visual_script_app.cpp
-        ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp)   # a real editor scene for the editor's parts
-    target_link_libraries(test_okayui_visual_script_app PRIVATE okay_visual_script_app okay_ui_render)
+    add_executable(test_okayui_visual_script_app ${CMAKE_SOURCE_DIR}/okayui/tests/test_okayui_visual_script_app.cpp)
+    target_link_libraries(test_okayui_visual_script_app PRIVATE okay_editor_core okay_visual_script_app okay_ui_render)   # okay_editor_core: a real editor scene
     target_include_directories(test_okayui_visual_script_app PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/okayui/tests)
     target_compile_definitions(test_okayui_visual_script_app PRIVATE OKAYUI_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/okayui/tests/golden")
     add_test(NAME okayui_visual_script_app COMMAND test_okayui_visual_script_app)

@@ -126,10 +126,8 @@ inline std::set<int> VsRanSince(const Graph& g, const okay::vs::NodeGraph* live,
 /// Which wires the run went through, from the nodes that ran (`ran`): a flow wire when both its ends ran, a value
 /// wire when the step reading it ran and its producer has given a value. Indexes into execLinks / dataLinks.
 struct VsLitWires { std::vector<char> exec, data; };
-/// The lit wires from any source of values: `hasValue(producerId, outPin)` says whether that output has given one (the running graph,
-/// or the trace the editor sent to the Visual Script program).
-template <class Graph, class HasValue>
-inline VsLitWires VsLitPathBy(const Graph& g, const std::set<int>& ran, HasValue hasValue) {
+template <class Graph>
+inline VsLitWires VsLitPath(const Graph& g, const okay::vs::NodeGraph* live, const std::set<int>& ran) {
     VsLitWires w;
     w.exec.assign(g.execLinks.size(), 0);
     w.data.assign(g.dataLinks.size(), 0);
@@ -142,17 +140,14 @@ inline VsLitWires VsLitPathBy(const Graph& g, const std::set<int>& ran, HasValue
         for (std::size_t i = 0; i < g.dataLinks.size(); ++i) {
             const auto& l = g.dataLinks[i];
             if (w.data[i] || !readers.count(l.consumer)) continue;
-            if (!hasValue(l.producer, l.outPin)) continue;
+            okay::vs::VsValue v;
+            if (!VsLiveValue(live, l.producer, l.outPin, v)) continue;
             w.data[i] = 1;
             if (readers.insert(l.producer).second) grew = true;
         }
         if (!grew) break;
     }
     return w;
-}
-template <class Graph>
-inline VsLitWires VsLitPath(const Graph& g, const okay::vs::NodeGraph* live, const std::set<int>& ran) {
-    return VsLitPathBy(g, ran, [&](int producer, int pin) { okay::vs::VsValue v; return VsLiveValue(live, producer, pin, v); });
 }
 
 /// The call stack at a stop, innermost last, as one line per frame: the event, then each function with its arguments.

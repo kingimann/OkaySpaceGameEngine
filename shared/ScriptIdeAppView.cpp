@@ -8,6 +8,7 @@
 
 #include "okay/Lua/LuaScriptVM.hpp"             // the bound names and docs for Insert > API Command
 #include "okay/JavaScript/JavaScriptVM.hpp"
+#include "okay/Scripting/CSharpScriptVM.hpp"
 
 namespace scriptide {
 
@@ -35,31 +36,6 @@ bool ScriptIdeApp::Impl::reloadFromDisk(Doc& d) {
     noteDiskTime(d);
     check(d);
     return true;
-}
-
-// The editor renamed, moved or deleted a script (or its folder): an open tab follows it. A deleted script's tab keeps its text, has no file
-// any more and counts as changed, so a save never writes to the dead path.
-void ScriptIdeApp::Impl::followLiveNotices() {
-    for (const okay::livesync::Notice& n : liveNotices.Tick(UI::GetTime(), folder)) {
-        for (auto& up : docs) {
-            Doc& d = *up;
-            if (d.path.empty() || !okay::livesync::Touches(n, d.path)) continue;
-            const std::string oldName = okay::livesync::FileName(d.path);
-            const std::string np = okay::livesync::Follow(n, d.path);
-            if (np.empty()) {
-                d.path.clear();
-                d.hasMtime = false;
-                d.conflict = false;
-                d.saved.clear();   // changed, as far as the tab's save and close questions go
-                notice = oldName + " was deleted. This tab keeps its text but has no file any more.";
-            } else {
-                if (d.label == oldName) d.label = okay::livesync::FileName(np);
-                d.path = np;
-                noteDiskTime(d);
-                notice = oldName + " was moved or renamed: its tab follows it.";
-            }
-        }
-    }
 }
 
 void ScriptIdeApp::Impl::checkDisk() {
@@ -234,6 +210,7 @@ std::vector<ApiEntry> ScriptIdeApp::Impl::apiFor(const std::string& language) {
     std::string (*doc)(const std::string&) = nullptr;
     if (language == "lua") { names = okay::LuaScriptVM::CompletionNames(); doc = okay::LuaScriptVM::CompletionDoc; }
     else if (language == "javascript") { names = okay::JavaScriptVM::CompletionNames(); doc = okay::JavaScriptVM::CompletionDoc; }
+    else if (language == "csharp") { names = okay::CSharpScriptVM::CompletionNames(); doc = okay::CSharpScriptVM::CompletionDoc; }
     else names = wordsFor(language).known;
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());

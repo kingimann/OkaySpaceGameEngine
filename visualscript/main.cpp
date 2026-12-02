@@ -15,7 +15,6 @@
 #include "VisualScriptApp.hpp"
 #include "OkayUIAppKit.hpp"         // ParseProgramArgs: the programs' command line
 #include "VisualScriptModel.hpp"   // okay::editor::vsed::VsRestoreTabs, okay::edtabs::UserFilesDir
-#include "VsTraceFile.hpp"         // the editor's live-run trace (vs-trace.txt): the wires light while the editor plays
 #include "FileDialog.hpp"          // File > Open > Browse...: the system's file dialog
 #include "okay/Platform/Painter.hpp"
 #include "okay/Platform/Platform.hpp"
@@ -59,9 +58,6 @@ int main(int argc, char** argv) {
         cfg.pickFile = [](const std::string& start, std::function<void(const std::string&)> chosen) {
             okay::filedialog::OpenOne("Open Graph", start, {{"Visual Script graphs", {"*.okayvs"}}}, std::move(chosen));
         };
-        // the editor, while it plays, sends which blocks ran; this program has no game of its own, so the wires light from that
-        auto traceText = std::make_shared<std::string>();
-        cfg.pollTrace = [traceText, &app](okay::vstrace::Frame& f) { return app && okay::vstrace::Receive(app->Folder(), *traceText, f); };
         app.reset(new vsapp::VisualScriptApp(cfg));
         bool any = false;
         for (const std::string& p : paths) any = app->OpenPath(p) || any;

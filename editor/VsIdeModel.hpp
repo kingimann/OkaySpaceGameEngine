@@ -19,9 +19,6 @@ struct VsIdeTab {
     std::map<int, std::pair<float, float>> sizes;   // each block's size as last drawn, in stored units
     std::string pendingCmd;                         // a command picked in a menu this frame, run after the node loop
     int knotDrag = -1;                              // index into g.knots being dragged
-    std::set<int> descOpen;                         // the blocks whose full description is unfolded (a view setting, not saved in the graph)
-    bool DescIsOpen(int id) const { return descOpen.count(id) > 0; }
-    bool ToggleDesc(int id) { if (descOpen.erase(id)) return false; descOpen.insert(id); return true; }
 };
 inline std::map<int, VsIdeTab>& VsIdeTabs() { static std::map<int, VsIdeTab> m; return m; }
 inline VsIdeTab& VsIde(const VsEditState& st) { return VsIdeTabs()[st.tabId]; }

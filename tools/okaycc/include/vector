@@ -8,6 +8,7 @@
 #include <new>
 #include <utility>
 #include <__reverse_iterator>
+#include <__okay_minmax>
 namespace std {
 // The allocator argument (vector<T, A>, [vector.overview]) is accepted and not used: the elements
 // always live in malloc'd memory (okay-cc leaves out a template argument for a parameter named
@@ -243,6 +244,23 @@ public:
         push_back(keep);
         for (unsigned long i = size_ - 1; i > at; --i) data_[i] = std::move(data_[i - 1]);
         data_[at] = std::move(keep);
+        return data_ + at;
+    }
+    // insert(pos, std::move(v)) ([vector.modifiers]): v is moved in, not copied (a class holding a
+    // std::unique_ptr has no copy; it went through insert(pos, const T &), whose copy left the
+    // pointer behind: BrowserTab's style sheets were all empty). An rvalue argument is not an
+    // element of this vector ([res.on.arguments] p1.3), so it is moved to the end and turned into place.
+    T *insert(T *pos, T &&v) {
+        unsigned long at = (unsigned long)(pos - data_);
+        push_back(std::move(v));
+        turnEnd(at, 1);
+        return data_ + at;
+    }
+    template <class... A>
+    T *emplace(T *pos, A &&...a) {
+        unsigned long at = (unsigned long)(pos - data_);
+        emplace_back(std::forward<A>(a)...);
+        turnEnd(at, 1);
         return data_ + at;
     }
     // insert(pos, n, v) and insert(pos, first, last) ([vector.modifiers]): the new elements go at

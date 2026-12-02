@@ -158,29 +158,13 @@ bool SplitsHandWrittenPanel(const okay::ComponentTypeInfo& info);
 /// "advopen.<Type> 1" lines.
 struct AdvancedOpenState {
     std::map<std::string, bool> open;
-    /// "Show all settings" (the view preference `showallsettings`): every fold-out is open. Not written here; the person's
-    /// own open / closed choices (`open`) are kept as they were.
-    bool showAll = false;
-    bool IsOpen(const std::string& type) const { if (showAll) return true; auto it = open.find(type); return it != open.end() && it->second; }
+    bool IsOpen(const std::string& type) const { auto it = open.find(type); return it != open.end() && it->second; }
     void Set(const std::string& type, bool on) { if (on) open[type] = true; else open.erase(type); }
     /// One settings line; false when the key is not one of these.
     bool Apply(const std::string& key, int value);
     std::string Write() const;
 };
 AdvancedOpenState& AdvancedOpen();
-
-// ---- "More settings" (the closed fold-out at the end of a part) and the changed-value dot ------------------------------
-/// The fold-out's row text: "More settings (3 more)###adv_<Type>" (the id stays per part type). `count` 0 = "(all settings)".
-std::string MoreSettingsLabel(const std::string& typeName, int count);
-/// True when `d`'s value on `c` differs from a freshly made part of that type (the property's own default when it has one).
-/// False for the Transform block, live-only and derived values, and when no default can be found.
-bool SettingChanged(const okay::ComponentTypeInfo& info, const okay::PropertyDesc& d, const okay::Component& c);
-/// The same for a value already read (the Inspector has it from ReadField).
-bool ValueChangedFromDefault(const okay::ComponentTypeInfo& info, const okay::PropertyDesc& d, const okay::PropertyValue& now);
-/// Every shown setting of `c` (the ones SplitFields lists) whose value differs from its default.
-std::vector<const okay::PropertyDesc*> ChangedSettings(const okay::ComponentTypeInfo& info, const okay::Component& c, bool playing);
-/// True when at least one setting inside the fold-out (not the Basic ones) differs from its default: the dot on its title.
-bool ChangedInMoreSettings(const okay::ComponentTypeInfo& info, const okay::Component& c, bool playing);
 
 // ---- Keeping a prefab root's place --------------------------------------------------------------------
 /// Where a top-level object sits among the scene's top-level objects: the one before it (or, for the first, the

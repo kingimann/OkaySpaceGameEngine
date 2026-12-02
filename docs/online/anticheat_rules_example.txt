@@ -1,0 +1,64 @@
+okayac-rules/1
+# An example OkayAntiCheat rule pack source (docs/online/okay_anticheat.md section 12.2). Build and sign it with:
+#   okayac-rules build anticheat_rules_example.txt mygame.okayacrules --version 2
+# (the signing key comes from OKAY_AC_RULES_SIGNING_KEY or OKAY_AC_RULES_SIGNING_KEY_FILE; never put a key in this file).
+# Hashes of program and module NAMES are SHA-256 of the lower-case file name, e.g.  printf '%s' x64dbg.exe | sha256sum
+# The module and driver hashes below are placeholders, not real cheats: replace them with real ones from your reports.
+version 1
+game *
+
+# Developer, debugging, accessibility and automation tools: flagged devtool, so they can at most warn
+# (and only log here). Installed or running is never a reason to disconnect or ban.
+rule devtool.debuggers
+category debugger
+severity 1
+action log
+devtool true
+desc a debugger holds the game's memory open (developers do this)
+match holder_sha256 9e8777661a1ad9c983f03060f0a04a3244daac8c3639b3eb1bbce29355bc6c10
+match holder_sha256 ed80408eb9092301e628791e7a9a2e86c6f496a9afd7b56d7c1a1684b1b87251
+match holder_sha256 db5b9d1361cc3e887d6236adada5e2a4716f4bc298cf194b80dc55eb06b2e790
+end
+
+rule devtool.automation
+category automation
+severity 1
+action log
+devtool true
+desc an automation or accessibility tool is running against the game
+match holder_sha256 f6f0c48236a9ca76682fff25b72446cada4e28feeb6b7fd2734fb6d0cb9447c3
+match holder_sha256 dc347d51367f9f9ca76e0093a60f6e7627e87eebd8b87c0e3f46620b239a3eb1
+end
+
+# A known cheat module (placeholder hash) and name: disconnect after two findings in five minutes.
+rule inject.example_cheat
+category injection
+severity 4
+action disconnect
+repeat 2
+window 300
+cooldown 120
+desc example: a known cheat module (placeholder)
+match module_sha256 0000000000000000000000000000000000000000000000000000000000000001
+match module_name examplecheat.dll
+end
+
+# A driver that is only used by a cheat (placeholder name): block the next join.
+rule driver.example_cheat
+category driver
+severity 4
+action block
+desc example: a driver only cheats load (placeholder)
+match driver_name examplecheat.sys
+end
+
+# Tighter macro detection for this game's servers (behaviour thresholds the server applies to detect.*).
+rule srv.macro_pattern
+category automation
+severity 3
+action warn
+repeat 2
+cooldown 120
+desc the same press sequence replayed with identical timing (server)
+match threshold macroPatternRepeats 4
+end

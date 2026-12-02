@@ -9,11 +9,11 @@ options, then put main's copies back with `bash scripts/precheck.sh --restore-ge
 
 ## Page layout
 ```
-# <Area number>. <Area name>
+# <Area number>. <Area name> (<Okay names>)
 
 <2-4 lines: what the area is, which parts of the repo it covers>
 
-## <Area number>. <Area name>
+## <Area number>. <Area name> (<Okay names>)
 
 ### 5.6 Foot, limb and chain IK
 - **System:** Inverse Kinematics - one plain line for a non-programmer (or just the name, when the system is described in another sub-area)
@@ -74,5 +74,9 @@ The script writes `docs/SYSTEMS.md` (one table per area: name, what it does, hom
 called, status, sub-areas) and warns about a sub-area with no system, a system described twice or never, a
 system with no Home or Entry, a Home, Entry or Doc path that does not exist, a name shared by two systems,
 a system name with Own/New/Improved/Classic/V2 in it, and a duplicate that names no system.
-**Naming:** one plain name per system, and "Okay" only where the code does (OkayUI, OkayScript); no
-"Own", "New", "Improved", "Classic" or "V2" (CLAUDE.md rule 19e, `docs/engine/architecture.md#naming`).
+**Naming:** one plain name per system; no "Own", "New", "Improved", "Classic" or "V2" (CLAUDE.md rule 19e,
+`docs/engine/architecture.md#naming`). **Okay family names** (OkayRender, OkayGuard, ...; the registry and the rules are
+in `docs/engine/okay_names.md`, approved 2026-11-29) sit above the plain names: each Okay name is the official name or
+the first "Also called" name of exactly **one** system (the main one, for example OkayInput on Input), and the area
+headings list the Okay names of the systems in that area in brackets: `## 8. Input (OkayInput)`. A family name never
+goes on a second system (one name, one system).

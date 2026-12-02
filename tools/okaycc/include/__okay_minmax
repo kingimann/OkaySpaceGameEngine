@@ -1,5 +1,6 @@
-// std::min and std::max ([alg.min.max]) for okay-cc's <algorithm>, also given by <string>, as a
-// program that includes only <string> finds them with g++ (Render/OkayShader.cpp). Our own header.
+// std::min and std::max ([alg.min.max]) and std::fill ([alg.fill]) for okay-cc's <algorithm>, also
+// given by <string> and <vector>, as a program that includes only those finds them with g++
+// (Render/OkayShader.cpp; tests/test_mp3_decoder.cpp's std::fill). Our own header.
 #pragma once
 #include <initializer_list>
 namespace std {
@@ -26,5 +27,19 @@ T max(initializer_list<T> l) {
     for (const T *p = l.begin(); p != l.end(); ++p)
         if (*m < *p) m = p;
     return *m;
+}
+template <typename T, typename Less>
+const T &min(const T &a, const T &b, Less less) {
+    if (less(b, a)) return b;
+    return a;
+}
+template <typename T, typename Less>
+const T &max(const T &a, const T &b, Less less) {
+    if (less(a, b)) return b;
+    return a;
+}
+template <typename It, typename V>
+void fill(It first, It last, const V &value) {
+    for (; first != last; ++first) *first = value;
 }
 }  // namespace std

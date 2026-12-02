@@ -246,22 +246,6 @@ bool VisualScriptApp::Impl::quickField(vsed::VsEditNode& n, const okay::vs::Quic
             }
             return changed;
         }
-        case QbKind::Direction:
-        case QbKind::Position: {   // three labelled number boxes; the field is still saved as one text "a,b,c"
-            std::vector<std::string> parts = okay::vs::QbVectorParts(cur);
-            if (parts.empty()) parts = {"0", "0", "0"};
-            for (int ax = 0; ax < 3; ++ax) {
-                float v = (float)std::atof(parts[(std::size_t)ax].c_str());
-                UI::TextDisabled(okay::vs::QbVectorLabel(f.kind, ax));
-                UI::SameLine(width * 0.32f);
-                UI::SetNextItemWidth(std::max(30.0f, width * 0.68f));
-                if (UI::DragFloat(("##qv" + std::to_string(ax) + id).c_str(), &v, 0.1f)) { char bf[32]; std::snprintf(bf, sizeof bf, "%g", v); parts[(std::size_t)ax] = bf; changed = true; }
-                markField("q" + id + "_" + std::to_string(ax));
-                if (UI::IsItemHovered()) UI::SetTooltip("%s: %s. Drag, or click to type a number", f.name, okay::vs::QbVectorTip(f.kind, ax).c_str());
-            }
-            if (changed) value = okay::vs::QbVectorJoin(parts[0], parts[1], parts[2]);
-            return changed;
-        }
         case QbKind::Colour: {   // a swatch that opens the colour picker
             float rgb[3];
             vsed::VsColourParts(cur, rgb);

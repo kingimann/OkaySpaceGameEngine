@@ -179,19 +179,14 @@ struct Compiler {
             case OP_Mod: case OP_Pow: case OP_BitAnd: case OP_BitOr: case OP_BitXor: case OP_Shl: case OP_Sar:
             case OP_Shr: case OP_Eq: case OP_Ne: case OP_StrictEq: case OP_StrictNe: case OP_Lt: case OP_Le:
             case OP_Gt: case OP_Ge: case OP_JumpF: case OP_JumpT: case OP_ArrPush: case OP_ArrSpread:
-            case OP_DefFieldK: case OP_CopyProps: case OP_DelElem: case OP_StoreThis: case OP_ThisBound:
+            case OP_DefFieldK: case OP_CopyProps: case OP_DelElem: case OP_RunFields: case OP_StoreThis:
             case OP_IterClose: case OP_IterStep: case OP_Throw: case OP_LtJumpF: case OP_Return:
-            case OP_Class: case OP_SetFieldInit: case OP_NewRegExp: case OP_SetProtoLit:
+            case OP_Class: case OP_IterSend: case OP_SetFieldInit: case OP_NewRegExp: case OP_SetProtoLit:
                 return op == OP_LtJumpF ? -2 : op == OP_Class ? 1 : -1;
             case OP_SetElem: case OP_DefField: case OP_DefGetter: case OP_DefSetter: case OP_DefMethod:
             case OP_SuperGet:
                 return -2;
             case OP_SuperSet: return -3;
-            case OP_RunFields: return a ? -2 : -1;   // a: [this, constructor]
-            case OP_SuperCallEx: return a < 0 ? -2 : -(a + 1);   // [function, new.target, args...] -> [result]
-            case OP_IterSend: return -2;   // [iterator, received, kind] -> [result]
-            case OP_IterCloseQuiet: return -1;
-            case OP_ResumeKind: return 1;
             case OP_Call: return -(a + 1);
             case OP_CallSpread: return -2;
             case OP_New: return -(a + 1);
@@ -515,13 +510,6 @@ struct Compiler {
                 Emit(OP_PutLoc, v->slot);
                 Emit(OP_NewCell, v->slot, 2);
             }
-            if (fi->innerRefs.count(u"%func")) {
-                Var* v = Declare(u"%func", VK_Hidden, nullptr);
-                v->initKnown = true;
-                Emit(OP_LoadFunc);
-                Emit(OP_PutLoc, v->slot);
-                Emit(OP_NewCell, v->slot, 2);
-            }
             if (fi->innerRefs.count(u"%newtarget")) {
                 Var* v = Declare(u"%newtarget", VK_Hidden, nullptr);
                 v->initKnown = true;
@@ -611,16 +599,6 @@ struct Compiler {
                     continue;
                 }
                 Emit(OP_LoadThis);
-                if (field->flags & NF_Computed) {   // the key was evaluated at class definition time
-                    EmitLoad(field->c->str, field->c);
-                    if (field->a) {
-                        Expr(field->a);
-                        if (field->a->k == NK::Func || field->a->k == NK::Class) Emit(OP_SetName);
-                    } else Emit(OP_Undef);
-                    Emit(OP_DefField);
-                    Emit(OP_Pop);
-                    continue;
-                }
                 if (field->a) Expr(field->a);
                 else Emit(OP_Undef);
                 Emit(OP_DefFieldK, AtomConst(field->str));
@@ -646,7 +624,6 @@ struct Compiler {
             if (fi->module) ModulePrologue();
             HoistFunctions(fi->body->list);
             for (Node* s : fi->body->list) Stmt(s);
-            SyncThis();
             Emit(OP_ReturnUndef);
         }
         PopScope();
@@ -720,7 +697,6 @@ struct Compiler {
                 return;
             }
         }
-        SyncThis();
         Emit(OP_Return);
     }
 
@@ -974,10 +950,6 @@ struct Compiler {
                 int it = NewSlot();
                 Emit(OP_GetIter);
                 Emit(OP_PutLoc, it);
-                // 8.6.2 / 13.15.5.5: an exception while binding an element closes the iterator (ignoring what
-                // return() does) and the original exception goes on; an exception from next() itself does not
-                int guard = Emit(OP_TryBegin, -1);
-                PushCtl(CK_Try);
                 for (Node* e : p->list) {
                     if (e->k == NK::Hole) {
                         Emit(OP_GetLoc, it);
@@ -994,21 +966,8 @@ struct Compiler {
                     Emit(OP_IterValue);
                     BindPattern(e, mode);
                 }
-                Emit(OP_TryEnd);
-                fs->ctl.pop_back();
                 Emit(OP_GetLoc, it);
                 Emit(OP_IterClose);
-                int jover = EmitJump(OP_Jump);
-                Patch(guard);
-                {
-                    const int saved = fs->depth;
-                    fs->depth = 1;   // the exception
-                    Emit(OP_GetLoc, it);
-                    Emit(OP_IterCloseQuiet);
-                    Emit(OP_Throw);
-                    fs->depth = saved;
-                }
-                Patch(jover);
                 return;
             }
             case NK::ObjectPat: {
@@ -1112,13 +1071,6 @@ struct Compiler {
             Patch(Emit(OP_ResumeCheck, -1));
             Patch(jskip);
         } else jdone = Emit(of ? OP_IterNext : OP_ForInNext, -1);
-        // 14.7.5.7 ForIn/OfBodyEvaluation: an exception in the head binding or the body closes the iterator (a
-        // throwing return() does not hide it); break, continue and return leave this handler first (EmitJumpOut)
-        int guard = -1;
-        if (of) {
-            guard = Emit(OP_TryBegin, -1);
-            PushCtl(CK_Try);
-        }
         PushScope();
         Node* head = n->a;
         if (head->k == NK::VarDecl) {
@@ -1135,20 +1087,7 @@ struct Compiler {
         } else BindPattern(head, 0);
         Stmt(n->d);
         PopScope();
-        if (of) {
-            Emit(OP_TryEnd);
-            fs->ctl.pop_back();
-        }
         Emit(OP_Jump, top);
-        if (of) {
-            Patch(guard);
-            const int saved = fs->depth;
-            fs->depth = 2;   // the value that was being bound, then the exception
-            Emit(OP_GetLoc, it);
-            Emit(OP_IterCloseQuiet);
-            Emit(OP_Throw);
-            fs->depth = saved;
-        }
         Patch(jdone);
         PopCtl(top, Here());
     }
@@ -1497,22 +1436,10 @@ struct Compiler {
             return;
         }
         if (fs->fi->derived) {
-            if (fs->fi->superInArrow) {   // an arrow may call super(): the cell is where this lives
-                Emit(OP_GetCellChk, fs->thisCell, AtomConst(u"%this"));
-                return;
-            }
             Emit(OP_LoadThisChk);
             return;
         }
         Emit(OP_LoadThis);
-    }
-    // A derived constructor whose arrows can call super() keeps this in a cell; the frame's own slot (which OP_Return
-    // reads) is brought up to date before every return.
-    void SyncThis() {
-        if (fs->fi->derived && fs->fi->superInArrow && !fs->fi->arrow && fs->thisCell >= 0) {
-            Emit(OP_GetCell, fs->thisCell);
-            Emit(OP_StoreThis);
-        }
     }
     void EmitHome() {
         if (fs->fi->arrow) EmitLoad(u"%home", nullptr);
@@ -1535,35 +1462,6 @@ struct Compiler {
     void CallExpr(Node* n) {
         Node* callee = n->a;
         bool spread = std::any_of(n->list.begin(), n->list.end(), [](Node* x) { return x->k == NK::Spread; });
-        if (callee->k == NK::Super && (fs->fi->arrow || fs->fi->superInArrow)) {
-            // 13.3.7.1 SuperCall from an arrow, or from a constructor whose arrows can do it: the function and new.target come
-            // from hidden bindings, the result is bound in the shared this cell (a second call is a ReferenceError)
-            if (fs->fi->arrow) {
-                EmitLoad(u"%func", n);
-                EmitLoad(u"%newtarget", n);
-            } else {
-                Emit(OP_LoadFunc);
-                Emit(OP_LoadNewTarget);
-            }
-            if (spread) {
-                SpreadArgs(n->list);
-                Emit(OP_SuperCallEx, -1);
-            } else {
-                for (Node* a : n->list) Expr(a);
-                Emit(OP_SuperCallEx, (int)n->list.size());
-            }
-            Res tr = Resolve(u"%this");
-            Emit(tr.kind == 0 ? OP_GetCell : OP_GetUp, tr.index);
-            Emit(OP_ThisBound);
-            Emit(OP_Dup);
-            Emit(tr.kind == 0 ? OP_PutCell : OP_PutUp, tr.index);
-            // instance fields of the constructor (not of the arrow): [this, function]
-            Emit(OP_Dup);
-            if (fs->fi->arrow) EmitLoad(u"%func", n);
-            else Emit(OP_LoadFunc);
-            Emit(OP_RunFields, 1);
-            return;
-        }
         if (callee->k == NK::Super) {
             if (spread) {
                 SpreadArgs(n->list);
@@ -1685,36 +1583,6 @@ struct Compiler {
         }
     }
 
-    // super.x / super[k] as the target of ++, -- and compound assignment (13.15.2, 13.4): the this value and the key are
-    // evaluated once into slots; the read is OP_SuperGet and the write OP_SuperSet, both with this as the receiver.
-    struct SuperTarget { int thisSlot, keySlot; };
-    SuperTarget SuperTargetBegin(Node* t) {
-        SuperTarget s{NewSlot(), NewSlot()};
-        EmitThis();
-        Emit(OP_PutLoc, s.thisSlot);
-        if (t->k == NK::Member) EmitStr(t->str);
-        else {
-            Expr(t->b);
-            Emit(OP_ToKey);
-        }
-        Emit(OP_PutLoc, s.keySlot);
-        return s;
-    }
-    void SuperTargetPrefix(const SuperTarget& s) {   // [this home key]
-        Emit(OP_GetLoc, s.thisSlot);
-        EmitHome();
-        Emit(OP_GetLoc, s.keySlot);
-    }
-    void SuperTargetGet(const SuperTarget& s) {   // -> [value]
-        SuperTargetPrefix(s);
-        Emit(OP_SuperGet);
-    }
-    void SuperTargetSet(const SuperTarget& s, int valueSlot) {   // -> [value]
-        SuperTargetPrefix(s);
-        Emit(OP_GetLoc, valueSlot);
-        Emit(OP_SuperSet);
-    }
-
     void UpdateExpr(Node* n) {
         bool prefix = (n->flags & NF_Prefix) != 0;
         int incOp = n->op == P_Inc ? OP_Inc : OP_Dec;
@@ -1740,25 +1608,8 @@ struct Compiler {
             if (!prefix) Emit(OP_Pop);
             return;
         }
-        if ((t->k == NK::Member || t->k == NK::Index) && t->a->k == NK::Super) {
-            SuperTarget st = SuperTargetBegin(t);
-            int oldSlot = prefix ? -1 : NewSlot(), newSlot = NewSlot();
-            SuperTargetGet(st);
-            Emit(OP_ToNum);
-            if (!prefix) {
-                Emit(OP_Dup);
-                Emit(OP_PutLoc, oldSlot);
-            }
-            Emit(incOp);
-            Emit(OP_PutLoc, newSlot);
-            SuperTargetSet(st, newSlot);
-            if (!prefix) {
-                Emit(OP_Pop);
-                Emit(OP_GetLoc, oldSlot);
-            }
-            return;
-        }
         if (t->k == NK::Member) {
+            if (t->a->k == NK::Super) Fail(t, "++ on super properties is not supported");
             Expr(t->a);
             Emit(OP_Dup);
             Emit(OP_GetProp, AtomConst(t->str));
@@ -1770,6 +1621,7 @@ struct Compiler {
             return;
         }
         if (t->k == NK::Index) {
+            if (t->a->k == NK::Super) Fail(t, "++ on super properties is not supported");
             Expr(t->a);
             Expr(t->b);
             Emit(OP_ToKey);
@@ -1872,22 +1724,7 @@ struct Compiler {
             return;
         }
         const bool priv = t->k == NK::Member && (t->flags & NF_Private);
-        if (t->a->k == NK::Super) {
-            SuperTarget st = SuperTargetBegin(t);
-            int valueSlot = NewSlot();
-            SuperTargetGet(st);
-            int j = -1;
-            if (logical) {
-                j = EmitJump(jop);   // keeps the old value when it short-circuits; falls through with it popped
-                fs->depth += 1;
-            }
-            Expr(n->b);
-            if (!logical) Emit(CompoundOp(n->op));
-            Emit(OP_PutLoc, valueSlot);
-            SuperTargetSet(st, valueSlot);
-            if (logical) Patch(j);
-            return;
-        }
+        if (t->a->k == NK::Super) Fail(t, "compound assignment to super properties is not supported");
         if (priv) {   // the Index sequence with the private name as the key: [o k v]
             Expr(t->a);
             EmitLoad(t->str, t);
@@ -2049,7 +1886,7 @@ struct Compiler {
         struct Leave { int& d; ~Leave() { --d; } } leave{classDepth};
         ClassInfo* ci = n->ci;
         bool named = !n->str.empty();
-        const bool scoped = named || !ci->privNames.empty() || !ci->privHidden.empty();
+        const bool scoped = named || !ci->privNames.empty();
         if (scoped) PushScope();
         auto declareEmpty = [&](const std::u16string& name) {
             Var* v = Declare(name, VK_Const, n);
@@ -2072,12 +1909,6 @@ struct Compiler {
         Emit(OP_Class, (int)fs->p->protos.size() - 1, ci->heritage ? 1 : 0);   // [heritage] -> [ctor proto]
         for (Node* m : n->list) {
             line = m->line;
-            if (m->op == 3) {   // a computed field name: evaluated here, in order with the other keys (15.7.10)
-                PushKey(m);
-                EmitStore(m->str, false, m, true);
-                MarkInit(m->str);
-                continue;
-            }
             bool isStatic = (m->flags & NF_Static) != 0;
             if (isStatic) { Emit(OP_Dup2); Emit(OP_Pop); }
             else Emit(OP_Dup);
@@ -2134,41 +1965,32 @@ struct Compiler {
 
     void YieldExpr(Node* n) {
         if (n->flags & NF_Delegate) {
-            // 15.5.5 yield*: `kind` is how the last yield was resumed (0 next, 1 throw, 2 return) and `recv` the value
-            // it carried; OP_IterSend calls the inner iterator's next, throw or return accordingly
-            int it = NewSlot(), recv = NewSlot(), kind = NewSlot();
+            int it = NewSlot(), recv = NewSlot();
             Expr(n->a);
             Emit(OP_GetIter);
             Emit(OP_PutLoc, it);
             Emit(OP_Undef);
             Emit(OP_PutLoc, recv);
-            Emit(OP_Int, 0);
-            Emit(OP_PutLoc, kind);
             int top = Here();
             Emit(OP_GetLoc, it);
             Emit(OP_GetLoc, recv);
-            Emit(OP_GetLoc, kind);
             Emit(OP_IterSend);   // [result object]
             Emit(OP_Dup);
             Emit(OP_GetProp, AtomConst("done"));
             int jdone = EmitJump(OP_JumpT);
             Emit(OP_GetProp, AtomConst("value"));
             Emit(OP_Yield);
-            Emit(OP_ResumeKind);
-            Emit(OP_PutLoc, kind);
+            int jnext = Emit(OP_ResumeCheck, -1);
+            // return(v) on the outer generator: close the inner one, then return
+            Emit(OP_GetLoc, it);
+            Emit(OP_IterClose);
+            EmitReturn();
+            Patch(jnext);
             Emit(OP_PutLoc, recv);
             Emit(OP_Jump, top);
             Patch(jdone);
             fs->depth = fs->depth < 1 ? 1 : fs->depth;
             Emit(OP_GetProp, AtomConst("value"));
-            // a done result of return() ends the outer generator with that value; of next() or throw() it is the value of yield*
-            Emit(OP_GetLoc, kind);
-            Emit(OP_Int, 2);
-            Emit(OP_StrictEq);
-            int jnormal = EmitJump(OP_JumpF);
-            EmitReturn();
-            Patch(jnormal);
-            fs->depth += 1;
             return;
         }
         if (n->a) Expr(n->a);

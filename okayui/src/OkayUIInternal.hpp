@@ -63,9 +63,18 @@ extern int g_novSpans;
 // texture. A span records the index where a state begins; EndFrame draws each range
 // with the matching clip rect + texture. The overlay batch is never clipped.
 struct DrawSpan { int startIdx; bool on; PxRect rect; Tex tex; };
-constexpr int kMaxSpans = 1024;   // 128 before window z-order, then 256: reordering adds a span per window segment (the editor's frame went past 256 and was left unordered)
+constexpr int kMaxSpans = 8192;   // 128 before window z-order, then 256, then 1024: reordering adds a span per window segment, and every run of text
+                                  // drawn from a font's own texture adds two (round 10: a browser page and the launcher look's sharp text went past 1024)
+// What the frame's drawing and the window reordering may use; the rest is kept for merging the overlay (popups, tooltips) on top.
+constexpr int kMainSpans = kMaxSpans - kMaxOvSpans - 2;
 extern DrawSpan g_spans[kMaxSpans];
 extern int g_nspans;
+// The first index drawn after the span table ran out with a different clip or texture than the last span's (-1: none this frame).
+// Everything from there on would be drawn with the wrong texture (garbled glyphs, round 10) or clip, so finalizeFrame drops it and
+// counts it in DrawData::dropped instead.
+extern int g_spanLostAt;
+inline void noteSpanLost(int at) { if (g_spanLostAt < 0 || at < g_spanLostAt) g_spanLostAt = at; }
+inline void spanLostRewind(int ni) { if (g_spanLostAt >= ni) g_spanLostAt = -1; }   // indices from `ni` on were taken back
 extern PxRect g_clipStack[16];
 extern int g_clipTop;
 // Current draw state; a span is emitted whenever clip or texture changes.
@@ -73,8 +82,8 @@ extern bool g_curClipOn;
 extern PxRect g_curClipRect;
 extern Tex g_curTex;
 // Record a span at the current index position (coalescing if no geometry was added
-// since the previous span).
-void pushSpan();
+// since the previous span). `cap`: how many spans the table may hold for this call (the overlay merge may use the reserve).
+void pushSpan(int cap = kMainSpans);
 // Switch the bound texture for subsequent geometry (nullptr = untextured/flat color).
 void setTexture(Tex t);
 extern Input g_in;
@@ -285,6 +294,9 @@ void line(float x0, float y0, float x1, float y1, float th, const unsigned char 
 // A convex polygon filled with a one-pixel anti-aliasing ramp on its edge (either winding), and a polyline stroked the same way
 // (no repeated points). See the note above `line` in OkayUI.cpp.
 void fillConvexAA(const Vec2* p, int n, const unsigned char c[4]);
+// Any simple polygon cut into the triangles `tris` (ntri x 3 corner numbers; null = a fan from corner 0), with the ramp on its outline
+// only (no seams between its triangles).
+void fillPolyAA(const Vec2* p, int n, const int* tris, int ntri, const unsigned char c[4]);
 void strokePathAA(const Vec2* p, int m, bool closed, float th, const unsigned char c[4]);
 // A single filled triangle.
 void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsigned char c[4]);
@@ -293,7 +305,9 @@ void tri(float ax, float ay, float bx, float by, float cx, float cy, const unsig
 const float* unitCircle(int n);
 // A filled circle as a triangle fan of `segments` wedges that share the centre and rim vertices (the same triangles as one
 // tri() per wedge, with a third of the vertices).
-void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments = 24);
+// `smooth`: more wedges when the count is too coarse for the radius (OkayUI's own circles); a draw-list caller's own count is kept.
+void fillCircle(float cx, float cy, float radius, const unsigned char c[4], int segments = 24, bool smooth = true);
+int smoothSegments(float radius, int segments);   // at least `segments`, enough that the rim sags at most 0.2 px, at most 128
 // A filled rounded rectangle (falls back to a plain quad when rad <= 0). Decomposed
 // into three bars + four quarter-circle corners so translucent fills never overlap.
 void rrect(float x, float y, float w, float h, float rad, const unsigned char c[4]);
@@ -338,7 +352,7 @@ extern int g_editId;
 extern bool g_inMenuBar;
 extern int g_popupSubOpen;
 extern float g_barX, g_barY, g_barH;
-void menuBarReset();
+void menuBarReset(bool newFrame = true);   // newFrame false: a context reset (nothing from before is kept)
 void regionReset();   // OkayUI_Windows.cpp: regions left open are forgotten (BeginFrame, ResetState)   // a BeginMenuBar left without EndMenuBar is forgotten (BeginFrame, ResetState)
 extern int g_menuDepth;
 extern bool g_framedWidgets;
@@ -394,7 +408,8 @@ void focusRing(float x, float y, float w, float h, float rad);
 // to each other is one Tab stop (a list is reached with Tab, walked with the arrows); in an open popup with nothing focused, Down and Up
 // go to its first and last row.
 enum class NavKind : unsigned char { Control, Text, Value, Row, Tree };
-struct NavEntry { int id = 0, win = 0; float wx = 0, wy = 0, ww = 0, wh = 0; bool text = false; NavKind kind = NavKind::Control; bool popup = false; };
+struct NavEntry { int id = 0, win = 0; float wx = 0, wy = 0, ww = 0, wh = 0; bool text = false; NavKind kind = NavKind::Control; bool popup = false;
+                  float x = 0, y = 0, w = 0, h = 0; };   // x..h: the control's own box (gamepad navigation picks by position)
 struct NavState {
     static constexpr int kMax = 512;
     int id = 0, activate = 0, selectAll = 0;
@@ -406,6 +421,10 @@ struct NavState {
     int nPrev = 0, nNow = 0;
     NavEntry prev[kMax], now[kMax];
     bool childOff[8] = {};   // per open child region (g_childStack): begun with Window_NoNav / Window_NoNavInputs
+    // Gamepad navigation (okay/UI/OkayUIGamepadNav.hpp): on/off, the presses submitted for the next frame, and this frame's.
+    bool padOn = false;
+    bool padPend[8] = {}, padNow[8] = {};   // up, down, left, right, accept, back, prevTab, nextTab
+    int tabStep = 0;                        // this frame's prevTab / nextTab, until a tab bar uses it
 };
 extern NavState g_nav;
 bool navItem(int id, float x, float y, float w, float h, float rad, bool text = false);
@@ -503,7 +522,8 @@ struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* w
                   int clipBase = 0;      // (clipBase: g_clipBase before the popup began) the sub-menu lists opened from its rows this frame (a press there is inside)
                   bool menu = false, wasOverlay = false;   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it
                   int childTop = 0;      // g_childTop when it began: a child region begun inside it is deeper
-                  bool capped = false; };   // a modal as wide as the display allows: a text line too long for it wraps
+                  bool capped = false;   // a modal as wide as the display allows: a text line too long for it wraps
+                  bool natural = false; int tblId = 0; };   // a list that fits its rows (not a modal): a Selectable right in it (not in a table begun in it; tblId: the table it was opened in) measures its label, not the whole row
 constexpr int kPopupStackMax = 8;   // popups and open menu lists, nested
 extern PopupCtx g_popupStack[kPopupStackMax];
 extern int g_popupTop;
@@ -618,6 +638,7 @@ extern CurWin g_curWin;
 struct WinEnd { bool open = false, laid = false, scrolls = false, showBar = false, autoSize = false, hidden = false;
                 int slot = -1, id = 0; float x = 0, y = 0, w = 0, h = 0, titleH = 0, pad = 0, ox = 0, oy = 0;
                 float menuBarH = 0;
+                float safeV = 0;   // the safe-area insets the content keeps clear of, top plus bottom (the scroll view is that much shorter)
                 int region = 0; };   // region: a bare window begun inside an open window (a region of it, see BeginRegion in OkayUI_Windows.cpp); menuBarH, Window_MenuBar: the row kept under the title bar, where BeginMenuBar draws wherever the window calls it
 extern WinEnd g_we;
 constexpr int kWinFlagStyle = 1 << 30;   // set by Begin(title, p_open, flags): the window is an ImGui-style one
@@ -639,7 +660,8 @@ struct TabOrder { int bar = 0; int n = 0; int ids[32] = {}; float w[32] = {}; un
                   float shown[32] = {}; unsigned long long shownFrame[32] = {}; float grab = 0; };
 // heldX / heldW: the dragged tab of a reorderable bar, once drawn this frame (the tabs drawn after it leave its place uncovered).
 struct TabBarCtx { bool active = false; int id = 0; float x = 0, y = 0, w = 0, h = 0, cx = 0, tr = 0; int* sel = nullptr; bool seenSel = false; int firstId = 0;
-                   int flags = 0; TabOrder* ord = nullptr; int seen[32] = {}; int nSeen = 0; bool fresh = false; bool held = false; float heldX = 0, heldW = 0; };
+                   int flags = 0; TabOrder* ord = nullptr; int seen[32] = {}; int nSeen = 0; bool fresh = false; bool held = false; float heldX = 0, heldW = 0;
+                   int padStep = 0; };   // padStep: a controller's LB / RB taken by this bar (EndTabBar picks the tab before / after)
 // Tabs moved along their strip (the dock's strips and reorderable tab bars share these): a tab whose slot moved eases from where it was
 // drawn last frame to the slot, about 90% of the way in 0.13 s, and is at the slot once within half a pixel; a held tab follows the
 // pointer where it was grabbed, kept inside its strip.
@@ -671,10 +693,12 @@ extern bool g_mPressed;
 extern float g_pressX, g_pressY;
 extern Tex const kAtlasTex;
 extern int g_nfb;
-constexpr int kMaxFallbackFonts = 32;   // fonts (and the sized faces of fonts drawn sharp) a frame can draw text with
+constexpr int kMaxFallbackFonts = 1024;   // fonts and sized faces text has been drawn with in this run (a face is one font at one drawn size: okay::TtfFont::ForDeviceSize keeps about 130 per font; round 10: 32 filled up after a few zoom steps or web pages and new sizes drew no text)
 extern okay::TtfFont* g_fbFonts[kMaxFallbackFonts];
 void fontRunsRewind(bool overlay, int nv);   // the vertex batch was taken back to `nv` (main or overlay layer)
 void fontRunsReset();
+int fontRunsCount();   // the text runs noted this frame (OkayUI_Capture.cpp copies those it cuts out)
+void fontRunAt(int i, const okay::TtfFont*& face, int& v0, int& v1, float& aw, float& ah, bool& overlay);
 extern unsigned g_frame;
 extern ColorSave g_colStack[64];
 extern int g_colTop;
@@ -683,5 +707,25 @@ void wrapLines(const char* text, float maxW, const unsigned char* col, float max
 void captureFrameEnd();
 void tickMark(float x, float y, float sz, const unsigned char c[4]);
 void framedTick(float x, float y, float sz, const unsigned char c[4]);
+// ---- Phones and tablets (OkayUI_Touch.cpp) ----
+extern int g_focus;
+extern ImeRect g_ime;
+/// BeginFrame: the frame's input with the pointer driven by the fingers (Input::touches). Returns `raw` itself when touch plays no part
+/// (a desktop: the host's input untouched), else `out` filled from it.
+const Input& touchFrameStart(const Input& raw, Input& out);
+/// End of the frame: the on-screen keyboard's show / hide callback, and the end of a pending scroll-above-the-keyboard.
+void touchFrameEnd();
+void touchReset();
+/// A scrolling region (a child, a window that scrolls) at (x, y, w, h) with the id `id`: returns its scroll offset after the finger or
+/// the fling moved it this frame (clamped to 0 .. maxScroll), and notes it as the region under a new press.
+float touchScroll(int id, float x, float y, float w, float h, float scroll, float maxScroll);
+/// The same region after its content was laid out: scrolls it so the caret of the text field with the keyboard is above the keyboard.
+void touchReveal(float x, float y, float w, float h, float* scroll, float maxScroll);
+/// hit() for a button-like widget: while a finger is the pointer, a widget smaller than TouchSettings::minTargetSize takes it this close.
+bool hitTouch(float x, float y, float w, float h);
+/// How far a window's content area (x, y, w, h) reaches into the safe-area insets on each side (0 where it does not).
+void safeContentInsets(float x, float y, float w, float h, float& l, float& t, float& r, float& b);
+/// Screen pixels per point (SetDisplayScale): TrueType text is baked at its size times this.
+float displayScale();
 } // namespace ui_core
 } // namespace OkayUI

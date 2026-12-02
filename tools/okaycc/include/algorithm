@@ -26,10 +26,6 @@ long count_if(It first, It last, Pred pred) {
         if (pred(*first)) ++n;
     return n;
 }
-template <typename It, typename V>
-void fill(It first, It last, const V &value) {
-    for (; first != last; ++first) *first = value;
-}
 template <typename It>
 void reverse(It first, It last) {
     while (first != last) {
@@ -179,6 +175,23 @@ It max_element(It first, It last) {
     if (first == last) return last;
     for (++first; first != last; ++first)
         if (*best < *first) best = first;
+    return best;
+}
+// [alg.min.max] with a comparison: the first smallest and the first largest element by comp.
+template <typename It, typename Cmp>
+It min_element(It first, It last, Cmp comp) {
+    It best = first;
+    if (first == last) return last;
+    for (++first; first != last; ++first)
+        if (comp(*first, *best)) best = first;
+    return best;
+}
+template <typename It, typename Cmp>
+It max_element(It first, It last, Cmp comp) {
+    It best = first;
+    if (first == last) return last;
+    for (++first; first != last; ++first)
+        if (comp(*best, *first)) best = first;
     return best;
 }
 // [lower.bound], [upper.bound]: binary search in a sorted range.
@@ -377,5 +390,306 @@ Out set_intersection(In first, In last, In2 first2, In2 last2, Out out) {
         }
     }
     return out;
+}
+// Round 42 ([alg.nonmodifying], [alg.modifying.operations], [alg.sorting], [alg.set.operations],
+// [alg.permutation.generators]), each written from the standard's description of its effects.
+template <typename It, typename F>
+F for_each(It first, It last, F f) {
+    for (; first != last; ++first) f(*first);
+    return f;
+}
+template <typename It, typename Pred>
+It find_if_not(It first, It last, Pred pred) {
+    for (; first != last; ++first)
+        if (!pred(*first)) return first;
+    return last;
+}
+template <typename It, typename It2>
+It find_first_of(It first, It last, It2 sfirst, It2 slast) {
+    for (; first != last; ++first)
+        for (It2 s = sfirst; s != slast; ++s)
+            if (*first == *s) return first;
+    return last;
+}
+template <typename It, typename It2>
+It search(It first, It last, It2 sfirst, It2 slast) {
+    for (;; ++first) {
+        It a = first;
+        It2 b = sfirst;
+        for (;; ++a, ++b) {
+            if (b == slast) return first;
+            if (a == last) return last;
+            if (!(*a == *b)) break;
+        }
+    }
+}
+template <typename In, typename Out, typename Pred>
+Out copy_if(In first, In last, Out out, Pred pred) {
+    for (; first != last; ++first)
+        if (pred(*first)) {
+            *out = *first;
+            ++out;
+        }
+    return out;
+}
+template <typename In, typename N, typename Out>
+Out copy_n(In first, N n, Out out) {
+    for (; n > 0; --n, ++first, ++out) *out = *first;
+    return out;
+}
+template <typename It, typename Out>
+Out copy_backward(It first, It last, Out dlast) {
+    while (first != last) *--dlast = *--last;
+    return dlast;
+}
+template <typename In, typename Out>
+Out move(In first, In last, Out out) {
+    for (; first != last; ++first, ++out) *out = std::move(*first);
+    return out;
+}
+template <typename It, typename Out>
+Out move_backward(It first, It last, Out dlast) {
+    while (first != last) *--dlast = std::move(*--last);
+    return dlast;
+}
+template <typename It, typename N, typename V>
+It fill_n(It first, N n, const V &value) {
+    for (; n > 0; --n, ++first) *first = value;
+    return first;
+}
+template <typename It, typename G>
+void generate(It first, It last, G g) {
+    for (; first != last; ++first) *first = g();
+}
+template <typename It, typename N, typename G>
+It generate_n(It first, N n, G g) {
+    for (; n > 0; --n, ++first) *first = g();
+    return first;
+}
+template <typename It, typename Pred, typename V>
+void replace_if(It first, It last, Pred pred, const V &to) {
+    for (; first != last; ++first)
+        if (pred(*first)) *first = to;
+}
+template <typename In, typename Out, typename V>
+Out remove_copy(In first, In last, Out out, const V &value) {
+    for (; first != last; ++first)
+        if (!(*first == value)) {
+            *out = *first;
+            ++out;
+        }
+    return out;
+}
+template <typename In, typename Out>
+Out reverse_copy(In first, In last, Out out) {
+    while (first != last) {
+        --last;
+        *out = *last;
+        ++out;
+    }
+    return out;
+}
+template <typename It, typename It2>
+It2 swap_ranges(It first, It last, It2 first2) {
+    for (; first != last; ++first, ++first2) swap(*first, *first2);
+    return first2;
+}
+template <typename It, typename Pred>
+bool is_partitioned(It first, It last, Pred pred) {
+    for (; first != last && pred(*first); ++first) {
+    }
+    for (; first != last; ++first)
+        if (pred(*first)) return false;
+    return true;
+}
+template <typename It, typename Pred>
+It partition(It first, It last, Pred pred) {
+    It out = first;
+    for (; first != last; ++first)
+        if (pred(*first)) {
+            if (out != first) swap(*out, *first);
+            ++out;
+        }
+    return out;
+}
+template <typename It, typename Pred>
+It partition_point(It first, It last, Pred pred) {
+    for (; first != last; ++first)
+        if (!pred(*first)) return first;
+    return last;
+}
+template <typename It>
+bool is_sorted(It first, It last) {
+    if (first == last) return true;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (*next < *first) return false;
+    return true;
+}
+template <typename It, typename Less>
+bool is_sorted(It first, It last, Less less) {
+    if (first == last) return true;
+    It next = first;
+    for (++next; next != last; ++first, ++next)
+        if (less(*next, *first)) return false;
+    return true;
+}
+template <typename It, typename V>
+pair<It, It> equal_range(It first, It last, const V &value) {
+    return pair<It, It>(lower_bound(first, last, value), upper_bound(first, last, value));
+}
+template <typename It, typename V, typename Less>
+pair<It, It> equal_range(It first, It last, const V &value, Less less) {
+    return pair<It, It>(lower_bound(first, last, value, less), upper_bound(first, last, value, less));
+}
+template <typename It>
+pair<It, It> minmax_element(It first, It last) {
+    // the first smallest and the last largest ([alg.min.max] p27)
+    It lo = first, hi = first;
+    for (; first != last; ++first) {
+        if (*first < *lo) lo = first;
+        if (!(*first < *hi)) hi = first;
+    }
+    return pair<It, It>(lo, hi);
+}
+template <typename In, typename In2, typename Out>
+Out merge(In first, In last, In2 first2, In2 last2, Out out) {
+    // stable: of equal elements, the first range's come first ([alg.merge] p5)
+    while (first != last && first2 != last2) {
+        if (*first2 < *first) {
+            *out = *first2;
+            ++first2;
+        } else {
+            *out = *first;
+            ++first;
+        }
+        ++out;
+    }
+    for (; first != last; ++first, ++out) *out = *first;
+    for (; first2 != last2; ++first2, ++out) *out = *first2;
+    return out;
+}
+template <typename In, typename In2, typename Out, typename Less>
+Out merge(In first, In last, In2 first2, In2 last2, Out out, Less less) {
+    while (first != last && first2 != last2) {
+        if (less(*first2, *first)) {
+            *out = *first2;
+            ++first2;
+        } else {
+            *out = *first;
+            ++first;
+        }
+        ++out;
+    }
+    for (; first != last; ++first, ++out) *out = *first;
+    for (; first2 != last2; ++first2, ++out) *out = *first2;
+    return out;
+}
+template <typename In, typename In2>
+bool includes(In first, In last, In2 first2, In2 last2) {
+    for (; first2 != last2; ++first) {
+        if (first == last || *first2 < *first) return false;
+        if (!(*first < *first2)) ++first2;
+    }
+    return true;
+}
+template <typename In, typename In2, typename Out>
+Out set_difference(In first, In last, In2 first2, In2 last2, Out out) {
+    while (first != last) {
+        if (first2 == last2 || *first < *first2) {
+            *out = *first;
+            ++out;
+            ++first;
+        } else {
+            if (!(*first2 < *first)) ++first;
+            ++first2;
+        }
+    }
+    return out;
+}
+template <typename In, typename In2, typename Out>
+Out set_symmetric_difference(In first, In last, In2 first2, In2 last2, Out out) {
+    while (first != last || first2 != last2) {
+        if (first2 == last2 || (first != last && *first < *first2)) {
+            *out = *first;
+            ++out;
+            ++first;
+        } else if (first == last || *first2 < *first) {
+            *out = *first2;
+            ++out;
+            ++first2;
+        } else {
+            ++first;
+            ++first2;
+        }
+    }
+    return out;
+}
+template <typename In, typename In2>
+bool lexicographical_compare(In first, In last, In2 first2, In2 last2) {
+    for (; first != last && first2 != last2; ++first, ++first2) {
+        if (*first < *first2) return true;
+        if (*first2 < *first) return false;
+    }
+    return first == last && first2 != last2;
+}
+template <typename In, typename In2, typename Less>
+bool lexicographical_compare(In first, In last, In2 first2, In2 last2, Less less) {
+    for (; first != last && first2 != last2; ++first, ++first2) {
+        if (less(*first, *first2)) return true;
+        if (less(*first2, *first)) return false;
+    }
+    return first == last && first2 != last2;
+}
+// The next arrangement in lexicographical order ([alg.permutation.generators] p2): from the right,
+// the first element smaller than the one after it is swapped with the rightmost element larger than
+// it, and the part after it is reversed; false (and the first arrangement) after the last one.
+template <typename It>
+bool next_permutation(It first, It last) {
+    if (first == last) return false;
+    It i = last;
+    --i;
+    if (i == first) return false;
+    for (;;) {
+        It after = i;
+        --i;
+        if (*i < *after) {
+            It j = last;
+            do {
+                --j;
+            } while (!(*i < *j));
+            swap(*i, *j);
+            reverse(after, last);
+            return true;
+        }
+        if (i == first) {
+            reverse(first, last);
+            return false;
+        }
+    }
+}
+template <typename It>
+bool prev_permutation(It first, It last) {
+    if (first == last) return false;
+    It i = last;
+    --i;
+    if (i == first) return false;
+    for (;;) {
+        It after = i;
+        --i;
+        if (*after < *i) {
+            It j = last;
+            do {
+                --j;
+            } while (!(*j < *i));
+            swap(*i, *j);
+            reverse(after, last);
+            return true;
+        }
+        if (i == first) {
+            reverse(first, last);
+            return false;
+        }
+    }
 }
 }  // namespace std

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <__okay_minmax>
 #include <__string_view>
 #include <__reverse_iterator>
@@ -59,7 +60,31 @@ public:
         release(grow(0));
         for (; first != last; ++first) push_back((char)*first);
     }
+    // the characters of a braced list ([string.cons] p19): std::string{'a', 'b', 0}
+    string(initializer_list<char> il) : p_(nullptr), n_(0), cap_(0) {
+        assignChars(il.begin(), (unsigned long)il.size());
+    }
+    // A move takes o's buffer and leaves o empty ([string.cons] p2: o is left valid with an unspecified value; empty, as
+    // libstdc++ leaves it, so a program that prints a moved-from string prints the same; Round 43).
+    string(string &&o) : p_(o.p_), n_(o.n_), cap_(o.cap_) {
+        o.p_ = nullptr;
+        o.n_ = 0;
+        o.cap_ = 0;
+        o.release(o.grow(0));
+    }
     ~string() { delete[] p_; }
+    string &operator=(string &&o) {
+        if (this == &o) return *this;
+        delete[] p_;
+        p_ = o.p_;
+        n_ = o.n_;
+        cap_ = o.cap_;
+        o.p_ = nullptr;
+        o.n_ = 0;
+        o.cap_ = 0;
+        o.release(o.grow(0));
+        return *this;
+    }
     string &operator=(const string &o) {
         if (this == &o) return *this;
         n_ = 0;
@@ -250,11 +275,19 @@ public:
         part.append(n, c);
         return insert(pos, part.p_, n);
     }
-    // [string.insert] insert(p, c): c before the character at p; returns where it is. (Our iterator
-    // is a pointer, so insert(p, n, c) is left out: insert(0, n, c) would be ambiguous.)
+    // [string.insert] insert(p, c): c before the character at p; returns where it is.
     char *insert(const char *p, char c) {
         unsigned long pos = (unsigned long)(p - p_);
         insert(pos, 1ul, c);
+        return p_ + pos;
+    }
+    // insert(p, n, c): n copies of c before p. Our iterator is a pointer, so this is a template on
+    // the pointer: a 0 for the position (insert(0, n, c)) deduces nothing here and takes the
+    // position form above.
+    template <typename P>
+    char *insert(P *p, unsigned long n, char c) {
+        unsigned long pos = (unsigned long)((const char *)p - p_);
+        insert(pos, n, c);
         return p_ + pos;
     }
     // [string.replace]: the n1 characters at pos (fewer at the end) become the given ones (s may

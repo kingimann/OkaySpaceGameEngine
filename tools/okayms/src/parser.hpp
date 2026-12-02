@@ -23,6 +23,23 @@ struct Parser {
     std::string current_ns;
     // The namespaces named by `using namespace`, in the order written.
     std::vector<std::string> using_namespaces{};
+    // Round 47: the lines of the preprocessed text where each of the first using_namespaces is in effect: from the
+    // directive to the '}' that closes the block or namespace it is written in ([namespace.udir] 2: to the end of its
+    // scope; INT32_MAX at file scope). Only pick_with_using reads them; the other lookups take every directive of the file.
+    std::vector<std::pair<int, int>> using_lines{};
+    std::pair<int, int> directive_lines(size_t i) const {
+        int depth = 0;
+        for (size_t k = i; k < tokens.size(); ++k) {
+            if (tokens[k].kind == TLBrace) ++depth;
+            else if (tokens[k].kind == TRBrace && depth-- == 0) return {tokens[i].line, tokens[k].line};
+        }
+        return {tokens[i].line, INT32_MAX};
+    }
+    bool using_in_effect(size_t u) const {
+        if (u >= using_lines.size() || at >= tokens.size()) return true;
+        const int line = tokens[at].line;
+        return line <= 0 || (line >= using_lines[u].first && line <= using_lines[u].second);
+    }
     std::string ns_mangled{};
     std::vector<std::string> ns_parts{};
     std::vector<size_t> ns_open{};  // how many names each open brace pushed (0 for an unnamed namespace)
@@ -408,7 +425,18 @@ struct Parser {
                 continue;
             }
             if (n.kind == TIdent && (n.text == "new" || n.text == "delete")) {
-                out.push_back(t);
+                // `operator new`, `operator delete[]` (Round 42): one name, as the other operators are, so a program can
+                // declare and define the global allocation functions ([replacement.functions], [new.delete]). Before,
+                // the two words stayed apart and such a definition stopped with "expected ';'".
+                Token op = t;
+                op.text = "operator " + n.text;
+                size_t used_words = 1;
+                if (i + 3 < tokens.size() && tokens[i + 2].kind == TLBrack && tokens[i + 3].kind == TRBrack) {
+                    op.text += "[]";
+                    used_words = 3;
+                }
+                out.push_back(op);
+                i += used_words;
                 continue;
             }
             // A conversion function: the type runs up to the '('.
@@ -602,14 +630,17 @@ struct Parser {
                         }
                 continue;
             }
-            // new (std::nothrow) T ([new.delete.single]): here `new` calls malloc and never throws, so the tag is dropped
-            // and it is a plain new. Own simplification: the constructor still runs when malloc returns null.
+            // new (std::nothrow) T ([new.delete.single], [expr.new] 20): the tag is dropped and the `new` token is marked
+            // (ity 7); parse_new then calls the non-throwing `operator new(size_t, const nothrow_t&)` (the class's own, or
+            // the global one) and runs no constructor when it returns null (Round 43; before, it was a plain new that
+            // called the throwing function and constructed at whatever came back).
             if (t.kind == TIdent && t.text == "new" && i + 3 < tokens.size() && tokens[i + 1].kind == TLParen) {
                 size_t k = i + 2;
                 if (k + 1 < tokens.size() && tokens[k].kind == TIdent && tokens[k].text == "std" && tokens[k + 1].kind == TColonColon)
                     k += 2;
                 if (k + 1 < tokens.size() && tokens[k].kind == TIdent && tokens[k].text == "nothrow" && tokens[k + 1].kind == TRParen) {
                     out.push_back(t);
+                    out.back().ity = 7;
                     i = k + 1;
                     continue;
                 }
@@ -693,7 +724,11 @@ struct Parser {
                         if (tokens[j].kind == TIdent) ns += tokens[j].text;
                         else if (tokens[j].kind == TColonColon) ns += "::";
                     }
-                    if (!ns.empty()) using_namespaces.push_back(ns);
+                    if (!ns.empty()) {
+                        using_lines.resize(using_namespaces.size(), {0, INT32_MAX});
+                        using_namespaces.push_back(ns);
+                        using_lines.push_back(directive_lines(i));
+                    }
                     i = j;
                     continue;
                 }
@@ -973,8 +1008,14 @@ struct Parser {
             if (tokens[i].kind == TIdent && aliases.count(tokens[i].text) > 0 && i + 1 < tokens.size() &&
                 tokens[i + 1].kind == TColonColon && !(i > 0 && (tokens[i - 1].kind == TColonColon ||
                                                                  tokens[i - 1].kind == TDot || tokens[i - 1].kind == TArrow))) {
+                bool first = true;
                 for (Token t : aliases[tokens[i].text]) {
                     t.line = tokens[i].line;
+                    // `inline fs::path f()`: the mark of the word inline stays on the name that replaces the alias, so the
+                    // function is still inline (Round 42; before, AccountService.hpp's DefaultConfigDir was an external
+                    // symbol in every file, "duplicate symbol ?DefaultConfigDir@account@okay@@...").
+                    if (first) t.inl = tokens[i].inl;
+                    first = false;
                     out.push_back(t);
                 }
                 ++i;  // the alias's own `::` is in the replacement
@@ -1180,7 +1221,14 @@ struct Parser {
         std::string name;
         int sid = -1;
         int count = 0;  // above 0: an array of that many objects
-        int kind = 0;   // 0 object, 1 try frame (popped), 2 handler (ended)
+        // 0 object, 1 try frame (popped), 2 handler (ended), 3 the record of a statement's by-value argument or temporary,
+        // ended with __okay_eh_end_arg (Round 46: a range for's begin(C) and end(C) argument copies, see parse_range_for)
+        int kind = 0;
+        std::string rec{};  // its exception record, given back at the end of its block (Round 45; empty: none known)
+        // Round 46: its record is taken off the runtime's list by name, not as the top one: a range for's temporaries
+        // and iterators are recorded before the statement's by-value arguments (begin(C) and end(C) taking the range by
+        // value), whose records stay on the list until the statement ends.
+        bool unlink = false;
     };
     // A global or static object whose destructor runs when the program ends.
     struct GlobalObj {
@@ -1240,7 +1288,6 @@ struct Parser {
         std::string symbol;
         std::string target;
         int adj = 0;
-        bool rdx = false;
         int vslot = -1;  // a virtual call thunk (Round 31): the slot, and the table pointer's offset in the object
         int vptr = 0;
     };
@@ -1267,6 +1314,7 @@ struct Parser {
         ft.params.push_back(self);
         for (const Type& p : params) ft.params.push_back(p);
         ft.vararg = vararg;
+        ft.member = true;
         Type t;
         t.base = 1;
         t.pointers = 1;
@@ -1338,7 +1386,6 @@ struct Parser {
         t.vslot = m.slot;
         const int vf = find_field_named(def, "__vptr");
         t.vptr = vf >= 0 ? def.fields[static_cast<size_t>(vf)].offset : 0;
-        t.rdx = m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref && !m.ret.is_array() && !fits_register(m.ret);
         thunks.push_back(t);
         return sym;
     }
@@ -1363,6 +1410,38 @@ struct Parser {
                     else ++fixed;
                 }
                 if (pack ? n >= fixed : n == fixed) return true;
+            }
+        }
+        return false;
+    }
+    // Whether a one-argument constructor template of class sid can be deduced from an argument of type a
+    // ([temp.deduct.call] 4): a parameter written as a class template instance (`const duration<R2, P2>&`) is deduced
+    // only from a class, so a number or a pointer is not converted through it ([over.ics.user]). Round 42: before, every
+    // constructor template was taken to accept any argument, so with duration's converting constructor `d / 5` chose
+    // the member `operator/(const duration&)`. Own simplification: a class argument is still taken to fit.
+    bool ctor_template_may_take(int sid, const Type& a) const {
+        const bool class_arg = a.base == 3 && a.pointers == 0 && !a.is_array();
+        for (const auto& all : member_tmpl_all) {
+            if (all.first.first != sid) continue;
+            for (const MemberTmpl& mt : all.second) {
+                if (all.first.second != mt.owner) continue;
+                const Type* first = nullptr;
+                size_t fixed = 0;
+                bool pack = false;
+                for (const Type& t : mt.td.proto) {
+                    if (t.pack) {
+                        pack = true;
+                        if (first == nullptr) first = &t;
+                    } else {
+                        if (first == nullptr) first = &t;
+                        ++fixed;
+                    }
+                }
+                if (!(pack ? 1 >= fixed : 1 == fixed)) continue;
+                if (first == nullptr) return true;
+                const bool class_pattern = first->tpat >= 0 && first->pointers == 0 && !first->is_array();
+                if (class_pattern && !class_arg) continue;
+                return true;
             }
         }
         return false;
@@ -1521,8 +1600,12 @@ struct Parser {
             if (m.name == "<ctor>" && (!m.implicit || m.inherit_sid >= 0)) return false;
         if (args.size() == 1) {
             Type at;
-            if (static_type(args[0], &at) && at.base == 3 && at.pointers == 0 && !at.is_array() && at.struct_id == sid)
-                return false;  // a copy
+            // A copy, also from an object of a derived class (Round 43: the base part of a derived class's implicit copy
+            // constructor, P from the whole M, was read as the aggregate P{m}, so P's first member was assigned the whole
+            // object and the others not copied).
+            if (static_type(args[0], &at) && at.base == 3 && at.pointers == 0 && !at.is_array() &&
+                (at.struct_id == sid || derives_from(at.struct_id, sid)))
+                return false;
         }
         return true;
     }
@@ -1671,6 +1754,24 @@ struct Parser {
             block.kids = std::move(steps);
             *out = std::move(block);
             return true;
+        }
+        if (which[1] == 'c' && args.size() == 1) retype_const_twin(sid, &args[0]);
+        if (which[1] == 'c' && args.size() == 1) {
+            // C x = e; / C x(e); / return e; with e an object of an unrelated class that has a conversion function to C
+            // and no constructor of C takes e: the conversion function makes the C, which then initializes x
+            // ([over.match.copy] 1.2, [dcl.init] 17.6.2; Round 43: before, a constructor that could not take e was
+            // called with it anyway, or the bytes of e were copied).
+            Type from;
+            if (class_object_type(args[0], &from) && from.struct_id != sid && !derives_from(from.struct_id, sid) &&
+                !converts_by_any_ctor(sid, args[0], from)) {
+                if (const Method* cm = conv_to_class(from.struct_id, sid, true)) {
+                    std::vector<Node> none;
+                    Node converted;
+                    const std::string cname = cm->name;
+                    if (!method_call(&converted, std::move(args[0]), false, cname, {}, &none)) return false;
+                    args[0] = std::move(converted);
+                }
+            }
         }
         if (which[1] == 'c' && !ensure_ctor_template(sid, args, &tctor)) return false;
         const Method* m = which[1] == 'c' ? find_ctor(sid, args) : find_method(sid, which, args.size());
@@ -2137,6 +2238,10 @@ struct Parser {
             const std::vector<DObj>& list = dscopes[sc];
             for (size_t i = list.size(); i-- > 0;) {
                 Node call;
+                if (list[i].kind == 3) {
+                    out->push_back(eh_call("__okay_eh_end_arg", {node_name(list[i].rec)}));
+                    continue;
+                }
                 if (list[i].kind != 0) {
                     out->push_back(eh_call(list[i].kind == 1 ? "__okay_eh_pop" : "__okay_eh_end", {}));
                     continue;
@@ -2151,12 +2256,25 @@ struct Parser {
                     if (!special_call(list[i].sid, "<dtor>", node_addr(node_name(list[i].name)), {}, &call)) return false;
                     out->push_back(std::move(call));
                 }
-                if (eh_) out->push_back(eh_call("__okay_eh_pop", {}));
+                if (eh_ && list[i].unlink && !list[i].rec.empty())
+                    out->push_back(eh_call("__okay_eh_unlink", {node_name(list[i].rec)}));
+                else if (eh_)
+                    out->push_back(eh_call("__okay_eh_pop", {}));
             }
         }
         return true;
     }
 
+    // The natural end of the innermost destructor scope (Round 45): the records of its objects are off the runtime's
+    // list (dtor_nodes popped them), so later objects can take them.
+    void close_dscope(const std::vector<Local>* locals) {
+        if (dscopes.empty()) return;
+        for (const DObj& d : dscopes.back())
+            if (d.kind == 0 || d.kind == 3) eh_free_record(locals, d.rec);
+        dscopes.pop_back();
+    }
+    // The record eh_push_object gave for the object it just recorded, or empty when it gave none.
+    std::string record_given_since(long before) const { return eh_records_given_ > before ? last_eh_record_ : std::string(); }
     void push_scope() {
         const int id = static_cast<int>(scope_parent.size());
         scope_parent.push_back(scope_depth);
@@ -2387,7 +2505,14 @@ struct Parser {
         if (!ns_names(ns, q)) return -1;
         if (ns == q) return 1;
         const std::string outer = ns.substr(0, ns.size() - q.size() - 2);
-        return ns_encloses(outer, current_ns) ? 1 + static_cast<int>(outer.size()) + 1 : 0;
+        if (ns_encloses(outer, current_ns)) return 1 + static_cast<int>(outer.size()) + 1;
+        // Round 44: E::q for a namespace E named by a using-directive ([namespace.udir] 2: its names are found as if
+        // declared in an enclosing namespace). Before, `backend::Request` after `using namespace okayac;` could be
+        // okay::backend::Request as well as okayac::backend::Request (a suffix match each, the first one won), and the
+        // returned okayac::backend::Request then "could not be converted" (tests/test_anticheat_rules.cpp).
+        for (const std::string& u : using_namespaces)
+            if (ns_names(outer, u)) return 1;
+        return 0;
     }
     // The class `name` at namespace scope in the namespace q names (the best by ns_qual_rank), or -1.
     int struct_in_qual(const std::string& name, const std::string& q, bool complete_only) const {
@@ -2548,17 +2673,110 @@ struct Parser {
         return size == 1 || size == 2 || size == 4 || size == 8;
     }
     int local_seq = 0;  // locals declared so far, in the whole file (Local::seq)
+    // Frame bytes given back by locals whose lifetimes ended (Round 45), per list of locals (one list per function being
+    // read): [from, from + size) counted down from the frame pointer. A later local takes the first piece it fits in, so
+    // locals and temporaries whose lifetimes do not overlap share stack bytes ([basic.stc.auto] 1: an automatic object
+    // lasts until its block exits; [class.temporary] 4: a temporary until the end of its full-expression). Before,
+    // every local and temporary had its own bytes for the whole function: tests/test_jobs.cpp's jobs that wait inside
+    // jobs overflowed the 1 MB stack at FibJobs(14).
+    struct FreeBytes {
+        int from = 0;
+        int size = 0;
+    };
+    struct FrameSpace {
+        std::vector<FreeBytes> free;
+        size_t count = 0;  // the list's length when this was last brought up to date
+        int top = 0;       // the frame bytes the list takes (locals_extent)
+        // Exception records no longer on the runtime's list, by size (eh_pool_of): a later record takes one. Kept per
+        // function (Round 45; before, one list for the file, and a lambda body read inside a statement threw away the
+        // enclosing function's free records).
+        std::vector<std::string> records[3];
+    };
+    std::map<const std::vector<Local>*, FrameSpace> frame_space_{};
+    // Above 0 while locals that must follow one another in the frame are placed (the elements of an initializer list's
+    // array): each goes below the deepest local, not into given-back bytes.
+    int place_contiguous_ = 0;
+    FrameSpace& frame_space(const std::vector<Local>* locals) {
+        FrameSpace& fs = frame_space_[locals];
+        if (locals->empty() || fs.count != locals->size()) {
+            // A new function's list (a list's address can be used again), or one shortened or grown elsewhere (a
+            // speculative parse rolled back): no given-back bytes are trusted.
+            fs.free.clear();
+            for (std::vector<std::string>& pool : fs.records) pool.clear();
+            fs.top = locals_extent(*locals);
+            fs.count = locals->size();
+        }
+        return fs;
+    }
     void place_local(std::vector<Local>* locals, Local local) {
-        const int used = locals->empty() ? 0 : -locals->back().offset;
+        FrameSpace& fs = frame_space(locals);
         int align = align_of(local.type);
         int size = size_of(local.type);
         if (align < 1) align = 1;
         if (size < 1) size = 1;
-        const int aligned = (used + align - 1) & ~(align - 1);
-        local.offset = -(aligned + size);
+        int end = -1;  // the local's deepest byte, counted down from the frame pointer (its offset is -end)
+        for (size_t i = 0; i < fs.free.size() && end < 0 && place_contiguous_ == 0; ++i) {
+            const FreeBytes piece = fs.free[i];
+            const int e = (piece.from + size + align - 1) & ~(align - 1);
+            if (e - size < piece.from || e > piece.from + piece.size) continue;
+            end = e;
+            fs.free.erase(fs.free.begin() + static_cast<std::ptrdiff_t>(i));
+            if (e - size > piece.from) fs.free.push_back({piece.from, e - size - piece.from});
+            if (e < piece.from + piece.size) fs.free.push_back({e, piece.from + piece.size - e});
+        }
+        if (end < 0) {
+            const int aligned = (fs.top + align - 1) & ~(align - 1);
+            end = aligned + size;
+        }
+        if (end > fs.top) fs.top = end;
+        local.offset = -end;
+        local.bytes = size;
+        local.released = false;
         local.scope = scope_depth;
         local.seq = ++local_seq;
         locals->push_back(local);
+        fs.count = locals->size();
+    }
+    // The local's lifetime has ended: its bytes can be given to a later local (Round 45). A static local has no frame
+    // bytes; a local is given back once.
+    void release_local(std::vector<Local>* locals, Local* local) {
+        if (local->released || local->is_static || local->bytes <= 0) return;
+        FrameSpace& fs = frame_space(locals);
+        local->released = true;
+        int from = -local->offset - local->bytes;
+        int size = local->bytes;
+        // Join it with the pieces next to it, so that a bigger local fits later.
+        for (bool joined = true; joined;) {
+            joined = false;
+            for (size_t i = 0; i < fs.free.size(); ++i) {
+                const FreeBytes piece = fs.free[i];
+                if (piece.from + piece.size == from || from + size == piece.from) {
+                    from = std::min(from, piece.from);
+                    size += piece.size;
+                    fs.free.erase(fs.free.begin() + static_cast<std::ptrdiff_t>(i));
+                    joined = true;
+                    break;
+                }
+            }
+        }
+        fs.free.push_back({from, size});
+    }
+    void release_named(std::vector<Local>* locals, const std::string& name) {
+        if (locals == nullptr || name.empty()) return;
+        for (size_t i = locals->size(); i-- > 0;)
+            if ((*locals)[i].name == name) {
+                release_local(locals, &(*locals)[i]);
+                return;
+            }
+    }
+    // The end of the block scope_depth (Round 45): its locals' bytes are given back, then the scope is left. Only the
+    // natural end of a block calls this (a return or break inside it leaves the block in the generated code, but the
+    // parser goes on reading the block's later statements, which still see its locals).
+    void close_scope(std::vector<Local>* locals) {
+        if (locals != nullptr)
+            for (Local& l : *locals)
+                if (l.scope == scope_depth && scope_depth != 0) release_local(locals, &l);
+        pop_scope();
     }
 
     // After a class type: C::name, where name is a typedef or using declared in the class. While a
@@ -2714,7 +2932,12 @@ struct Parser {
             }
             if (cur().text == "dllimport") *imported = true;
             else if (cur().text == "dllexport") *exported = true;
-            else {
+            else if (cur().text == "noinline" || cur().text == "noreturn" || cur().text == "nothrow" ||
+                     cur().text == "noalias" || cur().text == "restrict") {
+                // Round 44 (AntiCheat/CheatSim.cpp's __declspec(noinline)): hints in Microsoft's "__declspec" page that
+                // do not change what a correct program does. okay-cl takes them and does nothing more (its inliner only
+                // copies a body into a caller, the function itself stays).
+            } else {
                 error = "unknown declspec " + cur().text;
                 return false;
             }
@@ -3406,6 +3629,16 @@ struct Parser {
         const bool rref = ft.ret.rref;
         call->type = ft.ret;
         *call = reference_result(std::move(*call), true, rref);
+    }
+    // A name an unqualified call can name here (Round 45): a function declared so far, a global (a pointer to a function
+    // or an object with operator()), or one of the names the code generator knows itself.
+    bool declared_callee(const std::string& name) const {
+        if (first_func(name) != nullptr) return true;
+        for (const Global& g : globals)
+            if (g.name == name) return true;
+        return name == "va_start" || name == "va_end" || name == "va_arg" || name == "__okay_setjmp" ||
+               name == "__okay_longjmp" || name.compare(0, 2, "__") == 0 || name.compare(0, 12, "_Interlocked") == 0 ||
+               name == "_xgetbv";
     }
     // A name that is a function (and not a local or global variable).
     bool names_function(const std::string& name) const {
@@ -4127,8 +4360,23 @@ struct Parser {
     bool try_fold(Node* out, bool* folded);
     bool parse_new(Node* out);
     std::string hold_new_pointer(Node made);
-    Node malloc_of(const Type& ty) const;
-    bool ensure_vector_helpers(int sid);
+    bool call_plain_or_template(const std::string& plain, const std::string& tmpl, Node* out);
+    // A function's parameters as declared: a reference parameter, kept as a pointer in FuncDecl::params with
+    // param_ref set, is a reference again (what adjust_args wants; Round 44, shared by free_call and
+    // call_plain_or_template).
+    static std::vector<Type> declared_params(const FuncDecl& fn) {
+        std::vector<Type> source = fn.params;
+        for (size_t i = 0; i < source.size() && i < fn.param_ref.size(); ++i)
+            if (fn.param_ref[i]) {
+                source[i].pointers -= 1;
+                source[i].is_ref = true;
+            }
+        return source;
+    }
+    Node zero_bytes_loop(Node p, int size);
+    Node malloc_of(const Type& ty);
+    bool ensure_vector_helpers(int sid, bool nothrow = false);
+    std::string vector_helper_name(const char* which, int sid) const;
     bool parse_delete(Node* out);
     bool method_call(Node* out, Node object, bool arrow, const std::string& name, std::vector<TArg> targs = {},
                      std::vector<Node>* preparsed = nullptr);
@@ -4171,6 +4419,8 @@ struct Parser {
         const int id = find_struct(text);
         if (id < 0) return -1;
         if (structs[static_cast<size_t>(id)].cxx) return id;
+        // A plain struct with member types is a scope for them ([class.qual] 1; Round 42, `Plain::num(2.5)`).
+        if (!structs[static_cast<size_t>(id)].tdefs.empty()) return id;
         // A plain struct (no base, no member functions) is a scope too when a class is nested in it ([class.nest];
         // Round 33, JsInternal.hpp's MapObj::Entry{k, v, true}).
         for (const StructDef& sd : structs)
@@ -4337,8 +4587,30 @@ struct Parser {
     bool try_const_call(const Method& m, Node* out) {
         if (!m.params.empty() || !m.has_body || m.tok_body == 0 || m.tok_body + 3 >= tokens.size()) return false;
         if (tokens[m.tok_body].kind != TLBrace || tokens[m.tok_body + 1].kind != TReturn) return false;
+        // Only a number can be such a constant here (const_convert below): a class result is never read.
+        // Round 47: `static V XY() { return V{s_a[0], s_a[1]}; }` was read here at the call, in the caller, and the
+        // temporary's initialization stayed among the caller's statements (`__bt1 = {s_a[0], s_a[1]}` in main: "unknown
+        // name s_a", Scripting/ScriptApiCore.cpp through okayinput's Input::AccelerationXY; for a class with a
+        // constructor, the constructor ran once more in the caller, silently).
+        if (m.ret.base == 3 && m.ret.pointers == 0) return false;
         const size_t saved_at = at;
         const std::string saved_error = error;
+        // Whatever the probe makes for the statement (temporaries, their code, hidden locals) is its own and is dropped
+        // with it ([expr.const]: the call is replaced by its value; nothing of the body is evaluated).
+        struct ProbeRestore {
+            Parser* p;
+            std::vector<Node> pre;
+            std::vector<Temp> temps;
+            std::vector<std::string> storage;
+            size_t nlocals;
+            ~ProbeRestore() {
+                p->stmt_pre = std::move(pre);
+                p->stmt_temps = std::move(temps);
+                p->stmt_storage_ = std::move(storage);
+                if (p->cur_locals != nullptr && p->cur_locals->size() > nlocals)
+                    p->cur_locals->erase(p->cur_locals->begin() + static_cast<std::ptrdiff_t>(nlocals), p->cur_locals->end());
+            }
+        } probe_restore{this, stmt_pre, stmt_temps, stmt_storage_, cur_locals != nullptr ? cur_locals->size() : 0};
         // The names in the body mean what they mean in the class: a member of a class template instance is read with
         // the instance's own template arguments bound, not the ones of the code that calls it.
         std::vector<Binding> bound;
@@ -4427,6 +4699,47 @@ struct Parser {
     // `auto x = e;` and `for (T x : array)`: the initializer was read before the declaration, to learn its type;
     // the declaration then takes it from here, where it would have read `= e` (or `: e`).
     bool has_preset = false;
+    // A namespace-scope `auto x = e;` (Round 46): the initializer was read to learn x's type; parse_init gives this node
+    // back when it is asked again at the same token, so the initializer is read once.
+    size_t ginit_preset_at_ = static_cast<size_t>(-1);
+    size_t ginit_preset_end_ = 0;
+    Node ginit_preset_{};
+
+    // auto x = e; at namespace scope ([dcl.spec.auto] 4, [dcl.type.auto.deduct] 2.2: the type is deduced from e as for a
+    // function parameter: no reference, no top-level const, an array or function becomes a pointer). Before Round 46 the
+    // placeholder stayed int: `auto f = 2.5f;` was the int 2, and a namespace-scope lambda (`const auto kAlways =
+    // [](...) { return true; };`, tests/test_lightmap.cpp) was an int that std::function took as its null pointer.
+    // A function's placeholder result (`auto f() ...`) is left alone: only a name followed by '=' is a variable here.
+    bool deduce_global_auto(Type* type) {
+        size_t k = at;
+        while (k < tokens.size() && (tokens[k].kind == TAmp || tokens[k].kind == TAndAnd || tokens[k].kind == TStar ||
+                                     tokens[k].kind == TConst))
+            ++k;
+        if (!(k + 1 < tokens.size() && tokens[k].kind == TIdent && tokens[k + 1].kind == TAssign)) return true;
+        const size_t at_declarator = at;
+        at = k + 2;
+        const size_t init_at = at;
+        Node init;
+        if (!parse_init(&init)) return false;
+        Type t;
+        if (init.kind == Node::Block || !static_type(init, &t)) {
+            error = "cannot work out the type of the auto variable";
+            return false;
+        }
+        t.is_ref = false;
+        t.rref = false;
+        t.pconst = false;
+        if (t.is_array()) t = array_decay(t);
+        if (tokens[at_declarator].kind == TStar && t.pointers > 0) t.pointers -= 1;
+        t.is_const = type->is_const;
+        t.deduce = 0;
+        *type = t;
+        ginit_preset_at_ = init_at;
+        ginit_preset_end_ = at;
+        ginit_preset_ = std::move(init);
+        at = at_declarator;
+        return true;
+    }
     Node preset_init{};
     size_t preset_end = 0;
     bool range_decl = false;
@@ -4565,7 +4878,11 @@ struct Parser {
                 if (num < k && (tokens[num].kind == TMinus || tokens[num].kind == TPlus)) ++num;
                 if (num + 1 == k && tokens[num].kind == TNumber && e.base == 3 && e.pointers == 0 && e.struct_id >= 0 &&
                     !e.is_array()) {
-                    bool fits = has_ctor_template_taking(e.struct_id, 1);
+                    // A constructor template counts only when a number can be deduced for it (Round 43: pair's
+                    // converting constructor from another pair takes no number).
+                    Type number;
+                    number.base = 1;
+                    bool fits = has_ctor_template_taking(e.struct_id, 1) && ctor_template_may_take(e.struct_id, number);
                     for (const Method& c : structs[static_cast<size_t>(e.struct_id)].methods) {
                         if (c.name != "<ctor>" || c.params.empty() || c.is_explicit ||
                             required_args(c.defaults, c.params.size()) > 1)
@@ -4874,6 +5191,23 @@ struct Parser {
         comma.kids.push_back(std::move(value));
         return comma;
     }
+    // True when `value` is a pointer, an array or a string literal and `to` an arithmetic type other than bool (Round 46):
+    // no implicit conversion turns a pointer into a number ([conv.integral], [conv.fpint] and [conv.bool]: only to bool;
+    // [expr.reinterpret.cast] 4 needs a cast written out). Before, okay-cl took the address as the number:
+    // `s.erase(s.begin())` reached string::erase(size_t) with the pointer as the position (Round 45).
+    bool ptr_to_number(const Node& value, const Type& to, std::string* what) const {
+        if (to.is_ref || to.pointers != 0 || to.is_array() || to.func_id >= 0 || to.memptr >= 0 || to.memfn >= 0 ||
+            to.is_bool || to.tpat != -1 || !(to.base == 1 || to.base == 2 || to.base == 4 || to.base == 5 || to.base == 6))
+            return false;
+        if (value.kind == Node::IntLit) return false;
+        Type from;
+        if (!static_type(value, &from)) return false;
+        from.is_ref = false;
+        if (from.tpat != -1 || from.memptr >= 0 || from.memfn >= 0) return false;
+        if (from.pointers == 0 && !from.is_array()) return false;
+        *what = "a pointer where a number is wanted (no implicit conversion; a cast is needed)";
+        return true;
+    }
     // True when `value` is a pointer (or an array) to one arithmetic type and `to` a pointer to another, so no implicit
     // conversion exists ([conv.ptr]: only a null pointer constant, to void*, and to a base class; [conv.qual] adds
     // const only). `const char*` for `const wchar_t*` (here unsigned short) or `const int*` is ill-formed (Round 37:
@@ -4881,6 +5215,7 @@ struct Parser {
     // path compiled). Only pointers to arithmetic types are compared; enumerations, classes, functions and member
     // pointers are left to the other rules. *what names the two types for the message.
     bool arith_ptr_mismatch(const Node& value, const Type& to, std::string* what) const {
+        if (ptr_to_number(value, to, what)) return true;
         if (to.is_ref || to.pointers < 1 || to.is_array() || to.func_id >= 0 || to.memptr >= 0 || to.memfn >= 0)
             return false;
         if (value.kind == Node::IntLit) return false;  // 0, NULL, nullptr: a null pointer constant
@@ -5178,6 +5513,18 @@ struct Parser {
     static bool arith_type(const Type& t) {
         return t.pointers == 0 && !t.is_array() && t.base != 3 && t.base != 0 && t.func_id < 0;
     }
+    // A reference parameter of an arithmetic type that a const or rvalue reference binds through a temporary when the
+    // argument (an lvalue) is of another arithmetic type or is a bit-field ([dcl.init.ref] 5.4.2; Round 41).
+    bool converted_ref_arg(const Type& pt, const Node& arg) {
+        Type want = pt;
+        want.is_ref = false;
+        want.rref = false;
+        Type from;
+        if (!arith_type(want) || !(pt.is_const || pt.pconst || pt.rref) || !static_type(arg, &from) || !arith_type(from))
+            return false;
+        return from.base != want.base || from.wide != want.wide || from.is_unsigned != want.is_unsigned ||
+               from.is_bool != want.is_bool || from.bits >= 0;
+    }
     // The conversion function of class sid that yields an arithmetic type like p (or a pointer, for bool), or null.
     // implicit_only leaves out an `explicit` one (named "operator conv:explicit:...").
     const Method* conv_for(int sid, const Type& p, bool implicit_only = false) const {
@@ -5218,7 +5565,7 @@ struct Parser {
         if (sid < 0 || sid >= static_cast<int>(structs.size())) return false;
         // A constructor template (std::function's) is taken to accept the argument; its instance is made by the call.
         if (templates && has_ctor_template_taking(sid, 1) &&
-            !(a.base == 3 && a.pointers == 0 && !a.is_array() && a.struct_id == sid))
+            !(a.base == 3 && a.pointers == 0 && !a.is_array() && a.struct_id == sid) && ctor_template_may_take(sid, a))
             return true;
         for (const Method& m : structs[static_cast<size_t>(sid)].methods) {
             if (m.name != "<ctor>" || m.params.empty() || required_args(m.defaults, m.params.size()) > 1) continue;
@@ -5226,11 +5573,182 @@ struct Parser {
             Type first = m.params[0];
             if (first.base == 3 && first.pointers == 0 && !first.is_array()) {
                 if (first.struct_id == sid) continue;  // copy or move
-                if (a.base == 3 && a.pointers == 0 && !a.is_array() && a.struct_id == first.struct_id) return true;
+                if (a.base == 3 && a.pointers == 0 && !a.is_array() &&
+                    (a.struct_id == first.struct_id || derives_from(a.struct_id, first.struct_id)))
+                    return true;
                 continue;
             }
             if (a.base == 3 && a.pointers == 0 && !a.is_array()) continue;
             if (arg_score(arg, first) >= 0) return true;
+        }
+        return false;
+    }
+    // The conversion function of class sid, or of one of its bases, whose result is an object of class `to` (or of a
+    // class derived from it, or a reference to one), or null ([class.conv.fct] 1, [over.match.copy] 1.2: the conversion
+    // functions of the argument's class and of its bases are candidates). implicit_only leaves out an `explicit` one
+    // (named "operator conv:explicit:...", [class.conv.fct] 2). Round 43.
+    const Method* conv_to_class(int sid, int to, bool implicit_only, int depth = 0) const {
+        if (sid < 0 || sid >= static_cast<int>(structs.size()) || to < 0 || depth > 16) return nullptr;
+        const StructDef& d = structs[static_cast<size_t>(sid)];
+        for (const Method& m : d.methods) {
+            if (m.name.compare(0, 13, "operator conv") != 0 || !m.params.empty()) continue;
+            if (implicit_only && m.name.compare(0, 23, "operator conv:explicit:") == 0) continue;
+            if (m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_array() && m.ret.struct_id >= 0 &&
+                (m.ret.struct_id == to || derives_from(m.ret.struct_id, to)))
+                return &m;
+        }
+        if (d.bases.empty()) return d.base >= 0 ? conv_to_class(d.base, to, implicit_only, depth + 1) : nullptr;
+        for (const StructDef::BaseInfo& bi : d.bases)
+            if (const Method* m = conv_to_class(bi.sid, to, implicit_only, depth + 1)) return m;
+        return nullptr;
+    }
+    // The common type of two arithmetic operands of `?:` of different types ([expr.cond] 7.2, the usual arithmetic
+    // conversions; Round 43). False when they are of one type or not both arithmetic.
+    bool ternary_common(Type ta, Type tb, Type* out) const {
+        ta.is_ref = false;
+        tb.is_ref = false;
+        const auto arith = [](const Type& t) {
+            return t.pointers == 0 && !t.is_array() && t.base != 3 && t.base != 0 && t.func_id < 0 && t.memptr < 0;
+        };
+        if (!arith(ta) || !arith(tb)) return false;
+        if (ta.base == tb.base && ta.wide == tb.wide && ta.is_unsigned == tb.is_unsigned && ta.is_bool == tb.is_bool)
+            return false;
+        Type common;
+        if (ta.base == 6 || tb.base == 6) {
+            common.base = 6;
+        } else if (ta.base == 5 || tb.base == 5) {
+            common.base = 5;
+        } else {
+            Type pl = ta;
+            pl.base = 1;
+            pl.is_bool = false;
+            pl.bits = -1;
+            if (ta.base != 1) pl.is_unsigned = false;
+            Type pr = tb;
+            pr.base = 1;
+            pr.is_bool = false;
+            pr.bits = -1;
+            if (tb.base != 1) pr.is_unsigned = false;
+            common = const_common(pl, pr);
+            common.is_const = false;
+            common.pconst = false;
+        }
+        *out = common;
+        return true;
+    }
+    // Words for a type in a diagnostic: the class's name, else what kind of value it is.
+    std::string type_words(const Type& t) const {
+        if (t.base == 3 && t.pointers == 0 && !t.is_array() && t.struct_id >= 0 &&
+            t.struct_id < static_cast<int>(structs.size()))
+            return "'" + structs[static_cast<size_t>(t.struct_id)].name + "'";
+        if (t.pointers > 0 || t.is_array()) return "a pointer";
+        return "a number";
+    }
+    // Copy-initialization of a parameter, a variable or a returned object of class type from one expression
+    // ([dcl.init] 17.6.3, [over.match.copy], [over.best.ics] 4): an object of the class or of a class derived from it,
+    // or one user-defined conversion: a converting (not explicit) constructor of the class whose parameter takes the
+    // value by a standard conversion, or a conversion function of the value's class to the class. Anything else is
+    // ill-formed. Round 43: before, an object of an unrelated class (or a pointer, or a number with no converting
+    // constructor) was accepted and its bytes copied: `current_path(error_code&)` was called with a path, a silent
+    // wrong-code bug (Round 42). Also an object of class type for a number or pointer parameter needs a conversion
+    // function ([over.ics.user]). `direct` allows explicit constructors ([dcl.init] 17.6.2: `B b(a);`).
+    // True when the value is acceptable; false with `error` set when it is not. Values whose type is not known here are
+    // let through.
+    bool class_copy_init_ok(const Type& target, const Node& value, bool direct = false) {
+        if (value.kind == Node::Block) return true;  // braced lists, overload sets: checked where they are made
+        Type p = target;
+        p.is_ref = false;
+        p.rref = false;
+        Type a;
+        if (!static_type(value, &a)) return true;
+        a.is_ref = false;
+        a.rref = false;
+        if (a.is_func() || p.is_func() || a.func_id >= 0 || p.func_id >= 0) return true;
+        const bool class_value = a.base == 3 && a.pointers == 0 && !a.is_array() && a.struct_id >= 0 && !a.is_enum();
+        const bool class_target = p.base == 3 && p.pointers == 0 && !p.is_array() && p.struct_id >= 0 && !p.is_enum();
+        if (!class_target) {
+            if (!class_value) return true;
+            if (p.base == 0 && p.pointers == 0) return true;  // a type not known here
+            if (a.struct_id >= static_cast<int>(structs.size()) || structs[static_cast<size_t>(a.struct_id)].name.empty())
+                return true;
+            // A class object for a number or pointer: a conversion function must make it ([over.ics.user]).
+            if (conv_for(a.struct_id, p, !direct) != nullptr) return true;
+            for (int walk = structs[static_cast<size_t>(a.struct_id)].base; walk >= 0 && walk < static_cast<int>(structs.size());
+                 walk = structs[static_cast<size_t>(walk)].base)
+                if (conv_for(walk, p, !direct) != nullptr) return true;
+            error = "cannot convert from " + type_words(a) + " to " + type_words(p) + " (no conversion function)";
+            return false;
+        }
+        if (a.base == 0 && a.pointers == 0) return true;  // a type not known here
+        if (class_value) {
+            if (a.struct_id == p.struct_id || derives_from(a.struct_id, p.struct_id)) return true;
+            if (same_but_pointee_const(a.struct_id, p.struct_id)) return true;
+            if (conv_to_class(a.struct_id, p.struct_id, !direct) != nullptr) return true;
+        }
+        if (direct ? converts_by_any_ctor(p.struct_id, value, a) : converts_by_ctor(p.struct_id, value, a)) return true;
+        error = "cannot convert from " + type_words(a) + " to " + type_words(p) +
+                (class_value ? " (no converting constructor or conversion function)" : " (no converting constructor)");
+        return false;
+    }
+    // Two instances of one class template whose arguments differ only in the const of what a pointer or reference
+    // argument points to (`tuple<const S*, int>` and `tuple<S*, int>`). okay-ms keeps that const in a deduced argument
+    // but drops it in one written out (parse_type), so the same type written two ways can be two instances; they have
+    // the same layout and okay-ms copies one into the other as before Round 43. Own simplification, so that the
+    // conversion check refuses nothing that names one type two ways.
+    bool same_but_pointee_const(int a, int b) const {
+        if (a < 0 || b < 0 || a >= static_cast<int>(structs.size()) || b >= static_cast<int>(structs.size())) return false;
+        auto norm = [](std::string n) {
+            for (size_t k = 0; k + 3 <= n.size(); ++k)
+                if ((n[k] == 'P' || n[k] == 'A') && n[k + 1] == 'E' && n[k + 2] == 'B') n[k + 2] = 'A';
+            return n;
+        };
+        const std::string& na = structs[static_cast<size_t>(a)].name;
+        const std::string& nb = structs[static_cast<size_t>(b)].name;
+        if (na.find('<') == std::string::npos || na == nb) return false;
+        return norm(na) == norm(nb) && size_of_sid(a) == size_of_sid(b);
+    }
+    // An object of such a twin instance used where class sid is wanted: read as an object of sid (`*(sid*)&arg`; a value
+    // that is not an object is put in a hidden local first). True when it changed arg.
+    bool retype_const_twin(int sid, Node* arg) {
+        Type from;
+        if (!class_object_type(*arg, &from) || from.struct_id == sid || !same_but_pointee_const(from.struct_id, sid))
+            return false;
+        const bool object = arg->kind == Node::Name || arg->kind == Node::Field || arg->kind == Node::Index ||
+                            (arg->kind == Node::Unary && arg->op == TStar);
+        if (!object) {
+            if (cur_locals == nullptr) return false;
+            Type held = from;
+            held.is_ref = false;
+            held.rref = false;
+            held.is_const = false;
+            held.pconst = false;
+            *arg = node_name(materialize_temp(held, std::move(*arg), false));
+        }
+        Type to;
+        to.base = 3;
+        to.struct_id = sid;
+        to.pointers = 1;
+        Node d;
+        d.kind = Node::Unary;
+        d.op = TStar;
+        d.kids.push_back(cast_node(to, node_addr(std::move(*arg))));
+        *arg = std::move(d);
+        return true;
+    }
+    int size_of_sid(int sid) const {
+        Type t;
+        t.base = 3;
+        t.struct_id = sid;
+        return size_of(t);
+    }
+    // converts_by_ctor, with explicit constructors too (direct-initialization, [dcl.init] 17.6.2).
+    bool converts_by_any_ctor(int sid, const Node& arg, const Type& a) const {
+        if (converts_by_ctor(sid, arg, a)) return true;
+        if (sid < 0 || sid >= static_cast<int>(structs.size())) return false;
+        for (const Method& m : structs[static_cast<size_t>(sid)].methods) {
+            if (m.name != "<ctor>" || m.params.empty() || required_args(m.defaults, m.params.size()) > 1 || !m.is_explicit)
+                continue;
+            if (arg_score(arg, m.params[0]) >= 0) return true;
         }
         return false;
     }
@@ -5502,6 +6020,38 @@ struct Parser {
     };
     std::map<std::string, std::vector<OvFn>> ovl{};
 
+    // A tie-break between overloads whose ranks are equal (Round 47, [over.ics.rank] 3.2.6): of two reference bindings
+    // that differ only in cv-qualification, the less qualified one is better, so a non-const lvalue argument prefers
+    // `T &` to `const T &` (tests/test_project_context_model.cpp's `Tidy(std::vector<Item>&)` against a file's
+    // `Tidy(const std::vector<Item>&)`). And a `T &` cannot bind a const lvalue ([dcl.init.ref] 5.1): such a candidate is
+    // put last (call_score does not look at the argument's const), as is one given a literal, an arithmetic result or an
+    // address. Only lvalues okay-ms can see are counted: a name, an element, a member, *p.
+    int ref_cv_penalty(const std::vector<Type>& params, const std::vector<Node>& args) const {
+        int total = 0;
+        for (size_t i = 0; i < args.size() && i < params.size(); ++i) {
+            const Type& p = params[i];
+            if (!p.is_ref || p.rref) continue;
+            const Node& a = args[i];
+            const bool lvalue = a.kind == Node::Name || a.kind == Node::Index || a.kind == Node::Field ||
+                                (a.kind == Node::Unary && a.op == TStar);
+            const bool par_const0 = p.pointers == 0 ? (p.is_const || p.pconst) : p.pconst;  // a const T& keeps const in either
+            if (!lvalue) {
+                // A non-const `T &` of a number or a pointer cannot bind a literal or a computed value ([dcl.init.ref]
+                // 5.2; `const int y = 3;` reaches here as the literal 3).
+                if (!par_const0 && (p.base != 3 || p.pointers > 0) &&
+                    (a.kind == Node::IntLit || a.kind == Node::Binary || (a.kind == Node::Unary && a.op == TAmp)))
+                    total += 1000;
+                continue;
+            }
+            Type at;
+            if (!static_type(a, &at)) continue;
+            const bool arg_const = at.pointers == 0 ? (at.is_const || at.pconst) : at.pconst;
+            const bool par_const = par_const0;
+            if (par_const && !arg_const) total += 1;
+            if (!par_const && arg_const) total += 1000;
+        }
+        return total;
+    }
     // The best of these overloads for the arguments: its internal name, or "" when there are none.
     std::string pick_from(const std::vector<const OvFn*>& list, const std::vector<Node>& args, bool strict = false) const {
         if (list.empty()) return std::string();
@@ -5509,6 +6059,7 @@ struct Parser {
         const OvFn* best = nullptr;
         const OvFn* fallback = nullptr;
         int best_score = 1 << 30;
+        int best_cv = 0;
         for (const OvFn* f : list) {
             const bool exact = f->params.size() == args.size();
             if (!exact && !(args.size() < f->params.size() && args.size() >= f->required) &&
@@ -5518,8 +6069,10 @@ struct Parser {
             int score = call_score(f->params, args);
             if (score < 0) continue;
             if (!exact) score += 100;
-            if (score < best_score) {
+            const int cv = ref_cv_penalty(f->params, args);
+            if (score < best_score || (score == best_score && best != nullptr && cv < best_cv)) {
                 best_score = score;
+                best_cv = cv;
                 best = f;
             }
         }
@@ -5533,6 +6086,38 @@ struct Parser {
         std::vector<const OvFn*> list;
         for (const OvFn& f : it->second) list.push_back(&f);
         return pick_from(list, args);
+    }
+    // A bare call `name(args)` that found a function of its own (so the using-directives were not looked in): the
+    // functions of the namespaces named by `using namespace` are candidates too ([namespace.udir] 2: their names are
+    // found as if declared in the enclosing namespace, so both sets take part in one overload resolution, [over.match]).
+    // Returns the internal name of a function from those namespaces when it is a strictly better match than every
+    // function of the own name, else "" (the own name's choice stays). Only the directives in effect at the call count
+    // (using_lines): one in a block ends with the block. Round 47.
+    std::string pick_with_using(const std::string& name, const std::vector<Node>& args) const {
+        if (name.find("::") != std::string::npos || using_namespaces.empty()) return std::string();
+        const auto own = ovl.find(name);
+        if (own == ovl.end()) return std::string();
+        std::vector<const OvFn*> list;
+        std::set<std::string> theirs;
+        for (size_t u = 0; u < using_namespaces.size(); ++u) {
+            if (!using_in_effect(u)) continue;
+            const std::string& ns = using_namespaces[u];
+            std::string open = current_ns;
+            for (;;) {
+                const std::string candidate = (open.empty() ? std::string() : open + "::") + ns + "::" + name;
+                const auto it = ovl.find(candidate);
+                if (it != ovl.end() && candidate != name)
+                    for (const OvFn& f : it->second)
+                        if (theirs.insert(f.internal).second) list.push_back(&f);
+                if (open.empty()) break;
+                const size_t cut = open.rfind("::");
+                open = cut == std::string::npos ? std::string() : open.substr(0, cut);
+            }
+        }
+        if (list.empty()) return std::string();
+        for (const OvFn& f : own->second) list.push_back(&f);
+        const std::string best = pick_from(list, args, true);
+        return theirs.count(best) != 0 ? best : std::string();
     }
     // The same over every namespace: the functions called `name` (an operator is found in the namespaces of
     // its operands in the standard; here every namespace is looked at).
@@ -5775,11 +6360,20 @@ struct Parser {
     void add_stmt_temp(const std::string& name, int sid) {
         Temp t{name, sid};
         if (eh_ && cur_locals != nullptr && find_method(sid, "<dtor>", 0) != nullptr) {
-            const int before = eh_count;
+            const long before = eh_records_given_;
             if (!eh_push_object(&stmt_pre, node_addr(node_name(name)), sid, 0, cur_locals)) return;
-            if (eh_count > before) t.rec = "__eh" + std::to_string(eh_count - 1);
+            if (eh_records_given_ > before) t.rec = last_eh_record_;
         }
         stmt_temps.push_back(std::move(t));
+    }
+    // The statement's temporaries have ended (Round 45, at the end of the statement that made them, [class.temporary] 4):
+    // their records are off the runtime's list and their bytes can be given to later locals; one the statement hands on
+    // (kept, a return's object) keeps its bytes.
+    void end_stmt_temps(std::vector<Local>* locals, const std::vector<Temp>& temps) {
+        for (const Temp& t : temps) {
+            eh_free_record(locals, t.rec);
+            if (!t.kept) release_named(locals, t.name);
+        }
     }
     // The end actions of `temps`, latest first, appended to `out`.
     bool temp_ends(const std::vector<Temp>& temps, std::vector<Node>* out) {
@@ -5819,7 +6413,7 @@ struct Parser {
             }
             const Method* dm = find_method(t.sid, "<dtor>", 0);
             if (dm == nullptr) return false;
-            const std::string rec = eh_record_local(cur_locals);
+            const std::string rec = eh_record_local(cur_locals, 4);
             stmt_pre.push_back(rec_store(rec, 1, int_node(0)));
             stmt_pre.push_back(rec_store(rec, 2, node_addr(node_name(t.name))));
             stmt_pre.push_back(rec_store(rec, 3, node_name(dm->qname)));
@@ -5832,6 +6426,9 @@ struct Parser {
         return false;
     }
     std::vector<Temp> stmt_temps{};
+    // Round 45: temporaries of the statement being read that have nothing to destroy (a closure that captures only
+    // references): at the end of the statement their bytes are given back like those of stmt_temps.
+    std::vector<std::string> stmt_storage_{};
     std::vector<Node> stmt_pre{};
     bool keep_cond_value(Node* cond, const std::vector<Temp>& temps, std::vector<Local>* locals, std::vector<Node>* stmts,
                          std::string* hidden_name);
@@ -5842,21 +6439,40 @@ struct Parser {
     // A hidden local of type t given `value` before the statement (stmt_pre), destroyed after it when its class has a
     // destructor (stmt_temps). Returns its name.
     // destroy = false: the object is handed to a callee as a by-value argument, which destroys it (see adjust_args).
+    // `name = value;` as the initialization of a hidden local (Assign with number 1), and that as a statement.
+    Node init_assign(const std::string& name, Node value) const {
+        Node assign;
+        assign.kind = Node::Assign;
+        assign.op = TAssign;
+        assign.number = 1;
+        assign.kids.push_back(node_name(name));
+        assign.kids.push_back(std::move(value));
+        return assign;
+    }
+    Node init_stmt(const std::string& name, Node value) const {
+        Node stmt;
+        stmt.kind = Node::ExprStmt;
+        stmt.kids.push_back(init_assign(name, std::move(value)));
+        return stmt;
+    }
+    // A hidden local of the block holding a value of t without its reference and const (what a reference is bound to).
+    std::string held_local(const char* prefix, const Type& t, std::vector<Local>* locals) {
+        Local held;
+        held.name = prefix + std::to_string(tmp_count++);
+        held.type = t;
+        held.type.is_ref = false;
+        held.type.rref = false;
+        held.type.is_const = false;
+        held.type.pconst = false;
+        place_local(locals, held);
+        return held.name;
+    }
     std::string materialize_temp(const Type& t, Node value, bool destroy = true) {
         Local hidden;
         hidden.name = "__bt" + std::to_string(tmp_count++);
         hidden.type = t;
         place_local(cur_locals, hidden);
-        Node assign;
-        assign.kind = Node::Assign;
-        assign.op = TAssign;
-        assign.number = 1;
-        assign.kids.push_back(node_name(hidden.name));
-        assign.kids.push_back(std::move(value));
-        Node stmt;
-        stmt.kind = Node::ExprStmt;
-        stmt.kids.push_back(std::move(assign));
-        stmt_pre.push_back(std::move(stmt));
+        stmt_pre.push_back(init_stmt(hidden.name, std::move(value)));
         if (destroy && t.base == 3 && t.pointers == 0 && t.struct_id >= 0 &&
             class_needs_dtor(structs[static_cast<size_t>(t.struct_id)]))
             add_stmt_temp(hidden.name, t.struct_id);
@@ -5893,6 +6509,29 @@ struct Parser {
                 arg = std::move(made);
             }
             pick_overload(&arg, pt);  // &C::f of overloaded static members: the one of the parameter's type
+            if (!from_braces && pt.base == 3 && pt.pointers == 0 && !pt.is_array() && pt.struct_id >= 0)
+                retype_const_twin(pt.struct_id, &arg);
+            if (!from_braces) {
+                // The argument must convert to the parameter (Round 43, [over.match.viable] 3, [dcl.init] 17.6.3): a
+                // function chosen as the only one of its name, or as the fallback when none was viable, was called
+                // with any class object and the bytes copied.
+                if (!class_copy_init_ok(pt, arg)) return false;
+                // An object of an unrelated class whose conversion function makes the parameter's class: called here,
+                // and its result is the argument (by value or bound to a const reference). Before, only a const
+                // reference parameter called it (Round 29), and a by-value one read the other class's bytes.
+                Type from;
+                if (pt.base == 3 && pt.pointers == 0 && !pt.is_array() && pt.struct_id >= 0 && class_object_type(arg, &from) &&
+                    from.struct_id != pt.struct_id && !derives_from(from.struct_id, pt.struct_id) &&
+                    !converts_by_ctor(pt.struct_id, arg, from)) {
+                    if (const Method* cm = conv_to_class(from.struct_id, pt.struct_id, true)) {
+                        std::vector<Node> none;
+                        Node converted;
+                        const std::string cname = cm->name;
+                        if (!method_call(&converted, std::move(arg), false, cname, {}, &none)) return false;
+                        arg = std::move(converted);
+                    }
+                }
+            }
             {
                 // A class object for a number parameter: its conversion function makes the value ([over.ics.user],
                 // [class.conv.fct]; Round 34: `take(g)` with `operator int` passed the object's bytes as the int, a
@@ -5919,6 +6558,18 @@ struct Parser {
                 }
                 std::string what;
                 if (arith_ptr_mismatch(arg, pt, &what)) {
+                    error = what;
+                    return false;
+                }
+            }
+            if (!from_braces) {
+                // A pointer for a number parameter (Round 46, [conv.integral]): no conversion. An int& given a pointer is
+                // the same mistake.
+                Type want = pt;
+                want.is_ref = false;
+                want.rref = false;
+                std::string what;
+                if (ptr_to_number(arg, want, &what)) {
                     error = what;
                     return false;
                 }
@@ -5969,7 +6620,7 @@ struct Parser {
                         if (!eh_push_object(&rec_nodes, node_addr(node_name(hidden.name)), pt.struct_id, 0, cur_locals))
                             return false;
                         if (rec_nodes.size() > before) {
-                            const std::string rec = "__eh" + std::to_string(eh_count - 1);
+                            const std::string rec = last_eh_record_;
                             for (Node& n : rec_nodes) stmt_pre.push_back(std::move(n));
                             arg.handoff = rec;
                             stmt_temps.push_back(Temp{hidden.name, pt.struct_id, rec, true});
@@ -5998,11 +6649,47 @@ struct Parser {
                     }
                 }
             }
+            if (pt.is_ref && arg.kind == Node::Binary && arg.op == TComma && arg.kids.size() == 2 &&
+                (arg.kids[1].kind == Node::Name || arg.kids[1].kind == Node::Field || arg.kids[1].kind == Node::Index ||
+                 (arg.kids[1].kind == Node::Unary && arg.kids[1].op == TStar))) {
+                // `(e, obj)` for a reference parameter: the comma's value is obj ([expr.comma] 1), so the reference is
+                // bound to obj: (e, &obj). Round 43 (before, the comma had the left operand's type and the int overload
+                // was taken: `h((k = 4, std::string("abc")))`).
+                Type rt;
+                if (static_type(arg.kids[1], &rt)) {
+                    Node right = node_addr(std::move(arg.kids[1]));
+                    Node both;
+                    both.kind = Node::Binary;
+                    both.op = TComma;
+                    rt.is_ref = false;
+                    rt.rref = false;
+                    rt.pointers += 1;
+                    both.type = rt;
+                    both.kids.push_back(std::move(arg.kids[0]));
+                    both.kids.push_back(std::move(right));
+                    arg = std::move(both);
+                    continue;
+                }
+            }
             if (pt.is_ref) {
                 // The name of a function is not an object: a reference to a function pointer is bound to a temporary
                 // holding its address.
                 const bool object = (arg.kind == Node::Name && !names_function(arg.text)) || arg.kind == Node::Field ||
                                     arg.kind == Node::Index || (arg.kind == Node::Unary && arg.op == TStar);
+                if (object && cur_locals != nullptr && converted_ref_arg(pt, arg)) {
+                    // `const int&` (or `int&&`) given an lvalue of another arithmetic type, or a bit-field: the reference
+                    // is bound to a temporary of its own type made from the value ([dcl.init.ref] 5.4.2). Made where the
+                    // argument is evaluated ((__bt = x), &__bt). Round 41: the object's own address was passed, and the
+                    // callee read four bytes of a one-byte uint8_t (`std::vector<int>::push_back(b)`, brotli_writer.hpp).
+                    const std::string held = held_local("__bt", pt, cur_locals);
+                    Node both;
+                    both.kind = Node::Binary;
+                    both.op = TComma;
+                    both.kids.push_back(init_assign(held, std::move(arg)));
+                    both.kids.push_back(node_addr(node_name(held)));
+                    arg = std::move(both);
+                    continue;
+                }
                 if (!object && cur_locals != nullptr) {
                     // A reference bound to a temporary: the value goes into a hidden local first.
                     Type held = pt;
@@ -6058,7 +6745,7 @@ struct Parser {
                 if (dm != nullptr && class_needs_dtor(structs[static_cast<size_t>(pt.struct_id)])) {
                     // The copy is made while the arguments are evaluated: __okay_eh_push_at records it once it is
                     // built, so unwinding destroys it if a later argument throws; the call hands it over (Round 37).
-                    const std::string rec = eh_record_local(cur_locals);
+                    const std::string rec = eh_record_local(cur_locals, 4);
                     stmt_pre.push_back(rec_store(rec, 1, int_node(0)));
                     stmt_pre.push_back(rec_store(rec, 3, node_name(dm->qname)));
                     Node pushed = eh_call_value("__okay_eh_push_at", {node_name(rec), std::move(call)}, cm->ret);
@@ -6307,7 +6994,7 @@ struct Parser {
                 const int obj = (o.x_vb < 0 ? 0 : off_of(o.x_vb)) + o.rel;
                 const std::string& owner_sym =
                     o.owner == self ? def->symname() : structs[static_cast<size_t>(o.owner)].symname();
-                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj, o.rdx);
+                st.slots[j] = st.off == obj ? o.target : adjustor_thunk_for(owner_sym, o.access, o.target, st.off - obj);
             }
         }
         def->vbptr_stores.clear();
@@ -6446,8 +7133,6 @@ struct Parser {
                     o.target = target;
                     o.owner = self;
                     o.access = m.access;
-                    o.rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
-                            !m.ret.is_array() && !fits_register(m.ret);
                 }
         for (const auto& ov : sec_overrides)
             for (StructDef::SecTable& st : def->sec_tables)
@@ -6463,17 +7148,14 @@ struct Parser {
     // subobject at `adj`; the thunk subtracts adj and jumps to `target`, the function of the whole class. Its name is
     // the target's with the access letter replaced by W (public), O (protected) or G (private) and the adjustment as a
     // decorated number, as Microsoft decorates virtual adjustor thunks. One per file (an internal symbol).
+    // `this` is always the first argument (RCX): a member function's hidden result pointer comes after it (Round 41).
     std::string adjustor_thunk(const StructDef& def, const Method& m, const std::string& target, int adj) {
-        // A class result returned through memory: its address is the first argument and this the second.
-        const bool rdx = m.name != "<dtor>" && m.ret.base == 3 && m.ret.pointers == 0 && !m.ret.is_ref &&
-                         !m.ret.is_array() && !fits_register(m.ret);
-        return adjustor_thunk_for(def.symname(), m.access, target, adj, rdx);
+        return adjustor_thunk_for(def.symname(), m.access, target, adj);
     }
     // The same from the parts (Round 40: a virtual base's slot is made again by each class derived further, where only
     // the overrider's class, access and symbol are kept). A negative adjustment (the overrider's object is after the
     // table's subobject, as a virtual base can be) is decorated with '?' in front, as Microsoft writes a negative number.
-    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj,
-                                   bool rdx) {
+    std::string adjustor_thunk_for(const std::string& owner_sym, char member_access, const std::string& target, int adj) {
         std::string sym = target;
         const std::string scope = "@" + owner_sym + "@@";
         const size_t at_scope = sym.find(scope);
@@ -6499,7 +7181,6 @@ struct Parser {
         t.symbol = sym;
         t.target = target;
         t.adj = adj;
-        t.rdx = rdx;
         thunks.push_back(t);
         return sym;
     }
@@ -7147,7 +7828,10 @@ struct Parser {
                 m.param_names = decl.param_names;
                 m.defaults = decl.param_defaults;
                 m.is_virtual = is_virtual;
-                m.is_static = static_member;
+                // A class's allocation and deallocation functions are static members whether or not `static` is written
+                // ([class.free] 1; Round 43).
+                m.is_static = static_member || m.name.compare(0, 12, "operator new") == 0 ||
+                              m.name.compare(0, 15, "operator delete") == 0;
                 m.access = access;
                 if (accept(TConst)) m.is_const = true;
                 if (accept(TAssign)) {
@@ -7354,6 +8038,13 @@ struct Parser {
                         g.name = sm.symbol;
                         g.type = sm.type;
                         g.bss = true;
+                        // `static T name;` in the class is a declaration, not a definition ([class.static.data] 3, [basic.def]
+                        // 2.4): the object is defined by `T C::name;` in one file, so here it is an undefined symbol until
+                        // such a definition is read (define_static_member). Round 42: before, every file that included the
+                        // class defined it, and two objects of one program clashed ("duplicate symbol
+                        // ?s_current@Input@@...", Input.hpp in tests/test_action_set.cpp and Input/ActionSet.cpp). A class
+                        // local to this file (anonymous namespace, local class) keeps a definition of its own here.
+                        g.external = !class_in_one_file(def);
                         globals.push_back(g);
                     }
                     def.statics[field.name] = sm;
@@ -7721,6 +8412,7 @@ struct Parser {
         if (!m.is_static) {
             fn.params.push_back(self_ptr);
             fn.param_names.push_back("this");
+            fn.member = true;
         }
         for (size_t i = 0; i < m.params.size(); ++i) {
             fn.params.push_back(m.params[i]);
@@ -7789,6 +8481,7 @@ struct Parser {
         self_ptr.pointers = 1;
         fn.params.push_back(self_ptr);
         fn.param_names.push_back("this");
+        fn.member = true;
         Type flag;
         flag.base = 1;
         flag.is_unsigned = true;
@@ -7827,8 +8520,22 @@ struct Parser {
         block.kids.push_back(std::move(call));
         Node release;
         release.kind = Node::Call;
-        release.text = "free";
+        // The deleting destructor frees through operator delete (Round 42), the aligned form for a class aligned to more
+        // than 16 bytes.
+        Type self_type;
+        self_type.base = 3;
+        self_type.struct_id = sid;
+        const int self_align = align_of(self_type);
+        release.text = global_alloc(self_align > 16 ? 6 : 2);
         release.kids.push_back(node_name("this"));
+        if (self_align > 16) release.kids.push_back(int_node(self_align));
+        {
+            // The class's own operator delete, looked up from the destructor's class ([class.free] 4; Round 43).
+            bool own_delete = false;
+            Node own;
+            if (!class_delete_call(sid, false, node_name("this"), &own, &own_delete)) return false;
+            if (own_delete) release = std::move(own);
+        }
         Node release_stmt;
         release_stmt.kind = Node::ExprStmt;
         release_stmt.kids.push_back(std::move(release));
@@ -8902,6 +9609,7 @@ struct Parser {
         probe.ret.base = 0;
         probe.ret_ref = false;
         probe.sret = false;
+        probe.sret_small = false;
         const bool saved_probe = lam_probe;
         const bool saved_seen = lam_probe_seen;
         const Type saved_type = lam_probe_type;
@@ -8956,7 +9664,7 @@ struct Parser {
                 fr.is_ref = true;
             }
         }
-        fn->sret = fn->ret.base == 3 && fn->ret.pointers == 0 && !fits_register(fn->ret);
+        fn->set_result(fits_register(fn->ret));
         return true;
     }
 
@@ -9014,7 +9722,7 @@ struct Parser {
         scope_parent.push_back(0);
         cur_class = cls;
         std::vector<Local> locals;
-        if (fn->sret) {
+        if (fn->sret || fn->sret_small) {
             Local hidden;
             hidden.name = "__sret";
             hidden.type.pointers = 1;
@@ -9148,9 +9856,10 @@ struct Parser {
                 ft.params[i].is_ref = true;
             }
         ft.vararg = fn->vararg;
+        ft.member = fn->member;
         fn->func_id = static_cast<int>(func_types.size());
         func_types.push_back(ft);
-        fn->sret = fn->ret.base == 3 && fn->ret.pointers == 0 && !fits_register(fn->ret);
+        fn->set_result(fits_register(fn->ret));
     }
 
 
@@ -9481,16 +10190,7 @@ struct Parser {
     // The decorated spelling of a template argument's type. A pointer to a function (a lambda without captures is
     // one here) is P6A, the result, the parameters and @Z, so two lambdas of other signatures make two instances
     // (Round 30: both were PEAH, and the second call used the first one's instance: wrong code).
-    std::string targ_type_code(const Type& t) const {
-        if (t.func_id >= 0 && t.pointers == 1 && !t.is_ref && static_cast<size_t>(t.func_id) < func_types.size()) {
-            const FuncType& ft = func_types[static_cast<size_t>(t.func_id)];
-            std::string out = "P6A" + targ_type_code(ft.ret);
-            if (ft.params.empty() && !ft.vararg) return out + "XZ";
-            for (const Type& p : ft.params) out += targ_type_code(p);
-            return out + (ft.vararg ? "ZZ" : "@Z");
-        }
-        return cxx_type(t, &structs);
-    }
+    std::string targ_type_code(const Type& t) const { return cxx_type(t, &structs); }
     std::string arg_code(const TArg& a) const {
         if (a.is_pack) {  // MSVC writes the elements of a pack one after the other
             std::string out;
@@ -9684,7 +10384,11 @@ struct Parser {
         bool had_pack = false;
         std::vector<Type> old_pack;
     };
+    // How many template parameter lists are bound now (Round 45): above 0 while a template's instance is read, where an
+    // unqualified call names a dependent function found where the template is instantiated ([temp.dep.candidate]).
+    int bound_params_ = 0;
     std::vector<Binding> bind_params(const TDecl& td, const std::vector<TArg>& args) {
+        ++bound_params_;
         std::vector<Binding> saved;
         for (size_t i = 0; i < td.params.size() && i < args.size(); ++i) {
             Binding b;
@@ -9722,6 +10426,7 @@ struct Parser {
         return saved;
     }
     void unbind_params(const std::vector<Binding>& saved) {
+        if (bound_params_ > 0) --bound_params_;
         for (size_t i = saved.size(); i-- > 0;) {
             const Binding& b = saved[i];
             typedefs.erase(b.name);
@@ -9842,7 +10547,16 @@ struct Parser {
         for (const OolStatic& os : defs->second) {
             auto it = structs[static_cast<size_t>(id)].statics.find(os.member);
             if (os.spec_key != inst_spec_key) continue;
-            if (it == structs[static_cast<size_t>(id)].statics.end() || it->second.has_const || os.init_at == 0) continue;
+            if (it == structs[static_cast<size_t>(id)].statics.end() || it->second.has_const) continue;
+            // `template <class T> X C<T>::m;` defines the member of every instance ([temp.static] 1); an instance's member
+            // may be made in many files, so it is one object in the program (a COMDAT, as an inline variable; Round 42).
+            const bool one_file = class_in_one_file(structs[static_cast<size_t>(id)]);
+            for (Global& g : globals)
+                if (g.name == it->second.symbol) {
+                    g.external = false;
+                    if (!one_file) g.comdat = true;
+                }
+            if (os.init_at == 0) continue;
             const auto bound = bind_params(os.td, inst_bind_args());
             const size_t saved_at = at;
             at = os.init_at;
@@ -10612,6 +11326,15 @@ struct Parser {
             }
         }
         if (!deduced) {
+            // A template whose arguments cannot be deduced is not a candidate ([temp.deduct] 8, [over.match.funcs] 7;
+            // Round 43): a constructor that is not a template and takes the arguments, by any conversion, is used
+            // (`v.insert(pos, {-1, -1})` for a pair, once pair had its converting constructor template).
+            for (const Method& m : def.methods) {
+                if (m.name != "<ctor>" || !m.tsym.empty() || m.params.size() < args.size() ||
+                    required_args(m.defaults, m.params.size()) > args.size())
+                    continue;
+                if (call_score(m.params, args) >= 0) return true;
+            }
             error = first_error;
             return false;
         }
@@ -10783,6 +11506,20 @@ struct Parser {
         const size_t saved_at = at;
         at = body_decl.start;
         bool ok = true;
+        // The declaration is read with the class's member types bound ([basic.scope.class], [class.mem] 7;
+        // bind_class_tdefs): a result or parameter type that names a member type by its bare name (`Step Update(...)` of UITouchPress, okay/Components/UITouchScroll.hpp)
+        // is the class's, also when the instance is made from a function of another class or at namespace scope (Round 47;
+        // before, "expected a type" at the call). The caller's class comes back after the declaration.
+        struct ClassTypesAt {
+            Parser& p;
+            TdefSaves saved;
+            bool on = true;
+            void end() {
+                if (on) p.unbind_class_tdefs(saved);
+                on = false;
+            }
+            ~ClassTypesAt() { end(); }
+        } class_types_at{*this, bind_class_tdefs(owner)};
         if (is(TStatic)) next();
         bool imported = false;
         bool exported = false;
@@ -10865,6 +11602,7 @@ struct Parser {
             }
         }
         at = saved_at;
+        class_types_at.end();  // define_method binds the class's types itself; the caller's names are back first
         if (ok) ok = define_method(owner, mi);
         unbind_params(bound);
         unbind_params(ctx_bound);
@@ -11195,6 +11933,8 @@ struct Parser {
     // handlers test the type name and continue the unwinding when none fits. It does not use .pdata
     // and cannot interoperate with code that throws through SEH or __CxxFrameHandler.
     bool eh_ = false;
+    // `::new` / `::delete` was read (Round 43): the next new- or delete-expression uses the global functions only.
+    bool global_scope_new_ = false;
     int eh_count = 0;
 
     Node eh_call(const std::string& fn, std::vector<Node> args) const {
@@ -11222,6 +11962,144 @@ struct Parser {
         n.type.base = 1;
         return n;
     }
+    // The global allocation function a new- or delete-expression calls ([expr.new] 9, [expr.delete] 10): kind 0
+    // `operator new(size_t)`, 1 `operator new[](size_t)`, 2 `operator delete(void*)`, 3 `operator delete[](void*)`.
+    // Round 42: before, the expressions called malloc and free themselves, so a program that replaced the allocation
+    // functions ([replacement.functions]; the engine's memory hooks and the allocation-budget tests) was never called.
+    // The call goes to an internal declaration whose symbol is Microsoft's decorated name (??2@YAPEAX_K@Z, ...),
+    // written as a weak external with malloc or free as its alternate: a program that defines the function (in any of
+    // its objects) gets its own, and every other program keeps calling malloc and free, also one without a C runtime.
+    // Kinds 4 to 7 are the aligned forms of the same four, `operator new(size_t, align_val_t)` and so on, called for a
+    // type aligned to more than 16 bytes ([expr.new] 19, [expr.delete] 10); their alternates are the runtime's aligned
+    // block functions (runtime/mem.c). The alignment is passed as a 64-bit number.
+    // Kinds 8 and 9 (Round 43) are the non-throwing `operator new(size_t, const nothrow_t&)` and its array form, called
+    // by `new (std::nothrow) T`; the tag's reference is passed as a null pointer (the default, malloc, does not read it,
+    // and the tag has no members to read).
+    std::string global_alloc(int kind) {
+        static const char* const names[10] = {"__okay_global_new",         "__okay_global_new_array",
+                                              "__okay_global_delete",      "__okay_global_delete_array",
+                                              "__okay_global_new_aligned", "__okay_global_new_array_aligned",
+                                              "__okay_global_delete_aligned", "__okay_global_delete_array_aligned",
+                                              "__okay_global_new_nothrow", "__okay_global_new_array_nothrow"};
+        static const char* const symbols[10] = {"??2@YAPEAX_K@Z",
+                                                "??_U@YAPEAX_K@Z",
+                                                "??3@YAXPEAX@Z",
+                                                "??_V@YAXPEAX@Z",
+                                                "??2@YAPEAX_KW4align_val_t@@@Z",
+                                                "??_U@YAPEAX_KW4align_val_t@@@Z",
+                                                "??3@YAXPEAXW4align_val_t@@@Z",
+                                                "??_V@YAXPEAXW4align_val_t@@@Z",
+                                                "??2@YAPEAX_KAEBUnothrow_t@@@Z",
+                                                "??_U@YAPEAX_KAEBUnothrow_t@@@Z"};
+        const std::string name = names[kind];
+        if (first_func(name) != nullptr) return name;
+        FuncDecl fn;
+        fn.name = name;
+        fn.symbol = symbols[kind];
+        const bool nothrow = kind >= 8;
+        const bool alloc = nothrow || kind % 4 < 2;
+        const bool aligned = kind >= 4 && !nothrow;
+        fn.weak_default = aligned ? (alloc ? "__okay_aligned_alloc" : "__okay_aligned_free") : (alloc ? "malloc" : "free");
+        Type size;
+        size.base = 1;
+        size.wide = true;
+        size.is_unsigned = true;
+        if (alloc) {
+            fn.ret = void_ptr();
+            fn.params.push_back(size);
+            fn.param_names.push_back("n");
+        } else {
+            fn.ret = Type{};
+            fn.ret.base = 0;
+            fn.params.push_back(void_ptr());
+            fn.param_names.push_back("p");
+        }
+        if (aligned) {
+            fn.params.push_back(size);
+            fn.param_names.push_back("al");
+        }
+        if (nothrow) {
+            fn.params.push_back(void_ptr());
+            fn.param_names.push_back("tag");
+        }
+        finish_signature(&fn);
+        fn.nparams = static_cast<int>(fn.params.size());
+        funcs.push_back(std::move(fn));
+        return name;
+    }
+    // The allocation or deallocation function `name` ("operator new", "operator delete[]", ...) of class sid, looked
+    // up in the class and then its bases ([expr.new] 12, [expr.delete] 10, [class.free]; Round 43): the class that
+    // declares one of that name, or -1.
+    int class_alloc_owner(int sid, const std::string& name, int depth = 0) const {
+        if (sid < 0 || sid >= static_cast<int>(structs.size()) || depth > 16) return -1;
+        const StructDef& d = structs[static_cast<size_t>(sid)];
+        for (const Method& m : d.methods)
+            if (m.name == name) return sid;
+        if (d.bases.empty()) return d.base >= 0 ? class_alloc_owner(d.base, name, depth + 1) : -1;
+        for (const StructDef::BaseInfo& bi : d.bases) {
+            const int o = class_alloc_owner(bi.sid, name, depth + 1);
+            if (o >= 0) return o;
+        }
+        return -1;
+    }
+    // A call of the class's own allocation or deallocation function `name` with these arguments (the size or the
+    // pointer first), into *out. False with `error` set when the class declares the name but no overload takes the
+    // arguments ([expr.new] 22: ill-formed); *found false when the class (and its bases) declares none.
+    bool class_alloc_call(int sid, const std::string& name, std::vector<Node> args, Node* out, bool* found) {
+        *found = false;
+        const int owner = class_alloc_owner(sid, name);
+        if (owner < 0) return true;
+        *found = true;
+        const Method* m = find_method(owner, name, args.size(), &args);
+        if (m == nullptr || call_score(m->params, args) < 0) {
+            error = "no " + name + " of class " + structs[static_cast<size_t>(owner)].name + " takes these arguments";
+            return false;
+        }
+        const Method mc = *m;
+        if (!pad_defaults(mc.defaults, mc.params.size(), &args)) return false;
+        if (!adjust_args(mc.params, &args)) return false;
+        Node call;
+        call.kind = Node::Call;
+        call.text = mc.qname;
+        call.number = 1;
+        call.type = mc.ret;
+        for (Node& a : args) call.kids.push_back(std::move(a));
+        *out = std::move(call);
+        return true;
+    }
+    // The class's own `operator delete` (or `operator delete[]`) for an object of class sid at p: the one-parameter form,
+    // or the sized form `(void*, size_t)` given the size ([class.free] 3, [expr.delete] 10). *found false when the class
+    // has none.
+    bool class_delete_call(int sid, bool vec, Node p, Node* out, bool* found) {
+        const std::string name = vec ? "operator delete[]" : "operator delete";
+        *found = false;
+        const int owner = class_alloc_owner(sid, name);
+        if (owner < 0) return true;
+        const Method* one = nullptr;
+        const Method* sized = nullptr;
+        for (const Method& m : structs[static_cast<size_t>(owner)].methods) {
+            if (m.name != name) continue;
+            if (m.params.size() == 1) one = &m;
+            if (m.params.size() == 2 && m.params[1].base == 1 && m.params[1].pointers == 0) sized = &m;
+        }
+        const Method* use = one != nullptr ? one : sized;
+        if (use == nullptr) return true;  // only placement forms: the global one is used
+        *found = true;
+        Node call;
+        call.kind = Node::Call;
+        call.text = use->qname;
+        call.number = 1;
+        call.type = use->ret;
+        call.kids.push_back(cast_node(void_ptr(), std::move(p)));
+        if (use == sized) {
+            Type t;
+            t.base = 3;
+            t.struct_id = sid;
+            call.kids.push_back(int_node(size_of(t)));
+        }
+        *out = std::move(call);
+        return true;
+    }
     static Type void_ptr() {
         Type t;
         t.base = 0;
@@ -11236,13 +12114,42 @@ struct Parser {
         return c;
     }
     // A hidden record (14 pointers) in the current function; returns its name.
-    std::string eh_record_local(std::vector<Local>* locals) {
+    // The records of try statements that have ended (Round 44): a later try or catch in the same function takes one
+    // instead of a new 128-byte local, as a record is linked into the runtime's frame list only while its try block or
+    // handler runs. Before, a function with five try statements (Core/Jobs.cpp's Execute) had ten records in its frame.
+    // A name is taken only when it is a local of the function being read (names are unique in the file).
+    std::string last_eh_record_{};  // the record eh_record_local gave last
+    long eh_records_given_ = 0;     // how many it has given
+    static int eh_pool_of(int slots) { return slots == 16 ? 1 : slots == 4 ? 0 : 2; }
+    // A record (runtime/eh.c): 16 pointers for a try frame (slots 6 to 15 keep its registers), 6 for an array or a handler
+    // (slots 0 to 5; Round 44, they were 16 too), 4 for one object or a handed-over argument (Round 45: runtime/eh.c reads
+    // slots 4 and 5 only of an array, kind 1, and a handler, kind 3).
+    std::string eh_record_local(std::vector<Local>* locals, int slots = 6) {
+        std::vector<std::string>& pool = frame_space(locals).records[eh_pool_of(slots)];
+        ++eh_records_given_;
+        while (!pool.empty()) {
+            const std::string name = pool.back();
+            pool.pop_back();
+            for (const Local& l : *locals)
+                if (l.name == name) return last_eh_record_ = name;
+        }
         Local rec;
         rec.name = "__eh" + std::to_string(eh_count++);
         rec.type = void_ptr();
-        rec.type.array_len = 16;
+        rec.type.array_len = slots;
         place_local(locals, rec);
-        return rec.name;
+        locals->back().scope = 0;  // seen in the whole function, so a later block can take it from the pool
+        return last_eh_record_ = rec.name;
+    }
+    // A record that is no longer on the runtime's list (Round 45): the end of its object's block, or of the statement
+    // whose temporary it recorded. A later object takes it instead of a new record. Its size is read from the local.
+    void eh_free_record(const std::vector<Local>* locals, const std::string& name) {
+        if (name.empty() || locals == nullptr) return;
+        for (const Local& l : *locals)
+            if (l.name == name) {
+                frame_space(locals).records[eh_pool_of(l.type.array_len)].push_back(name);
+                return;
+            }
     }
     Node rec_slot(const std::string& rec, int i) const {
         Node ix;
@@ -11264,11 +12171,18 @@ struct Parser {
     }
     // After an object of class sid is built (count elements when count > 0): record it so that
     // unwinding destroys it. The nodes go to 'out'.
-    bool eh_push_object(std::vector<Node>* out, Node obj_addr, int sid, int count, std::vector<Local>* locals) {
+    // `given`: a record taken before (Round 46: one that must be placed before a loop body is read, so the body's own
+    // locals and temporaries do not share its bytes while it is on the list), else a new one.
+    bool eh_push_object(std::vector<Node>* out, Node obj_addr, int sid, int count, std::vector<Local>* locals,
+                        const std::string& given = std::string()) {
         if (!eh_ || locals == nullptr) return true;
         const Method* dm = find_method(sid, "<dtor>", 0);
         if (dm == nullptr) return true;
-        const std::string rec = eh_record_local(locals);
+        if (!given.empty()) {
+            ++eh_records_given_;
+            last_eh_record_ = given;
+        }
+        const std::string rec = !given.empty() ? given : eh_record_local(locals, count > 0 ? 6 : 4);
         out->push_back(rec_store(rec, 1, int_node(count > 0 ? 1 : 0)));
         out->push_back(rec_store(rec, 2, std::move(obj_addr)));
         out->push_back(rec_store(rec, 3, node_name(dm->qname)));
@@ -11345,7 +12259,7 @@ struct Parser {
     // try { } catch (T e) { } catch (...) { }
     bool parse_try(Node* out, std::vector<Local>* locals, int stmt_line) {
         next();  // try
-        const std::string tr = eh_record_local(locals);
+        const std::string tr = eh_record_local(locals, 16);
         Node block;
         block.kind = Node::Block;
         block.line = stmt_line;
@@ -11360,12 +12274,17 @@ struct Parser {
         dscopes.pop_back();
         if (!body_ok) return false;
         body.kids.push_back(eh_call("__okay_eh_pop", {}));
+        // The frame is off the runtime's list once the body ends or a throw reaches it (runtime/eh.c's unwind takes it
+        // off before it jumps), and its saved registers are not read again: a try statement inside a handler can take
+        // it (Round 45; before, Core/Jobs.cpp's Execute had two 128-byte frames, one for the try in its catch).
+        eh_free_record(locals, tr);
         struct Handler {
             bool all = false;
             std::string name;
             Node block;
         };
         std::vector<Handler> handlers;
+        std::vector<std::string> done_handlers;
         if (!(is(TIdent) && cur().text == "catch")) {
             error = "a try block needs a handler";
             return false;
@@ -11381,6 +12300,7 @@ struct Parser {
             Node hb;
             hb.kind = Node::Block;
             const std::string cr = eh_record_local(locals);
+            done_handlers.push_back(cr);
             hb.kids.push_back(rec_store(cr, 1, int_node(3)));
             hb.kids.push_back(eh_call("__okay_eh_begin", {node_name(cr)}));
             if (accept(TEllipsis)) {
@@ -11425,9 +12345,11 @@ struct Parser {
                     hb.kids.push_back(std::move(st));
                     if (obj_needs_dtor(t) && !t.is_ref) {
                         std::vector<Node> rec_nodes;
+                        const long rec_before = eh_records_given_;
                         eh_push_object(&rec_nodes, node_addr(node_name(var.name)), t.struct_id, 0, locals);
                         for (Node& n : rec_nodes) hb.kids.push_back(std::move(n));
                         DObj obj_d;
+                        obj_d.rec = record_given_since(rec_before);
                         obj_d.name = var.name;
                         obj_d.sid = t.struct_id;
                         dscopes.back().push_back(std::move(obj_d));
@@ -11441,7 +12363,7 @@ struct Parser {
             std::vector<Node> dt;
             if (!dtor_nodes(dscopes.size() - 1, &dt)) return false;
             for (Node& n : dt) hb.kids.push_back(std::move(n));
-            dscopes.pop_back();
+            close_dscope(locals);
             h.block = std::move(hb);
             handlers.push_back(std::move(h));
         }
@@ -11482,6 +12404,19 @@ struct Parser {
         top.kids.push_back(std::move(chain));
         block.kids.push_back(std::move(top));
         *out = std::move(block);
+        // After the whole statement neither the frame nor the handlers' records are read again: their bytes go back to
+        // the function's free space, where any later local can take them (Round 46; before, only a later try frame or
+        // handler record could, and Core/Jobs.cpp's Execute kept 176 bytes of them below its later locals while it ran a
+        // job; every level of tests/test_jobs.cpp's jobs that wait inside jobs goes through Execute).
+        for (const std::string& r : done_handlers) eh_free_record(locals, r);
+        done_handlers.push_back(tr);
+        FrameSpace& fs = frame_space(locals);
+        for (const std::string& r : done_handlers) {
+            for (std::vector<std::string>& pool : fs.records)
+                for (size_t i = pool.size(); i-- > 0;)
+                    if (pool[i] == r) pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(i));
+            release_named(locals, r);
+        }
         return true;
     }
 
@@ -11758,6 +12693,15 @@ struct Parser {
             if (structs[static_cast<size_t>(up)].in_anon || structs[static_cast<size_t>(up)].local_fn) return true;
         return false;
     }
+    // The out-of-class definition of a static data member of a class type, made at startup from `args`. Written
+    // `inline` (`inline const V V::Zero{0, 0};`, Vec2.hpp, Round 38; `inline Log::Sink Log::sink = nullptr;`, Log.hpp,
+    // Round 41 (before "duplicate symbol ?sink@Log@@...")): one object in the program, whatever the initializer.
+    bool static_member_object(const std::string& symbol, const Type& type, std::vector<Node> args, size_t decl_begin) {
+        if (!written_inline(decl_begin)) return register_global_object(symbol, type, std::move(args));
+        for (size_t gi = globals.size(); gi-- > 0;)
+            if (globals[gi].name == symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
+        return shared_static_object(symbol, type, std::move(args), true);
+    }
     // A static data member of a class type made at startup by its constructor from `args`: one per file, or with
     // `shared` one in the program (Round 38: a COMDAT object and guard, guard_inline_init; the destructor runs once).
     // `before` runs first (what the arguments need) and `after` once the object is made (their temporaries' ends).
@@ -11937,6 +12881,7 @@ struct Parser {
                 if (!m.is_static) {
                     fn.params.push_back(self_ptr);
                     fn.param_names.push_back("this");
+                    fn.member = true;
                 }
                 for (size_t i = 0; i < m.params.size(); ++i) {
                     fn.params.push_back(m.params[i]);
@@ -12007,7 +12952,6 @@ struct Parser {
             fn.is_static = true;
             fn.thunk_target = t.target;
             fn.thunk_adj = t.adj;
-            fn.thunk_rdx = t.rdx;
             fn.thunk_vslot = t.vslot;
             fn.thunk_vptr = t.vptr;
             funcs.push_back(std::move(fn));
@@ -12385,6 +13329,7 @@ struct Parser {
             bool exported = false;
             Type type;
             if (!parse_type(&type, &imported, &exported)) return false;
+            if (!is_typedef && type.deduce == 1 && !deduce_global_auto(&type)) return false;
             {
                 // T* C::f() and `const char* const* C::f()` (Round 37, Mcp.cpp's McpServer::SupportedVersions): the
                 // stars, and the const after a star, of a member function's result written outside the class. The
@@ -12525,6 +13470,10 @@ struct Parser {
                         error = "no static member " + mname + " in the class";
                         return false;
                     }
+                    // This is the member's definition ([class.static.data] 3): the symbol is defined in this file.
+                    if (!sm->second.has_const)
+                        for (Global& g : globals)
+                            if (g.name == sm->second.symbol) g.external = false;
                     // T C::a[N] = {...}; an array member: the bounds were given in the class ([class.static.data] 3;
                     // Round 36, Input.cpp's `Input::s_padFamily[Input::kMaxGamepads] = {};`), so they are passed over.
                     while (is(TLBrack)) {
@@ -12549,15 +13498,8 @@ struct Parser {
                             } while (accept(TComma));
                         }
                         if (!expect(TRBrace, "'}'") || !expect(TSemi, "';'")) return false;
-                        if (written_inline(decl_begin)) {
-                            // `inline` (Vec2.hpp, included by many files; Round 38, before "duplicate symbol
-                            // ?Zero@Vec2@@2UVec2@@B" when two objects were linked): one object in the program.
-                            for (size_t gi = globals.size(); gi-- > 0;)
-                                if (globals[gi].name == sm->second.symbol) globals.erase(globals.begin() + static_cast<std::ptrdiff_t>(gi));
-                            if (!shared_static_object(sm->second.symbol, sm->second.type, std::move(sargs), true)) return false;
-                            continue;
-                        }
-                        if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, std::move(sargs), decl_begin))
+                            return false;
                         continue;
                     }
                     if (accept(TAssign) || is(TLBrace)) {
@@ -12568,7 +13510,7 @@ struct Parser {
                     if (sm->second.has_const) continue;  // const P::k; the value is already known
                     if (!has_init && obj_needs_ctor(sm->second.type) && !sm->second.type.is_array()) {
                         // std::string C::name; : the default constructor runs at startup.
-                        if (!register_global_object(sm->second.symbol, sm->second.type, {})) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, {}, decl_begin)) return false;
                         continue;
                     }
                     if (has_init && obj_needs_ctor(sm->second.type) && !sm->second.type.is_array() &&
@@ -12576,17 +13518,29 @@ struct Parser {
                         // std::string C::name = "x"; : a constructor with that value.
                         std::vector<Node> sargs;
                         sargs.push_back(std::move(sinit));
-                        if (!register_global_object(sm->second.symbol, sm->second.type, std::move(sargs))) return false;
+                        if (!static_member_object(sm->second.symbol, sm->second.type, std::move(sargs), decl_begin))
+                            return false;
                         continue;
                     }
                     std::vector<DynLeaf> leaves;
                     Type gtype;
+                    const bool shared = written_inline(decl_begin);
                     for (Global& g : globals)
-                        if (g.name == sm->second.symbol && has_init) {
-                            g.bss = false;
-                            g.init_bytes.clear();
-                            gtype = g.type;
-                            if (!flatten_dyn(g.type, sinit, &g, &leaves)) return false;
+                        if (g.name == sm->second.symbol && (has_init || shared)) {
+                            if (has_init) {
+                                g.bss = false;
+                                g.init_bytes.clear();
+                                gtype = g.type;
+                                if (!flatten_dyn(g.type, sinit, &g, &leaves)) return false;
+                            }
+                            if (shared) {
+                                // `inline T C::m = v;` (Log.hpp's `inline Log::Level Log::minLevel = ...`, included by
+                                // many files; Round 41, before "duplicate symbol ?minLevel@Log@@2W4Level@@A"): one
+                                // object in the program when the value is a constant (COMDAT), one per file when it is
+                                // computed at startup, as for an inline variable ([dcl.inline] 6, Round 37).
+                                g.comdat = leaves.empty();
+                                g.is_static = !leaves.empty();
+                            }
                         }
                     add_init_stmts(dyn_leaf_stmts(sm->second.symbol, gtype, &leaves));
                     continue;
@@ -12673,6 +13627,20 @@ struct Parser {
                       (typedefs.count(tokens[at + 2].text) > 0 || class_name_text(tokens[at + 2].text) ||
                        find_struct(tokens[at + 2].text) >= 0)));  // `Vec3 f(PlainStruct& s)` is a function too
                 const bool template_type_start = after == TIdent && is_template_name_at(at + 2);  // `Foo(vector<int>& n)`
+                // `Input::StickSettings StickWith(Input::StickSettings s, ...)` (Round 46, Input/PadRemap.cpp): a class
+                // nested in a class, named with its class, starts a parameter too when a name, `&`, `&&`, `*`, `,` or
+                // `)` follows it ([dcl.ambig.res] 1). Before, the declaration was read as an object made with
+                // arguments ("expected '('").
+                bool nested_type_start = false;
+                if (after == TIdent && at + 5 < tokens.size() && tokens[at + 3].kind == TColonColon &&
+                    tokens[at + 4].kind == TIdent) {
+                    const Tok then = tokens[at + 5].kind;
+                    const int outer = find_struct(tokens[at + 2].text);
+                    if (outer >= 0 && (then == TIdent || then == TAmp || then == TAndAnd || then == TStar ||
+                                       then == TComma || then == TRParen))
+                        for (const StructDef& nested : structs)
+                            if (nested.parent == outer && nested.name == tokens[at + 4].text) nested_type_start = true;
+                }
                 // `std::string Text(js::Runtime&, js::HostObj* h)`: a type name followed by `&`, `&&` or `*` and then `,`
                 // or `)`, or by `,` or `)` itself, is an unnamed parameter ([dcl.ambig.res] 1: what can be a
                 // declaration is one; Round 33, JavaScriptVM.cpp).
@@ -12684,7 +13652,7 @@ struct Parser {
                     (((tokens[at + 3].kind == TAmp || tokens[at + 3].kind == TAndAnd || tokens[at + 3].kind == TStar) &&
                       at + 4 < tokens.size() && (tokens[at + 4].kind == TComma || tokens[at + 4].kind == TRParen)) ||
                      tokens[at + 3].kind == TComma || tokens[at + 3].kind == TRParen);
-                if (!type_start && !named_type_start && !template_type_start && !unnamed_param_start) {
+                if (!type_start && !named_type_start && !template_type_start && !unnamed_param_start && !nested_type_start) {
                     // C g(args); a global object, the arguments go to a constructor.
                     decl.name = cur().text;
                     decl.type = type;
@@ -13107,6 +14075,11 @@ struct Parser {
                             if (earlier.name == e.internal && earlier.symbol.empty() && !earlier.imported)
                                 earlier.symbol = e.symbol;
                 }
+                // A second declaration of an imported function with other parameter types (<chrono>'s
+                // `QueryPerformanceCounter(long long*)` beside <windows.h>'s `QueryPerformanceCounter(LARGE_INTEGER*)`)
+                // still imports the function by its own name. Round 42: before, it was imported as
+                // "__imp_QueryPerformanceCounter#PEA_J" (the internal overload name) and did not link (Core/Jobs.cpp).
+                if (imported && fn.symbol.empty() && fn.name != decl.name && current_ns.empty()) fn.symbol = decl.name;
             }
             fn.ret = decl.type;
             fn.params = decl.params;
@@ -13130,10 +14103,13 @@ struct Parser {
                 funcs.push_back(std::move(fn));
                 continue;
             }
-            if (!current_ns.empty() && fn.ret.deduce == 0) {
+            if (fn.ret.deduce == 0) {
                 // A function of a namespace that calls itself (Round 29): its name is known in its own body
                 // ([basic.scope.pdecl] 1, the point of declaration is before the body). The declaration made here is
-                // merged with the definition at the end of the file (finish_program).
+                // merged with the definition at the end of the file (finish_program). Round 44: a function at global
+                // scope too. Before, its call from a lambda in its own body (tests/test_jobs.cpp's FibJobs) was a call
+                // of an unknown function, and a captured reference given to its reference parameter passed the
+                // object's bytes instead of its address (a hang or an access violation).
                 bool known = false;
                 for (const FuncDecl& f : funcs)
                     if (f.name == fn.name) known = true;

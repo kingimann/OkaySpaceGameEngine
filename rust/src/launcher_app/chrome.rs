@@ -560,7 +560,7 @@ impl App {
         let id = format!("##pg:{}", key);
         f.panel(&id, x, 0.0, w, lay.page_h, false, |f| {
             f.fill_rect(x, 0.0, w, lay.page_h, self.k.l.page, 0.0);
-            let col = w - 2.0 * MARGIN;
+            let (lead, col) = page_column(w);
             self.k.col = col;
             if self.editor_takes_page() {
                 // the touch editor fills the page (editor/screen.rs), ending on the keyboard while one is up so the box
@@ -573,13 +573,13 @@ impl App {
             }
             let scroll = self.stage.scroll.get(&key);
             let fold = if large { collapse(scroll, LARGE_H) } else { 1.0 };
-            let head = self.header(f, x + MARGIN, lay.top, col, fold);
+            let head = self.header(f, x + lead, lay.top, col, fold);
             // the scrolling column (its own inner margin taken back, 8 points on the right for the slim scroll bar), ending
             // above the keyboard, the box pinned under a conversation, or the tab bar
             let pad = self.child_pad;
             let body_top = lay.top + head;
-            f.set_cursor(x + MARGIN - pad, body_top);
-            self.child_at = x + MARGIN - pad;
+            f.set_cursor(x + lead - pad, body_top);
+            self.child_at = x + lead - pad;
             let body_h = (lay.body_bottom - body_top).max(80.0);
             f.scroll("##body", col + 8.0 + 2.0 * pad, body_h, |f| {
                 if live {
@@ -618,7 +618,7 @@ impl App {
             if chat {
                 f.fill_rect(x, lay.body_bottom, w, lay.page_h - lay.body_bottom, self.k.l.elevated, 0.0);
                 f.line(x, lay.body_bottom, x + w, lay.body_bottom, self.k.l.line, 1.0);
-                self.chat_composer(f, x + MARGIN, lay.body_bottom, col);
+                self.chat_composer(f, x + lead, lay.body_bottom, col);
             }
         });
     }
@@ -1396,6 +1396,15 @@ pub fn sheet_frame(h: f32, top: f32, keyboard: f32, want: f32, p: f32, phone: bo
     }
 }
 
+/// The widest a page's column gets (points): on a tablet the page keeps a column a phone-app reader's eye can follow, in the middle.
+pub const MAX_COLUMN: f32 = 640.0;
+
+/// (the column's left edge from the page's, the column's width) for a page `w` wide.
+pub fn page_column(w: f32) -> (f32, f32) {
+    let col = (w - 2.0 * MARGIN).min(MAX_COLUMN);
+    ((w - col) * 0.5, col)
+}
+
 /// The width of each of `n` buttons side by side across `col` with 8-point gaps.
 pub fn split(col: f32, n: usize) -> f32 {
     let n = n.max(1) as f32;
@@ -1458,6 +1467,18 @@ mod tests {
         assert_eq!(y, 47.0 + 24.0);
         let (_, y0, _) = sheet_frame(844.0, 47.0, 0.0, 400.0, 0.0, true);
         assert_eq!(y0, 844.0); // closed: below the screen
+    }
+
+    #[test]
+    fn the_column_is_capped_and_centred_on_a_wide_screen() {
+        // a phone: the whole width less the margins, nothing to centre
+        assert_eq!(page_column(390.0), (MARGIN, 390.0 - 2.0 * MARGIN));
+        // a tablet: lines of text stay a readable length, the column in the middle
+        let (lead, col) = page_column(820.0);
+        assert_eq!(col, MAX_COLUMN);
+        assert_eq!(lead * 2.0 + col, 820.0);
+        // never narrower than the phone's
+        assert!(page_column(700.0).1 >= 700.0 - 2.0 * MARGIN || page_column(700.0).1 == MAX_COLUMN);
     }
 
     #[test]

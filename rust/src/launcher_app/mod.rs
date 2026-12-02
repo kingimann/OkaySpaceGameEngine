@@ -14,6 +14,8 @@
 //!   okay-launcher --headless [--data DIR]     the sections as text (tests)
 
 pub mod achievements;
+mod chat;
+pub mod chattext;
 mod chrome;
 mod community;
 mod community_hub;
@@ -66,6 +68,7 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
         "newpost" => (Section::Home, Some(Page::NewThread)),
         "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
+        "saved" => (Section::Home, Some(Page::Saved)),
         "person" => (Section::Profile, Some(Page::Person)),
         "achievements" => (Section::Profile, Some(Page::Achievements)),
         "security" | "account" => (Section::Profile, Some(Page::Security)),
@@ -91,6 +94,8 @@ struct Args {
     keyboard: Option<f32>,
     /// Open the side menu at the start (screenshots).
     menu: bool,
+    /// Once the conversation is read: its menu, a reply, its options, its search, a photo full screen (screenshots).
+    chat: Option<String>,
     /// A fixed clock step per frame in seconds (screenshots of motion: the same frames every run).
     frame_time: Option<f64>,
     /// After the first frame, go to this page (with its motion): a transition for screenshots.
@@ -121,9 +126,10 @@ pub fn usage() -> &'static str {
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
      \x20      signin, person (your own, as others see it), achievements, security, privacy, alerts, appearance,\n\
-     \x20      storage, licences, marketplace, item (the first listing), community,\n\
-     \x20      newscene, add (a sheet over its page).\n\
+     \x20      storage, licences, saved, marketplace, item (the first listing), community,\n\
+     \x20      newscene, add, newchat (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --person USERNAME  --frame-time MS  --go PAGE  --shots N,N,...\n\
+     \x20      --chat menu|reply|options|search|photo|groupoptions|groupmenu|people|select|forward|info|groupinfo (with --page chat)\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
 
@@ -134,6 +140,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         safe_area: None,
         keyboard: None,
         menu: false,
+        chat: None,
         frame_time: None,
         go: None,
         shots: Vec::new(),
@@ -172,6 +179,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                         a.page = (Section::Editor, None);
                         continue;
                     }
+                    "newchat" => {
+                        a.sheet = Some(Sheet::NewChat);
+                        a.page = (Section::Home, Some(Page::Messages));
+                        continue;
+                    }
                     _ => {}
                 }
                 a.page = page_named(&p).ok_or(format!("no page called {}", p))?;
@@ -192,6 +204,13 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.keyboard = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--keyboard needs points")?);
             }
             "--menu" => a.menu = true,
+            "--chat" => {
+                let d = it.next().ok_or("--chat needs what to show")?;
+                if !chat::chat_demo_names().contains(&d.as_str()) {
+                    return Err(format!("--chat: nothing called {}", d));
+                }
+                a.chat = Some(d);
+            }
             "--person" => {
                 a.person = Some(it.next().ok_or("--person needs a username")?);
                 a.page = (Section::Profile, Some(Page::Person));
@@ -371,6 +390,8 @@ pub struct App {
     /// Where the app was left (launcher.cfg's app_place), written when it changes; not kept on runs with --frames.
     place: String,
     remember_place: bool,
+    /// `--chat`: what to show once the conversation is read (screenshots).
+    chat_demo: Option<String>,
 }
 
 /// The launcher.cfg key that keeps where the app was left (nav::Nav::place).
@@ -442,6 +463,7 @@ impl App {
             shelf_moved: false,
             place: String::new(),
             remember_place: false,
+            chat_demo: None,
         };
         if let Some(a) = app.account.as_mut() {
             if a.signed_in() {
@@ -478,6 +500,9 @@ impl App {
     }
     /// Escape or a phone's back button: a sheet closes; else back one page, or from a section's first page to Home.
     pub(super) fn back_key(&mut self) {
+        if self.chats.viewer.take().is_some() {
+            return;
+        }
         if self.active_sheet().is_some() {
             self.close_sheet();
             return;
@@ -510,6 +535,11 @@ impl App {
         match p {
             Page::Friends | Page::Notifications => self.social.fresh = false,
             Page::Messages => self.chats.fresh = false,
+            Page::Saved => {
+                if let Some(a) = self.account.as_mut() {
+                    self.chats.load_starred(a);
+                }
+            }
             Page::Servers => self.servers.fresh = false,
             Page::Marketplace | Page::Community => self.market.fresh = false,
             Page::MarketItem => self.market.reviews_for = -1,
@@ -687,6 +717,7 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.frame_time = args.frame_time;
+    app.chat_demo = args.chat;
     app.remember_place = args.frames == 0;
     app.place = saved.clone();
     app.go(args.page.0);

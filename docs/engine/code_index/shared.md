@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 85 headers, 1138 names.
+Back to the [code index](../code_index.md). 86 headers, 1143 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -69,6 +69,13 @@ Back to the [code index](../code_index.md). 85 headers, 1138 names.
 ## `shared/BrowserPluginCommands.hpp`
 
 - `OwnerOf` function, line 15
+
+## `shared/ChatEmoji.hpp`
+
+- `ReactionDef` struct, line 15: The quick-reaction palette (Messenger/Telegram-style): a short key stored in
+- `ReactionEmojiId` function, line 21: The drawing of a reaction key (the heart for a key it does not know).
+- `DrawEmoji` function, line 24: Emoji 'id' (0 smile, 1 grin, 2 sad, 3 heart, 4 fire, 5 star, 6 laugh, 7 wow, 8 cool, 9 thumbs up, kEmojiUnknown a tile)
+- `DrawHeart` function, line 26: A heart centred at 'c' with lobe radius about 'r', in any colour (a like toggle).
 
 ## `shared/ChatSeen.hpp`
 
@@ -226,9 +233,10 @@ Back to the [code index](../code_index.md). 85 headers, 1138 names.
 
 - `CoverCandidates` function, line 18: The places a game's cover image may be, in order: <stem>.png / .jpg beside the scene, cover.png / .jpg / .jpeg there,
 - `LoadRgbaFile` function, line 21: An image file decoded to a malloc'd RGBA8 buffer (free with std::free), its longest side at most 'maxSide' (0 = as is,
-- `LoadCoverTexture` function, line 24: A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
-- `NameColor` function, line 26: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
-- `DrawCoverFill` function, line 28: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
+- `LoadImageTexture` function, line 24: An image file (PNG, JPEG and the rest okay::DecodeImageFile reads) as a texture of 'painter', at most 'maxSide' pixels on
+- `LoadCoverTexture` function, line 27: A game's cover (the first of CoverCandidates that decodes, at most 1024 pixels on its long side) as a texture of
+- `NameColor` function, line 29: The stable colour of a name (a user, a game): the same name gives the same colour everywhere.
+- `DrawCoverFill` function, line 31: A 'texW' x 'texH' picture filling a..b, cropped to keep its shape (the middle of a wider or taller picture).
 
 ## `shared/CrashContext.hpp`
 

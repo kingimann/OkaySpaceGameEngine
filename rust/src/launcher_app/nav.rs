@@ -55,6 +55,8 @@ pub enum Page {
     NewThread,
     /// The sign-in page (and making an account, and a forgotten password), opened over whatever needed an account.
     SignIn,
+    /// Messages > Saved messages: the messages saved on this device.
+    Saved,
     /// Somebody's public profile (which one: the app's open person; profile.rs).
     Person,
     /// Your achievements, points and level (achievements.rs).
@@ -80,7 +82,7 @@ pub enum Page {
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 27] = [
+const PAGES: [(Page, &str); 28] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -97,6 +99,7 @@ const PAGES: [(Page, &str); 27] = [
     (Page::ForumThread, "thread"),
     (Page::NewThread, "newpost"),
     (Page::SignIn, "signin"),
+    (Page::Saved, "saved"),
     (Page::Person, "person"),
     (Page::Achievements, "achievements"),
     (Page::Security, "security"),
@@ -143,6 +146,7 @@ impl Page {
             Page::ForumThread => "Post",
             Page::NewThread => "New post",
             Page::SignIn => "Sign in",
+            Page::Saved => "Saved messages",
             Page::Person => "Profile",
             Page::Achievements => "Achievements",
             Page::Security => "Account and security",
@@ -171,6 +175,7 @@ impl Page {
                 | Page::Marketplace
                 | Page::MarketItem
                 | Page::Community
+                | Page::Saved
                 | Page::Person
                 | Page::Security
         )
@@ -240,9 +245,14 @@ impl Page {
     /// the account's pages on Profile).
     pub fn home(self) -> Section {
         match self {
-            Page::Messages | Page::Chat | Page::NewGroup | Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => {
-                Section::Home
-            }
+            Page::Messages
+            | Page::Chat
+            | Page::NewGroup
+            | Page::Saved
+            | Page::Forums
+            | Page::ForumSection
+            | Page::ForumThread
+            | Page::NewThread => Section::Home,
             Page::Notifications | Page::Community => Section::Home,
             Page::Servers | Page::Marketplace | Page::MarketItem => Section::Games,
             _ => Section::Profile,

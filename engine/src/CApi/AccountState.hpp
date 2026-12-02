@@ -24,12 +24,25 @@ struct InviteRow { long long id = 0; std::string text, sub; int canAccept = 0; }
 
 /// A conversation in the Messages list: a direct chat ("d:<their account id>") or a group ("g:<group id>").
 struct ChatRow {
-    std::string key, title, line, peer;
+    std::string key, title, line, peer, owner;
     long long when = 0, lastId = 0, groupId = 0;
     int unread = 0, group = 0, members = 0, online = 0;
+    int pinned = 0, muted = 0, markedUnread = 0, archived = 0;   // this device's marks (chat_flags_<account>.cfg)
+    int mine = 0;                                                // I own the group
 };
 /// One message of the open conversation.
-struct MessageRow { long long id = 0, when = 0; std::string sender, senderId, body, inviteFrom; int mine = 0, edited = 0, kind = 0; };
+struct MessageRow {
+    long long id = 0, when = 0, replyTo = 0;
+    std::string sender, senderId, body, raw, inviteFrom;   // raw: the words as sent (body may be "Party invite")
+    std::string replySender, replyBody;                    // the quoted message, when it is among the ones read
+    std::string reactions, myReactions;                    // "heart:2,laugh:1" and "heart,laugh"
+    std::string mediaUrl, mediaPath, fileName, fileSize;   // a picture or a file
+    int mine = 0, edited = 0, kind = 0, receipt = 0;
+    int pinned = 0, starred = 0;                           // pinned in the chat (for everyone); saved on this device
+};
+struct MemberRow { std::string id, name; int owner = 0, me = 0; long long lastRead = 0; };
+/// A message saved on this device (chat_starred_<account>.cfg).
+struct StarRow { std::string key, chat, sender, body; long long id = 0, when = 0; };
 /// A forum section (0 = the general board: threads posted in no section).
 struct SectionRow { long long id = 0, threads = 0, members = 0; std::string name, description; int joined = 0, banned = 0; };
 /// A game server from the server browser's listing (okay::Matchmaking::BrowseWith).
@@ -77,6 +90,11 @@ struct okay_account {
     int chatUnread = 0;
     std::string openChat;                                // the conversation okay_account_chat_open read
     std::vector<okay::capi::MessageRow> chatMessages;
+    bool chatHasOlder = false;                           // an older page of the open conversation exists
+    int peerTyping = 0;                                  // the other person of the open direct chat is typing now
+    long long peerRead = 0, peerSeenAt = 0;              // how far they read it, and when their app was last online
+    std::vector<okay::capi::MemberRow> members;          // the group okay_account_group_members_refresh read
+    std::vector<okay::capi::StarRow> stars;              // okay_account_starred: the saved messages read last
     std::vector<okay::capi::SectionRow> sections;
     std::vector<okay::ForumThread> forumThreads;         // every thread the last forums refresh read
     std::vector<okay::ForumThread> threadView;           // the ones okay_account_forum_threads_in picked
@@ -121,6 +139,7 @@ struct okay_account {
         myId.clear();
         blocked.clear(); blockedNames.clear(); blocksRead = false;
         chats.clear(); chatUnread = 0; openChat.clear(); chatMessages.clear();
+        chatHasOlder = false; peerTyping = 0; peerRead = peerSeenAt = 0; members.clear(); stars.clear();
         sections.clear(); forumThreads.clear(); threadView.clear(); openThread = 0; forumPosts.clear();
         servers.clear();
         person = okay::ProfileBundle(); personTarget.clear();

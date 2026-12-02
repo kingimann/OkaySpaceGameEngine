@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 46 headers, 479 names.
+Back to the [code index](../code_index.md). 46 headers, 485 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -64,31 +64,34 @@ Back to the [code index](../code_index.md). 46 headers, 479 names.
 
 ## `engine/include/okay/Platform/ChatDelivery.hpp`
 
-- `MakeClientId` function, line 51: A random version-4 id: "xxxxxxxx-xxxx-4xxx-Yxxx-xxxxxxxxxxxx" (Y is 8, 9, a or b). Only for telling
-- `IsClientId` function, line 72: True for 8-4-4-4-12 hex digits (any case): the only thing that may go into a URL or JSON as a client id.
-- `IsRetryable` function, line 85: Worth sending again later? A refusal by a server rule is final, except the rate limit.
-- `RetryDelaySeconds` function, line 94: Seconds to wait before attempt number 'attempts' + 1: 2, 4, 8, ... at most 60.
-- `QueuedMessage` struct, line 102
-- `EncodeQueue` function, line 140: The queue as text: a "okaychatq1" header line, then one tab-separated line per message.
-- `DecodeQueue` function, line 151: Reads EncodeQueue's text; damaged lines and lines with a bad client id are skipped.
-- `ShouldGiveUp` function, line 171: A queued message older than a week is dropped rather than posted late.
-- `ResumeQueue` function, line 175: The queue read back after a restart: what is not too old, once per client id, with the tries counted from 0 again
-- `MergeById` function, line 191: Merge 'incoming' (an older page, a re-poll, a resent copy) into 'log': one row per 'id', the incoming
-- `OldestId` function, line 200: The cursor for "load older messages": the smallest id held, 0 when empty.
-- `KeepScrollAfterPrepend` function, line 209: "Load older messages" adds rows above what is on screen. The scroll offset that keeps the same message under
-- `UnreadRow` struct, line 218
-- `UnreadSummary` struct, line 219
-- `SeenWithFloor` function, line 241: The 'seen' map for CountUnread with a floor: nothing at or below 'floor' counts as unread. The floor is the old
-- `BadgeText` function, line 251: The badge on an avatar or a tab: "" for none, the number, "99+" above 99.
-- `LinkKind` enum, line 255
-- `LinkHost` function, line 258: The host of an http(s) URL, lowercased, without user info or port ("" when there is none).
-- `ClassifyLink` function, line 273: Web: an http(s) link made only of plain URL characters, with a host; Join: an okay://join link (opened
-- `LooksDeceptive` function, line 290: True when the link may not go where it seems to: a punycode ("xn--") host that can imitate another name,
-- `ConfirmText` function, line 299: What the confirm box says before an outside link opens.
-- `LinkClick` struct, line 310: What a click on a link in a message does: Web asks first (Confirm, with 'text' from ConfirmText), Join goes
-- `ClickLink` function, line 315
-- `CheckOutgoing` function, line 333: "" when 'body' may be sent now, else a plain sentence. 'recentSends' are the unix times of my own
-- `Event` struct, line 347: Something the person may want to hear about. The chat and invite code only produce these; the one
+- `MakeClientId` function, line 52: A random version-4 id: "xxxxxxxx-xxxx-4xxx-Yxxx-xxxxxxxxxxxx" (Y is 8, 9, a or b). Only for telling
+- `IsClientId` function, line 73: True for 8-4-4-4-12 hex digits (any case): the only thing that may go into a URL or JSON as a client id.
+- `IsRetryable` function, line 86: Worth sending again later? A refusal by a server rule is final, except the rate limit.
+- `RetryDelaySeconds` function, line 95: Seconds to wait before attempt number 'attempts' + 1: 2, 4, 8, ... at most 60.
+- `QueuedMessage` struct, line 103
+- `EncodeQueue` function, line 141: The queue as text: a "okaychatq1" header line, then one tab-separated line per message.
+- `DecodeQueue` function, line 152: Reads EncodeQueue's text; damaged lines and lines with a bad client id are skipped.
+- `ShouldGiveUp` function, line 172: A queued message older than a week is dropped rather than posted late.
+- `ResumeQueue` function, line 176: The queue read back after a restart: what is not too old, once per client id, with the tries counted from 0 again
+- `MergeById` function, line 192: Merge 'incoming' (an older page, a re-poll, a resent copy) into 'log': one row per 'id', the incoming
+- `OldestId` function, line 201: The cursor for "load older messages": the smallest id held, 0 when empty.
+- `KeepScrollAfterPrepend` function, line 210: "Load older messages" adds rows above what is on screen. The scroll offset that keeps the same message under
+- `UnreadRow` struct, line 219
+- `UnreadSummary` struct, line 220
+- `SeenWithFloor` function, line 242: The 'seen' map for CountUnread with a floor: nothing at or below 'floor' counts as unread. The floor is the old
+- `FirstImageUrl` function, line 253: The first http(s) address in a message that points at a picture (by its ending: .png .jpg .jpeg .bmp .gif .webp, before
+- `FileMessage` struct, line 276: A file message, "[File] <name> (<size>) <url>" (okay::Messages::FileMessageBody): its parts. False for anything else.
+- `ParseFileMessage` function, line 277
+- `BadgeText` function, line 296: The badge on an avatar or a tab: "" for none, the number, "99+" above 99.
+- `LinkKind` enum, line 300
+- `LinkHost` function, line 303: The host of an http(s) URL, lowercased, without user info or port ("" when there is none).
+- `ClassifyLink` function, line 318: Web: an http(s) link made only of plain URL characters, with a host; Join: an okay://join link (opened
+- `LooksDeceptive` function, line 335: True when the link may not go where it seems to: a punycode ("xn--") host that can imitate another name,
+- `ConfirmText` function, line 344: What the confirm box says before an outside link opens.
+- `LinkClick` struct, line 355: What a click on a link in a message does: Web asks first (Confirm, with 'text' from ConfirmText), Join goes
+- `ClickLink` function, line 360
+- `CheckOutgoing` function, line 378: "" when 'body' may be sent now, else a plain sentence. 'recentSends' are the unix times of my own
+- `Event` struct, line 392: Something the person may want to hear about. The chat and invite code only produce these; the one
 
 ## `engine/include/okay/Platform/Forums.hpp`
 
@@ -257,45 +260,48 @@ Back to the [code index](../code_index.md). 46 headers, 479 names.
 - `CheckOpenUrl` function, line 125: "" when 'url' may be handed to the system to open, else why not: http, https and mailto only (no file:, javascript:,
 - `KeyboardKind` enum, line 130: ---- The on-screen keyboard (the kind a text field wants) ----
 - `Services` class, line 136: ---- The seam -------------------------------------------------------------------------------------------------------------------
-- `DesktopServices` class, line 178: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
-- `SetServices` function, line 228: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
-- `ActiveServices` function, line 229
-- `Desktop` function, line 231: The built-in desktop one (what ActiveServices is when nothing was installed).
-- `Vibrate` function, line 234: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
-- `CancelVibration` function, line 235
-- `GetPermission` function, line 236
-- `RequestPermission` function, line 237
-- `ShouldShowRationale` function, line 238
-- `RationaleText` function, line 241: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
-- `SetRationaleText` function, line 242
-- `PostPermissionResult` function, line 244: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
-- `LastPermissionResult` function, line 246: The answer last posted for 'p' (NotDetermined when none came yet).
-- `AllowedOrientations` function, line 249: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
-- `SetAllowedOrientations` function, line 250
-- `LockOrientation` function, line 251
-- `CurrentOrientation` function, line 254: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
-- `CurrentSafeArea` function, line 256: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
-- `Device` function, line 260: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
-- `Tier` function, line 261
-- `Thermal` function, line 262
-- `LowPowerMode` function, line 263
-- `BatteryLevel` function, line 265: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
-- `Charging` function, line 266
-- `KeepScreenOn` function, line 268
-- `KeepScreenOnWanted` function, line 269
-- `OpenAppSettings` function, line 270
-- `ShareText` function, line 271
-- `ShowKeyboard` function, line 274: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
-- `HideKeyboard` function, line 277
-- `KeyboardWanted` function, line 278
-- `PostNotification` function, line 283: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
-- `ScheduleNotification` function, line 284
-- `CancelNotification` function, line 285
-- `PostNotificationOpened` function, line 288: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
-- `LastNotificationOpened` function, line 290: The last notification the game was opened from (id and payload; both "" when none yet).
-- `OpenUrl` function, line 292: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
-- `OnPlatformEvent` function, line 299: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
-- `ResetSession` function, line 303: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
+- `DesktopServices` class, line 182: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
+- `SetServices` function, line 239: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
+- `ActiveServices` function, line 240
+- `Desktop` function, line 242: The built-in desktop one (what ActiveServices is when nothing was installed).
+- `Vibrate` function, line 245: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
+- `CancelVibration` function, line 246
+- `GetPermission` function, line 247
+- `RequestPermission` function, line 248
+- `ShouldShowRationale` function, line 249
+- `RationaleText` function, line 252: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
+- `SetRationaleText` function, line 253
+- `PostPermissionResult` function, line 255: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
+- `LastPermissionResult` function, line 257: The answer last posted for 'p' (NotDetermined when none came yet).
+- `AllowedOrientations` function, line 260: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
+- `SetAllowedOrientations` function, line 261
+- `LockOrientation` function, line 262
+- `CurrentOrientation` function, line 265: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
+- `CurrentSafeArea` function, line 267: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
+- `Device` function, line 271: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
+- `Tier` function, line 272
+- `Thermal` function, line 273
+- `LowPowerMode` function, line 274
+- `BatteryLevel` function, line 276: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
+- `Charging` function, line 277
+- `KeepScreenOn` function, line 279
+- `KeepScreenOnWanted` function, line 280
+- `OpenAppSettings` function, line 281
+- `ShareText` function, line 282
+- `ShowKeyboard` function, line 285: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
+- `HideKeyboard` function, line 288
+- `KeyboardWanted` function, line 289
+- `PostNotification` function, line 294: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
+- `ScheduleNotification` function, line 295
+- `CancelNotification` function, line 296
+- `PostNotificationOpened` function, line 299: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
+- `LastNotificationOpened` function, line 301: The last notification the game was opened from (id and payload; both "" when none yet).
+- `OpenUrl` function, line 303: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
+- `PickPhoto` function, line 306: Ask for a photo from the phone's library (Services::PickPhoto). False when there is no picker here; else the answer comes
+- `PostPickedPhoto` function, line 308: The platform's answer to PickPhoto: the picked photo as a file the app can read ("" = cancelled). Called on the game thread.
+- `TakePickedPhoto` function, line 310: The answer once (true and 'path' set, "" when cancelled); false while none came since the last take.
+- `OnPlatformEvent` function, line 317: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
+- `ResetSession` function, line 321: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
 
 ## `engine/include/okay/Platform/MobilePower.hpp`
 

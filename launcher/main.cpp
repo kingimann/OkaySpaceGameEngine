@@ -3511,40 +3511,17 @@ std::string ChatPreview(const std::string& body, std::size_t n) {
 
 // The first http(s) URL in `body` that points at an image (by extension), so a
 // chat message containing an image link renders an inline preview.
-std::string FirstImageUrl(const std::string& body) {
-    std::size_t i = 0, n = body.size();
-    while (i < n) {
-        while (i < n && (body[i]==' '||body[i]=='\n')) ++i;
-        std::size_t j = i; while (j < n && body[j]!=' ' && body[j]!='\n') ++j;
-        std::string tok = body.substr(i, j - i); i = j;
-        if (tok.rfind("http://",0)==0 || tok.rfind("https://",0)==0) {
-            std::string low = tok; for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-            std::size_t q = low.find('?'); if (q != std::string::npos) low.erase(q);
-            for (std::string ext : {".png",".jpg",".jpeg",".bmp",".gif",".webp"})
-                if (low.size() >= ext.size() && low.compare(low.size()-ext.size(), ext.size(), ext) == 0)
-                    return tok;
-        }
-    }
-    return "";
-}
+std::string FirstImageUrl(const std::string& body) { return okay::chat::FirstImageUrl(body); }   // ChatDelivery.hpp
 
 // ---- File attachment messages -----------------------------------------------
 // A file message body is "[File] <name> (<size>) <url>" (okay::Messages::
 // FileMessageBody). Older clients show it as text + a link; here it renders as
 // a tappable file card.
-bool ParseChatFile(const std::string& body, ChatFileInfo& out) {
-    if (body.rfind("[File] ", 0) != 0) return false;
-    std::size_t us = body.find_last_of(' ');
-    if (us == std::string::npos || us < 7) return false;
-    out.url = body.substr(us + 1);
-    if (out.url.rfind("http", 0) != 0) return false;
-    std::string mid = body.substr(7, us - 7);               // "<name> (<size>)"
-    std::size_t lp = mid.rfind(" (");
-    if (lp != std::string::npos && !mid.empty() && mid.back() == ')') {
-        out.name = mid.substr(0, lp);
-        out.size = mid.substr(lp + 2, mid.size() - lp - 3);
-    } else { out.name = mid; out.size.clear(); }
-    return !out.name.empty();
+bool ParseChatFile(const std::string& body, ChatFileInfo& out) {   // okay::chat::ParseFileMessage (ChatDelivery.hpp)
+    okay::chat::FileMessage f;
+    if (!okay::chat::ParseFileMessage(body, f)) return false;
+    out.name = f.name; out.size = f.size; out.url = f.url;
+    return true;
 }
 float ChatFileCardWidth(const ChatFileInfo& f, float maxW) {
     float w = std::max(ImGui::CalcTextSize(f.name.c_str()).x, ImGui::CalcTextSize(f.size.c_str()).x) + 50.0f;

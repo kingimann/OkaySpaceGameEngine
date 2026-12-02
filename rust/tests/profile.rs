@@ -143,31 +143,27 @@ struct Fixture {
     data: PathBuf,
     config: PathBuf,
     server: Rc<RefCell<Server>>,
+    _gone: common::RemoveOnDrop,
 }
 
 impl Fixture {
     fn new(tag: &str) -> Fixture {
         let data = common::data_folder("profile", tag);
-        let config = data.join("config");
-        Fixture { data, config, server: Rc::new(RefCell::new(Server::default())) }
-    }
-    fn account(&self) -> Account {
-        let s = self.server.clone();
-        common::open_account(&self.data, &self.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
+        Fixture {
+            config: data.join("config"),
+            server: Rc::new(RefCell::new(Server::default())),
+            _gone: common::RemoveOnDrop(data.clone()),
+            data,
+        }
     }
     fn signed_in(&self) -> Account {
-        let mut a = self.account();
+        let s = self.server.clone();
+        let mut a = common::open_account(&self.data, &self.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r));
         common::sign_in(&mut a);
         a
     }
     fn sent(&self, method: &str, part: &str) -> Vec<HttpRequest> {
-        self.server.borrow().log.iter().filter(|r| r.method == method && r.url.contains(part)).cloned().collect()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.data);
+        common::sent(&self.server.borrow().log, method, part)
     }
 }
 
@@ -322,25 +318,7 @@ fn phone_pictures() {
         let fx = Fixture::new(&format!("shot_{}", name));
         let a = fx.signed_in();
         let shot = dir.join(format!("{}.png", name));
-        let mut args: Vec<String> = [
-            "--data",
-            &fx.data.to_string_lossy(),
-            "--config",
-            &fx.config.to_string_lossy(),
-            "--size",
-            "390x844",
-            "--safe-area",
-            "0,47,0,34",
-            "--frame-time",
-            "16",
-            "--frames",
-            "16",
-            "--screenshot",
-            &shot.to_string_lossy(),
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        let mut args = common::phone_shot_args(&fx.data, &fx.config, &shot, 16);
         args.extend(extra.iter().map(|s| s.to_string()));
         let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
         while r.frame() {}

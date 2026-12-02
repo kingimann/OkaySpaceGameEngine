@@ -50,3 +50,40 @@ pub fn sign_in(a: &mut okay::Account) {
     form.password.set("pw-123");
     assert_eq!(form.submit(a), &okay::launcher_app::forms::SignInState::Done);
 }
+
+/// The requests in `log` with this method whose address holds `part`.
+pub fn sent(log: &[okay::HttpRequest], method: &str, part: &str) -> Vec<okay::HttpRequest> {
+    log.iter().filter(|r| r.method == method && r.url.contains(part)).cloned().collect()
+}
+
+/// A test's folder, removed when the test ends.
+pub struct RemoveOnDrop(pub PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The app's arguments for a picture at iPhone size (390 x 844 points, a notch and a home bar) after `frames` frames.
+pub fn phone_shot_args(data: &std::path::Path, config: &std::path::Path, shot: &std::path::Path, frames: u32) -> Vec<String> {
+    let frames = frames.to_string();
+    [
+        "--data",
+        &data.to_string_lossy(),
+        "--config",
+        &config.to_string_lossy(),
+        "--size",
+        "390x844",
+        "--safe-area",
+        "0,47,0,34",
+        "--frame-time",
+        "16",
+        "--frames",
+        &frames,
+        "--screenshot",
+        &shot.to_string_lossy(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}

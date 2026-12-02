@@ -41,7 +41,7 @@ pub fn toggle_pin(pins: &[String], id: &str) -> Option<Vec<String>> {
 }
 
 /// The achievements in `now` that are not in `known` (unlocked since the last look), oldest first.
-pub fn new_unlocks(known: &HashSet<String>, now: &[UnlockedAchievement]) -> Vec<UnlockedAchievement> {
+pub fn unlocked_since(known: &HashSet<String>, now: &[UnlockedAchievement]) -> Vec<UnlockedAchievement> {
     let mut v: Vec<_> = now.iter().filter(|a| !known.contains(&a.id)).cloned().collect();
     v.sort_by_key(|a| a.when);
     v
@@ -73,7 +73,7 @@ impl App {
         self.ach_watch.next = self.now + 2.0;
         let list = crate::achievements().list;
         if let Some(known) = &self.ach_watch.known {
-            if let Some(last) = new_unlocks(known, &list).last() {
+            if let Some(last) = unlocked_since(known, &list).last() {
                 self.status = unlock_toast(last);
                 self.haptic(1);
             }
@@ -205,12 +205,12 @@ mod tests {
     }
 
     #[test]
-    fn new_unlocks_become_toasts() {
+    fn unlocked_since_become_toasts() {
         let known: HashSet<String> = ["old".to_string()].into();
         let now = [a("late", 30), a("old", 1), a("early", 20)];
-        let fresh = new_unlocks(&known, &now);
+        let fresh = unlocked_since(&known, &now);
         assert_eq!(fresh.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["early", "late"]);
         assert_eq!(unlock_toast(&fresh[1]), "Achievement unlocked: LATE (+10 points)");
-        assert!(new_unlocks(&now.iter().map(|x| x.id.clone()).collect(), &now).is_empty());
+        assert!(unlocked_since(&now.iter().map(|x| x.id.clone()).collect(), &now).is_empty());
     }
 }

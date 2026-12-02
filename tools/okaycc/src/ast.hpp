@@ -5,7 +5,7 @@
 #include "parser.hpp"
 
 #include "files.hpp"
-#include "ir.hpp"
+#include "lower.hpp"
 #include "preproc.hpp"
 #include "token.hpp"
 

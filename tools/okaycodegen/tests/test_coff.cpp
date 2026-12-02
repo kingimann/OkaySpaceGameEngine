@@ -1,5 +1,8 @@
-#include "coff.hpp"
-#include "harness.hpp"
+// The COFF object writer (obj/coff.hpp), read back by the field offsets of the Microsoft PE/COFF
+// specification (file header, section header, relocation, symbol record). Moved from okay-cc's tests.
+#include "check.hpp"
+
+#include "obj/coff.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -16,11 +19,11 @@ static std::uint32_t r32(const std::vector<unsigned char>& b, std::size_t at) {
 }
 
 int main() {
-    okaycc::CoffObject obj;
-    okaycc::CoffSection text;
+    okaycodegen::CoffObject obj;
+    okaycodegen::CoffSection text;
     text.name = ".text";
     text.bytes = {0xE8, 0, 0, 0, 0, 0xC3};
-    okaycc::CoffReloc rel;
+    okaycodegen::CoffReloc rel;
     rel.offset = 1;
     rel.symbol = 1;
     rel.type = 4;
@@ -28,18 +31,18 @@ int main() {
     text.flags = 0x60000020u;
     obj.sections.push_back(std::move(text));
 
-    okaycc::CoffSymbol def;
+    okaycodegen::CoffSymbol def;
     def.name = "answer";
     def.section = 1;
     def.function = true;
     obj.symbols.push_back(def);
-    okaycc::CoffSymbol undef;
+    okaycodegen::CoffSymbol undef;
     undef.name = "puts";
     undef.section = 0;
     undef.function = true;
     obj.symbols.push_back(undef);
 
-    std::vector<unsigned char> bytes = okaycc::writeCoff(obj);
+    std::vector<unsigned char> bytes = okaycodegen::writeCoff(obj);
     bool ok = true;
     auto fail = [&](const char* msg) {
         std::fprintf(stderr, "FAIL coff %s\n", msg);
@@ -68,8 +71,6 @@ int main() {
     if (nameOf(0) != "answer" || nameOf(1) != "puts") fail("names");
     if (static_cast<std::int16_t>(r16(bytes, symAt + 12)) != 1) fail("defined section");
     if (r16(bytes, symAt + 18 + 12) != 0) fail("undefined section");
-    if (ok) ++okaycc_test::gPass;
-    else ++okaycc_test::gFail;
-    std::printf("coff: %d passed, %d failed\n", okaycc_test::gPass, okaycc_test::gFail);
-    return okaycc_test::gFail == 0 ? 0 : 1;
+    okaycodegen_test::check("coff object", ok);
+    return okaycodegen_test::finish("coff");
 }

@@ -1,6 +1,6 @@
-#include "coff.hpp"
+#include "obj/coff.hpp"
 
-namespace okaycc {
+namespace okaycodegen {
 namespace {
 
 void u16(std::vector<unsigned char>& b, std::uint16_t v) {
@@ -78,4 +78,4 @@ std::vector<unsigned char> writeCoff(const CoffObject& obj) {
     return out;
 }
 
-}  // namespace okaycc
+}  // namespace okaycodegen

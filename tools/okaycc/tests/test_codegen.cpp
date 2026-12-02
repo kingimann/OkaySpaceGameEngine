@@ -1,57 +1,34 @@
-#include "codegen.hpp"
+// okay-cc's code generation, through OkayCodegen: programs compiled to our own executables and run
+// (tests/run.hpp), and the listing (okay-cc --asm, OkayCodegen x64/listing.hpp) checked for what the
+// instruction selection chose: registers from the allocator, symbol names, vtables. Until stage 1 of
+// docs/scripting/okayscript_systems_design.md this test assembled okay-cc's second x86-64 generator
+// (codegen.cpp, AT&T text) with gcc; that generator is gone. The programs that test_elf runs as well
+// were dropped here, and so was the loop over tests/progs (test_elf and test_diff run every one).
+#include "compile.hpp"
 #include "diag.hpp"
 #include "harness.hpp"
+#include "ir/ir.hpp"
+#include "run.hpp"
 
-#include <cstdlib>
-#include <dirent.h>
-#include <fstream>
-#include <iostream>
-#include <iterator>
 #include <string>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 static int gOk = 0;
 
-static int runExit(const std::string& src, std::string* asmOut) {
-    okaycc::Diagnostics d;
-    std::string as = okaycc::compileToAssembly(src, d);
-    if (asmOut) *asmOut = as;
-    if (!d.ok() || as.empty()) {
-        std::fprintf(stderr, "no assembly\n%s", d.format().c_str());
-        return -1;
+// The program's exit code (run as our own executable), and its listing in *listingOut.
+static int runWithListing(const std::string& src, std::string* listingOut) {
+    if (listingOut) {
+        okaycc::Diagnostics d;
+        *listingOut = okaycc::compileToListing(src, d);
+        if (!d.ok()) std::fprintf(stderr, "no listing\n%s", d.format().c_str());
     }
-    char tmpl[] = "/tmp/okayccXXXXXX";
-    char* dir = mkdtemp(tmpl);
-    if (!dir) return -1;
-    std::string folder(dir);
-    std::string asmPath = folder + "/p.s";
-    std::string bin = folder + "/p";
-    {
-        std::ofstream out(asmPath);
-        out << as;
-    }
-    std::string cmd = "gcc -x assembler -o " + bin + " " + asmPath + " >" + folder + "/gcc.txt 2>&1";
-    int built = std::system(cmd.c_str());
-    if (built != 0) {
-        std::ifstream in(folder + "/gcc.txt");
-        std::string err((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        std::fprintf(stderr, "gcc failed\n%s\n%s\n", err.c_str(), as.c_str());
-        std::system(("rm -rf " + folder).c_str());
-        return -1;
-    }
-    int run = std::system(bin.c_str());
-    std::system(("rm -rf " + folder).c_str());
-    if (!WIFEXITED(run)) return -1;
-    return WEXITSTATUS(run);
+    return okaycc_test::runExit(src);
 }
 
 static void expectExit(const char* name, const std::string& src, int want) {
-    std::string as;
-    int got = runExit(src, &as);
+    std::string listing;
+    int got = runWithListing(src, &listing);
     if (got != want) {
-        std::fprintf(stderr, "FAIL %s exit %d want %d\n%s\n", name, got, want, as.c_str());
+        std::fprintf(stderr, "FAIL %s exit %d want %d\n%s\n", name, got, want, listing.c_str());
         ++okaycc_test::gFail;
     } else {
         ++gOk;
@@ -59,43 +36,11 @@ static void expectExit(const char* name, const std::string& src, int want) {
 }
 
 int main() {
-    expectExit("forty two", "int main(){return 42;}\n", 42);
-    expectExit("add", "int main(){return 40+2;}\n", 42);
-    expectExit("call", "int add(int a, int b){return a+b;} int main(){return add(20, 22);}\n", 42);
-    expectExit("fact",
-               "int fact(int n){int r; r=1; while(n>1){r=r*n; n=n-1;} return r;}\n"
-               "int main(){return fact(5);}\n",
-               120);
-    expectExit("fact rec",
-               "int fact(int n){if(n<=1) return 1; return n*fact(n-1);}\n"
-               "int main(){return fact(5);}\n",
-               120);
-    expectExit("if", "int main(){int x; x=1; if(x) return 7; return 3;}\n", 7);
-    expectExit("for",
-               "int main(){int s; int i; s=0; for(i=1; i<=4; i=i+1) s=s+i; return s;}\n", 10);
-    expectExit("seven",
-               "int sum(int a,int b,int c,int d,int e,int f,int g){return a+b+c+d+e+f+g;}\n"
-               "int main(){return sum(1,2,3,4,5,6,7);}\n",
-               28);
-    expectExit("div", "int main(){return 20/3;}\n", 6);
-    expectExit("mod", "int main(){return 20%3;}\n", 2);
-    expectExit("cmp", "int main(){int x; x=3; if(x<4) x=x+10; return x;}\n", 13);
-    expectExit("post", "int main(){int x; x=1; x++; return x;}\n", 2);
-    expectExit("pointer",
-               "int main(){int x; int *p; x=7; p=&x; *p=9; return x;}\n", 9);
-    expectExit("array",
-               "int main(){int a[3]; a[0]=2; a[1]=3; a[2]=a[0]+a[1]; return a[2];}\n", 5);
-    expectExit("global", "int g; int main(){g=4; g=g+3; return g;}\n", 7);
     expectExit("global inc",
                "int g; void inc(){g=g+1;} int main(){g=10; inc(); inc(); return g;}\n", 12);
-    expectExit("string", "int main(){char *s; s=\"hi\"; return s[0];}\n", 104);
     expectExit("string 1", "int main(){char *s; s=\"hi\"; return s[1];}\n", 105);
     expectExit("ptr arith",
                "int main(){int a[3]; int *p; a[0]=10; a[1]=20; p=&a[0]; p=p+1; return *p;}\n", 20);
-    expectExit("struct",
-               "struct P { int x; int y; };\n"
-               "int main(){struct P p; p.x=10; p.y=3; return p.x-p.y;}\n",
-               7);
     expectExit("arrow",
                "struct P { int x; int y; };\n"
                "int main(){struct P p; struct P *q; p.x=4; p.y=1; q=&p; return q->x+q->y;}\n",
@@ -114,11 +59,11 @@ int main() {
 
     {
         std::string as;
-        int got = runExit("int add(int a, int b){return a+b;} int main(){return add(20, 22);}\n", &as);
-        bool reg = as.find("%rbx") != std::string::npos || as.find("%r8") != std::string::npos ||
-                   as.find("%r9") != std::string::npos || as.find("%r10") != std::string::npos ||
-                   as.find("%r11") != std::string::npos || as.find("%r12") != std::string::npos ||
-                   as.find("%rsi, %rax") != std::string::npos || as.find("%rdi, %rax") != std::string::npos;
+        int got = runWithListing("int add(int a, int b){return a+b;} int main(){return add(20, 22);}\n", &as);
+        // A value the allocator homed in a register is moved there from rax.
+        bool reg = false;
+        for (const char* r : {"rbx", "r12", "r13", "r14", "r15", "r8", "r9", "r10", "r11"})
+            if (as.find(std::string("mov ") + r + ", rax") != std::string::npos) reg = true;
         if (got != 42 || !reg) {
             std::fprintf(stderr, "FAIL regalloc exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -149,22 +94,22 @@ int main() {
             if (i == std::string::npos || j == std::string::npos) return -1;
             int n = 0;
             for (std::size_t p = i; p < j; ) {
-                p = as.find("(%rbp)", p);
+                p = as.find("[rbp", p);  // a stack slot the loop touches
                 if (p == std::string::npos || p >= j) break;
                 ++n;
-                p += 6;
+                p += 4;
             }
             return n;
         };
-        okaycc::setAllocateRegisters(false);
+        okaycodegen::setAllocateRegisters(false);
         okaycc::Diagnostics offD;
-        std::string off = okaycc::compileToAssembly(src, offD);
-        okaycc::setAllocateRegisters(true);
+        std::string off = okaycc::compileToListing(src, offD);
+        okaycodegen::setAllocateRegisters(true);
         okaycc::Diagnostics onD;
-        std::string on = okaycc::compileToAssembly(src, onD);
+        std::string on = okaycc::compileToListing(src, onD);
         int offN = stackIn(off);
         int onN = stackIn(on);
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (!offD.ok() || !onD.ok() || offN < 0 || onN < 0 || !(onN < offN) || got != 115) {
             std::fprintf(stderr, "FAIL hot loop stack %d -> %d exit %d\n", offN, onN, got);
             ++okaycc_test::gFail;
@@ -180,7 +125,7 @@ int main() {
             "}\n"
             "int main() { N::x = 3; return N::add(4); }\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         if (got != 7 || as.find("_ZN1N3addEi") == std::string::npos || as.find("_ZN1N1xE") == std::string::npos) {
             std::fprintf(stderr, "FAIL namespace exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -197,7 +142,7 @@ int main() {
             "  r = 4;\n"
             "  return x;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 4) {
             std::fprintf(stderr, "FAIL reference exit %d\n", got);
             ++okaycc_test::gFail;
@@ -220,7 +165,7 @@ int main() {
             "  return 0;\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         if (got != 0 || as.find("_ZN1S3getEv") == std::string::npos || as.find("_ZN1S3addEi") == std::string::npos) {
             std::fprintf(stderr, "FAIL method exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -245,7 +190,7 @@ int main() {
             "  return total;\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         if (got != 6 || as.find("_ZN3FooC1Ei") == std::string::npos || as.find("_ZN3FooD1Ev") == std::string::npos) {
             std::fprintf(stderr, "FAIL class ctor/dtor exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;
@@ -272,7 +217,7 @@ int main() {
             "  return ask(&d);\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         // The vtable is _ZTV<class>: offset-to-top, type info (we write 0), then the slots in order.
         bool table = as.find("_ZTV3Dog:") != std::string::npos && as.find("_ZTV6Animal:") != std::string::npos &&
                      as.find(".quad _ZN3Dog4legsEv") != std::string::npos &&
@@ -298,7 +243,7 @@ int main() {
             "  return twice(b.get()) + twice<int>(1) + (int)c.get();\n"
             "}\n";
         std::string as;
-        int got = runExit(src, &as);
+        int got = runWithListing(src, &as);
         // Itanium names: Box<int, 3> is 3BoxIiLi3EE, a function template instance is _Z5twiceIiEi.
         bool names = as.find("_ZN3BoxIiLi3EE3getEv") != std::string::npos &&
                      as.find("_ZN3BoxIlLi5EEC1El") != std::string::npos &&
@@ -321,7 +266,7 @@ int main() {
             "  if (p) return 2;\n"
             "  return 0;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 0) {
             std::fprintf(stderr, "FAIL bool exit %d\n", got);
             ++okaycc_test::gFail;
@@ -354,7 +299,7 @@ int main() {
             "  if ((bool)p != 1) return 6;\n"
             "  return 0;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 0) {
             std::fprintf(stderr, "FAIL bool norm exit %d\n", got);
             ++okaycc_test::gFail;
@@ -375,35 +320,12 @@ int main() {
             "  delete p;\n"
             "  return v;\n"
             "}\n";
-        int got = runExit(src, nullptr);
+        int got = runWithListing(src, nullptr);
         if (got != 5) {
             std::fprintf(stderr, "FAIL new exit %d\n", got);
             ++okaycc_test::gFail;
         } else {
             ++gOk;
-        }
-    }
-
-    DIR* dir = opendir("tests/progs");
-    if (!dir) {
-        std::fprintf(stderr, "FAIL cannot open tests/progs\n");
-        ++okaycc_test::gFail;
-    } else {
-        int files = 0;
-        while (dirent* ent = readdir(dir)) {
-            std::string name = ent->d_name;
-            if (name.size() < 3 || name.compare(name.size() - 2, 2, ".c") != 0) continue;
-            std::ifstream in("tests/progs/" + name);
-            std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            int want = -1;
-            if (src.compare(0, 8, "// exit ") == 0) want = std::atoi(src.c_str() + 8);
-            expectExit(name.c_str(), src, want);
-            ++files;
-        }
-        closedir(dir);
-        if (files == 0) {
-            std::fprintf(stderr, "FAIL no programs in tests/progs\n");
-            ++okaycc_test::gFail;
         }
     }
 

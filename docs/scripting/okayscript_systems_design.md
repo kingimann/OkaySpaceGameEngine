@@ -4,7 +4,8 @@
 > own native compiler, runtime and standard library, and for making it compile itself later. The stages in section 11
 > follow it.
 >
-> **Status:** internal record. Stage 0 (inspection and design), 2026-12-02. Nothing in it is built yet. Stage 1 is next.
+> **Status:** internal record. Stage 0 (inspection and design) and stage 1 (OkayCodegen taken out of okay-cc), 2026-12-02;
+> the stage 1 report is section 14. Stage 2 is next.
 > Every fact in section A was read from the code on `claude/dreamy-newton-5vql42` (2026-12-02) and from open PR #1517.
 
 The owner's goal, in short: OkayScript becomes a full language of its own, as capable as C++ and Rust, with static
@@ -593,7 +594,7 @@ source ──> Lexer ──> Parser ──> syntax tree ──> Checker (types, 
                                    lowering (monomorphize, insert Cleanup calls, bounds checks, error flags)
                                                     │
                                                     v
-                               OkayBackend IR ──> optimizer ──> x86-64 or ARM64 selection ──> encoder
+                               OkayCodegen IR ──> optimizer ──> x86-64 or ARM64 selection ──> encoder
                                                                                                   │
                                                          object writer (ELF / COFF / Mach-O) ──> linker ──> exe / lib
 ```
@@ -613,7 +614,7 @@ source ──> Lexer ──> Parser ──> syntax tree ──> Checker (types, 
   with C#. It is **not** extended and not copied. When module files can be engine scripts (stage 15), the owner decides
   whether `okayscript-next` is retired (default: yes, after its tests pass as module files).
 
-### 6.2 One IR: OkayBackend's, taken from okay-cc
+### 6.2 One IR: OkayCodegen's, taken from okay-cc
 
 **Decision:** OkayScript does not get its own machine-level IR. okay-cc's three-address IR (`ir.hpp`) becomes the
 shared IR, improved in place for both compilers. OkayScript's checker lowers its tree straight into it, the way
@@ -633,10 +634,13 @@ and okay-cc gets them too:
 | Atomic ops as real IR ops (today: calls to `__okay_atomic_*` names) | Threads, both targets | 10 |
 | SSA form, dominator tree | Optimizer stage 11 | 11 |
 
-### 6.3 The shared back end: OkayBackend
+### 6.3 The shared back end: OkayCodegen
 
-- **Official name:** OkayBackend (rule 19e: one name, one home). **Home:** `tools/okaybackend/`, namespace
-  `okaybackend`. Registry entry and feature map row in the same change as stage 1.
+- **Official name:** OkayCodegen, "Compiler Back End" in the registry (rule 19e: one name, one home). **Home:**
+  `tools/okaycodegen/`, namespace `okaycodegen`. Registry entry (feature map 41.16, part 41.16.6) made in stage 1.
+  This note first called it "OkayBackend"; stage 1 renamed it, because OkayBackend is already the official name of
+  the online services layer (feature map 17.19, `engine/include/okay/Backend/`), and one name may not name two
+  systems.
 - **Status:** under rule 24a like okay-cc: built by its own `build.sh`, outside CMake, CI and releases, until the
   owner says otherwise. So the native compiler is built the same way (section 6.6).
 - **Layout:**
@@ -686,7 +690,7 @@ and okay-cc gets them too:
 - Checker: `okayscript/src/Check*.cpp`, in the existing `okayscript_lang` library, built by CMake and tested in CI
   (the editor needs it for diagnostics; it has no back-end code).
 - Lowering to the IR and the driver: `okayscript/native/` (`Lower*.cpp`, `Driver.cpp`), built by
-  `okayscript/native/build.sh` together with `tools/okaybackend/`, outside CMake, CI and releases (rule 24a) until the
+  `okayscript/native/build.sh` together with `tools/okaycodegen/`, outside CMake, CI and releases (rule 24a) until the
   owner allows it. The `okayscript` command gains `build`, `check`, `run` subcommands; the VM path (`okayscript
   file.okay`) is unchanged.
 - Tests: `okayscript/native/tests/` with program, expected output, expected exit code and expected diagnostics files,
@@ -716,7 +720,7 @@ and okay-cc gets them too:
 - **JIT: not now.** With typed module files compiled ahead of time, a JIT would only speed up dynamic scripts, needs
   writable-then-executable memory (refused on consoles, iOS and hardened Windows processes) and is a security target.
   Default: no JIT; revisit only with measurements showing script files are the bottleneck in a real game. If it is
-  ever built, it reuses OkayBackend's encoder (J1 becomes "OkayBackend exists").
+  ever built, it reuses OkayCodegen's encoder (J1 becomes "OkayCodegen exists").
 - **Engine scripts native, later (stage 15):** a module file may declare engine behaviours. The engine API is offered
   to module code as `extern` functions over the engine's existing script API table (`OkayApi`, from #1517), the game's
   module files are compiled into `GameScripts.dll`, and the player loads it only when its SHA-256 matches the game's
@@ -771,9 +775,9 @@ it:
 | 2 | Parser | `Dump()` S-expressions of every test file (the C++ parser already prints them) |
 | 3 | Checker | the diagnostics (code, line, column, message) of every test, good and bad |
 | 4 | Lowering | the IR text (`printModule`) of every test program |
-| 5 | OkayBackend (optimizer, x86-64, ELF, linker) | byte-identical objects and executables |
+| 5 | OkayCodegen (optimizer, x86-64, ELF, linker) | byte-identical objects and executables |
 
-Steps 1 to 4 can use the C++ OkayBackend through `extern "C"` while the back end is still C++. Step 5 makes the
+Steps 1 to 4 can use the C++ OkayCodegen through `extern "C"` while the back end is still C++. Step 5 makes the
 OkayScript back end the one back end: okay-cc then calls it through the C interface instead of its C++ copy, so there
 are never two back ends (rule 19d). That is a decision for the owner (section 12).
 
@@ -818,14 +822,14 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | # | Stage | What is built | Exit test |
 |---|---|---|---|
 | 0 | Inspection and design | This note | Note reviewed; feature map row; `branch_lint`, `gen_feature_map --validate` clean |
-| 1 | **OkayBackend extracted** | `tools/okaybackend/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src` |
-| 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayBackend | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged |
+| 1 | **OkayCodegen extracted** | `tools/okaycodegen/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src`  **Done 2026-12-02** (section 14): every okay-cc suite as before (cppdiff's 2 known failures, no new one); 1,112 object, executable and link SHA-256 values identical; `dup_lint` clean. |
+| 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayCodegen | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged |
 | 3 | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
 | 4 | Generics, interfaces, enums | generic functions and structs (monomorphized), interfaces with static and dynamic dispatch, `extend`, enums with data, `match` with coverage check, `T?` with `??`/`?.`/`is` | 40 programs, including one generic used with 5 types; 20 bad programs (missing case, unmet constraint, wrong dispatch) with exact diagnostics |
 | 5 | Ownership and the heap | moves and use-after-move errors, `own`/`ref` parameters, exclusive change, `foreach` borrow, `Cleanup`, `Box<T>`, allocator through `extern "C"` to okay-cc's `alloc.c`, `List<T>`, `Map<K, V>`, `String` in `std` | 40 programs end with zero live blocks (debug allocator report); 30 bad programs, one per safety rule (escape, double borrow, use after move...), rejected with the right code |
 | 6 | Errors | `throws`, `throw`, `try` expression, `try`/`catch` blocks, `catch` default; two-result calls in the IR | 25 programs including errors passed up 5 calls with `Cleanup` on every level (zero live blocks); unhandled-error programs rejected |
 | 7 | Standard library I | `std.text` (formatting, parsing), `std.io`, `std.fs`, `std.os` (args, env, time, process exit), `class` with reference counts and `weak` | a word-count, a file-copy and a JSON pretty-printer written in OkayScript give the same output as the same programs run by the VM on 20 inputs; leak report clean |
-| 8 | Windows x64 | Windows x64 ABI in `x64/`, COFF from OkayBackend, PE through OkayLink, `std.os` on `kernel32` | the whole native test set runs on Windows CI with the same outputs |
+| 8 | Windows x64 | Windows x64 ABI in `x64/`, COFF from OkayCodegen, PE through OkayLink, `std.os` on `kernel32` | the whole native test set runs on Windows CI with the same outputs |
 | 9 | C interop and libraries | `extern "C"`, `export "C"`, `@c_layout`, static archives, `.so`/`.dll` | an OkayScript program calls okay-cc-compiled C; a C program calls an OkayScript static library and a shared one; struct layouts match okay-cc's on 20 cases |
 | 10 | Threads | `spawn`, `Join`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, Transferable/Shareable checks, atomic IR ops | 15 programs (counters, pipelines) give exact results over 1,000 runs; 15 bad programs (sharing a `class`, sending a borrow) rejected |
 | 11 | Optimizer | SSA, constant propagation, inlining, loop-invariant code motion, bounds-check removal, float registers | all tests give identical output at `-O0` and `-O2`; 10 benchmarks recorded against the VM and against g++ `-O2` (g++ is already on the machine) |
@@ -862,7 +866,7 @@ real test program (the lexer port after stage 7, the parser after stage 7 too).
 | How a file opts in | A `module` line at the top; old scripts unchanged |
 | Memory model | One owner per value, borrows for the length of a call, reference-counted `class`, `unsafe` for raw pointers |
 | Integer overflow | Panic in debug builds, wrap in release builds |
-| Shared IR | okay-cc's IR, improved in place, in `tools/okaybackend/` |
+| Shared IR | okay-cc's IR, improved in place, in `tools/okaycodegen/` |
 | Where the encoder comes from (infrastructure plan J1) | okay-cc, not okay-ms (okay-ms joins when its claim is free) |
 | Native compiler in CMake, CI, releases | No, until the owner says (rule 24a); the checker is in `okayscript_lang` and CMake |
 | First native target | Linux x86-64 ELF (testable here and on Ubuntu CI); Windows x64 is stage 8 although Windows is the only release platform (rule 14) |
@@ -917,3 +921,63 @@ What was run for this note, on Linux x86-64 in the worktree, no engine build:
   did not run. Stage 1's "same bytes" baseline must be taken with these two known failures listed.
 
 Not run: the CMake build, the engine, any Windows build, okay-ms, okay-build.
+
+---
+
+## 14. Stage 1 report (2026-12-02): OkayCodegen extracted
+
+**Name.** The back end is **OkayCodegen** ("Compiler Back End" in the registry, feature map 41.16 and part 41.16.6),
+home `tools/okaycodegen/`, namespace `okaycodegen`, not "OkayBackend": that name is the online services layer
+(17.19), and rule 19e allows one system per name.
+
+**What moved where** (moved with `git mv` where the file stayed whole; nothing left behind in `tools/okaycc/src`):
+
+| Was (okay-cc) | Now (OkayCodegen) |
+|---|---|
+| `src/ir.hpp`, `src/ir.cpp` (less `lowerSource`, `irText`, which stay in okay-cc's `lower.hpp`/`lower.cpp`) | `ir/ir.hpp`, `ir/ir.cpp` |
+| `src/elf.cpp`: the encoder | `x64/encode.hpp`, `x64/encode.cpp` |
+| `src/elf.cpp`: selection per IR op, prologue and epilogue | `x64/select.hpp`, `x64/select.cpp` |
+| `src/elf.cpp`: the layout of the globals | `obj/image.hpp`, `obj/image.cpp` (`Image`, `layoutData`) |
+| `src/elf.cpp`: the ELF64 object and executable writers | `obj/elf.hpp`, `obj/elf.cpp` |
+| `src/elf.cpp`: `compileToObject`/`compileToElf`'s back half and the start code | `x64/linux_elf.hpp`, `x64/linux_elf.cpp` (okay-cc keeps the front half in `src/compile.cpp`) |
+| `src/coff.*` | `obj/coff.*` |
+| `src/link.*` | `link/link.*` (`okay-ld` is still built from okay-cc's `src/ldmain.cpp`) |
+| `tests/test_coff.cpp` | `tests/test_coff.cpp` |
+| System V rules in `src/lower.cpp` (6 and 8 registers, aggregates over 16 bytes, `va_list` layout, the save area) | `ir/abi.hpp` (the `CallConv` interface), `x64/abi_sysv.*` |
+| `src/codegen.cpp`, `src/codegen.hpp` (the AT&T text generator) | deleted; `x64/listing.*` prints a listing from the encoder's own notes |
+
+**Improvements made in this stage (only those 6.2 and 6.3 put here):** a source position (`SrcPos`: file index,
+line, column) on every `Inst`, filled by okay-cc's lowering from the innermost expression or statement and printed by
+`printModule(m, true)`; calls and functions name their arguments by class (`args`, `memArgs`, `fpArgs`, `fpWidths`,
+`variadic`; `fpParams`, `varIntNamed`, `varFpNamed`) instead of the x86-64 names, and the lowering asks the target's
+`CallConv` where each one goes; `okay-cc --asm` prints the listing (Intel syntax, offset, bytes; not assembler input).
+Not done here, as planned: Windows x64 and AAPCS64 behind `CallConv` (stages 8, 13); okay-ms's encoder, COFF writer
+and OkayLink (6.3 step 7, claimed elsewhere; listed in `docs/engine/shared_code.md`).
+
+**Tests, before and after** (`tools/okaycc/build.sh` at `-O0`; test_link, test_libc and test_var run by hand
+because the script stops at cppdiff):
+
+| Suite | Before | After |
+|---|---|---|
+| lexer, preproc, parser, typecheck, ir | 69, 77, 18, 32, 7 passed | the same |
+| codegen | 88 passed (gcc assembled codegen.cpp's text) | 18 passed: it now runs our own executables and reads the listing; the 17 programs test_elf also runs and the loop over `tests/progs` (test_elf and test_diff run every one) were dropped |
+| elf, diff | 70, 53 passed | the same |
+| cppdiff | 484 passed, 2 failed (`test_chat_json`, `test_blocks_privacy`: `NativeFetch.hpp:259:66: struct has no field 'concat'`) | the same 484 and the same 2 failures, same message |
+| link, libc, var | 2, 1, 1 passed | the same |
+| coff | 1 passed (okay-cc) | 1 passed (OkayCodegen) |
+| plan check | passed | passed |
+| OkayCodegen's own (`tools/okaycodegen/build.sh`) | none | encode 40, objfile 20, abi 12, ir 4, coff 1 passed |
+
+**Same bytes:** `tools/okaycodegen/tests/same_bytes.sh` compiles every okay-cc test program (`tests/progs*`,
+`lib/*.c`, the engine files test_cppdiff uses) to an object and an executable through the command line and links the
+multi-file programs: 584 objects, 513 executables (38 by `--elf`, 475 linked with our C library) and 15 multi-file
+links, 1,112 SHA-256 values (4 programs are refused before and after: the two cppdiff failures and the two
+`progs_cpp_err` programs). The list from the okay-cc before the move and the list from the final code are byte for
+byte the same. One program, `datetime42.cpp`, prints `__DATE__` and `__TIME__`, so its bytes change every second; the
+script compiles a copy with fixed strings in their place (checked stable across runs). `okay-cc --ir` text is also the
+same for the 99 programs of `tests/progs` and `tests/progs_cpp`.
+
+**Written from:** the Intel SDM vol. 2 (encodings and the listing's mnemonics), the System V AMD64 psABI 3.2.3 and
+3.5.7, the System V ELF gABI, the Microsoft PE/COFF specification; the code itself is okay-cc's, moved. **IP:** none
+found.
+

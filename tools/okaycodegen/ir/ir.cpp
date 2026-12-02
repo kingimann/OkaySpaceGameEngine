@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace okaycc {
+namespace okaycodegen {
 namespace {
 
 const char* opName(Inst::Op op) {
@@ -181,7 +181,7 @@ std::string opnd(const Operand& o) {
 
 }  // namespace
 
-std::string printModule(const Module& m) {
+std::string printModule(const Module& m, bool positions) {
     std::string s;
     for (const Function& f : m.funcs) {
         s += "func ";
@@ -282,6 +282,12 @@ std::string printModule(const Module& m) {
                     s += ", ";
                     s += opnd(in.b);
                 }
+                if (positions && in.pos.line > 0) {
+                    s += "  @";
+                    if (in.pos.file >= 0 && static_cast<std::size_t>(in.pos.file) < m.files.size())
+                        s += m.files[static_cast<std::size_t>(in.pos.file)];
+                    s += ":" + std::to_string(in.pos.line) + ":" + std::to_string(in.pos.col);
+                }
                 s += "\n";
             }
         }
@@ -373,8 +379,8 @@ void rewriteUses(Inst& in, const std::vector<Cell>& st) {
     applyCell(in.a, st, !addrA);
     applyCell(in.b, st, true);
     for (Operand& arg : in.args) applyCell(arg, st, true);
-    for (Operand& word : in.stack) applyCell(word, st, true);
-    for (Operand& x : in.xmm) applyCell(x, st, true);
+    for (Operand& word : in.memArgs) applyCell(word, st, true);
+    for (Operand& x : in.fpArgs) applyCell(x, st, true);
 }
 
 void propagateFunction(Function& f) {
@@ -431,10 +437,10 @@ void propagateFunction(Function& f) {
             bool any = false;
             if (i == 0) {
                 // Every parameter has a value on entry that is not known here: the integer ones
-                // and those that arrive in xmm registers (a float parameter left "unknown" would
+                // and those that arrive in float registers (a float parameter left "unknown" would
                 // join with one branch's copy and be replaced by it).
                 joined.assign(static_cast<std::size_t>(f.params), Cell{3, 0, -1});
-                for (int s : f.xmmSlot) {
+                for (int s : f.fpParams) {
                     if (s < 0) continue;
                     if (s >= static_cast<int>(joined.size())) joined.resize(static_cast<std::size_t>(s + 1));
                     joined[static_cast<std::size_t>(s)] = Cell{3, 0, -1};
@@ -484,8 +490,8 @@ void foldFunction(Function& f) {
             if (in.op != Inst::Op::Lea) rewrite(in.a, known);
             rewrite(in.b, known);
             for (Operand& arg : in.args) rewrite(arg, known);
-            for (Operand& word : in.stack) rewrite(word, known);
-            for (Operand& x : in.xmm) rewrite(x, known);
+            for (Operand& word : in.memArgs) rewrite(word, known);
+            for (Operand& x : in.fpArgs) rewrite(x, known);
             std::int64_t folded = 0;
             if (in.dst >= 0 && foldInst(in, folded)) {
                 in.op = Inst::Op::Mov;
@@ -494,7 +500,7 @@ void foldFunction(Function& f) {
                 in.extra = 8;
                 in.uns = false;
                 in.args.clear();
-                in.stack.clear();
+                in.memArgs.clear();
                 in.func.clear();
                 known[in.dst] = folded;
             } else if (in.dst >= 0) {
@@ -520,8 +526,8 @@ void optimizeModule(Module& m) {
                 add(in.a);
                 add(in.b);
                 for (const Operand& arg : in.args) add(arg);
-                for (const Operand& word : in.stack) add(word);
-                for (const Operand& x : in.xmm) add(x);
+                for (const Operand& word : in.memArgs) add(word);
+                for (const Operand& x : in.fpArgs) add(x);
             }
         }
         bool again = true;
@@ -537,8 +543,8 @@ void optimizeModule(Module& m) {
                     drop(in.a);
                     drop(in.b);
                     for (const Operand& arg : in.args) drop(arg);
-                    for (const Operand& word : in.stack) drop(word);
-                    for (const Operand& x : in.xmm) drop(x);
+                    for (const Operand& word : in.memArgs) drop(word);
+                    for (const Operand& x : in.fpArgs) drop(x);
                     b.code.erase(b.code.begin() + i);
                     again = true;
                 }
@@ -600,12 +606,12 @@ RegHomes assignRegs(const Function& f) {
             if (in.b.kind == Operand::Kind::Reg) note(in.b.reg);
             for (const Operand& arg : in.args)
                 if (arg.kind == Operand::Kind::Reg) note(arg.reg);
-            for (const Operand& word : in.stack)
+            for (const Operand& word : in.memArgs)
                 if (word.kind == Operand::Kind::Reg) note(word.reg);
-            for (const Operand& x : in.xmm)
+            for (const Operand& x : in.fpArgs)
                 if (x.kind == Operand::Kind::Reg) {
                     note(x.reg);
-                    markMem(x.reg);  // an xmm argument is read from its stack slot (loadXmm)
+                    markMem(x.reg);  // a float register argument is read from its stack slot (x64 loadXmm)
                 }
             if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) markMem(in.a.reg);
             if (in.fp) {
@@ -620,7 +626,7 @@ RegHomes assignRegs(const Function& f) {
             }
         }
     }
-    for (int s : f.xmmSlot) markMem(s);
+    for (int s : f.fpParams) markMem(s);
     const int nb = static_cast<int>(f.blocks.size());
     std::map<std::string, int> id;
     std::vector<int> blockAt(static_cast<std::size_t>(nb), 0);
@@ -667,8 +673,8 @@ RegHomes assignRegs(const Function& f) {
         if (in.op != Inst::Op::Lea) useOp(cur, in.a);
         useOp(cur, in.b);
         for (const Operand& arg : in.args) useOp(cur, arg);
-        for (const Operand& word : in.stack) useOp(cur, word);
-        for (const Operand& x : in.xmm) useOp(cur, x);
+        for (const Operand& word : in.memArgs) useOp(cur, word);
+        for (const Operand& x : in.fpArgs) useOp(cur, x);
     };
     int guard = nb * nb + 4;
     bool flow = true;
@@ -835,9 +841,4 @@ RegHomes assignRegs(const Function& f) {
     return h;
 }
 
-std::string irText(const std::string& source, Diagnostics& diags, const std::string& file,
-                   const std::vector<std::string>& includes) {
-    return printModule(lowerSource(source, diags, file, includes));
-}
-
-}  // namespace okaycc
+}  // namespace okaycodegen

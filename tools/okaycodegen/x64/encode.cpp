@@ -310,24 +310,77 @@ void xmmMem(Image& im, int xmm, int disp, int width, bool store) {
         return std::string(width <= 4 ? "movss " : "movsd ") + (store ? rbpAt(disp) + ", " + x : x + ", " + rbpAt(disp));
     });
     u8(im, width <= 4 ? 0xF3 : 0xF2);
+    if (xmm & 8) u8(im, 0x44);  // REX.R
     u8(im, 0x0F);
     u8(im, store ? 0x11 : 0x10);
-    u8(im, modrm(2, xmm, Rbp));
+    u8(im, modrm(2, xmm & 7, Rbp));
     i32(im, disp);
 }
 
-void movqXmmRax(Image& im, int xmm, bool toXmm) {
-    note(im, [&] {
-        std::string x = "xmm" + std::to_string(xmm);
-        return toXmm ? "movq " + x + ", rax" : "movq rax, " + x;
-    });
-    u8(im, 0x66);
-    u8(im, 0x48);
+void movqXmmRax(Image& im, int xmm, bool toXmm) { movqXmmGp(im, xmm, Rax, toXmm); }
+
+namespace {
+
+std::string xmmName(int x) { return "xmm" + std::to_string(x); }
+
+// The mandatory prefix, then REX (W, R from reg, B from rm) when needed, then 0F and the opcode.
+void sseHead(Image& im, int prefix, int opcode, int reg, int rm, bool w) {
+    if (prefix) u8(im, prefix);
+    int rex = 0x40 | (w ? 8 : 0) | ((reg & 8) ? 4 : 0) | ((rm & 8) ? 1 : 0);
+    if (rex != 0x40) u8(im, rex);
     u8(im, 0x0F);
-    u8(im, 0x6E);
-    // 6E is movq xmm, r/m when toXmm. 7E is movq r/m, xmm.
-    if (!toXmm) im.bytes.back() = 0x7E;
-    u8(im, modrm(3, xmm, Rax));
+    u8(im, opcode);
+}
+
+}  // namespace
+
+void sse(Image& im, const char* name, int prefix, int opcode, int reg, int rm, bool gpReg, bool gpRm, bool w) {
+    note(im, [&] {
+        static const char* const k32[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+                                          "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"};
+        auto nameOf = [&](int r, bool gp) { return gp ? (w ? r64(r) : std::string(k32[r & 15])) : xmmName(r); };
+        return std::string(name) + " " + nameOf(reg, gpReg) + ", " + nameOf(rm, gpRm);
+    });
+    sseHead(im, prefix, opcode, reg, rm, w);
+    u8(im, modrm(3, reg & 7, rm & 7));
+}
+
+void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int disp) {
+    note(im, [&] { return std::string(name) + " " + xmmName(reg) + ", " + rbpAt(disp); });
+    sseHead(im, prefix, opcode, reg, Rbp, false);
+    u8(im, modrm(2, reg & 7, Rbp));
+    i32(im, disp);
+}
+
+void movupsFrame(Image& im, int xmm, int disp, bool store) {
+    note(im, [&] { return store ? "movups " + rbpAt(disp) + ", " + xmmName(xmm) : "movups " + xmmName(xmm) + ", " + rbpAt(disp); });
+    sseHead(im, 0, store ? 0x11 : 0x10, xmm, Rbp, false);
+    u8(im, modrm(2, xmm & 7, Rbp));
+    i32(im, disp);
+}
+
+void movaps(Image& im, int dst, int src) { sse(im, "movaps", 0, 0x28, dst, src); }
+
+void movqXmmGp(Image& im, int xmm, int gp, bool toXmm) {
+    note(im, [&] { return toXmm ? "movq " + xmmName(xmm) + ", " + r64(gp) : "movq " + r64(gp) + ", " + xmmName(xmm); });
+    // 6E is movq xmm, r/m64; 7E is movq r/m64, xmm. The xmm register is the ModRM reg field in both.
+    sseHead(im, 0x66, toXmm ? 0x6E : 0x7E, xmm, gp, true);
+    u8(im, modrm(3, xmm & 7, gp & 7));
+}
+
+void xmmBase(Image& im, int xmm, int base, int disp, int width, bool store) {
+    note(im, [&] {
+        std::string m = "[" + r64(base) + (disp ? "+" + std::to_string(disp) : "") + "]";
+        return std::string(width <= 4 ? "movss " : "movsd ") + (store ? m + ", " + xmmName(xmm) : xmmName(xmm) + ", " + m);
+    });
+    sseHead(im, width <= 4 ? 0xF3 : 0xF2, store ? 0x11 : 0x10, xmm, base, false);
+    // base rsp/r12 would need a SIB byte, rbp/r13 with no displacement a disp8: the selector passes rax or rcx.
+    if (disp == 0 && (base & 7) != Rbp) {
+        u8(im, modrm(0, xmm & 7, base & 7));
+    } else {
+        u8(im, modrm(2, xmm & 7, base & 7));
+        i32(im, disp);
+    }
 }
 
 void fpBin(Image& im, int width, int opcode) {

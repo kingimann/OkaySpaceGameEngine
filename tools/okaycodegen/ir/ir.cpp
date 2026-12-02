@@ -195,12 +195,54 @@ void sizeHomes(RegHomes& h, const Function& f, int nregs) {
     }
 }
 
+// Calls fn(r) for each vreg that `in` uses as a float value: the operands and result of a float operation, a float
+// conversion's float side, the float arguments of a call and a float result in xmm0/xmm1 (d0/d1).
+template <class Fn>
+void floatUses(const Inst& in, Fn fn) {
+    auto reg = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) fn(o.reg);
+    };
+    for (const Operand& x : in.fpArgs) reg(x);
+    if (in.fpB) reg(in.b);
+    if (!in.fp) return;
+    switch (in.op) {
+    case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div: case Inst::Op::Xor:
+        reg(in.a);
+        reg(in.b);
+        if (in.dst >= 0) fn(in.dst);
+        break;
+    case Inst::Op::Sqrt:
+        reg(in.a);
+        if (in.dst >= 0) fn(in.dst);
+        break;
+    case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle: case Inst::Op::Cgt:
+    case Inst::Op::Cge:
+        reg(in.a);
+        reg(in.b);
+        break;
+    case Inst::Op::Cvt:
+        if (in.extra != 0) reg(in.a);
+        if (in.dst >= 0 && in.b.kind == Operand::Kind::Imm && in.b.imm > 0) fn(in.dst);
+        break;
+    case Inst::Op::Call:
+        if (in.dst >= 0) fn(in.dst);
+        break;
+    case Inst::Op::Ret:
+        reg(in.a);
+        break;
+    default:
+        break;
+    }
+}
+
 }  // namespace
 
 void setAllocateRegisters(bool on) { gAllocate = on; }
 
-RegHomes assignRegs(const Function& f) {
+RegHomes assignRegs(const Function& f, FloatPool pool) {
     std::vector<char> mem;
+    std::vector<char> isFloat;  // used as a float somewhere (floatUses)
+    bool setjmp = false;
     auto markMem = [&](int r) {
         if (r < 0) return;
         if (r >= static_cast<int>(mem.size())) mem.resize(static_cast<std::size_t>(r + 1), 0);
@@ -232,25 +274,23 @@ RegHomes assignRegs(const Function& f) {
             for (const Operand& word : in.memArgs)
                 if (word.kind == Operand::Kind::Reg) note(word.reg);
             for (const Operand& x : in.fpArgs)
-                if (x.kind == Operand::Kind::Reg) {
-                    note(x.reg);
-                    markMem(x.reg);  // a float register argument is read from its stack slot (x64 loadXmm)
-                }
+                if (x.kind == Operand::Kind::Reg) note(x.reg);
             if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) markMem(in.a.reg);
-            if (in.fpB && in.b.kind == Operand::Kind::Reg) markMem(in.b.reg);  // goes to or from an xmm register
-            if (in.fp) {
-                if (in.a.kind == Operand::Kind::Reg && in.extra != 0) markMem(in.a.reg);
-                if (in.b.kind == Operand::Kind::Reg) markMem(in.b.reg);
-                bool fpDst = in.op == Inst::Op::Add || in.op == Inst::Op::Sub || in.op == Inst::Op::Mul ||
-                             in.op == Inst::Op::Div || in.op == Inst::Op::Mov || in.op == Inst::Op::Call ||
-                             in.op == Inst::Op::Xor || in.op == Inst::Op::Sqrt;
-                if (in.op == Inst::Op::Cvt && in.b.kind == Operand::Kind::Imm && (in.b.imm == 4 || in.b.imm == 8))
-                    fpDst = true;
-                if (fpDst) markMem(in.dst);
-            }
+            if (in.op == Inst::Op::Call && in.func == "__okay_setjmp") setjmp = true;
+            floatUses(in, [&](int r) {
+                note(r);
+                if (r >= static_cast<int>(isFloat.size())) isFloat.resize(static_cast<std::size_t>(r + 1), 0);
+                isFloat[static_cast<std::size_t>(r)] = 1;
+            });
         }
     }
-    for (int s : f.fpParams) markMem(s);
+    for (int r : f.fpParams) {
+        note(r);
+        if (r >= static_cast<int>(isFloat.size())) isFloat.resize(static_cast<std::size_t>(r + 1), 0);
+        isFloat[static_cast<std::size_t>(r)] = 1;
+    }
+    isFloat.resize(static_cast<std::size_t>(nregs), 0);
+    if (setjmp) pool = FloatPool();
     const int nb = static_cast<int>(f.blocks.size());
     std::map<std::string, int> id;
     std::vector<int> blockAt(static_cast<std::size_t>(nb), 0);
@@ -367,77 +407,92 @@ RegHomes assignRegs(const Function& f) {
     }
     RegHomes h;
     sizeHomes(h, f, nregs);
+    h.fhome.assign(static_cast<std::size_t>(nregs), -1);
+    h.pool = pool;
     if (!gAllocate) return h;
 
+    // One linear scan per register class (Poletto and Sarkar 1999): the integer values over the integer homes, then
+    // the float values over the float homes. Each interval is a value's first to last instruction (begin, end above).
     struct Iv {
         int v;
         int b;
         int e;
-    };
-    std::vector<Iv> ivs;
-    for (int v = 0; v < nregs; ++v) {
-        if (v < static_cast<int>(mem.size()) && mem[static_cast<std::size_t>(v)]) continue;
-        if (begin[static_cast<std::size_t>(v)] < -1) continue;
-        ivs.push_back(Iv{v, begin[static_cast<std::size_t>(v)], end[static_cast<std::size_t>(v)]});
-    }
-    std::sort(ivs.begin(), ivs.end(), [](const Iv& a, const Iv& b) {
-        if (a.b != b.b) return a.b < b.b;
-        return a.v < b.v;
-    });
-
-    struct Act {
-        int v;
-        int e;
-        int reg;
-    };
-    std::vector<Act> active;
-    std::vector<int> freeCallee = {0, 1, 2, 3, 4};
-    std::vector<int> freeCaller = {5, 6, 7, 8, 9, 10};
-    auto take = [](std::vector<int>& bag) {
-        if (bag.empty()) return -1;
-        int best = 0;
-        for (int i = 1; i < static_cast<int>(bag.size()); ++i)
-            if (bag[static_cast<std::size_t>(i)] < bag[static_cast<std::size_t>(best)]) best = i;
-        int r = bag[static_cast<std::size_t>(best)];
-        bag.erase(bag.begin() + best);
-        return r;
-    };
-    auto release = [&](int reg) {
-        if (reg < kCalleeRegs) freeCallee.push_back(reg);
-        else freeCaller.push_back(reg);
     };
     auto crosses = [&](const Iv& iv) {
         for (int c : calls)
             if (iv.b <= c && c < iv.e) return true;
         return false;
     };
-    for (const Iv& iv : ivs) {
-        std::vector<Act> keep;
-        for (const Act& a : active) {
-            if (a.e < iv.b) release(a.reg);
-            else keep.push_back(a);
+    // homes: where the result goes; callee and caller: the free indexes of each kind.
+    auto scan = [&](bool floats, std::vector<int>& homes, std::vector<int> freeCallee, std::vector<int> freeCaller,
+                    int calleeCount) {
+        std::vector<Iv> ivs;
+        for (int v = 0; v < nregs; ++v) {
+            if (v < static_cast<int>(mem.size()) && mem[static_cast<std::size_t>(v)]) continue;
+            if ((isFloat[static_cast<std::size_t>(v)] != 0) != floats) continue;
+            if (begin[static_cast<std::size_t>(v)] < -1) continue;
+            ivs.push_back(Iv{v, begin[static_cast<std::size_t>(v)], end[static_cast<std::size_t>(v)]});
         }
-        active.swap(keep);
-        int reg = -1;
-        bool call = crosses(iv);
-        if (call) reg = take(freeCallee);
-        if (reg < 0 && !call) reg = take(freeCaller);
-        if (reg < 0) reg = take(freeCallee);
-        if (reg < 0) reg = take(freeCaller);
-        if (reg < 0 && !active.empty()) {
-            int worst = 0;
-            for (int i = 1; i < static_cast<int>(active.size()); ++i)
-                if (active[static_cast<std::size_t>(i)].e > active[static_cast<std::size_t>(worst)].e) worst = i;
-            if (active[static_cast<std::size_t>(worst)].e > iv.e) {
-                reg = active[static_cast<std::size_t>(worst)].reg;
-                h.home[static_cast<std::size_t>(active[static_cast<std::size_t>(worst)].v)] = -1;
-                active.erase(active.begin() + worst);
+        std::sort(ivs.begin(), ivs.end(), [](const Iv& a, const Iv& b) {
+            if (a.b != b.b) return a.b < b.b;
+            return a.v < b.v;
+        });
+        struct Act {
+            int v;
+            int e;
+            int reg;
+        };
+        std::vector<Act> active;
+        auto take = [](std::vector<int>& bag) {
+            if (bag.empty()) return -1;
+            int best = 0;
+            for (int i = 1; i < static_cast<int>(bag.size()); ++i)
+                if (bag[static_cast<std::size_t>(i)] < bag[static_cast<std::size_t>(best)]) best = i;
+            int r = bag[static_cast<std::size_t>(best)];
+            bag.erase(bag.begin() + best);
+            return r;
+        };
+        auto release = [&](int reg) {
+            if (reg < calleeCount) freeCallee.push_back(reg);
+            else freeCaller.push_back(reg);
+        };
+        for (const Iv& iv : ivs) {
+            std::vector<Act> keep;
+            for (const Act& a : active) {
+                if (a.e < iv.b) release(a.reg);
+                else keep.push_back(a);
             }
+            active.swap(keep);
+            int reg = -1;
+            bool call = crosses(iv);
+            if (call) reg = take(freeCallee);
+            if (reg < 0 && !call) reg = take(freeCaller);
+            if (reg < 0) reg = take(freeCallee);
+            if (reg < 0) reg = take(freeCaller);
+            if (reg < 0 && !active.empty()) {
+                // No register free: the value that lives longest stays in (or goes to) its stack slot.
+                int worst = 0;
+                for (int i = 1; i < static_cast<int>(active.size()); ++i)
+                    if (active[static_cast<std::size_t>(i)].e > active[static_cast<std::size_t>(worst)].e) worst = i;
+                if (active[static_cast<std::size_t>(worst)].e > iv.e) {
+                    reg = active[static_cast<std::size_t>(worst)].reg;
+                    homes[static_cast<std::size_t>(active[static_cast<std::size_t>(worst)].v)] = -1;
+                    active.erase(active.begin() + worst);
+                }
+            }
+            if (reg < 0) continue;
+            homes[static_cast<std::size_t>(iv.v)] = reg;
+            active.push_back(Act{iv.v, iv.e, reg});
         }
-        if (reg < 0) continue;
-        h.home[static_cast<std::size_t>(iv.v)] = reg;
-        active.push_back(Act{iv.v, iv.e, reg});
-    }
+    };
+    auto range = [](int from, int to) {
+        std::vector<int> r;
+        for (int i = from; i < to; ++i) r.push_back(i);
+        return r;
+    };
+    scan(false, h.home, range(0, kCalleeRegs), range(kCalleeRegs, kPhysRegs), kCalleeRegs);
+    if (pool.callee + pool.caller > 0)
+        scan(true, h.fhome, range(0, pool.callee), range(pool.callee, pool.callee + pool.caller), pool.callee);
 
     std::vector<char> usedPhys(static_cast<std::size_t>(kPhysRegs), 0);
     for (int home : h.home) {
@@ -445,13 +500,20 @@ RegHomes assignRegs(const Function& f) {
     }
     for (int i = 0; i < kCalleeRegs; ++i)
         if (usedPhys[static_cast<std::size_t>(i)]) h.saved.push_back(i);
+    std::vector<char> usedFloat(static_cast<std::size_t>(pool.callee > 0 ? pool.callee : 0), 0);
+    for (int home : h.fhome)
+        if (h.calleeSavedFloat(home)) usedFloat[static_cast<std::size_t>(home)] = 1;
+    for (int i = 0; i < pool.callee; ++i)
+        if (usedFloat[static_cast<std::size_t>(i)]) h.fsaved.push_back(i);
 
     for (const Site& site : sites) {
         if (std::find(calls.begin(), calls.end(), site.index) == calls.end()) continue;
         const Inst& in = f.blocks[static_cast<std::size_t>(site.block)].code[static_cast<std::size_t>(site.inst)];
         for (int v = 0; v < nregs; ++v) {
             int home = h.home[static_cast<std::size_t>(v)];
-            if (home < kCalleeRegs) continue;
+            int fhome = h.fhome[static_cast<std::size_t>(v)];
+            bool callerSaved = home >= kCalleeRegs || (fhome >= 0 && !h.calleeSavedFloat(fhome));
+            if (!callerSaved) continue;
             int b0 = begin[static_cast<std::size_t>(v)];
             int e0 = end[static_cast<std::size_t>(v)];
             bool redefined = v == in.dst || (in.b.kind == Operand::Kind::Reg && v == in.b.reg);

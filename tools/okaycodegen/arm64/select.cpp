@@ -7,7 +7,9 @@
 //
 // Registers: x0, x1, x2 are the scratch of one instruction (as rax, rcx, rdx are on x86-64); x16
 // and x17 are scratch for addresses and far frame offsets; values live in x19-x23 (callee-saved) or
-// x9-x14 (caller-saved, written to their slots around a call); d0 and d1 are the float scratch.
+// x9-x14 (caller-saved, written to their slots around a call); d0 and d1 are the float scratch. Float
+// values live in v8-v15 (AAPCS64 5.1.2: the low 64 bits are callee-saved, the prologue saves the ones used)
+// or v16-v31 (caller-saved, written to their slots around a call); v0-v7 carry float arguments.
 #include "arm64/select.hpp"
 
 #include "arm64/abi_aapcs64.hpp"
@@ -29,6 +31,19 @@ int homeOf(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->home.size())) return -1;
     return curHomes->home[static_cast<std::size_t>(v)];
 }
+
+// Float homes (RegHomes::fhome): indexes 0-7 are v8-v15, 8-23 are v16-v31.
+constexpr int kFpCallee = 8;
+constexpr int kFpCaller = 16;
+int fpPhys(int index) { return index < kFpCallee ? 8 + index : 16 + (index - kFpCallee); }
+
+// The V register that holds float value v, or -1 when it lives in its stack slot.
+int fpHome(int v) {
+    if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->fhome.size())) return -1;
+    int i = curHomes->fhome[static_cast<std::size_t>(v)];
+    return i < 0 ? -1 : fpPhys(i);
+}
+int fpHome(const Operand& o) { return o.kind == Operand::Kind::Reg ? fpHome(o.reg) : -1; }
 
 int slotDisp(int v) { return -8 * (v + 1); }
 
@@ -100,7 +115,9 @@ void loadTo(Image& im, int rd, const Operand& o, const std::vector<int>* spilled
         movImm(im, rd, o.imm);
     } else if (o.kind == Operand::Kind::Reg) {
         int h = homeOf(o.reg);
-        if (h >= 0 && !(spilled && listed(o.reg, *spilled))) movReg(im, rd, kPhys[h]);
+        bool inSlot = spilled && listed(o.reg, *spilled);
+        if (h >= 0 && !inSlot) movReg(im, rd, kPhys[h]);
+        else if (fpHome(o.reg) >= 0 && !inSlot) fmovToGp(im, rd, fpHome(o.reg), true);  // a float value's bits
         else frameMem(im, false, rd, slotDisp(o.reg), 8);
     }
 }
@@ -108,6 +125,7 @@ void loadTo(Image& im, int rd, const Operand& o, const std::vector<int>* spilled
 void storeValue(Image& im, int v, int rs) {
     int h = homeOf(v);
     if (h >= 0) movReg(im, kPhys[h], rs);
+    else if (fpHome(v) >= 0) fmovFromGp(im, fpHome(v), rs, true);
     else frameMem(im, true, rs, slotDisp(v), 8);
 }
 
@@ -146,16 +164,54 @@ int condForFp(Inst::Op op) {
     }
 }
 
+// fd = the operand: a constant (through x16), the value's V home (all 64 bits), or its stack slot.
 void loadFp(Image& im, int fd, const Operand& o, int width) {
     if (o.kind == Operand::Kind::Imm) {
         movImm(im, X16, o.imm);
         fmovFromGp(im, fd, X16, true);
         return;
     }
+    int h = fpHome(o.reg);
+    if (h >= 0) {
+        if (h != fd) fmovFp(im, fd, h, true);
+        return;
+    }
+    if (homeOf(o.reg) >= 0) {
+        fmovFromGp(im, fd, kPhys[homeOf(o.reg)], true);
+        return;
+    }
     frameMemFp(im, false, fd, slotDisp(o.reg), width <= 4 ? 4 : 8);
 }
 
-void storeFp(Image& im, int fd, int dst, int width) { frameMemFp(im, true, fd, slotDisp(dst), width <= 4 ? 4 : 8); }
+void storeFp(Image& im, int fd, int dst, int width) {
+    int h = fpHome(dst);
+    if (h >= 0) {
+        if (h != fd) fmovFp(im, h, fd, true);
+        return;
+    }
+    if (homeOf(dst) >= 0) {
+        fmovToGp(im, kPhys[homeOf(dst)], fd, true);
+        return;
+    }
+    frameMemFp(im, true, fd, slotDisp(dst), width <= 4 ? 4 : 8);
+}
+
+// The register holding a float operand: its home, or `scratch` after loading it there.
+int fpOperand(Image& im, const Operand& o, int scratch, int width) {
+    int h = fpHome(o);
+    if (h >= 0) return h;
+    loadFp(im, scratch, o, width);
+    return scratch;
+}
+
+// Where a float result is computed: its home, or d0.
+int fpResult(int dst) { return fpHome(dst) >= 0 ? fpHome(dst) : 0; }
+
+// A caller-saved home written to its slot before a call, or read back after it.
+void spillSlot(Image& im, int v, bool store) {
+    if (fpHome(v) >= 0) frameMemFp(im, store, fpHome(v), slotDisp(v), 8);
+    else frameMem(im, store, kPhys[homeOf(v)], slotDisp(v), 8);
+}
 
 void emitBinary(Image& im, const Inst& in) {
     loadTo(im, X0, in.a);
@@ -252,7 +308,7 @@ bool emitAtomic(Image& im, const std::string& name) {
 }
 
 void emitCall(Image& im, const Inst& in, const std::vector<int>& spilled, const std::vector<int>& reload) {
-    for (int v : spilled) frameMem(im, true, kPhys[homeOf(v)], slotDisp(v), 8);
+    for (int v : spilled) spillSlot(im, v, true);
     // Stack arguments: the memory-class words, or, for a call lowered without them, the integer
     // arguments past the eighth. They are written at sp, low address first.
     std::vector<const Operand*> stackArgs;
@@ -297,54 +353,59 @@ void emitCall(Image& im, const Inst& in, const std::vector<int>& spilled, const 
     if (in.fp && in.dst >= 0) storeFp(im, 0, in.dst, in.extra);
     else if (in.dst >= 0) storeValue(im, in.dst, X0);
     if (in.b.kind == Operand::Kind::Reg) storeValue(im, in.b.reg, X1);  // the second result register
-    for (int v : reload) frameMem(im, false, kPhys[homeOf(v)], slotDisp(v), 8);
+    for (int v : reload) spillSlot(im, v, false);
 }
 
 void emitConvert(Image& im, const Inst& in) {
     int src = in.extra;
     int code = in.b.kind == Operand::Kind::Imm ? static_cast<int>(in.b.imm) : 8;
     int dstWidth = code < 0 ? -code : code;
+    const int d = fpResult(in.dst);
     if (src == 0) {  // integer to float
         loadTo(im, X0, in.a);
-        scvtf(im, 0, X0, code > 4);
-        storeFp(im, 0, in.dst, dstWidth);
+        scvtf(im, d, X0, code > 4);
+        storeFp(im, d, in.dst, dstWidth);
     } else if (code <= 0) {  // float to integer, toward zero
-        loadFp(im, 0, in.a, src);
-        fcvtzs(im, X0, 0, src > 4, dstWidth > 4);
+        int a = fpOperand(im, in.a, 0, src);
+        fcvtzs(im, X0, a, src > 4, dstWidth > 4);
         if (dstWidth <= 4) sxtw(im, X0, X0);
         storeValue(im, in.dst, X0);
     } else {  // float to float
-        loadFp(im, 0, in.a, src);
-        if (src <= 4 && dstWidth == 8) fcvt(im, 0, 0, true);
-        else if (src == 8 && dstWidth <= 4) fcvt(im, 0, 0, false);
-        storeFp(im, 0, in.dst, dstWidth);
+        int a = fpOperand(im, in.a, 0, src);
+        if (src <= 4 && dstWidth == 8) fcvt(im, d, a, true);
+        else if (src == 8 && dstWidth <= 4) fcvt(im, d, a, false);
+        else if (a != d) fmovFp(im, d, a, true);
+        storeFp(im, d, in.dst, dstWidth);
     }
 }
 
 void emitFloat(Image& im, const Inst& in) {
     bool dbl = in.extra > 4;
     switch (in.op) {
-    case Inst::Op::Sqrt:
-        loadFp(im, 1, in.a, in.extra);
-        fsqrt(im, 0, 1, dbl);
-        storeFp(im, 0, in.dst, in.extra);
+    case Inst::Op::Sqrt: {
+        int a = fpOperand(im, in.a, 1, in.extra);
+        int d = fpResult(in.dst);
+        fsqrt(im, d, a, dbl);
+        storeFp(im, d, in.dst, in.extra);
         break;
+    }
     case Inst::Op::Add:
     case Inst::Op::Sub:
     case Inst::Op::Mul:
-    case Inst::Op::Div:
-        loadFp(im, 0, in.a, in.extra);
-        loadFp(im, 1, in.b, in.extra);
-        if (in.op == Inst::Op::Add) fadd(im, 0, 0, 1, dbl);
-        else if (in.op == Inst::Op::Sub) fsub(im, 0, 0, 1, dbl);
-        else if (in.op == Inst::Op::Mul) fmul(im, 0, 0, 1, dbl);
-        else fdiv(im, 0, 0, 1, dbl);
-        storeFp(im, 0, in.dst, in.extra);
+    case Inst::Op::Div: {
+        // Three-register forms: the operands from their homes (or d0, d1), the result into its home (or d0).
+        int a = fpOperand(im, in.a, 0, in.extra);
+        int bReg = fpOperand(im, in.b, 1, in.extra);
+        int d = fpResult(in.dst);
+        if (in.op == Inst::Op::Add) fadd(im, d, a, bReg, dbl);
+        else if (in.op == Inst::Op::Sub) fsub(im, d, a, bReg, dbl);
+        else if (in.op == Inst::Op::Mul) fmul(im, d, a, bReg, dbl);
+        else fdiv(im, d, a, bReg, dbl);
+        storeFp(im, d, in.dst, in.extra);
         break;
+    }
     default:  // a comparison
-        loadFp(im, 0, in.a, in.extra);
-        loadFp(im, 1, in.b, in.extra);
-        fcmp(im, 0, 1, dbl);
+        fcmp(im, fpOperand(im, in.a, 0, in.extra), fpOperand(im, in.b, 1, in.extra), dbl);
         cset(im, X0, condForFp(in.op));
         storeValue(im, in.dst, X0);
         break;
@@ -369,6 +430,13 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     if (isFloatOp(in)) return emitFloat(im, in);
     switch (in.op) {
     case Inst::Op::Mov:
+        if (in.extra == 8 && (fpHome(in.dst) >= 0 || fpHome(in.a) >= 0)) {
+            // a copy of a float value (all 8 bytes): register to register when it can
+            int acc = fpHome(in.dst) >= 0 ? fpHome(in.dst) : fpHome(in.a);
+            loadFp(im, acc, in.a, 8);
+            storeFp(im, acc, in.dst, 8);
+            break;
+        }
         loadTo(im, X0, in.a);
         extend(im, X0, in.extra, in.uns);
         storeValue(im, in.dst, X0);
@@ -480,6 +548,10 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
     case Inst::Op::Load: {
         loadTo(im, X0, in.a);
         int size = in.extra == 0 ? 8 : in.extra;
+        if (fpHome(in.dst) >= 0 && (size == 4 || size == 8)) {
+            ldrF(im, fpHome(in.dst), X0, 0, size);  // a float value straight into its V home
+            break;
+        }
         if (size == 8 || in.uns) ldr(im, X0, X0, 0, size);
         else ldrs(im, X0, X0, 0, size);
         storeValue(im, in.dst, X0);
@@ -487,6 +559,10 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
     }
     case Inst::Op::Store:
         loadTo(im, X0, in.a);
+        if (fpHome(in.b) >= 0 && (in.extra == 4 || in.extra == 8)) {
+            strF(im, fpHome(in.b), X0, 0, in.extra);
+            break;
+        }
         loadTo(im, X1, in.b);
         arm64::str(im, X1, X0, 0, in.extra == 0 ? 8 : in.extra);
         break;
@@ -511,7 +587,10 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
 
 void selectFunction(Image& im, const Function& f) {
     im.arch = Arch::Arm64;
-    RegHomes homes = assignRegs(f);
+    FloatPool pool;
+    pool.callee = kFpCallee;
+    pool.caller = kFpCaller;
+    RegHomes homes = assignRegs(f, pool);
     curHomes = &homes;
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
@@ -533,6 +612,11 @@ void selectFunction(Image& im, const Function& f) {
     }
     int saveBase = cursor;
     cursor += static_cast<int>(homes.saved.size()) * 8;
+    std::vector<int> fpSaveDisp;  // the low 64 bits of each callee-saved V register used (AAPCS64 5.1.2)
+    for (std::size_t i = 0; i < homes.fsaved.size(); ++i) {
+        cursor += 8;
+        fpSaveDisp.push_back(-cursor);
+    }
     int used = alignStack(cursor);
     std::vector<int> saveDisp;
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
@@ -543,6 +627,8 @@ void selectFunction(Image& im, const Function& f) {
     adjustSp(im, used, true);
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         frameMem(im, true, kPhys[homes.saved[i]], saveDisp[i], 8);
+    for (std::size_t i = 0; i < homes.fsaved.size(); ++i)
+        frameMemFp(im, true, fpPhys(homes.fsaved[i]), fpSaveDisp[i], 8);
     int inRegs = f.params < kAapcsIntArgRegs ? f.params : kAapcsIntArgRegs;
     for (int i = 0; i < inRegs; ++i) frameMem(im, true, kAapcsIntArgs[i], slotDisp(i), 8);
     if (f.varIntNamed >= 0 && !localOff.empty()) {
@@ -554,6 +640,7 @@ void selectFunction(Image& im, const Function& f) {
     for (int i = 0; i < inRegs; ++i) {
         int h = homeOf(i);
         if (h >= 0) frameMem(im, false, kPhys[h], slotDisp(i), 8);
+        else if (fpHome(i) >= 0) frameMemFp(im, false, fpHome(i), slotDisp(i), 8);  // an integer parameter used as a float
     }
     for (int i = kAapcsIntArgRegs; i < f.params; ++i) {
         frameMem(im, false, X0, 16 + 8 * (i - kAapcsIntArgRegs), 8);  // above the frame record
@@ -568,6 +655,8 @@ void selectFunction(Image& im, const Function& f) {
                  [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         frameMem(im, false, kPhys[homes.saved[i]], saveDisp[i], 8);
+    for (std::size_t i = 0; i < homes.fsaved.size(); ++i)
+        frameMemFp(im, false, fpPhys(homes.fsaved[i]), fpSaveDisp[i], 8);
     movSp(im, Sp, X29);
     ldp(im, X29, X30, Sp, 16, 2);
     ret(im);

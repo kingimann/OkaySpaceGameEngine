@@ -63,5 +63,21 @@ void movqXmmRax(Image& im, int xmm, bool toXmm);
 void fpBin(Image& im, int width, int opcode);
 void movDisp(Image& im, int disp, int reg, bool store);
 
+// SSE forms with any of xmm0-xmm15 (a REX prefix after the mandatory prefix when a register is xmm8 or above, Intel
+// SDM vol. 2 section 2.2.1). `prefix` is 0 (none), 0x66, 0xF2 or 0xF3; `opcode` the byte after 0F; `name` the
+// mnemonic for the listing. sse: reg, rm both registers (xmm unless gpReg / gpRm say a general register; w adds
+// REX.W). sseFrame: reg and the memory operand [rbp+disp].
+void sse(Image& im, const char* name, int prefix, int opcode, int reg, int rm, bool gpReg = false, bool gpRm = false,
+         bool w = false);
+void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int disp);
+// movaps dst, src (0F 28): the whole register, no dependency on dst's old value.
+void movaps(Image& im, int dst, int src);
+// movq xmm, r64 (66 REX.W 0F 6E) when toXmm, else movq r64, xmm (66 REX.W 0F 7E).
+void movqXmmGp(Image& im, int xmm, int gp, bool toXmm);
+// movups [rbp+disp], xmm (0F 11) when store, else movups xmm, [rbp+disp] (0F 10): all 16 bytes, any alignment.
+void movupsFrame(Image& im, int xmm, int disp, bool store);
+// movss / movsd (F3 / F2 0F 10, 11) between xmm and [base + disp] for a base register (not rbp-relative slots).
+void xmmBase(Image& im, int xmm, int base, int disp, int width, bool store);
+
 }  // namespace x64
 }  // namespace okaycodegen

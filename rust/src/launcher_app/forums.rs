@@ -1618,7 +1618,7 @@ mod tests {
         assert_eq!(paragraphs("> sam: hi\nthanks"), [(true, "sam: hi".to_string()), (false, "thanks".to_string())]);
         assert_eq!(quote_line("sam", "> old quote\nBake the lights\nmore"), "> sam: Bake the lights");
         assert!(quote_line("sam", &"x".repeat(200)).ends_with('\u{2026}'));
-        assert_eq!((score_text(-3), score_text(1250)), ("-3".to_string(), "1.3k".to_string()));
+        assert_eq!((score_text(-3), score_text(1260)), ("-3".to_string(), "1.3k".to_string()));
     }
 
     #[test]

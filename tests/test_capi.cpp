@@ -1103,7 +1103,7 @@ void ForumAnswer(void* user, const char* method, const char* url, const char* he
         if (m != "GET") return say(200, "[]");
         std::string o = "[";
         if (has("edited_at=not.is.null")) {
-            for (long e : s.edited) o += (o.size() > 1 ? "," : "") + std::string("{\"id\":") + std::to_string(e) + "}";
+            for (long e : s.edited) o += (o.size() > 1 ? "," : "") + std::string("{\"id\":") + std::to_string(e) + ",\"edited_at\":\"2026-11-30T14:00:00Z\"}";
             return say(200, o + "]");
         }
         for (const auto& t : s.threads) o += (o.size() > 1 ? "," : "") + thJson(t);
@@ -1232,6 +1232,7 @@ void TestServers(const fs::path& tmp) {
     okay::Scene ss("Server");
     auto* host = ss.CreateGameObject("Net")->AddComponent<okay::NetworkManager>();
     host->serverName = "Live arena"; host->gameId = "Star Arena"; host->mapName = "Docks"; host->maxPlayers = 6;
+    host->dedicated = true;   // a listen server counts its host as a player too
     CHECK(host->StartServer(0));
     ss.Start();
     const std::string port = std::to_string(host->ServerPort());
@@ -1255,6 +1256,7 @@ void TestServers(const fs::path& tmp) {
     int polls = 0;
     while (okay_account_servers_ping_poll(a) && polls < 2000) { ss.Update(0.01f); okay::platform::DelayMs(1); ++polls; }
     CHECK(okay_account_server(a, 0, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_ANSWERED && gs.ping_ms >= 0 && gs.ping_ms < 1000);
+    if (!(gs.players == 0 && gs.max_players == 6)) std::printf("ping answer: %d of %d on %s, %d ms\n", gs.players, gs.max_players, gs.map, gs.ping_ms);
     CHECK(gs.players == 0 && gs.max_players == 6 && std::string(gs.map) == "Docks");
     CHECK(okay_account_server(a, 1, &gs) == OKAY_OK && gs.ping_state == OKAY_PING_NO_ANSWER && gs.ping_ms == -1);
     CHECK(okay_account_servers_ping_poll(a) == 0);

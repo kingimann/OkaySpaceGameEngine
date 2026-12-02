@@ -270,7 +270,7 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
             return Some((200, if rows { format!(r#"[{{"id":{}}}]"#, id) } else { String::new() }));
         }
         if u.contains("edited_at=not.is.null") {
-            let v: Vec<String> = s.edited.iter().map(|e| format!(r#"{{"id":{}}}"#, e)).collect();
+            let v: Vec<String> = s.edited.iter().map(|e| format!(r#"{{"id":{},"edited_at":"{}"}}"#, e, iso(now()))).collect();
             return Some((200, format!("[{}]", v.join(","))));
         }
         let v: Vec<String> = s
@@ -470,7 +470,9 @@ fn votes_sorting_and_search() {
     fo.set_sort(ThreadSort::Top);
     assert_eq!(titles(&fo)[1], "Desert map for Star Arena"); // 14 votes
     fo.set_sort(ThreadSort::Active);
-    assert_eq!(titles(&fo)[1], "Snow map (work in progress)"); // posted 3 h ago, after the desert map's last reply
+    assert_eq!(titles(&fo)[1..], ["Desert map for Star Arena", "Snow map (work in progress)"]); // a reply 10 min ago; posted 3 h ago
+    fo.set_sort(ThreadSort::New);
+    assert_eq!(titles(&fo)[1..], ["Snow map (work in progress)", "Desert map for Star Arena"]);
     fo.search.set("desert");
     assert_eq!(fo.shown_threads().len(), 1);
     fo.search.set("lighting phones");

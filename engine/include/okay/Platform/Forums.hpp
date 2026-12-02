@@ -169,9 +169,11 @@ public:
     // docs/sql/forum_edits.sql (a separate read, so the lists above work there).
     std::set<long> Edited(long threadId = 0) {
         std::set<long> out;
-        auto r = threadId > 0 ? acct_.Api("/rest/v1/forum_posts?select=id&edited_at=not.is.null&thread_id=eq." + std::to_string(threadId), "GET")
-                              : acct_.Api("/rest/v1/forum_threads?select=id&edited_at=not.is.null", "GET");
-        if (r.ok) for (const auto& o : SplitObjects(r.body)) out.insert(std::atol(Field(o, "id").c_str()));
+        auto r = threadId > 0 ? acct_.Api("/rest/v1/forum_posts?select=id,edited_at&edited_at=not.is.null&thread_id=eq." + std::to_string(threadId), "GET")
+                              : acct_.Api("/rest/v1/forum_threads?select=id,edited_at&edited_at=not.is.null", "GET");
+        if (r.ok)
+            for (const auto& o : SplitObjects(r.body))
+                if (!Field(o, "edited_at").empty()) out.insert(std::atol(Field(o, "id").c_str()));   // only rows that say when
         return out;
     }
     Change EditPost(long id, const std::string& body, std::string* err) {

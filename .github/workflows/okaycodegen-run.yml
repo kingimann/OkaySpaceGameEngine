@@ -1,0 +1,80 @@
+# OkayCodegen: run the programs our own back end writes on the machines they are for.
+# Linux builds OkayCodegen and its tests, which write three Windows x64 programs (PE, linked by okay-link) and four
+# ARM64 Linux programs (ELF). Then a Windows runner and an ARM64 Linux runner run them and check their exit codes and
+# output against tools/okaycodegen/tests/win64_expect.txt and test_arm64_programs.cpp. Nothing here builds the engine.
+# By hand only (not a PR check, not part of releases): OkayScript stage 8 and stage 13 exit tests
+# (docs/scripting/okayscript_systems_design.md, sections 17 and 18).
+name: okaycodegen-run
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build OkayCodegen and write the programs
+        run: |
+          mkdir -p out/win64 out/arm64
+          OKAYCODEGEN_EXE_DIR="$PWD/out/win64" OKAY_ARM64_OUT="$PWD/out/arm64" bash tools/okaycodegen/build.sh --test
+          ls -l out/win64 out/arm64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: okaycodegen-programs
+          path: out/
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: okaycodegen-programs
+          path: out
+      - name: Run the Windows x64 programs
+        shell: pwsh
+        run: |
+          $bad = 0
+          function Check($exe, $code, $text) {
+            $o = & ".\out\win64\$exe"
+            $c = $LASTEXITCODE
+            $o = ($o -join "`n")
+            Write-Host "$exe -> exit $c, output '$o'"
+            if ($c -ne $code -or $o -ne $text) { Write-Host "FAIL $exe (want exit $code, output '$text')"; $script:bad++ }
+          }
+          Check "exit42.exe" 42 ""
+          Check "sum100.exe" 0 "5050"
+          Check "fib20.exe" 0 "6765"
+          if ($bad -ne 0) { exit 1 }
+
+  arm64:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: okaycodegen-programs
+          path: out
+      - name: Run the ARM64 Linux programs
+        run: |
+          set +e
+          bad=0
+          check() {  # file, exit code, output
+            chmod +x "out/arm64/$1"
+            out="$("./out/arm64/$1")"; code=$?
+            echo "$1 -> exit $code, output '$out'"
+            if [ "$code" != "$2" ] || [ "$out" != "$3" ]; then echo "FAIL $1 (want exit $2, output '$3')"; bad=1; fi
+          }
+          uname -m
+          check arm64_exit42 42 ""
+          check arm64_sum_print 0 "5050"
+          check arm64_fib20 109 ""
+          check arm64_checks 0 "PASS"
+          exit $bad

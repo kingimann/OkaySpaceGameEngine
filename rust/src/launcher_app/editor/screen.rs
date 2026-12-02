@@ -264,8 +264,12 @@ impl App {
                     _ => "scene",
                 }
             };
-            let ms = t0.elapsed().as_secs_f64() * 1000.0 - self.editor.perf.raster_ms;
+            let raster = self.editor.perf.raster_ms;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 - raster;
             self.editor.perf.add(screen, ms);
+            if raster > 0.0 {
+                self.editor.perf.add("3d-picture", raster); // the software picture, on its own (not the editor's work)
+            }
         }
     }
 
@@ -535,7 +539,7 @@ impl App {
         let k = self.k;
         let items = ctx_items(split, self.editor.is_2d);
         let w = CTX_W * items.len() as f32 + 8.0;
-        let busy = self.editor.touch.dragging();
+        let busy = self.editor.touch.dragging() || self.editor.view_menu; // not under the view menu
         let Some(r) = layout::context_bar(sel, v, w, CTX_H + 8.0, 14.0).filter(|_| !busy) else {
             self.editor.ctx_rect = None;
             return;

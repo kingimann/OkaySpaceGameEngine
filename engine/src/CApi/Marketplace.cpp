@@ -390,6 +390,19 @@ int okay_account_market_remove(okay_account* a, int64_t id) {
     });
 }
 
+// Upload `file`, list it with `publish` (Workshop::Publish or PublishFor), and say how it went: the steps both listing calls share.
+template <class PublishFn>
+static int UploadAndList(okay_account* a, const char* file, PublishFn publish) {
+    okay::Workshop ws(*a->svc);
+    std::string err;
+    const std::string url = ws.UploadFile(file, &err);
+    if (url.empty()) return a->Say(OKAY_ERR, err.empty() ? "The upload failed." : err);
+    if (!publish(ws, url, err)) return a->Say(OKAY_ERR, err.empty() ? "Listing it failed." : err);
+    // a server with listing reviews (docs/sql/admin.sql) has a status column: the listing waits for a moderator
+    const bool reviewed = a->svc->Api("/rest/v1/workshop_items?select=status&limit=1", "GET").ok;
+    return a->Say(OKAY_OK, reviewed ? "Sent in: it goes live once a moderator approves it." : "Listed on the Marketplace.");
+}
+
 int okay_account_market_publish(okay_account* a, const char* title, const char* description, const char* kind, const char* file) {
     return Guard([&] {
         if (!a || !title || !file) return Fail(OKAY_ERR_ARGUMENT, "null account, title or file");
@@ -402,14 +415,9 @@ int okay_account_market_publish(okay_account* a, const char* title, const char* 
         if (!known) return a->Say(OKAY_ERR_ARGUMENT, "Pick what kind of thing it is.");
         std::error_code ec;
         if (!fs::is_regular_file(file, ec)) return a->Say(OKAY_ERR_ARGUMENT, "Pick a file to upload.");
-        okay::Workshop ws(*a->svc);
-        std::string err;
-        const std::string url = ws.UploadFile(file, &err);
-        if (url.empty()) return a->Say(OKAY_ERR, err.empty() ? "The upload failed." : err);
-        if (!ws.Publish(title, description ? description : "", k, url, &err)) return a->Say(OKAY_ERR, err.empty() ? "Listing it failed." : err);
-        // a server with listing reviews (docs/sql/admin.sql) has a status column: the listing waits for a moderator
-        const bool reviewed = a->svc->Api("/rest/v1/workshop_items?select=status&limit=1", "GET").ok;
-        return a->Say(OKAY_OK, reviewed ? "Sent in: it goes live once a moderator approves it." : "Listed on the Marketplace.");
+        return UploadAndList(a, file, [&](okay::Workshop& ws, const std::string& url, std::string& err) {
+            return ws.Publish(title, description ? description : "", k, url, &err);
+        });
     });
 }
 
@@ -430,12 +438,9 @@ int okay_account_market_publish_game(okay_account* a, const char* title, const c
         std::string err;
         // the same check the server makes, before anything is uploaded (a phone runs only data-folder games)
         if (okay::Workshop::PlatformFields(list, pk, file, &err).empty()) return a->Say(OKAY_ERR_ARGUMENT, err);
-        okay::Workshop ws(*a->svc);
-        const std::string url = ws.UploadFile(file, &err);
-        if (url.empty()) return a->Say(OKAY_ERR, err.empty() ? "The upload failed." : err);
-        if (!ws.PublishFor(title, description ? description : "", url, list, pk, &err)) return a->Say(OKAY_ERR, err.empty() ? "Listing it failed." : err);
-        const bool reviewed = a->svc->Api("/rest/v1/workshop_items?select=status&limit=1", "GET").ok;
-        return a->Say(OKAY_OK, reviewed ? "Sent in: it goes live once a moderator approves it." : "Listed on the Marketplace.");
+        return UploadAndList(a, file, [&](okay::Workshop& ws, const std::string& url, std::string& listErr) {
+            return ws.PublishFor(title, description ? description : "", url, list, pk, &listErr);
+        });
     });
 }
 

@@ -439,7 +439,7 @@ fn messages_list_conversation_and_send() {
 #[test]
 fn replies_edits_reactions_receipts_marks_people_and_files() {
     let _t = turn();
-    let fx = Fixture::new("extras");
+    let fx = fixture("extras");
     {
         let mut srv = fx.server.borrow_mut();
         srv.reactions.push((3, "heart".into(), SAM.into()));

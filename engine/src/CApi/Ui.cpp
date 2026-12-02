@@ -553,6 +553,16 @@ int okay_ui_haptic(int kind) {
     return okay::mobile::Vibrate(v) ? 1 : 0;
 }
 
+void okay_ui_copy_text(const char* text) { OkayUI::SetClipboardText(text ? text : ""); }
+
+int okay_ui_share_text(const char* text, const char* subject) {
+    return okay::mobile::ShareText(text ? text : "", subject ? subject : "") ? 1 : 0;
+}
+
+int okay_ui_open_url(const char* url) {
+    return url && okay::mobile::OpenUrl(url) ? 1 : 0;
+}
+
 int okay_ui_write_app_icon_png(const char* path, int width, int height, int icon) {
     return Guard([&] {
         if (!path || !*path) return Fail(OKAY_ERR_ARGUMENT, "no path");

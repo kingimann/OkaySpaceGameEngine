@@ -6,9 +6,12 @@
 // the round trip — a ping. A LAN scan broadcasts the same query on the usual
 // game ports, so servers on the local network show up with no setup.
 //
-// QueryServers() blocks for up to `timeoutMs`; call it off the UI thread.
+// QueryServers() blocks for up to `timeoutMs`; call it off the UI thread. A
+// ServerQueryRound / PlayerQueryRound does the same work without blocking:
+// start it, then poll it once a frame (a phone app's single thread uses it).
 // ---------------------------------------------------------------------------
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -51,11 +54,51 @@ struct QueryTarget { std::string host; std::uint16_t port = 0; };
 std::vector<ServerInfo> QueryServers(const std::vector<QueryTarget>& targets,
                                      int timeoutMs = 1500, bool lan = false);
 
+/// One round of QueryServers that never blocks: Start() sends the queries,
+/// Poll() reads whatever answers have come in and resends once to those still
+/// silent a third of the way through; it returns false once every target has
+/// answered (no LAN scan) or the time is up. Results() holds what QueryServers
+/// would return (filled in as answers arrive). Our own code.
+class ServerQueryRound {
+public:
+    ServerQueryRound();
+    ~ServerQueryRound();
+    ServerQueryRound(const ServerQueryRound&) = delete;
+    ServerQueryRound& operator=(const ServerQueryRound&) = delete;
+    /// False when the network could not be opened (Results() then holds every
+    /// target unanswered and Poll() returns false).
+    bool Start(const std::vector<QueryTarget>& targets, int timeoutMs = 1500, bool lan = false);
+    /// True while still waiting.
+    bool Poll();
+    bool Done() const;
+    const std::vector<ServerInfo>& Results() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
+};
+
 /// One player on a server (server browser's player list).
 struct ServerPlayer { std::string name, userId; int score = 0; float seconds = 0.0f; };
 /// Ask a server who's playing (a two-step challenge, like Steam's A2S_PLAYER).
 /// Blocks up to `timeoutMs`. False if it didn't answer.
 bool QueryPlayers(const std::string& host, std::uint16_t port, std::vector<ServerPlayer>& out, int timeoutMs = 1500);
+
+/// QueryPlayers without blocking: Start(), then Poll() once a frame until it
+/// returns false; Answered() and Players() then say what came back.
+class PlayerQueryRound {
+public:
+    PlayerQueryRound();
+    ~PlayerQueryRound();
+    PlayerQueryRound(const PlayerQueryRound&) = delete;
+    PlayerQueryRound& operator=(const PlayerQueryRound&) = delete;
+    bool Start(const std::string& host, std::uint16_t port, int timeoutMs = 1500);
+    bool Poll();
+    bool Answered() const;
+    const std::vector<ServerPlayer>& Players() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
+};
 
 /// Split "host:port" ("host" alone uses `defaultPort`). False if empty / bad port.
 bool SplitHostPort(const std::string& text, std::string& host, std::uint16_t& port,

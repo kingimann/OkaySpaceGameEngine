@@ -24,6 +24,15 @@ Schema (version 1):
 "mainCount" / "mainSha" (optional, --main-count / --main-sha): the build's place on main, git rev-list --count of the main commit it
 was built from; the launcher uses it to tell whether a release holds anything a running test build does not. Missing = not known.
 Versions are sorted newest first. "channel" is the channel a version was published on.
+
+The OkaySpace app's list (app/versions.json, the same schema, written by scripts/publish-app-build.sh with the `app` command; the app reads
+it in engine/src/CApi/Updates.cpp): one entry per platform under "app", the newest build only:
+  { "schema": 1, "app": { "android": { "version": "1.0.0", "build": 42, "date": "2026-12-02", "notes": "...",
+        "url": "<our server>/storage/v1/object/public/releases/app/android/42/OkaySpace.apk", "size": 123, "sha256": "...",
+        "minimum": "1.0.0", "minimumBuild": 30 }, "ios-test": { ... }, "web": { ... } } }
+  versions_index.py app --existing OLD.json --platform android --version 1.0.0 --build 42 --file OkaySpace.apk --url URL \
+      [--notes-file NOTES.txt] [--date 2026-12-02] [--minimum 1.0.0 --minimum-build 30] --out NEW.json
+A build number that is not above the one listed is refused (a published build is never replaced); the other platforms are kept as they were.
 """
 import argparse
 import hashlib
@@ -197,6 +206,57 @@ def merge(existing, version, channel, files, date, bucket_versions, latest, lts,
     return out
 
 
+APP_PLATFORMS = ("ios-test", "android", "web")
+# a public file of our own storage (plain http only for a test server on this machine)
+_URL_RE = re.compile(r"^(https://[A-Za-z0-9.-]+|http://127\.0\.0\.1:[0-9]+)/storage/v1/object/public/[A-Za-z0-9._/-]+$")
+MAX_NOTES = 4000
+
+
+def app_merge(existing, platform, version, build, file_info, url, date, notes="", minimum=None, minimum_build=None):
+    """The app list with `platform`'s entry replaced by this build. Raises ValueError for anything the app would refuse or that would
+    replace a published build. `minimum` / `minimum_build` None = keep what the list says."""
+    if platform not in APP_PLATFORMS:
+        raise ValueError("unknown platform %r (one of %s)" % (platform, ", ".join(APP_PLATFORMS)))
+    ver = canonical(version)
+    if ver is None:
+        raise ValueError("bad version %r" % (version,))
+    if isinstance(build, bool) or not isinstance(build, int) or build < 1:
+        raise ValueError("bad build %r (a whole number above 0)" % (build,))
+    if not isinstance(file_info, dict) or not isinstance(file_info.get("size"), int) or file_info["size"] < 1 or \
+            not _SHA_RE.match(str(file_info.get("sha256", ""))):
+        raise ValueError("the file has no size or SHA-256: the app refuses a build without one")
+    if not _URL_RE.match(url or "") or ".." in url:
+        raise ValueError("bad url %r (a public file of our own storage)" % (url,))
+    notes = (notes or "").replace("\r\n", "\n").strip()
+    if len(notes) > MAX_NOTES:
+        raise ValueError("the notes are over %d characters" % MAX_NOTES)
+    out = {"schema": SCHEMA, "app": {}}
+    if existing is not None:
+        if not isinstance(existing, dict) or existing.get("schema") != SCHEMA or not isinstance(existing.get("app", {}), dict):
+            raise ValueError("the existing app list is damaged; it is never replaced by a fresh one (fix it by hand)")
+        for k, v in existing.get("app", {}).items():
+            if k in APP_PLATFORMS and isinstance(v, dict):
+                out["app"][k] = v
+    old = out["app"].get(platform, {})
+    old_build = old.get("build") if isinstance(old.get("build"), int) else 0
+    if build <= old_build:
+        raise ValueError("build %d of %s is not above the listed build %d: a published build is never replaced" % (build, platform, old_build))
+    e = {"version": ver, "build": build, "date": date or "", "notes": notes, "url": url,
+         "size": file_info["size"], "sha256": file_info["sha256"]}
+    m = canonical(minimum) if minimum else (old.get("minimum") if isinstance(old.get("minimum"), str) else None)
+    mb = minimum_build if minimum_build is not None else (old.get("minimumBuild") if isinstance(old.get("minimumBuild"), int) else None)
+    if minimum and m is None:
+        raise ValueError("bad minimum %r" % (minimum,))
+    if m:
+        e["minimum"] = m
+    if mb:
+        if mb < 0 or mb > build:
+            raise ValueError("minimum build %r is not between 0 and this build" % (mb,))
+        e["minimumBuild"] = mb
+    out["app"][platform] = e
+    return out
+
+
 def _read_json(path):
     if not path or not os.path.isfile(path):
         return None
@@ -257,6 +317,35 @@ def _cmd_merge(a):
     tmp = a.out + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+    os.replace(tmp, a.out)
+    return 0
+
+
+def _cmd_app(a):
+    if not os.path.isfile(a.file):
+        sys.stderr.write("versions_index: no file %r\n" % a.file)
+        return 2
+    notes = ""
+    if a.notes_file:
+        with open(a.notes_file, "r", encoding="utf-8") as f:
+            notes = f.read()
+    existing = None
+    if a.existing and os.path.isfile(a.existing):
+        try:
+            with open(a.existing, "r", encoding="utf-8-sig") as f:
+                existing = json.load(f)
+        except (OSError, ValueError) as err:
+            sys.stderr.write("versions_index: the existing app list cannot be read (%s); it is never replaced by a fresh one\n" % err)
+            return 2
+    try:
+        mb = int(a.minimum_build) if a.minimum_build not in (None, "") else None
+        out = app_merge(existing, a.platform, a.version, int(a.build), file_entry(a.file), a.url, a.date, notes, a.minimum or None, mb)
+    except ValueError as err:
+        sys.stderr.write("versions_index: %s\n" % err)
+        return 2
+    tmp = a.out + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(out, indent=2) + "\n")
     os.replace(tmp, a.out)
     return 0
 
@@ -425,6 +514,30 @@ def _self_test():
         a.file = ["Missing.exe=" + os.path.join(d, "nope")]
         check(_cmd_merge(a) == 2, "cli refuses a missing file")
 
+    # the app's list (app_merge)
+    fi = {"size": 10, "sha256": "ab" * 32}
+    url = "https://x.supabase.co/storage/v1/object/public/releases/app/android/5/OkaySpace.apk"
+    a1 = app_merge(None, "android", "1.0", 5, fi, url, "2026-12-02", "  New look\r\n", "1.0.0", 3)
+    check(a1["app"]["android"]["version"] == "1.0.0" and a1["app"]["android"]["notes"] == "New look", "app entry written")
+    check(a1["app"]["android"]["minimumBuild"] == 3, "app minimum build kept")
+    a2 = app_merge(a1, "ios-test", "1.0.0", 2, fi, url.replace("android/5", "ios-test/2").replace(".apk", ".ipa"), "")
+    check(set(a2["app"]) == {"android", "ios-test"}, "app keeps the other platform")
+    a3 = app_merge(a2, "android", "1.0.0", 6, fi, url, "")
+    check(a3["app"]["android"]["minimum"] == "1.0.0" and a3["app"]["android"]["minimumBuild"] == 3, "app keeps the minimum when none is given")
+    for bad in (lambda: app_merge(a3, "android", "1.0.0", 6, fi, url, ""),          # same build again
+                lambda: app_merge(a3, "android", "1.0.0", 4, fi, url, ""),          # older
+                lambda: app_merge(None, "pc", "1.0.0", 1, fi, url, ""),
+                lambda: app_merge(None, "android", "1.0.0", 1, {"size": 1}, url, ""),
+                lambda: app_merge(None, "android", "1.0.0", 1, fi, "https://github.com/x/OkaySpace.apk", ""),
+                lambda: app_merge(None, "android", "1.0.0", 1, fi, url + "/../x", ""),
+                lambda: app_merge({"schema": 2}, "android", "1.0.0", 1, fi, url, ""),
+                lambda: app_merge(None, "android", "1.0.0", 1, fi, url, "", minimum_build=9)):
+        try:
+            bad()
+            check(False, "app_merge accepted a bad input")
+        except ValueError:
+            pass
+
     for f in fails:
         sys.stderr.write("FAIL: %s\n" % f)
     print("versions_index self-test: %s (%d failures)" % ("FAILED" if fails else "ok", len(fails)))
@@ -452,6 +565,18 @@ def main(argv):
     m.add_argument("--main-count", default="")   # the build's place on main (git rev-list --count); "" or 0 = not known
     m.add_argument("--main-sha", default="")     # the main commit it was built from
     m.add_argument("--out", required=True)
+    ap = sub.add_parser("app")
+    ap.add_argument("--existing", default="")
+    ap.add_argument("--platform", required=True, choices=APP_PLATFORMS)
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--build", required=True)
+    ap.add_argument("--file", required=True)
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--notes-file", default="")
+    ap.add_argument("--date", default="")
+    ap.add_argument("--minimum", default="")
+    ap.add_argument("--minimum-build", default="")
+    ap.add_argument("--out", required=True)
     a = p.parse_args(argv)
     if a.self_test:
         return _self_test()
@@ -459,6 +584,8 @@ def main(argv):
         return _cmd_check(a)
     if a.cmd == "merge":
         return _cmd_merge(a)
+    if a.cmd == "app":
+        return _cmd_app(a)
     p.print_help()
     return 2
 

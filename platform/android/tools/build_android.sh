@@ -10,6 +10,9 @@
 # --app builds the OkaySpace app instead (the Rust app in rust/: Home, Games, Projects, Editor, Profile; package com.okayspace.app):
 # cargo builds the crate as a static library per ABI (rustup target add aarch64-linux-android x86_64-linux-android), CMake links
 # it into libokayapp.so (okay-android-app), and okay-apk packs it with no game.
+# Environment (optional): OKAY_APP_VERSION (versionName, default 1.0.0) and OKAY_APP_BUILD (versionCode and the app's build number,
+# which its update check compares; CI sets the run number), OKAY_UPDATE_TRUSTED_KEYS (the public update key the app's versions list and
+# content must be signed with).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SDK="${ANDROID_SDK_ROOT:-}"
@@ -51,7 +54,8 @@ for abi in "${ABIS[@]}"; do
     target=okay-android-app; so="$b/platform/android/libokayapp.so"; extra=(-DOKAY_ANDROID_RUST_LIB="$b/rust/$rtarget/release/libokay.a")
   fi
   cmake -S "$ROOT" -B "$b" "${GEN[@]}" "${LAUNCH[@]}" -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-        -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DOKAY_USE_SODIUM=OFF ${extra[@]+"${extra[@]}"}
+        -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DOKAY_USE_SODIUM=OFF ${extra[@]+"${extra[@]}"} \
+        ${OKAY_UPDATE_TRUSTED_KEYS:+-DOKAY_UPDATE_TRUSTED_KEYS="$OKAY_UPDATE_TRUSTED_KEYS"}
   cmake --build "$b" --target "$target" -j "$JOBS"
   ls -l "$so"
   LIBS+=(--abi "$abi" --lib "$abi=$so")
@@ -66,11 +70,13 @@ cmake --build "$host" --target okay-apk -j "$JOBS"
 exp="$BUILD/export"
 rm -rf "$exp"; mkdir -p "$exp/assets"
 if [ "$APP" = 1 ]; then
-  ID=(--no-game --package com.okayspace.app --label "OkaySpace" --orientation portrait)
+  # REQUEST_INSTALL_PACKAGES: the app hands its own checked new version to Android's installer (Settings > Updates; the person
+  # confirms there). Only the app asks for it, never a game.
+  ID=(--no-game --package com.okayspace.app --label "OkaySpace" --orientation portrait --permission REQUEST_INSTALL_PACKAGES)
 else
   cp -R "$GAME"/. "$exp/assets/"
   ID=(--package com.okayspace.testgame --label "OkaySpace Test")
 fi
 "$host/bin/okay-apk" build --sdk "$SDK" --export "$exp" --work "$BUILD/apk-work" --out "$OUT" "${ID[@]}" \
-    --version 1.0.0 --permission VIBRATE --permission INTERNET --permission POST_NOTIFICATIONS "${LIBS[@]}" --debuggable
+    --version "${OKAY_APP_VERSION:-1.0.0}" ${OKAY_APP_BUILD:+--version-code "$OKAY_APP_BUILD"} --permission VIBRATE --permission INTERNET --permission POST_NOTIFICATIONS "${LIBS[@]}" --debuggable
 echo "build_android: $OUT"

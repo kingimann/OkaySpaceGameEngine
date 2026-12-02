@@ -83,6 +83,12 @@ bool KeystoreUnprotect(const std::string& blob, std::string& plain);
 bool PostNotification(const okay::mobile::Notification& n);
 bool CancelNotification(const std::string& id);          // NotificationManager.cancel(tag = id, 0)
 bool OpenUrl(const std::string& url);                    // startActivity(new Intent(ACTION_VIEW, Uri.parse(url)))
+/// Hand a downloaded, checked .apk to the system installer (Android 10 / API 29 and newer): the file is copied into
+/// MediaStore.Downloads ("Download/OkaySpace", MIME application/vnd.android.package-archive) through ContentResolver.insert and
+/// openOutputStream, then ACTION_VIEW on that content:// URI with FLAG_GRANT_READ_URI_PERMISSION. No FileProvider (that is an
+/// AndroidX class, and our APK has no Java code). Needs REQUEST_INSTALL_PACKAGES in the manifest (the OkaySpace app's build
+/// only) and the person's "Install unknown apps" allowance, which the installer asks for. False before API 29 or on any failure.
+bool InstallApk(const std::string& path);
 /// The notification the activity was started from (its intent's extras), once: the extras are removed when read.
 bool TakeLaunchNotification(std::string& id, std::string& payload);
 

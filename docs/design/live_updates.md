@@ -85,6 +85,28 @@ existing start-up wiring extended, not a second one: `StartGameContent` stays as
   interval; `WriteConfigText`, read back by `ParseConfigText`) into the data folder; problems that would make every update fail are
   build-report warnings. Content is downloaded into the save folder, never into the game folder.
 
+## The app's own updates (2026-12-02)
+
+The OkaySpace app (the Rust app, 17.1.15) uses Live Updates unchanged for its own content, and one small list for its program
+(`engine/src/CApi/Updates.cpp`, `okay_updates_*`; feature map 18.11.14). Decision: no second updater. The content is a game like any
+other (game id `okayspace-app`, bucket `game-content`, `rust/app-content/`, published by `.github/workflows/app-content.yml` through
+`scripts/publish-content.sh`); the program's list is the launcher's `versions.json` format (schema 1) with an `app` section, in its own
+file `releases/app/versions.json` so the phone jobs never rewrite the launcher's list (whose checksums players depend on, CLAUDE.md
+rule 13). Both are signed with the update key (`OKAY_UPDATE_SIGNING_SEED` / `OKAY_UPDATE_TRUSTED_KEYS`); the two signature domains
+differ, so one can never pass as the other.
+
+* **What may be updated where.** iOS: content and data only; the program is replaced only by installing a new `.ipa` (Apple App
+  Review guideline 2.5.2; iOS code signing refuses anything else), so the app opens the file's link in Safari and Sideloadly installs
+  it until TestFlight. Android outside Google Play: the app downloads the `.apk` from our server, checks size and SHA-256 against
+  the signed list, and hands it to Android's installer (MediaStore Downloads and `ACTION_VIEW`, API 29+, `REQUEST_INSTALL_PACKAGES`
+  in the app build only); the person confirms. On Google Play updates would go through Play. The browser version replaces itself.
+* **Safety.** A link is used only when it is a public file of our own `releases` bucket; no checksum, no download; a mismatch is
+  thrown away; the file is checked again just before it is handed over. A build number at or below the listed one is never
+  published, and a published file is never replaced (uploaded without upsert); the list goes up last.
+* **Required update.** `minimum` / `minimumBuild` in the list: an older build shows only the update screen.
+* **Content timing.** The app's default is the loading-screen moment: a pull to refresh applies a waiting version, otherwise the
+  next start does; a version the app does not start with twice is rolled back and never taken again.
+
 ## Not done yet (next rounds)
 
 1. Editor Live Updates window: publish, schedule, monitor, pause, roll back (on top of `ScanFolder`, `PublishVersion`, `Diff`).

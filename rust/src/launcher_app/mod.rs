@@ -35,6 +35,7 @@ pub mod servers;
 pub mod settings;
 pub mod share;
 pub mod style;
+pub mod updates;
 
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
@@ -421,6 +422,8 @@ pub struct App {
     /// Where the app was left (launcher.cfg's app_place), written when it changes; not kept on runs with --frames.
     place: String,
     remember_place: bool,
+    /// The app's own updates: its versions list and its content (updates.rs).
+    updates: updates::Updates,
     /// `--chat`: what to show once the conversation is read (screenshots).
     chat_demo: Option<String>,
 }
@@ -496,8 +499,10 @@ impl App {
             shelf_moved: false,
             place: String::new(),
             remember_place: false,
+            updates: updates::Updates::off("desktop"),
             chat_demo: None,
         };
+        app.updates = updates::Updates::start(&app.launcher.data_dir(), app.device);
         if let Some(a) = app.account.as_mut() {
             if a.signed_in() {
                 a.keep_alive();
@@ -620,6 +625,7 @@ impl Running {
     /// One frame. False when the program should end (the window closed, --frames reached, an error).
     pub fn frame(&mut self) -> bool {
         self.app.launcher.pump_downloads();
+        self.app.updates.frame();
         let app = &mut self.app;
         match self.ui.frame(|f| app.draw(f)) {
             Ok(true) => {}

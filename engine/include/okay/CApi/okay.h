@@ -1309,6 +1309,89 @@ char* okay_share_join(okay_account* a, const char* code_or_link, const char* par
 int okay_share_report(okay_account* a, int64_t id, const char* reason, const char* note);
 int okay_share_block(okay_account* a, int64_t id);
 
+/* ---- the app's own updates over the internet (engine/src/CApi/Updates.cpp) ----------------------------------------------- */
+
+/* Everything comes from our own server, the Supabase project the account uses (never GitHub):
+ *  - the app versions list, releases/app/versions.json with its signature (checked with the update key built in, exactly as
+ *    the launcher checks its own list): per platform ("ios-test", "android", "web") the newest build, its notes, its file with
+ *    size and SHA-256, and the oldest build still supported;
+ *  - the app's content through Live Updates (game id "okayspace-app" in the game-content bucket): text, pictures, templates
+ *    and a live config of switches and messages, signed and checked file by file, downloaded in the background, shown at the
+ *    next start or a safe moment, rolled back when the app does not start twice with it.
+ * The program itself is replaced only by the platform: iOS never lets an app download and run new program code (Apple's
+ * rules), so the app opens the new .ipa's link; on Android the downloaded and checked .apk goes to the system installer,
+ * which asks the person. In the browser ("web") everything is off: the page updates itself.
+ * `version` and `build` are the running app's ("1.0.0", 42). The server: OKAY_APP_UPDATE_SERVER or app_update_server.txt
+ * in the data folder (a "file://" folder for tests), else the account's server. */
+typedef struct okay_updates okay_updates;
+enum {
+    OKAY_UPDATE_NONE = 0,        /* not checked yet */
+    OKAY_UPDATE_CHECKING = 1,
+    OKAY_UPDATE_UP_TO_DATE = 2,
+    OKAY_UPDATE_AVAILABLE = 3,   /* a newer build is listed */
+    OKAY_UPDATE_REQUIRED = 4,    /* this build is older than the oldest one still supported */
+    OKAY_UPDATE_DOWNLOADING = 5,
+    OKAY_UPDATE_READY = 6,       /* downloaded and its size and SHA-256 checked (Android) */
+    OKAY_UPDATE_FAILED = 7,      /* `message` says why, in plain words */
+    OKAY_UPDATE_OFF = 8          /* the browser version, or a build with no update server */
+};
+okay_updates* okay_updates_open(const char* data_dir, const char* platform, const char* version, int build);
+void okay_updates_close(okay_updates* u);
+/* Answer the requests with `fn` instead of the network (tests: a fake server), as okay_account_set_http. With wait = 0 the
+ * function is called on the background thread that does the work. NULL = the network again. */
+int okay_updates_set_http(okay_updates* u, okay_http_fn fn, void* user);
+/* Another server ("https://..." or "file:///folder"; NULL keeps it) and update keys (hex, comma-separated; NULL keeps the
+ * built-in ones, "" = none). Before the first check. */
+int okay_updates_set_server(okay_updates* u, const char* server_url, const char* trusted_keys);
+/* Read the app versions list: in the background (wait = 0; okay_updates_poll once a frame takes the answer) or now. */
+int okay_updates_check(okay_updates* u, int wait);
+int okay_updates_poll(okay_updates* u); /* 1 when a check or a download finished since the last call */
+typedef struct okay_app_update_info {
+    int state;          /* OKAY_UPDATE_* */
+    int listed;         /* the list has a build for this platform (the fields below are about it) */
+    const char* version;
+    int build;
+    const char* date;
+    const char* notes;  /* what is new, plain text */
+    const char* url;    /* the download (or its page) on our server */
+    const char* sha256;
+    int64_t size;
+    const char* minimum;
+    int minimum_build;
+    float progress;     /* 0..1 while downloading */
+    const char* message;
+    const char* file;   /* the downloaded, checked package (READY) */
+    int can_install;    /* 1 = the app downloads and installs it (Android); 0 = open the link (iOS and the rest) */
+} okay_app_update_info;
+int okay_updates_info(okay_updates* u, okay_app_update_info* out); /* strings stay until the next okay_updates_info */
+/* Android: download the listed package into the data folder and check its size and SHA-256 (READY), or refuse it (FAILED). */
+int okay_updates_download(okay_updates* u, int wait);
+/* Android: hand the checked package to the system installer (the person confirms there). Elsewhere: open the download link
+ * in the browser (iOS: Safari downloads the .ipa; it is installed with Sideloadly until the app is on TestFlight). */
+int okay_updates_install(okay_updates* u);
+
+/* The app's content (Live Updates). Start once when the app starts (the start-up guard, a waiting version applied, the
+ * downloaded files and the live config read); tick once a frame (a background check every 30 minutes, the start marked good
+ * after 5 seconds); check now (a pull to refresh); apply at a safe moment. */
+int okay_updates_content_start(okay_updates* u);
+int okay_updates_content_tick(okay_updates* u, float dt); /* 1 when a new content version was just applied */
+int okay_updates_content_check(okay_updates* u, int wait);
+int okay_updates_content_apply(okay_updates* u);          /* 1 when a waiting version was applied now */
+int okay_updates_content_mark_good(okay_updates* u);
+typedef struct okay_content_info {
+    int state;          /* 0 off, 1 up to date, 2 checking, 3 downloading, 4 ready (waiting to apply), 5 offline, 6 failed */
+    int64_t version;    /* the content version shown (0 = none downloaded) */
+    int64_t pending;    /* a version downloaded and checked, waiting to be applied (0 = none) */
+    float progress;
+    int rolled_back;    /* this start rolled a version back (the app did not start with it twice) */
+    const char* message;
+} okay_content_info;
+int okay_updates_content_info(okay_updates* u, okay_content_info* out);
+/* The downloaded file for a content name ("home/whats-new.txt"), or NULL when the shown version has none. Free it. */
+char* okay_updates_content_file(okay_updates* u, const char* name);
+/* A live config value now ("app.message"), or NULL when it is not set. Free it. */
+char* okay_updates_config(okay_updates* u, const char* key);
+
 #ifdef __cplusplus
 }
 #endif

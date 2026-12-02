@@ -26,6 +26,7 @@ add_library(okay_c STATIC
     Servers.cpp     # the game server list, favourites and history (servers.cfg), pings and who is playing
     Marketplace.cpp # the Marketplace, the Community showcase and public profiles (okay::Workshop, okay::Profiles)
     Cloud.cpp       # projects backed up to the account (ProjectSync) and games shared to test (TestSessions)
+    Updates.cpp     # the app's own updates: its versions list on our server and its content through Live Updates
     Profile.cpp     # your profile, profile colours, online status, public profiles, the showcase (okay::Friends, okay::Profiles)
     Settings.cpp    # privacy, blocked people, password/email/username, Download my data, appearance, notification permission
     Achievements.cpp   # your achievements on this device, points and level (okay::Achievements)
@@ -56,6 +57,10 @@ if(_okay_c_installs)   # installed versions and Verify files: a desktop's (OkayI
     target_link_libraries(okay_c PUBLIC okayinstall_core)
 else()
     target_compile_definitions(okay_c PRIVATE OKAY_CAPI_NO_INSTALLS=1)
+endif()
+# The update key(s) the app versions list and the app's content must be signed with (the launcher's key, CMakeLists.txt).
+if(OKAY_UPDATE_TRUSTED_KEYS)
+    target_compile_definitions(okay_c PRIVATE OKAY_UPDATE_TRUSTED_KEYS="${OKAY_UPDATE_TRUSTED_KEYS}")
 endif()
 target_include_directories(okay_c PUBLIC ${CMAKE_SOURCE_DIR}/engine/include)
 target_include_directories(okay_c BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/okayui/probe)   # "imgui.h" is OkayUI's (shared/CoverArt is in those names)

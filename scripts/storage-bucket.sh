@@ -12,6 +12,40 @@ okay_raise_bucket_limit() {
         -d "{\"id\":\"$2\",\"name\":\"$2\",\"public\":true,\"file_size_limit\":$3}" 2>/dev/null) || code=000
     [ "$code" = 200 ]
 }
+# okay_get_public <public bucket url> <path in bucket> <out file> [pause seconds, default 2] : 0 = read, 4 = the object is not there,
+#   1 = could not be read (after 3 tries). (Supabase answers a missing object with HTTP 400 and "not_found" in the body, or 404.) The query
+#   string and header keep a CDN copy out of it. publish-supabase-dev.sh and publish-app-build.sh read with it.
+okay_get_public() {
+    local code i
+    for i in 1 2 3; do
+        code="$(curl -sS -o "$3" -w '%{http_code}' --max-time 120 -H 'Cache-Control: no-cache' "$1/$2?nocache=$(date +%s)$RANDOM" 2>/dev/null || true)"
+        case "$code" in
+            200) return 0 ;;
+            404) return 4 ;;
+            400) if grep -qiE 'not.?found|does not exist' "$3" 2>/dev/null; then return 4; fi ;;
+        esac
+        [ "$i" = 3 ] || sleep "${4:-2}"
+    done
+    return 1
+}
+# okay_storage_post <storage api url> <bucket> <path> <file> <content-type> <cache seconds> <replace: 1 = may replace, 0 = must be new>
+#   <response file> : uploads one object with the key in the caller's AUTH array and prints the HTTP status (000 = not reached).
+okay_storage_post() {
+    local up=()
+    if [ "$7" = 1 ]; then up=(-H "x-upsert: true"); fi
+    curl -sS -o "$8" -w '%{http_code}' --retry 3 --retry-all-errors -X POST "$1/object/$2/$3" "${AUTH[@]}" \
+        ${up[@]+"${up[@]}"} -H "Content-Type: $5" -H "cache-control: max-age=$6" --data-binary @"$4" || echo 000
+}
+# okay_signing_seed_problem : why OKAY_UPDATE_SIGNING_SEED cannot be used (prints nothing when it can, or when it is unset and
+#   REQUIRE_SIGNED is not 1). Never prints the seed.
+okay_signing_seed_problem() {
+    if [ -n "${OKAY_UPDATE_SIGNING_SEED:-}" ]; then
+        [[ "$OKAY_UPDATE_SIGNING_SEED" =~ ^[0-9a-fA-F]{64}$ ]] || echo "OKAY_UPDATE_SIGNING_SEED is not 64 hex digits"
+    elif [ "${REQUIRE_SIGNED:-0}" = 1 ]; then
+        echo "REQUIRE_SIGNED=1 but OKAY_UPDATE_SIGNING_SEED is not set"
+    fi
+}
+
 # okay_installer_refused_note <installer name> <size in bytes> : the one warning every publisher prints when the server refuses the installer
 okay_installer_refused_note() {
     echo "WARNING: the server refused $1 ($(( $2 / 1048576 )) MB): raise the project's upload limit in Supabase > Settings > Storage, or the launcher offers Repair. Published without it." >&2

@@ -1,6 +1,7 @@
 // The software okay::platform::Painter. See OkayUI_SoftPainter.hpp.
 #include "OkayUI_SoftPainter.hpp"
 #include "OkayUI_SoftRaster.hpp"
+#include "okay/Core/Jobs.hpp"   // EngineJobs: the frame's bands drawn on the engine's worker threads
 
 #include <algorithm>
 #include <chrono>
@@ -21,8 +22,12 @@ namespace ui2d = okay::ui2d;
 
 constexpr int kMaxDim = 16384;
 
+std::uint64_t g_texUid = 0;   // every texture's own number (a new texture at a freed one's address is still a different texture)
+
 struct STex {
     okay::platform::CountedTexture counted;   // its share of PainterTextures() (the memory report)
+    std::uint64_t uid = ++g_texUid;
+    std::uint64_t gen = 0;                     // goes up whenever its pixels change (UpdateTexture, drawn into as a target)
     int w = 0, h = 0;
     std::vector<std::uint8_t> px;
     BlendMode blend = BlendMode::Blend;
@@ -40,6 +45,19 @@ struct STex {
 // Float coordinate to a pixel index; absurd and NaN values are pinned so no int conversion overflows.
 inline int Pin(double v) { return !(v == v) ? 0 : (int)std::max(-1e8, std::min(1e8, v)); }
 
+// The frame's damage hash: a 64-bit multiply-xorshift mix, one word at a time (a general hash construction; order matters).
+inline std::uint64_t Mix(std::uint64_t h, std::uint64_t x) {
+    h ^= x + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h *= 0xD6E8FEB86659FD93ull;
+    return h ^ (h >> 32);
+}
+
+// Rows per band: the frame is drawn band by band (each band on any worker thread, every band in draw order) and a band whose
+// draw list is the last frame's keeps its pixels.
+constexpr int kBand = 32;
+// Below this many pixels to draw, the bands are drawn on the calling thread only (a small frame is not worth the hand-off).
+constexpr std::size_t kParallelPixels = 256 * 1024;
+
 class SoftPainter final : public okay::platform::Painter {
 public:
     SoftPainter(okay::platform::Window* win, int w, int h, bool vsync) : m_win(win), m_vsync(vsync) { Resize(w, h); }
@@ -49,12 +67,20 @@ public:
     }
 
     PainterKind Kind() const override { return PainterKind::Software; }
+    void SetThreads(bool on) { m_threads = on; }
 
     // ---- target ---------------------------------------------------------------------------
     void OutputSize(int* w, int* h) override { SyncSize(); if (w) *w = m_w; if (h) *h = m_h; }
+    // Clear and Geometry are recorded and drawn later, all at once (Flush), in bands of rows: on several threads, and only the bands
+    // whose draw list changed since the last frame (see DrawRecorded). Everything else that reads or writes pixels flushes first.
     void Clear() override {
         SyncSize();
-        for (std::size_t i = 0; i + 3 < m_px.size(); i += 4) { m_px[i] = m_r; m_px[i + 1] = m_g; m_px[i + 2] = m_b; m_px[i + 3] = m_a; }
+        if (m_ops.empty()) m_frameClean = true;   // a frame that starts with a clear of the whole target: its bands can be compared
+        OpRec o; o.clear = true; o.c[0] = m_r; o.c[1] = m_g; o.c[2] = m_b; o.c[3] = m_a;
+        o.key = Mix(Mix(1, ((std::uint64_t)m_r << 24) | ((std::uint64_t)m_g << 16) | ((std::uint64_t)m_b << 8) | m_a), (std::uint64_t)m_w << 32 | (std::uint32_t)m_h);
+        m_ops.push_back(o);
+        TriRec t; t.op = (int)m_ops.size() - 1; t.y0 = 0; t.y1 = m_h;
+        m_tris.push_back(t);
     }
     void SetBlendMode(BlendMode m) override { m_blend = m; }
     BlendMode GetBlendMode() override { return m_blend; }
@@ -109,11 +135,13 @@ public:
     bool UpdateTexture(ui2d::Tex tex, const ui2d::Rect* r, const void* rgba, int pitch) override {
         STex* t = T(tex);
         if (!t || !rgba) return false;
+        DrawRecorded();   // what was recorded drew with the old pixels
         ui2d::Rect rc{0, 0, t->w, t->h};
         if (r) rc = *r;
         if (rc.x < 0 || rc.y < 0 || rc.w <= 0 || rc.h <= 0 || rc.x + (long long)rc.w > t->w || rc.y + (long long)rc.h > t->h) return false;
         if (pitch < rc.w * 4) return false;
         okay::platform::NotePainterTextureChange();
+        ++t->gen;
         const std::uint8_t* src = (const std::uint8_t*)rgba;
         for (int y = 0; y < rc.h; ++y)
             std::memcpy(&t->px[((std::size_t)(rc.y + y) * (std::size_t)t->w + (std::size_t)rc.x) * 4], src + (std::size_t)y * (std::size_t)pitch, (std::size_t)rc.w * 4);
@@ -124,7 +152,9 @@ public:
         STex* nt = nullptr;
         if (tex) { nt = (STex*)tex; if (!m_texs.count(nt) || !nt->target) return false; }
         if (nt) okay::platform::NotePainterTextureChange();   // whatever is drawn next changes that texture's pixels
+        if (nt) ++nt->gen;
         if (nt == m_target) return true;
+        DrawRecorded();
         LeaveTarget();
         if (nt) {
             m_winPx = std::move(m_px); m_winW = m_w; m_winH = m_h;
@@ -136,10 +166,11 @@ public:
         return true;
     }
     ui2d::Tex GetRenderTarget() override { return m_target; }
-    void Flush() override {}
+    void Flush() override { DrawRecorded(); }
     bool GetDrawColor(std::uint8_t* r, std::uint8_t* g, std::uint8_t* b, std::uint8_t* a) override { if (r) *r = m_r; if (g) *g = m_g; if (b) *b = m_b; if (a) *a = m_a; return true; }
     std::string DriverName() override { return "software"; }
     void DestroyTexture(ui2d::Tex tex) override {
+        DrawRecorded();
         if ((STex*)tex == m_target) LeaveTarget();
         STex* t = T(tex);
         if (!t) return;
@@ -182,8 +213,17 @@ public:
         const bool blend = (st ? st->blend : m_blend) == BlendMode::Blend;
         const int n = idx ? ni : nv;
         if (n < 3) return;
-        raster::Surface surf{m_px.data(), m_w, m_h};
         const raster::Clip clip = DevClip();
+        if (clip.x0 >= clip.x1 || clip.y0 >= clip.y1) return;
+        OpRec o; o.tex = st; if (st) o.view = view; o.blend = blend; o.clip = clip;
+        std::uint64_t k = Mix(2, st ? st->uid : 0);
+        k = Mix(k, st ? st->gen : 0);
+        k = Mix(k, ((std::uint64_t)view.modR << 24) | ((std::uint64_t)view.modG << 16) | ((std::uint64_t)view.modB << 8) | view.modA);
+        k = Mix(k, (view.linear ? 2u : 0u) | (blend ? 1u : 0u));
+        k = Mix(k, (std::uint64_t)(std::uint32_t)clip.x0 << 32 | (std::uint32_t)clip.y0);
+        k = Mix(k, (std::uint64_t)(std::uint32_t)clip.x1 << 32 | (std::uint32_t)clip.y1);
+        o.key = k;
+        bool opAdded = false;
         auto V = [&](int i) {
             DrawVertex d;
             d.x = v[i].position.x * m_sx; d.y = v[i].position.y * m_sy;
@@ -194,12 +234,17 @@ public:
         for (int i = 0; i + 3 <= n; i += 3) {
             const int a = idx ? idx[i] : i, b = idx ? idx[i + 1] : i + 1, c = idx ? idx[i + 2] : i + 2;
             if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) continue;
-            raster::Triangle(surf, clip, st ? &view : nullptr, blend, V(a), V(b), V(c));
+            TriRec t; t.v[0] = V(a); t.v[1] = V(b); t.v[2] = V(c);
+            if (!raster::TriangleRows(clip, m_w, m_h, t.v[0], t.v[1], t.v[2], t.y0, t.y1)) continue;   // draws no pixel
+            if (!opAdded) { m_ops.push_back(o); opAdded = true; }
+            t.op = (int)m_ops.size() - 1;
+            m_tris.push_back(t);
         }
     }
 
     // ---- the frame --------------------------------------------------------------------------
     void Present() override {
+        DrawRecorded();
         if (m_win) m_win->PresentPixels(m_px.data(), m_w, m_h);
         if (!m_win || !m_vsync) return;
         // A software present has no display sync: wait for the next refresh period instead of spinning.
@@ -215,6 +260,7 @@ public:
     bool SetVSync(bool on) override { m_vsync = on; return false; }   // paced, not display-synced
     bool ReadPixels(std::vector<std::uint8_t>& rgba, int& w, int& h) override {
         SyncSize();
+        DrawRecorded();
         w = m_w; h = m_h; rgba = m_px;
         return !rgba.empty();
     }
@@ -229,12 +275,15 @@ private:
 
     void LeaveTarget() {   // give the target its pixels back and restore the window's frame buffer
         if (!m_target) return;
+        DrawRecorded();
         m_target->px = std::move(m_px);
         m_px = std::move(m_winPx); m_w = m_winW; m_h = m_winH;
         m_clip = m_winClip; m_clipOn = m_winClipOn; m_sx = m_winSx; m_sy = m_winSy;
         m_target = nullptr;
     }
     void Resize(int w, int h) {
+        DrawRecorded();
+        m_hashOk = false;
         w = std::max(1, std::min(kMaxDim, w)); h = std::max(1, std::min(kMaxDim, h));
         m_w = w; m_h = h;
         m_px.assign((std::size_t)w * (std::size_t)h * 4, 0);
@@ -264,12 +313,16 @@ private:
         if (x0 >= x1 || y0 >= y1) return;
         const bool blend = m_blend == BlendMode::Blend;
         if (blend && m_a == 0) return;
+        DrawRecorded();
+        Touched();
         for (int y = y0; y < y1; ++y) {
             std::uint8_t* d = &m_px[((std::size_t)y * (std::size_t)m_w + (std::size_t)x0) * 4];
             for (int x = x0; x < x1; ++x, d += 4) raster::Put(d, m_r, m_g, m_b, m_a, blend);
         }
     }
     void Line(int x0, int y0, int x1, int y1) {   // device pixels, both ends included
+        DrawRecorded();
+        Touched();
         const raster::Clip c = DevClip();
         const bool blend = m_blend == BlendMode::Blend;
         if (blend && m_a == 0) return;
@@ -294,6 +347,8 @@ private:
     // when its centre is inside the (rotated) destination.
     void Blit(ui2d::Tex tex, const ui2d::Rect* src, double dx, double dy, double dw, double dh, double angle,
               const ui2d::FPoint* centre, int flip) {
+        DrawRecorded();
+        Touched();
         STex* st = T(tex);
         if (!st || !(dw > 0) || !(dh > 0) || !std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dw) || !std::isfinite(dh)) return;
         ui2d::Rect sr{0, 0, st->w, st->h};
@@ -383,8 +438,104 @@ private:
         }
     }
 
+    // ---- the recorded frame ---------------------------------------------------------------------
+    struct OpRec {                       // the state one Clear or one Geometry call drew with
+        bool clear = false;
+        std::uint8_t c[4] = {0, 0, 0, 0};    // Clear: the colour
+        STex* tex = nullptr;
+        raster::Tex view;
+        bool blend = true;
+        raster::Clip clip{0, 0, 0, 0};
+        std::uint64_t key = 0;               // a hash of all of the above (the damage check)
+    };
+    struct TriRec { int op = 0; int y0 = 0, y1 = 0; DrawVertex v[3]; };   // one triangle in device pixels and the rows it can touch
+
+    /// Draw what was recorded. A frame that started with a whole-target Clear on the window (nothing drawn in between) is compared band
+    /// by band with the last such frame: a band whose list of draws (every triangle that can touch it, with its texture, texture
+    /// contents, clip and blend, in order) hashes the same keeps the pixels it already has, since drawing it again would give the same
+    /// pixels. Any other drawing on the window draws every band and forgets the stored hashes (Touched).
+    /// Pixels are about to be written outside the recorded draw list: on the window, the stored band hashes no longer describe them.
+    void Touched() { if (!m_target) m_hashOk = false; }
+
+    void DrawRecorded() {
+        if (m_tris.empty()) { m_ops.clear(); m_frameClean = false; return; }
+        const int nb = (m_h + kBand - 1) / kBand;
+        if ((int)m_bins.size() < nb) m_bins.resize((std::size_t)nb);
+        for (int b = 0; b < nb; ++b) m_bins[(std::size_t)b].clear();
+        for (std::size_t i = 0; i < m_tris.size(); ++i) {
+            const TriRec& t = m_tris[i];
+            const int b0 = std::max(0, t.y0 / kBand), b1 = std::min(nb - 1, (t.y1 - 1) / kBand);
+            for (int b = b0; b <= b1; ++b) m_bins[(std::size_t)b].push_back((std::uint32_t)i);
+        }
+        m_dirty.assign((std::size_t)nb, 1);
+        if (!m_target) {
+            if (m_frameClean) {
+                m_newHash.assign((std::size_t)nb, 0);
+                for (int b = 0; b < nb; ++b) {
+                    std::uint64_t h = 0x84222325CBF29CE4ull;
+                    for (std::uint32_t i : m_bins[(std::size_t)b]) {
+                        const TriRec& t = m_tris[i];
+                        h = Mix(h, m_ops[(std::size_t)t.op].key);
+                        if (!m_ops[(std::size_t)t.op].clear) {
+                            std::uint32_t w[15];
+                            std::memcpy(w, t.v, sizeof w);
+                            for (int k = 0; k < 15; k += 3) h = Mix(h, ((std::uint64_t)w[k] << 32 | w[k + 1]) ^ ((std::uint64_t)w[k + 2] * 0xA24BAED4963EE407ull));
+                        }
+                    }
+                    m_newHash[(std::size_t)b] = h;
+                }
+                if (m_hashOk && (int)m_bandHash.size() == nb)
+                    for (int b = 0; b < nb; ++b) m_dirty[(std::size_t)b] = m_newHash[(std::size_t)b] != m_bandHash[(std::size_t)b];
+                m_bandHash.swap(m_newHash);
+                m_hashOk = true;
+            } else m_hashOk = false;   // the window's pixels are no longer what the stored hashes describe
+        }
+        m_todo.clear();
+        std::size_t pixels = 0;
+        for (int b = 0; b < nb; ++b) if (m_dirty[(std::size_t)b]) { m_todo.push_back(b); pixels += (std::size_t)m_w * (std::size_t)std::min(kBand, m_h - b * kBand); }
+        m_lastDrawnRows = 0;
+        for (int b : m_todo) m_lastDrawnRows += std::min(kBand, m_h - b * kBand);
+        auto drawBand = [this](std::size_t k) {
+            const int b = m_todo[k];
+            const std::int64_t r0 = (std::int64_t)b * kBand, r1 = std::min<std::int64_t>(m_h, r0 + kBand);
+            raster::Surface surf{m_px.data(), m_w, m_h};
+            for (std::uint32_t i : m_bins[(std::size_t)b]) {
+                const TriRec& t = m_tris[i];
+                const OpRec& o = m_ops[(std::size_t)t.op];
+                if (o.clear) {
+                    std::uint8_t* row = &m_px[(std::size_t)r0 * (std::size_t)m_w * 4];
+                    raster::FillRow(row, m_w, o.c);
+                    for (std::int64_t y = r0 + 1; y < r1; ++y) std::memcpy(&m_px[(std::size_t)y * (std::size_t)m_w * 4], row, (std::size_t)m_w * 4);
+                    continue;
+                }
+                raster::Clip c = o.clip;
+                c.y0 = std::max(c.y0, r0); c.y1 = std::min(c.y1, r1);
+                if (c.y0 >= c.y1) continue;
+                raster::Triangle(surf, c, o.tex ? &o.view : nullptr, o.blend, t.v[0], t.v[1], t.v[2]);
+            }
+        };
+        if (m_todo.size() > 1 && pixels >= kParallelPixels && m_threads) {
+            okay::EngineJobs().ParallelFor(0, m_todo.size(), 1, [&](std::size_t k) { drawBand(k); });
+        } else {
+            for (std::size_t k = 0; k < m_todo.size(); ++k) drawBand(k);
+        }
+        m_ops.clear(); m_tris.clear();
+        m_frameClean = false;
+    }
+
     okay::platform::Window* m_win;
     bool m_vsync;
+    std::vector<OpRec> m_ops;
+    std::vector<TriRec> m_tris;
+    std::vector<std::vector<std::uint32_t>> m_bins;   // per band: the recorded triangles that can touch it, in draw order
+    std::vector<std::uint64_t> m_bandHash, m_newHash; // per band: the last drawn frame's draw-list hash
+    std::vector<char> m_dirty;
+    std::vector<int> m_todo;
+    bool m_frameClean = false, m_hashOk = false;
+    bool m_threads = true;
+public:
+    int m_lastDrawnRows = 0;   // rows the last flush drew (SoftPainterLastDrawnRows)
+private:
     int m_w = 0, m_h = 0;
     std::vector<std::uint8_t> m_px;
     STex* m_target = nullptr;                     // the render target, or null (the window)
@@ -400,6 +551,14 @@ private:
 };
 
 } // namespace
+
+int SoftPainterLastDrawnRows(okay::platform::Painter& p) {
+    SoftPainter* s = dynamic_cast<SoftPainter*>(&p);
+    return s ? s->m_lastDrawnRows : -1;
+}
+void SetSoftPainterThreads(okay::platform::Painter& p, bool on) {
+    if (SoftPainter* s = dynamic_cast<SoftPainter*>(&p)) s->SetThreads(on);
+}
 
 std::unique_ptr<okay::platform::Painter> CreateBitmapPainter(int w, int h) {
     if (w < 1 || h < 1 || w > kMaxDim || h > kMaxDim) return nullptr;

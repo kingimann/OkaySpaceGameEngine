@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 86 headers, 1143 names.
+Back to the [code index](../code_index.md). 87 headers, 1152 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -662,38 +662,38 @@ Back to the [code index](../code_index.md). 86 headers, 1143 names.
 
 - `HierCol` function, line 34: A colour packed as the draw lists of both toolkits take it: 0xAABBGGRR (bytes R, G, B, A in memory).
 - `HierIcon` enum, line 41: The small drawn type icon at the start of a row. The host picks it from the object's components in this order (the first match
-- `HierBadge` enum, line 56: The coloured letters at a row's right edge (what is attached).
-- `HierPrefabMark` enum, line 61: The prefab mark on the icon's corner.
-- `HierRow` struct, line 64: One line of the list.
-- `HierDropWhere` enum, line 91: Where a dragged row lands on another row: in its top 30% above it, in its bottom 30% below it, in between inside it (as its
-- `HierDropZone` function, line 94: The zone of a row under the pointer, 't' = how far down the row (0 top, 1 bottom).
-- `PanelMenuKind` enum, line 98: A menu as data (the editor's menu lists, editor/MenuBarModel.hpp, converted by the host; its host-drawn parts are recorded into
-- `PanelMenuEntry` struct, line 99
-- `HierMenuKind` enum, line 108: Which menu is open.
-- `HierOptionsMenu` function, line 111: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
-- `HierarchyModel` struct, line 120
-- `HierarchyState` struct, line 144: What the panel keeps between frames (owned by the host, one per panel).
-- `HierarchyIntent` struct, line 158
-- `HierTail` function, line 184: After the name: the child count of a parent and an "(off)" marker.
-- `HierHeaderLabel` function, line 191: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
-- `HierSceneTitle` function, line 197: The strip above the list: the scene's name and the unsaved marker.
-- `HierSearchFooter` function, line 202: The line under the search results.
-- `HierWrapWords` function, line 216: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
-- `HierEyeTip` function, line 233
-- `HierLockTip` function, line 236
-- `HierDragLabel` function, line 242: The text that follows the pointer while rows are dragged.
-- `HierEllipsize` function, line 250: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
-- `HierRange` function, line 264: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
-- `HierClipRange` struct, line 279: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
-- `HierVisibleRange` function, line 283
-- `HierRevealScroll` function, line 299: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
-- `HierDrawAppIcon` function, line 318: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
-- `HierDrawIcon` function, line 523: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 664: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierDrawBadges` function, line 683: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
-- `HierDrawEye` function, line 706: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 716: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 727: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierBadge` enum, line 57: The coloured letters at a row's right edge (what is attached).
+- `HierPrefabMark` enum, line 62: The prefab mark on the icon's corner.
+- `HierRow` struct, line 65: One line of the list.
+- `HierDropWhere` enum, line 92: Where a dragged row lands on another row: in its top 30% above it, in its bottom 30% below it, in between inside it (as its
+- `HierDropZone` function, line 95: The zone of a row under the pointer, 't' = how far down the row (0 top, 1 bottom).
+- `PanelMenuKind` enum, line 99: A menu as data (the editor's menu lists, editor/MenuBarModel.hpp, converted by the host; its host-drawn parts are recorded into
+- `PanelMenuEntry` struct, line 100
+- `HierMenuKind` enum, line 109: Which menu is open.
+- `HierOptionsMenu` function, line 112: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
+- `HierarchyModel` struct, line 121
+- `HierarchyState` struct, line 145: What the panel keeps between frames (owned by the host, one per panel).
+- `HierarchyIntent` struct, line 159
+- `HierTail` function, line 185: After the name: the child count of a parent and an "(off)" marker.
+- `HierHeaderLabel` function, line 192: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
+- `HierSceneTitle` function, line 198: The strip above the list: the scene's name and the unsaved marker.
+- `HierSearchFooter` function, line 203: The line under the search results.
+- `HierWrapWords` function, line 217: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
+- `HierEyeTip` function, line 234
+- `HierLockTip` function, line 237
+- `HierDragLabel` function, line 243: The text that follows the pointer while rows are dragged.
+- `HierEllipsize` function, line 251: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
+- `HierRange` function, line 265: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
+- `HierClipRange` struct, line 280: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
+- `HierVisibleRange` function, line 284
+- `HierRevealScroll` function, line 300: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
+- `HierDrawAppIcon` function, line 319: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
+- `HierDrawIcon` function, line 559: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 700: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierDrawBadges` function, line 719: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
+- `HierDrawEye` function, line 742: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 752: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 763: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 
@@ -1230,6 +1230,18 @@ Back to the [code index](../code_index.md). 86 headers, 1143 names.
 - `SaveSecret` function, line 37: Save 'value' to 'file', protected. An empty value removes the file (nothing to keep). False when it could not be saved.
 - `LoadSecret` function, line 43: The secret saved in 'file' ("" when there is none, or it cannot be opened: another Windows user's, a damaged one).
 - `TenorKeyFile` function, line 66: ---- the launcher's Tenor GIF key ----
+
+## `shared/SavedServers.hpp`
+
+- `Saved` struct, line 18
+- `Lists` struct, line 21: What servers.cfg holds: favourites in the order they were added, history newest first (at most kHistoryMax).
+- `Clean` function, line 28: A value as the file can keep it (tabs and line breaks become spaces).
+- `Parse` function, line 35: The lists in 'text' (servers.cfg's contents); lines with no address are skipped.
+- `Format` function, line 56
+- `Load` function, line 67
+- `Save` function, line 75
+- `IsFavourite` function, line 82
+- `LastPlayed` function, line 108: When the server was last played from the history (0 = never).
 
 ## `shared/ScriptIdeApp.hpp`
 

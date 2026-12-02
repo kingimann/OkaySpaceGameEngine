@@ -2,7 +2,7 @@
 
 # Code index: engine-Net
 
-Back to the [code index](../code_index.md). 28 headers, 123 names.
+Back to the [code index](../code_index.md). 28 headers, 125 names.
 
 ## `engine/include/okay/Net/DedicatedServer.hpp`
 
@@ -188,11 +188,13 @@ Back to the [code index](../code_index.md). 28 headers, 123 names.
 
 ## `engine/include/okay/Net/ServerQuery.hpp`
 
-- `ServerInfo` struct, line 34: One server's answer to a query.
-- `QueryTarget` struct, line 46
-- `ServerPlayer` struct, line 55: One player on a server (server browser's player list).
-- `QueryPlayers` function, line 58: Ask a server who's playing (a two-step challenge, like Steam's A2S_PLAYER).
-- `LocalNetworkAddress` function, line 66: This machine's address on the local network ("" if unknown) — what a LAN
+- `ServerInfo` struct, line 37: One server's answer to a query.
+- `QueryTarget` struct, line 49
+- `ServerQueryRound` class, line 62: One round of QueryServers that never blocks: Start() sends the queries,
+- `ServerPlayer` struct, line 81: One player on a server (server browser's player list).
+- `QueryPlayers` function, line 84: Ask a server who's playing (a two-step challenge, like Steam's A2S_PLAYER).
+- `PlayerQueryRound` class, line 88: QueryPlayers without blocking: Start(), then Poll() once a frame until it
+- `LocalNetworkAddress` function, line 109: This machine's address on the local network ("" if unknown) — what a LAN
 
 ## `engine/include/okay/Net/SessionPresence.hpp`
 

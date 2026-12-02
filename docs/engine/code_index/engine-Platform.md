@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 46 headers, 486 names.
+Back to the [code index](../code_index.md). 46 headers, 491 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -35,7 +35,7 @@ Back to the [code index](../code_index.md). 46 headers, 486 names.
 - `Provider` enum, line 109: Which backend signs players in.
 - `SessionCheck` enum, line 112: How a check of the saved session with the server went (AccountService::CheckSession).
 - `AccountService` class, line 118: A client-side account service. Construct it with a config directory (where a
-- `DefaultConfigDir` function, line 1033: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
+- `DefaultConfigDir` function, line 1034: Best-effort per-user config directory for launcher data: %APPDATA%/OkaySpace
 
 ## `engine/include/okay/Platform/Achievements.hpp`
 
@@ -95,12 +95,12 @@ Back to the [code index](../code_index.md). 46 headers, 486 names.
 
 ## `engine/include/okay/Platform/Forums.hpp`
 
-- `ForumThread` struct, line 19
-- `ForumSection` struct, line 30: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
-- `ForumMember` struct, line 36
-- `ForumBan` struct, line 37
-- `ForumPost` struct, line 38
-- `Forums` class, line 43
+- `ForumThread` struct, line 21
+- `ForumSection` struct, line 35: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
+- `ForumMember` struct, line 41
+- `ForumBan` struct, line 42
+- `ForumPost` struct, line 43
+- `Forums` class, line 50
 
 ## `engine/include/okay/Platform/Friends.hpp`
 
@@ -260,48 +260,49 @@ Back to the [code index](../code_index.md). 46 headers, 486 names.
 - `CheckOpenUrl` function, line 125: "" when 'url' may be handed to the system to open, else why not: http, https and mailto only (no file:, javascript:,
 - `KeyboardKind` enum, line 130: ---- The on-screen keyboard (the kind a text field wants) ----
 - `Services` class, line 136: ---- The seam -------------------------------------------------------------------------------------------------------------------
-- `DesktopServices` class, line 182: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
-- `SetServices` function, line 239: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
-- `ActiveServices` function, line 240
-- `Desktop` function, line 242: The built-in desktop one (what ActiveServices is when nothing was installed).
-- `Vibrate` function, line 245: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
-- `CancelVibration` function, line 246
-- `GetPermission` function, line 247
-- `RequestPermission` function, line 248
-- `ShouldShowRationale` function, line 249
-- `RationaleText` function, line 252: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
-- `SetRationaleText` function, line 253
-- `PostPermissionResult` function, line 255: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
-- `LastPermissionResult` function, line 257: The answer last posted for 'p' (NotDetermined when none came yet).
-- `AllowedOrientations` function, line 260: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
-- `SetAllowedOrientations` function, line 261
-- `LockOrientation` function, line 262
-- `CurrentOrientation` function, line 265: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
-- `CurrentSafeArea` function, line 267: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
-- `Device` function, line 271: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
-- `Tier` function, line 272
-- `Thermal` function, line 273
-- `LowPowerMode` function, line 274
-- `BatteryLevel` function, line 276: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
-- `Charging` function, line 277
-- `KeepScreenOn` function, line 279
-- `KeepScreenOnWanted` function, line 280
-- `OpenAppSettings` function, line 281
-- `ShareText` function, line 282
-- `ShowKeyboard` function, line 285: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
-- `HideKeyboard` function, line 288
-- `KeyboardWanted` function, line 289
-- `PostNotification` function, line 294: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
-- `ScheduleNotification` function, line 295
-- `CancelNotification` function, line 296
-- `PostNotificationOpened` function, line 299: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
-- `LastNotificationOpened` function, line 301: The last notification the game was opened from (id and payload; both "" when none yet).
-- `OpenUrl` function, line 303: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
-- `PickPhoto` function, line 306: Ask for a photo from the phone's library (Services::PickPhoto). False when there is no picker here; else the answer comes
-- `PostPickedPhoto` function, line 308: The platform's answer to PickPhoto: the picked photo as a file the app can read ("" = cancelled). Called on the game thread.
-- `TakePickedPhoto` function, line 310: The answer once (true and 'path' set, "" when cancelled); false while none came since the last take.
-- `OnPlatformEvent` function, line 317: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
-- `ResetSession` function, line 321: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
+- `DesktopServices` class, line 187: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
+- `SetServices` function, line 247: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
+- `ActiveServices` function, line 248
+- `Desktop` function, line 250: The built-in desktop one (what ActiveServices is when nothing was installed).
+- `Vibrate` function, line 253: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
+- `CancelVibration` function, line 254
+- `GetPermission` function, line 255
+- `RequestPermission` function, line 256
+- `ShouldShowRationale` function, line 257
+- `RationaleText` function, line 260: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
+- `SetRationaleText` function, line 261
+- `PostPermissionResult` function, line 263: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
+- `LastPermissionResult` function, line 265: The answer last posted for 'p' (NotDetermined when none came yet).
+- `AllowedOrientations` function, line 268: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
+- `SetAllowedOrientations` function, line 269
+- `LockOrientation` function, line 270
+- `CurrentOrientation` function, line 273: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
+- `CurrentSafeArea` function, line 275: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
+- `Device` function, line 279: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
+- `Tier` function, line 280
+- `Thermal` function, line 281
+- `LowPowerMode` function, line 282
+- `BatteryLevel` function, line 284: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
+- `Charging` function, line 285
+- `KeepScreenOn` function, line 287
+- `KeepScreenOnWanted` function, line 288
+- `OpenAppSettings` function, line 289
+- `ShareText` function, line 290
+- `ShowKeyboard` function, line 293: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
+- `HideKeyboard` function, line 296
+- `KeyboardWanted` function, line 297
+- `PostNotification` function, line 302: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
+- `ScheduleNotification` function, line 303
+- `CancelNotification` function, line 304
+- `PostNotificationOpened` function, line 307: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
+- `LastNotificationOpened` function, line 309: The last notification the game was opened from (id and payload; both "" when none yet).
+- `OpenUrl` function, line 311: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
+- `InstallPackage` function, line 314: Hand a downloaded and checked app package (a regular file ending in ".apk") to the system installer (Services::InstallPackage).
+- `PickPhoto` function, line 317: Ask for a photo from the phone's library (Services::PickPhoto). False when there is no picker here; else the answer comes
+- `PostPickedPhoto` function, line 319: The platform's answer to PickPhoto: the picked photo as a file the app can read ("" = cancelled). Called on the game thread.
+- `TakePickedPhoto` function, line 321: The answer once (true and 'path' set, "" when cancelled); false while none came since the last take.
+- `OnPlatformEvent` function, line 328: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
+- `ResetSession` function, line 332: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
 
 ## `engine/include/okay/Platform/MobilePower.hpp`
 
@@ -526,18 +527,22 @@ Back to the [code index](../code_index.md). 46 headers, 486 names.
 
 ## `engine/include/okay/Platform/ProjectSync.hpp`
 
-- `FileState` struct, line 53: One local file: its content hash, size and modification time (the time only decides whether to hash again).
-- `RemoteFile` struct, line 61: One row of cloud_project_files.
-- `CloudProject` struct, line 70: A project on the server.
-- `SceneMergeHook` function, line 80: The engine's scene merge (okay::SceneMerge), accepted only when it is clean. Calling this needs the engine linked.
-- `Options` struct, line 89
-- `Report` struct, line 99: What one Sync did, in counts and paths.
-- `Action` enum, line 110: What to do with one path.
-- `Step` struct, line 111
-- `ConflictName` function, line 147: "Assets/Main.okayscene" + "phone" -> "Assets/Main.conflict-phone.okayscene" (pure). The device name is cleaned to letters,
-- `WriteInside` function, line 178: Write 'bytes' as 'rel' inside 'root' (atomically: a temporary file renamed over), refusing any path that would leave the
-- `ListProjects` function, line 188: The projects of the signed-in player, most recently changed first (cloud_projects). 'reached' as in Notifications::Fetch.
-- `ProjectSync` class, line 211
+- `FileState` struct, line 54: One local file: its content hash, size and modification time (the time only decides whether to hash again).
+- `RemoteFile` struct, line 62: One row of cloud_project_files.
+- `CloudProject` struct, line 71: A project on the server.
+- `SceneMergeHook` function, line 81: The engine's scene merge (okay::SceneMerge), accepted only when it is clean. Calling this needs the engine linked.
+- `Options` struct, line 90
+- `Report` struct, line 104: What one Sync did, in counts and paths.
+- `Action` enum, line 115: What to do with one path.
+- `Step` struct, line 116
+- `ConflictName` function, line 152: "Assets/Main.okayscene" + "phone" -> "Assets/Main.conflict-phone.okayscene" (pure). The device name is cleaned to letters,
+- `OriginalOfConflict` function, line 171: The file a conflict copy was made from: "Assets/Main.conflict-phone.okayscene" -> "Assets/Main.okayscene" (pure; the inverse
+- `IsNativeCode` function, line 188: A program file: something a device could run as native code, never something a game made with OkaySpace needs (its
+- `FileHead` function, line 214: The first bytes of a file (for IsNativeCode); "" when it cannot be read.
+- `WriteInside` function, line 236: Write 'bytes' as 'rel' inside 'root' (atomically: a temporary file renamed over), refusing any path that would leave the
+- `ListProjects` function, line 246: The projects of the signed-in player, most recently changed first (cloud_projects). 'reached' as in Notifications::Fetch.
+- `UsedBytes` function, line 271: The bytes the signed-in player's cloud projects hold (every live file of each project's latest revision; a content shared
+- `ProjectSync` class, line 290
 
 ## `engine/include/okay/Platform/PullAudio.hpp`
 
@@ -593,9 +598,9 @@ Back to the [code index](../code_index.md). 46 headers, 486 names.
 ## `engine/include/okay/Platform/TestSessions.hpp`
 
 - `TestSession` struct, line 19
-- `TestFile` struct, line 30
-- `TestFeedback` struct, line 35
-- `TestSessions` class, line 42
+- `TestFile` struct, line 31
+- `TestFeedback` struct, line 36
+- `TestSessions` class, line 43
 
 ## `engine/include/okay/Platform/TextFilter.hpp`
 

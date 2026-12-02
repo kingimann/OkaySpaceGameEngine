@@ -106,10 +106,10 @@ Back to the [code index](../code_index.md). 10 headers, 80 names.
 
 ## `engine/include/okay/Backend/Transport.hpp`
 
-- `Request` struct, line 23: One request as it goes on the wire: the method, the full address, the header lines in the order they are sent
-- `Response` struct, line 35: The answer. 'ok' is a 2xx status; 'reached' is false when no HTTP answer came (offline, DNS, TLS, timeout), and then
-- `FromHttp` function, line 45: The seam's answer as a Response: any status is an answer; no answer keeps the reason ("no answer" when it gave none).
-- `Transport` class, line 60: Where requests go. Send never sends a request twice by itself.
-- `HttpTransport` class, line 67: The network, through okay::http::Send. A body file is sent as the body when one is given.
-- `HookTransport` class, line 77: A test function (method, url, header lines, body) answers instead of the network while one is set; with none, the
-- `RecordingTransport` class, line 100: Tests: every request is kept in 'sent' (in order) and answered by 'answer' (no answer when it is empty). Nothing
+- `Request` struct, line 25: One request as it goes on the wire: the method, the full address, the header lines in the order they are sent
+- `Response` struct, line 37: The answer. 'ok' is a 2xx status; 'reached' is false when no HTTP answer came (offline, DNS, TLS, timeout), and then
+- `FromHttp` function, line 47: The seam's answer as a Response: any status is an answer; no answer keeps the reason ("no answer" when it gave none).
+- `Transport` class, line 62: Where requests go. Send never sends a request twice by itself.
+- `HttpTransport` class, line 69: The network, through okay::http::Send. A body file is sent as the body when one is given.
+- `HookTransport` class, line 81: A function (method, url, header lines, body) answers instead of the network while one is set; with none, the network.
+- `RecordingTransport` class, line 112: Tests: every request is kept in 'sent' (in order) and answered by 'answer' (no answer when it is empty). Nothing

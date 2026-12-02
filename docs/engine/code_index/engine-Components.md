@@ -120,7 +120,7 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/CameraFollow.hpp`
 
-- `CameraFollow` class, line 17: Smoothly follows a target GameObject — the standard 2D/3D chase camera. Put
+- `CameraFollow` class, line 19: Smoothly follows a target GameObject — the standard 2D/3D chase camera. Put
 
 ## `engine/include/okay/Components/CameraMath.hpp`
 
@@ -1005,7 +1005,7 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/Tilemap.hpp`
 
-- `Tilemap` class, line 13: A grid of integer tile ids (0 = empty), positioned by the GameObject's
+- `Tilemap` class, line 17: A grid of integer tile ids (0 = empty), positioned by the GameObject's
 
 ## `engine/include/okay/Components/TilemapCollider2D.hpp`
 

@@ -4,23 +4,28 @@
 //! Home. Where the person was is kept as a short text (launcher.cfg) so the app opens there again. Pure: no engine, no
 //! window, so it is tested as is.
 
-/// The five sections, in the tab bar's order.
+/// The five sections, in the tab bar's order. Create is the projects and the editor in one place (owner, 2026-12-02: "combine
+/// the editor and project menus"): its first page is where games are started and opened, and an open project's editor fills
+/// it. Messages' first page is the conversation list itself ([`Section::root`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     Home,
     Games,
-    Projects,
-    Editor,
+    Create,
+    Messages,
     Profile,
 }
 
 pub const SECTIONS: [(Section, &str); 5] = [
     (Section::Home, "Home"),
     (Section::Games, "Games"),
-    (Section::Projects, "Projects"),
-    (Section::Editor, "Editor"),
+    (Section::Create, "Create"),
+    (Section::Messages, "Messages"),
     (Section::Profile, "Profile"),
 ];
+
+/// Places kept by older versions (launcher.cfg's app_place, `--page`) and the section they mean now.
+const OLD_SECTIONS: [(&str, Section); 2] = [("projects", Section::Create), ("editor", Section::Create)];
 
 /// The pages a section can open over its first page. Most belong to Profile, but Home opens Notifications, Friends, Messages
 /// and Forums in its own stack too (Back then returns to Home), and Games opens Servers.
@@ -110,6 +115,22 @@ impl Section {
     }
     fn index(self) -> usize {
         SECTIONS.iter().position(|(x, _)| *x == self).unwrap_or(0)
+    }
+    /// The section's first page: Main, but Messages', which is the conversation list.
+    pub fn root(self) -> Page {
+        if self == Section::Messages {
+            Page::Messages
+        } else {
+            Page::Main
+        }
+    }
+    /// A section by its name or an older name ("projects" and "editor" are Create now), any case.
+    pub fn named(name: &str) -> Option<Section> {
+        SECTIONS
+            .iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(name))
+            .map(|(s, _)| *s)
+            .or_else(|| OLD_SECTIONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, s)| *s))
     }
 }
 
@@ -202,13 +223,12 @@ pub enum Dest {
 
 /// The side menu's places in order (the PC's sidebar lists the same): the five sections, then the pages people go to often.
 /// One list for both, so the phone and the PC never disagree.
-pub const DESTINATIONS: [Dest; 13] = [
+pub const DESTINATIONS: [Dest; 12] = [
     Dest::Section(Section::Home),
     Dest::Section(Section::Games),
-    Dest::Section(Section::Projects),
-    Dest::Section(Section::Editor),
+    Dest::Section(Section::Create),
+    Dest::Section(Section::Messages),
     Dest::Section(Section::Profile),
-    Dest::Page(Page::Messages),
     Dest::Page(Page::Friends),
     Dest::Page(Page::Forums),
     Dest::Page(Page::Servers),
@@ -230,10 +250,9 @@ impl Dest {
         match self {
             Dest::Section(Section::Home) => &["start", "news", "feed"],
             Dest::Section(Section::Games) => &["library", "play", "store"],
-            Dest::Section(Section::Projects) => &["scenes", "make", "new project"],
-            Dest::Section(Section::Editor) => &["objects", "edit scene"],
+            Dest::Section(Section::Create) => &["projects", "editor", "scenes", "make", "new project", "objects"],
+            Dest::Section(Section::Messages) => &["chat", "inbox", "dm", "conversations", "groups"],
             Dest::Section(Section::Profile) => &["account", "me", "sign in", "sign out"],
-            Dest::Page(Page::Messages) => &["chat", "inbox", "dm", "conversations"],
             Dest::Page(Page::Friends) => &["people", "requests", "add friend"],
             Dest::Page(Page::Forums) => &["posts", "community", "discuss"],
             Dest::Page(Page::Servers) => &["multiplayer", "join", "online"],
@@ -257,14 +276,8 @@ impl Page {
     /// the account's pages on Profile).
     pub fn home(self) -> Section {
         match self {
-            Page::Messages
-            | Page::Chat
-            | Page::NewGroup
-            | Page::Saved
-            | Page::Forums
-            | Page::ForumSection
-            | Page::ForumThread
-            | Page::NewThread => Section::Home,
+            Page::Messages | Page::Chat | Page::NewGroup | Page::Saved => Section::Messages,
+            Page::Forums | Page::ForumSection | Page::ForumThread | Page::NewThread => Section::Home,
             Page::Notifications => Section::Home,
             Page::Servers => Section::Games,
             _ => Section::Profile,
@@ -368,7 +381,7 @@ pub struct Nav {
 
 impl Default for Nav {
     fn default() -> Self {
-        Nav { section: Section::Home, stacks: std::array::from_fn(|_| vec![Page::Main]) }
+        Nav { section: Section::Home, stacks: std::array::from_fn(|i| vec![SECTIONS[i].0.root()]) }
     }
 }
 
@@ -401,7 +414,7 @@ impl Nav {
     /// brought back to the top by going back to it; Main goes back to the first page.
     pub fn open(&mut self, p: Page) {
         let stack = self.stack_mut();
-        if p == Page::Main {
+        if p == Page::Main || p == stack[0] {
             stack.truncate(1);
         } else if let Some(i) = stack.iter().position(|&x| x == p) {
             stack.truncate(i + 1);
@@ -488,7 +501,7 @@ impl Nav {
     }
     /// A page's heading in the section shown (its first page is titled by the section, but for Profile's).
     pub fn title_of(&self, p: Page) -> &'static str {
-        if p == Page::Main && self.section != Section::Profile {
+        if (p == Page::Main || p == self.section.root()) && self.section != Section::Profile {
             self.section.name()
         } else {
             p.title()
@@ -551,7 +564,7 @@ impl Nav {
     pub fn from_place(text: &str) -> Option<Nav> {
         let mut parts = text.trim().split('/');
         let first = parts.next()?;
-        let section = SECTIONS.iter().find(|(_, n)| n.eq_ignore_ascii_case(first))?.0;
+        let section = Section::named(first)?;
         let mut n = Nav { section, ..Nav::default() };
         for part in parts {
             let p = PAGES.iter().find(|(_, k)| *k == part)?.0;
@@ -580,12 +593,41 @@ mod tests {
     #[test]
     fn five_sections_in_order() {
         let names: Vec<&str> = SECTIONS.iter().map(|(_, n)| *n).collect();
-        assert_eq!(names, ["Home", "Games", "Projects", "Editor", "Profile"]);
+        assert_eq!(names, ["Home", "Games", "Create", "Messages", "Profile"]);
         let mut n = Nav::default();
         assert_eq!((n.section, n.title(), n.section_index()), (Section::Home, "Home", 0));
-        n.go(Section::Editor);
-        assert_eq!((n.title(), n.section_index()), ("Editor", 3));
+        n.go(Section::Create);
+        assert_eq!((n.title(), n.section_index(), n.page()), ("Create", 2, Page::Main));
         assert!(!n.can_go_back());
+    }
+
+    #[test]
+    fn create_is_projects_and_editor_and_messages_is_a_tab() {
+        // places kept by older versions still open (Projects and Editor are Create now)
+        assert_eq!(Nav::from_place("projects").unwrap().section, Section::Create);
+        assert_eq!(Nav::from_place("Editor").unwrap().section, Section::Create);
+        assert_eq!(Section::named("create"), Some(Section::Create));
+        assert_eq!(Section::named("nope"), None);
+        // Messages' first page is the conversation list: a conversation opens over it, and Back comes back to it
+        let mut n = Nav::default();
+        n.go(Section::Messages);
+        assert_eq!((n.page(), n.title(), n.can_go_back()), (Page::Messages, "Messages", false));
+        n.open(Page::Chat);
+        assert_eq!((n.parent(), n.parent_title()), (Some(Page::Messages), "Messages"));
+        assert_eq!(n.place(), "messages");
+        assert!(n.back());
+        assert!(!n.back());
+        assert_eq!(n.page(), Page::Messages);
+        assert_eq!(n.tap(Section::Messages), Tap::ToTop);
+        n.open(Page::Main); // the first page, whatever it is
+        assert_eq!(n.page(), Page::Messages);
+        let m = Nav::from_place("messages").unwrap();
+        assert_eq!((m.section, m.page(), m.depth()), (Section::Messages, Page::Messages, 1));
+        // signing out keeps the list as the first page (it shows a sign-in note)
+        n.open(Page::NewGroup);
+        n.signed_out();
+        assert_eq!(n.page(), Page::Messages);
+        assert_eq!(Page::Chat.home(), Section::Messages);
     }
 
     #[test]
@@ -766,7 +808,8 @@ mod tests {
         assert_eq!(names("  FRI "), ["Friends"]);
         assert_eq!(names("chat"), ["Messages"]); // another word for it
         assert_eq!(names("library"), ["Games"]);
-        assert_eq!(names("pro"), ["Projects", "Profile"]); // names first, in the menu's order
+        assert_eq!(names("pro"), ["Profile", "Create"]); // names first, then other words ("projects" is Create's)
+        assert_eq!(names("editor"), ["Create"]);
         assert_eq!(names("delete account"), ["Settings"]);
         assert!(names("zzz").is_empty());
         assert_eq!(names("s")[..2], ["Servers", "Settings"]); // names before other words ("sign in" is Profile's)
@@ -802,10 +845,9 @@ mod tests {
             [
                 "Home",
                 "Games",
-                "Projects",
-                "Editor",
-                "Profile",
+                "Create",
                 "Messages",
+                "Profile",
                 "Friends",
                 "Forums",
                 "Servers",
@@ -819,20 +861,20 @@ mod tests {
         let mut n = Nav::default();
         assert_eq!(n.current_dest(), Some(Dest::Section(Section::Home)));
         // a page opens over its home section's first page, wherever the person was
-        n.go(Section::Projects);
+        n.go(Section::Create);
         assert!(n.go_to(Dest::Page(Page::Servers)));
         assert_eq!((n.section, n.page(), n.parent()), (Section::Games, Page::Servers, Some(Page::Main)));
         assert_eq!(n.current_dest(), Some(Dest::Page(Page::Servers)));
-        assert!(n.go_to(Dest::Page(Page::Messages)));
-        assert_eq!((n.section, n.depth()), (Section::Home, 2));
-        assert!(!n.go_to(Dest::Page(Page::Messages))); // already there
+        assert!(n.go_to(Dest::Section(Section::Messages)));
+        assert_eq!((n.section, n.depth(), n.page()), (Section::Messages, 1, Page::Messages));
+        assert!(!n.go_to(Dest::Section(Section::Messages))); // already there
         n.open(Page::Chat);
-        assert_eq!(n.current_dest(), Some(Dest::Page(Page::Messages))); // a conversation is inside Messages
+        assert_eq!(n.current_dest(), Some(Dest::Section(Section::Messages))); // a conversation is inside Messages
         assert!(n.go_to(Dest::Page(Page::Settings)));
         assert_eq!((n.section, n.page(), n.parent_title()), (Section::Profile, Page::Settings, "Profile"));
         assert!(n.go_to(Dest::Section(Section::Profile))); // a section goes to its first page
         assert_eq!(n.page(), Page::Main);
-        n.go(Section::Home);
+        n.go(Section::Messages);
         assert_eq!(n.page(), Page::Chat); // the other sections keep their pages
     }
 

@@ -546,5 +546,59 @@ int main() {
         }
         UI::UseLauncherLook(false);
     }
+    {   // A phone's frame (2026-12-02): the software painter draws the frame's bands of rows on the engine's worker threads and keeps the
+        // bands whose draws are the last frame's. Pixel for pixel, every frame of a sequence (the same frame again, one row's label
+        // changed, a scroll, a side menu sliding in) equals that frame drawn fresh on one thread; a small change redraws few rows.
+        Reset();
+        UI::UseLauncherLook(true); UI::Style().caretBlink = false;
+        const float PW = 390, PH = 844, S = 3.0f;
+        const int W = 1170, H = 2532;
+        UI::SetDisplayScale(S);
+        Sim sim(PW, PH);
+        auto page = [&](float scroll, int highlight, float menu) {
+            UI::Panel(0, 0, PW, PH);
+            for (int i = 0; i < 16; ++i)
+                UI::Button(100 + i, 16, 80 + i * 56 - scroll, PW - 32, 48, i == highlight ? "A list of the row" : "A row of the list");
+            UI::Label(16, 24, "Home");
+            if (menu > 0) UI::Panel(0, 0, menu, PH);
+        };
+        auto draw = [&](plat::Painter& p, UI::soft::FrameDrawer& fd) {
+            p.SetScale(S, S); p.SetClipRect(nullptr); p.SetDrawColor(12, 14, 20, 255); p.Clear();
+            fd.Draw(UI::GetDrawData());
+            p.Present();
+        };
+        auto seq = UI::soft::CreateBitmapPainter(W, H);
+        CHECK(seq != nullptr);
+        if (seq) {
+            UI::soft::FrameDrawer fdSeq(*seq);
+            struct Step { float scroll; int highlight; float menu; };
+            const Step steps[] = {{0, -1, 0}, {0, -1, 0}, {0, -1, 0}, {0, 3, 0}, {37.5f, 3, 0}, {37.5f, 3, 120}, {37.5f, 3, 121.3f}, {0, -1, 0}};
+            int sameRows = -1, oneRowRows = -1, scrollRows = -1;
+            for (int k = 0; k < (int)(sizeof steps / sizeof steps[0]); ++k) {
+                const Step st = steps[k];
+                sim.Frame([&] { page(st.scroll, st.highlight, st.menu); });
+                draw(*seq, fdSeq);
+                const int rows = UI::soft::SoftPainterLastDrawnRows(*seq);
+                if (k == 2) sameRows = rows;
+                if (k == 3) oneRowRows = rows;
+                if (k == 4) scrollRows = rows;
+                auto fresh = UI::soft::CreateBitmapPainter(W, H);
+                UI::soft::SetSoftPainterThreads(*fresh, false);
+                UI::soft::FrameDrawer fdFresh(*fresh);
+                draw(*fresh, fdFresh);
+                const Img a = Read(*seq), b = Read(*fresh);
+                const bool same = a.w == b.w && a.h == b.h && a.px == b.px;
+                if (!same) std::cerr << "  frame " << k << " of the sequence differs from the same frame drawn fresh\n";
+                CHECK(same);
+            }
+            std::cout << "  phone frame " << W << "x" << H << ": rows drawn again for the same frame " << sameRows << ", one label changed "
+                      << oneRowRows << ", a scroll " << scrollRows << "\n";
+            CHECK(sameRows == 0);
+            CHECK(oneRowRows > 0 && oneRowRows <= 8 * 32);
+            CHECK(scrollRows > H / 2);
+        }
+        UI::SetDisplayScale(1.0f);
+        UI::UseLauncherLook(false);
+    }
     TEST_MAIN_RESULT();
 }

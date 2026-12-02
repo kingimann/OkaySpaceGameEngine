@@ -3,8 +3,15 @@
 // the same rasteriser as OkayUI::soft::Render (top-left fill rule, source-over blending), and hands the
 // finished frame to the window (Window::PresentPixels). No GPU, no SDL.
 //
-// OWN CODE, NOT READY: used only when the player runs on the own platform backend
-// (OKAY_PLATFORM_BACKEND=own at run time), which is off by default. See docs/platform/platform_layer.md.
+// The painter of the OkaySpace app on a phone (iOS, Android: the frame goes to the screen as one picture) and the fallback where
+// a window has no OpenGL. See docs/platform/platform_layer.md.
+//
+// How a frame is drawn (2026-12-02, for a phone's full-resolution frame): Clear and Geometry are recorded, and drawn all at once at
+// Present (or before anything else that reads or writes pixels or textures) in bands of 32 rows. The bands are drawn on the engine's
+// worker threads (okay::EngineJobs; one thread where there are none), each band running every recorded draw in order, clipped to
+// its rows, so the picture is the same pixel for pixel as drawing on one thread. A frame that starts with a Clear of the whole window
+// is compared with the last one band by band: a band whose draws (triangles, textures and their contents, clip, blend) are the same
+// keeps its pixels and is not drawn again.
 //
 // What differs from the sdl2 painter, on purpose or because it is not built:
 //  * Everything is nearest-neighbour or bilinear on the CPU. There is no GPU anti-aliasing of triangle edges
@@ -20,6 +27,11 @@
 
 namespace OkayUI {
 namespace soft {
+
+/// Rows the software painter drew in its last flush (the bands that changed), or -1 for another painter. For tests and timings.
+int SoftPainterLastDrawnRows(okay::platform::Painter& p);
+/// Draw the bands on the engine's worker threads (the default) or on the calling thread only. For tests.
+void SetSoftPainterThreads(okay::platform::Painter& p, bool on);
 
 /// A painter on an in-memory frame buffer: no window; Present() is a no-op, ReadPixels() returns the frame.
 /// Null for a size outside 1..16384.

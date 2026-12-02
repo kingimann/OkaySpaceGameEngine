@@ -5877,6 +5877,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Soft Select, Symmetry X and vertex snap (3.1.3)
 - softprops (18.4)
 - Software backend (38.12.2)
+- Software painter speed (2026-12-02, the phone app's full-resolution frame) (40.3.7)
 - Software passes (2.5.3)
 - Software rasteriser (40.6.1)
 - Software rasterizer (38.5)

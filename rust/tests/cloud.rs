@@ -379,6 +379,7 @@ fn share_join_report_block_and_stop() {
     let list = sam.shares().unwrap();
     assert_eq!(list.len(), 1);
     assert!(!list[0].mine);
+    assert_eq!(list[0].owner_name, "maya"); // the sharer's public name
     sam.share_report(g.id, "spam", "").unwrap();
     assert!(srv.borrow().reports.last().unwrap().contains(MAYA));
     sam.share_block(g.id).unwrap();
@@ -402,9 +403,9 @@ fn phone_pictures() {
         ("cloud_projects_whole_page", ""),
         ("cloud_share_sheet", "share=1:0"),
         ("cloud_shared_with_me", "sheet=shared:0"),
-        ("cloud_conflict", "sheet=conflicts:1"),
+        ("cloud_conflict", "sheet=conflicts:2"),
         ("cloud_join_code", "sheet=join"),
-        ("cloud_backup_sheet", "sheet=project:2"),
+        ("cloud_backup_sheet", "sheet=project:0"),
     ];
     for (name, steps) in shots {
         let srv = Rc::new(RefCell::new(Server::default()));

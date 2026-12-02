@@ -16,6 +16,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -338,9 +339,23 @@ int okay_share_refresh(okay_account* a) {
         const std::vector<okay::TestSession> list = okay::TestSessions(db, st).List(&reached);
         if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the server.");
         const std::string me = a->svc->UserId();
+        std::map<std::string, std::string> names;   // the sharers' public names, asked once each (profiles.username)
         for (const okay::TestSession& s : list) {
             if (s.ownerId != me && !s.ownerId.empty() && okay_account_is_blocked(a, s.ownerId.c_str())) continue;
-            a->shares.push_back(RowOf(s, me));
+            ShareRow row = RowOf(s, me);
+            if (!row.mine && !row.ownerId.empty()) {
+                auto n = names.find(row.ownerId);
+                if (n == names.end()) {
+                    std::string name;
+                    const auto r = db.From("profiles").Select("username").Eq("id", row.ownerId).Get();
+                    okay::json::Value v;
+                    if (r.ok && okay::json::Parse(r.body, v) && v.IsArray() && !v.array.empty())
+                        if (const auto* u = v.array[0].Get("username"); u && u->IsString()) name = okay::account::PublicName(u->string);
+                    n = names.emplace(row.ownerId, name).first;
+                }
+                row.ownerName = n->second;
+            }
+            a->shares.push_back(row);
         }
         return a->Say(OKAY_OK, "");
     });

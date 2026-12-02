@@ -14,7 +14,20 @@ namespace okaycodegen {
 // globals) and the places still to fill in (fixes). The target's instruction selection fills
 // the code (x64/select.hpp), layoutData the data; an object writer (obj/elf.hpp) turns it into a
 // file. Moved here from okay-cc's elf.cpp (OkayCodegen stage 1).
-enum class FixKind { Rel32, Plt32, Pc32, Abs64 };
+// x86-64: a 32-bit relative jump or call (Rel32 inside the image, Plt32 to a symbol), a 32-bit
+// rip-relative operand (Pc32), a 64-bit address (Abs64). AArch64 (arm64/encode.hpp; `at` is the
+// instruction's offset): A64Jump26 a B to a label of the image (filled in locally), A64Call26 a BL to
+// a symbol, A64Branch19 a B.cond or CBZ/CBNZ to a label of the image, A64AdrpHi21 an ADRP of a
+// symbol's page, A64AddLo12 an ADD of the symbol's offset in its page, A64Ldst8/16/32/64 a load or
+// store through that offset (scaled by the access size). Abs64 is shared.
+enum class FixKind {
+    Rel32, Plt32, Pc32, Abs64,
+    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64
+};
+
+// The machine an Image holds code for; the ELF writers (obj/elf.hpp) set e_machine and the
+// relocation types from it.
+enum class Arch { X64, Arm64 };
 
 struct Fix {
     FixKind kind;
@@ -23,6 +36,8 @@ struct Fix {
 };
 
 struct Image {
+    Arch arch = Arch::X64;
+    std::size_t dataAlign = 1;  // layoutData starts the read-only and the writable data at a multiple of this
     std::vector<unsigned char> bytes;
     std::map<std::string, std::size_t> labels;
     std::vector<Fix> fixes;

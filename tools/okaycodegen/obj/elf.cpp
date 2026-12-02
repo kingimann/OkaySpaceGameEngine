@@ -2,7 +2,10 @@
 // .rodata, .data, their .rela sections, .symtab, .strtab, .shstrtab) and a static executable
 // (ET_EXEC, one PT_LOAD segment at 0x400000). Written from the System V ELF gABI and the x86-64
 // psABI's relocation types (R_X86_64_64, PC32, PLT32). Moved here from okay-cc's elf.cpp,
-// unchanged (OkayCodegen stage 1).
+// unchanged (OkayCodegen stage 1). The same writers make AArch64 files (EM_AARCH64 = 183) for an
+// Image whose arch is Arm64, with the relocation types of "ELF for the Arm 64-bit Architecture
+// (AArch64)": R_AARCH64_ABS64 257, ADR_PREL_PG_HI21 275, ADD_ABS_LO12_NC 277, LDST8_ABS_LO12_NC 278,
+// JUMP26 282, CALL26 283, LDST16 284, LDST32 285, LDST64 286 (OkayCodegen stage 13 part A).
 #include "obj/elf.hpp"
 
 #include <cstdint>
@@ -55,6 +58,76 @@ void put(std::vector<unsigned char>& o, std::size_t at, std::uint64_t v, int n) 
     for (int i = 0; i < n; ++i) o[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xffu);
 }
 
+bool isA64(FixKind k) { return k >= FixKind::A64Jump26; }
+// The fixes of an AArch64 image that are between labels of the image itself.
+bool isA64Local(FixKind k) { return k == FixKind::A64Jump26 || k == FixKind::A64Branch19; }
+
+// Fill in one AArch64 instruction's immediate (the word was appended with a zero immediate). `place`
+// is where the instruction will be and `target` what it refers to, in one address space (the
+// image's own offsets for a local branch, load addresses for an executable). Returns "" or why not.
+std::string patchA64(std::vector<unsigned char>& bytes, const Fix& f, std::uint64_t place, std::uint64_t target) {
+    if (f.at + 4 > bytes.size()) return "instruction outside the image";
+    std::uint32_t w = static_cast<std::uint32_t>(bytes[f.at]) | static_cast<std::uint32_t>(bytes[f.at + 1]) << 8 |
+                      static_cast<std::uint32_t>(bytes[f.at + 2]) << 16 | static_cast<std::uint32_t>(bytes[f.at + 3]) << 24;
+    auto delta = static_cast<std::int64_t>(target) - static_cast<std::int64_t>(place);
+    switch (f.kind) {
+    case FixKind::A64Jump26:
+    case FixKind::A64Call26: {  // imm26 words, +-128 MiB
+        if (delta % 4 != 0) return "branch target is not aligned";
+        std::int64_t words = delta / 4;
+        if (words < -(1 << 25) || words >= (1 << 25)) return "jump is too far";
+        w |= static_cast<std::uint32_t>(words) & 0x3FFFFFFu;
+        break;
+    }
+    case FixKind::A64Branch19: {  // imm19 words at bit 5, +-1 MiB
+        if (delta % 4 != 0) return "branch target is not aligned";
+        std::int64_t words = delta / 4;
+        if (words < -(1 << 18) || words >= (1 << 18)) return "conditional jump is too far";
+        w |= (static_cast<std::uint32_t>(words) & 0x7FFFFu) << 5;
+        break;
+    }
+    case FixKind::A64AdrpHi21: {  // pages between the two 4 KiB pages: immlo at bit 29, immhi at bit 5
+        std::int64_t pages = static_cast<std::int64_t>(target >> 12) - static_cast<std::int64_t>(place >> 12);
+        if (pages < -(1 << 20) || pages >= (1 << 20)) return "adrp target is too far";
+        auto p = static_cast<std::uint32_t>(pages);
+        w |= (p & 3u) << 29 | ((p >> 2) & 0x7FFFFu) << 5;
+        break;
+    }
+    case FixKind::A64AddLo12:
+        w |= static_cast<std::uint32_t>(target & 0xFFFu) << 10;
+        break;
+    case FixKind::A64Ldst8:
+    case FixKind::A64Ldst16:
+    case FixKind::A64Ldst32:
+    case FixKind::A64Ldst64: {
+        unsigned shift = f.kind == FixKind::A64Ldst8 ? 0 : f.kind == FixKind::A64Ldst16 ? 1 : f.kind == FixKind::A64Ldst32 ? 2 : 3;
+        std::uint64_t lo = target & 0xFFFu;
+        if (lo & ((1u << shift) - 1)) return "load or store target is not aligned for its size";
+        w |= static_cast<std::uint32_t>(lo >> shift) << 10;
+        break;
+    }
+    default:
+        return "not an AArch64 fix";
+    }
+    for (int i = 0; i < 4; ++i) bytes[f.at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((w >> (8 * i)) & 0xffu);
+    return "";
+}
+
+// R_AARCH64_* relocation numbers for the AArch64 fixes that stay in an object file.
+std::uint32_t a64RelocType(FixKind k) {
+    switch (k) {
+    case FixKind::Abs64: return 257;
+    case FixKind::A64AdrpHi21: return 275;
+    case FixKind::A64AddLo12: return 277;
+    case FixKind::A64Ldst8: return 278;
+    case FixKind::A64Call26: return 283;
+    case FixKind::A64Ldst16: return 284;
+    case FixKind::A64Ldst32: return 285;
+    case FixKind::A64Ldst64: return 286;
+    default: return 0;
+    }
+}
+
 }  // namespace
 
 bool resolveAll(Image& im) {
@@ -64,6 +137,15 @@ bool resolveAll(Image& im) {
             im.bad = true;
             im.why = "missing symbol " + f.target;
             return false;
+        }
+        if (isA64(f.kind)) {
+            std::string why = patchA64(im.bytes, f, kBase + kLoadOff + f.at, kBase + kLoadOff + it->second);
+            if (!why.empty()) {
+                im.bad = true;
+                im.why = why + " (" + f.target + ")";
+                return false;
+            }
+            continue;
         }
         if (f.kind == FixKind::Rel32 || f.kind == FixKind::Plt32 || f.kind == FixKind::Pc32) {
             auto rel = static_cast<std::int64_t>(it->second) - static_cast<std::int64_t>(f.at + 4);
@@ -85,12 +167,21 @@ bool resolveAll(Image& im) {
 
 bool resolveLocal(Image& im) {
     for (const Fix& f : im.fixes) {
-        if (f.kind != FixKind::Rel32) continue;
+        if (f.kind != FixKind::Rel32 && !isA64Local(f.kind)) continue;
         auto it = im.labels.find(f.target);
         if (it == im.labels.end()) {
             im.bad = true;
             im.why = "missing label " + f.target;
             return false;
+        }
+        if (isA64Local(f.kind)) {
+            std::string why = patchA64(im.bytes, f, f.at, it->second);
+            if (!why.empty()) {
+                im.bad = true;
+                im.why = why + " (" + f.target + ")";
+                return false;
+            }
+            continue;
         }
         auto rel = static_cast<std::int64_t>(it->second) - static_cast<std::int64_t>(f.at + 4);
         auto u = static_cast<std::uint32_t>(static_cast<std::int32_t>(rel));
@@ -153,17 +244,19 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         au64(r, (static_cast<std::uint64_t>(sym) << 32) | type);
         ai64(r, addend);
     };
+    bool arm = im.arch == Arch::Arm64;
     for (const Fix& f : im.fixes) {
-        if (f.kind == FixKind::Rel32) continue;
+        if (f.kind == FixKind::Rel32 || isA64Local(f.kind)) continue;
         std::uint32_t sym = ensure(f.target);
         if (f.kind == FixKind::Abs64) {
+            std::uint32_t abs = arm ? a64RelocType(FixKind::Abs64) : 1u;
             if (f.at >= im.dataStart && f.at < im.dataEnd)
-                addRela(relaData, f.at - im.dataStart, sym, 1, 0);
+                addRela(relaData, f.at - im.dataStart, sym, abs, 0);
             else if (f.at >= im.roStart && f.at < im.roEnd)
-                addRela(relaRo, f.at - im.roStart, sym, 1, 0);
+                addRela(relaRo, f.at - im.roStart, sym, abs, 0);
         } else if (f.at < im.textEnd) {
-            std::uint32_t type = f.kind == FixKind::Plt32 ? 4u : 2u;
-            addRela(relaText, f.at, sym, type, -4);
+            if (isA64(f.kind)) addRela(relaText, f.at, sym, a64RelocType(f.kind), 0);
+            else addRela(relaText, f.at, sym, f.kind == FixKind::Plt32 ? 4u : 2u, -4);
         }
     }
     StrTab sh;
@@ -207,7 +300,7 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         for (int i = 0; i < n; ++i) out[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xffu);
     };
     poke(16, 1, 2);
-    poke(18, 62, 2);
+    poke(18, arm ? 183 : 62, 2);  // EM_AARCH64 or EM_X86_64
     poke(20, 1, 4);
     poke(40, oShdr, 8);
     poke(52, 64, 2);
@@ -244,7 +337,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     return out;
 }
 
-std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff) {
+std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
+                                              Arch arch) {
     std::uint64_t filesz = kLoadOff + payload.size();
     std::uint64_t entry = kBase + kLoadOff + entryOff;
     std::vector<unsigned char> o(kLoadOff + payload.size(), 0);
@@ -256,7 +350,7 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     o[5] = 1;
     o[6] = 1;
     put(o, 16, 2, 2);
-    put(o, 18, 62, 2);
+    put(o, 18, arch == Arch::Arm64 ? 183 : 62, 2);  // EM_AARCH64 or EM_X86_64
     put(o, 20, 1, 4);
     put(o, 24, entry, 8);
     put(o, 32, kHeader, 8);
@@ -270,7 +364,7 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     put(o, 88, kBase, 8);
     put(o, 96, filesz, 8);
     put(o, 104, filesz, 8);
-    put(o, 112, 0x1000, 8);
+    put(o, 112, arch == Arch::Arm64 ? 0x10000 : 0x1000, 8);  // p_align: AArch64's largest page size
     for (std::size_t i = 0; i < payload.size(); ++i) o[kLoadOff + i] = payload[i];
     return o;
 }

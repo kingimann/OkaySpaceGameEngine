@@ -458,6 +458,10 @@ private:
             {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"},
             {"float", "f32"}, {"double", "f64"}};
         std::string n = r.name;
+        if (bind && r.args.empty()) {  // a type parameter of the generic instance being worked on
+            auto b = bind->find(n);
+            if (b != bind->end()) return b->second;
+        }
         auto a = alias.find(n);
         if (a != alias.end()) n = a->second;
         if (n == "i8") return i8;
@@ -477,12 +481,184 @@ private:
             Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 5)");
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
-        if (const StructInfo* si = FindStruct(n, ms, r.line, r.col)) return si->type;
-        if (EnumInfo* ei = FindEnum(n, ms, r.line, r.col)) {
-            LayoutEnum(ei->type->enumId);
-            return ei->type;
+        int sid = FindNamed(n, ms, kFindStruct, r.line, r.col);
+        int eid = sid < 0 ? FindNamed(n, ms, kFindEnum, r.line, r.col) : -1;
+        if (sid >= 0 || eid >= 0) {
+            bool generic = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].isGeneric : P.enums[static_cast<std::size_t>(eid)].isGeneric;
+            const std::vector<TypeParam>& tps =
+                sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].decl->typeParams : P.enums[static_cast<std::size_t>(eid)].decl->typeParams;
+            const std::string& shown = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].name : P.enums[static_cast<std::size_t>(eid)].name;
+            if (!generic && !r.args.empty())
+                Fail("OS2041", r.line, r.col, "`" + shown + "` takes no type arguments");
+            if (generic && r.args.size() != tps.size())
+                Fail("OS2041", r.line, r.col,
+                     "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
+                         ">), got " + std::to_string(r.args.size()));
+            if (!generic) {
+                if (sid >= 0) return P.structs[static_cast<std::size_t>(sid)].type;
+                LayoutEnum(eid);
+                return P.enums[static_cast<std::size_t>(eid)].type;
+            }
+            std::vector<const Type*> args;
+            for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
+            return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
+    }
+
+    static std::string ParamList(const std::vector<TypeParam>& tps) {
+        std::string out;
+        for (std::size_t i = 0; i < tps.size(); ++i) out += (i ? ", " : "") + tps[i].name;
+        return out;
+    }
+    static std::string ArgNames(const std::vector<const Type*>& args) {
+        std::string out;
+        for (std::size_t i = 0; i < args.size(); ++i) out += (i ? ", " : "") + args[i]->name;
+        return out;
+    }
+    static std::map<std::string, const Type*> Bindings(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args) {
+        std::map<std::string, const Type*> b;
+        for (std::size_t i = 0; i < tps.size(); ++i) b[tps[i].name] = args[i];
+        return b;
+    }
+
+    // ---- generics (design note 2.2): one instance per template and list of type arguments, made on first use
+    std::map<std::pair<int, std::vector<const Type*>>, int> structInst, enumInst, funcInst;
+
+    const Type* InstStruct(int templ, const std::vector<const Type*>& args) {
+        auto key = std::make_pair(templ, args);
+        auto it = structInst.find(key);
+        if (it != structInst.end()) return P.structs[static_cast<std::size_t>(it->second)].type;
+        const StructInfo& tp = P.structs[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<StructDecl>();
+        decl->name = tp.decl->name;
+        decl->line = tp.decl->line;
+        decl->col = tp.decl->col;
+        decl->isPublic = tp.decl->isPublic;
+        decl->fields = CloneFields(tp.decl->fields);
+        for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
+        StructInfo si;
+        si.name = tp.name + "<" + ArgNames(args) + ">";
+        si.module = tp.module;
+        si.decl = decl.get();
+        si.ownDecl = decl;
+        si.templ = templ;
+        si.targs = args;
+        si.tbind = Bindings(tp.decl->typeParams, args);
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::Struct;
+        t->name = si.name;
+        int id = static_cast<int>(P.structs.size());
+        t->structId = id;
+        si.type = t.get();
+        P.typeStore.push_back(std::move(t));
+        P.structs.push_back(std::move(si));
+        structInst[key] = id;
+        const ModScope& ms = ScopeOf(P.structs[static_cast<std::size_t>(id)].module);
+        Layout(id);
+        for (const FuncDecl& md : P.structs[static_cast<std::size_t>(id)].ownDecl->methods) DeclareMethod(id, md, ms);
+        return P.structs[static_cast<std::size_t>(id)].type;
+    }
+
+    const Type* InstEnum(int templ, const std::vector<const Type*>& args) {
+        auto key = std::make_pair(templ, args);
+        auto it = enumInst.find(key);
+        if (it != enumInst.end()) return P.enums[static_cast<std::size_t>(it->second)].type;
+        const EnumInfo& tp = P.enums[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<EnumDecl>();
+        decl->name = tp.decl->name;
+        decl->line = tp.decl->line;
+        decl->col = tp.decl->col;
+        decl->isPublic = tp.decl->isPublic;
+        decl->base = CloneType(tp.decl->base.get());
+        for (const VariantDecl& v : tp.decl->variants) {
+            VariantDecl c;
+            c.name = v.name;
+            c.line = v.line;
+            c.col = v.col;
+            c.fields = CloneFields(v.fields);
+            c.value = CloneExpr(v.value.get());
+            decl->variants.push_back(std::move(c));
+        }
+        EnumInfo ei;
+        ei.name = tp.name + "<" + ArgNames(args) + ">";
+        ei.module = tp.module;
+        ei.decl = decl.get();
+        ei.ownDecl = decl;
+        ei.templ = templ;
+        ei.targs = args;
+        ei.tbind = Bindings(tp.decl->typeParams, args);
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::Enum;
+        t->name = ei.name;
+        int id = static_cast<int>(P.enums.size());
+        t->enumId = id;
+        ei.type = t.get();
+        P.typeStore.push_back(std::move(t));
+        P.enums.push_back(std::move(ei));
+        enumInst[key] = id;
+        LayoutEnum(id);
+        return P.enums[static_cast<std::size_t>(id)].type;
+    }
+
+    // An instance of the generic function `templ`; `at` says where it was first used (for messages).
+    int InstFunc(int templ, const std::vector<const Type*>& args, const std::string& at) {
+        auto key = std::make_pair(templ, args);
+        auto it = funcInst.find(key);
+        if (it != funcInst.end()) return it->second;
+        const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<FuncDecl>(CloneFunc(*tp.decl));
+        FuncInfo fi;
+        fi.name = tp.name;
+        fi.display = tp.name + "<" + ArgNames(args) + ">";
+        fi.module = tp.module;
+        fi.file = tp.file;
+        fi.decl = decl.get();
+        fi.ownDecl = decl;
+        fi.isUnsafe = tp.isUnsafe;
+        fi.tbind = Bindings(tp.decl->typeParams, args);
+        fi.symbol = UniqueSymbol(tp.module + "." + fi.display);
+        fi.usedAt = at;
+        int id = static_cast<int>(P.funcs.size());
+        P.funcs.push_back(std::move(fi));
+        funcInst[key] = id;
+        FuncInfo& f = P.funcs[static_cast<std::size_t>(id)];
+        InFile(f.file, [&] { InInstance(f, [&] { Signature(f); }); });
+        return id;
+    }
+
+    // Work out type parameters from a pattern written with them (`List<T>`, `ptr<T>`, `T[]`) and the actual type.
+    // Fills `out` for the parameters it can; a mismatch is left for the argument check to report.
+    void Unify(const TypeRef& pat, const Type* actual, const std::vector<TypeParam>& tps, const ModScope& ms,
+               std::map<std::string, const Type*>& out) {
+        switch (pat.kind) {
+        case TypeRef::Kind::Ptr:
+            if (actual->kind == Type::Kind::Ptr) Unify(*pat.elem, actual->elem, tps, ms, out);
+            return;
+        case TypeRef::Kind::Slice:
+        case TypeRef::Kind::Array:
+            if (actual->kind == Type::Kind::Array || actual->kind == Type::Kind::Slice) Unify(*pat.elem, actual->elem, tps, ms, out);
+            return;
+        case TypeRef::Kind::Named: break;
+        }
+        if (pat.args.empty()) {
+            for (const TypeParam& tp : tps)
+                if (tp.name == pat.name && !out.count(tp.name)) out[tp.name] = actual;
+            return;
+        }
+        const std::vector<const Type*>* targs = nullptr;
+        int templ = -1;
+        if (actual->kind == Type::Kind::Struct) {
+            templ = P.structs[static_cast<std::size_t>(actual->structId)].templ;
+            targs = &P.structs[static_cast<std::size_t>(actual->structId)].targs;
+            if (templ >= 0 && FindNamed(pat.name, ms, kFindStruct, pat.line, pat.col) != templ) return;
+        } else if (actual->kind == Type::Kind::Enum) {
+            templ = P.enums[static_cast<std::size_t>(actual->enumId)].templ;
+            targs = &P.enums[static_cast<std::size_t>(actual->enumId)].targs;
+            if (templ >= 0 && FindNamed(pat.name, ms, kFindEnum, pat.line, pat.col) != templ) return;
+        }
+        if (templ < 0 || !targs || targs->size() != pat.args.size()) return;
+        for (std::size_t i = 0; i < pat.args.size(); ++i) Unify(*pat.args[i], (*targs)[i], tps, ms, out);
     }
 
     // ---- declarations
@@ -606,6 +782,8 @@ private:
                                                     std::to_string(fd.line) + ")");
         if (md.name == "Cleanup" && (md.thisMode != ParamMode::Ref || !md.params.empty() || md.result))
             Fail("OS2046", md.line, md.col, "a Cleanup method is written `void Cleanup(ref this)`");
+        if (md.name == "Init" && (md.thisMode != ParamMode::Ref || md.result))
+            Fail("OS2046", md.line, md.col, "an Init method is written `void Init(ref this, ...)`");
         FuncInfo fi;
         fi.name = md.name;
         fi.display = si.name + "." + md.name;
@@ -919,6 +1097,13 @@ private:
         if (si.state == 1) Fail("OS2018", si.decl->line, si.decl->col, "struct " + si.name + " contains itself");
         si.state = 1;
         const ModScope& ms = ScopeOf(si.module);
+        const auto* savedBind = bind;
+        bind = si.tbind.empty() ? nullptr : &si.tbind;
+        struct Restore {
+            const std::map<std::string, const Type*>*& b;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { b = v; }
+        } restore{bind, savedBind};
         int offset = 0;
         int align = 1;
         std::set<std::string> names;
@@ -2398,9 +2583,11 @@ private:
                 else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a str, found " + t->name);
                 return voidT;
             }
-            auto it = mod->funcs.find(name);
-            if (it == mod->funcs.end()) Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
-            return CallFunction(e, it->second, callee, name);
+            int fi = FindNamed(name, *mod, kFindFunc, callee.line, callee.col);
+            if (fi >= 0) return CallFunction(e, fi, callee, name);
+            if (const Type* t = Intrinsic(e, callee)) return t;
+            if (const Type* t = TypeCallee(e, callee)) return t;
+            Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
         Expr& base = *callee.kids[0];
@@ -2500,9 +2687,38 @@ private:
 
     // `E.Case` (with `call` 0: e is the Field) or `E.Case(args)` (with `call` 1: e is the Call): a plain enum's
     // case is a constant; a case with data is made from the arguments, which move into it.
-    const Type* EnumCase(Expr& e, EnumInfo& en, const Type* want, int call) {
-        (void)want;
+    const Type* EnumCase(Expr& e, EnumInfo& tmpl, const Type* want, int call) {
         Expr& field = call ? *e.kids[0] : e;
+        EnumInfo* enp = &tmpl;
+        std::vector<const Type*> pre;
+        if (tmpl.isGeneric) {
+            // `Option<i32>.Some(3)`, or the type arguments from where the value goes or from the case's values
+            int templ = tmpl.type->enumId;
+            const Expr& base = *field.kids[0];
+            std::vector<const Type*> targs;
+            if (!base.typeArgs.empty()) {
+                targs = TypeArgsOf(e, base, tmpl.decl->typeParams, {}, 0, ScopeOf(tmpl.module), tmpl.name, pre);
+            } else if (want && want->kind == Type::Kind::Enum && P.enums[static_cast<std::size_t>(want->enumId)].templ == templ) {
+                targs = P.enums[static_cast<std::size_t>(want->enumId)].targs;
+            } else {
+                const VariantDecl* vd = nullptr;
+                for (const VariantDecl& v : tmpl.decl->variants)
+                    if (v.name == field.text) vd = &v;
+                std::vector<const TypeRef*> params;
+                if (vd)
+                    for (const FieldDecl& f : vd->fields) params.push_back(f.type.get());
+                if (!call)
+                    Fail("OS2053", field.line, field.col,
+                         "cannot tell what `" + ParamList(tmpl.decl->typeParams) + "` is for `" + tmpl.name + "." + field.text +
+                             "`: write " + tmpl.name + "<" + ParamList(tmpl.decl->typeParams) + ">." + field.text);
+                Expr shown;
+                shown.line = field.line;
+                shown.col = field.col;
+                targs = TypeArgsOf(e, shown, tmpl.decl->typeParams, params, 0, ScopeOf(tmpl.module), tmpl.name, pre);
+            }
+            enp = &P.enums[static_cast<std::size_t>(InstEnum(templ, targs)->enumId)];
+        }
+        EnumInfo& en = *enp;
         LayoutEnum(en.type->enumId);
         int vi = VariantIndex(en, field.text);
         if (vi < 0)
@@ -2521,7 +2737,8 @@ private:
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& a = *e.kids[i + 1];
             if (a.refArg || a.ownArg) FailAt("OS2048", a, "an enum case takes its values as they are: leave `ref`/`own` out");
-            Require(a, Check(a, v.fields[i].type), v.fields[i].type);
+            const Type* done = i < pre.size() ? pre[i] : nullptr;
+            Require(a, done ? done : Check(a, v.fields[i].type), v.fields[i].type);
             Consume(a, true);
         }
         e.variant = vi;
@@ -2542,16 +2759,18 @@ private:
 
     // The arguments of a call of `g`, from its parameter `first` on (1 for a method: 0 is `this`): their modes, types,
     // and what moves.
-    void Args(Expr& e, const FuncInfo& g, std::size_t first, const Expr& callee) {
+    void Args(Expr& e, const FuncInfo& g, std::size_t first, const Expr& callee,
+              const std::vector<const Type*>* pre = nullptr) {
         std::size_t nargs = e.kids.size() - 1;
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& arg = *e.kids[i + 1];
             const Type* pt = g.params[first + i];
             ParamMode mode = g.modes[first + i];
+            const Type* done = pre && i < pre->size() ? (*pre)[i] : nullptr;  // already checked (type inference)
             if (mode == ParamMode::Ref) {
                 if (!arg.refArg)
                     FailAt("OS2048", arg, "`" + g.display + "` changes this argument: write `ref` before it");
-                const Type* at = Check(arg, nullptr);
+                const Type* at = done ? done : Check(arg, nullptr);
                 if (at != pt)
                     FailAt("OS2002", arg, "expected " + pt->name + ", found " + at->name +
                                               " (a `ref` argument has exactly the parameter's type)");
@@ -2564,10 +2783,151 @@ private:
             if (arg.refArg) FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `ref`: leave `ref` out");
             if (arg.ownArg && mode != ParamMode::Own)
                 FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `own`: leave `own` out");
-            Require(arg, Check(arg, pt), pt);
+            Require(arg, done ? done : Check(arg, pt), pt);
             Consume(arg, mode == ParamMode::Own);
         }
         (void)callee;
+    }
+
+    // ---- making values of a type: `T()` and `T(args)`
+    // Whether a T may start as all zero bytes (`T()` without an Init): numbers, bools, chars, strs and pointers;
+    // arrays and structs of those; an enum whose zero tag is a case. A struct with an Init method is made only by it.
+    bool Zeroable(const Type* t, std::string& why) {
+        switch (t->kind) {
+        case Type::Kind::Array: return Zeroable(t->elem, why);
+        case Type::Kind::Struct: {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            if (si.methods.count("Init")) {
+                why = si.name + " is made by its Init method: write " + si.name + "(..) with Init's arguments";
+                return false;
+            }
+            for (const FieldInfo& f : si.fields)
+                if (!Zeroable(f.type, why)) return false;
+            return true;
+        }
+        case Type::Kind::Enum: {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            if (t->payload) {
+                for (const FieldInfo& f : en.variants[0].fields)
+                    if (!Zeroable(f.type, why)) return false;
+                return true;
+            }
+            for (const VariantInfo& v : en.variants)
+                if (v.value == 0) return true;
+            why = "no case of " + en.name + " is 0";
+            return false;
+        }
+        case Type::Kind::Slice: why = "a slice"; return false;
+        default: return true;
+        }
+    }
+    // `callee(args)` where callee names a type (a struct, an enum, a type parameter, a primitive): a new value.
+    const Type* TypeCallee(Expr& e, Expr& callee) {
+        const std::string& name = callee.text;
+        std::vector<const Type*> pre;
+        const Type* t = nullptr;
+        int sid = FindNamed(name, *mod, kFindStruct, callee.line, callee.col);
+        if (sid >= 0 && P.structs[static_cast<std::size_t>(sid)].isGeneric && callee.typeArgs.empty()) {
+            // `Box(5)`: the type arguments from the Init method's parameters
+            const StructInfo& tp = P.structs[static_cast<std::size_t>(sid)];
+            const FuncDecl* init = nullptr;
+            for (const FuncDecl& m : tp.decl->methods)
+                if (m.name == "Init") init = &m;
+            if (!init)
+                Fail("OS2053", callee.line, callee.col, "cannot tell what `" + ParamList(tp.decl->typeParams) + "` is for `" +
+                                                            tp.name + "`: write " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">()");
+            std::vector<const TypeRef*> params;
+            for (const Param& p : init->params) params.push_back(p.type.get());
+            if (e.kids.size() - 1 != params.size())
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + tp.name + ".Init` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
+            std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
+            t = InstStruct(sid, targs);
+        } else {
+            TypeRef r;
+            r.kind = TypeRef::Kind::Named;
+            r.name = name;
+            r.line = callee.line;
+            r.col = callee.col;
+            r.args = CloneTypes(callee.typeArgs);
+            bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name));
+            static const std::set<std::string> prims = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
+                                                        "bool", "f32", "f64", "char", "str", "int", "long", "short", "sbyte",
+                                                        "byte", "uint", "ulong", "ushort", "float", "double"};
+            if (!known && !prims.count(name)) return nullptr;
+            t = Resolve(r, *mod);
+        }
+        e.builtin = kMake;
+        e.made = t;
+        std::size_t nargs = e.kids.size() - 1;
+        if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto init = si.methods.find("Init");
+            if (init != si.methods.end()) {
+                const FuncInfo& g = P.funcs[static_cast<std::size_t>(init->second)];
+                if (nargs + 1 != g.params.size())
+                    Fail("OS2005", callee.line, callee.col,
+                         "`" + g.display + "` takes " + Plural(g.params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+                if (g.isUnsafe && unsafeDepth == 0)
+                    Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
+                Args(e, g, 1, callee, &pre);
+                ExclusiveCheck(e, nullptr);
+                e.callee = init->second;
+                return t;
+            }
+        }
+        if (nargs != 0)
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + t->name + "()` makes a value that starts as zeros and takes no arguments" +
+                     (t->kind == Type::Kind::Struct ? " (" + t->name + " has no Init method)" : std::string()));
+        std::string why;
+        if (!Zeroable(t, why)) Fail("OS2054", callee.line, callee.col, t->name + " cannot start as zeros: " + why);
+        if (!t->IsAggregate()) {  // a number, bool, char, plain enum or pointer: the constant 0
+            e.isConst = true;
+            e.value = 0;
+            e.fvalue = 0;
+        }
+        return t;
+    }
+
+    // Calls the compiler answers itself (design note section 22): SizeOf<T>(), NeedsCleanup<T>().
+    const Type* Intrinsic(Expr& e, Expr& callee) {
+        const std::string& name = callee.text;
+        std::size_t nargs = e.kids.size() - 1;
+        if (name == "SizeOf" || name == "NeedsCleanup") {
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2041", callee.line, callee.col, "`" + name + "` takes one type argument: " + name + "<T>()");
+            if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`" + name + "<T>()` takes no arguments");
+            const Type* t = Resolve(*callee.typeArgs[0], *mod);
+            e.made = t;
+            e.isConst = true;
+            if (name == "SizeOf") {
+                e.builtin = kSizeOf;
+                e.value = t->size;
+                return u64;
+            }
+            e.builtin = kNeedsCleanup;
+            e.value = NeedsCleanup(t) ? 1 : 0;
+            return boolT;
+        }
+        return nullptr;
+    }
+    // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does.
+    bool NeedsCleanup(const Type* t) {
+        if (t->cleanup >= 0) return t->cleanup == 1;
+        bool need = false;
+        if (t->kind == Type::Kind::Array) {
+            need = NeedsCleanup(t->elem);
+        } else if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            need = si.methods.count("Cleanup") != 0;
+            for (const FieldInfo& f : si.fields) need = need || NeedsCleanup(f.type);
+        } else if (t->kind == Type::Kind::Enum) {
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : v.fields) need = need || NeedsCleanup(f.type);
+        }
+        t->cleanup = need ? 1 : 0;
+        return need;
     }
 
     // Design note 3.1 rule 5: while a value is lent to be changed (`ref`), nothing else in the same call may use it.
@@ -2634,15 +2994,73 @@ private:
     }
 
     // A call of the function with index `idx` in the program: unsafe, argument count and argument types.
+    std::string Where(const Expr& e) const {
+        int file = fn ? fn->file : mod->file;
+        return P.files[static_cast<std::size_t>(file)]->path + ":" + std::to_string(e.line) + ":" + std::to_string(e.col);
+    }
+
+    // The type arguments of a call of a generic: written (`Max<i64>(..)`), or worked out from the arguments
+    // (design note 2.4: `Max(3, 7)` is `Max<i32>`; a literal takes its usual type when nothing else decides).
+    // `params` are the generic's parameter types as written, `first` the first one the arguments go to; the
+    // arguments checked on the way are left in `pre`.
+    std::vector<const Type*> TypeArgsOf(Expr& e, const Expr& callee, const std::vector<TypeParam>& tps,
+                                        const std::vector<const TypeRef*>& params, std::size_t first,
+                                        const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre) {
+        std::size_t nargs = e.kids.size() - 1;
+        pre.assign(nargs, nullptr);
+        std::vector<const Type*> targs;
+        if (!callee.typeArgs.empty()) {
+            if (callee.typeArgs.size() != tps.size())
+                Fail("OS2041", callee.line, callee.col,
+                     "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
+                         ">), got " + std::to_string(callee.typeArgs.size()));
+            for (const auto& ta : callee.typeArgs) targs.push_back(Resolve(*ta, *mod));
+            return targs;
+        }
+        std::map<std::string, const Type*> got;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t i = 0; i < nargs && first + i < params.size(); ++i) {
+                Expr& arg = *e.kids[i + 1];
+                if (pre[i] || (pass == 0 && IsAnyLiteral(arg))) continue;
+                const TypeRef& pr = *params[first + i];
+                if (pass == 1 && !(pr.kind == TypeRef::Kind::Named && pr.args.empty() && !got.count(pr.name))) continue;
+                pre[i] = Check(arg, nullptr);
+                Unify(pr, pre[i], tps, gms, got);
+            }
+        }
+        for (const TypeParam& tp : tps) {
+            auto it = got.find(tp.name);
+            if (it == got.end())
+                Fail("OS2053", callee.line, callee.col,
+                     "cannot tell what `" + tp.name + "` is for `" + shown + "`: write " + shown + "<" + ParamList(tps) + ">(..)");
+            targs.push_back(it->second);
+        }
+        return targs;
+    }
+
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
         std::size_t nargs = e.kids.size() - 1;
+        std::vector<const Type*> pre;
+        if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
+            const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
+            if (nargs != tp.decl->params.size())
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + name + "` takes " + Plural(tp.decl->params.size(), "argument") + ", got " + std::to_string(nargs));
+            std::vector<const TypeRef*> params;
+            for (const Param& p : tp.decl->params) params.push_back(p.type.get());
+            std::vector<const Type*> targs =
+                TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
+            idx = InstFunc(idx, targs, Where(callee));
+        } else if (!callee.typeArgs.empty()) {
+            Fail("OS2041", callee.line, callee.col, "`" + name + "` takes no type arguments");
+        }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
         if (g.isUnsafe && unsafeDepth == 0)
             Fail("OS2009", callee.line, callee.col, "calling the unsafe function `" + name + "` needs an `unsafe` block");
         if (nargs != g.params.size())
             Fail("OS2005", callee.line, callee.col,
                  "`" + name + "` takes " + Plural(g.params.size(), "argument") + ", got " + std::to_string(nargs));
-        Args(e, g, 0, callee);
+        Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
         e.callee = idx;
         return g.result;
@@ -2691,6 +3109,17 @@ private:
     const Type* StructLit(Expr& e) {
         const StructInfo* found = FindStruct(e.text, *mod, e.line, e.col);
         if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
+        if (found->isGeneric || !e.typeArgs.empty()) {
+            if (found->isGeneric && e.typeArgs.empty())
+                Fail("OS2053", e.line, e.col, "write the type arguments: " + found->name + "<" + ParamList(found->decl->typeParams) + "> { .. }");
+            TypeRef r;
+            r.kind = TypeRef::Kind::Named;
+            r.name = e.text;
+            r.line = e.line;
+            r.col = e.col;
+            r.args = CloneTypes(e.typeArgs);
+            found = &P.structs[static_cast<std::size_t>(Resolve(r, *mod)->structId)];
+        }
         const StructInfo& si = *found;
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {

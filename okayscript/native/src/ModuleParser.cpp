@@ -1131,7 +1131,8 @@ private:
                     ok = false;
                 }
                 bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head);
-                if (!ok || !(Is(Tok::LParen) || lit)) {
+                bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<i64>.Nothing`
+                if (!ok || !(Is(Tok::LParen) || lit || member)) {
                     pos_ = savePos;
                     depth_ = saveDepth;
                     targs.clear();

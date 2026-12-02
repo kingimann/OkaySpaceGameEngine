@@ -1,0 +1,1 @@
+bad/make_not_zeroable.okay:6:13: error OS2054: Level cannot start as zeros: no case of Level is 0

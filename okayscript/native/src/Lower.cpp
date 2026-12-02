@@ -1201,6 +1201,12 @@ private:
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));
         }
+        int made = -1;
+        if (e.builtin == kMake) {  // `T()`: zeros; `T(args)`: zeros, then Init(ref this, args)
+            made = Local(e.made->size);
+            ZeroFill(R(made), e.made->size);
+            if (e.callee < 0) return R(made);
+        }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
         Inst in;
         in.op = Op::Call;
@@ -1211,7 +1217,10 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
-        if (g.methodOf >= 0) {
+        if (made >= 0) {
+            in.args.push_back(R(made));
+            first = 1;
+        } else if (g.methodOf >= 0) {
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
@@ -1253,6 +1262,7 @@ private:
         }
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
+        if (made >= 0) return R(made);
         if (g.result->IsAggregate()) return R(result);
         if (!scalar) return I(0);
         return R(dst);
@@ -1267,6 +1277,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     StrPool strs;
     SitePool sites;
     for (const FuncInfo& fi : p.funcs) {
+        if (fi.isGeneric) continue;  // a template: its instances are lowered
         FnLower fl(p, fi, strs, sites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});

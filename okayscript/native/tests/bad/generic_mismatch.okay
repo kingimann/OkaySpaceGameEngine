@@ -1,0 +1,12 @@
+module m
+
+T Max<T>(T a, T b) {
+    if (a > b) return a
+    return b
+}
+
+void main() {
+    i32 x = 1
+    i64 y = 2
+    print(Max(x, y))
+}

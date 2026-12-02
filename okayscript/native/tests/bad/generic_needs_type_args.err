@@ -1,0 +1,1 @@
+bad/generic_needs_type_args.okay:6:5: error OS2041: `Box1` takes 1 type argument (Box1<T>), got 0

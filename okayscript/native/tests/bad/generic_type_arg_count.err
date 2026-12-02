@@ -1,0 +1,1 @@
+bad/generic_type_arg_count.okay:6:5: error OS2041: `Pair` takes 2 type arguments (Pair<A, B>), got 1

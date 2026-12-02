@@ -817,7 +817,7 @@ fn motion_pictures() {
         ("menu", "messages", &["--menu"], 6, &[]),
     ];
     for (name, page, extra, frames, shots) in runs {
-        let fx = Fixture::new(&format!("motion_{}", name));
+        let fx = fixture(&format!("motion_{}", name));
         let shot = dir.join(format!("{}.png", name));
         let list = shots.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
         let mut args: Vec<&str> = vec!["--page", page];

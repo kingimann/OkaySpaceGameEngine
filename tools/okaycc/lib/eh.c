@@ -1,5 +1,6 @@
+#include <__okay_sysnum.h>
 /* Exceptions for okay-cc: a stack of records, written from ISO/IEC 14882 [except] (not the
- * Itanium C++ ABI; it cannot interoperate with libstdc++). A record is 14 longs:
+ * Itanium C++ ABI; it cannot interoperate with libstdc++). A record is 14 longs (20 on AArch64, whose setjmp saves 14 longs):
  *   0 next, 1 kind (0 object, 1 array, 2 try frame, 3 handler), 2 object or exception,
  *   3 destructor (a function address) or the exception's destructor, 4 count, 5 element size,
  *   6..13 the saved registers of a try frame (see __okay_setjmp). A handler record keeps in 5 the
@@ -38,9 +39,9 @@ static void terminate_now(void) {
     long pid;
     msg = "terminate called after throwing an exception\n";
     write(2, msg, (int)strlen(msg));
-    pid = syscall(39, 0, 0, 0);
-    syscall(62, pid, 6, 0);
-    syscall(60, 134, 0, 0);
+    pid = syscall(__NR_getpid, 0, 0, 0);
+    syscall(__NR_kill, pid, 6, 0);
+    syscall(__NR_exit, 134, 0, 0);
 }
 
 static void destroy_object(long obj, long dtor) {
@@ -250,8 +251,8 @@ char *__okay_dyncast_ref(char *p, long *target) {
     if (!r) {
         write(2, "terminate called after throwing an instance of 'std::bad_cast'\n", 63);
         write(2, "  what():  std::bad_cast\n", 25);
-        syscall(62, syscall(39, 0, 0, 0), 6, 0);
-        syscall(60, 134, 0, 0);
+        syscall(__NR_kill, syscall(__NR_getpid, 0, 0, 0), 6, 0);
+        syscall(__NR_exit, 134, 0, 0);
     }
     return r;
 }
@@ -265,6 +266,6 @@ void __okay_deleted_copy(char *cls) {
     write(2, msg, (int)strlen(msg));
     write(2, cls, (int)strlen(cls));
     write(2, "\n", 1);
-    syscall(62, syscall(39, 0, 0, 0), 6, 0); /* SIGABRT on this process (kill 62, getpid 39) */
-    syscall(60, 134, 0, 0);
+    syscall(__NR_kill, syscall(__NR_getpid, 0, 0, 0), 6, 0); /* SIGABRT on this process (kill 62, getpid 39) */
+    syscall(__NR_exit, 134, 0, 0);
 }

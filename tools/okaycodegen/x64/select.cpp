@@ -661,7 +661,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
         saveDisp.push_back(-(saveBase + 8 * (static_cast<int>(i) + 1)));
     pushReg(im, Rbp);
     movReg(im, Rbp, Rsp);
-    if (win && used >= 4096) {
+    if ((win || target == Target::SysVOnWindows) && used >= 4096) {
         // Windows grows the stack one guard page at a time: touch each page in turn (the job of __chkstk).
         int left = used;
         for (; left >= 4096; left -= 4096) {

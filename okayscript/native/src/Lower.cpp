@@ -8,7 +8,9 @@
 // the compiler writes (SitePool).
 #include "Lower.hpp"
 
-#include "x64/linux_elf.hpp"
+#include "WindowsOs.hpp"
+
+#include "obj/image.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -1167,10 +1169,24 @@ private:
     Operand Call(const Expr& e) {
         if (e.builtin == kEnumMake) return MakeEnum(e, e.ty, e.variant, 1);
         if (e.builtin >= kSyscall0 && e.builtin < kMake) {
+            // Linux x86-64: the number as written. The other targets (Target.hpp; the checker made sure the number is
+            // a known constant): linux-arm64's number for the same call, or windows-x64's function for it, which
+            // takes the arguments without the number (missing ones are 0).
             Inst in;
             in.op = Op::Call;
             in.func = "syscall";
-            for (std::size_t i = 1; i < e.kids.size(); ++i) in.args.push_back(Value(*e.kids[i]));
+            std::size_t first = 1;
+            const OsCall* oc = opt_.target == Target::LinuxX64 ? nullptr : FindOsCall(static_cast<long long>(e.kids[1]->value));
+            if (oc && opt_.target == Target::LinuxArm64) {
+                in.args.push_back(I(oc->arm64));
+                first = 2;
+            } else if (oc && opt_.target == Target::WindowsX64) {
+                in.func = oc->windows;
+                first = 2;
+            }
+            for (std::size_t i = first; i < e.kids.size(); ++i) in.args.push_back(Value(*e.kids[i]));
+            if (oc && opt_.target == Target::WindowsX64)
+                while (in.args.size() < static_cast<std::size_t>(oc->args)) in.args.push_back(I(0));
             in.dst = NewReg();
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
@@ -1183,7 +1199,7 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
         }
-        if (e.builtin == kTraceTable) return R(SymAddr(okaycodegen::x64::kTraceGlobal));
+        if (e.builtin == kTraceTable) return R(SymAddr(okaycodegen::kTraceGlobal));
         if (e.builtin == kStrFind || e.builtin == kStrStarts || e.builtin == kStrEnds) {
             Operand s = Value(*e.kids[0]->kids[0]);
             Operand needle = Value(*e.kids[1]);
@@ -1282,6 +1298,13 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
     }
+    if (options.target == Target::WindowsX64) {
+        // The operating system layer (WindowsOs.hpp): the compiler's own functions, listed in the map as "okayscript-os".
+        for (okaycodegen::Function& f : WindowsOsFunctions()) {
+            map.push_back(MapEntry{"func", f.name, "okayscript-os"});
+            m.funcs.push_back(std::move(f));
+        }
+    }
     // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
     // [5] column, [6] kind.
     for (const auto& s : sites.order) {
@@ -1326,14 +1349,14 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     {
         // The function and line table (core.okay, PanicSite): OkayCodegen fills it in when it lays the executable out.
         Global g;
-        g.name = okaycodegen::x64::kTraceGlobal;
+        g.name = okaycodegen::kTraceGlobal;
         g.rodata = true;
         g.localSym = true;
         g.size = 48;
         g.bytes.assign(48, 0);
         g.relocs.push_back({0, "_start"});
         m.globals.push_back(std::move(g));
-        map.push_back(MapEntry{"data", okaycodegen::x64::kTraceGlobal, "okaycodegen"});
+        map.push_back(MapEntry{"data", okaycodegen::kTraceGlobal, "okaycodegen"});
     }
     for (const auto& s : strs.order) {
         Global g;

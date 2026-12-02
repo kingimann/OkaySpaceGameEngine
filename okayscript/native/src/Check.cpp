@@ -189,10 +189,14 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
     return out;
 }
 
-// Linux x86-64 system call numbers std.arch.linux_x64 names (the kernel's documented x86-64 system call table).
+// Linux x86-64 system call numbers std.arch.linux_x64 names (Target.cpp, OsCalls: the one table, with the other
+// targets' calls beside them).
 const std::map<std::string, int>& SyscallNumbers() {
-    static const std::map<std::string, int> n = {{"READ", 0},    {"WRITE", 1},   {"OPEN", 2},       {"CLOSE", 3},
-                                                 {"WRITEV", 20},  {"GETPID", 39}, {"EXIT", 60},     {"EXIT_GROUP", 231}};
+    static const std::map<std::string, int> n = [] {
+        std::map<std::string, int> m;
+        for (const OsCall& c : OsCalls()) m[c.name] = c.x64;
+        return m;
+    }();
     return n;
 }
 
@@ -213,7 +217,7 @@ constexpr long long kMaxArrayBytes = 1 << 20;
 
 class Checker {
 public:
-    explicit Checker(Program& p) : P(p) {
+    Checker(Program& p, native::Target t) : P(p), target(t) {
         i8 = Int("i8", 1, true);
         i16 = Int("i16", 2, true);
         i32 = Int("i32", 4, true);
@@ -289,6 +293,7 @@ private:
     }
 
     Program& P;
+    native::Target target;  // the machine the program is for (Target.hpp)
     const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT, *f32T, *f64T, *charT;
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
@@ -1902,6 +1907,30 @@ private:
         FailAt("OS2002", e, "expected " + to->name + ", found " + from->name);
     }
 
+    // On linux-arm64 and windows-x64 a system call is turned into the target's own (Target.hpp): its number must be
+    // known while compiling and the call must exist there.
+    void TargetSyscall(const Expr& number, const std::string& callee) {
+        const std::string tn = TargetName(target);
+        if (!number.isConst)
+            FailAt("OS2031", number,
+                   "on target " + tn + " the system call number of `" + callee +
+                       "` must be known while compiling (a constant of " + kArchModule +
+                       "): the compiler turns it into the target's own call");
+        const OsCall* c = FindOsCall(static_cast<long long>(number.value));
+        if (!c)
+            FailAt("OS2031", number,
+                   "system call " + Dec(number.value) + " is not one of the calls " + kArchModule +
+                       " names, so target " + tn + " has no call to turn it into");
+        if (target == native::Target::LinuxArm64 && c->arm64 < 0)
+            FailAt("OS2031", number,
+                   "system call " + std::string(c->name) + " does not exist on target " + tn + " (" + c->noArm64 + ")");
+        if (target == native::Target::WindowsX64 && !c->windows)
+            FailAt("OS2031", number,
+                   "system call " + std::string(c->name) + " is not done yet on target " + tn +
+                       " (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT and " +
+                       "EXIT_GROUP through kernel32)");
+    }
+
     // ---- constants
     bool IsArchConstant(const Expr& e) const {
         return e.kind == ExprKind::Field && e.kids[0]->kind == ExprKind::Name && IsImportAlias(e.kids[0]->text) &&
@@ -2619,6 +2648,7 @@ private:
                          "`" + full + "` takes " + Plural(static_cast<std::size_t>(n + 1), "argument") + ", got " +
                              std::to_string(nargs));
                 for (std::size_t i = 0; i < nargs; ++i) Require(*e.kids[i + 1], Check(*e.kids[i + 1], i64), i64);
+                if (target != native::Target::LinuxX64) TargetSyscall(*e.kids[1], full);
                 e.builtin = kSyscall0 + n;
                 return i64;
             }
@@ -3143,10 +3173,10 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files) {
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target) {
     auto p = std::make_unique<Program>();
     p->files = std::move(files);
-    Checker c(*p);
+    Checker c(*p, target);
     c.Run();
     return p;
 }

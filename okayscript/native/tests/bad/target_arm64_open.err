@@ -1,0 +1,1 @@
+bad/target_arm64_open.okay:8:22: error OS2031: system call OPEN does not exist on target linux-arm64 (arm64 has only openat)

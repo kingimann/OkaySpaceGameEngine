@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# The native compiler's exit test (docs/scripting/okayscript_systems_design.md, stages 2, 3a and 3b).
-#   run_tests.sh <okayscript> <check_exe> <check_dwarf>
+# The native compiler's exit test (docs/scripting/okayscript_systems_design.md, stages 2, 3a and 3b, and section 20).
+#   run_tests.sh <okayscript> <check_exe> <check_dwarf> [<arm64_run> <check_pe>]
+# OKAYSCRIPT_TARGET picks the target every program is built for (default linux-x64):
+#   linux-arm64  each program is built with --target linux-arm64 and run in OkayCodegen's AArch64 simulator
+#                (arm64_run); check_exe checks an AArch64 ELF, check_dwarf its line table as on x86-64.
+#   windows-x64  each program is built twice: with --windows-stand-ins (the Windows code, adapters and operating
+#                system layer as a Linux ELF whose kernel32 functions are stand-ins, OkayCodegen x64/windows_pe.hpp),
+#                which runs here and must give the same output, exit code and trace; and as the real .exe, which
+#                check_pe checks (PE32+ console program, only kernel32.dll imports). The .exe files cannot run here;
+#                with OKAYSCRIPT_EXE_DIR set they are kept there (the okaycodegen-run workflow runs some on Windows).
+#                The stand-in ELF has no .debug_line, so check_dwarf is not run for it.
 # run/NAME.okay    is compiled with `okayscript build`, the program runs as a real process, and its standard output and
 #                  exit code must equal run/NAME.out and run/NAME.code (default 0); its standard error must be empty; its
 #                  executable must pass check_exe (static ELF, no interpreter, no dynamic section, no C library, only our
@@ -11,7 +20,7 @@
 #                  innermost first), and its standard output (what it printed before the panic) panic/NAME.out (a missing
 #                  file means nothing printed).
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
-#                  (file:line:column: error CODE: message).
+#                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
 # its expected files are NAME/main.out, main.code, main.err and main.flags. The files beside main.okay are only read when
 # main.okay imports them.
@@ -26,7 +35,17 @@ cd "$(dirname "$0")"
 OK="${1:-../build/okayscript}"
 CHECK="${2:-../build/check_exe}"
 DWARF="${3:-../build/check_dwarf}"
-for tool in "$OK" "$CHECK" "$DWARF"; do
+ARM64RUN="${4:-../build/arm64_run}"
+CHECKPE="${5:-../build/check_pe}"
+TARGET="${OKAYSCRIPT_TARGET:-linux-x64}"
+TOOLS=("$OK" "$CHECK" "$DWARF")
+case "$TARGET" in
+  linux-x64) ;;
+  linux-arm64) TOOLS+=("$ARM64RUN") ;;
+  windows-x64) TOOLS+=("$CHECKPE") ;;
+  *) echo "FAIL: unknown OKAYSCRIPT_TARGET $TARGET"; exit 1 ;;
+esac
+for tool in "${TOOLS[@]}"; do
   if [[ ! -x "$tool" ]]; then
     echo "FAIL: no tool at $tool"
     exit 1
@@ -53,13 +72,30 @@ build_and_run() {
   code=-1
   local flags=()
   [[ -f "$base.flags" ]] && read -r -a flags < "$base.flags"
-  if ! "$OK" build "$src" "${EXTRA[@]}" "${flags[@]}" -o "$exe" --map "$exe.map" 2> "$exe.cerr"; then
+  local tflags=(--target "$TARGET") machine=()
+  [[ "$TARGET" == windows-x64 ]] && tflags+=(--windows-stand-ins)
+  [[ "$TARGET" == linux-arm64 ]] && machine=(--machine arm64)
+  if ! "$OK" build "$src" "${EXTRA[@]}" "${flags[@]}" "${tflags[@]}" -o "$exe" --map "$exe.map" 2> "$exe.cerr"; then
     problem="did not compile: $(head -n 1 "$exe.cerr")"
     return 1
   fi
-  "$exe" > "$exe.got" 2> "$exe.goterr"
+  if [[ "$TARGET" == linux-arm64 ]]; then
+    "$ARM64RUN" "$exe" > "$exe.got" 2> "$exe.goterr"
+  else
+    "$exe" > "$exe.got" 2> "$exe.goterr"
+  fi
   code=$?
-  if ! check_out="$("$CHECK" "$exe" "$exe.map" 2>&1)"; then problem="executable check: $check_out"; fi
+  if ! check_out="$("$CHECK" "$exe" "$exe.map" "${machine[@]}" 2>&1)"; then problem="executable check: $check_out"; fi
+  if [[ "$TARGET" == windows-x64 ]]; then
+    local pe="$exe.exe"
+    [[ -n "${OKAYSCRIPT_EXE_DIR:-}" ]] && pe="$OKAYSCRIPT_EXE_DIR/$(echo "$base" | tr / _).exe"
+    if ! "$OK" build "$src" "${EXTRA[@]}" "${flags[@]}" --target windows-x64 -o "$pe" --map "$exe.pemap" 2> "$exe.pecerr"; then
+      problem="$problem; the .exe did not compile: $(head -n 1 "$exe.pecerr")"
+    elif ! pe_out="$("$CHECKPE" "$pe" "$exe.pemap" 2>&1)"; then
+      problem="$problem; PE check: $pe_out"
+    fi
+    return 0
+  fi
   local rows=()
   [[ -f "$base.rows" ]] && rows=("$base.rows")
   if ! dwarf_out="$("$DWARF" "$exe" "${rows[@]}" 2>&1)"; then problem="$problem; line table check: $dwarf_out"; fi
@@ -126,7 +162,9 @@ for base in $(programs bad); do
   name="${base#bad/}"
   src="$base.okay"
   exe="$OUT/bad_$(echo "$base" | tr / _)"
-  "$OK" build "$src" -o "$exe" > /dev/null 2> "$exe.err"
+  bflags=()
+  [[ -f "$base.flags" ]] && read -r -a bflags < "$base.flags"
+  "$OK" build "$src" --target "$TARGET" "${bflags[@]}" -o "$exe" > /dev/null 2> "$exe.err"
   code=$?
   got="$(head -n 1 "$exe.err")"
   want="$(head -n 1 "$base.err")"
@@ -143,9 +181,9 @@ for base in $(programs bad); do
     pass=$((pass + 1))
   fi
 done
-echo "native programs: $run_pass passed, $run_fail failed"
-echo "panic programs: $panic_pass passed, $panic_fail failed"
-echo "bad programs: $pass passed, $fail failed"
+echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
+echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
+echo "bad programs ($TARGET): $pass passed, $fail failed"
 if (( run_fail + panic_fail + fail > 0 )); then
   exit 1
 fi

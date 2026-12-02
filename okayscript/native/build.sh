@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Build OkayScript's native compiler (module files to x86-64 Linux executables) and, with --test, run its exit test.
+# Build OkayScript's native compiler (module files to linux-x64, linux-arm64 and windows-x64 executables, design note
+# 20) and, with --test, run its exit test for every target.
 # Outside CMake, CI and releases, like OkayCodegen and okay-cc (CLAUDE.md rule 24a; design note 6.6).
-#   okayscript/native/build.sh           build build/okayscript (VM runner + `build`/`check`/`run`) and build/check_exe
-#   okayscript/native/build.sh --test    then run tests/run_tests.sh
+#   okayscript/native/build.sh           build build/okayscript (VM runner + `build`/`check`/`run`) and the test tools
+#                                        (check_exe, check_dwarf, check_pe, arm64_run)
+#   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 # The `okayscript` built here is the same VM command-line runner (okayscript/cli/main.cpp, compiled unchanged with its
 # main renamed) plus the native subcommands; the CMake-built okayscript is not changed.
@@ -20,7 +22,7 @@ if [[ "${SAN:-}" == "1" ]]; then
   FLAGS+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
   B=build-san
 fi
-INCS=(-I "$CG" -I "$ROOT/okayscript/include" -I "$HERE/src" -I "$HERE/$B/gen")
+INCS=(-I "$CG" -I "$ROOT/tools/okayms/include" -I "$ROOT/okayscript/include" -I "$HERE/src" -I "$HERE/$B/gen")
 
 mkdir -p "$B/obj" "$B/gen"
 
@@ -44,14 +46,20 @@ mkdir -p "$B/obj" "$B/gen"
 if ! cmp -s "$B/gen/StdFiles.cpp.new" "$B/gen/StdFiles.cpp"; then mv "$B/gen/StdFiles.cpp.new" "$B/gen/StdFiles.cpp"; else rm "$B/gen/StdFiles.cpp.new"; fi
 
 # One object per source, rebuilt when the source (or any header of ours) is newer.
+# OkayCodegen's sources are listed once, in its own build.sh (SOURCES, and WIN_SOURCES with okay-link's linker,
+# OKAYMS_SOURCES, for the Windows programs), read from there as tools/okaybuild/build.sh does.
+cg_lists="$(cd "$CG" && eval "$(sed -n '/^SOURCES=(/,/)/p; /^WIN_SOURCES=(/p; /^OKAYMS_SOURCES=(/p' build.sh)" &&
+            printf 'cg %s\n' "${SOURCES[@]}" "${WIN_SOURCES[@]}" && printf 'ms %s\n' "${OKAYMS_SOURCES[@]}")"
 SOURCES=()
-for s in "$CG"/ir/ir.cpp "$CG"/x64/encode.cpp "$CG"/x64/abi_sysv.cpp "$CG"/x64/select.cpp "$CG"/x64/linux_elf.cpp \
-         "$CG"/x64/listing.cpp "$CG"/obj/image.cpp "$CG"/obj/elf.cpp "$CG"/link/link.cpp; do SOURCES+=("$s"); done
+while read -r kind f; do
+  if [[ "$kind" == cg ]]; then SOURCES+=("$CG/$f"); else SOURCES+=("$ROOT/tools/okayms/src/$f.cpp"); fi
+done <<< "$cg_lists"
 for s in "$ROOT"/okayscript/src/*.cpp; do SOURCES+=("$s"); done
 for s in src/*.cpp; do SOURCES+=("$HERE/$s"); done
 SOURCES+=("$HERE/$B/gen/StdFiles.cpp")
 
-newest_header="$(ls -t "$HERE"/src/*.hpp "$CG"/*/*.hpp "$ROOT"/okayscript/include/okayscript/*.hpp \
+newest_header="$(ls -t "$HERE"/src/*.hpp "$CG"/*/*.hpp "$ROOT"/tools/okayms/include/okayms/*.hpp \
+                   "$ROOT"/okayscript/include/okayscript/*.hpp \
                    "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | head -n 1)"
 objs=()
 pids=()
@@ -74,8 +82,17 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/okayscript" "${objs[@]}" "$cli_obj"
 "$CXX" "${FLAGS[@]}" -o "$B/check_exe" tests/check_exe.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
+"$CXX" "${FLAGS[@]}" -o "$B/check_pe" tests/check_pe.cpp
+"$CXX" "${FLAGS[@]/-O1/-O2}" -I "$CG" -o "$B/arm64_run" tests/arm64_run.cpp
 echo "built $HERE/$B/okayscript"
 
 if [[ "${1:-}" == "--test" ]]; then
-  bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe" "$HERE/$B/check_dwarf"
+  # Every target (design note 20): linux-x64 natively, linux-arm64 in the AArch64 simulator, windows-x64 with the
+  # kernel32 stand-ins plus the structure check of the real .exe. TARGETS="linux-x64" runs fewer.
+  status=0
+  for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
+    OKAYSCRIPT_TARGET="$t" bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe" "$HERE/$B/check_dwarf" \
+      "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
+  done
+  exit "$status"
 fi

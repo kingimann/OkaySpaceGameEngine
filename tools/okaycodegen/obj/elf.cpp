@@ -374,8 +374,8 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 std::uint64_t executablePayloadAddress() { return kBase + kLoadOff; }
 
 std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
-                                              const std::vector<ElfExtraSection>& extras) {
-    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff);
+                                              const std::vector<ElfExtraSection>& extras, Arch arch) {
+    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, arch);
     if (extras.empty()) return o;
     StrTab names;
     std::vector<std::uint32_t> nameAt;
@@ -401,6 +401,18 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     put(o, 60, extras.size() + 2, 2);    // e_shnum
     put(o, 62, extras.size() + 1, 2);    // e_shstrndx
     return o;
+}
+
+std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
+                                              const std::vector<std::string>& files, const ExecutableOptions& options) {
+    std::vector<ElfExtraSection> extras;
+    if (options.debugLine && !im.lines.empty()) {
+        ElfExtraSection s;
+        s.name = ".debug_line";
+        s.bytes = writeDebugLine(im.lines, files, codeEnd, executablePayloadAddress());
+        extras.push_back(std::move(s));
+    }
+    return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
 }
 
 namespace {

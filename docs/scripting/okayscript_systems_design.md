@@ -1380,6 +1380,84 @@ own reader checked it). The shared lexer was not changed, so literals are re-rea
 native parser (`FixLiterals`). Not done: floats in `switch`, `str` concatenation and `String` (stage 5), DWARF types and
 variables (stage 12), package folders and search paths beyond the three places above, `import` of a name list.
 
+## 20. Targets (2026-12-02): `okayscript build --target linux-x64 | linux-arm64 | windows-x64`
+
+Still outside CMake, CI and releases (rule 24a). `--target` is new on `build` and `check`; without it nothing changes
+(linux-x64, the same bytes as before). `run` runs linux-x64 programs only and says so for the others. A windows-x64
+program's default name ends in `.exe`.
+
+### 20.1 The design
+- **One operating system interface.** The standard library keeps talking to the operating system through
+  `std.arch.linux_x64` (`sys.Syscall3(sys.WRITE, ...)`, Linux x86-64 numbers). `okayscript/native/src/Target.{hpp,cpp}`
+  holds the one table (`OsCalls`): each call's name, its x86-64 number, its arm64 number and the compiler function that
+  does it on Windows. The checker's `std.arch.linux_x64` constants are read from it (no second list). On linux-x64 a call
+  is the `syscall` instruction with the number as written. On the other targets the number must be known while compiling
+  and be in the table, and the compiler turns it into the target's own call; anything else is error **OS2031**, which
+  names the target and the call (`system call OPEN does not exist on target linux-arm64 (arm64 has only openat)`,
+  `system call CLOSE is not done yet on target windows-x64 ...`, a number worked out at run time). The same programs,
+  user ones that make system calls included, therefore build for every target.
+- **linux-arm64:** the lowering puts the arm64 number (READ 63, WRITE 64, CLOSE 57, WRITEV 66, GETPID 172, EXIT 93,
+  EXIT_GROUP 94; the kernel's generic table) in the call; OkayCodegen's arm64 selector already emits `svc #0` with x8.
+  `arm64::elfExecutable(module, error, ExecutableOptions)` is new: it fills the trace table and writes DWARF
+  `.debug_line` as the x86-64 writer does. The frame record at x29 is `{caller's x29, return address}`, the same chain
+  the panic routine in `std.core` walks on x86-64, so stack traces need no change.
+- **windows-x64: System V inside, kernel32 at the edge.** Windows has no system calls, and OkayCodegen's Microsoft x64
+  selection refuses a call that mixes integer and float arguments (the IR has no argument positions, section 17), which
+  almost every OkayScript program has. So the program's own functions stay System V code
+  (`x64::Target::SysVOnWindows`: the same code, plus the page-by-page stack touch Windows needs for a frame of 4 KiB or
+  more), and only the calls into Windows cross conventions: `x64::peExecutable(module, error, PeOptions)` with
+  `systemVInside` adds one adapter `__okay_win_<Name>` per imported function (System V arguments in rdi, rsi, rdx, rcx,
+  r8, r9 moved to rcx, rdx, r8, r9 and the stack above 32 bytes of shadow space, stack 16-aligned at the call). This is
+  safe both ways: Windows keeps every register System V asks a callee to keep (and more). The compiler's operating
+  system layer (`okayscript/native/src/WindowsOs.cpp`, IR) does READ, WRITE, WRITEV, GETPID, EXIT and EXIT_GROUP with
+  GetStdHandle, ReadFile, WriteFile, GetLastError, GetCurrentProcessId and ExitProcess: file descriptors 0, 1, 2 are
+  the standard handles (others give -EBADF, a failed WriteFile -EIO, a read whose pipe writer is gone 0). The start code
+  sets rbp to 0, calls `main` and gives its result to ExitProcess. The trace table is filled in for Windows too, so a
+  panic on Windows prints the same trace with source lines as on Linux. The .exe imports only `kernel32.dll`, has the
+  console subsystem and an 8 MiB stack (as Linux gives; `linkPe` got a stack size). No `.debug_line` on Windows (it is an
+  ELF section; the trace does not need it).
+- **Shared code moved, not copied:** the trace table builder left `x64/linux_elf.cpp` for `obj/image.{hpp,cpp}`
+  (`kTraceGlobal`, `withTraceTable`), used by all three writers; `ExecutableOptions` moved to `obj/elf.hpp`;
+  `writeElfExecutable` with extra sections takes the machine. `okayscript/native/build.sh` now reads OkayCodegen's
+  source lists (`SOURCES`, `WIN_SOURCES`, `OKAYMS_SOURCES`) from `tools/okaycodegen/build.sh`, as `tools/okaybuild/build.sh`
+  does, so there is one list.
+
+### 20.2 Tests
+- `bash okayscript/native/build.sh --test` runs the exit test once per target (`TARGETS=` picks fewer):
+  linux-x64 natively; **linux-arm64** in OkayCodegen's AArch64 simulator (`tests/arm64_run.cpp`; the simulator got
+  separate standard output and error, writev, getpid and a stack size), with `check_exe --machine arm64` and
+  `check_dwarf`; **windows-x64** twice per program: built with `--windows-stand-ins` (OkayCodegen `x64::standInElf`:
+  the same code, adapters, operating system layer, start code and trace table, written as a Linux ELF whose kernel32
+  functions are stand-ins that check the Microsoft x64 promises: rsp 8 mod 16 on entry, the shadow space, WriteFile's
+  fifth argument on the stack; a broken promise is `ud2`) and run here, and built as the real `.exe` and checked by
+  `tests/check_pe.cpp` (PE32+, AMD64, console, entry in an executable section, 8 MiB stack, only `kernel32.dll` with
+  exactly the imports the map lists, no C runtime). Results on 2026-12-02: every target 105 run programs, 26 panic
+  programs and 85 bad programs pass (with and without `--no-opt`); new tests: `run/os_calls` (writev, a write to a
+  bad file, getpid on every target) and four OS2031 programs (`bad/target_*`, with `.flags`). Changing the adapter's
+  56-byte frame to 48 made the windows-x64 run fail (SIGILL from the stand-ins' alignment check), so the stand-ins do
+  catch a convention mistake.
+- `bash tools/okaycodegen/build.sh`: 13 suites green; `test_win64_programs` now builds `sysv_mixed.exe` (main calls
+  `f(40, 2.0)`, which the Microsoft x64 selection refuses) with `systemVInside` and runs its stand-in build here (exit 42).
+- `okaycodegen-run` (`.github/workflows/okaycodegen-run.yml`, now also on pushes to `okayscript/native/**` and
+  `okayscript/std/**`) builds the compiler, writes 15 OkayScript programs for each of windows-x64 and linux-arm64
+  (`okayscript/native/tests/target_programs.sh`: hello, float printing, exit codes 42, 3 and 7, a raw write, imports,
+  long output, deep recursion, panics with traces, also across files) and runs them on a real Windows runner and a real
+  ARM64 runner, comparing the exit code, standard output and standard error byte for byte with the exit test's files.
+  **Unverified until that workflow has run:** every windows-x64 .exe and every linux-arm64 program on real machines.
+
+### 20.3 Not done
+CLOSE and OPEN on Windows (file descriptors are not handles yet; a file system API is stage 6 `std.os`), OPEN on
+arm64 (openat), command-line arguments and the environment on Windows (`main` gets none there), `.pdata` unwind data,
+Windows ARM64 and macOS targets, the console code page (WriteFile writes the UTF-8 bytes as they are; a console set to
+another code page shows them wrongly, a pipe or file gets them exactly).
+
+### 20.4 Written from, and IP
+Linux system call numbers: the kernel's documented ABI tables (x86-64 `syscall_64.tbl`, generic `asm-generic/unistd.h`
+used by arm64). Windows: Microsoft Learn's x64 calling convention and stack usage pages, the PE Format document and the
+Win32 reference pages of GetStdHandle, ReadFile, WriteFile, GetLastError, GetCurrentProcessId and ExitProcess.
+Encodings: Intel SDM vol. 2. Our own code; no code, tables or tests were taken from another project. IP conflicts:
+none found (the kernel32 function names and the system call numbers are interface facts, needed to talk to the
+operating systems).
 ## 23. Engine migration audit (2026-12-02)
 
 The owner asked (2026-12-02) for a review of the whole engine against compiled OkayScript, to move the engine from
@@ -1443,7 +1521,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
 | 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
-| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | being built (section 20) |
+| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); real-machine runs in `okaycodegen-run`; OPEN/CLOSE on Windows and args/env on Windows not done |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | sqrt with section 21; the rest next |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
 | 5 | Methods on structs, and field starting values | 4 | all | being built (section 22) |

@@ -9,7 +9,8 @@
 namespace okaycodegen {
 
 std::vector<unsigned char> linkPe(const std::vector<std::vector<unsigned char>>& coffObjects,
-                                  const std::vector<PeImport>& imports, const std::string& entry, std::string& error) {
+                                  const std::vector<PeImport>& imports, const std::string& entry, std::string& error,
+                                  std::uint64_t stackReserve) {
     std::vector<okayms::ObjectFile> objects;
     for (const std::vector<unsigned char>& bytes : coffObjects) {
         okayms::Result<okayms::ObjectFile> obj = okayms::read_coff(bytes.data(), bytes.size());
@@ -22,6 +23,7 @@ std::vector<unsigned char> linkPe(const std::vector<std::vector<unsigned char>>&
     okayms::LinkOptions options;
     options.entry = entry;
     options.subsystem = okayms::kSubsystemConsole;
+    if (stackReserve) options.stack_reserve = stackReserve;
     for (const PeImport& i : imports) {
         okayms::ImportedSymbol s;
         s.dll = i.dll;

@@ -4,6 +4,10 @@
 # output against tools/okaycodegen/tests/win64_expect.txt and test_arm64_programs.cpp. Nothing here builds the engine.
 # By hand, and on pushes that change OkayCodegen or this file (not a PR check, not part of releases): OkayScript stage 8 and stage 13 exit tests
 # (docs/scripting/okayscript_systems_design.md, sections 17 and 18).
+# It also builds OkayScript's native compiler and writes real OkayScript programs for both targets
+# (okayscript/native/tests/target_programs.sh: hello, float printing, exit codes, imports, deep recursion, panics with
+# their stack traces); the runners check each one's exit code, standard output and standard error byte for byte
+# against the exit test's own expected files (design note section 20).
 name: okaycodegen-run
 
 on:
@@ -11,6 +15,8 @@ on:
   push:
     paths:
       - 'tools/okaycodegen/**'
+      - 'okayscript/native/**'
+      - 'okayscript/std/**'
       - '.github/workflows/okaycodegen-run.yml'
 
 permissions:
@@ -27,6 +33,11 @@ jobs:
           mkdir -p out/win64 out/arm64
           OKAYCODEGEN_EXE_DIR="$PWD/out/win64" OKAY_ARM64_OUT="$PWD/out/arm64" bash tools/okaycodegen/build.sh --test
           ls -l out/win64 out/arm64
+      - name: Build OkayScript's native compiler and write OkayScript programs for windows-x64 and linux-arm64
+        run: |
+          bash okayscript/native/build.sh
+          bash okayscript/native/tests/target_programs.sh okayscript/native/build/okayscript out/okayscript
+          ls -l out/okayscript/windows-x64 out/okayscript/linux-arm64
       - uses: actions/upload-artifact@v6
         with:
           name: okaycodegen-programs
@@ -59,6 +70,33 @@ jobs:
           Check "exit42.exe" 42 ""
           Check "sum100.exe" 0 "5050`n"
           Check "fib20.exe" 0 "6765`n"
+          Check "sysv_mixed.exe" 42 ""
+          if ($bad -ne 0) { exit 1 }
+      - name: Run the OkayScript windows-x64 programs
+        shell: pwsh
+        run: |
+          # Each line of expect.txt is "NAME exit-code"; NAME.out and NAME.err are the exact bytes expected.
+          $bad = 0
+          $dir = Resolve-Path ".\out\okayscript\windows-x64"
+          foreach ($line in Get-Content (Join-Path $dir "expect.txt")) {
+            $name, $code = $line -split ' '
+            $so = Join-Path $env:RUNNER_TEMP "$name.stdout"
+            $se = Join-Path $env:RUNNER_TEMP "$name.stderr"
+            try {
+              $p = Start-Process -FilePath (Join-Path $dir "$name.exe") -NoNewWindow -Wait -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+            } catch { Write-Host "FAIL $name could not start: $($_.Exception.Message)"; $bad++; continue }
+            $gotOut = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($so))
+            $gotErr = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($se))
+            $wantOut = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $dir "$name.out")))
+            $wantErr = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $dir "$name.err")))
+            Write-Host "$name -> exit $($p.ExitCode) (want $code)"
+            if ("$($p.ExitCode)" -ne $code -or $gotOut -ne $wantOut -or $gotErr -ne $wantErr) {
+              Write-Host "FAIL $name"
+              Write-Host "  stdout: $([System.IO.File]::ReadAllText($so))"
+              Write-Host "  stderr: $([System.IO.File]::ReadAllText($se))"
+              $bad++
+            }
+          }
           if ($bad -ne 0) { exit 1 }
 
   arm64:
@@ -85,4 +123,19 @@ jobs:
           check arm64_sum_print 0 "5050"
           check arm64_fib20 109 ""
           check arm64_checks 0 "PASS"
+          exit $bad
+      - name: Run the OkayScript linux-arm64 programs
+        run: |
+          # Each line of expect.txt is "NAME exit-code"; NAME.out and NAME.err are the exact bytes expected.
+          set +e
+          bad=0
+          cd out/okayscript/linux-arm64
+          while read -r name code; do
+            chmod +x "$name"
+            "./$name" > "$RUNNER_TEMP/$name.stdout" 2> "$RUNNER_TEMP/$name.stderr"; got=$?
+            echo "$name -> exit $got (want $code)"
+            if [ "$got" != "$code" ] || ! cmp -s "$RUNNER_TEMP/$name.stdout" "$name.out" || ! cmp -s "$RUNNER_TEMP/$name.stderr" "$name.err"; then
+              echo "FAIL $name"; head -c 2000 "$RUNNER_TEMP/$name.stdout"; head -c 2000 "$RUNNER_TEMP/$name.stderr"; bad=1
+            fi
+          done < expect.txt
           exit $bad

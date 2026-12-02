@@ -117,10 +117,435 @@ public void PrintNewline() {
     }
 }
 
+// ---- Floats and chars. print(f64) and print(f32) write the fewest digits that read back as the same number: the
+// free-format algorithm of Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), on big
+// numbers of 40 limbs of 32 bits (1280 bits: every value it forms stays below 2^1110 for f64). Plain notation when the
+// first digit's power of ten is from -5 to 15 ("0.00001", "123456.789", "1000000000000000.0": always a point), else
+// `d.ddde[-]N` ("1e16", "1.5e-7", "5e-324"). nan, inf, -inf, 0.0 and -0.0 are written as those words. Our own code.
+
+unsafe void BigSet(ptr<u32> a, u64 v) {
+    u64 i = 0
+    while (i < 40) {
+        a[i] = 0
+        i = i + 1
+    }
+    a[0] = (v & 4294967295) as u32
+    a[1] = (v >> 32) as u32
+}
+
+// a = a * m, for m below 2^32
+unsafe void BigMul(ptr<u32> a, u64 m) {
+    u64 carry = 0
+    u64 i = 0
+    while (i < 40) {
+        u64 t = (a[i] as u64) * m + carry
+        a[i] = (t & 4294967295) as u32
+        carry = t >> 32
+        i = i + 1
+    }
+}
+
+// a = a * 2^n
+unsafe void BigShl(ptr<u32> a, u64 n) {
+    u64 left = n
+    u64 chunk = 2147483648
+    while (left >= 31) {
+        BigMul(a, chunk)
+        left = left - 31
+    }
+    if (left > 0) {
+        u64 one = 1
+        BigMul(a, one << left)
+    }
+}
+
+// a = a * 10^n
+unsafe void BigMulPow10(ptr<u32> a, u64 n) {
+    u64 left = n
+    while (left >= 9) {
+        BigMul(a, 1000000000)
+        left = left - 9
+    }
+    while (left > 0) {
+        BigMul(a, 10)
+        left = left - 1
+    }
+}
+
+unsafe i64 BigCmp(ptr<u32> a, ptr<u32> b) {
+    u64 i = 40
+    while (i > 0) {
+        i = i - 1
+        if (a[i] > b[i]) {
+            return 1
+        }
+        if (a[i] < b[i]) {
+            return -1
+        }
+    }
+    return 0
+}
+
+// dst = a + b (dst may be a or b)
+unsafe void BigAdd(ptr<u32> dst, ptr<u32> a, ptr<u32> b) {
+    u64 carry = 0
+    u64 i = 0
+    while (i < 40) {
+        u64 t = (a[i] as u64) + (b[i] as u64) + carry
+        dst[i] = (t & 4294967295) as u32
+        carry = t >> 32
+        i = i + 1
+    }
+}
+
+// a = a - b, where a is not below b
+unsafe void BigSub(ptr<u32> a, ptr<u32> b) {
+    u64 borrow = 0
+    u64 i = 0
+    while (i < 40) {
+        u64 x = a[i] as u64
+        u64 y = (b[i] as u64) + borrow
+        if (x >= y) {
+            a[i] = (x - y) as u32
+            borrow = 0
+        } else {
+            a[i] = (x + 4294967296 - y) as u32
+            borrow = 1
+        }
+        i = i + 1
+    }
+}
+
+// The shortest digits of f * 2^e (f is below 2^p; hiBit is 2^(p-1); minE the smallest e) as ASCII in `digits`: how
+// many, and in `kOut` the power of ten k with value = 0.DIGITS * 10^k.
+unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr<i64> kOut) {
+    u32[40] rA
+    u32[40] sA
+    u32[40] mpA
+    u32[40] mmA
+    u32[40] tA
+    ptr<u32> r = &rA[0]
+    ptr<u32> s = &sA[0]
+    ptr<u32> mp = &mpA[0]
+    ptr<u32> mm = &mmA[0]
+    ptr<u32> t = &tA[0]
+    bool even = (f & 1) == 0
+    if (e >= 0) {
+        u64 up = e as u64
+        if (f != hiBit) {
+            BigSet(r, f)
+            BigShl(r, up + 1)
+            BigSet(s, 2)
+            BigSet(mp, 1)
+            BigShl(mp, up)
+            BigSet(mm, 1)
+            BigShl(mm, up)
+        } else {
+            BigSet(r, f)
+            BigShl(r, up + 2)
+            BigSet(s, 4)
+            BigSet(mp, 1)
+            BigShl(mp, up + 1)
+            BigSet(mm, 1)
+            BigShl(mm, up)
+        }
+    } else {
+        u64 down = (0 - e) as u64
+        if (e == minE || f != hiBit) {
+            BigSet(r, f)
+            BigMul(r, 2)
+            BigSet(s, 1)
+            BigShl(s, down + 1)
+            BigSet(mp, 1)
+            BigSet(mm, 1)
+        } else {
+            BigSet(r, f)
+            BigMul(r, 4)
+            BigSet(s, 1)
+            BigShl(s, down + 2)
+            BigSet(mp, 2)
+            BigSet(mm, 1)
+        }
+    }
+    // k: a first guess from the size of f (never above the true value, at most 1 below it), then fixed up
+    u64 bitlen = 0
+    u64 rest = f
+    while (rest != 0) {
+        bitlen = bitlen + 1
+        rest = rest >> 1
+    }
+    i64 top = (bitlen as i64) - 1 + e
+    i64 num = top * 1233
+    i64 k = 0
+    if (num >= 0) {
+        k = (num + 4095) / 4096
+    } else {
+        k = 0 - ((0 - num) / 4096)
+    }
+    if (k >= 0) {
+        BigMulPow10(s, k as u64)
+    } else {
+        u64 up10 = (0 - k) as u64
+        BigMulPow10(r, up10)
+        BigMulPow10(mp, up10)
+        BigMulPow10(mm, up10)
+    }
+    BigAdd(t, r, mp)
+    i64 c = BigCmp(t, s)
+    while (c > 0 || (even && c == 0)) {
+        BigMul(s, 10)
+        k = k + 1
+        c = BigCmp(t, s)
+    }
+    u64 n = 0
+    while (true) {
+        BigMul(r, 10)
+        BigMul(mp, 10)
+        BigMul(mm, 10)
+        u8 d = 0
+        while (BigCmp(r, s) >= 0) {
+            BigSub(r, s)
+            d = d + 1
+        }
+        i64 c1 = BigCmp(r, mm)
+        bool tc1 = c1 < 0 || (even && c1 == 0)
+        BigAdd(t, r, mp)
+        i64 c2 = BigCmp(t, s)
+        bool tc2 = c2 > 0 || (even && c2 == 0)
+        if (!tc1 && !tc2) {
+            digits[n] = 48 + d
+            n = n + 1
+            continue
+        }
+        u8 last = d
+        if (tc2) {
+            if (tc1) {
+                BigAdd(t, r, r)
+                if (BigCmp(t, s) >= 0) {
+                    last = d + 1
+                }
+            } else {
+                last = d + 1
+            }
+        }
+        digits[n] = 48 + last
+        n = n + 1
+        break
+    }
+    kOut[0] = k
+    return n
+}
+
+// The text of the number into `out` (with the sign, and a newline); returns its length.
+unsafe u64 FormatFloatText(ptr<u8> out, bool negative, ptr<u8> digits, u64 n, i64 k) {
+    u64 at = 0
+    if (negative) {
+        out[at] = 45
+        at = at + 1
+    }
+    i64 x = k - 1
+    if (x >= -5 && x <= 15) {
+        if (x >= 0) {
+            u64 whole = (x as u64) + 1
+            u64 i = 0
+            while (i < whole) {
+                if (i < n) {
+                    out[at] = digits[i]
+                } else {
+                    out[at] = 48
+                }
+                at = at + 1
+                i = i + 1
+            }
+            out[at] = 46
+            at = at + 1
+            if (n > whole) {
+                i = whole
+                while (i < n) {
+                    out[at] = digits[i]
+                    at = at + 1
+                    i = i + 1
+                }
+            } else {
+                out[at] = 48
+                at = at + 1
+            }
+        } else {
+            out[at] = 48
+            out[at + 1] = 46
+            at = at + 2
+            u64 zeros = ((0 - x) as u64) - 1
+            while (zeros > 0) {
+                out[at] = 48
+                at = at + 1
+                zeros = zeros - 1
+            }
+            u64 i = 0
+            while (i < n) {
+                out[at] = digits[i]
+                at = at + 1
+                i = i + 1
+            }
+        }
+    } else {
+        out[at] = digits[0]
+        at = at + 1
+        if (n > 1) {
+            out[at] = 46
+            at = at + 1
+            u64 i = 1
+            while (i < n) {
+                out[at] = digits[i]
+                at = at + 1
+                i = i + 1
+            }
+        }
+        out[at] = 101
+        at = at + 1
+        u64 mag = x as u64
+        if (x < 0) {
+            out[at] = 45
+            at = at + 1
+            mag = (0 - x) as u64
+        }
+        ptr<u8> end = out + (at + 4)
+        ptr<u8> start = Format(end, mag, false)
+        u64 len = (end as u64) - (start as u64) - 1  // without the newline Format puts last
+        u64 j = 0
+        while (j < len) {
+            out[at + j] = start[j]
+            j = j + 1
+        }
+        at = at + len
+    }
+    out[at] = 10
+    return at + 1
+}
+
+unsafe void PrintFloatDigits(bool negative, u64 f, i64 e, i64 minE, u64 hiBit) {
+    u8[32] digits
+    u8[64] text
+    i64[1] kBox
+    u64 n = ShortestDigits(f, e, minE, hiBit, &digits[0], &kBox[0])
+    u64 len = FormatFloatText(&text[0], negative, &digits[0], n, kBox[0])
+    WriteAll(1, &text[0], len)
+}
+
+public void PrintF64(f64 v) {
+    var x = v
+    u64 bits = 0
+    unsafe {
+        bits = (&x as ptr<u64>)[0]
+    }
+    bool negative = (bits >> 63) != 0
+    u64 ex = (bits >> 52) & 2047
+    u64 fr = bits & 4503599627370495
+    if (ex == 2047) {
+        if (fr != 0) {
+            PrintStr("nan")
+        } else if (negative) {
+            PrintStr("-inf")
+        } else {
+            PrintStr("inf")
+        }
+        return
+    }
+    if (ex == 0 && fr == 0) {
+        if (negative) {
+            PrintStr("-0.0")
+        } else {
+            PrintStr("0.0")
+        }
+        return
+    }
+    u64 f = fr
+    i64 e = -1074
+    if (ex != 0) {
+        f = fr + 4503599627370496
+        e = (ex as i64) - 1075
+    }
+    unsafe {
+        PrintFloatDigits(negative, f, e, -1074, 4503599627370496)
+    }
+}
+
+public void PrintF32(f32 v) {
+    var x = v
+    u32 bits = 0
+    unsafe {
+        bits = (&x as ptr<u32>)[0]
+    }
+    bool negative = (bits >> 31) != 0
+    u64 ex = ((bits >> 23) & 255) as u64
+    u64 fr = (bits & 8388607) as u64
+    if (ex == 255) {
+        if (fr != 0) {
+            PrintStr("nan")
+        } else if (negative) {
+            PrintStr("-inf")
+        } else {
+            PrintStr("inf")
+        }
+        return
+    }
+    if (ex == 0 && fr == 0) {
+        if (negative) {
+            PrintStr("-0.0")
+        } else {
+            PrintStr("0.0")
+        }
+        return
+    }
+    u64 f = fr
+    i64 e = -149
+    if (ex != 0) {
+        f = fr + 8388608
+        e = (ex as i64) - 150
+    }
+    unsafe {
+        PrintFloatDigits(negative, f, e, -149, 8388608)
+    }
+}
+
+// UTF-8 (RFC 3629): the bytes of a code point (a Unicode scalar value) into `out`; returns how many (1 to 4).
+unsafe u64 Utf8Encode(u32 cp, ptr<u8> out) {
+    if (cp < 128) {
+        out[0] = cp as u8
+        return 1
+    }
+    if (cp < 2048) {
+        out[0] = (192 | (cp >> 6)) as u8
+        out[1] = (128 | (cp & 63)) as u8
+        return 2
+    }
+    if (cp < 65536) {
+        out[0] = (224 | (cp >> 12)) as u8
+        out[1] = (128 | ((cp >> 6) & 63)) as u8
+        out[2] = (128 | (cp & 63)) as u8
+        return 3
+    }
+    out[0] = (240 | (cp >> 18)) as u8
+    out[1] = (128 | ((cp >> 12) & 63)) as u8
+    out[2] = (128 | ((cp >> 6) & 63)) as u8
+    out[3] = (128 | (cp & 63)) as u8
+    return 4
+}
+
+public void PrintChar(char ch) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsafe {
+        ptr<u8> p = &buf as ptr<u8>
+        u64 n = Utf8Encode(ch as u32, p)
+        p[n] = 10
+        WriteAll(1, p, n + 1)
+    }
+}
+
 // ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only
 // data, written by the compiler: [0] message pointer, [1] message length, [2] file name pointer, [3] its length,
 // [4] line, [5] column, [6] the kind. The kind's low four bits say what follows the message: 0 nothing, 1 an index
-// and a length ("index 7, length 5"), 2 a range and a length ("range 2..9, length 5"), 5 a shift count ("count 40");
+// and a length ("index 7, length 5"), 2 a range and a length ("range 2..9, length 5"), 5 a shift count ("count 40"),
+// 6 a value ("value 55296");
 // bits 16, 32 and 64 say that a, b, c are to be shown as unsigned numbers.
 unsafe void ErrStr(str s) {
     WriteAll(2, s.Data(), s.Length())
@@ -266,6 +691,10 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
             ErrStr(")")
         } else if (shape == 5) {
             ErrStr(" (count ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr(")")
+        } else if (shape == 6) {
+            ErrStr(" (value ")
             ErrNumber(a, (kind & 16) != 0)
             ErrStr(")")
         }

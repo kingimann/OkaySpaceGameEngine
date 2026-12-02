@@ -10,6 +10,8 @@
 
 #include "x64/linux_elf.hpp"
 
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <utility>
 
@@ -41,7 +43,18 @@ std::int64_t Norm(__int128 v, const Type* t) {
     return static_cast<std::int64_t>(u);
 }
 
-int Width(const Type* t) { return t->kind == Type::Kind::Int ? t->size : t->kind == Type::Kind::Bool ? 1 : 8; }
+int Width(const Type* t) {
+    return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Char ? t->size
+           : t->kind == Type::Kind::Bool                                                              ? 1
+                                                                                                      : 8;
+}
+
+// A double's bits, as the immediate of a float operation on 8 bytes.
+std::int64_t DoubleBits(double d) {
+    std::int64_t b = 0;
+    std::memcpy(&b, &d, 8);
+    return b;
+}
 bool Unsigned(const Type* t) { return !(t->kind == Type::Kind::Int && t->isSigned); }
 
 // The smallest value of a signed integer type, as its register holds it.
@@ -111,15 +124,29 @@ public:
         f_.name = F.symbol;
         f_.localSym = false;
         bool hidden = F.result->IsAggregate();
-        f_.params = static_cast<int>(F.params.size()) + (hidden ? 1 : 0);
-        next_ = f_.params;
+        // Integer-class parameters come first (vregs 0, 1, ...). The first 8 floats arrive in xmm registers, each in a
+        // vreg of its own after those; floats past the 8th travel as their bits in the integer sequence.
+        std::vector<int> preg(F.params.size(), -1);
+        std::vector<std::size_t> inXmm;
+        int ints = hidden ? 1 : 0;
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            if (F.params[i]->IsFloat() && inXmm.size() < 8) inXmm.push_back(i);
+            else preg[i] = ints++;
+        }
+        f_.params = ints;
+        next_ = ints;
+        for (std::size_t i : inXmm) {
+            preg[i] = NewReg();
+            f_.fpParams.push_back(preg[i]);
+            f_.fpParamWidths.push_back(F.params[i]->size);
+        }
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         if (hidden) hidden_ = 0;
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
-            int r = static_cast<int>(i) + (hidden ? 1 : 0);
+            int r = preg[i];
             const Type* t = F.params[i];
             if (t->IsAggregate()) {
                 varReg_[i] = r;
@@ -254,6 +281,100 @@ private:
         in.func = symbol;
         return Emit(in).dst;
     }
+    // ---- floats: a value is its IEEE 754 bits in a register; operations are the `fp` instructions of the IR
+    Operand FBin(Op op, Operand a, Operand b, int w) {
+        Inst in;
+        in.op = op;
+        in.fp = true;
+        in.extra = w;
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return R(Emit(in).dst);
+    }
+    // src: the width of the float in `a` (4 or 8), or 0 for a 64-bit integer. dst: 4 or 8 for a float of that width, or
+    // -8 for a 64-bit integer (truncated toward zero).
+    Operand FCvt(Operand a, int src, int dst) {
+        Inst in;
+        in.op = Op::Cvt;
+        in.fp = true;
+        in.dst = NewReg();
+        in.a = a;
+        in.extra = src;
+        in.b = I(dst);
+        return R(Emit(in).dst);
+    }
+    Operand FNeg(Operand a, int w) { return FBin(Op::Xor, a, I(w == 4 ? 0x80000000LL : INT64_MIN), w); }
+    Operand FCompare(Op op, Operand a, Operand b, int w) { return FBin(op, a, b, w); }
+    static const Type* EffectiveType(const Expr& e) { return e.convTo ? e.convTo : e.ty; }
+
+    // An integer (already as a 64-bit register) to a float of type `to`. A u64 above 2^63 does not fit the signed
+    // instruction: halve it (keeping the lowest bit so the rounding stays right), convert, and double the result.
+    Operand IntToFloat(Operand v, const Type* from, const Type* to) {
+        int w = to->size;
+        if (!(from->IsInt() && !from->isSigned && from->size == 8)) return FCvt(v, 0, w);
+        int res = NewReg();
+        std::string big = NewLabel(), small = NewLabel(), end = NewLabel();
+        Branch(R(Bin(Op::Clt, v, I(0))), big, small);
+        StartBlock(small);
+        MovTo(res, FCvt(v, 0, w));
+        Jump(end);
+        StartBlock(big);
+        Operand half = R(Bin(Op::Or, R(Bin(Op::Shr, v, I(1))), R(Bin(Op::And, v, I(1)))));
+        Operand f = FCvt(half, 0, w);
+        MovTo(res, FBin(Op::Add, f, f, w));
+        Jump(end);
+        StartBlock(end);
+        return R(res);
+    }
+
+    // A float to an integer type: toward zero, clamped to the type's range, nan gives 0 (design note 17).
+    Operand FloatToInt(Operand v, const Type* from, const Type* to) {
+        if (from->size == 4) v = FCvt(v, 4, 8);  // exact
+        int bits = to->size * 8;
+        bool sgn = to->isSigned;
+        double lo = sgn ? -std::ldexp(1.0, bits - 1) : 0.0;
+        double hi = sgn ? std::ldexp(1.0, bits - 1) - (bits < 64 ? 1.0 : 0.0) : std::ldexp(1.0, bits) - (bits < 64 ? 1.0 : 0.0);
+        std::int64_t loValue = sgn ? (bits == 64 ? INT64_MIN : -(std::int64_t{1} << (bits - 1))) : 0;
+        std::int64_t hiValue = sgn ? (bits == 64 ? INT64_MAX : (std::int64_t{1} << (bits - 1)) - 1)
+                                   : (bits == 64 ? -1 : (std::int64_t{1} << bits) - 1);
+        int res = NewReg();
+        std::string notNan = NewLabel(), isNan = NewLabel(), end = NewLabel(), aboveLo = NewLabel(), isLo = NewLabel(),
+                    belowHi = NewLabel(), isHi = NewLabel();
+        Branch(FBin(Op::Cne, v, v, 8), isNan, notNan);
+        StartBlock(isNan);
+        MovTo(res, I(0));
+        Jump(end);
+        StartBlock(notNan);
+        Branch(FBin(Op::Cle, v, I(DoubleBits(lo)), 8), isLo, aboveLo);
+        StartBlock(isLo);
+        MovTo(res, I(loValue));
+        Jump(end);
+        StartBlock(aboveLo);
+        Branch(FBin(Op::Cge, v, I(DoubleBits(hi)), 8), isHi, belowHi);
+        StartBlock(isHi);
+        MovTo(res, I(hiValue));
+        Jump(end);
+        StartBlock(belowHi);
+        if (!sgn && bits == 64) {
+            // From 2^63 the signed instruction cannot take it: convert v - 2^63 and set the top bit.
+            std::string low = NewLabel(), top = NewLabel();
+            Branch(FBin(Op::Cge, v, I(DoubleBits(std::ldexp(1.0, 63))), 8), top, low);
+            StartBlock(low);
+            MovTo(res, FCvt(v, 8, -8));
+            Jump(end);
+            StartBlock(top);
+            Operand rest = FBin(Op::Sub, v, I(DoubleBits(std::ldexp(1.0, 63))), 8);
+            MovTo(res, R(Bin(Op::Xor, FCvt(rest, 8, -8), I(INT64_MIN))));
+            Jump(end);
+        } else {
+            MovTo(res, FCvt(v, 8, -8));
+            Jump(end);
+        }
+        StartBlock(end);
+        return R(res);
+    }
+
     Operand Plus(Operand base, int off) { return off == 0 ? base : R(Bin(Op::Add, base, I(off))); }
     // index * size, as an operand
     Operand Scaled(Operand i, int size) {
@@ -562,6 +683,13 @@ private:
             } else if (t->IsAggregate()) {
                 Copy(R(hidden_), Value(*s.expr), t->size);
                 Ret(Operand::none(), 8, false);
+            } else if (t->IsFloat()) {
+                Inst in;
+                in.op = Op::Ret;
+                in.a = Value(*s.expr);
+                in.extra = t->size;
+                in.fp = true;
+                Emit(in);
             } else {
                 Ret(Value(*s.expr), Width(t), Unsigned(t));
             }
@@ -574,6 +702,10 @@ private:
     // a op b for integers (cut to t's width), or a pointer moved by b elements. `line`, `col`: where the operator is,
     // for the panic message.
     Operand Arith(const std::string& op, Operand a, Operand b, const Type* t, int line, int col) {
+        if (t->IsFloat()) {
+            pos_ = SrcPos{F.file, line, col};
+            return FBin(op == "+" ? Op::Add : op == "-" ? Op::Sub : op == "*" ? Op::Mul : Op::Div, a, b, t->size);
+        }
         if (t->kind == Type::Kind::Ptr) {
             Operand scaled = Scaled(b, t->elem->size);
             return R(Bin(op == "+" ? Op::Add : Op::Sub, a, scaled));
@@ -677,6 +809,7 @@ private:
     // used where a slice is wanted (the checker marks it) becomes a slice looking at the array.
     Operand Value(const Expr& e) {
         Operand v = ValueOf(e);
+        if (e.convTo && !e.isConst) v = FCvt(v, e.ty->size, e.convTo->size);  // f32 used as f64
         if (!e.toSlice) return v;
         int tmp = Local(16);
         Store(R(tmp), v, 8);
@@ -707,6 +840,7 @@ private:
             if (e.op == "-") {
                 Operand x = Value(k);
                 pos_ = SrcPos{F.file, e.line, e.col};
+                if (e.ty->IsFloat()) return FNeg(x, e.ty->size);
                 if (opt_.overflowChecks)
                     PanicIf(R(Bin(Op::Ceq, x, I(MinOf(e.ty)))), 0, "integer overflow in " + e.ty->name + " negation");
                 return Fit(Bin(Op::Sub, I(0), x), e.ty);
@@ -737,6 +871,26 @@ private:
         case ExprKind::Cast: {
             Operand v = Value(*e.kids[0]);
             const Type* to = e.ty;
+            const Type* from = e.kids[0]->ty;
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (to->IsFloat()) {
+                if (from->IsFloat()) return from->size == to->size ? v : FCvt(v, from->size, to->size);
+                return IntToFloat(v, from, to);
+            }
+            if (from->IsFloat()) {
+                Operand n = FloatToInt(v, from, to);
+                if (to->size < 8) return R(Mov(n, to->size, !to->isSigned));
+                return n;
+            }
+            if (to->IsChar() && from->IsInt() && from->size == 4 && !IsImm(v)) {
+                // u32 as char: only a Unicode scalar value (not above 0x10FFFF, not a surrogate) is a char
+                int tooBig = Bin(Op::Cgt, v, I(0x10FFFF), true);
+                int low = Bin(Op::Cge, v, I(0xD800), true);
+                int high = Bin(Op::Cle, v, I(0xDFFF), true);
+                int bad = Bin(Op::Or, R(tooBig), R(Bin(Op::And, R(low), R(high))));
+                PanicIf(R(bad), 6 | 16, "invalid character value", v);
+                return v;
+            }
             if (to->kind == Type::Kind::Int && to->size < 8) return R(Mov(v, to->size, !to->isSigned));
             return v;  // 64-bit integers and pointers: the same bits
         }
@@ -842,6 +996,7 @@ private:
         if (c != cmp.end()) {
             Operand a = Value(l);
             Operand b = Value(r);
+            if (EffectiveType(l)->IsFloat()) return FCompare(c->second, a, b, EffectiveType(l)->size);
             return R(Bin(c->second, a, b, Unsigned(l.ty)));
         }
         Operand a = Value(l);
@@ -897,10 +1052,19 @@ private:
                 Copy(R(copy), v, pt->size);
                 v = R(copy);
             }
-            in.args.push_back(v);
+            if (pt->IsFloat() && in.fpArgs.size() < 8) {  // the first 8 floats go in xmm registers
+                in.fpArgs.push_back(v);
+                in.fpWidths.push_back(pt->size);
+            } else {
+                in.args.push_back(v);
+            }
         }
         bool scalar = !g.result->IsAggregate() && g.result->kind != Type::Kind::Void;
         if (scalar) in.dst = NewReg();
+        if (scalar && g.result->IsFloat()) {
+            in.fp = true;
+            in.extra = g.result->size;
+        }
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
         if (g.result->IsAggregate()) return R(result);

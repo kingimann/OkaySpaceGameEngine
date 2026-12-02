@@ -5,6 +5,11 @@
 
 #include "Diag.hpp"
 
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <set>
 #include <utility>
 
@@ -88,6 +93,9 @@ public:
         boolT = Make(Type::Kind::Bool, "bool", 1, 1);
         strT = Make(Type::Kind::Str, "str", 16, 8);
         voidT = Make(Type::Kind::Void, "void", 0, 1);
+        f32T = Make(Type::Kind::Float, "f32", 4, 4);
+        f64T = Make(Type::Kind::Float, "f64", 8, 8);
+        charT = Make(Type::Kind::Char, "char", 4, 4);
     }
 
     void Run() {
@@ -104,7 +112,8 @@ public:
         for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
         // The prelude's print helpers and the panic function.
         ModScope& core = mods.back();
-        for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite"}) {
+        for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
+                              "PrintF32", "PrintChar"}) {
             auto it = core.funcs.find(n);
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
             printFn[n] = it->second;
@@ -137,7 +146,7 @@ private:
     }
 
     Program& P;
-    const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT;
+    const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT, *f32T, *f64T, *charT;
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
@@ -296,7 +305,8 @@ private:
         }
         static const std::map<std::string, std::string> alias = {
             {"isize", "i64"}, {"usize", "u64"}, {"int", "i32"},    {"long", "i64"},  {"short", "i16"},
-            {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"}};
+            {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"},
+            {"float", "f32"}, {"double", "f64"}};
         std::string n = r.name;
         auto a = alias.find(n);
         if (a != alias.end()) n = a->second;
@@ -310,8 +320,9 @@ private:
         if (n == "u64") return u64;
         if (n == "bool") return boolT;
         if (n == "str") return strT;
-        if (n == "f32" || n == "f64" || n == "float" || n == "double" || n == "char")
-            Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 3)");
+        if (n == "f32") return f32T;
+        if (n == "f64") return f64T;
+        if (n == "char") return charT;
         if (n == "String" || n == "string")
             Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 5)");
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
@@ -450,8 +461,8 @@ private:
     void ComputeConst(ConstInfo& c, const TypeRef* declType, Expr& init) {
         if (declType) {
             const Type* t = Resolve(*declType, *mod);
-            if (!t->IsInt() && t != boolT)
-                Fail("OS2002", declType->line, declType->col, "a constant is a whole number or a bool, not " + t->name);
+            if (!IsConstType(t))
+                Fail("OS2002", declType->line, declType->col, "a constant is a number, a bool or a char, not " + t->name);
             Require(init, Check(init, t), t);
             c.type = t;
         } else if (IsLiteralConst(init)) {
@@ -459,13 +470,22 @@ private:
             c.value = Eval(init, i64);
             c.type = i32;
             return;
+        } else if (IsFloatLiteralConst(init)) {
+            c.untyped = true;
+            c.isFloat = true;
+            c.fvalue = EvalFloat(init, f64T);
+            c.value = init.value;
+            c.type = f64T;
+            return;
         } else {
             c.type = Check(init, nullptr);
-            if (!c.type->IsInt() && c.type != boolT)
-                FailAt("OS2002", init, "a constant is a whole number or a bool, not " + c.type->name);
+            if (!IsConstType(c.type))
+                FailAt("OS2002", init, "a constant is a number, a bool or a char, not " + c.type->name);
         }
         if (!init.isConst) FailAt("OS2020", init, "`" + c.name + "` needs a value known while compiling");
         c.value = init.value;
+        c.fvalue = init.fvalue;
+        c.isFloat = c.type->IsFloat();
     }
 
     void EnsureGlobal(int idx) {
@@ -502,7 +522,7 @@ private:
 
     // A module variable's starting value as bytes: numbers, bools, strs, and structs and arrays of them.
     void Flatten(Expr& e, const Type* t, int off, std::vector<InitItem>& out) {
-        if (t->IsInt() || t == boolT) {
+        if (t->IsInt() || t == boolT || t->IsFloat() || t->IsChar()) {
             if (!e.isConst) FailAt("OS2020", e, "a module variable starts with a value known while compiling");
             out.push_back(InitItem{off, t->size, e.value, false, ""});
             return;
@@ -717,9 +737,10 @@ private:
                     const Type* rt = Check(*s.expr, nullptr);
                     if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
                 } else {
-                    if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
+                    bool floatOk = t->IsFloat() && op != "%" && op != "&" && op != "|" && op != "^";
+                    if (!t->IsInt() && !floatOk) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
                     Require(*s.expr, Check(*s.expr, t), t);
-                    if ((op == "/" || op == "%") && s.expr->isConst && s.expr->value == 0)
+                    if ((op == "/" || op == "%") && t->IsInt() && s.expr->isConst && s.expr->value == 0)
                         FailAt("OS2015", *s.expr, "division by zero");
                 }
             }
@@ -817,7 +838,8 @@ private:
         }
         case StmtKind::Switch: {
             const Type* st = Check(*s.expr, nullptr);
-            if (!st->IsInt()) FailAt("OS2012", *s.expr, "`switch` needs an integer, found " + st->name);
+            if (!st->IsInt() && !st->IsChar())
+                FailAt("OS2012", *s.expr, "`switch` needs an integer or a char, found " + st->name);
             Flow before = flow;
             std::vector<Flow> ends;
             std::map<std::string, int> seen;
@@ -922,6 +944,15 @@ private:
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
         if (from->IsInt() && to->IsInt() && from->isSigned == to->isSigned && from->size <= to->size) return;
+        if (from == f32T && to == f64T) {  // f32 widens to f64 (exactly); an integer never turns into a float without `as`
+            if (e.isConst) {
+                e.ty = f64T;
+                e.value = static_cast<__int128>(BitsOf(e.fvalue, f64T));
+            } else {
+                e.convTo = f64T;
+            }
+            return;
+        }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
             e.toSlice = true;
             return;
@@ -950,10 +981,18 @@ private:
         const ConstInfo& c = P.consts[static_cast<std::size_t>(it->second)];
         return c.untyped ? &c : nullptr;
     }
+    // `const N = 0.5`: an untyped constant that is a float
+    const ConstInfo* UntypedFloatConst(const Expr& e) {
+        const ConstInfo* c = UntypedConst(e);
+        return c && c->isFloat ? c : nullptr;
+    }
     bool IsLiteralConst(const Expr& e) {
         switch (e.kind) {
         case ExprKind::Int: return true;
-        case ExprKind::Name: return UntypedConst(e) != nullptr;
+        case ExprKind::Name: {
+            const ConstInfo* c = UntypedConst(e);
+            return c && !c->isFloat;
+        }
         case ExprKind::Unary: return e.op == "-" && IsLiteralConst(*e.kids[0]);
         case ExprKind::Binary:
             return e.op != "&&" && e.op != "||" && e.op != "==" && e.op != "!=" && e.op != "<" && e.op != "<=" &&
@@ -961,6 +1000,119 @@ private:
         case ExprKind::Field: return IsArchConstant(e);
         default: return false;
         }
+    }
+    // A float literal, an untyped float constant, or arithmetic on those and whole-number literals (`-1.0 / 0.0`): its
+    // type comes from where it is used, f64 when nothing says (design note 17).
+    bool IsFloatLiteralConst(const Expr& e) {
+        switch (e.kind) {
+        case ExprKind::Float: return true;
+        case ExprKind::Name: return UntypedFloatConst(e) != nullptr;
+        case ExprKind::Unary: return e.op == "-" && IsFloatLiteralConst(*e.kids[0]);
+        case ExprKind::Binary: {
+            if (e.op != "+" && e.op != "-" && e.op != "*" && e.op != "/") return false;
+            const Expr& l = *e.kids[0];
+            const Expr& r = *e.kids[1];
+            bool lf = IsFloatLiteralConst(l), rf = IsFloatLiteralConst(r);
+            return (lf || rf) && (lf || IsLiteralConst(l)) && (rf || IsLiteralConst(r));
+        }
+        default: return false;
+        }
+    }
+    bool IsAnyLiteral(const Expr& e) { return IsLiteralConst(e) || IsFloatLiteralConst(e); }
+    bool IsConstType(const Type* t) const { return t->IsInt() || t == boolT || t->IsFloat() || t->IsChar(); }
+
+    // ---- float constants. A float is held as its IEEE 754 bits; arithmetic on constants is done at the type's own
+    // precision (f32 results are rounded to f32 after each step), and an overflow gives inf like the hardware does.
+    static std::uint64_t BitsOf(double v, const Type* t) {
+        if (t->size == 4) {
+            float f = ToF32(v);
+            std::uint32_t b = 0;
+            std::memcpy(&b, &f, 4);
+            return b;
+        }
+        std::uint64_t b = 0;
+        std::memcpy(&b, &v, 8);
+        return b;
+    }
+    // Round a double to f32 the way the CPU does (values past the largest f32 and its half step become inf).
+    static float ToF32(double d) {
+        if (std::isnan(d)) return std::nanf("");
+        double a = std::fabs(d);
+        if (a >= 3.4028235677973366e38) return d < 0 ? -HUGE_VALF : HUGE_VALF;
+        return static_cast<float>(d);
+    }
+    static double RoundTo(double v, const Type* t) { return t->size == 4 ? static_cast<double>(ToF32(v)) : v; }
+    static double FloatOp(const std::string& op, double a, double b, const Type* t) {
+        if (t->size == 4) {
+            float x = ToF32(a), y = ToF32(b);
+            float r = op == "+" ? x + y : op == "-" ? x - y : op == "*" ? x * y : x / y;
+            return static_cast<double>(r);
+        }
+        return op == "+" ? a + b : op == "-" ? a - b : op == "*" ? a * b : a / b;
+    }
+    // `float as integer`: toward zero, clamped to the integer's range, nan gives 0 (design note 17).
+    static i128 FloatToInt(double d, const Type* t) {
+        if (std::isnan(d)) return 0;
+        int bits = t->size * 8;
+        i128 lo = t->isSigned ? -(static_cast<i128>(1) << (bits - 1)) : 0;
+        i128 hi = t->isSigned ? (static_cast<i128>(1) << (bits - 1)) - 1 : (static_cast<i128>(1) << bits) - 1;
+        if (d <= static_cast<double>(lo)) return lo;
+        if (d >= static_cast<double>(hi)) return hi;
+        return static_cast<i128>(d);
+    }
+    static double IntToFloat(i128 v, const Type* t) {
+        if (t->size == 4) return static_cast<double>(static_cast<float>(v));
+        return static_cast<double>(v);
+    }
+    static bool ValidChar(i128 v) { return v >= 0 && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF); }
+
+    void SetFloat(Expr& e, const Type* t, double v) {
+        e.ty = t;
+        e.isConst = true;
+        e.fvalue = v;
+        e.value = static_cast<i128>(BitsOf(v, t));
+    }
+    double ParseFloat(const Expr& e, const Type* t) {
+        double v;
+        if (t->size == 4) {
+            float f = std::strtof(e.text.c_str(), nullptr);
+            if (std::isinf(f)) FailAt("OS2003", e, e.text + " does not fit in f32");
+            v = f;
+        } else {
+            v = std::strtod(e.text.c_str(), nullptr);
+            if (std::isinf(v)) FailAt("OS2003", e, e.text + " does not fit in f64");
+        }
+        return v;
+    }
+    // The value of a float-literal expression as type `t`; marks every node of it as a constant of that type.
+    double EvalFloat(Expr& e, const Type* t) {
+        double v = 0;
+        if (IsLiteralConst(e)) {
+            i128 iv = Eval(e, i64);
+            v = IntToFloat(iv, t);
+            if (static_cast<i128>(v) != iv)
+                FailAt("OS2003", e, Dec(iv) + " cannot be held exactly by " + t->name);
+            SetFloat(e, t, v);
+            return v;
+        }
+        switch (e.kind) {
+        case ExprKind::Float: v = ParseFloat(e, t); break;
+        case ExprKind::Name: v = RoundTo(UntypedConst(e)->fvalue, t); break;
+        case ExprKind::Unary: v = -EvalFloat(*e.kids[0], t); break;
+        case ExprKind::Binary: {
+            double a = EvalFloat(*e.kids[0], t);
+            double b = EvalFloat(*e.kids[1], t);
+            v = FloatOp(e.op, a, b, t);
+            break;
+        }
+        default: break;
+        }
+        SetFloat(e, t, v);
+        return v;
+    }
+    const Type* FloatConstAt(Expr& e, const Type* t) {
+        EvalFloat(e, t);
+        return t;
     }
     static bool Fits(i128 v, const Type* t) {
         int bits = t->size * 8;
@@ -1018,7 +1170,11 @@ private:
 
     // ---- expressions
     const Type* Check(Expr& e, const Type* want) {
-        if (IsLiteralConst(e)) return ConstAt(e, want && want->IsInt() ? want : i32);
+        if (IsLiteralConst(e)) {
+            if (want && want->IsFloat()) return FloatConstAt(e, want);
+            return ConstAt(e, want && want->IsInt() ? want : i32);
+        }
+        if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
         const Type* t = CheckInner(e, want);
         e.ty = t;
         Fold(e);
@@ -1038,16 +1194,17 @@ private:
     // A result that does not fit its type is a mistake now, not a wrap at run time.
     void Fold(Expr& e) {
         if (e.isConst) return;
+        if (FoldFloat(e)) return;
         if (e.kind == ExprKind::Unary && (e.op == "-" || e.op == "!") && e.kids[0]->isConst) {
             i128 v = e.op == "-" ? -e.kids[0]->value : (e.kids[0]->value ? 0 : 1);
             if (e.op == "-" && !Fits(v, e.ty)) FailAt("OS2003", e, Dec(v) + " does not fit in " + e.ty->name);
             e.isConst = true;
             e.value = v;
-        } else if (e.kind == ExprKind::Cast && e.kids[0]->isConst && e.ty->IsInt()) {
+        } else if (e.kind == ExprKind::Cast && e.kids[0]->isConst && e.ty->IsInt() && !e.kids[0]->ty->IsFloat()) {
             e.isConst = true;
             e.value = Wrap(e.kids[0]->value, e.ty);
         } else if (e.kind == ExprKind::Binary && e.kids[0]->isConst && e.kids[1]->isConst &&
-                   (e.ty->IsInt() || e.ty == boolT)) {
+                   (e.ty->IsInt() || e.ty == boolT) && !e.kids[0]->ty->IsFloat() && !e.kids[0]->ty->IsChar()) {
             i128 a = e.kids[0]->value, b = e.kids[1]->value, v = 0;
             const std::string& op = e.op;
             bool over = false;
@@ -1078,7 +1235,76 @@ private:
         }
     }
 
-    const Type* Unify(const Expr& e, const Type* a, const Type* b) {
+    // Constants made of constants: floats, a cast to or from a float, chars, and comparisons of those.
+    bool FoldFloat(Expr& e) {
+        if (e.kind == ExprKind::Unary && e.op == "-" && e.ty && e.ty->IsFloat() && e.kids[0]->isConst) {
+            SetFloat(e, e.ty, -e.kids[0]->fvalue);
+            return true;
+        }
+        if (e.kind == ExprKind::Cast && e.kids[0]->isConst) {
+            const Type* from = e.kids[0]->ty;
+            const Type* to = e.ty;
+            if (to->IsFloat()) {
+                double v = from->IsFloat() ? RoundTo(e.kids[0]->fvalue, to) : IntToFloat(e.kids[0]->value, to);
+                SetFloat(e, to, v);
+                return true;
+            }
+            if (to->IsInt() && from->IsFloat()) {
+                e.isConst = true;
+                e.value = FloatToInt(e.kids[0]->fvalue, to);
+                return true;
+            }
+            if (to->IsChar()) {
+                if (!ValidChar(e.kids[0]->value)) FailAt("OS2003", e, Dec(e.kids[0]->value) + " is not a valid character");
+                e.isConst = true;
+                e.value = e.kids[0]->value;
+                return true;
+            }
+            if (to->IsInt() && from->IsChar()) {
+                e.isConst = true;
+                e.value = Wrap(e.kids[0]->value, to);
+                return true;
+            }
+            return false;
+        }
+        if (e.kind == ExprKind::Binary && e.kids[0]->isConst && e.kids[1]->isConst) {
+            const Type* kt = e.kids[0]->ty;
+            if (kt->IsChar()) {  // only comparisons of two chars
+                i128 a = e.kids[0]->value, b = e.kids[1]->value;
+                const std::string& op = e.op;
+                bool r = op == "==" ? a == b : op == "!=" ? a != b : op == "<" ? a < b : op == "<=" ? a <= b : op == ">" ? a > b : a >= b;
+                e.isConst = true;
+                e.value = r;
+                return true;
+            }
+            if (!kt->IsFloat()) return false;
+            double a = e.kids[0]->fvalue, b = e.kids[1]->fvalue;
+            const std::string& op = e.op;
+            if (e.ty->IsFloat()) {
+                SetFloat(e, e.ty, FloatOp(op, a, b, e.ty));
+                return true;
+            }
+            bool r = op == "==" ? a == b : op == "!=" ? a != b : op == "<" ? a < b : op == "<=" ? a <= b : op == ">" ? a > b : a >= b;
+            e.isConst = true;
+            e.value = r;
+            return true;
+        }
+        return false;
+    }
+
+    const Type* Unify(Expr& e, const Type* a, const Type* b) {
+        if (a->IsFloat() || b->IsFloat()) {
+            if (!(a->IsFloat() && b->IsFloat())) {
+                const Type* other = a->IsFloat() ? b : a;
+                if (!other->IsInt()) Fail("OS2012", e.line, e.col, "`" + e.op + "` needs numbers, found " + other->name);
+                Fail("OS2012", e.line, e.col,
+                     "`" + e.op + "` mixes " + a->name + " and " + b->name + ": convert one side with `as`");
+            }
+            if (a == b) return a;
+            Expr& narrow = a == f32T ? *e.kids[0] : *e.kids[1];
+            Require(narrow, f32T, f64T);
+            return f64T;
+        }
         if (!a->IsInt() || !b->IsInt())
             Fail("OS2012", e.line, e.col, "`" + e.op + "` needs integers, found " + (a->IsInt() ? b : a)->name);
         if (a == b) return a;
@@ -1091,6 +1317,10 @@ private:
     const Type* CheckInner(Expr& e, const Type* want) {
         switch (e.kind) {
         case ExprKind::Int: return ConstAt(e, i32);  // not reached: literals are constants
+        case ExprKind::Float: return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
+        case ExprKind::Char:
+            e.isConst = true;
+            return charT;
         case ExprKind::Bool:
             e.isConst = true;
             e.value = e.boolValue ? 1 : 0;
@@ -1102,6 +1332,7 @@ private:
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
                 e.isConst = true;
                 e.value = c.value;
+                e.fvalue = c.fvalue;
                 return c.type;
             }
             auto ci = mod->consts.find(e.text);
@@ -1110,6 +1341,7 @@ private:
                 const ConstInfo& c = P.consts[static_cast<std::size_t>(ci->second)];
                 e.isConst = true;
                 e.value = c.value;
+                e.fvalue = c.fvalue;
                 return c.type;
             }
             auto gi = mod->globals.find(e.text);
@@ -1237,7 +1469,9 @@ private:
         Expr& k = *e.kids[0];
         if (e.op == "-") {
             const Type* t = Check(k, want);
-            if (!t->IsInt() || !t->isSigned) Fail("OS2012", e.line, e.col, "`-` needs a signed integer, found " + t->name);
+            if (t->IsFloat()) return t;
+            if (!t->IsInt() || !t->isSigned)
+                Fail("OS2012", e.line, e.col, "`-` needs a signed integer or a float, found " + t->name);
             return t;
         }
         if (e.op == "!") {
@@ -1285,14 +1519,20 @@ private:
         bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
         if (cmp) {
             const Type *a = nullptr, *b = nullptr;
-            if (IsLiteralConst(l) && !IsLiteralConst(r)) {
+            if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
                 b = Check(r, nullptr);
-                a = Check(l, b->IsInt() ? b : nullptr);
+                a = Check(l, b->IsInt() || b->IsFloat() ? b : nullptr);
             } else {
                 a = Check(l, nullptr);
-                b = Check(r, a->IsInt() ? a : nullptr);
+                b = Check(r, a->IsInt() || a->IsFloat() ? a : nullptr);
             }
-            if (a->IsInt() || b->IsInt()) {
+            if (a->IsChar() || b->IsChar()) {
+                if (a != b) Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
+            } else if (a->IsFloat() || b->IsFloat()) {
+                if (!(a->IsFloat() && b->IsFloat()))
+                    Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
+                Unify(e, a, b);
+            } else if (a->IsInt() || b->IsInt()) {
                 Unify(e, a, b);
             } else if (a != b) {
                 Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
@@ -1314,9 +1554,9 @@ private:
         }
         // + - * / % & | ^
         const Type* t = nullptr;
-        if (IsLiteralConst(l)) {
+        if (IsAnyLiteral(l)) {
             const Type* b = Check(r, want);
-            if (!b->IsInt()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + b->name);
+            if (!b->IsInt() && !b->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + b->name);
             Check(l, b);
             t = b;
         } else {
@@ -1327,15 +1567,17 @@ private:
                 if (!b->IsInt()) FailAt("OS2002", r, "expected an integer, found " + b->name);
                 return a;
             }
-            if (IsLiteralConst(r)) {
-                if (!a->IsInt()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + a->name);
+            if (IsAnyLiteral(r)) {
+                if (!a->IsInt() && !a->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + a->name);
                 Check(r, a);
                 t = a;
             } else {
                 t = Unify(e, a, Check(r, want));
             }
         }
-        if ((op == "/" || op == "%") && r.isConst && r.value == 0) FailAt("OS2015", r, "division by zero");
+        if (t->IsFloat() && (op == "%" || op == "&" || op == "|" || op == "^"))
+            Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + t->name);
+        if ((op == "/" || op == "%") && t->IsInt() && r.isConst && r.value == 0) FailAt("OS2015", r, "division by zero");
         return t;
     }
 
@@ -1354,9 +1596,11 @@ private:
                 }
                 const Type* t = Check(*e.kids[1], nullptr);
                 if (t->IsInt()) e.callee = printFn[t->isSigned ? "PrintI64" : "PrintU64"];
+                else if (t->IsFloat()) e.callee = printFn[t == f32T ? "PrintF32" : "PrintF64"];
+                else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
-                else FailAt("OS2002", *e.kids[1], "`print` takes an integer, a bool or a str, found " + t->name);
+                else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a str, found " + t->name);
                 return voidT;
             }
             auto it = mod->funcs.find(name);
@@ -1421,7 +1665,12 @@ private:
         if (IsLiteralConst(k)) {
             // A literal converted with `as` takes the target type when it fits, else the widest that holds it.
             i128 v = Eval(k, i64);
-            from = to->IsInt() && Fits(v, to) ? to : Fits(v, i64) ? i64 : u64;
+            if (to->IsChar()) {
+                if (!ValidChar(v)) FailAt("OS2003", k, Dec(v) + " is not a valid character");
+                from = u32;
+            } else {
+                from = to->IsInt() && Fits(v, to) ? to : Fits(v, i64) ? i64 : u64;
+            }
             ConstAt(k, from);
         } else {
             from = Check(k, nullptr);
@@ -1429,6 +1678,13 @@ private:
         if (from == to) return to;
         bool fromInt = from->IsInt() || from == boolT;
         if (to->IsInt() && fromInt) return to;
+        if (to->IsInt() && from->IsFloat()) return to;
+        if (to->IsFloat() && (from->IsInt() || from->IsFloat())) return to;
+        if (to->IsChar() && (from == u32 || from == u8)) return to;
+        if (to == u32 && from->IsChar()) return to;
+        if ((to->IsChar() && from->IsInt()) || (from->IsChar() && to->IsInt()))
+            Fail("OS2016", e.line, e.col,
+                 "cannot convert " + from->name + " to " + to->name + " with `as`: go through u32 first");
         bool ptrInt = (to->kind == Type::Kind::Ptr && (from->IsInt() || from->kind == Type::Kind::Ptr)) ||
                       (to->IsInt() && from->kind == Type::Kind::Ptr);
         if (ptrInt) {

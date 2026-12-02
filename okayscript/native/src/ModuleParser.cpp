@@ -11,6 +11,9 @@
 #include "Diag.hpp"
 #include "okayscript/Lexer.hpp"
 
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <set>
 #include <utility>
 
@@ -692,8 +695,8 @@ private:
 
     static bool IsPrimitiveWord(const std::string& w) {
         static const std::set<std::string> words = {
-            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool",
-            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort"};
+            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool", "f32", "f64", "char",
+            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort", "float", "double"};
         return words.count(w) != 0;
     }
 
@@ -801,14 +804,22 @@ private:
         switch (at.type) {
         case Tok::Number: {
             Next();
-            if (at.suffix || at.isLong || at.text.find('.') != std::string::npos)
-                Fail("OS2011", at.line, at.column, "only whole numbers without a suffix are in the language yet (stage 3)");
-            ExprP e = NewExpr(ExprKind::Int, at.line, at.column);
+            if (at.suffix || at.isLong)
+                Fail("OS2011", at.line, at.column,
+                     "a number suffix is not in the language: the type comes from where the number is used, or write `as`");
+            bool isFloat = at.text.find_first_of(".eE") != std::string::npos;
+            ExprP e = NewExpr(isFloat ? ExprKind::Float : ExprKind::Int, at.line, at.column);
             e->text = at.text;
             return e;
         }
         case Tok::String: {
             Next();
+            if (at.isLong) {  // a character literal (see FixLiterals)
+                ExprP e = NewExpr(ExprKind::Char, at.line, at.column);
+                e->text = at.text;
+                e->value = static_cast<__int128>(at.number);
+                return e;
+            }
             ExprP e = NewExpr(ExprKind::Str, at.line, at.column);
             e->text = at.text;
             return e;
@@ -926,10 +937,163 @@ std::vector<Token> SplitRanges(std::vector<Token> in) {
     return out;
 }
 
+// ---- literals the lexer reads too simply
+// The lexer (okayscript/src/Lexer.cpp, not changed here) reads `1e5` as the number 1 and the name e5, `1.5e-7` as four
+// tokens, a character literal as a one-character string, and turns `\r`, `\0` and `\u{..}` in a string into other
+// characters. This pass joins and re-reads those from the source text, where each token says it starts (line, column).
+// A character literal becomes a String token with isLong set and the code point in `number` (the Token type has no
+// character kind); its text is the UTF-8 bytes.
+
+std::string EncodeUtf8(std::uint32_t cp) {
+    std::string o;
+    if (cp < 0x80) {
+        o += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        o += static_cast<char>(0xC0 | (cp >> 6));
+        o += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        o += static_cast<char>(0xE0 | (cp >> 12));
+        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        o += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        o += static_cast<char>(0xF0 | (cp >> 18));
+        o += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        o += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return o;
+}
+
+bool ValidScalar(std::uint32_t cp) { return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF); }
+
+// The UTF-8 sequence at s[i] (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF); advances i.
+bool DecodeUtf8At(const std::string& s, std::size_t& i, std::uint32_t& cp) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (n == 0 || i + static_cast<std::size_t>(n) > s.size()) return false;
+    std::uint32_t v = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+    for (int k = 1; k < n; ++k) {
+        unsigned char d = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
+        if ((d >> 6) != 2) return false;
+        v = (v << 6) | (d & 0x3F);
+    }
+    static const std::uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
+    if (v < least[n] || !ValidScalar(v)) return false;
+    cp = v;
+    i += static_cast<std::size_t>(n);
+    return true;
+}
+
+// The escape that starts at s[i] (a backslash): its code point, with i moved past it. Returns "" or the message.
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what) {
+    std::size_t start = i;
+    ++i;
+    if (i >= s.size()) return std::string("unterminated ") + what;
+    char c = s[i++];
+    switch (c) {
+    case 'n': cp = 10; return "";
+    case 't': cp = 9; return "";
+    case 'r': cp = 13; return "";
+    case '0': cp = 0; return "";
+    case '\\': cp = '\\'; return "";
+    case '"': cp = '"'; return "";
+    case '\'': cp = '\''; return "";
+    case 'u': break;
+    default: return std::string("unknown escape `\\") + c + "` in a " + what;
+    }
+    if (i >= s.size() || s[i] != '{') return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
+    ++i;
+    std::uint64_t v = 0;
+    int digits = 0;
+    while (i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i]))) {
+        char d = s[i++];
+        v = v * 16 + static_cast<std::uint64_t>(d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10);
+        if (++digits > 8) break;
+    }
+    if (i >= s.size() || s[i] != '}' || digits == 0) return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
+    ++i;
+    if (v > 0x10FFFF || !ValidScalar(static_cast<std::uint32_t>(v))) return "`" + s.substr(start, i - start) + "` is not a valid character";
+    cp = static_cast<std::uint32_t>(v);
+    return "";
+}
+
+std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
+    std::vector<std::size_t> lineStart(1, 0);
+    for (std::size_t i = 0; i < src.size(); ++i)
+        if (src[i] == '\n') lineStart.push_back(i + 1);
+    auto offset = [&](const Token& t) -> std::size_t {
+        if (t.line < 1 || static_cast<std::size_t>(t.line) > lineStart.size()) return src.size();
+        return lineStart[static_cast<std::size_t>(t.line) - 1] + static_cast<std::size_t>(t.column - 1);
+    };
+    auto digitsOnly = [](const std::string& x) {
+        if (x.empty()) return false;
+        for (char c : x)
+            if (c < '0' || c > '9') return false;
+        return true;
+    };
+    auto adjacent = [](const Token& a, std::size_t len, const Token& b) {
+        return a.line == b.line && b.column == a.column + static_cast<int>(len);
+    };
+    std::vector<Token> out;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        Token tk = in[i];
+        if (tk.type == Tok::Number && !tk.suffix && !tk.isLong && i + 1 < in.size() && in[i + 1].type == Tok::Ident &&
+            adjacent(tk, tk.text.size(), in[i + 1])) {
+            const std::string& id = in[i + 1].text;
+            if (id.size() > 1 && (id[0] == 'e' || id[0] == 'E') && digitsOnly(id.substr(1))) {
+                tk.text += id;  // 1e16
+                ++i;
+            } else if ((id == "e" || id == "E") && i + 3 < in.size() &&
+                       (in[i + 2].type == Tok::Minus || in[i + 2].type == Tok::Plus) &&
+                       adjacent(in[i + 1], 1, in[i + 2]) && in[i + 3].type == Tok::Number && !in[i + 3].suffix &&
+                       adjacent(in[i + 2], 1, in[i + 3]) && digitsOnly(in[i + 3].text)) {
+                tk.text += id + (in[i + 2].type == Tok::Minus ? "-" : "+") + in[i + 3].text;  // 1.5e-7
+                i += 3;
+            }
+            tk.number = std::strtod(tk.text.c_str(), nullptr);
+        }
+        if (tk.type == Tok::String) {
+            std::size_t o = offset(tk);
+            if (o < src.size() && src[o] == '\'') {
+                std::size_t j = o + 1;
+                std::uint32_t cp = 0;
+                if (j >= src.size() || src[j] == '\'') Fail("OS1001", tk.line, tk.column, "an empty character literal");
+                if (src[j] == '\\') {
+                    std::string err = ReadEscape(src, j, cp, "character literal");
+                    if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
+                } else if (!DecodeUtf8At(src, j, cp)) {
+                    Fail("OS1001", tk.line, tk.column, "this character is not valid UTF-8");
+                }
+                if (j >= src.size() || src[j] != '\'')
+                    Fail("OS1001", tk.line, tk.column, "a character literal holds exactly one character");
+                tk.text = EncodeUtf8(cp);
+                tk.number = static_cast<double>(cp);
+                tk.isLong = true;
+            } else if (o < src.size() && src[o] == '"' && !(o + 2 < src.size() && src[o + 1] == '"' && src[o + 2] == '"')) {
+                std::string bytes;
+                std::size_t j = o + 1;
+                while (j < src.size() && src[j] != '"') {
+                    if (src[j] == '\\') {
+                        std::uint32_t cp = 0;
+                        std::string err = ReadEscape(src, j, cp, "string");
+                        if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
+                        bytes += EncodeUtf8(cp);
+                    } else {
+                        bytes += src[j++];
+                    }
+                }
+                tk.text = bytes;
+            }
+        }
+        out.push_back(std::move(tk));
+    }
+    return out;
+}
+
 std::vector<Token> Lex(const std::string& source) {
     try {
         Lexer lx(source);
-        return SplitRanges(lx.Scan());
+        return FixLiterals(SplitRanges(lx.Scan()), source);
     } catch (const ScriptError& e) {
         Fail("OS1001", e.line, e.column, e.what());
     }

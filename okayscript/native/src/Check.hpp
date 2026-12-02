@@ -18,7 +18,7 @@ namespace okayscript {
 namespace native {
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -28,6 +28,8 @@ struct Type {
     std::string name;            // as messages print it: i32, ptr<u8>, Vec2
 
     bool IsInt() const { return kind == Kind::Int; }
+    bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
+    bool IsChar() const { return kind == Kind::Char; }    // a Unicode scalar value in 32 bits
     // Kept in memory and handled by address (copied as bytes): structs, arrays, and str and slices (a pointer and a
     // length, 16 bytes).
     bool IsAggregate() const {
@@ -80,7 +82,9 @@ struct ConstInfo {
     const Type* type = nullptr;
     int line = 0;
     bool untyped = false;  // `const N = 4`: like a literal, it takes the type its use needs
-    __int128 value = 0;
+    bool isFloat = false;  // a float constant (an untyped one is `const N = 0.5`); fvalue is its value
+    double fvalue = 0;
+    __int128 value = 0;     // a float's bits
     int state = 0;  // 0 not worked out, 1 in progress, 2 done
 };
 

@@ -148,6 +148,19 @@ void checkProgram(const std::string& label, const Module& m) {
     }
     check(label + ": sections .text (code, execute, read) and .idata", hasText && hasIdata);
     check(label + ": section addresses and file offsets aligned, inside the file", sane);
+    // The Windows loader's layout rules (PE Format, "Section Table"): every section has a size, the sections are in
+    // ascending address order with no gap (each starts where the one before ends, rounded up to the section
+    // alignment), and SizeOfImage is where the last one ends. An empty section broke all three programs on Windows.
+    bool contiguous = !p.sections.empty() && p.sections[0].rva == 0x1000;
+    std::uint32_t end = 0;
+    for (std::size_t i = 0; i < p.sections.size(); ++i) {
+        const Section& s = p.sections[i];
+        const std::uint32_t span = std::max(s.vsize, s.rawSize);
+        if (span == 0) contiguous = false;
+        if (i > 0 && s.rva != end) contiguous = false;
+        end = s.rva + (span + p.alignSection - 1) / p.alignSection * p.alignSection;
+    }
+    check(label + ": no empty section, sections back to back, SizeOfImage at the end", contiguous && p.sizeOfImage == end);
     const Section* in = p.sectionOf(p.entry);
     check(label + ": the entry point is inside .text", in && in->name == ".text");
     auto imps = imports(exe, p);

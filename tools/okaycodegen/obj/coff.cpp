@@ -150,9 +150,20 @@ std::vector<unsigned char> writeCoffObject(const Image& im) {
             text.relocs.push_back(r);
         }
     }
-    obj.sections.push_back(std::move(text));
-    obj.sections.push_back(std::move(rdata));
-    obj.sections.push_back(std::move(data));
+    // A section with no bytes and no symbol in it is left out, as compilers do: a linker that copies it makes an
+    // image section of size 0, and Windows refuses such an image ("not a valid Win32 application", seen on the
+    // okaycodegen-run Windows runner). Symbols' section numbers (1-based) follow the sections that stay.
+    CoffSection* all[3] = {&text, &rdata, &data};
+    std::int16_t renumber[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        bool used = !all[i]->bytes.empty() || !all[i]->relocs.empty();
+        for (const CoffSymbol& s : obj.symbols) used = used || s.section == i + 1;
+        if (!used) continue;
+        obj.sections.push_back(std::move(*all[i]));
+        renumber[i + 1] = static_cast<std::int16_t>(obj.sections.size());
+    }
+    for (CoffSymbol& s : obj.symbols)
+        if (s.section > 0 && s.section <= 3) s.section = renumber[s.section];
     return writeCoff(obj);
 }
 

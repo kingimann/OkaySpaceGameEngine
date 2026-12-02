@@ -4,7 +4,8 @@
 > own native compiler, runtime and standard library, and for making it compile itself later. The stages in section 11
 > follow it.
 >
-> **Status:** internal record. Stage 0 (inspection and design), 2026-12-02. Nothing in it is built yet. Stage 1 is next.
+> **Status:** internal record. Stage 0 (inspection and design) and stage 1 (OkayCodegen taken out of okay-cc), 2026-12-02;
+> the stage 1 report is section 14. Stage 2 is next.
 > Every fact in section A was read from the code on `claude/dreamy-newton-5vql42` (2026-12-02) and from open PR #1517.
 
 The owner's goal, in short: OkayScript becomes a full language of its own, as capable as C++ and Rust, with static
@@ -821,7 +822,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | # | Stage | What is built | Exit test |
 |---|---|---|---|
 | 0 | Inspection and design | This note | Note reviewed; feature map row; `branch_lint`, `gen_feature_map --validate` clean |
-| 1 | **OkayCodegen extracted** | `tools/okaycodegen/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src` |
+| 1 | **OkayCodegen extracted** | `tools/okaycodegen/` with `ir/`, `x64/`, `obj/`, `link/` moved out of okay-cc as in 6.3 steps 1 to 6; source positions on `Inst`; System V details behind the ABI interface; `codegen.cpp` deleted | `tools/okaycc/build.sh` passes; every okay-cc test program's object and executable SHA-256 is the same as before the move; `dup_lint` passes; no file of the back end is left in `tools/okaycc/src`  **Done 2026-12-02** (section 14): every okay-cc suite as before (cppdiff's 2 known failures, no new one); 1,112 object, executable and link SHA-256 values identical; `dup_lint` clean. |
 | 2 | **First native programs** | `module` files; types `i8`..`i64`, `u8`..`u64`, `bool`; functions, parameters, returns, recursion; locals, `var` inference; `if`/`else`, `while`, `return`; arithmetic, comparisons, `&&`/`||`; structs by value (fields, literals, pass, return, copy); `unsafe` with `ptr<T>`, `&`, `*`, `p[i]`; `std.arch.linux_x64` `Syscall1..6` and `print` for integers and `str` literals over `write`; `exit` code from `main`; x86-64 ELF static executables through OkayCodegen | 30 programs compiled and run, output and exit codes match; 15 bad programs give the expected error code, line and column; no C library and no engine in the link (the link map lists only our objects); all existing `okayscript_lang_*` and CLI tests unchanged |
 | 3 | Control, arrays, panics | `for`, `foreach` over arrays, `break`/`continue`, `switch` on integers, `const`, globals, `T[N]` and `T[]` with bounds checks, `f32`/`f64`, `char`, `str` methods, multi-file modules and `import`, debug overflow checks, panic with stack trace (DWARF `.debug_line`) | 40 more programs; 10 panic programs print the expected message and `at file:line:col` frames and exit 70 |
 | 4 | Generics, interfaces, enums | generic functions and structs (monomorphized), interfaces with static and dynamic dispatch, `extend`, enums with data, `match` with coverage check, `T?` with `??`/`?.`/`is` | 40 programs, including one generic used with 5 types; 20 bad programs (missing case, unmet constraint, wrong dispatch) with exact diagnostics |
@@ -920,3 +921,63 @@ What was run for this note, on Linux x86-64 in the worktree, no engine build:
   did not run. Stage 1's "same bytes" baseline must be taken with these two known failures listed.
 
 Not run: the CMake build, the engine, any Windows build, okay-ms, okay-build.
+
+---
+
+## 14. Stage 1 report (2026-12-02): OkayCodegen extracted
+
+**Name.** The back end is **OkayCodegen** ("Compiler Back End" in the registry, feature map 41.16 and part 41.16.6),
+home `tools/okaycodegen/`, namespace `okaycodegen`, not "OkayBackend": that name is the online services layer
+(17.19), and rule 19e allows one system per name.
+
+**What moved where** (moved with `git mv` where the file stayed whole; nothing left behind in `tools/okaycc/src`):
+
+| Was (okay-cc) | Now (OkayCodegen) |
+|---|---|
+| `src/ir.hpp`, `src/ir.cpp` (less `lowerSource`, `irText`, which stay in okay-cc's `lower.hpp`/`lower.cpp`) | `ir/ir.hpp`, `ir/ir.cpp` |
+| `src/elf.cpp`: the encoder | `x64/encode.hpp`, `x64/encode.cpp` |
+| `src/elf.cpp`: selection per IR op, prologue and epilogue | `x64/select.hpp`, `x64/select.cpp` |
+| `src/elf.cpp`: the layout of the globals | `obj/image.hpp`, `obj/image.cpp` (`Image`, `layoutData`) |
+| `src/elf.cpp`: the ELF64 object and executable writers | `obj/elf.hpp`, `obj/elf.cpp` |
+| `src/elf.cpp`: `compileToObject`/`compileToElf`'s back half and the start code | `x64/linux_elf.hpp`, `x64/linux_elf.cpp` (okay-cc keeps the front half in `src/compile.cpp`) |
+| `src/coff.*` | `obj/coff.*` |
+| `src/link.*` | `link/link.*` (`okay-ld` is still built from okay-cc's `src/ldmain.cpp`) |
+| `tests/test_coff.cpp` | `tests/test_coff.cpp` |
+| System V rules in `src/lower.cpp` (6 and 8 registers, aggregates over 16 bytes, `va_list` layout, the save area) | `ir/abi.hpp` (the `CallConv` interface), `x64/abi_sysv.*` |
+| `src/codegen.cpp`, `src/codegen.hpp` (the AT&T text generator) | deleted; `x64/listing.*` prints a listing from the encoder's own notes |
+
+**Improvements made in this stage (only those 6.2 and 6.3 put here):** a source position (`SrcPos`: file index,
+line, column) on every `Inst`, filled by okay-cc's lowering from the innermost expression or statement and printed by
+`printModule(m, true)`; calls and functions name their arguments by class (`args`, `memArgs`, `fpArgs`, `fpWidths`,
+`variadic`; `fpParams`, `varIntNamed`, `varFpNamed`) instead of the x86-64 names, and the lowering asks the target's
+`CallConv` where each one goes; `okay-cc --asm` prints the listing (Intel syntax, offset, bytes; not assembler input).
+Not done here, as planned: Windows x64 and AAPCS64 behind `CallConv` (stages 8, 13); okay-ms's encoder, COFF writer
+and OkayLink (6.3 step 7, claimed elsewhere; listed in `docs/engine/shared_code.md`).
+
+**Tests, before and after** (`tools/okaycc/build.sh` at `-O0`; test_link, test_libc and test_var run by hand
+because the script stops at cppdiff):
+
+| Suite | Before | After |
+|---|---|---|
+| lexer, preproc, parser, typecheck, ir | 69, 77, 18, 32, 7 passed | the same |
+| codegen | 88 passed (gcc assembled codegen.cpp's text) | 18 passed: it now runs our own executables and reads the listing; the 17 programs test_elf also runs and the loop over `tests/progs` (test_elf and test_diff run every one) were dropped |
+| elf, diff | 70, 53 passed | the same |
+| cppdiff | 484 passed, 2 failed (`test_chat_json`, `test_blocks_privacy`: `NativeFetch.hpp:259:66: struct has no field 'concat'`) | the same 484 and the same 2 failures, same message |
+| link, libc, var | 2, 1, 1 passed | the same |
+| coff | 1 passed (okay-cc) | 1 passed (OkayCodegen) |
+| plan check | passed | passed |
+| OkayCodegen's own (`tools/okaycodegen/build.sh`) | none | encode 40, objfile 20, abi 12, ir 4, coff 1 passed |
+
+**Same bytes:** `tools/okaycodegen/tests/same_bytes.sh` compiles every okay-cc test program (`tests/progs*`,
+`lib/*.c`, the engine files test_cppdiff uses) to an object and an executable through the command line and links the
+multi-file programs: 584 objects, 513 executables (38 by `--elf`, 475 linked with our C library) and 15 multi-file
+links, 1,112 SHA-256 values (4 programs are refused before and after: the two cppdiff failures and the two
+`progs_cpp_err` programs). The list from the okay-cc before the move and the list from the final code are byte for
+byte the same. One program, `datetime42.cpp`, prints `__DATE__` and `__TIME__`, so its bytes change every second; the
+script compiles a copy with fixed strings in their place (checked stable across runs). `okay-cc --ir` text is also the
+same for the 99 programs of `tests/progs` and `tests/progs_cpp`.
+
+**Written from:** the Intel SDM vol. 2 (encodings and the listing's mnemonics), the System V AMD64 psABI 3.2.3 and
+3.5.7, the System V ELF gABI, the Microsoft PE/COFF specification; the code itself is okay-cc's, moved. **IP:** none
+found.
+

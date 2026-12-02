@@ -33,7 +33,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Net | 28 | 123 | [code_index/engine-Net.md](code_index/engine-Net.md) |
 | engine-Optimize | 8 | 69 | [code_index/engine-Optimize.md](code_index/engine-Optimize.md) |
 | engine-Physics | 30 | 156 | [code_index/engine-Physics.md](code_index/engine-Physics.md) |
-| engine-Platform | 46 | 478 | [code_index/engine-Platform.md](code_index/engine-Platform.md) |
+| engine-Platform | 46 | 479 | [code_index/engine-Platform.md](code_index/engine-Platform.md) |
 | engine-Render | 55 | 531 | [code_index/engine-Render.md](code_index/engine-Render.md) |
 | engine-Scene | 30 | 155 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
 | engine-Script | 1 | 12 | [code_index/engine-Script.md](code_index/engine-Script.md) |
@@ -43,5 +43,5 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Texture | 8 | 75 | [code_index/engine-Texture.md](code_index/engine-Texture.md) |
 | engine-UI | 15 | 74 | [code_index/engine-UI.md](code_index/engine-UI.md) |
 | engine-VisualScript | 33 | 659 | [code_index/engine-VisualScript.md](code_index/engine-VisualScript.md) |
-| okayui | 13 | 715 | [code_index/okayui.md](code_index/okayui.md) |
+| okayui | 13 | 716 | [code_index/okayui.md](code_index/okayui.md) |
 | shared | 84 | 1135 | [code_index/shared.md](code_index/shared.md) |

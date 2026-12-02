@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 46 headers, 478 names.
+Back to the [code index](../code_index.md). 46 headers, 479 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -255,46 +255,47 @@ Back to the [code index](../code_index.md). 46 headers, 478 names.
 - `CheckNotification` function, line 120: "" when 'n' can be shown, else the reason in plain words: an id of 1..64 letters, digits, '_', '-' or '.'; the same for a
 - `WithNotificationDefaults` function, line 122: 'n' with the defaults filled in ("game" / "Game" for an empty channel and its name).
 - `CheckOpenUrl` function, line 125: "" when 'url' may be handed to the system to open, else why not: http, https and mailto only (no file:, javascript:,
-- `Services` class, line 131: ---- The seam -------------------------------------------------------------------------------------------------------------------
-- `DesktopServices` class, line 170: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
-- `SetServices` function, line 218: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
-- `ActiveServices` function, line 219
-- `Desktop` function, line 221: The built-in desktop one (what ActiveServices is when nothing was installed).
-- `Vibrate` function, line 224: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
-- `CancelVibration` function, line 225
-- `GetPermission` function, line 226
-- `RequestPermission` function, line 227
-- `ShouldShowRationale` function, line 228
-- `RationaleText` function, line 231: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
-- `SetRationaleText` function, line 232
-- `PostPermissionResult` function, line 234: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
-- `LastPermissionResult` function, line 236: The answer last posted for 'p' (NotDetermined when none came yet).
-- `AllowedOrientations` function, line 239: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
-- `SetAllowedOrientations` function, line 240
-- `LockOrientation` function, line 241
-- `CurrentOrientation` function, line 244: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
-- `CurrentSafeArea` function, line 246: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
-- `Device` function, line 250: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
-- `Tier` function, line 251
-- `Thermal` function, line 252
-- `LowPowerMode` function, line 253
-- `BatteryLevel` function, line 255: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
-- `Charging` function, line 256
-- `KeepScreenOn` function, line 258
-- `KeepScreenOnWanted` function, line 259
-- `OpenAppSettings` function, line 260
-- `ShareText` function, line 261
-- `ShowKeyboard` function, line 264: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
-- `HideKeyboard` function, line 265
-- `KeyboardWanted` function, line 266
-- `PostNotification` function, line 271: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
-- `ScheduleNotification` function, line 272
-- `CancelNotification` function, line 273
-- `PostNotificationOpened` function, line 276: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
-- `LastNotificationOpened` function, line 278: The last notification the game was opened from (id and payload; both "" when none yet).
-- `OpenUrl` function, line 280: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
-- `OnPlatformEvent` function, line 287: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
-- `ResetSession` function, line 291: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
+- `KeyboardKind` enum, line 130: ---- The on-screen keyboard (the kind a text field wants) ----
+- `Services` class, line 136: ---- The seam -------------------------------------------------------------------------------------------------------------------
+- `DesktopServices` class, line 178: The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
+- `SetServices` function, line 228: Install the platform's Services (null = back to the built-in DesktopServices). The caller keeps it alive.
+- `ActiveServices` function, line 229
+- `Desktop` function, line 231: The built-in desktop one (what ActiveServices is when nothing was installed).
+- `Vibrate` function, line 234: ---- The API the engine and scripts call (all on the main thread) --------------------------------------------------------------
+- `CancelVibration` function, line 235
+- `GetPermission` function, line 236
+- `RequestPermission` function, line 237
+- `ShouldShowRationale` function, line 238
+- `RationaleText` function, line 241: The text the game shows before asking (from the project's Mobile settings: the iOS usage description for that permission, which
+- `SetRationaleText` function, line 242
+- `PostPermissionResult` function, line 244: A permission answer from the platform: stored, and posted to the scripts as on_permission_result("camera:granted").
+- `LastPermissionResult` function, line 246: The answer last posted for 'p' (NotDetermined when none came yet).
+- `AllowedOrientations` function, line 249: The allow-list in effect (starts as the project's, kOrientSensor when none) and changing it. LockOrientation(o) = only 'o'.
+- `SetAllowedOrientations` function, line 250
+- `LockOrientation` function, line 251
+- `CurrentOrientation` function, line 254: The orientation the screen is in now (UICanvas: the simulator or the platform sets it; a desktop window wider than tall is
+- `CurrentSafeArea` function, line 256: The safe area of the screen now, in pixels (UISafeInsets times UICanvas; a desktop: the whole window).
+- `Device` function, line 260: The device facts (Hardware's snapshot) and the tier for this machine (Hardware's one quality pick: phones and tablets by
+- `Tier` function, line 261
+- `Thermal` function, line 262
+- `LowPowerMode` function, line 263
+- `BatteryLevel` function, line 265: Battery 0..1 (-1 unknown) and charging: okay::device::Status (the simulator or the platform feeds it).
+- `Charging` function, line 266
+- `KeepScreenOn` function, line 268
+- `KeepScreenOnWanted` function, line 269
+- `OpenAppSettings` function, line 270
+- `ShareText` function, line 271
+- `ShowKeyboard` function, line 274: The on-screen keyboard for a text field (the UI's input fields call these). False when the platform has none (a desktop, where
+- `HideKeyboard` function, line 277
+- `KeyboardWanted` function, line 278
+- `PostNotification` function, line 283: Show a notification now / 'delaySeconds' from now / take one away. Each checks its input first (CheckNotification, the
+- `ScheduleNotification` function, line 284
+- `CancelNotification` function, line 285
+- `PostNotificationOpened` function, line 288: The platform says the player opened the game from notification 'id': remembered, and posted to the scripts as
+- `LastNotificationOpened` function, line 290: The last notification the game was opened from (id and payload; both "" when none yet).
+- `OpenUrl` function, line 292: Open a link in the system's browser or mail app (CheckOpenUrl first). False when it is refused or nothing opened it.
+- `OnPlatformEvent` function, line 299: Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
+- `ResetSession` function, line 303: Everything back to the start (a new Play in the simulator, tests): the desktop services' logs, the allow-list, rationale texts,
 
 ## `engine/include/okay/Platform/MobilePower.hpp`
 

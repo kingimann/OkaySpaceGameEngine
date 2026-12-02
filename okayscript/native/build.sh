@@ -2,7 +2,7 @@
 # Build OkayScript's native compiler (module files to x86-64 Linux executables) and, with --test, run its exit test.
 # Outside CMake, CI and releases, like OkayCodegen and okay-cc (CLAUDE.md rule 24a; design note 6.6).
 #   okayscript/native/build.sh           build build/okayscript (VM runner + `build`/`check`/`run`) and build/check_exe
-#   okayscript/native/build.sh --test    then run tests/run_tests.sh
+#   okayscript/native/build.sh --test    then run tests/run_tests.sh and tests/run_interop.sh
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 # The `okayscript` built here is the same VM command-line runner (okayscript/cli/main.cpp, compiled unchanged with its
 # main renamed) plus the native subcommands; the CMake-built okayscript is not changed.
@@ -78,4 +78,5 @@ echo "built $HERE/$B/okayscript"
 
 if [[ "${1:-}" == "--test" ]]; then
   bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe" "$HERE/$B/check_dwarf"
+  bash tests/run_interop.sh "$HERE/$B/okayscript"  # C interop: objects linked into C++ programs (section 21)
 fi

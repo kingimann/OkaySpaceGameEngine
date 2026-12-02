@@ -32,6 +32,11 @@ struct LowerOptions {
     // (`okayscript build --release`): they wrap, as two's complement does. Bounds, division by zero, the most
     // negative value divided by -1 and shifts past the width are checked in both.
     bool overflowChecks = true;
+    // `okayscript build --emit obj` (section 21): an object for a C or C++ program. Only `export "C"` functions are
+    // global symbols (everything else is local to the object, so two OkayScript objects link side by side); there is
+    // no trace table (a panic shows only the failed check's own position); data that holds addresses is writable, so
+    // a position-independent executable needs no relocations in read-only memory.
+    bool objectFile = false;
 };
 
 okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options);

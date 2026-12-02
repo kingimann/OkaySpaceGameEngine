@@ -8,6 +8,7 @@
 // the compiler writes (SitePool).
 #include "Lower.hpp"
 
+#include "x64/abi_sysv.hpp"
 #include "x64/linux_elf.hpp"
 
 #include <cmath>
@@ -56,6 +57,108 @@ std::int64_t DoubleBits(double d) {
     return b;
 }
 bool Unsigned(const Type* t) { return !(t->kind == Type::Kind::Int && t->isSigned); }
+
+// A float's bits, as the immediate of a float operation on 4 bytes.
+std::int64_t FloatBits(float f) {
+    std::uint32_t b = 0;
+    std::memcpy(&b, &f, 4);
+    return static_cast<std::int64_t>(b);
+}
+
+// ---- C interop (section 21): the System V AMD64 calling convention (System V ABI, AMD64 supplement, 3.2.3).
+// Each value is cut into eightbytes; an eightbyte holding only floats is class SSE (an xmm register), any other is
+// INTEGER (a general register). A struct over 16 bytes is MEMORY (copied into the argument area); so is a struct whose
+// eightbytes do not all fit in the registers left (then later arguments may still take registers). Results: INTEGER
+// eightbytes in rax then rdx, SSE ones in xmm0 then xmm1; a MEMORY result is written where a hidden first argument
+// points, and that address comes back in rax.
+struct CPiece {
+    enum Kind { IntReg, FpReg, Mem } kind = IntReg;
+    int index = 0;   // the register's number in its class (0 = rdi or xmm0), or the byte offset in the argument area
+    int width = 8;   // a scalar's bytes; 8 for an eightbyte of a struct
+};
+struct CValue {
+    bool aggregate = false;
+    bool memory = false;  // an aggregate copied into the argument area (or a result through the hidden pointer)
+    int memOff = 0;
+    std::vector<CPiece> pieces;  // scalars: one; aggregates in registers: one per eightbyte
+    bool sse[2] = {false, false};  // a result's eightbyte classes
+};
+struct CPlan {
+    std::vector<CValue> params;
+    CValue result;
+    bool hiddenResult = false;
+    int ints = 0, fps = 0, memBytes = 0;
+};
+
+void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
+    if (t->kind == Type::Kind::Struct) {
+        for (const FieldInfo& f : p.structs[static_cast<std::size_t>(t->structId)].fields)
+            ClassifyLeaves(p, f.type, off + f.offset, hasInt, hasFloat);
+    } else if (t->kind == Type::Kind::Array) {
+        for (long long i = 0; i < t->count; ++i)
+            ClassifyLeaves(p, t->elem, off + static_cast<int>(i) * t->elem->size, hasInt, hasFloat);
+    } else if (off < 16) {
+        (t->IsFloat() ? hasFloat : hasInt)[off / 8] = true;
+    }
+}
+
+CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result) {
+    const okaycodegen::x64::SysvCallConv& cc = okaycodegen::x64::sysv();
+    okaycodegen::CallConv::Count c;
+    CPlan plan;
+    auto eightbytes = [&](const Type* t, int& n, bool sse[2]) {
+        bool hasInt[2] = {false, false}, hasFloat[2] = {false, false};
+        ClassifyLeaves(p, t, 0, hasInt, hasFloat);
+        n = (t->size + 7) / 8;
+        for (int k = 0; k < 2; ++k) sse[k] = hasFloat[k] && !hasInt[k];
+    };
+    if (result->IsAggregate()) {
+        plan.result.aggregate = true;
+        if (cc.aggregateInMemory(result->size)) {
+            plan.result.memory = true;
+            plan.hiddenResult = true;
+            c.ints = cc.hiddenResultRegs();
+        } else {
+            int n = 0;
+            eightbytes(result, n, plan.result.sse);
+            for (int k = 0; k < n; ++k) plan.result.pieces.push_back(CPiece{plan.result.sse[k] ? CPiece::FpReg : CPiece::IntReg, k, 8});
+        }
+    }
+    for (const Type* t : params) {
+        CValue v;
+        if (t->IsAggregate()) {
+            v.aggregate = true;
+            int n = 0;
+            bool sse[2] = {false, false};
+            bool fits = !cc.aggregateInMemory(t->size);
+            int needInt = 0, needFp = 0;
+            if (fits) {
+                eightbytes(t, n, sse);
+                for (int k = 0; k < n; ++k) (sse[k] ? needFp : needInt) += 1;
+                fits = c.ints + needInt <= okaycodegen::x64::kSysvIntArgRegs &&
+                       c.fps + needFp <= okaycodegen::x64::kSysvFpArgRegs;
+            }
+            if (!fits) {
+                okaycodegen::CallConv::Place pl = cc.placeMem(c, t->size);
+                v.memory = true;
+                v.memOff = pl.memOff;
+            } else {
+                for (int k = 0; k < n; ++k)
+                    v.pieces.push_back(sse[k] ? CPiece{CPiece::FpReg, c.fps++, 8} : CPiece{CPiece::IntReg, c.ints++, 8});
+            }
+        } else {
+            const int w = t->kind == Type::Kind::Bool ? 1 : t->size;
+            okaycodegen::CallConv::Place pl = t->IsFloat() ? cc.placeFp(c, w) : cc.placeInt(c, 1, 8);
+            if (pl.memory) v.pieces.push_back(CPiece{CPiece::Mem, pl.memOff, w});
+            else v.pieces.push_back(CPiece{t->IsFloat() ? CPiece::FpReg : CPiece::IntReg, pl.reg, w});
+        }
+        plan.params.push_back(v);
+    }
+    plan.ints = c.ints;
+    plan.fps = c.fps;
+    plan.memBytes = c.mem;
+    return plan;
+}
 
 // The smallest value of a signed integer type, as its register holds it.
 std::int64_t MinOf(const Type* t) { return Norm(-(static_cast<__int128>(1) << (t->size * 8 - 1)), t); }
@@ -122,11 +225,14 @@ public:
 
     Function Run() {
         f_.name = F.symbol;
-        f_.localSym = false;
+        f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
         bool hidden = F.result->IsAggregate();
+        std::vector<int> preg(F.params.size(), -1);
+        if (F.cAbi) {
+            CEntry(preg);
+        } else {
         // Integer-class parameters come first (vregs 0, 1, ...). The first 8 floats arrive in xmm registers, each in a
         // vreg of its own after those; floats past the 8th travel as their bits in the integer sequence.
-        std::vector<int> preg(F.params.size(), -1);
         std::vector<std::size_t> inXmm;
         int ints = hidden ? 1 : 0;
         for (std::size_t i = 0; i < F.params.size(); ++i) {
@@ -143,6 +249,7 @@ public:
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         if (hidden) hidden_ = 0;
+        }
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
@@ -170,8 +277,198 @@ public:
     }
 
 private:
+    // ---- C interop (section 21)
+    // The entry of an `export "C"` function: its parameters where the System V convention puts them, each into a
+    // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
+    // ABI leaves the upper bits of a register undefined), an aggregate's address.
+    void CEntry(std::vector<int>& preg) {
+        cplan_ = PlanCCall(P, F.params, F.result);
+        f_.params = cplan_.ints;
+        next_ = cplan_.ints;
+        std::vector<int> fpRegs(static_cast<std::size_t>(cplan_.fps), -1);
+        for (int& r : fpRegs) {
+            r = NewReg();
+            f_.fpParams.push_back(r);
+            f_.fpParamWidths.push_back(8);
+        }
+        // A float parameter is read with its own width (movss), the eightbyte of a struct with 8 (movsd).
+        for (std::size_t i = 0; i < F.params.size(); ++i)
+            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
+                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        const int argBase = okaycodegen::x64::sysv().memArgBase();
+        auto frameAddr = [&](int off) {
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(argBase + off);
+            return Emit(in).dst;
+        };
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            const CValue& v = cplan_.params[i];
+            const Type* t = F.params[i];
+            if (v.aggregate && v.memory) {
+                preg[i] = frameAddr(v.memOff);  // the caller's copy in the argument area
+            } else if (v.aggregate) {
+                int local = Local(16);
+                for (std::size_t k = 0; k < v.pieces.size(); ++k) {
+                    const CPiece& pc = v.pieces[k];
+                    int src = pc.kind == CPiece::FpReg ? fpRegs[static_cast<std::size_t>(pc.index)] : pc.index;
+                    Store(Plus(R(local), static_cast<int>(8 * k)), R(src), 8);
+                }
+                preg[i] = local;
+            } else {
+                const CPiece& pc = v.pieces[0];
+                if (pc.kind == CPiece::Mem) preg[i] = Load(R(frameAddr(pc.index)), Width(t), Unsigned(t));
+                else if (pc.kind == CPiece::FpReg) preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
+                else if (Width(t) < 8) preg[i] = Mov(R(pc.index), Width(t), Unsigned(t));
+                else preg[i] = pc.index;
+            }
+        }
+        if (cplan_.hiddenResult) hidden_ = 0;            // rdi: where the caller wants the struct
+        else if (F.result->IsAggregate()) hidden_ = Local(16);  // built here, returned in registers
+    }
+    // Return the aggregate result that is at hidden_ (after a `return` copied it there).
+    void RetAggregate() {
+        if (!F.cAbi) {
+            Ret(Operand::none(), 8, false);
+            return;
+        }
+        if (cplan_.hiddenResult) {
+            Ret(R(hidden_), 8, false);  // the ABI returns the address in rax
+            return;
+        }
+        Inst in;
+        in.op = Op::Ret;
+        in.extra = 8;
+        const auto& pcs = cplan_.result.pieces;
+        in.a = R(Load(R(hidden_), 8, true));
+        in.fp = pcs[0].kind == CPiece::FpReg;
+        if (pcs.size() > 1) {
+            in.b = R(Load(Plus(R(hidden_), 8), 8, true));
+            in.fpB = pcs[1].kind == CPiece::FpReg;
+        }
+        Emit(in);
+    }
+    // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
+    Operand CallC(const Expr& e, const FuncInfo& g) {
+        CPlan plan = PlanCCall(P, g.params, g.result);
+        Inst in;
+        in.op = Op::Call;
+        in.func = g.symbol;
+        int result = -1;
+        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
+        std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
+        std::vector<Operand> fps(static_cast<std::size_t>(plan.fps), I(0));
+        std::vector<int> fpW(static_cast<std::size_t>(plan.fps), 8);
+        int words = (plan.memBytes + 7) / 8;
+        if (words % 2) ++words;  // the argument area keeps the stack 16-byte aligned at the call (3.2.2)
+        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        if (plan.hiddenResult) ints[0] = R(result);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            const CValue& v = plan.params[i - 1];
+            const Type* t = g.params[i - 1];
+            Operand val = Value(*e.kids[i]);
+            if (v.aggregate) {
+                // Its eightbytes, read from a copy padded to whole eightbytes.
+                int n = (t->size + 7) / 8;
+                Operand src = val;
+                if (t->size % 8) {
+                    int pad = Local(n * 8);
+                    Copy(R(pad), val, t->size);
+                    src = R(pad);
+                }
+                for (int k = 0; k < n; ++k) {
+                    Operand word = R(Load(Plus(src, 8 * k), 8, true));
+                    if (v.memory) {
+                        mem[static_cast<std::size_t>(v.memOff / 8 + k)] = word;
+                    } else if (v.pieces[static_cast<std::size_t>(k)].kind == CPiece::FpReg) {
+                        fps[static_cast<std::size_t>(v.pieces[static_cast<std::size_t>(k)].index)] = word;
+                    } else {
+                        ints[static_cast<std::size_t>(v.pieces[static_cast<std::size_t>(k)].index)] = word;
+                    }
+                }
+                continue;
+            }
+            const CPiece& pc = v.pieces[0];
+            if (pc.kind == CPiece::Mem) mem[static_cast<std::size_t>(pc.index / 8)] = val;
+            else if (pc.kind == CPiece::FpReg) {
+                fps[static_cast<std::size_t>(pc.index)] = val;
+                fpW[static_cast<std::size_t>(pc.index)] = t->size;
+            } else ints[static_cast<std::size_t>(pc.index)] = val;
+        }
+        in.args = ints;
+        in.fpArgs = fps;
+        in.fpWidths = fpW;
+        if (words) in.memArgs = mem;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const Type* rt = g.result;
+        if (rt->kind == Type::Kind::Void) {
+            Emit(in);
+            return I(0);
+        }
+        if (rt->IsAggregate()) {
+            if (!plan.hiddenResult) {
+                const auto& pcs = plan.result.pieces;
+                in.dst = NewReg();
+                in.fp = pcs[0].kind == CPiece::FpReg;
+                in.extra = 8;
+                if (pcs.size() > 1) {
+                    in.b = R(NewReg());
+                    in.fpB = pcs[1].kind == CPiece::FpReg;
+                }
+                Inst done = Emit(in);
+                Store(R(result), R(done.dst), 8);
+                if (pcs.size() > 1) Store(Plus(R(result), 8), done.b, 8);
+            } else {
+                Emit(in);
+            }
+            return R(result);
+        }
+        in.dst = NewReg();
+        if (rt->IsFloat()) {
+            in.fp = true;
+            in.extra = rt->size;
+            return R(Emit(in).dst);
+        }
+        int got = Emit(in).dst;
+        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // C leaves the upper bits undefined
+        return R(got);
+    }
+    // math.Floor: the largest whole number not above v, as IEEE 754's roundToIntegralTowardNegative. A value whose
+    // magnitude is 2^23 (f32) or 2^52 (f64) or more is already whole, and NaN stays NaN: both are returned as they
+    // are; so is zero (keeping -0.0). Otherwise truncate toward zero through a 64-bit integer (exact in that range)
+    // and step down by one when that went up (a negative value with a fraction).
+    Operand Floor(Operand v, int w) {
+        int res = NewReg();
+        std::string small = NewLabel(), same = NewLabel(), end = NewLabel(), down = NewLabel(), keep = NewLabel(),
+                    nonzero = NewLabel();
+        Operand mag = R(Bin(Op::And, v, I(w == 4 ? 0x7fffffffLL : INT64_MAX)));
+        Operand limit = I(w == 4 ? FloatBits(8388608.0f) : DoubleBits(4503599627370496.0));
+        Branch(FCompare(Op::Clt, mag, limit, w), nonzero, same);  // NaN compares false: `same`
+        StartBlock(nonzero);
+        Branch(FCompare(Op::Ceq, v, I(0), w), same, small);  // +0 and -0 equal 0
+        StartBlock(small);
+        Operand wide = w == 4 ? FCvt(v, 4, 8) : v;
+        Operand whole = FCvt(FCvt(wide, 8, -8), 0, w);
+        Branch(FCompare(Op::Cgt, whole, v, w), down, keep);
+        StartBlock(down);
+        MovTo(res, FBin(Op::Sub, whole, I(w == 4 ? FloatBits(1.0f) : DoubleBits(1.0)), w));
+        Jump(end);
+        StartBlock(keep);
+        MovTo(res, whole);
+        Jump(end);
+        StartBlock(same);
+        MovTo(res, v);
+        Jump(end);
+        StartBlock(end);
+        return R(res);
+    }
+
     const Program& P;
     const FuncInfo& F;
+    CPlan cplan_;  // a cAbi function's own parameters and result
     StrPool& strs_;
     SitePool& sites_;
     const LowerOptions& opt_;
@@ -717,7 +1014,7 @@ private:
                 Ret(F.symbol == "main" ? I(0) : Operand::none(), 8, false);
             } else if (t->IsAggregate()) {
                 Copy(R(hidden_), Value(*s.expr), t->size);
-                Ret(Operand::none(), 8, false);
+                RetAggregate();
             } else if (t->IsFloat()) {
                 Inst in;
                 in.op = Op::Ret;
@@ -1074,7 +1371,7 @@ private:
     }
 
     Operand Call(const Expr& e) {
-        if (e.builtin >= kSyscall0) {
+        if (e.builtin >= kSyscall0 && e.builtin <= kSyscall0 + 6) {
             Inst in;
             in.op = Op::Call;
             in.func = "syscall";
@@ -1091,7 +1388,30 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
         }
-        if (e.builtin == kTraceTable) return R(SymAddr(okaycodegen::x64::kTraceGlobal));
+        if (e.builtin == kTraceTable) {
+            if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
+            return R(SymAddr(okaycodegen::x64::kTraceGlobal));
+        }
+        if (e.builtin == kMathSqrt || e.builtin == kMathFloor) {
+            Operand v = Value(*e.kids[1]);
+            const int w = e.kids[1]->ty->size;
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (e.builtin == kMathFloor) return Floor(v, w);
+            Inst in;
+            in.op = Op::Sqrt;
+            in.fp = true;
+            in.extra = w;
+            in.dst = NewReg();
+            in.a = v;
+            return R(Emit(in).dst);
+        }
+        if (e.builtin == kWrapAdd || e.builtin == kWrapSub || e.builtin == kWrapMul) {
+            Operand a = Value(*e.kids[1]);
+            Operand b = Value(*e.kids[2]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            Op op = e.builtin == kWrapAdd ? Op::Add : e.builtin == kWrapSub ? Op::Sub : Op::Mul;
+            return Fit(Bin(op, a, b), e.kids[1]->ty);  // two's complement wrapping, never a panic
+        }
         if (e.builtin == kStrFind || e.builtin == kStrStarts || e.builtin == kStrEnds) {
             Operand s = Value(*e.kids[0]->kids[0]);
             Operand needle = Value(*e.kids[1]);
@@ -1110,6 +1430,7 @@ private:
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));
         }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (g.cAbi) return CallC(e, g);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
@@ -1158,6 +1479,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     StrPool strs;
     SitePool sites;
     for (const FuncInfo& fi : p.funcs) {
+        if (fi.isExtern) continue;  // a C function: the linker brings it
         FnLower fl(p, fi, strs, sites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
@@ -1167,7 +1489,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (const auto& s : sites.order) {
         Global g;
         g.name = s.symbol;
-        g.rodata = true;
+        g.rodata = !options.objectFile;  // it holds two addresses (see LowerOptions::objectFile)
         g.localSym = true;
         g.size = 56;
         g.bytes.assign(56, 0);
@@ -1203,7 +1525,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         m.globals.push_back(std::move(g));
         map.push_back(MapEntry{"data", gi.symbol, gi.module});
     }
-    {
+    if (!options.objectFile) {
         // The function and line table (core.okay, PanicSite): OkayCodegen fills it in when it lays the executable out.
         Global g;
         g.name = okaycodegen::x64::kTraceGlobal;

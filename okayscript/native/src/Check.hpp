@@ -74,6 +74,10 @@ struct FuncInfo {
     std::vector<const Type*> params;
     std::vector<VarInfo> vars;  // parameters first, in order
     bool isUnsafe = false;
+    // C interop (section 21): cAbi functions use the System V C calling convention and layout (export "C" and extern
+    // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
+    bool cAbi = false;
+    bool isExtern = false;
 };
 
 // A module-level `const` (its value is known while compiling) or variable.
@@ -116,7 +120,10 @@ enum Builtin {
     kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
     kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): std.core helpers
     kStrEq = 8,                                  // a == b and a != b on strs (std.core's StrEq)
-    kSyscall0 = 10
+    kSyscall0 = 10,
+    // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
+    // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
+    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34
 };  // kSyscall0 + n: SyscallN  // kSyscall0 + n: SyscallN
 
 struct Program {
@@ -129,12 +136,15 @@ struct Program {
     int mainFunc = -1;
     int panicFn = -1;  // std.core's PanicSite, which every failed run-time check calls
     std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
+    // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
+    bool objectMode = false;
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
-std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files);
+// objectMode: the files become an object file for a C or C++ program (`--emit obj`), not an executable.
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, bool objectMode = false);
 
 }  // namespace native
 }  // namespace okayscript

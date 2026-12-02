@@ -551,10 +551,13 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         }
         if (in.fp && in.dst >= 0) storeXmm(im, 0, in.dst, in.extra);
         else if (in.dst >= 0) movSlotRax(im, in.dst);
-        if (in.b.kind == Operand::Kind::Reg) {
+        if (in.b.kind == Operand::Kind::Reg && in.fpB) {
+            storeXmm(im, in.fp ? 1 : 0, in.b.reg, 8);  // the second eightbyte, SSE class (ir.hpp, fpB)
+        } else if (in.b.kind == Operand::Kind::Reg) {
+            const int from = in.fp ? Rax : Rdx;  // the first integer eightbyte when a came in xmm0
             int h = homeOf(in.b.reg);
-            if (h >= 0) movReg(im, kPhys[h], Rdx);
-            else movDisp(im, slotDisp(in.b.reg), Rdx, true);
+            if (h >= 0) movReg(im, kPhys[h], from);
+            else movDisp(im, slotDisp(in.b.reg), from, true);
         }
         for (int v : reload) movDisp(im, slotDisp(v), kPhys[homeOf(v)], false);
         break;
@@ -562,10 +565,14 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Ret:
         if (in.fp) {
             loadXmm(im, in.a, 0, in.extra);
+            if (in.b.kind != Operand::Kind::None && in.fpB) loadXmm(im, in.b, 1, 8);
+            else if (in.b.kind != Operand::Kind::None) loadRax(im, in.b);  // after the xmm loads: they may use rax
             jmpRel(im, f.name + "_epilogue");
             break;
         }
-        if (in.b.kind != Operand::Kind::None) {
+        if (in.b.kind != Operand::Kind::None && in.fpB) {
+            loadXmm(im, in.b, 0, 8);  // before rax is set: an immediate goes through rax
+        } else if (in.b.kind != Operand::Kind::None) {
             if (in.b.kind == Operand::Kind::Imm) movImm(im, Rdx, in.b.imm);
             else if (homeOf(in.b.reg) >= 0) movReg(im, Rdx, kPhys[homeOf(in.b.reg)]);
             else movDisp(im, slotDisp(in.b.reg), Rdx, false);

@@ -1,0 +1,8 @@
+module export_struct_with_str
+
+struct Named { i32 id; str name }
+
+export "C" i32 id_of(ptr<Named> n) { unsafe { return n[0].id } }
+export "C" i32 id_by_value(Named n) { return n.id }
+
+void main() {}

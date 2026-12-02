@@ -820,7 +820,20 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
             ErrStr(")")
         }
         ErrStr("\n")
-        ErrTrace(site, sys.FramePointer(), sys.TraceTable() as ptr<u32>)
+        ptr<u32> table = sys.TraceTable() as ptr<u32>
+        if ((table as u64) == 0) {
+            // An object linked into a C or C++ program (`--emit obj`, section 21) has no trace table: only the
+            // failed check's own position is shown. The process then ends as it does in an executable.
+            ErrStr("  at ")
+            WriteAll(2, site[2] as ptr<u8>, site[3])
+            ErrStr(":")
+            ErrNumber(site[4] as i64, true)
+            ErrStr(":")
+            ErrNumber(site[5] as i64, true)
+            ErrStr("\n")
+        } else {
+            ErrTrace(site, sys.FramePointer(), table)
+        }
         sys.Syscall1(sys.EXIT_GROUP, 70)
     }
 }

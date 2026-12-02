@@ -29,7 +29,6 @@ const char* LaterStage(const std::string& word) {
     if (word == "match" || word == "enum" || word == "interface" || word == "extend") return "stage 4";
     if (word == "try" || word == "throw" || word == "catch") return "stage 6";
     if (word == "class") return "stage 7";
-    if (word == "extern" || word == "export") return "stage 9";
     if (word == "spawn" || word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
@@ -184,9 +183,37 @@ private:
     }
 
     // ---- items
-    void Item(ModuleFile& m) {
+    // `export "C"` / `extern "C"` (design note 6.7, section 21): `c` is 1 for export, 2 for extern, 0 for neither.
+    // `extern "C" { decl... }` declares several C functions; each is a function head with no body.
+    int CLinkage() {
+        if (!IsWord("extern") && !IsWord("export")) return 0;
+        const int c = IsWord("export") ? 1 : 2;
+        const std::string word = Next().text;
+        if (!Is(Tok::String)) Expected("\"C\" after `" + word + "`");
+        if (Peek().text != "C")
+            Fail("OS2040", Peek().line, Peek().column,
+                 "`" + word + " \"" + Peek().text + "\"` is not supported: only \"C\" (the platform's C calling convention)");
+        Next();
+        return c;
+    }
+
+    void Item(ModuleFile& m, int c = -1) {
         bool isPublic = false;
         bool isUnsafe = false;
+        if (c < 0) {
+            c = CLinkage();
+            if (c == 2 && Is(Tok::LBrace)) {
+                Next();
+                while (!Is(Tok::RBrace)) {
+                    if (Is(Tok::End)) Expected("'}'");
+                    Item(m, 2);
+                }
+                Next();
+                return;
+            }
+        }
+        if (c != 0 && (IsWord("struct") || IsWord("const") || Is(Tok::Var)))
+            Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
         CheckLaterStage(Peek());
         if (IsWord("public")) {
             Next();
@@ -221,6 +248,8 @@ private:
         FuncDecl f;
         f.isPublic = isPublic;
         f.isUnsafe = isUnsafe;
+        f.cExport = c == 1;
+        f.cExtern = c == 2;
         std::unique_ptr<TypeRef> declType;
         bool isVar = false;
         if (IsWord("void")) {
@@ -237,6 +266,7 @@ private:
         f.name = ExpectPlainIdent("a function name");
         if (!Is(Tok::LParen)) {
             // A module-level variable: `i32 count = 0`, `var total = 5`, or `i32[8] cells` (zero until set).
+            if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
             if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
             if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
             GlobalDecl g;
@@ -274,6 +304,14 @@ private:
         }
         Expect(Tok::RParen);
         if (IsWord("throws")) Fail("OS2011", Peek().line, Peek().column, "`throws` is not in the language yet (stage 6)");
+        if (f.cExtern) {
+            // A C function defined elsewhere: calling it is unsafe (design note 6.7), it has no body.
+            if (Is(Tok::LBrace)) Fail("OS2040", Peek().line, Peek().column, "an `extern \"C\"` function has no body here");
+            f.isUnsafe = true;
+            EndOfStatement();
+            m.funcs.push_back(std::move(f));
+            return;
+        }
         if (!Is(Tok::LBrace)) Expected("'{'");
         f.body = Block();
         m.funcs.push_back(std::move(f));
@@ -1044,7 +1082,29 @@ std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
         if (tk.type == Tok::Number && !tk.suffix && !tk.isLong && i + 1 < in.size() && in[i + 1].type == Tok::Ident &&
             adjacent(tk, tk.text.size(), in[i + 1])) {
             const std::string& id = in[i + 1].text;
-            if (id.size() > 1 && (id[0] == 'e' || id[0] == 'E') && digitsOnly(id.substr(1))) {
+            if (tk.text == "0" && id.size() > 1 && (id[0] == 'x' || id[0] == 'X' || id[0] == 'b' || id[0] == 'B')) {
+                // 0x9E3779B1, 0b1010 (section 21): the shared lexer reads `0` and a name; the literal's value becomes its
+                // decimal text, which is what the checker reads.
+                const unsigned base = (id[0] == 'x' || id[0] == 'X') ? 16 : 2;
+                unsigned __int128 v = 0;
+                for (std::size_t k = 1; k < id.size(); ++k) {
+                    const char c = id[k];
+                    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+                    if (d >= static_cast<int>(base))
+                        Fail("OS1001", tk.line, tk.column, "`0" + id + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
+                                                               std::to_string(base) + " digit");
+                    v = v * base + static_cast<unsigned>(d);
+                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in u64");
+                }
+                std::string dec;
+                std::uint64_t u = static_cast<std::uint64_t>(v);
+                do {
+                    dec.insert(dec.begin(), static_cast<char>('0' + u % 10));
+                    u /= 10;
+                } while (u);
+                tk.text = dec;
+                ++i;
+            } else if (id.size() > 1 && (id[0] == 'e' || id[0] == 'E') && digitsOnly(id.substr(1))) {
                 tk.text += id;  // 1e16
                 ++i;
             } else if ((id == "e" || id == "E") && i + 3 < in.size() &&

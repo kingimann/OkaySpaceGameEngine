@@ -269,6 +269,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     auto nSym = sh.add(".symtab");
     auto nStr = sh.add(".strtab");
     auto nSh = sh.add(".shstrtab");
+    const int nsec = im.noteGnuStack ? 11 : 10;
+    auto nStack = im.noteGnuStack ? sh.add(".note.GNU-stack") : 0;
     auto align8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
     std::size_t off = 64;
     auto place = [&](std::size_t n) {
@@ -288,7 +290,7 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     std::size_t oSh = place(sh.bytes.size());
     off = align8(off);
     std::size_t oShdr = off;
-    std::vector<unsigned char> out(oShdr + 10 * 64, 0);
+    std::vector<unsigned char> out(oShdr + static_cast<std::size_t>(nsec) * 64, 0);
     out[0] = 0x7f;
     out[1] = 'E';
     out[2] = 'L';
@@ -305,7 +307,7 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     poke(40, oShdr, 8);
     poke(52, 64, 2);
     poke(58, 64, 2);
-    poke(60, 10, 2);
+    poke(60, static_cast<std::uint64_t>(nsec), 2);
     poke(62, 9, 2);
     auto copyAt = [&](std::size_t at, const std::vector<unsigned char>& b) {
         for (std::size_t i = 0; i < b.size(); ++i) out[at + i] = b[i];
@@ -333,6 +335,7 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     shdr(headers, nSym, 2, 0, oSym, syms.size(), 8, firstGlobal, 8, 24);
     shdr(headers, nStr, 3, 0, oStr, strs.bytes.size(), 0, 0, 1, 0);
     shdr(headers, nSh, 3, 0, oSh, sh.bytes.size(), 0, 0, 1, 0);
+    if (im.noteGnuStack) shdr(headers, nStack, 1, 0, oSh, 0, 0, 0, 1, 0);  // SHT_PROGBITS, no flags (not SHF_EXECINSTR)
     for (std::size_t i = 0; i < headers.size(); ++i) out[oShdr + i] = headers[i];
     return out;
 }

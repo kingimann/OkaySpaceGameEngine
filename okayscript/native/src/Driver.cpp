@@ -43,12 +43,14 @@ struct Options {
     bool printIr = false;
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
+    bool emitObj = false;  // --emit obj: an ELF relocatable object for a C or C++ program (section 21)
     std::vector<std::string> runArgs;
 };
 
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--map <file>] [--ir] [--no-opt] [--release]\n"
+                 "                        [--emit exe|obj]\n"
                  "       okayscript check <file.okay>\n"
                  "       okayscript run <file.okay> [args...]\n";
     return 64;
@@ -214,7 +216,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     }
     std::unique_ptr<Program> p;
     try {
-        p = CheckProgram(std::move(trees));
+        p = CheckProgram(std::move(trees), o.emitObj);
     } catch (const CompileError& e) {
         std::size_t at = e.file >= 0 ? static_cast<std::size_t>(e.file) : 0;
         Report(files[at].path, files[at].source, e);
@@ -223,13 +225,20 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     if (o.command == "check") return 0;
     LowerOptions lower;
     lower.overflowChecks = !o.release;
+    lower.objectFile = o.emitObj;
     okaycodegen::Module m = LowerProgram(*p, map, lower);
     if (o.optimize) okaycodegen::optimizeModule(m);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     std::string error;
-    okaycodegen::x64::ExecutableOptions xo;
-    xo.debugLine = true;
-    exe = okaycodegen::x64::elfExecutable(m, error, xo);
+    if (o.emitObj) {
+        okaycodegen::x64::ObjectOptions oo;
+        oo.noteGnuStack = true;
+        exe = okaycodegen::x64::elfObject(m, error, oo);
+    } else {
+        okaycodegen::x64::ExecutableOptions xo;
+        xo.debugLine = true;
+        exe = okaycodegen::x64::elfExecutable(m, error, xo);
+    }
     if (exe.empty()) {
         std::cerr << "okayscript: OkayCodegen could not write the executable: " << error << "\n";
         return 70;
@@ -273,6 +282,10 @@ int NativeMain(int argc, char** argv) {
             o.optimize = false;
         } else if (a == "--release" && o.command != "check") {
             o.release = true;
+        } else if (a == "--emit" && o.command == "build") {
+            if (i + 1 >= argc || (std::strcmp(argv[i + 1], "obj") != 0 && std::strcmp(argv[i + 1], "exe") != 0))
+                return Usage("--emit takes exe or obj");
+            o.emitObj = std::strcmp(argv[++i], "obj") == 0;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else if (o.input.empty()) {
@@ -289,7 +302,7 @@ int NativeMain(int argc, char** argv) {
     int rc = Compile(o, exe, moduleName, moduleNames, map);
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
-        if (o.output.empty()) o.output = DefaultOutput(o.input);
+        if (o.output.empty()) o.output = DefaultOutput(o.input) + (o.emitObj ? ".o" : "");
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
@@ -299,7 +312,7 @@ int NativeMain(int argc, char** argv) {
             mf << "program " << moduleName << "\n";
             for (std::size_t i = 2; i < moduleNames.size(); ++i) mf << "module " << moduleNames[i] << "\n";
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
-            mf << "start _start okaycodegen\n";
+            if (!o.emitObj) mf << "start _start okaycodegen\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;

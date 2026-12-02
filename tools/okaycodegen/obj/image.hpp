@@ -73,6 +73,10 @@ struct Image {
         int col = 0;
     };
     std::vector<LineRow> lines;
+    // writeElfObject adds an empty ".note.GNU-stack" section: the GNU linkers then mark the program's stack as not
+    // executable (without it they assume the object needs an executable stack). Off by default, so okay-cc's objects
+    // keep their bytes; OkayScript's `--emit obj` turns it on.
+    bool noteGnuStack = false;
 };
 
 // Bytes, little-endian.

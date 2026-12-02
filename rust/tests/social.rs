@@ -552,12 +552,7 @@ fn phone_pictures() {
             common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
         };
         let shot = dir.join(format!("{}.png", name));
-        let mut args = common::phone_shot_args(&fx.data, &fx.config, &shot, 14);
-        args.extend(["--page".to_string(), page.to_string()]);
-        args.extend(extra.iter().map(|s| s.to_string()));
-        let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
-        while r.frame() {}
-        assert_eq!(r.code, 0);
-        assert!(shot.exists(), "{}", shot.display());
+        let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
+        common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
     }
 }

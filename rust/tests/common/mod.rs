@@ -64,10 +64,18 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// The app's arguments for a picture at iPhone size (390 x 844 points, a notch and a home bar) after `frames` frames.
-pub fn phone_shot_args(data: &std::path::Path, config: &std::path::Path, shot: &std::path::Path, frames: u32) -> Vec<String> {
+/// Draw the app at iPhone size (390 x 844 points, a notch and a home bar) for `frames` frames with `account` and the `extra`
+/// arguments, and save the picture to `shot`.
+pub fn phone_shot(
+    account: okay::Account,
+    data: &std::path::Path,
+    config: &std::path::Path,
+    shot: &std::path::Path,
+    frames: u32,
+    extra: &[&str],
+) {
     let frames = frames.to_string();
-    [
+    let mut args: Vec<String> = [
         "--data",
         &data.to_string_lossy(),
         "--config",
@@ -85,5 +93,10 @@ pub fn phone_shot_args(data: &std::path::Path, config: &std::path::Path, shot: &
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let mut r = okay::launcher_app::start_with_account(args, account).expect("start").expect("a window");
+    while r.frame() {}
+    assert_eq!(r.code, 0);
+    assert!(shot.exists(), "{}", shot.display());
 }

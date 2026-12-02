@@ -22,6 +22,7 @@
 #include "okay/Components/Tilemap.hpp"
 #include "okay/Components/TilemapCollider2D.hpp"
 #include "okay/Core/ImageDecode.hpp"
+#include "okay/Core/ImageWrite.hpp"
 #include "okay/Physics/Collider2D.hpp"
 #include "okay/Physics/ColliderFit.hpp"
 #include "okay/Physics/Rigidbody2D.hpp"
@@ -347,7 +348,7 @@ bool LevelBox(okay::Scene& scene, okay::Vec2& lo, okay::Vec2& hi) {
 namespace okay {
 namespace capi {
 
-void DrawScene2D(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, std::vector<std::uint32_t>& px, int w, int h, bool game) {
+void DrawFlat(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, std::vector<std::uint32_t>& px, int w, int h, bool game) {
     okay::Scene& scene = ed.scene();
     const bool hideOk = !game;   // the game always shows every layer
     // tile maps first, behind the sprites (the player draws them the same way)
@@ -410,7 +411,7 @@ void DrawScene2D(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, s
         }
 }
 
-GameObject* Pick2D(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, float x, float y) {
+GameObject* PickFlat(okay::editor::EditorState& ed, View2D& v, const sv::Frame& f, float x, float y) {
     okay::Scene& scene = ed.scene();
     const auto sprites = sv::SpritesBackToFront(scene);
     for (auto it = sprites.rbegin(); it != sprites.rend(); ++it) {
@@ -446,6 +447,29 @@ void Outline2D(okay::editor::EditorState& ed, const sv::Frame& f, std::vector<fl
 }  // namespace okay
 
 extern "C" {
+
+// ---- pictures -----------------------------------------------------------------------------------------------------------------
+
+int okay_picture_size(const char* path, int* w, int* h) {
+    if (w) *w = 0;
+    if (h) *h = 0;
+    int pw = 0, ph = 0;
+    if (!path || !*path || !okay::GetImageFileInfo(path, &pw, &ph) || pw <= 0 || ph <= 0) return 0;
+    if (w) *w = pw;
+    if (h) *h = ph;
+    return 1;
+}
+
+int okay_picture_write_png(const char* path, int width, int height, const unsigned char* rgba) {
+    return Guard([&] {
+        if (!path || !*path || !rgba) return Fail(OKAY_ERR_ARGUMENT, "a file and the pixels");
+        if (width < 1 || height < 1 || width > 16384 || height > 16384) return Fail(OKAY_ERR_ARGUMENT, "1 to 16384 pixels on each side");
+        std::error_code ec;
+        const fs::path out = fs::u8path(path);
+        if (out.has_parent_path()) fs::create_directories(out.parent_path(), ec);
+        return okay::ImageWrite::WritePNG(path, width, height, 4, rgba) ? (int)OKAY_OK : Fail(OKAY_ERR, std::string("could not write ") + path);
+    });
+}
 
 // ---- sprites ----------------------------------------------------------------------------------------------------------------
 

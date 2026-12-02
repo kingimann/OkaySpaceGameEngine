@@ -590,6 +590,8 @@ pub const OKAY_LAYER_LOCKED: c_int = 2;
 pub const OKAY_LAYER_TILE_MAPS: c_int = 1000000;
 
 extern "C" {
+    pub fn okay_picture_size(path: *const c_char, w: *mut c_int, h: *mut c_int) -> c_int;
+    pub fn okay_picture_write_png(path: *const c_char, width: c_int, height: c_int, rgba: *const u8) -> c_int;
     pub fn okay_sprite_add_picture(e: *mut okay_engine, picture: *const c_char) -> c_int;
     pub fn okay_sprite_set_picture(e: *mut okay_engine, object: *const c_char, picture: *const c_char) -> c_int;
     pub fn okay_sprite_order(e: *mut okay_engine, object: *const c_char, how: c_int) -> c_int;

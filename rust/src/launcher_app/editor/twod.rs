@@ -3,10 +3,9 @@
 //! is one step of the editor's undo, made by the engine's 2D calls (okay.h "2D in the touch editor") or its commands
 //! (`component.set` for a flip, a layer, an animation's speed). The drawing is in `twod_screen`; the painting rules in
 //! [`super::tilemap`]. What is here and not in the engine is plain data, tested on its own: the layers' names, the snap
-//! steps, how a sprite sheet or a tile set is cut at first, which project files are pictures, a new picture's file name, a
-//! PNG writer (stored, uncompressed blocks) and the starter pictures drawn by code. Written from the PNG specification (ISO/IEC
-//! 15948: the signature, IHDR / IDAT / IEND chunks, CRC-32 over each chunk) and RFC 1950 / 1951 (a zlib stream of stored
-//! deflate blocks with its Adler-32); our own code and our own pictures.
+//! steps, how a sprite sheet or a tile set is cut at first, which project files are pictures, a new picture's file name and
+//! the starter pictures drawn by code (written as PNG files by the engine's own writer, `okay_picture_write_png`). Our own code
+//! and our own pictures.
 
 use super::fields::{self, Inspected, Value};
 use super::tilemap::{self, Brush, Grid, Stroke};
@@ -116,72 +115,6 @@ pub fn free_name(dir: &Path, name: &str) -> PathBuf {
         return first;
     }
     (2..).map(|n| dir.join(format!("{} {}.{}", stem, n, ext))).find(|c| !c.exists()).unwrap_or(first)
-}
-
-// ---- PNG, by hand -------------------------------------------------------------------------------------------------------------
-
-/// CRC-32 (the polynomial 0xEDB88320, reflected), as PNG chunks use.
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for b in data {
-        c ^= *b as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-        }
-    }
-    !c
-}
-
-/// Adler-32 (RFC 1950): the zlib stream's check.
-pub fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for chunk in data.chunks(5552) {
-        for x in chunk {
-            a += *x as u32;
-            b += a;
-        }
-        a %= 65521;
-        b %= 65521;
-    }
-    (b << 16) | a
-}
-
-/// An RGBA picture (`w` x `h`, rows top to bottom) as a PNG file: 8-bit RGBA, no filter, the data in stored deflate blocks.
-pub fn png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
-    for row in rgba.chunks(w as usize * 4).take(h as usize) {
-        raw.push(0); // filter: none
-        raw.extend_from_slice(row);
-    }
-    let mut z = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, b) in blocks.iter().enumerate() {
-        z.push(if i + 1 == blocks.len() { 1 } else { 0 }); // BFINAL, BTYPE 00 (stored)
-        let n = b.len() as u16;
-        z.extend_from_slice(&n.to_le_bytes());
-        z.extend_from_slice(&(!n).to_le_bytes());
-        z.extend_from_slice(b);
-    }
-    if blocks.is_empty() {
-        z.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
-    }
-    z.extend_from_slice(&adler32(&raw).to_be_bytes());
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    let mut chunk = |kind: &[u8; 4], data: &[u8]| {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        let mut c = kind.to_vec();
-        c.extend_from_slice(data);
-        out.extend_from_slice(&c);
-        out.extend_from_slice(&crc32(&c).to_be_bytes());
-    };
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 bits, RGBA, deflate, no filter method, no interlace
-    chunk(b"IHDR", &ihdr);
-    chunk(b"IDAT", &z);
-    chunk(b"IEND", &[]);
-    out
 }
 
 // ---- the starter pictures (drawn here, ours) ----------------------------------------------------------------------------------
@@ -523,8 +456,10 @@ impl EditorView {
         let _ = std::fs::create_dir_all(&into);
         let (tw, th, tiles) = starter_tiles();
         let (hw, hh, hero) = starter_hero();
-        let ok = std::fs::write(into.join("Starter Tiles.png"), png_rgba(tw, th, &tiles)).is_ok()
-            && std::fs::write(into.join("Starter Hero.png"), png_rgba(hw, hh, &hero)).is_ok();
+        let write = |name: &str, w: u32, h: u32, px: &[u8]| {
+            crate::Engine::write_png(&into.join(name).to_string_lossy(), w as i32, h as i32, px).is_ok()
+        };
+        let ok = write("Starter Tiles.png", tw, th, &tiles) && write("Starter Hero.png", hw, hh, &hero);
         if !ok {
             self.message = "Could not write the starter pictures into the project.".into();
         }
@@ -798,27 +733,9 @@ impl EditorView {
     }
 }
 
-/// A picture file's size from its header: PNG (IHDR's width and height) and BMP (the info header's) are read here; other
-/// formats answer None and the caller starts from one frame or one tile (the person sets the numbers).
+/// A picture file's size from its header (any format the engine reads: its own decoder's header read).
 pub fn read_size(path: &str) -> Option<(i32, i32)> {
-    let mut head = [0u8; 32];
-    let n = {
-        use std::io::Read;
-        let mut f = std::fs::File::open(path).ok()?;
-        f.read(&mut head).ok()?
-    };
-    let b = &head[..n];
-    if b.len() >= 24 && b.starts_with(&[0x89, b'P', b'N', b'G']) {
-        let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]) as i32;
-        let h = u32::from_be_bytes([b[20], b[21], b[22], b[23]]) as i32;
-        return (w > 0 && h > 0).then_some((w, h));
-    }
-    if b.len() >= 26 && b.starts_with(b"BM") {
-        let w = i32::from_le_bytes([b[18], b[19], b[20], b[21]]);
-        let h = i32::from_le_bytes([b[22], b[23], b[24], b[25]]).abs();
-        return (w > 0 && h > 0).then_some((w, h));
-    }
-    None
+    crate::Engine::picture_size(path)
 }
 
 #[cfg(test)]
@@ -855,36 +772,16 @@ mod tests {
     }
 
     #[test]
-    fn checks_match_their_specifications() {
-        // CRC-32 of the empty IEND chunk's type, as every PNG ends with it; Adler-32 of "Wikipedia" (RFC 1950's algorithm)
-        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926); // the check value of this CRC
-        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
-        assert_eq!(adler32(b""), 1);
-    }
-
-    #[test]
-    fn a_png_is_written_and_read_back() {
+    fn the_starter_pictures_are_written_and_read_back() {
         let (w, h, px) = starter_hero();
         assert_eq!((w, h, px.len()), (64, 16, 64 * 16 * 4));
-        let png = png_rgba(w, h, &px);
-        assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
-        assert!(png.ends_with(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
-        // the IDAT data inflates (stored blocks) back to the filtered rows
-        let at = png.windows(4).position(|c| c == b"IDAT").unwrap();
-        let len = u32::from_be_bytes([png[at - 4], png[at - 3], png[at - 2], png[at - 1]]) as usize;
-        let z = &png[at + 4..at + 4 + len];
-        assert_eq!(&z[..2], &[0x78, 0x01]);
-        let n = u16::from_le_bytes([z[3], z[4]]) as usize;
-        assert_eq!(n, (64 * 4 + 1) * 16);
-        assert_eq!(u16::from_le_bytes([z[5], z[6]]), !(n as u16));
-        assert_eq!(&z[7..8], &[0]); // the first row's filter
-        assert_eq!(&z[8..8 + 64 * 4], &px[..64 * 4]);
         let dir = std::env::temp_dir().join(format!("okay_twod_png_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let f = dir.join("hero.png");
-        std::fs::write(&f, &png).unwrap();
+        crate::Engine::write_png(&f.to_string_lossy(), w as i32, h as i32, &px).unwrap();
         assert_eq!(read_size(&f.to_string_lossy()), Some((64, 16)));
+        assert!(crate::Engine::write_png(&f.to_string_lossy(), 64, 17, &px).is_err()); // fewer pixels than the size
+        assert_eq!(read_size(&dir.join("none.png").to_string_lossy()), None);
         let (tw, th, tiles) = starter_tiles();
         assert_eq!(guess_tiles(tw as i32, th as i32), (8, 2));
         assert!(tiles.chunks(4).any(|p| p[3] == 0) && tiles.chunks(4).any(|p| p[3] == 255)); // see-through tiles and solid ones

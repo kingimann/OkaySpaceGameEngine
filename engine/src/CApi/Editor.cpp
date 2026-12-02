@@ -445,7 +445,7 @@ const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode
             }
         }
         // the tile maps and the sprites (the software renderer draws meshes only), over the meshes: with their pictures
-        okay::capi::DrawScene2D(s->ed, s->view2d, f, v.pixels, width, height, game);
+        okay::capi::DrawFlat(s->ed, s->view2d, f, v.pixels, width, height, game);
         out = v.pixels.data();
         return (int)OKAY_OK;
     });
@@ -528,7 +528,7 @@ int okay_view_pick(okay_engine* e, float x, float y) {
         if (s->ed.isPlaying()) return Fail(OKAY_ERR_REFUSED, "the game is playing: stop it to pick objects");
         const sv::Frame f = FrameOf(*s, OKAY_VIEW_EDITOR);
         okay::GameObject* hit = sv::Pick(s->ed.scene(), f, x, y);
-        if (!hit) hit = okay::capi::Pick2D(s->ed, s->view2d, f, x, y);   // sprites and tile maps (flat, no mesh), not in a hidden or locked layer
+        if (!hit) hit = okay::capi::PickFlat(s->ed, s->view2d, f, x, y);   // sprites and tile maps (flat, no mesh), not in a hidden or locked layer
         s->ed.Select(hit);
         return hit ? (int)OKAY_OK : Fail(OKAY_ERR_NOT_FOUND, "nothing there");
     });

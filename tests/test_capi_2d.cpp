@@ -102,6 +102,16 @@ void TestEditor2D(const fs::path& tmp) {
     WriteBmp(proj / "Assets" / "Pictures" / "two.bmp", 4, 2, [](int x, int) { return x < 2 ? kRed : kGreen; });
     WriteBmp(proj / "Assets" / "tiles.bmp", 4, 2, [](int x, int) { return x < 2 ? kRed : kBlue; });
     WriteBmp(proj / "Assets" / "big.bmp", 640, 320, [](int, int) { return kGreen; });
+    {   // a picture's size from its header, and RGBA written as a PNG by the engine's writer (no window, no editor)
+        int pw = 0, ph = 0;
+        CHECK(okay_picture_size((proj / "Assets" / "tiles.bmp").string().c_str(), &pw, &ph) == 1 && pw == 4 && ph == 2);
+        CHECK(okay_picture_size((proj / "Assets" / "none.png").string().c_str(), &pw, &ph) == 0 && pw == 0);
+        const unsigned char rgba[2 * 3 * 4] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        const fs::path png = proj / "Assets" / "Made" / "small.png";
+        CHECK(okay_picture_write_png(png.string().c_str(), 2, 3, rgba) == OKAY_OK);
+        CHECK(okay_picture_size(png.string().c_str(), &pw, &ph) == 1 && pw == 2 && ph == 3);
+        CHECK(okay_picture_write_png(png.string().c_str(), 0, 3, rgba) == OKAY_ERR_ARGUMENT && okay_picture_write_png(nullptr, 2, 3, rgba) == OKAY_ERR_ARGUMENT);
+    }
     okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
     CHECK(ed != nullptr);
     if (!ed) return;

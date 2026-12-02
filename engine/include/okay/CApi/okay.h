@@ -133,6 +133,10 @@ int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
  * editor it also draws the snap grid (snap on, a 2D scene) and the selected tile map's cells. Every change below is one
  * step of the editor's undo; `object` is an id, a path or a name, NULL for the selection. A picture is a file in the project
  * (written into the scene relative to the project folder) or a full path. */
+/* A picture file's size in pixels from its header (any format the engine reads, no window needed): 1 when known, else 0. */
+int okay_picture_size(const char* path, int* w, int* h);
+/* `width` x `height` RGBA pixels (rows top to bottom) written as a PNG file by the engine's own writer; folders are made. */
+int okay_picture_write_png(const char* path, int width, int height, const unsigned char* rgba);
 /* A new sprite showing `picture` where the camera looks (on the grid when snapping): 16 picture pixels to a world unit,
  * its longer side kept between 1 and 4 units; a picture up to 256 pixels is pixel art (crisp). It is selected. */
 int okay_sprite_add_picture(okay_engine* e, const char* picture);

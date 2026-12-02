@@ -43,7 +43,7 @@ fn make_a_2d_level_like_a_finger_would() {
     // a picture from outside the project (a phone's photo) is copied into Assets/Pictures first
     let outside = base.join("photo.png");
     let (w, h, px) = twod::starter_hero();
-    fs::write(&outside, twod::png_rgba(w, h, &px)).unwrap();
+    okay::Engine::write_png(&outside.to_string_lossy(), w as i32, h as i32, &px).unwrap();
     assert!(v.use_picture(&outside.to_string_lossy(), PictureFor::Sprite), "{}", v.message);
     assert!(dir.join("Assets/Pictures/photo.png").is_file());
     let o = v.inspected.clone().unwrap();

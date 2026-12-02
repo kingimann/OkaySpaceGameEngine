@@ -49,10 +49,10 @@ bool Editor2DOf(okay_engine* e, Editor2D& out);
 /// pixels) seen through `f`: each with its picture (a sprite sheet's region, flips, its tint), a flat tint without one;
 /// hidden layers are left out. Over them in the editor (not `game`): the selected tile map's cell grid and, with snap on in
 /// a 2D scene, the snap grid.
-void DrawScene2D(okay::editor::EditorState& ed, View2D& v, const oked::sceneview::Frame& f, std::vector<std::uint32_t>& px, int w, int h, bool game);
+void DrawFlat(okay::editor::EditorState& ed, View2D& v, const oked::sceneview::Frame& f, std::vector<std::uint32_t>& px, int w, int h, bool game);
 
 /// The sprite or tile map under the picture point (x, y), topmost first, skipping hidden and locked layers; null when none.
-okay::GameObject* Pick2D(okay::editor::EditorState& ed, View2D& v, const oked::sceneview::Frame& f, float x, float y);
+okay::GameObject* PickFlat(okay::editor::EditorState& ed, View2D& v, const oked::sceneview::Frame& f, float x, float y);
 
 /// The selected tile map's outline on the screen, as line segments (x0, y0, x1, y1), for the overlay.
 void Outline2D(okay::editor::EditorState& ed, const oked::sceneview::Frame& f, std::vector<float>& segs);

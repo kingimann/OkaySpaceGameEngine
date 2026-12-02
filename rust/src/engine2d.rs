@@ -26,6 +26,20 @@ fn ptr(c: &Option<CString>) -> *const c_char {
 }
 
 impl Engine {
+    /// A picture file's size in pixels from its header (any format the engine reads).
+    pub fn picture_size(path: &str) -> Option<(i32, i32)> {
+        let p = cstr(path);
+        let (mut w, mut h) = (0 as c_int, 0 as c_int);
+        (unsafe { ffi::okay_picture_size(p.as_ptr(), &mut w, &mut h) } == 1).then_some((w, h))
+    }
+    /// RGBA pixels (`width` x `height`, rows top to bottom) written as a PNG file by the engine's own writer.
+    pub fn write_png(path: &str, width: i32, height: i32, rgba: &[u8]) -> Result<()> {
+        if rgba.len() < (width.max(0) as usize) * (height.max(0) as usize) * 4 {
+            return Err(Error { code: ffi::OKAY_ERR_ARGUMENT, message: "fewer pixels than the size says".into() });
+        }
+        let p = cstr(path);
+        check(unsafe { ffi::okay_picture_write_png(p.as_ptr(), width, height, rgba.as_ptr()) })
+    }
     /// A new sprite showing `picture` (a project file or a full path) where the camera looks; it is selected.
     pub fn sprite_add_picture(&mut self, picture: &str) -> Result<()> {
         let p = cstr(picture);

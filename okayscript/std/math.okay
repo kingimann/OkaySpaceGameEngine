@@ -366,15 +366,15 @@ f64 ExpCore(f64 zh, f64 zl) {
     f64 p = r + r * r * (0.5 + r * (EXP_C0 + r * (EXP_C1 + r * (EXP_C2 + r * EXP_C3))))
     f64 th = EXP_T_HI[j]
     f64 lo = EXP_T_LO[j] + th * p
-    if (m >= -1021 && m <= 1022) {
-        f64 y = th + lo  // in [0.99, 2): the exponent field takes m without leaving the normal range
-        return FromBits(((Bits(y) as i64) + (m << 52)) as u64)
+    f64 y = th + lo  // in [0.99, 2)
+    if ((m >= -1021 || (m == -1022 && y >= 1.0)) && m <= 1022) {
+        return FromBits(((Bits(y) as i64) + (m << 52)) as u64)  // the exponent field takes m and stays normal
     }
     if (m > 1022) {
-        f64 y = th + lo
         return FromBits(((Bits(y) as i64) + ((m - 1000) << 52)) as u64) * TWO_P1000  // overflows to inf if it must
     }
-    // m <= -1022: the result is below 2^-1021. Scale to [2^-55, 2) and round once with 1 + a on the grid 2^-52.
+    // The result is below 2^-1022 (m <= -1022, y < 1 when m = -1022): scaled to below 1, it is rounded once in 1 + a,
+    // whose grid 2^-52 is the subnormal grid 2^-1074 after the scaling back.
     f64 sc = Pow2(m + 1022)
     DD s = TwoSum(1.0, th * sc)
     f64 fin = s.hi + (s.lo + lo * sc)
@@ -508,6 +508,15 @@ public f64 Pow(f64 x, f64 y) {
     }
     i64 kind = IntegerKind(y)
     bool xneg = (Bits(x) >> 63) != 0
+    if (ax == 1.0) {  // x = -1 (x = 1 was answered above): +-1, also for huge y
+        if (kind == 1) {
+            return -1.0
+        }
+        if (kind == 2) {
+            return 1.0
+        }
+        return NAN
+    }
     if (ax == 0.0) {
         if (y < 0.0) {
             if (kind == 1) {

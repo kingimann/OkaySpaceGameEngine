@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 84 headers, 1136 names.
+Back to the [code index](../code_index.md). 85 headers, 1138 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -1042,6 +1042,11 @@ Back to the [code index](../code_index.md). 84 headers, 1136 names.
 
 - `ListMonitors` function, line 12: Every connected monitor of 'b' (the default backend when null) and the video modes it lists. Empty when the
 - `Apply` function, line 16: Put 'want' on a window: windowed size, borderless desktop fullscreen, or exclusive fullscreen at a listed mode on the
+
+## `shared/ProfileColours.hpp`
+
+- `Colour` struct, line 9
+- `At` function, line 29: The colour for a saved index (anything out of range is the default, as the launcher's clamp has it).
 
 ## `shared/ProgramLink.hpp`
 

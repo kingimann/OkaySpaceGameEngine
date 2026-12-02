@@ -137,7 +137,6 @@ impl App {
                 | Page::ForumSection
                 | Page::ForumThread
                 | Page::NewThread
-                | Page::Blocked
                 | Page::Saved
         ) {
             return false;
@@ -154,7 +153,6 @@ impl App {
             Page::Forums => self.forums_page(f),
             Page::ForumSection => self.section_page(f),
             Page::ForumThread => self.thread_page(f),
-            Page::Blocked => self.blocked_page(f),
             Page::Saved => self.saved_page(f),
             _ => self.new_thread_page(f),
         }

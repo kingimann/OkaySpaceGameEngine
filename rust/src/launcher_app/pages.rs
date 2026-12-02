@@ -4,9 +4,9 @@
 
 use super::chrome::{split, Sheet, ToastKind};
 use super::kit::{Row, Variant};
-use super::nav::{settings_rows, Device, Page, Section};
+use super::nav::{Device, Page, Section};
 use super::style::{self, radius, space, text, NewsKind};
-use super::{break_path, play_line, App};
+use super::{play_line, App};
 use crate::{Frame, Icon, Rgba};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -34,11 +34,10 @@ fn capitalise(s: &str) -> String {
     }
 }
 
-const GREY: Rgba = Rgba::rgb(120, 128, 146);
-
 impl App {
     /// The page's body (inside its scrolling column).
     pub(super) fn body(&mut self, f: &mut Frame) {
+        self.watch_achievements(); // a game played in the app unlocked one: a toast (achievements.rs)
         if self.community_page(f) {
             // Messages, a conversation, the servers, the forums (community.rs)
             f.reserve(self.k.col, space::XXL);
@@ -67,7 +66,7 @@ impl App {
 
     /// The friends, invites and notifications are read once the page has shown its placeholders for a frame (the reading
     /// waits for the server). True when they are there to draw.
-    fn social_ready(&mut self) -> bool {
+    pub(super) fn social_ready(&mut self) -> bool {
         if self.social.fresh || !self.signed_in() {
             return true;
         }
@@ -81,7 +80,7 @@ impl App {
         true
     }
 
-    fn test_version_card(&mut self, f: &mut Frame) {
+    pub(super) fn test_version_card(&mut self, f: &mut Frame) {
         if self.device == Device::Web {
             let k = self.k;
             k.note(
@@ -436,203 +435,6 @@ impl App {
 
     // ---- Profile -------------------------------------------------------------------------------------------------------
 
-    /// Profile's first page, or the page on top of any section's stack (Edit, Friends, Notifications, Settings...).
-    pub(super) fn profile_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if self.account.is_none() {
-            let why = format!("The account could not be opened: {}", self.account_error);
-            k.empty(f, "##noaccount", Icon::Info, "No account", &why, None, None);
-            return;
-        }
-        if self.nav.page().needs_account() && !self.signed_in() {
-            self.nav.signed_out();
-        }
-        match self.nav.page() {
-            Page::Main => {
-                if self.signed_in() {
-                    self.profile_main(f)
-                } else {
-                    self.signed_out_page(f)
-                }
-            }
-            Page::Edit => self.edit_page(f),
-            Page::Friends => self.friends_page(f),
-            Page::Notifications => self.notifications_page(f),
-            Page::Settings | Page::Delete => self.settings_page(f),
-            Page::Device => self.device_page(f),
-            Page::About => self.about_page(f),
-            _ => {} // Messages, the servers and the forums: community.rs (App::community_page)
-        }
-    }
-
-    fn signed_out_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        self.test_version_card(f);
-        let online = self.account.as_ref().is_some_and(|a| a.online());
-        let line = if online {
-            "Sign in to see your friends, invites and notifications."
-        } else {
-            "No account server is set up, so accounts are kept on this device only."
-        };
-        if k.empty(f, "##signedout", Icon::Person, "You're not signed in", line, Some(("Sign in", Icon::Person)), None) == Some(0) {
-            self.open(Page::SignIn);
-        }
-        if k.group(f, "##outsettings", &[Row::new("Settings").icon(Icon::Gear, GREY).chevron()]).is_some() {
-            self.open(Page::Settings);
-        }
-    }
-
-    fn sign_out(&mut self) {
-        if let Some(a) = self.account.as_mut() {
-            self.status = match a.sign_out() {
-                Ok(()) => a.message(),
-                Err(e) => e.message,
-            };
-        }
-        self.signin.reset();
-        self.social = Default::default();
-        self.profile = Default::default();
-        self.nav.signed_out();
-    }
-
-    fn profile_main(&mut self, f: &mut Frame) {
-        let k = self.k;
-        let ready = self.social_ready();
-        if self.profile.loaded.is_none() && self.profile.message.is_empty() {
-            if let Some(a) = self.account.as_mut() {
-                self.profile.load(a);
-            }
-        }
-        let username = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
-        let (name, bio, code) = match &self.profile.loaded {
-            Some(p) => {
-                (if p.display_name.is_empty() { username.clone() } else { p.display_name.clone() }, p.bio.clone(), p.friend_code.clone())
-            }
-            None => (username.clone(), String::new(), String::new()),
-        };
-        // the profile's card: avatar, name, @handle, friend code, about me, Edit profile
-        let (x, y) = f.cursor();
-        let w = k.col;
-        let bio_h = k.para_height(f, &bio, text::BODY, w - 48.0);
-        let h = 24.0
-            + 88.0
-            + 14.0
-            + 30.0
-            + 22.0
-            + if code.is_empty() { 0.0 } else { 38.0 }
-            + if bio.is_empty() { 0.0 } else { bio_h + 10.0 }
-            + 14.0
-            + 44.0
-            + 20.0;
-        k.card(f, x, y, w, h, false);
-        let mid = x + w * 0.5;
-        k.avatar(f, mid, y + 24.0 + 44.0, 44.0, &name);
-        let mut cy = y + 24.0 + 88.0 + 14.0;
-        let nw = k.width(f, &name, text::TITLE);
-        k.strong(f, mid - nw * 0.5, cy, &name, k.l.text, text::TITLE);
-        cy += 30.0;
-        let handle = format!("@{}", username);
-        let hw = k.width(f, &handle, text::BODY);
-        f.draw_text(mid - hw * 0.5, cy, &handle, k.l.dim, text::BODY);
-        cy += 22.0;
-        if !code.is_empty() {
-            let chip = format!("Friend code {}", code);
-            let cw = k.width(f, &chip, text::CAPTION) + 24.0;
-            f.fill_rect(mid - cw * 0.5, cy + 8.0, cw, 24.0, k.l.fill, radius::PILL);
-            f.draw_text(mid - cw * 0.5 + 12.0, cy + 12.5, &chip, k.l.text, text::CAPTION);
-            cy += 38.0;
-        }
-        if !bio.is_empty() {
-            cy += 4.0;
-            cy += k.para_at(f, x + 24.0, cy, &bio, text::BODY, k.l.dim, w - 48.0, true) + 6.0;
-        }
-        cy += 14.0;
-        let bw = 200.0f32.min(w - 48.0);
-        if k.button_at(f, "##editprofile", mid - bw * 0.5, cy, bw, 44.0, "Edit profile", Some(Icon::Pencil), Variant::Secondary, true) {
-            self.open(Page::Edit);
-        }
-        f.reserve(w, h + space::L);
-        if !self.profile.message.is_empty() && self.profile.loaded.is_none() {
-            let m = self.profile.message.clone();
-            k.note(f, Icon::Info, k.l.warning, &m);
-        }
-        let (requests, friends, unread) = if ready {
-            (self.social.incoming().len(), self.social.friends.iter().filter(|x| !x.pending).count(), self.social.unread())
-        } else {
-            (0, 0, 0)
-        };
-        let mut fr = Row::new("Friends and invites").icon(Icon::Friends, k.l.accent).chevron();
-        fr = if requests > 0 { fr.badge(format!("{} new", requests), k.l.danger) } else { fr.value(format!("{}", friends)) };
-        let mut nr = Row::new("Notifications").icon(Icon::Bell, k.l.danger).chevron();
-        if unread > 0 {
-            nr = nr.badge(format!("{} new", unread), k.l.danger);
-        }
-        let mut mr = Row::new("Messages").icon(Icon::Chat, k.l.info).chevron();
-        if self.chats.unread > 0 {
-            mr = mr.badge(format!("{} new", self.chats.unread), k.l.danger);
-        }
-        let rows = [fr, mr, nr, Row::new("Settings").icon(Icon::Gear, GREY).chevron()];
-        match k.group(f, "##profilelinks", &rows) {
-            Some(0) => self.open(Page::Friends),
-            Some(1) => self.open(Page::Messages),
-            Some(2) => self.open(Page::Notifications),
-            Some(3) => self.open(Page::Settings),
-            _ => {}
-        }
-        if k.group(f, "##signout", &[Row::new("Sign out").icon(Icon::SignOut, k.l.danger).tint(k.l.danger)]).is_some() {
-            self.sign_out();
-        }
-    }
-
-    fn edit_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if self.profile.loaded.is_none() {
-            if let Some(a) = self.account.as_mut() {
-                self.profile.load(a);
-            }
-        }
-        if self.profile.loaded.is_none() {
-            let m = format!("The profile could not be read: {}", self.profile.message);
-            if k.empty(f, "##noprofile", Icon::Info, "Not available", &m, Some(("Try again", Icon::Refresh)), None) == Some(0) {
-                self.profile.message.clear();
-                self.profile.loaded = None;
-            }
-            return;
-        }
-        let name = self.profile.name.text();
-        let (x, y) = f.cursor();
-        k.avatar(f, x + k.col * 0.5, y + 44.0, 40.0, if name.is_empty() { "?" } else { &name });
-        f.reserve(k.col, 100.0);
-        k.label(f, "Display name");
-        f.next_width(k.col);
-        f.input("##name", "The name others see", &mut self.profile.name, false);
-        f.reserve(k.col, space::M);
-        k.label(f, "About me");
-        f.next_width(k.col);
-        f.input("##bio", "A line about you", &mut self.profile.bio, false);
-        f.reserve(k.col, space::M);
-        k.label(f, "Picture (an https address)");
-        f.next_width(k.col);
-        f.input("##avatar", "https://...", &mut self.profile.avatar, false);
-        if !self.profile.avatar_ok() {
-            f.reserve(k.col, space::XS);
-            k.label(f, "The picture must be an https:// address.");
-        }
-        f.reserve(k.col, space::L);
-        let changed = self.profile.changed();
-        if k.button_ex(f, "##saveprofile", if changed { "Save" } else { "Nothing changed" }, Some(Icon::Check), Variant::Primary, changed) {
-            if let Some(a) = self.account.as_mut() {
-                self.profile.save(a);
-            }
-            self.haptic(1);
-        }
-        if !self.profile.message.is_empty() {
-            let m = self.profile.message.clone();
-            let ok = reads_ok(&m);
-            k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.warning }, &m);
-        }
-    }
-
     /// A request or an invite: who, what, and Accept and Decline under it. Some(true) / Some(false) when one was tapped.
     fn answer_card(&mut self, f: &mut Frame, id: &str, name: &str, title: &str, line: &str) -> Option<bool> {
         let k = self.k;
@@ -656,7 +458,7 @@ impl App {
         r
     }
 
-    fn friends_page(&mut self, f: &mut Frame) {
+    pub(super) fn friends_page(&mut self, f: &mut Frame) {
         let k = self.k;
         if !self.social_ready() {
             k.section(f, "Friends", None);
@@ -714,7 +516,6 @@ impl App {
         if friends.is_empty() {
             k.note(f, Icon::Friends, k.l.accent, "No friends yet. Send a request above.");
         } else {
-            // a friend's row opens your chat with them (a request you sent cannot be messaged yet)
             let rows: Vec<Row> = friends
                 .iter()
                 .map(|fr| {
@@ -726,10 +527,11 @@ impl App {
                     }
                 })
                 .collect();
+            // a friend's row opens their profile (Message, and the rest, are there)
             if let Some(i) = k.group(f, "##friends", &rows) {
                 if !friends[i].pending {
-                    let fr = friends[i].clone();
-                    self.message_friend(&fr);
+                    let who = friends[i].username.clone();
+                    self.open_person(&who, true);
                 }
             }
         }
@@ -750,7 +552,7 @@ impl App {
         }
     }
 
-    fn notifications_page(&mut self, f: &mut Frame) {
+    pub(super) fn notifications_page(&mut self, f: &mut Frame) {
         let k = self.k;
         if !self.social_ready() {
             k.skeleton_rows(f, 4);
@@ -808,111 +610,6 @@ impl App {
         }
     }
 
-    fn settings_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        k.section(f, "Account", None);
-        if self.signed_in() {
-            let who = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
-            let rows = [
-                Row::new(format!("Signed in as {}", who)).avatar(self.display_name(), None),
-                Row::new("Blocked people").icon(Icon::Block, GREY).sub("See who you blocked, and unblock them").chevron(),
-                Row::new("Sign out").icon(Icon::SignOut, k.l.danger).tint(k.l.danger),
-                Row::new("Delete account").icon(Icon::Trash, k.l.danger).tint(k.l.danger).chevron(),
-            ];
-            match k.group(f, "##account", &rows) {
-                Some(1) => self.open(Page::Blocked),
-                Some(2) => self.sign_out(),
-                Some(3) => self.open_sheet(Sheet::Delete),
-                _ => {}
-            }
-        } else if k.group(f, "##signinrow", &[Row::new("Sign in").icon(Icon::Person, k.l.accent).chevron()]).is_some() {
-            self.open(Page::SignIn);
-        }
-        k.section(f, "This app", None);
-        let pages = settings_rows(self.device);
-        let rows: Vec<Row> = pages
-            .iter()
-            .map(|p| match p {
-                Page::Device => {
-                    Row::new(p.title()).icon(Icon::Device, k.l.info).sub("Editor versions on this computer, and Verify files").chevron()
-                }
-                _ => Row::new(p.title()).icon(Icon::Info, GREY).sub("The app, its data folder and the account server").chevron(),
-            })
-            .collect();
-        if let Some(i) = k.group(f, "##appsettings", &rows) {
-            self.open(pages[i]);
-        }
-    }
-
-    fn device_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if !self.device.has_installs() {
-            k.empty(f, "##nodevice", Icon::Device, "Not on this device", "Editor versions are installed on a computer.", None, None);
-            return;
-        }
-        let versions = self.launcher.versions();
-        if versions.is_empty() {
-            k.empty(f, "##noversions", Icon::Device, "No other editor versions", "The launcher's Versions page installs them.", None, None);
-            return;
-        }
-        k.para(f, "Tap a version to check its files against the release.", text::BODY, k.l.dim, 0.0);
-        f.reserve(k.col, space::S);
-        let rows: Vec<Row> = versions
-            .iter()
-            .map(|v| {
-                let src = match v.source.as_str() {
-                    "kept" => "Kept when the launcher updated",
-                    "installed" => "Installed from the Versions page",
-                    _ => "Put there by hand",
-                };
-                Row::new(format!("v{}", v.version)).icon(Icon::Device, k.l.info).sub(src).value("Verify files").chevron()
-            })
-            .collect();
-        if let Some(i) = k.group(f, "##versions", &rows) {
-            self.status = match self.launcher.verify(i) {
-                Ok(s) => s,
-                Err(e) => e.message,
-            };
-        }
-    }
-
-    fn about_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        let (title, line) = match self.device {
-            Device::Web => (
-                "OkaySpace, browser test version",
-                "The same app as on a phone and a computer, built for the browser. It updates by itself when changes are made.",
-            ),
-            Device::Phone => ("OkaySpace", "The OkaySpace app: your games, projects, the editor and your account."),
-            Device::Desktop => ("OkaySpace", "The same library, projects and account as the OkaySpace launcher, through its own code."),
-        };
-        let (x, y) = f.cursor();
-        f.mark(x + k.col * 0.5, y + 48.0, 80.0);
-        f.reserve(k.col, 104.0);
-        let tw = k.width(f, title, text::TITLE);
-        let (x, y) = f.cursor();
-        k.strong(f, x + (k.col - tw) * 0.5, y, title, k.l.text, text::TITLE);
-        f.reserve(k.col, 32.0);
-        let (x, y) = f.cursor();
-        let h = k.para_at(f, x + 16.0, y, line, text::BODY, k.l.dim, k.col - 32.0, true);
-        f.reserve(k.col, h + space::L);
-        let server = match self.account.as_ref() {
-            Some(a) if a.online() => "Online accounts",
-            Some(_) => "This device only",
-            None => "Not available",
-        };
-        k.group(f, "##aboutrows", &[Row::new("Account server").icon(Icon::Person, k.l.accent).value(server)]);
-        k.section(f, "Data folder", None);
-        let dir = self.launcher.data_dir().display().to_string();
-        let per_line = ((k.col - 32.0) / 7.5) as usize;
-        let path = break_path(&dir, per_line.max(20));
-        let (x, y) = f.cursor();
-        let ph = k.para_height(f, &path, text::BODY - 1.0, k.col - 32.0);
-        k.card(f, x, y, k.col, ph + 28.0, false);
-        k.para_at(f, x + 16.0, y + 14.0, &path, text::BODY - 1.0, k.l.dim, k.col - 32.0, false);
-        f.reserve(k.col, ph + 28.0 + space::M);
-    }
-
     // ---- sheets ---------------------------------------------------------------------------------------------------------
 
     /// A sheet's content (at the cursor, the sheet's column wide). True when it should close.
@@ -933,44 +630,7 @@ impl App {
             Sheet::MessageInfo => self.message_info_sheet(f),
         }
     }
-
-    fn delete_sheet(&mut self, f: &mut Frame) -> bool {
-        let k = self.k;
-        if let Some((ok, words)) = self.delete.result.clone() {
-            k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.danger }, &words);
-            if ok {
-                self.signin.reset();
-                self.social = Default::default();
-                self.profile = Default::default();
-                return k.button(f, "##deldone", "Done", None, Variant::Secondary);
-            }
-        }
-        let who = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
-        k.note(
-            f,
-            Icon::Trash,
-            k.l.danger,
-            "This deletes your account and everything in it: your profile, friends, messages, cloud saves, uploads and sign-in. It cannot be undone.",
-        );
-        k.label(f, &format!("Type your username ({}) to confirm", who));
-        f.next_width(k.col);
-        f.input("##typed", "Username", &mut self.delete.typed, false);
-        f.reserve(k.col, space::M);
-        k.label(f, "Password");
-        f.next_width(k.col);
-        f.input("##delpass", "Password", &mut self.delete.password, true);
-        f.reserve(k.col, space::M);
-        f.checkbox("I understand this cannot be undone", &mut self.delete.understood);
-        f.reserve(k.col, space::L);
-        let ready = self.account.as_ref().is_some_and(|a| self.delete.ready(a));
-        if k.button_ex(f, "##dodelete", "Delete my account", Some(Icon::Trash), Variant::Destructive, ready) {
-            if let Some(a) = self.account.as_mut() {
-                self.delete.submit(a);
-            }
-            self.haptic(2);
-        }
-        k.button(f, "##canceldelete", "Cancel", None, Variant::Plain)
-    }
+    // the Delete account sheet: settings.rs
 }
 
 #[cfg(test)]

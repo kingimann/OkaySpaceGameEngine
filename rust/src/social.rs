@@ -96,14 +96,6 @@ pub struct Starred {
     pub body: String,
 }
 
-/// Someone I blocked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Blocked {
-    pub id: String,
-    /// The name saved with the block ("" when none was).
-    pub name: String,
-}
-
 /// One message of the open conversation (oldest first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -439,17 +431,6 @@ impl Account {
     pub fn leave_group(&mut self, key: &str) -> Result<()> {
         let k = cstr(key);
         check(unsafe { ffi::okay_account_group_leave(self.ptr, k.as_ptr()) })
-    }
-    /// The people I blocked (Settings > Blocked people).
-    pub fn blocked(&mut self) -> Vec<Blocked> {
-        let n = unsafe { ffi::okay_account_blocked_count(self.ptr) };
-        (0..n)
-            .filter_map(|i| {
-                let (mut id, mut name) = (std::ptr::null(), std::ptr::null());
-                let ok = unsafe { ffi::okay_account_blocked(self.ptr, i, &mut id, &mut name) } == ffi::OKAY_OK;
-                ok.then(|| Blocked { id: text(id), name: text(name) })
-            })
-            .collect()
     }
     /// Open the direct chat with a friend (their friendship row, [`crate::Friend::row`]).
     pub fn chat_with_friend(&mut self, row: i64) -> Result<()> {

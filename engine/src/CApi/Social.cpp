@@ -1033,27 +1033,6 @@ int okay_account_unblock(okay_account* a, const char* account_id) {
     });
 }
 
-int okay_account_blocked_count(okay_account* a) {
-    if (!a) return 0;
-    Guard([&] { ReadBlocks(a); return 0; });
-    a->blockedList.clear();
-    for (const std::string& id : a->blocked) {
-        const auto n = a->blockedNames.find(id);
-        a->blockedList.emplace_back(id, n == a->blockedNames.end() ? std::string() : okay::account::PublicName(n->second));
-    }
-    std::stable_sort(a->blockedList.begin(), a->blockedList.end(), [](const auto& x, const auto& y) {
-        if (x.second.empty() != y.second.empty()) return y.second.empty();   // the ones with a name first
-        return okay::str::LowerAscii(x.second) < okay::str::LowerAscii(y.second);
-    });
-    return (int)a->blockedList.size();
-}
-int okay_account_blocked(okay_account* a, int index, const char** account_id, const char** name) {
-    if (!a || index < 0 || index >= (int)a->blockedList.size()) return Fail(OKAY_ERR_ARGUMENT, "no such person");
-    if (account_id) *account_id = a->blockedList[(std::size_t)index].first.c_str();
-    if (name) *name = a->blockedList[(std::size_t)index].second.c_str();
-    return OKAY_OK;
-}
-
 int okay_account_is_blocked(okay_account* a, const char* account_id) {
     if (!a || !account_id) return 0;
     Guard([&] { ReadBlocks(a); return 0; });

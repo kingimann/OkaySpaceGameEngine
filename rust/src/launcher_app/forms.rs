@@ -3,8 +3,8 @@
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
 use crate::{
-    Account, Blocked, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, Friend, GameServer, Invite, Member, MessageKind,
-    Notification, Profile, ReportKind, Starred, TextBox,
+    Account, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, Friend, GameServer, Invite, Member, MessageKind,
+    Notification, ReportKind, Starred, TextBox,
 };
 use std::collections::HashMap;
 
@@ -211,86 +211,6 @@ impl SignInForm {
     }
 }
 
-/// The profile editor: the boxes, filled from the server once.
-pub struct ProfileForm {
-    pub name: TextBox,
-    pub bio: TextBox,
-    pub avatar: TextBox,
-    /// What the server had when the form was filled (None = not read yet, or it could not be read).
-    pub loaded: Option<Profile>,
-    /// The last load's or save's outcome in words.
-    pub message: String,
-}
-
-impl Default for ProfileForm {
-    fn default() -> Self {
-        ProfileForm { name: TextBox::new(64), bio: TextBox::new(512), avatar: TextBox::new(512), loaded: None, message: String::new() }
-    }
-}
-
-impl ProfileForm {
-    /// Fill the boxes from the server.
-    pub fn load(&mut self, account: &mut Account) -> bool {
-        match account.profile() {
-            Ok(p) => {
-                self.name.set(&p.display_name);
-                self.bio.set(&p.bio);
-                self.avatar.set(&p.avatar_url);
-                self.loaded = Some(p);
-                self.message.clear();
-                true
-            }
-            Err(e) => {
-                self.loaded = None;
-                self.message = e.message;
-                false
-            }
-        }
-    }
-    /// The boxes differ from what was loaded.
-    pub fn changed(&self) -> bool {
-        match &self.loaded {
-            Some(p) => p.display_name != self.name.text() || p.bio != self.bio.text() || p.avatar_url != self.avatar.text(),
-            None => false,
-        }
-    }
-    /// An avatar must be an https address (or nothing): the app shows only pictures it can fetch safely.
-    pub fn avatar_ok(&self) -> bool {
-        let a = self.avatar.text();
-        let a = a.trim();
-        a.is_empty() || (a.starts_with("https://") && !a.contains(char::is_whitespace))
-    }
-    /// Save what changed; only the changed fields are sent.
-    pub fn save(&mut self, account: &mut Account) -> bool {
-        let Some(old) = self.loaded.clone() else {
-            self.message = "The profile was not read yet.".into();
-            return false;
-        };
-        if !self.avatar_ok() {
-            self.message = "The picture must be an https:// address.".into();
-            return false;
-        }
-        let (n, b, a) = (self.name.text(), self.bio.text(), self.avatar.text().trim().to_string());
-        let pick = |new: &str, was: &str| if new != was { Some(new.to_string()) } else { None };
-        let (pn, pb, pa) = (pick(&n, &old.display_name), pick(&b, &old.bio), pick(&a, &old.avatar_url));
-        if pn.is_none() && pb.is_none() && pa.is_none() {
-            self.message = "Nothing changed.".into();
-            return true;
-        }
-        match account.set_profile(pn.as_deref(), pb.as_deref(), pa.as_deref()) {
-            Ok(()) => {
-                self.loaded = Some(Profile { display_name: n, bio: b, avatar_url: a, friend_code: old.friend_code });
-                self.message = "Profile saved.".into();
-                true
-            }
-            Err(e) => {
-                self.message = e.message;
-                false
-            }
-        }
-    }
-}
-
 /// Friends, requests, invites and the notification feed, read together.
 #[derive(Default)]
 pub struct Social {
@@ -442,9 +362,6 @@ pub struct Chats {
     pub members: Vec<Member>,
     pub rename: TextBox,
     pub file_path: TextBox,
-    /// Settings > Blocked people.
-    pub blocked: Vec<Blocked>,
-    pub blocked_fresh: bool,
     /// A bubble held down: its message id, when and where the press started, and whether its menu already opened.
     pub hold: Option<(i64, f64, f32, f32, bool)>,
     /// The conversation's height last frame, and its height before an older page was added (to keep the same message
@@ -500,8 +417,6 @@ impl Default for Chats {
             members: Vec::new(),
             rename: TextBox::new(64),
             file_path: TextBox::new(1024),
-            blocked: Vec::new(),
-            blocked_fresh: false,
             hold: None,
             chat_h: 0.0,
             older_from: None,
@@ -918,19 +833,6 @@ impl Chats {
             self.after_open(account);
             self.fresh = false;
         }
-        words
-    }
-    /// Read the people I blocked.
-    pub fn load_blocked(&mut self, account: &mut Account) {
-        self.blocked = account.blocked();
-        self.blocked_fresh = true;
-    }
-    /// Unblock someone (their chats come back on the next read of the list).
-    pub fn unblock(&mut self, account: &mut Account, id: &str) -> String {
-        let r = account.unblock(id);
-        let words = said(account, r);
-        self.blocked = account.blocked();
-        self.fresh = false;
         words
     }
     /// Open the direct chat with a friend.

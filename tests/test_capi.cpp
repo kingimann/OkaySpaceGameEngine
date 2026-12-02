@@ -32,6 +32,7 @@
 #include <vector>
 
 extern "C" int okay_capi_c_check(void);
+void TestProfileSettings(const std::filesystem::path& tmp);   // test_capi_profile.cpp
 
 namespace fs = std::filesystem;
 
@@ -543,7 +544,10 @@ void TestAccount(const fs::path& tmp) {
 
     CHECK(okay_account_profile(a, &p) == OKAY_OK);
     CHECK(std::string(p.display_name) == "Maya" && std::string(p.bio) == "Hi" && std::string(p.friend_code) == "MAYA42");
-    CHECK(okay_account_set_profile(a, nullptr, "Builds moss games", nullptr) == OKAY_OK);
+    okay_profile_info change{};
+    change.bio = "Builds moss games";
+    change.accent = -1;
+    CHECK(okay_account_set_profile(a, &change) == OKAY_OK);
     CHECK(srv.lastPatch.find("\"bio\":\"Builds moss games\"") != std::string::npos && srv.lastPatch.find("display_name") == std::string::npos);
 
     CHECK(okay_account_friends_refresh(a) == OKAY_OK);
@@ -1104,11 +1108,10 @@ void TestChatMore(const fs::path& tmp) {
         if (okay_account_chat(a, i, &c) == OKAY_OK && std::string(c.key) == leeKey) CHECK(c.archived == 1);
     CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 0) == OKAY_OK);
 
-    // The blocked list, for Settings > Blocked people; unblocking takes them off it.
+    // The blocked list (main's okay_account_blocked, Settings > Privacy and safety): unblocking takes them off it.
     CHECK(okay_account_blocked_count(a) == 1);
-    const char* id = nullptr; const char* name = nullptr;
-    CHECK(okay_account_blocked(a, 0, &id, &name) == OKAY_OK && std::string(id) == kTroll && std::string(name) == "troll");
-    CHECK(okay_account_blocked(a, 1, &id, &name) == OKAY_ERR_ARGUMENT);
+    okay_blocked_info bl{};
+    CHECK(okay_account_blocked(a, 0, &bl) == OKAY_OK && std::string(bl.id) == kTroll);
     CHECK(okay_account_unblock(a, kTroll) == OKAY_OK && okay_account_blocked_count(a) == 0);
 
     CHECK(okay_account_sign_out(a) == OKAY_OK && okay_account_chat_message_count(a) == 0 && okay_account_group_member_count(a) == 0);
@@ -1435,6 +1438,7 @@ int main() {
     TestAccount(tmp);
     TestSocial(tmp);
     TestChatMore(tmp);
+    TestProfileSettings(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

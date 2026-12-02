@@ -4,7 +4,7 @@
 //! when the top is reached); the box to write in (with the quote of what it answers, or the message it changes); and the
 //! sheets: a message held down (react, reply, copy, edit, delete, report, block), a conversation's options (search, pin,
 //! mute, mark unread, people, rename, leave), a group's people, a new message, sending a photo or a file; a photo full
-//! screen; Settings > Blocked people. Every action is one call of [`super::forms::Chats`] (the launcher's Messages code in
+//! screen. (Blocked people are in Settings > Privacy and safety, settings.rs.) Every action is one call of [`super::forms::Chats`] (the launcher's Messages code in
 //! the engine). Our own layout, written from what phone messaging apps visibly do; no code from anywhere else.
 
 use super::chattext::{self, Piece, Style};
@@ -1295,56 +1295,6 @@ impl App {
             } else {
                 self.status = "That conversation isn't in your list any more.".into();
             }
-        }
-    }
-
-    // ---- Settings > Blocked people ---------------------------------------------------------------------------------------
-
-    pub(super) fn blocked_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if !self.chats.blocked_fresh {
-            if !self.read_now() {
-                k.skeleton_rows(f, 3);
-                return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.chats.load_blocked(a);
-            }
-        }
-        let list = self.chats.blocked.clone();
-        if list.is_empty() {
-            k.empty(
-                f,
-                "##noblocked",
-                Icon::Block,
-                "Nobody is blocked",
-                "People you block from a chat, a post or a server show here.",
-                None,
-                None,
-            );
-            return;
-        }
-        k.para(
-            f,
-            "Blocked people can't message you, and you don't see their messages, posts or servers. Tap someone to unblock them.",
-            text::BODY,
-            k.l.dim,
-            0.0,
-        );
-        f.reserve(k.col, space::M);
-        let rows: Vec<Row> = list
-            .iter()
-            .map(|b| {
-                let name = if b.name.is_empty() { "Someone (no name was saved)".to_string() } else { b.name.clone() };
-                Row::new(name.clone()).avatar(name, None).value("Unblock")
-            })
-            .collect();
-        if let Some(i) = k.group(f, "##blocked", &rows) {
-            if let Some(a) = self.account.as_mut() {
-                self.status = self.chats.unblock(a, &list[i].id);
-            }
-            self.forums.fresh = false;
-            self.servers.fresh = false;
         }
     }
 }

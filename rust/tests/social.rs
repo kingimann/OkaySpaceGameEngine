@@ -614,11 +614,6 @@ fn replies_edits_reactions_receipts_marks_people_and_files() {
     c.filter = ChatFilter::Archived;
     assert_eq!(c.shown_list().iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), [lee.as_str()]);
     c.filter = ChatFilter::All;
-    // Settings > Blocked people
-    c.load_blocked(&mut a);
-    assert_eq!(c.blocked.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["troll"]);
-    assert_eq!(c.unblock(&mut a, TROLL), "Unblocked.");
-    assert!(c.blocked.is_empty());
 }
 
 #[test]
@@ -782,7 +777,6 @@ fn phone_pictures() {
         ("chat_info", "chat", true, &["--chat", "info"]),
         ("group_info", "chat", true, &["--chat", "groupinfo"]),
         ("saved", "saved", true, &[]),
-        ("blocked", "blocked", true, &[]),
     ];
     for (name, page, signed_in, extra) in shots {
         let fx = Fixture::new(&format!("shot_{}", name));
@@ -836,31 +830,7 @@ fn phone_pictures() {
             common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
         };
         let shot = dir.join(format!("{}.png", name));
-        let mut args: Vec<String> = [
-            "--data",
-            &fx.data.to_string_lossy(),
-            "--config",
-            &fx.config.to_string_lossy(),
-            "--page",
-            page,
-            "--size",
-            "390x844",
-            "--safe-area",
-            "0,47,0,34",
-            "--frame-time",
-            "16",
-            "--frames",
-            "14",
-            "--screenshot",
-            &shot.to_string_lossy(),
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        args.extend(extra.iter().map(|s| s.to_string()));
-        let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
-        while r.frame() {}
-        assert_eq!(r.code, 0);
-        assert!(shot.exists(), "{}", shot.display());
+        let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
+        common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
     }
 }

@@ -6,7 +6,7 @@
 use std::os::raw::{c_char, c_float, c_int, c_void};
 
 /// The header version these declarations match.
-pub const OKAY_CAPI_VERSION: c_int = 4;
+pub const OKAY_CAPI_VERSION: c_int = 5;
 
 pub const OKAY_OK: c_int = 0;
 pub const OKAY_ERR: c_int = 1;
@@ -100,6 +100,10 @@ pub struct okay_profile_info {
     pub bio: *const c_char,
     pub avatar_url: *const c_char,
     pub friend_code: *const c_char,
+    pub status: *const c_char,
+    pub favorite_game: *const c_char,
+    pub location: *const c_char,
+    pub accent: c_int,
 }
 
 #[repr(C)]
@@ -482,12 +486,7 @@ extern "C" {
     ) -> c_int;
     pub fn okay_account_keep_alive(a: *mut okay_account) -> c_int;
     pub fn okay_account_profile(a: *mut okay_account, out: *mut okay_profile_info) -> c_int;
-    pub fn okay_account_set_profile(
-        a: *mut okay_account,
-        display_name: *const c_char,
-        bio: *const c_char,
-        avatar_url: *const c_char,
-    ) -> c_int;
+    pub fn okay_account_set_profile(a: *mut okay_account, changes: *const okay_profile_info) -> c_int;
     pub fn okay_account_friends_refresh(a: *mut okay_account) -> c_int;
     pub fn okay_account_friend_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_friend(a: *mut okay_account, index: c_int, out: *mut okay_friend_info) -> c_int;
@@ -542,8 +541,6 @@ extern "C" {
     pub fn okay_account_group_add(a: *mut okay_account, key: *const c_char, friend_row: i64) -> c_int;
     pub fn okay_account_group_remove(a: *mut okay_account, key: *const c_char, member_id: *const c_char) -> c_int;
     pub fn okay_account_group_leave(a: *mut okay_account, key: *const c_char) -> c_int;
-    pub fn okay_account_blocked_count(a: *mut okay_account) -> c_int;
-    pub fn okay_account_blocked(a: *mut okay_account, index: c_int, account_id: *mut *const c_char, name: *mut *const c_char) -> c_int;
     pub fn okay_report_reason_count() -> c_int;
     pub fn okay_report_reason_key(index: c_int) -> *const c_char;
     pub fn okay_report_reason_label(index: c_int) -> *const c_char;

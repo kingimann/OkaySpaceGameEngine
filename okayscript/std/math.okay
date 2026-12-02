@@ -1,19 +1,30 @@
 module std.math
-import std.arch.linux_x64 as sys
 
-// std.math: square root, rounding, remainders, trigonometry, exponentials, logarithms and powers for f64 and f32
-// (docs/scripting/okayscript_systems_design.md section 24). Written in OkayScript from the mathematics: IEEE 754-2019
-// (what each result must be, the special values), ISO C Annex F (the special cases of pow and atan2, which the engine's
-// C++ code relies on), Cody and Waite's and Payne and Hanek's argument reductions, Dekker's exact product and Knuth's
-// exact sum (double-double arithmetic). Every number below the GENERATED line is worked out by
+// std.math (design note 8): `import std.math` and call these as `math.Name(...)`. Square root, rounding, remainders,
+// trigonometry, exponentials, logarithms and powers for f64 and f32 (docs/scripting/okayscript_systems_design.md
+// sections 21 and 24).
+//
+// Compiler intrinsics (section 21): the compiler lowers each call itself, so they take any width the language has:
+//   math.Sqrt(x)            f32 or f64: the square root, rounded as IEEE 754 requires (one SQRTSS / SQRTSD / FSQRT)
+//   math.Floor(x)           f32 or f64: the largest whole number not above x (-0.0, NaN and infinities stay)
+//   math.WrappingAdd(a, b)  two values of one integer type: a + b, a - b, a * b cut to the type's width (two's
+//   math.WrappingSub(a, b)  complement), also in debug builds, where + - * panic on overflow (design note 3.2).
+//   math.WrappingMul(a, b)  For hashes and random number generators, which want the wrapped value.
+// Inside this file they are called without `math.` (Sqrt(x), Floor(x)).
+//
+// Everything else is written below in OkayScript from the mathematics (section 24): IEEE 754-2019 (what each result
+// must be, the special values), ISO C Annex F (the special cases of pow and atan2, which the engine's C++ code relies
+// on), Cody and Waite's and Payne and Hanek's argument reductions, Dekker's exact product and Knuth's exact sum
+// (double-double arithmetic). Every number below the GENERATED line is worked out by
 // okayscript/native/tests/math/gen_math_tables.py (pi by Machin's formula, ln 2 by atanh series, the polynomials by our
 // own Remez fit). No code, table or coefficient was taken from another math library. Our own code.
 //
 // Accuracy (measured against g++'s <cmath> by okayscript/native/tests/math/run_math.sh, table in section 24): Sqrt,
-// the rounding functions, Fmod, Abs, Min, Max, Clamp and CopySign are exact; the others are within 1 ulp, most of them
-// correctly rounded in nearly every case (double-double evaluation, final error a little above half an ulp). The f32
-// versions compute in f64 and round once.
-// Names: f64 functions have the plain name, f32 ones end in F32 (no overloading, design note 23.4).
+// Floor, Ceil, Trunc, Round, Fmod, Abs, Min, Max, Clamp and CopySign are exact; the others are within 1 ulp, most of
+// them correctly rounded in nearly every case (double-double evaluation, final error a little above half an ulp). The
+// f32 versions compute in f64 and round once.
+// Names: f64 functions have the plain name, f32 ones end in F32 (no overloading, design note 23.4); the two
+// intrinsics take either width.
 
 // ---- public constants
 public const f64 PI = 3.141592653589793
@@ -152,14 +163,6 @@ public f64 Trunc(f64 x) {
     return FromBits(b - (b & below))
 }
 
-public f64 Floor(f64 x) {
-    f64 t = Trunc(x)
-    if (x < t) {
-        return t - 1.0  // only for negative x with a fraction; t - 1 is exact (|t| < 2^52)
-    }
-    return t
-}
-
 public f64 Ceil(f64 x) {
     f64 t = Trunc(x)
     if (x > t) {
@@ -295,7 +298,7 @@ DD SubDD(f64 ah, f64 al, f64 bh, f64 bl) {
 
 // sqrt(h + l) as hi + lo: the rounded root and one Newton correction with the exact square.
 DD SqrtDD(f64 h, f64 l) {
-    f64 r = sys.Sqrt(h)
+    f64 r = Sqrt(h)
     DD sq = TwoProd(r, r)
     return QuickSum(r, (((h - sq.hi) - sq.lo) + l) / (2.0 * r))
 }
@@ -303,9 +306,7 @@ DD SqrtDD(f64 h, f64 l) {
 // 2^n for -1022 <= n <= 1023
 f64 Pow2(i64 n) { return FromBits(((n + 1023) as u64) << 52) }
 
-// ---- square root and hypot
-public f64 Sqrt(f64 x) { return sys.Sqrt(x) }
-
+// ---- hypot
 // sqrt(x^2 + y^2) without overflow or underflow on the way (C hypot: inf if either is inf, even with a NaN).
 public f64 Hypot(f64 x, f64 y) {
     f64 ax = Abs(x)
@@ -904,7 +905,7 @@ public f64 Acos(f64 x) {
     return a.hi + a.lo
 }
 
-// ---- f32: each is the f64 function on the (exactly widened) argument, rounded once to f32. For Sqrt, the rounding
+// ---- f32: each is the f64 function on the (exactly widened) argument, rounded once to f32. For the rounding
 // functions, Fmod, Abs, Min, Max, Clamp and CopySign that is exact; for the others the f64 result is within about half
 // an f64 ulp, so the f32 result is the correctly rounded one except when the true value is within about 2^-29 of an
 // f32 ulp from a halfway point.
@@ -916,9 +917,7 @@ public f32 CopySignF32(f32 x, f32 s) { return FromBitsF32((BitsF32(x) & 21474836
 public f32 MinF32(f32 a, f32 b) { return Min(a, b) as f32 }
 public f32 MaxF32(f32 a, f32 b) { return Max(a, b) as f32 }
 public f32 ClampF32(f32 x, f32 lo, f32 hi) { return Clamp(x, lo, hi) as f32 }
-public f32 SqrtF32(f32 x) { return sys.Sqrt(x) }
 public f32 TruncF32(f32 x) { return Trunc(x) as f32 }
-public f32 FloorF32(f32 x) { return Floor(x) as f32 }
 public f32 CeilF32(f32 x) { return Ceil(x) as f32 }
 public f32 RoundF32(f32 x) { return Round(x) as f32 }
 public f32 FmodF32(f32 x, f32 y) { return Fmod(x, y) as f32 }

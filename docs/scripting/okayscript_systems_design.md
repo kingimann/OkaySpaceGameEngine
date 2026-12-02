@@ -705,6 +705,10 @@ and okay-cc gets them too:
 - Libraries: `okayscript build --lib` writes a static archive (`.a`/`.lib`); `--shared` writes `.so`/`.dll`
   (stage 9; the ELF linker needs dynamic sections for `.so`, a new piece).
 - C++ interop is only through C functions (no C++ name mangling or classes across the boundary).
+- **Built (section 21, linux-x64):** `export "C"`, `extern "C" { ... }` and `okayscript build --emit obj`. `@c_layout` was
+  not added: the compiler never reorders fields, so every struct already has C's layout; the attribute (and the rule
+  that a struct crossing the boundary needs it) comes with the first change that reorders fields. `--lib`/`--shared`
+  are not done.
 
 ---
 
@@ -1325,6 +1329,44 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   64-bit Architecture, the Linux arm64 system call numbers (exit 93, write 64, rt_sigreturn 139). IP: none found.
 ---
 
+### 18.1 okay-cc on ARM64 (2026-12-02)
+
+- **What exists now:** `okay-cc --target arm64 --obj|--elf out file.c` (`--target x86-64` is the default and writes the
+  same bytes as before). One switch, `okaycc::setTarget` (`tools/okaycc/src/target.hpp`), is read by three places: the
+  preprocessor (defines `__aarch64__` and `__AARCH64EL__` instead of `__x86_64__`), the lowering (`cc_` is
+  `arm64::aapcs64()` instead of `x64::sysv()`; the `va_list` of AAPCS64 is lowered by `lowerVaNegative`: `gr_top`, `vr_top`
+  and the negative `gr_offs`/`vr_offs`) and `compile.cpp` (`arm64::elfObject` / `elfExecutable`). `include/stdarg.h` has the
+  32-byte AAPCS64 `va_list` under `#ifdef __aarch64__`. `--asm` has no AArch64 listing yet and says so.
+- **The C library** (`tools/okaycc/lib/*.c`): the system call numbers are names from `include/__okay_sysnum.h` (x86-64
+  numbers on x86-64, the numbers of the kernel's generic system call table on AArch64: read 63, write 64, brk 214,
+  mmap 222, clock_gettime 113, ...). The generated x86-64 code is unchanged. setjmp, longjmp, the atomics and the
+  `syscall` helper are intrinsics of the back end, so they needed no library code. Calls the generic table has no number
+  for (open, stat, pipe, poll, fork, unlink, mkdir, rename, readlink, access, chmod, select, pause) are `-1` on AArch64:
+  the kernel answers ENOSYS and the function fails with errno ENOSYS. `getenv` reads `/proc/self/environ` with `openat`.
+  `fstat` and the `struct stat` of `include/sys/stat.h` (x86-64 layout) and the `struct sigaction` of `lib/signal.c`
+  (it has a restorer field the AArch64 kernel structure lacks) are not ported.
+- **The linker** (`link/link.cpp`, the one linker): objects of either machine (not mixed); on AArch64 the relocations
+  `ABS64`, `PREL32`, `CONDBR19`, `JUMP26`, `CALL26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `LDST8/16/32/64/128_ABS_LO12_NC`
+  (range and alignment checked), a start stub written with the AArch64 encoder (argc, argv, envp, `__okay_init_*`,
+  `main`, `__okay_fini_*`, exit 93), `EM_AARCH64` and a 64 KiB `p_align`.
+- **Bugs found and fixed on the way:** (1) exceptions: the try record (`parser.cpp`, `ehRecordDecl`) held 8 longs for the
+  saved registers, enough for x86-64's setjmp but not AArch64's 14: a `try` overwrote the stack above it. It is 20 longs
+  on AArch64. (2) the lowering sent a struct result's address in x0 and counted no register for it, so the first
+  argument also went to x0; AAPCS64 says x8, which the IR cannot carry, so the address is x0 on AArch64 (counted as one
+  register, like System V): only a call into code not made by okay-cc would notice.
+- **Tests:** `tools/okaycc/tests/test_arm64.cpp` (in `build.sh`) builds and links the programs of `tests/progs` (the ones
+  `test_diff` runs), the multi-file sets of `test_link`, `libc/use.c` and `var/main.c` for AArch64, runs each in
+  OkayCodegen's AArch64 interpreter and compares exit code and output with the same program built for x86-64 and run
+  natively. `OKAY_ARM64_CPP=1` adds the C++ programs of `test_cppdiff`. `tools/okaycodegen/tests/test_arm64_link.cpp`
+  tests the linker alone. The interpreter learnt brk, mmap, mprotect, munmap, getpid, read, close and openat (no files).
+- **Hardware:** `okaycodegen-run` writes these executables on the Linux job (`OKAYCC_ONLY=arm64 bash tools/okaycc/build.sh`
+  with `OKAY_ARM64_CC_OUT`) and the ARM64 job runs each, one line per program and a total. Unverified until that run.
+- **Differences from the ABI, because okay-cc has no other callers:** `char` is signed (AArch64 Linux's is unsigned),
+  structs over 16 bytes travel in the stack argument area instead of by address, homogeneous floating-point aggregates
+  go in integer registers.
+- **Written from:** the Arm Architecture Reference Manual (A64), AAPCS64, ELF for the Arm 64-bit Architecture (relocation
+  operations), the Linux generic system call table, the C standard. IP: none found.
+
 ## 19. Stage 3b report (2026-12-02): every frame, DWARF lines, floats, `char`, `str`, imports
 
 Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive changes only (`ir`, `x64`, `obj`).
@@ -1443,7 +1485,11 @@ program's default name ends in `.exe`.
   (`okayscript/native/tests/target_programs.sh`: hello, float printing, exit codes 42, 3 and 7, a raw write, imports,
   long output, deep recursion, panics with traces, also across files) and runs them on a real Windows runner and a real
   ARM64 runner, comparing the exit code, standard output and standard error byte for byte with the exit test's files.
-  **Unverified until that workflow has run:** every windows-x64 .exe and every linux-arm64 program on real machines.
+  **Run on real machines, 2026-12-02** (`okaycodegen-run` run 46990979790, commit d3be49986): the 15 programs of
+  `tests/target_programs.sh` (hello, float printing, exit codes 42, 3 and 7, a raw write, imports, long output, deep
+  recursion, four panics with traces, one across files) gave the expected exit code, standard output and standard
+  error byte for byte on a GitHub Windows runner and on a GitHub ARM64 Linux runner (`uname -m`: aarch64), and
+  `sysv_mixed.exe` exited 42 on Windows. The other 90 run programs have run on real machines only on Linux x86-64.
 
 ### 20.3 Not done
 CLOSE and OPEN on Windows (file descriptors are not handles yet; a file system API is stage 6 `std.os`), OPEN on
@@ -1458,6 +1504,150 @@ Win32 reference pages of GetStdHandle, ReadFile, WriteFile, GetLastError, GetCur
 Encodings: Intel SDM vol. 2. Our own code; no code, tables or tests were taken from another project. IP conflicts:
 none found (the kernel32 function names and the system call numbers are interface facts, needed to talk to the
 operating systems).
+## 21. C interop and the first comparative port (2026-12-02)
+
+The owner's goal is to move OkayEngine from C++ to OkayScript a piece at a time without losing function, speed or
+stability. This step builds the bridge (6.7) and ports one real engine piece next to its C++ original, compared bit for
+bit. Nothing in the engine or its CMake build changed: the C++ code is still what the engine runs. Outside CMake, CI
+and releases (rule 24a). **linux-x64 only** for now: `export "C"`/`extern "C"` on linux-arm64 or windows-x64 is OS2040,
+and `--emit obj` refuses those targets.
+
+### 21.1 The language
+
+```
+extern "C" {                       // C functions defined elsewhere; calling one needs `unsafe`
+    i32 host_add(i32 a, i32 b)
+    void host_note(ptr<u8> text, u64 length)
+}
+export "C" Vec3 okay_vec_add(Vec3 a, Vec3 b) { ... }   // callable from C as `okay_vec_add`
+```
+
+- `export "C"` before a function: its symbol is its own name (not `module.name`) and it uses the C calling convention,
+  also when OkayScript code calls it. `extern "C"` declares functions with no body; `extern "C" T f(...)` on one line
+  works too. Only `"C"` is accepted.
+- Types that may cross: integers, floats, `bool`, `ptr<T>`, and structs of those (arrays allowed inside a struct).
+  `str`, slices, `char` and arrays as parameters are OS2041 (pass `ptr<u8>` and a length; `char` is a `u32`).
+- `okayscript build file.okay --emit obj [-o file.o]` writes an ELF64 relocatable object. `--emit exe` is the default.
+  In an object: no `main` is needed (a `main` there is an ordinary function); only `export "C"` functions are global
+  symbols, everything else (the program's functions, the prelude std.core, strings, check records, module variables) is
+  local, so two OkayScript objects link into one program side by side (`tests/interop/two_modules`); an empty
+  `.note.GNU-stack` section keeps the program's stack non-executable; data that holds addresses (check records) is
+  writable, so a position-independent executable (g++'s default) needs no relocations in read-only memory.
+- An `extern "C"` function in an executable build is OS2040 (no C library is linked into OkayScript executables).
+- New codes: OS2040 `extern`/`export` used wrongly (not "C", on a struct/const/variable, a body on an extern, an extern
+  in an executable, another target), OS2041 a type that cannot cross, OS2042 one C name defined twice (in two modules).
+
+### 21.2 The calling convention (System V AMD64 ABI, AMD64 supplement 3.2.3)
+
+`Lower.cpp`'s `PlanCCall` places every parameter and the result once, for both sides (the function's entry and every
+call of it): a struct is cut into eightbytes; an eightbyte with only floats is SSE (xmm), any other INTEGER (rdi..r9 /
+rax, rdx); a struct over 16 bytes, or one whose eightbytes do not all fit in the registers left, is copied into the
+argument area (later arguments may still take registers); a result over 16 bytes goes through a hidden pointer in rdi
+and comes back in rax. Scalars go through OkayCodegen's `SysvCallConv` (`placeInt`, `placeFp`, `placeMem`), reused,
+not copied. Narrow integers and `bool` are extended again on entry and after a call, because the ABI leaves a
+register's upper bits undefined. The argument area is padded to 16 bytes.
+
+OkayCodegen got one additive IR field: `Inst::fpB` (a second result eightbyte of class SSE), so the four two-register
+result shapes work: rax:rdx, xmm0:xmm1, rax:xmm0 and xmm0:rax (`x64/select.cpp` Call and Ret; `ir.cpp` keeps such a
+value in its stack slot). Also `Image::noteGnuStack` and `x64::elfObject(m, error, ObjectOptions)`; okay-cc's output is
+unchanged (both default off). OkayScript's own convention between its own functions is unchanged.
+
+### 21.3 The runtime when C++ owns `main`
+
+The prelude needs no C library and no start code, so it works inside a host's process: `print` writes with write(2)
+(C's stdout buffer is separate: flush it before an OkayScript call prints, or the lines come out of order), module
+variables keep their state between calls. **Panics:** an object has no trace table (it would need the executable's
+`_start`), so a failed check writes `panic: <message>` and `  at <file>:<line>:<col>` (the check's own position) to
+standard error and ends the whole process with exit_group(70), as an executable does. C's buffered output and C++
+destructors and atexit handlers do not run. A hook the host can define (to flush or to turn a panic into an engine
+error) is not done: it needs weak undefined symbols in our object writer.
+
+### 21.4 Also added because the port needed them
+
+- `import std.math` (`okayscript/std/math.okay`): compiler intrinsics `math.Sqrt` and `math.Floor` (f32 or f64) and
+  `math.WrappingAdd`, `WrappingSub`, `WrappingMul` (two values of one integer type; they wrap in debug builds too, where
+  `+ - *` panic on overflow, design note 3.2). Sqrt is the IR's existing `Sqrt` op (SQRTSS/SQRTSD). Floor is lowered
+  to IR: a value of magnitude 2^23 (f32) / 2^52 (f64) or more, NaN and ±0 are returned as they are; otherwise truncate
+  through a 64-bit integer and step down by one when that went up. Checked against the C library's floor on 2,000,000
+  random bit patterns of each width (0 differ; NaN results compared as NaN). The names follow 2.x's `math.Sqrt` and
+  3.2's `WrappingAdd`; they become ordinary generic functions when generics come (stage 4).
+- Hexadecimal and binary literals: `0x9E3779B1`, `0b1011` (the shared lexer reads `0` and a name; the module parser
+  joins them; a bad digit or a value over u64 is OS1001).
+- A bug found on the way: any builtin number above `kSyscall0` was lowered as a system call; the check is now the
+  exact range `kSyscall0`..`kSyscall0 + 6`.
+
+### 21.5 The first comparative port: okay::NoiseField
+
+- **Chosen:** `engine/include/okay/Math/Noise.hpp` (273 lines, pure, deterministic, every float path in IEEE single
+  precision; tested by `TestNoise` in `tests/test_math_geometry.cpp`). **Home:** `okayscript/engine/math/noise.okay`,
+  module `engine.math.noise`: `okayscript/engine/` mirrors the engine's folders for ported code until the engine
+  builds OkayScript itself; the system keeps its one name and registry entry (Math), this is not a second noise system
+  but the same one in the language it is moving to. The C++ header is unchanged and stays the engine's code.
+- **What is ported:** Hash, Hash01, Value2/3, Perlin2/3, Simplex2/3 (the template written once with the dimension as
+  a parameter), Worley2/3 (returns the 12-byte `WorleyResult` in xmm0:xmm1), Sample2/3 and the layered functions
+  (fBm, ridged, turbulence; `FractalParams` by value: rdi plus xmm0). The seed is the first argument (no methods yet).
+  Same operations in the same order, so the same bits; the comparison found no difference to explain.
+- **Comparison test:** `tests/interop/noise_compare.cpp` links the C++ header and the OkayScript object into one
+  program and calls both on 100,000 pseudo-random cases per function (seeds, coordinates with fractions, whole numbers,
+  -0.0, values beside lattice lines, values up to ±500,000; octaves from -2 to 17, so both clamps run). Results:
+  `hash` integers equal and `value2 value3 perlin2 perlin3 simplex2 simplex3 worley2 worley3 layer2 layer3` 0 of
+  100,000 differ each (bits compared, Worley's three fields each). **Mutation check:** with `15.0` changed to
+  `15.000001` in the OkayScript `Fade`, value2/3, perlin2/3 and layer2/3 reported 57,874 to 78,596 differences each.
+  Inputs are kept inside C++'s defined range: a float-to-int conversion out of `int`'s range is undefined in C++ (the
+  OkayScript one saturates), so the layered functions get coordinates within ±200.
+- **Speed (honest):** g++ 13.3 `-O2` for the C++ (its functions inlined into the loop), OkayScript with the optimizer
+  on, called through the C interface; best of 5 over the 100,000 cases, ns per call, 4 cores, load about 4:
+
+| Function | C++ | OkayScript default | OkayScript `--release` |
+|---|---|---|---|
+| hash | 3.1 | 12.5 | 13.7 |
+| value2 / value3 | 14.3 / 36.5 | 111.8 / 218.1 | 131.7 / 248.4 |
+| perlin2 / perlin3 | 20.7 / 38.9 | 140.1 / 343.9 | 119.4 / 285.4 |
+| simplex2 / simplex3 | 89.2 / 123.4 | 376.1 / 623.8 | 338.4 / 585.9 |
+| worley2 / worley3 | 63.7 / 193.8 | 548.8 / 1954.2 | 439.8 / 1922.0 |
+| layer2 / layer3 | 416.7 / 601.9 | 1877.5 / 3502.7 | 1528.8 / 2934.4 |
+
+  OkayScript is **3.3 to 11 times slower**. Why: OkayCodegen keeps every float in a stack slot (no xmm register
+  allocation), inlines nothing (every Fade, Lerp and Hash is a call with a frame), and the C++ side has its calls
+  inlined. Until the optimizer closes this, the port is proof of correctness, not a replacement: replacing the engine's
+  noise with it now would lose speed. The run-to-run spread on this busy machine was about ±30%.
+
+### 21.6 Tests (as run, linux-x64 machine, after merging the targets work of section 20)
+
+- `bash okayscript/native/build.sh --test`: per target linux-x64, linux-arm64, windows-x64: native programs 106 passed,
+  panic programs 26 passed, bad programs 95 passed, 0 failed each; then `interop programs: 4 passed, 0 failed`
+  (`tests/run_interop.sh`: `abi`, `noise_compare`, `panic_in_host`, `two_modules`, each linked by g++ `-O2` with linker
+  warnings fatal). The interop programs also pass with `OKAYSCRIPT_BUILD_FLAGS=--no-opt` and `--release`, and the
+  linux-x64 run/panic/bad set with `--no-opt`. New: `run/math_intrinsics`, 10 bad programs (OS2040, OS2041, OS2042,
+  OS2002, OS2012, OS1001; the C ones carry `.flags` with `--target`, since the rules differ per target).
+- `tests/interop/abi`: every System V class both ways: scalars of every width (u8, i8, u16, bool extended again),
+  INTEGER pairs, SSE pairs (Vec3), INTEGER+SSE, SSE+INTEGER, MEMORY structs as argument and result, 8 integer and 10
+  float arguments (the argument area), a struct pushed to memory after the registers ran out, calls from OkayScript into
+  C++ (`extern "C"`), module state across calls. It passed on its first run.
+- `bash tools/okaycodegen/build.sh --test`: all suites passed (encode 40, objfile 20, abi 12, ir 4, coff 1, win64_abi
+  32, arm64 encode 153, arm64 abi 20, arm64 elf 42, arm64 programs 11, arm64 link 23, win64_pe 45, win64_programs 15,
+  win64_exec 23).
+- Not run: the SAN=1 build (the container restarted while it ran; not repeated, to keep memory low), CMake and CI,
+  any linking with a linker other than the system's GNU ld through g++, the engine's own `TestNoise` (the C++ did not
+  change).
+
+### 21.7 Not done, and the language features still missing for more ports
+
+Not done: C interop on linux-arm64 (AAPCS64) and windows-x64 (Microsoft x64), `--lib`/`--shared`, a panic hook,
+variadic C functions, function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
+gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
+generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (Ceil, Round, Abs, Min, Max,
+trigonometry: an own implementation needs care to match the C library bit for bit, or the comparison must allow a stated
+error), `const` arrays in read-only data (the gradient tables are writable module variables), inlining and xmm register
+allocation in OkayCodegen (speed, 21.5).
+
+### 21.8 Written from, and IP
+
+The System V Application Binary Interface, AMD64 Architecture Processor Supplement (3.2.3 parameter passing and
+results); the System V ELF gABI and the GNU `.note.GNU-stack` convention (an empty section named so); IEEE 754 for
+floor and square root; the C++ `Noise.hpp` of this repository (our own code) for the port. g++ and the system linker
+were used only to build and link the test programs. No code from other compilers or libraries. **IP:** none found.
+
 ## 23. Engine migration audit (2026-12-02)
 
 The owner asked (2026-12-02) for a review of the whole engine against compiled OkayScript, to move the engine from
@@ -1521,7 +1711,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
 | 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
-| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); real-machine runs in `okaycodegen-run`; OPEN/CLOSE on Windows and args/env on Windows not done |
+| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | sqrt with section 21; the rest next |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
 | 5 | Methods on structs, and field starting values | 4 | all | being built (section 22) |

@@ -1,3 +1,4 @@
+#include <__okay_sysnum.h>
 /* POSIX and Linux system interfaces for okay-cc programs: statvfs and fstatvfs (<sys/statvfs.h>),
  * getrandom (<sys/random.h>), mmap, munmap, mprotect, msync and madvise (<sys/mman.h>), ioctl
  * (<sys/ioctl.h>), uname (<sys/utsname.h>), wait and waitpid (<sys/wait.h>), and fork, _exit,
@@ -43,33 +44,33 @@ static void fromStatfs(const unsigned long *w, struct statvfs *buf) {
 }
 int statvfs(const char *path, struct statvfs *buf) {
     unsigned long w[16];
-    if (sysResult(syscall(137, (long)path, (long)w, 0, 0, 0, 0)) < 0) return -1;
+    if (sysResult(syscall(__NR_statfs, (long)path, (long)w, 0, 0, 0, 0)) < 0) return -1;
     fromStatfs(w, buf);
     return 0;
 }
 int fstatvfs(int fd, struct statvfs *buf) {
     unsigned long w[16];
-    if (sysResult(syscall(138, (long)fd, (long)w, 0, 0, 0, 0)) < 0) return -1;
+    if (sysResult(syscall(__NR_fstatfs, (long)fd, (long)w, 0, 0, 0, 0)) < 0) return -1;
     fromStatfs(w, buf);
     return 0;
 }
 
 long getrandom(void *buf, unsigned long n, unsigned int flags) {
-    return sysResult(syscall(318, (long)buf, (long)n, (long)flags, 0, 0, 0));
+    return sysResult(syscall(__NR_getrandom, (long)buf, (long)n, (long)flags, 0, 0, 0));
 }
 
 void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off) {
-    return (void *)(sysResult(syscall(9, (long)addr, (long)len, (long)prot, (long)flags, (long)fd, off)));
+    return (void *)(sysResult(syscall(__NR_mmap, (long)addr, (long)len, (long)prot, (long)flags, (long)fd, off)));
 }
-int munmap(void *addr, unsigned long len) { return (int)sysResult(syscall(11, (long)addr, (long)len, 0, 0, 0, 0)); }
+int munmap(void *addr, unsigned long len) { return (int)sysResult(syscall(__NR_munmap, (long)addr, (long)len, 0, 0, 0, 0)); }
 int mprotect(void *addr, unsigned long len, int prot) {
-    return (int)sysResult(syscall(10, (long)addr, (long)len, (long)prot, 0, 0, 0));
+    return (int)sysResult(syscall(__NR_mprotect, (long)addr, (long)len, (long)prot, 0, 0, 0));
 }
 int msync(void *addr, unsigned long len, int flags) {
-    return (int)sysResult(syscall(26, (long)addr, (long)len, (long)flags, 0, 0, 0));
+    return (int)sysResult(syscall(__NR_msync, (long)addr, (long)len, (long)flags, 0, 0, 0));
 }
 int madvise(void *addr, unsigned long len, int advice) {
-    return (int)sysResult(syscall(28, (long)addr, (long)len, (long)advice, 0, 0, 0));
+    return (int)sysResult(syscall(__NR_madvise, (long)addr, (long)len, (long)advice, 0, 0, 0));
 }
 
 int ioctl(int fd, unsigned long request, ...) {
@@ -78,20 +79,20 @@ int ioctl(int fd, unsigned long request, ...) {
     va_start(ap, request);
     arg = va_arg(ap, long);
     va_end(ap);
-    return (int)sysResult(syscall(16, (long)fd, (long)request, arg, 0, 0, 0));
+    return (int)sysResult(syscall(__NR_ioctl, (long)fd, (long)request, arg, 0, 0, 0));
 }
 
-int uname(struct utsname *u) { return (int)sysResult(syscall(63, (long)u, 0, 0, 0, 0, 0)); }
+int uname(struct utsname *u) { return (int)sysResult(syscall(__NR_uname, (long)u, 0, 0, 0, 0, 0)); }
 
 int waitpid(int pid, int *status, int options) {
-    return (int)sysResult(syscall(61, (long)pid, (long)status, (long)options, 0, 0, 0));
+    return (int)sysResult(syscall(__NR_wait4, (long)pid, (long)status, (long)options, 0, 0, 0));
 }
 int wait(int *status) { return waitpid(-1, status, 0); }
-int fork(void) { return (int)sysResult(syscall(57, 0, 0, 0, 0, 0, 0)); }
+int fork(void) { return (int)sysResult(syscall(__NR_fork, 0, 0, 0, 0, 0, 0)); }
 void _exit(int status) {
-    for (;;) syscall(231, (long)status, 0, 0, 0, 0, 0); /* exit_group: every thread of the process */
+    for (;;) syscall(__NR_exit_group, (long)status, 0, 0, 0, 0, 0); /* exit_group: every thread of the process */
 }
-int getppid(void) { return (int)syscall(110, 0, 0, 0, 0, 0, 0); }
+int getppid(void) { return (int)syscall(__NR_getppid, 0, 0, 0, 0, 0, 0); }
 
 /* sysconf(3): the page size is 4096 on x86-64 Linux; the processors are the bits of this
  * process's affinity mask (sched_getaffinity 204); the memory pages come from sysinfo 99, whose
@@ -99,7 +100,7 @@ int getppid(void) { return (int)syscall(110, 0, 0, 0, 0, 0, 0); }
  * mem_unit at byte 104. */
 static long countCpus(void) {
     unsigned long mask[16];
-    long n = syscall(204, 0, (long)sizeof(mask), (long)mask, 0, 0, 0);
+    long n = syscall(__NR_sched_getaffinity, 0, (long)sizeof(mask), (long)mask, 0, 0, 0);
     long count = 0;
     long i;
     if (n <= 0) return -1;
@@ -119,7 +120,7 @@ long sysconf(int name) {
     if (name == _SC_PHYS_PAGES || name == _SC_AVPHYS_PAGES) {
         unsigned long info[16];
         unsigned long unit;
-        if (sysResult(syscall(99, (long)info, 0, 0, 0, 0, 0)) < 0) return -1;
+        if (sysResult(syscall(__NR_sysinfo, (long)info, 0, 0, 0, 0, 0)) < 0) return -1;
         unit = *(unsigned int *)((char *)info + 104);
         if (unit == 0) unit = 1;
         return (long)((name == _SC_PHYS_PAGES ? info[4] : info[5]) * unit / 4096);
@@ -127,7 +128,7 @@ long sysconf(int name) {
     *__okay_errno() = 22; /* EINVAL */
     return -1;
 }
-int pause(void) { return (int)sysResult(syscall(34, 0, 0, 0, 0, 0, 0)); }
+int pause(void) { return (int)sysResult(syscall(__NR_pause, 0, 0, 0, 0, 0, 0)); }
 
 /* realpath (POSIX <stdlib.h>): the absolute path of an existing file with no ".", ".." or symbolic
  * link in it. The kernel resolves it: open(2) with O_PATH (010000000) finds the file without
@@ -229,7 +230,7 @@ int system(const char *command) {
     int status = 0;
     long pid;
     if (!command) return 1;
-    pid = syscall(57, 0, 0, 0, 0, 0, 0);
+    pid = syscall(__NR_fork, 0, 0, 0, 0, 0, 0);
     if (pid < 0) {
         *__okay_errno() = (int)-pid;
         return -1;
@@ -237,18 +238,18 @@ int system(const char *command) {
     if (pid == 0) {
         static char env[65536];
         static char *envp[1024];
-        long fd = syscall(2, (long)"/proc/self/environ", 0, 0, 0, 0, 0);
+        long fd = syscall(__NR_open, (long)"/proc/self/environ", 0, 0, 0, 0, 0);
         long len = 0;
         int n = 0;
         if (fd >= 0) {
             for (;;) {
                 long r;
                 if (len >= 65535) break;
-                r = syscall(0, fd, (long)(env + len), 65535 - len, 0, 0, 0);
+                r = syscall(__NR_read, fd, (long)(env + len), 65535 - len, 0, 0, 0);
                 if (r <= 0) break;
                 len += r;
             }
-            syscall(3, fd, 0, 0, 0, 0, 0);
+            syscall(__NR_close, fd, 0, 0, 0, 0, 0);
         }
         env[len] = 0;
         for (long i = 0; i < len && n < 1023;) {
@@ -262,11 +263,11 @@ int system(const char *command) {
         argv[1] = (char *)"-c";
         argv[2] = (char *)command;
         argv[3] = 0;
-        syscall(59, (long)"/bin/sh", (long)argv, (long)envp, 0, 0, 0);
-        for (;;) syscall(231, 127, 0, 0, 0, 0, 0);
+        syscall(__NR_execve, (long)"/bin/sh", (long)argv, (long)envp, 0, 0, 0);
+        for (;;) syscall(__NR_exit_group, 127, 0, 0, 0, 0, 0);
     }
     for (;;) {
-        long r = syscall(61, pid, (long)&status, 0, 0, 0, 0);
+        long r = syscall(__NR_wait4, pid, (long)&status, 0, 0, 0, 0);
         if (r == pid) break;
         if (r != -4) { /* not EINTR */
             *__okay_errno() = (int)-r;
@@ -294,11 +295,11 @@ char *mkdtemp(char *tmpl) {
         }
     for (int attempt = 0; attempt < 100; ++attempt) {
         unsigned char rnd[6];
-        if (syscall(318, (long)rnd, 6, 0, 0, 0, 0) != 6) {
+        if (syscall(__NR_getrandom, (long)rnd, 6, 0, 0, 0, 0) != 6) {
             for (int k = 0; k < 6; ++k) rnd[k] = (unsigned char)(attempt * 7 + k * 13);
         }
         for (int k = 0; k < 6; ++k) tmpl[n - 6 + k] = kChars[rnd[k] % 62];
-        long r = syscall(83, (long)tmpl, 0700, 0, 0, 0, 0);
+        long r = syscall(__NR_mkdir, (long)tmpl, 0700, 0, 0, 0, 0);
         if (r == 0) return tmpl;
         if (r != -17) {
             *__okay_errno() = (int)-r;
@@ -311,7 +312,7 @@ char *mkdtemp(char *tmpl) {
 
 /* symlink (POSIX <unistd.h>): system call 88. */
 int symlink(const char *target, const char *linkpath) {
-    return (int)sysResult(syscall(88, (long)target, (long)linkpath, 0, 0, 0, 0));
+    return (int)sysResult(syscall(__NR_symlink, (long)target, (long)linkpath, 0, 0, 0, 0));
 }
 
 /* tzset (POSIX <time.h>): okay-cc's localtime is UTC, so there is no time zone to read. */
@@ -326,5 +327,5 @@ long __okay_set_mtime(const char *path, long sec, long nsec) {
     ts[1] = (1L << 30) - 2;
     ts[2] = sec;
     ts[3] = nsec;
-    return syscall(280, -100, (long)path, (long)ts, 0, 0, 0);
+    return syscall(__NR_utimensat, -100, (long)path, (long)ts, 0, 0, 0);
 }

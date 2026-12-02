@@ -1,0 +1,71 @@
+module abi
+
+// Scalars, structs of every System V class, results in registers and through the hidden pointer, more arguments than
+// registers, and calls back into C. The C++ side (abi.cpp) declares the same functions and checks every answer.
+
+struct Vec3 { f32 x; f32 y; f32 z }           // 12 bytes: two SSE eightbytes (xmm, xmm)
+struct Pair { i64 a; i64 b }                   // 16 bytes: two INTEGER eightbytes (rax, rdx)
+struct Mixed { i32 n; f32 w; f64 d }           // 16 bytes: INTEGER (n and w share it), then SSE
+struct FirstFloat { f64 d; i32 n }             // 16 bytes: SSE, then INTEGER
+struct Big { i64 a; i64 b; i64 c; f64 d }      // 32 bytes: MEMORY
+struct Small { u8 a; bool b; i16 c }           // 4 bytes: one INTEGER eightbyte
+
+extern "C" {
+    i32 host_add(i32 a, i32 b)
+    f64 host_scale(f64 v, f32 by)
+    Vec3 host_cross(Vec3 a, Vec3 b)
+    Big host_big(Big b, i64 extra)
+    u8 host_narrow(u8 v)
+    void host_note(ptr<u8> text, u64 length)
+}
+
+export "C" i32 okay_add_i32(i32 a, i32 b) { return a + b }
+export "C" u8 okay_narrow(u8 a, i8 b, u16 c, bool d) {
+    if (d) { return (a as i32 + b as i32 + c as i32) as u8 }
+    return 7
+}
+export "C" f32 okay_mix(i32 a, f32 b, i64 c, f64 d) { return (a as f32) * b + (c as f64 * d) as f32 }
+export "C" Vec3 okay_vec_add(Vec3 a, Vec3 b) { return Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
+export "C" f32 okay_vec_dot(ptr<Vec3> a, ptr<Vec3> b) {
+    unsafe { return a[0].x * b[0].x + a[0].y * b[0].y + a[0].z * b[0].z }
+}
+export "C" Pair okay_pair(i64 a, i64 b) { return Pair { a = b, b = a } }
+export "C" Mixed okay_mixed(Mixed m) { return Mixed { n = m.n * 2, w = m.w * 2.0, d = m.d * 2.0 } }
+export "C" FirstFloat okay_first_float(FirstFloat f) { return FirstFloat { d = f.d + 1.0, n = f.n + 1 } }
+export "C" Big okay_big(Big b) { return Big { a = b.d as i64, b = b.a + b.b, c = b.c, d = b.a as f64 } }
+export "C" Small okay_small(Small s) { return Small { a = s.a + 1, b = !s.b, c = s.c * 2 } }
+// Ten integers and ten floats: rdi..r9 and xmm0..7, then the argument area in order.
+export "C" i64 okay_many(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, i64 h, f64 x0, f64 x1, f64 x2, f64 x3,
+                         f64 x4, f64 x5, f64 x6, f64 x7, f64 x8, f64 x9, i32 i, i32 j) {
+    f64 fs = x0 + x1 * 2.0 + x2 * 3.0 + x3 * 4.0 + x4 * 5.0 + x5 * 6.0 + x6 * 7.0 + x7 * 8.0 + x8 * 9.0 + x9 * 10.0
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + (i as i64) * 9 + (j as i64) * 10 + fs as i64
+}
+// A struct passed by value after the registers are used up goes to the argument area whole.
+export "C" i64 okay_late_struct(i64 a, i64 b, i64 c, i64 d, i64 e, Pair p) { return a + b + c + d + e + p.a * 100 + p.b * 1000 }
+
+// Calls into C.
+export "C" i32 okay_calls_host() {
+    unsafe {
+        i32 s = host_add(40, 2)
+        f64 v = host_scale(1.5, 2.0)
+        var c = host_cross(Vec3 { x = 1.0, y = 0.0, z = 0.0 }, Vec3 { x = 0.0, y = 1.0, z = 0.0 })
+        var g = host_big(Big { a = 1, b = 2, c = 3, d = 4.5 }, 10)
+        u8 n = host_narrow(200)
+        str msg = "hello from OkayScript"
+        host_note(msg.Data(), msg.length)
+        if (s != 42) { return 1 }
+        if (v != 3.0) { return 2 }
+        if (c.x != 0.0 || c.y != 0.0 || c.z != 1.0) { return 3 }
+        if (g.a != 11 || g.b != 12 || g.c != 13 || g.d != 14.5) { return 4 }
+        if (n != 100) { return 5 }
+    }
+    return 0
+}
+
+// Module state and the std runtime (print over write(2)) inside a host's process.
+u64 counter = 0
+export "C" u64 okay_count() {
+    counter += 1
+    print(counter)
+    return counter
+}

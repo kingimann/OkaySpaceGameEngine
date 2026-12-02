@@ -1,6 +1,7 @@
 //! The Scene view's fingers as camera and handle actions, with no drawing and no engine (so the rules are tested on their own):
 //! one finger dragged on empty space turns the camera around what it looks at, one finger on a handle drags the handle, two
-//! fingers slide the view together and pinch to zoom, a tap selects, a second tap on the same place frames what was tapped.
+//! fingers slide the view together and pinch to zoom, a tap selects, a second tap on the same place frames what was tapped, a
+//! finger held still on one place (a long press) selects it and opens its menu.
 //! A desktop's stand-ins: the mouse wheel zooms and a right or middle drag slides the view. Written from the usual touch
 //! conventions of 3D viewers (a "slop" distance before a press counts as a drag, a double-tap window); our own code.
 
@@ -37,6 +38,8 @@ pub enum Action {
     Tap(f32, f32),
     /// The second of two taps on one place: select it and look at it.
     DoubleTap(f32, f32),
+    /// A finger held still on one place: select it and open what can be done with it.
+    LongPress(f32, f32),
     /// A handle was grabbed at the point; it follows the finger; the finger lifted (true) or a second finger cancelled it (false).
     DragBegin(f32, f32),
     DragMove(f32, f32),
@@ -50,6 +53,8 @@ pub const ORBIT_DEGREES_PER_POINT: f32 = 0.35;
 /// Two taps this close in time (seconds) and space (points) are a double tap.
 pub const DOUBLE_TAP_SECONDS: f64 = 0.35;
 pub const DOUBLE_TAP_POINTS: f32 = 30.0;
+/// A finger held this long (seconds) without moving is a long press.
+pub const LONG_PRESS_SECONDS: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum State {
@@ -59,6 +64,7 @@ enum State {
     Pending {
         sx: f32,
         sy: f32,
+        t: f64,
     },
     Orbiting {
         lx: f32,
@@ -147,16 +153,21 @@ impl ViewTouch {
                         self.state = State::Dragging;
                         out.push(Action::DragBegin(i.x, i.y));
                     } else {
-                        self.state = State::Pending { sx: i.x, sy: i.y };
+                        self.state = State::Pending { sx: i.x, sy: i.y, t: i.now };
                     }
                 }
             }
-            State::Pending { sx, sy } => {
+            State::Pending { sx, sy, t } => {
                 if i.down {
                     let (dx, dy) = (i.x - sx, i.y - sy);
                     if dx * dx + dy * dy > SLOP * SLOP {
                         out.push(orbit(dx, dy));
                         self.state = State::Orbiting { lx: i.x, ly: i.y };
+                    } else if i.now - t >= LONG_PRESS_SECONDS {
+                        // held still: a long press (the lift that follows is not a tap)
+                        out.push(Action::LongPress(sx, sy));
+                        self.last_tap = None;
+                        self.state = State::Waiting;
                     }
                 } else {
                     let double = matches!(self.last_tap, Some((tx, ty, t))
@@ -222,6 +233,24 @@ mod tests {
         assert_eq!(run(&mut t, at(104.0, 99.0, false, 0.32)), [Action::Tap(104.0, 99.0)]);
         run(&mut t, at(104.0, 99.0, true, 1.0));
         assert_eq!(run(&mut t, at(104.0, 99.0, false, 1.02)), [Action::Tap(104.0, 99.0)]);
+    }
+
+    #[test]
+    fn a_finger_held_still_is_a_long_press() {
+        let mut t = ViewTouch::default();
+        run(&mut t, at(100.0, 100.0, true, 0.0));
+        assert!(run(&mut t, at(102.0, 100.0, true, 0.3)).is_empty());
+        assert_eq!(run(&mut t, at(102.0, 101.0, true, 0.55)), [Action::LongPress(100.0, 100.0)]);
+        assert!(run(&mut t, at(102.0, 101.0, true, 0.9)).is_empty()); // once
+        assert!(run(&mut t, at(102.0, 101.0, false, 1.0)).is_empty()); // the lift is not a tap
+                                                                       // a quick tap after it is a plain tap, not a double tap
+        run(&mut t, at(100.0, 100.0, true, 1.1));
+        assert_eq!(run(&mut t, at(100.0, 100.0, false, 1.15)), [Action::Tap(100.0, 100.0)]);
+        // moving before the time is up orbits instead
+        let mut m = ViewTouch::default();
+        run(&mut m, at(100.0, 100.0, true, 0.0));
+        assert!(matches!(run(&mut m, at(130.0, 100.0, true, 0.2))[..], [Action::Orbit(..)]));
+        assert!(run(&mut m, at(130.0, 100.0, true, 0.8)).is_empty());
     }
 
     #[test]

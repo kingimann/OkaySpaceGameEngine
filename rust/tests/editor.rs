@@ -22,7 +22,10 @@ fn the_editor_section_edits_through_the_editors_commands() {
     let start = v.rows.len();
     assert!(!v.can_undo);
     assert!(v.add(&kind("cube")), "{}", v.message);
-    assert_eq!(v.message, "Added cube.");
+    // the note at the bottom says it, with Undo (not a toast)
+    assert!(v.message.is_empty());
+    let note = v.snack.clone().expect("a note after an add");
+    assert!(note.text.starts_with("Added cube.") && note.undo, "{:?}", note);
     assert_eq!(v.rows.len(), start + 1);
     let cube = v.rows.iter().find(|r| r.name == "Cube").expect("a Cube row").id.clone();
     assert_eq!(v.selected.as_deref(), Some(cube.as_str()), "a new object is selected");
@@ -33,6 +36,16 @@ fn the_editor_section_edits_through_the_editors_commands() {
     assert_eq!(v.selected.as_deref(), Some(cube.as_str()));
     assert!(v.delete_selected(), "{}", v.message);
     assert!(v.rows.iter().all(|r| r.id != cube));
+    assert_eq!(v.snack.as_ref().map(|s| s.text.as_str()), Some("Deleted Cube."));
+    // the list is built again only after a change: the version moved with the delete, and not with a selection alone
+    let ver = v.rows_version;
+    assert!(v.select(&empty));
+    assert_eq!(v.rows_version, ver);
+    v.undo_from_note(); // the note's Undo
+    assert!(v.snack.is_none());
+    assert_ne!(v.rows_version, ver);
+    assert!(v.rows.iter().any(|r| r.id == cube), "the note's Undo brings it back");
+    assert!(v.redo());
     assert!(v.undo());
     assert!(v.rows.iter().any(|r| r.id == cube), "undo brings it back");
     assert!(v.can_redo);

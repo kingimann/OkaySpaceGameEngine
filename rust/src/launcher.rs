@@ -156,6 +156,26 @@ impl Launcher {
         }
     }
 
+    /// Rename project `index`'s folder to `name` (okay_launcher_rename_project): the new folder. `Err` says why in words.
+    pub fn rename_project(&mut self, index: usize, name: &str) -> Result<PathBuf> {
+        let n = cstr(name);
+        match take(unsafe { ffi::okay_launcher_rename_project(self.ptr, index as c_int, n.as_ptr()) }) {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Err(Error::last(ffi::OKAY_ERR_REFUSED)),
+        }
+    }
+    /// Copy project `index` beside it ("<name> copy"): the new folder.
+    pub fn duplicate_project(&mut self, index: usize) -> Result<PathBuf> {
+        match take(unsafe { ffi::okay_launcher_duplicate_project(self.ptr, index as c_int) }) {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Err(Error::last(ffi::OKAY_ERR_REFUSED)),
+        }
+    }
+    /// Delete project `index`'s folder for good (after the launcher's checks).
+    pub fn delete_project(&mut self, index: usize) -> Result<()> {
+        check(unsafe { ffi::okay_launcher_delete_project(self.ptr, index as c_int) })
+    }
+
     /// Open project `index` in the editor beside the launcher.
     pub fn open_project(&mut self, index: usize) -> Result<()> {
         check(unsafe { ffi::okay_launcher_open_project(self.ptr, index as c_int) })

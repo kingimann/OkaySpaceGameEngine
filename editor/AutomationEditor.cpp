@@ -16,6 +16,7 @@
 #include "EditorTabs.hpp"          // okay::edtabs::UserFile: the editor's per-user folder
 #include "ModelingEasy.hpp"
 #include "ModelingEasyOps.hpp"
+#include "okay/Scene/SceneTemplates.hpp"   // okay::Templates::AddThirdPersonPlayer (object.create's player:controller)
 #include "okay/Automation/Link.hpp"
 #include "okay/Automation/Mcp.hpp"
 #include "okay/Components/Camera.hpp"
@@ -208,7 +209,7 @@ void AddSceneCommands(Registry& r) {
 /// (oked::sceneadd::Catalog; the rest of the catalogue is made by editor/main.cpp's creators and is not offered yet).
 bool CanCreateKind(const std::string& kind) {
     static const char* const kOwn[] = {"empty", "cube", "sphere", "plane", "cylinder", "pyramid", "camera", "sprite",
-                                       "2d:sprite", "light:directional", "light:point", "light:spot"};
+                                       "2d:sprite", "light:directional", "light:point", "light:spot", "player:controller"};
     for (const char* k : kOwn) if (kind == k) return true;
     if (kind.rfind("mesh:", 0) == 0) {
         const std::string mesh = kind.substr(5);
@@ -226,6 +227,13 @@ GameObject* CreateKind(EditorState& ed, const std::string& kind, const std::stri
     if (kind == "light:directional") return ed.CreateLight(0);
     if (kind == "light:point") return ed.CreateLight(1);
     if (kind == "light:spot") return ed.CreateLight(2);
+    if (kind == "player:controller") {   // as GameObject > Player Controller: a third-person player on clear ground
+        ed.PushUndo();
+        GameObject* g = ed.SettleSpawn(okay::Templates::AddThirdPersonPlayer(ed.scene()));
+        ed.view3D = true;
+        ed.dirty = true;
+        return g;
+    }
     const std::string mesh = kind.rfind("mesh:", 0) == 0 ? kind.substr(5) : kMesh.at(kind);
     return mesh == "Cube" ? ed.CreateCube() : mesh == "Pyramid" ? ed.CreatePyramid() : ed.CreateMesh(mesh);
 }
@@ -355,7 +363,7 @@ void AddObjectCommands(Registry& r) {
               }, {code::NotFound}));
     r.Add(EditorCommand("editor.selection", "What is selected in the editor.", {}, "{selected, primary}", 0,
               [](Call&, EditorState& ed) { return Result::Ok(SelectionJson(ed)); }));
-    r.Add(EditorCommand("prefab.instantiate", "Place a prefab file in the scene (as dropping it from the Project panel does), optionally under a parent and at a position; it is selected.",
+    r.Add(EditorCommand("prefab.instantiate", "Place a prefab file in the scene (as dropping it from the Project panel does), optionally under a parent and at a position (none: on clear ground where the Scene view looks, as a new shape); it is selected.",
               {Arg("path", ParamType::String, "The .okayprefab file (absolute, or inside the project).", true),
                Arg("parent", ParamType::String, "Put it under this object."), Arg("position", ParamType::Vec3, "Its local position.")},
               "{id, name, path, components, warnings}", flag::Undoable, [](Call& c, EditorState& ed) {
@@ -372,6 +380,7 @@ void AddObjectCommands(Registry& r) {
                   if (!go) return Result::Fail(code::Failed, err.empty() ? "The prefab could not be placed." : err);
                   if (parent && go->transform) go->transform->SetParent(parent->transform, false);
                   if (c.Has("position") && go->transform) { float f[3]; c.Vec("position", f); go->transform->localPosition = okay::Vec3{f[0], f[1], f[2]}; }
+                  else if (!parent) ed.SettleSpawn(go);   // no place given: on clear ground where the Scene view looks, as a new shape
                   ed.Select(go);
                   Value v = okay::automation::ObjectSummary(*go);
                   Value w = Value::Arr();

@@ -1,5 +1,5 @@
 //! Logic: an object's Visual Script (the engine's main way to script) made and changed with a finger, inside the touch editor.
-//! "Logic" on the Scene view gives the selected object its graph (`vs.attach`: the same .okayvs file and Visual Script part the
+//! "Logic" among the selected object's floating buttons (and in More) gives it its graph (`vs.attach`: the same .okayvs file and Visual Script part the
 //! desktop editor uses) and opens it. The graph is drawn here from what `vs.inspect` with details says of each block (title,
 //! colour, badge, plain sentence, problem, setting, plugs and typed values: the Visual Script app's own model calls); every
 //! change is one editor command (`vs.add_node`, `vs.connect`, `vs.disconnect`, `vs.set_node`, `vs.duplicate`, `vs.remove_node`,
@@ -1088,11 +1088,6 @@ impl EditorView {
 
 // ---- drawing ------------------------------------------------------------------------------------------------------------------
 
-/// Where "Logic" sits on the Scene view (left of Focus, along the bottom).
-pub fn logic_button_rect(view: R) -> R {
-    R::new(view.x + view.w - 104.0 - 112.0, view.y + view.h - 52.0, 104.0, 40.0)
-}
-
 const BODY: Rgba = Rgba::rgb(44, 47, 56);
 const CANVAS: Rgba = Rgba::rgb(26, 28, 34);
 const LIGHT: Rgba = Rgba::rgb(238, 240, 246);
@@ -1106,22 +1101,6 @@ fn badge_color(badge: &str) -> Rgba {
 }
 
 impl App {
-    /// "Logic" on the Scene view: opens the selected object's logic.
-    pub(in crate::launcher_app) fn logic_entry(&mut self, f: &mut Frame, r: R) {
-        if self.editor.selected.is_none() {
-            return;
-        }
-        let k = self.k;
-        let hit = k.hit(f, "##logic", r.x, r.y, r.w, r.h);
-        f.fill_rect(r.x, r.y, r.w, r.h, k.l.accent.mix(Rgba::rgb(0, 0, 0), if hit.held { 0.2 } else { 0.0 }), radius::PILL);
-        f.icon(Icon::Sparkle, r.x + 22.0, r.y + r.h * 0.5, 18.0, k.l.on_accent);
-        k.strong(f, r.x + 38.0, r.y + 11.0, "Logic", k.l.on_accent, text::BODY - 1.0);
-        if hit.pressed {
-            self.editor.logic_open();
-            self.haptic(0);
-        }
-    }
-
     /// The logic editor over the editor's page at (x, y), `w` x `h`; `top` is how far the notch reaches in.
     pub(in crate::launcher_app) fn logic_screen(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, h: f32, top: f32) {
         let l = self.k.l;

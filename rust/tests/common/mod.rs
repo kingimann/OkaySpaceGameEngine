@@ -123,13 +123,15 @@ pub fn phone_shot_paced(
     pause_ms: u64,
 ) {
     let frames = frames.to_string();
+    // OKAY_SHOT_SIZE=820x1180 draws another size (the UI audit's tablet pictures); the default is an iPhone's
+    let size = std::env::var("OKAY_SHOT_SIZE").unwrap_or_else(|_| "390x844".into());
     let mut args: Vec<String> = [
         "--data",
         &data.to_string_lossy(),
         "--config",
         &config.to_string_lossy(),
         "--size",
-        "390x844",
+        &size,
         "--safe-area",
         "0,47,0,34",
         "--frame-time",

@@ -264,7 +264,7 @@ impl App {
             f.fill_rect(x + 10.0, y + 9.0, 3.0, h - 18.0, k.l.accent, 1.5);
             let n = self.chats.messages.iter().filter(|m| m.pinned).count();
             let title = if n > 1 { format!("Pinned message ({} pinned)", n) } else { "Pinned message".to_string() };
-            k.strong(f, x + 22.0, y + 6.0, &title, k.l.accent, text::CAPTION);
+            k.strong(f, x + 22.0, y + 6.0, &title, k.l.accent_text, text::CAPTION);
             let what = match p.kind {
                 MessageKind::Image => "Photo".to_string(),
                 MessageKind::File => format!("File: {}", p.file_name),
@@ -357,7 +357,7 @@ impl App {
                     f.stroke_rect(cx, cy, w, 26.0, if mine { k.l.accent } else { k.l.line }, radius::PILL, 1.0);
                     f.emoji(&key, cx + 16.0, cy + 13.0, 17.0);
                     if n > 1 {
-                        f.draw_text(cx + 28.0, cy + 6.0, &n.to_string(), if mine { k.l.accent } else { k.l.dim }, text::CAPTION);
+                        f.draw_text(cx + 28.0, cy + 6.0, &n.to_string(), if mine { k.l.accent_text } else { k.l.dim }, text::CAPTION);
                     }
                     if chip.pressed {
                         toggle = Some((m.id, key.clone()));
@@ -485,7 +485,7 @@ impl App {
             let who = if m.reply_sender.is_empty() { "An earlier message".to_string() } else { m.reply_sender.clone() };
             let w = bw - 2.0 * pad - 12.0;
             let who = style::fit(&who, w, |s| f.measure(s, text::CAPTION).0);
-            k.strong(f, qx + 10.0, top + 8.0, &who, if m.mine { k.l.on_accent } else { k.l.accent }, text::CAPTION);
+            k.strong(f, qx + 10.0, top + 8.0, &who, if m.mine { k.l.on_accent } else { k.l.accent_text }, text::CAPTION);
             let line = style::fit(&m.reply_body.replace('\n', " "), w, |s| f.measure(s, text::CAPTION).0);
             f.draw_text(qx + 10.0, top + 24.0, &line, tc.alpha(0.75), text::CAPTION);
         };
@@ -607,7 +607,7 @@ impl App {
         };
         if let Some((title, line)) = quote {
             f.fill_rect(x, y + 9.0, 3.0, 30.0, k.l.accent, 1.5);
-            k.strong(f, x + 12.0, y + 8.0, &title, k.l.accent, text::CAPTION);
+            k.strong(f, x + 12.0, y + 8.0, &title, k.l.accent_text, text::CAPTION);
             let l = style::fit(&line, w - 70.0, |s| f.measure(s, text::CAPTION).0);
             f.draw_text(x + 12.0, y + 25.0, &l, k.l.dim, text::CAPTION);
             if k.icon_button(f, "##quoteclose", x + w - 20.0, y + 24.0, 36.0, Icon::Close, k.l.dim, Some(k.l.fill), true) {

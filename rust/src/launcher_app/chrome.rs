@@ -905,7 +905,7 @@ impl App {
             let lw = if label.is_empty() { 0.0 } else { f.measure(&label, text::BODY + 1.0).0 + 6.0 };
             let hit = k.hit(f, "##back", x - 8.0, y, 44.0 + lw, row);
             let p = k.press("##back", hit.held);
-            let c = k.l.accent.mix(k.l.accent_pressed, p).alpha(1.0 - 0.35 * p);
+            let c = k.l.accent_text.mix(k.l.accent_text_held, p).alpha(1.0 - 0.35 * p);
             if p > 0.0 && label.is_empty() {
                 f.fill_circle(x + 12.0, cy, 20.0, k.l.fill.alpha(p));
             }
@@ -1037,7 +1037,7 @@ impl App {
             let hit = k.hit(f, &id, tx, y, tw, TAB_BAR);
             let p = k.press(&id, hit.held);
             let on = i == current;
-            let c = if on { k.l.accent } else { k.l.dim };
+            let c = if on { k.l.accent_text } else { k.l.dim };
             let mid = tx + tw * 0.5;
             let icon_y = y + 17.0;
             let pill = (tw - 8.0).min(56.0);
@@ -1048,11 +1048,11 @@ impl App {
             // the icon dips a little while pressed and comes back after
             let size = if k.still { 21.0 } else { 21.0 - 2.0 * p };
             f.icon(section_icon(*sec), mid, icon_y, size, c);
-            let lw = k.width(f, name, 11.0);
+            let lw = k.width(f, name, text::CAPTION);
             if on {
-                k.strong(f, mid - lw * 0.5, y + 33.0, name, c, 11.0);
+                k.strong(f, mid - lw * 0.5, y + 33.0, name, c, text::CAPTION);
             } else {
-                f.draw_text(mid - lw * 0.5, y + 33.0, name, c, 11.0);
+                f.draw_text(mid - lw * 0.5, y + 33.0, name, c, text::CAPTION);
             }
             if *sec == Section::Profile {
                 if let Some(b) = badge.as_deref() {
@@ -1088,9 +1088,9 @@ impl App {
                 let fill = if on { k.l.tonal.mix(k.l.accent.alpha(0.3), p) } else { k.l.fill.alpha(p) };
                 f.fill_rect(x, cy + 2.0, w, row - 4.0, fill, radius::MEDIUM);
             }
-            let ic = if on { k.l.accent } else { k.l.dim };
+            let ic = if on { k.l.accent_text } else { k.l.dim };
             f.icon(dest_icon(*d), x + 24.0, cy + row * 0.5, 21.0, ic);
-            let tc = if on { k.l.accent } else { k.l.text };
+            let tc = if on { k.l.accent_text } else { k.l.text };
             k.strong(f, x + 48.0, cy + row * 0.5 - text::BODY * 0.62, d.name(), tc, text::BODY);
             if let Some(b) = badge_text(self.dest_count(*d)) {
                 self.badge(f, x + w - 22.0, cy + row * 0.5, &b);
@@ -1128,7 +1128,7 @@ impl App {
             None => {
                 f.fill_circle(x + 28.0, cy, 20.0, k.l.fill);
                 f.icon(Icon::Person, x + 28.0, cy, 22.0, k.l.dim);
-                k.strong(f, x + 58.0, cy - 20.0, "Sign in", k.l.accent, text::HEADLINE);
+                k.strong(f, x + 58.0, cy - 20.0, "Sign in", k.l.accent_text, text::HEADLINE);
                 f.draw_text(x + 58.0, cy + 3.0, "Friends, messages, your games", k.l.dim, text::CAPTION);
             }
         }

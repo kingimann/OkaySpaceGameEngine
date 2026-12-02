@@ -518,7 +518,7 @@ impl App {
         }
         if self.profile.loaded.is_none() {
             let m = format!("The profile could not be read: {}", self.profile.message);
-            if k.empty(f, "##noprofile", Icon::Info, "Not available", &m, Some(("Try again", Icon::Refresh)), None) == Some(0) {
+            if k.error(f, "##noprofile", "Not available", &m) {
                 self.profile.message.clear();
                 self.profile.loaded = None;
             }

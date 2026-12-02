@@ -159,8 +159,7 @@ impl App {
         }
         let k = self.k;
         let why = self.market.failed.clone();
-        if k.empty(f, "##mktfail", Icon::Info, "Couldn't reach the Marketplace", &why, Some(("Try again", Icon::Refresh)), None) == Some(0)
-        {
+        if k.error(f, "##mktfail", "Couldn't reach the Marketplace", &why) {
             self.market.fresh = false;
         }
         true

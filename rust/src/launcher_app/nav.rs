@@ -126,6 +126,12 @@ impl Page {
                 | Page::NewThread
         )
     }
+    /// The page opens with a large title at the top of its content, which folds into the header's small title as the page
+    /// scrolls (lists and a section's first page); a page about one thing (a conversation, a post) or a form has only the small
+    /// title, so its content starts higher.
+    pub fn large_title(self) -> bool {
+        !matches!(self, Page::Chat | Page::ForumThread | Page::NewThread | Page::NewGroup | Page::Edit | Page::Delete | Page::SignIn)
+    }
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page
     /// that asks something (Delete account, a new group or post) is not: the app opens on the page under it.
     fn kept(self) -> bool {
@@ -169,6 +175,24 @@ impl Dest {
             Dest::Page(p) => p.title(),
         }
     }
+    /// Other words people may type for it in the side menu's search (a few everyday ones; the name itself always matches).
+    fn also(self) -> &'static [&'static str] {
+        match self {
+            Dest::Section(Section::Home) => &["start", "news", "feed"],
+            Dest::Section(Section::Games) => &["library", "play", "store"],
+            Dest::Section(Section::Projects) => &["scenes", "make", "new project"],
+            Dest::Section(Section::Editor) => &["objects", "edit scene"],
+            Dest::Section(Section::Profile) => &["account", "me", "sign in", "sign out"],
+            Dest::Page(Page::Messages) => &["chat", "inbox", "dm", "conversations"],
+            Dest::Page(Page::Friends) => &["people", "requests", "add friend"],
+            Dest::Page(Page::Forums) => &["posts", "community", "discuss"],
+            Dest::Page(Page::Servers) => &["multiplayer", "join", "online"],
+            Dest::Page(Page::Notifications) => &["alerts", "bell"],
+            Dest::Page(Page::Settings) => &["options", "preferences", "reduce motion", "delete account"],
+            Dest::Page(Page::About) => &["version", "help", "data folder"],
+            Dest::Page(_) => &[],
+        }
+    }
     /// The list's first part (the sections) ends after this one: a line goes under it.
     pub fn last_section(self) -> bool {
         self == Dest::Section(Section::Profile)
@@ -188,6 +212,27 @@ impl Page {
             _ => Section::Profile,
         }
     }
+}
+
+/// The side menu's search: the places whose name (first) or other words start with what was typed, word by word, ignoring
+/// case; all of them for an empty search. Names that match come before other words that match.
+pub fn search(query: &str) -> Vec<Dest> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return DESTINATIONS.to_vec();
+    }
+    // a word of the text starts with the query (or the whole text does, for a query of several words)
+    let hit = |text: &str| {
+        let t = text.to_lowercase();
+        t.starts_with(&q) || t.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && w.starts_with(&q))
+    };
+    let mut by_name: Vec<Dest> = DESTINATIONS.iter().copied().filter(|d| hit(d.name())).collect();
+    for d in DESTINATIONS {
+        if !by_name.contains(&d) && d.also().iter().any(|w| hit(w)) {
+            by_name.push(d);
+        }
+    }
+    by_name
 }
 
 /// What the app runs on: what it can do there decides what it shows.
@@ -370,13 +415,16 @@ impl Nav {
         }
         (self.section, self.stack().clone()) != before
     }
-    /// The side menu's row for what is shown (a section's first page, or one of the listed pages on top of its home section).
+    /// The side menu's row for what is shown: a section's first page, or the listed page nearest the top of the stack (a
+    /// conversation is inside Messages, a post inside Forums, This device inside Settings), else the section.
     pub fn current_dest(&self) -> Option<Dest> {
-        if self.depth() == 1 {
-            return Some(Dest::Section(self.section));
-        }
-        let p = self.page();
-        DESTINATIONS.iter().copied().find(|d| *d == Dest::Page(p) && p.home() == self.section)
+        let listed = self
+            .stack()
+            .iter()
+            .rev()
+            .copied()
+            .find(|p| *p != Page::Main && p.home() == self.section && DESTINATIONS.contains(&Dest::Page(*p)));
+        Some(listed.map(Dest::Page).unwrap_or(Dest::Section(self.section)))
     }
     /// A page's heading in the section shown (its first page is titled by the section, but for Profile's).
     pub fn title_of(&self, p: Page) -> &'static str {
@@ -421,6 +469,24 @@ impl Nav {
         }
         s
     }
+    /// Which page is shown, with every page under it (a conversation and a post too): the key its scroll position is kept by.
+    pub fn key(&self) -> String {
+        let mut s = self.section.name().to_ascii_lowercase();
+        for p in self.stack().iter().skip(1) {
+            s.push('/');
+            s.push_str(p.key());
+        }
+        s
+    }
+    /// The same place one page back (the page a back swipe uncovers); None on a section's first page.
+    pub fn popped(&self) -> Option<Nav> {
+        let mut n = self.clone();
+        if n.back() {
+            Some(n)
+        } else {
+            None
+        }
+    }
     /// A place [`Nav::place`] wrote, read back; None for text it does not know (the app then starts on Home).
     pub fn from_place(text: &str) -> Option<Nav> {
         let mut parts = text.trim().split('/');
@@ -445,11 +511,6 @@ pub fn badge_text(n: usize) -> Option<String> {
         1..=9 => Some(n.to_string()),
         _ => Some("9+".into()),
     }
-}
-
-/// A swipe from the left edge that was let go after `dx` points in `secs` seconds goes back: far enough, or a quick flick.
-pub fn swipe_goes_back(dx: f32, secs: f64, far_enough: f32) -> bool {
-    dx >= far_enough || (dx >= 32.0 && secs > 0.0 && (dx as f64 / secs) >= 600.0)
 }
 
 #[cfg(test)]
@@ -616,14 +677,40 @@ mod tests {
     }
 
     #[test]
-    fn badges_and_swipes() {
+    fn badges() {
         assert_eq!(badge_text(0), None);
         assert_eq!(badge_text(3).as_deref(), Some("3"));
         assert_eq!(badge_text(12).as_deref(), Some("9+"));
-        assert!(swipe_goes_back(100.0, 1.0, 90.0)); // far enough, however slow
-        assert!(!swipe_goes_back(60.0, 0.5, 90.0)); // short and slow: snaps back
-        assert!(swipe_goes_back(60.0, 0.08, 90.0)); // short but quick: a flick
-        assert!(!swipe_goes_back(10.0, 0.01, 90.0)); // a twitch is not a flick
+    }
+
+    #[test]
+    fn keys_titles_and_the_page_a_swipe_uncovers() {
+        let mut n = Nav::default();
+        assert_eq!(n.key(), "home");
+        assert!(n.popped().is_none());
+        n.open(Page::Messages);
+        n.open(Page::Chat);
+        assert_eq!(n.key(), "home/messages/chat"); // a conversation has its own key (place() leaves it out)
+        let under = n.popped().unwrap();
+        assert_eq!((under.page(), under.key()), (Page::Messages, "home/messages".to_string()));
+        assert_eq!(n.page(), Page::Chat); // unchanged
+        assert!(Page::Main.large_title() && Page::Settings.large_title() && Page::Messages.large_title());
+        assert!(!Page::Chat.large_title() && !Page::SignIn.large_title() && !Page::ForumThread.large_title());
+    }
+
+    #[test]
+    fn the_side_menus_search() {
+        let names = |q: &str| search(q).iter().map(|d| d.name()).collect::<Vec<_>>();
+        assert_eq!(search("").len(), DESTINATIONS.len());
+        assert_eq!(names("set"), ["Settings"]);
+        assert_eq!(names("  FRI "), ["Friends"]);
+        assert_eq!(names("chat"), ["Messages"]); // another word for it
+        assert_eq!(names("library"), ["Games"]);
+        assert_eq!(names("pro"), ["Projects", "Profile"]); // names first, in the menu's order
+        assert_eq!(names("reduce motion"), ["Settings"]);
+        assert!(names("zzz").is_empty());
+        assert_eq!(names("s")[..2], ["Servers", "Settings"]); // names before other words ("sign in" is Profile's)
+        assert!(names("s").contains(&"Profile"));
     }
 
     #[test]
@@ -679,7 +766,7 @@ mod tests {
         assert_eq!((n.section, n.depth()), (Section::Home, 2));
         assert!(!n.go_to(Dest::Page(Page::Messages))); // already there
         n.open(Page::Chat);
-        assert_eq!(n.current_dest(), None); // a conversation is no row of the menu
+        assert_eq!(n.current_dest(), Some(Dest::Page(Page::Messages))); // a conversation is inside Messages
         assert!(n.go_to(Dest::Page(Page::Settings)));
         assert_eq!((n.section, n.page(), n.parent_title()), (Section::Profile, Page::Settings, "Profile"));
         assert!(n.go_to(Dest::Section(Section::Profile))); // a section goes to its first page

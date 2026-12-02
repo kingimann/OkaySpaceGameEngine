@@ -20,6 +20,7 @@ pub mod forms;
 pub mod gesture;
 pub mod kit;
 mod login;
+pub mod motion;
 pub mod nav;
 mod pages;
 pub mod style;
@@ -79,6 +80,9 @@ struct Args {
     go: Option<(Section, Option<Page>)>,
     /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
     shots: Vec<i32>,
+    /// A scripted finger drag (pictures of a gesture half way), and a scroll position forced on the page.
+    drag: Option<([f32; 6], bool)>,
+    scroll: Option<f32>,
     /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
     write_icon: Option<PathBuf>,
     write_launch: Option<PathBuf>,
@@ -102,6 +106,7 @@ pub fn usage() -> &'static str {
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
      \x20      signin, newscene, add (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --frame-time MS  --go PAGE  --shots N,N,...\n\
+     \x20      --drag X0,Y0,X1,Y1,FIRST,LAST (a finger dragged over those frames; --drag-hold keeps it down)  --scroll POINTS\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
 
@@ -115,6 +120,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         frame_time: None,
         go: None,
         shots: Vec::new(),
+        drag: None,
+        scroll: None,
         write_icon: None,
         write_launch: None,
         icon_size: 1024,
@@ -177,6 +184,15 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--shots needs frame numbers")?;
                 a.shots = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             }
+            "--drag" | "--drag-hold" => {
+                let v = it.next().ok_or("--drag needs X0,Y0,X1,Y1,FIRST,LAST")?;
+                let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 6 {
+                    return Err("--drag needs X0,Y0,X1,Y1,FIRST,LAST".into());
+                }
+                a.drag = Some(([n[0], n[1], n[2], n[3], n[4], n[5]], arg == "--drag-hold"));
+            }
+            "--scroll" => a.scroll = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--scroll needs points")?),
             "--write-icon" => a.write_icon = Some(PathBuf::from(it.next().ok_or("--write-icon needs a file")?)),
             "--write-launch" => a.write_launch = Some(PathBuf::from(it.next().ok_or("--write-launch needs a file")?)),
             "--icon-size" => a.icon_size = it.next().and_then(|n| n.parse().ok()).ok_or("--icon-size needs a number")?,
@@ -296,15 +312,20 @@ pub struct App {
     toast: Option<Toast>,
     /// The pointer was down last frame (a gesture starts on a new press).
     was_down: bool,
-    /// The back swipe from the left edge: where and when it started, and how far it has gone.
-    swipe: Option<(f32, f64)>,
-    swipe_dx: f32,
+    /// What moves on a phone: the two pages of a slide, the fingers' drags, each page's scroll position (chrome.rs).
+    stage: chrome::Stage,
+    /// Settings > Reduce motion (kept in launcher.cfg): slides become short fades, the rest happens at once.
+    reduce_motion: bool,
+    /// The side menu's search box.
+    menu_search: TextBox,
+    /// Screenshots of a gesture half way: a scripted drag (x0, y0, x1, y1, first frame, last frame) and whether the finger
+    /// stays down after it (--drag).
+    drag_script: Option<([f32; 6], bool)>,
     /// Pull to refresh: the gesture (the finger's, or the pointer's from where it was pressed at the top of the page).
     pull: gesture::Pull,
     pull_start: Option<f32>,
-    /// The side menu (a phone), and the swipe that drags it: where and when it started, and whether it opened it.
+    /// The side menu (a phone).
     drawer: gesture::Drawer,
-    drawer_swipe: Option<(f32, f64, bool)>,
     /// The page's content is scrolled down (the header then shows its bottom line over it).
     scrolled: bool,
     /// How many points the on-screen keyboard covers this frame.
@@ -341,6 +362,9 @@ pub struct App {
 /// The launcher.cfg key that keeps where the app was left (nav::Nav::place).
 const PLACE_KEY: &str = "app_place";
 
+/// The launcher.cfg key that keeps Settings > Reduce motion ("1" on).
+const REDUCE_MOTION_KEY: &str = "app_reduce_motion";
+
 /// The side margin on a phone (the content never touches the screen's edge).
 const MARGIN: f32 = 16.0;
 
@@ -369,7 +393,7 @@ impl App {
             delete: DeleteForm::default(),
             editor: EditorView::default(),
             status: String::new(),
-            k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false },
+            k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false, still: false },
             now: 0.0,
             frame_time: None,
             frames: 0,
@@ -380,12 +404,13 @@ impl App {
             sheet_h: 360.0,
             toast: None,
             was_down: false,
-            swipe: None,
-            swipe_dx: 0.0,
+            stage: chrome::Stage::default(),
+            reduce_motion: false,
+            menu_search: TextBox::new(48),
+            drag_script: None,
             pull: gesture::Pull::default(),
             pull_start: None,
             drawer: gesture::Drawer::default(),
-            drawer_swipe: None,
             scrolled: false,
             keyboard: 0.0,
             login_busy: 0,
@@ -414,6 +439,12 @@ impl App {
 
     fn signed_in(&self) -> bool {
         self.account.as_ref().is_some_and(|a| a.signed_in())
+    }
+
+    /// Settings > Reduce motion flipped: kept for the next run.
+    fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+        let _ = self.launcher.set_setting(REDUCE_MOTION_KEY, if on { "1" } else { "0" });
     }
 
     /// Go to a section, on the page it was left on (and leave what the last page said behind): a short fade between sections.
@@ -640,7 +671,11 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     // no keyboard at the start (the inset is OkayUI's, kept between windows of one process), or the one --keyboard tries
     ui.set_keyboard_inset(args.keyboard.unwrap_or(0.0));
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
+    let reduce = launcher.setting(REDUCE_MOTION_KEY).unwrap_or_default() == "1";
     let mut app = App::new(launcher, account);
+    app.reduce_motion = reduce;
+    app.drag_script = args.drag;
+    app.stage.forced_scroll = args.scroll;
     app.frame_time = args.frame_time;
     app.remember_place = args.frames == 0;
     app.place = saved.clone();

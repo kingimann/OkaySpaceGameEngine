@@ -13,6 +13,7 @@
 #include "OkayUIAppKit.hpp"
 #include "OkayUIFrameLoop.hpp"
 #include "OkayUIPen.hpp"
+#include "OkayUI_SoftPainter.hpp"   // SoftPainterLastDrawnRows (OKAY_PERF_DUMP)
 #include "okay/Components/UISafeArea.hpp"   // the platform's safe-area insets (fractions of the screen)
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Platform/Mobile.hpp"   // okay::mobile::Vibrate (a phone's haptics)
@@ -145,6 +146,19 @@ int okay_ui_frame(okay_ui* ui, okay_ui_draw_fn draw, void* user) {
         if (!ui || !ui->loop) return Fail(OKAY_ERR_ARGUMENT, "null window");
         okayuihost::platform::FrameLoop& loop = *ui->loop;
         g_drawing = ui;
+        // OKAY_UI_DRAG=x,y,dx,dy (a timing aid, with OKAY_PERF_DUMP): a finger put down at (x, y) and moved by (dx, dy) every frame,
+        // all in fractions of the window, so a list keeps scrolling or a side menu keeps opening with nobody at the machine (the frame
+        // times of a moving screen).
+        static const char* drag = std::getenv("OKAY_UI_DRAG");
+        static float dragAt[4] = {0, 0, 0, 0};
+        static int dragState = drag && std::sscanf(drag, "%f,%f,%f,%f", &dragAt[0], &dragAt[1], &dragAt[2], &dragAt[3]) == 4 ? 1 : 0;
+        if (dragState) {
+            okay::platform::Event e; e.fingerId = 1; e.fx = dragAt[0]; e.fy = dragAt[1];
+            e.type = dragState == 1 ? okay::platform::EventType::FingerDown : okay::platform::EventType::FingerMotion;
+            loop.GetHost().Feed(e);
+            dragState = 2;
+            dragAt[0] = std::min(1.0f, std::max(0.0f, dragAt[0] + dragAt[2])); dragAt[1] = std::min(1.0f, std::max(0.0f, dragAt[1] + dragAt[3]));
+        }
         const std::uint64_t t0 = okay::platform::PerfCounter();
         const bool open = loop.Frame([&] {
             okayuiapp::FollowDesignColours();
@@ -159,17 +173,21 @@ int okay_ui_frame(okay_ui* ui, okay_ui_draw_fn draw, void* user) {
             const int hz = ui->window ? ui->window->RefreshRateHz() : 0;
             ui->backend->DelayMs((std::uint32_t)(1000 / (hz >= 20 && hz <= 360 ? hz : 60)));
         }
-        // OKAY_PERF_DUMP (as the launcher's): every 120 frames, the average milliseconds of a frame's parts and how many were skipped.
-        static const bool dump = std::getenv("OKAY_PERF_DUMP") != nullptr;
+        // OKAY_PERF_DUMP (as the launcher's): every 120 frames (OKAY_PERF_DUMP=<n>: every n), the average milliseconds of a frame's
+        // parts and how many were skipped.
+        static const char* dumpEnv = std::getenv("OKAY_PERF_DUMP");
+        static const bool dump = dumpEnv != nullptr;
+        static const int period = dumpEnv && std::atoi(dumpEnv) > 0 ? std::atoi(dumpEnv) : 120;
         if (dump) {
-            static double acc[3] = {0, 0, 0}; static int n = 0, drawn = 0;
+            static double acc[3] = {0, 0, 0}; static int n = 0, drawn = 0; static long rows = 0;
             ++n;
-            if (!host.LastFrameSkipped()) { ++drawn; acc[1] += host.PaintMs(); acc[2] += host.PresentMs(); acc[0] += total - host.PaintMs() - host.PresentMs(); }
+            if (!host.LastFrameSkipped()) { ++drawn; rows += OkayUI::soft::SoftPainterLastDrawnRows(*ui->painter); acc[1] += host.PaintMs(); acc[2] += host.PresentMs(); acc[0] += total - host.PaintMs() - host.PresentMs(); }
             else acc[0] += total;
-            if (n == 120) {
-                std::fprintf(stderr, "[perf] okay_ui %dx%d points at %.2fx: ui %.2f ms/frame, paint %.2f ms and present %.2f ms per drawn frame, %d of %d drawn\n",
-                             host.DisplayWidth(), host.DisplayHeight(), host.Scale(), acc[0] / n, drawn ? acc[1] / drawn : 0.0, drawn ? acc[2] / drawn : 0.0, drawn, n);
-                acc[0] = acc[1] = acc[2] = 0; n = drawn = 0;
+            if (n == period) {
+                std::fprintf(stderr, "[perf] okay_ui %dx%d points at %.2fx: ui %.2f ms/frame, paint %.2f ms and present %.2f ms per drawn frame, %d of %d drawn, %ld pixel rows painted a frame\n",
+                             host.DisplayWidth(), host.DisplayHeight(), host.Scale(), acc[0] / n, drawn ? acc[1] / drawn : 0.0, drawn ? acc[2] / drawn : 0.0, drawn, n,
+                             drawn ? rows / drawn : 0L);
+                acc[0] = acc[1] = acc[2] = 0; n = drawn = 0; rows = 0;
             }
         }
         return open ? 1 : 0;

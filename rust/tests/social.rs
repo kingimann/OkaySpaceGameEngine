@@ -786,3 +786,24 @@ fn phone_pictures() {
         common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
     }
 }
+
+/// Frame times of the app at iPhone size drawn at 3 pixels a point (1170 x 2532, the phone's own pixels), for the painter's speed
+/// work: signed in with the sample data, `OKAY_PERF_ARGS` the app's arguments (a page, --menu, --go PAGE, --frames N), with
+/// OKAY_UI_SCALE=3 and OKAY_PERF_DUMP set by the caller (the Engine C interface prints the averages; OKAY_UI_DRAG keeps a finger
+/// moving). Skipped without OKAY_PERF_ARGS.
+#[test]
+fn phone_timing() {
+    let Ok(extra) = std::env::var("OKAY_PERF_ARGS") else { return };
+    let _t = turn();
+    let fx = Fixture::new("timing");
+    let a = fx.signed_in();
+    let mut args: Vec<String> =
+        ["--data", &fx.data.to_string_lossy(), "--config", &fx.config.to_string_lossy(), "--size", "390x844", "--safe-area", "0,47,0,34"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    args.extend(extra.split_whitespace().map(|s| s.to_string()));
+    let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
+    while r.frame() {}
+    assert_eq!(r.code, 0);
+}

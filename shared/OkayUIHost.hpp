@@ -579,6 +579,8 @@ public:
         const auto t0 = std::chrono::steady_clock::now();
         m_painter.SetDrawColor(r, g, b, 255); m_painter.Clear();
         m_drawer.Draw(OkayUI::GetDrawData());
+        // the software painter draws what was recorded when asked (Flush) or at Present: drawn here, so PaintMs is the drawing
+        if (m_painter.Kind() == okay::platform::PainterKind::Software) m_painter.Flush();
         const auto t1 = std::chrono::steady_clock::now();
         m_painter.Present();
         const auto t2 = std::chrono::steady_clock::now();

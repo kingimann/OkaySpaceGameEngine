@@ -446,6 +446,23 @@ void algebraTests() {
         optimizeModule(m);
         check("mul by 8 is shl 3", countOp(m.funcs[0], Op::Mul) == 0 && countOp(m.funcs[0], Op::Shl) == 1, text(m));
     }
+    {  // an unsigned divide and modulo by a power of two are a shift and a mask; the signed forms stay
+        Module m = one(func("f", 1, {block("entry", {unsOp(op(Op::Div, 1, v(0), n(8))), unsOp(op(Op::Mod, 2, v(0), n(8))),
+                                                     op(Op::Div, 3, v(0), n(8)), op(Op::Mod, 4, v(0), n(8)),
+                                                     op(Op::Add, 5, v(1), v(2)), op(Op::Add, 6, v(3), v(4)),
+                                                     op(Op::Xor, 7, v(5), v(6)), ret(v(7))})}));
+        optimizeModule(m);
+        check("unsigned div/mod by 8 are shr/and", countOp(m.funcs[0], Op::Shr) == 1 && countOp(m.funcs[0], Op::And) == 1, text(m));
+        check("signed div/mod by 8 stay", countOp(m.funcs[0], Op::Div) == 1 && countOp(m.funcs[0], Op::Mod) == 1, text(m));
+        Module before = one(func("f", 1, {block("entry", {unsOp(op(Op::Div, 1, v(0), n(8))), unsOp(op(Op::Mod, 2, v(0), n(8))),
+                                                          op(Op::Div, 3, v(0), n(8)), op(Op::Mod, 4, v(0), n(8)),
+                                                          op(Op::Add, 5, v(1), v(2)), op(Op::Add, 6, v(3), v(4)),
+                                                          op(Op::Xor, 7, v(5), v(6)), ret(v(7))})}));
+        bool same = true;
+        for (long long x : {0LL, 7LL, 8LL, 9LL, -1LL, -9LL, static_cast<long long>(INT64_MIN), static_cast<long long>(INT64_MAX)})
+            same = same && runFunction(before, "f", {x}) == runFunction(m, "f", {x});
+        check("unsigned shift/mask give the same values", same, text(m));
+    }
     {  // a multiply by 3 stays
         Module m = one(func("f", 1, {block("entry", {op(Op::Mul, 1, v(0), n(3)), ret(v(1))})}));
         optimizeModule(m);
@@ -508,6 +525,12 @@ void flowTests() {
         Module m = one(func("f", 1, {block("entry", {br(v(0), "x", "x")}), block("x", {ret(n(3))})}));
         optimizeModule(m);
         check("br same target", text(m) == "func f\nentry:\n  ret 3\n", text(m));
+    }
+    {  // both sides of a branch that lead to empty blocks end at one place: the branch goes
+        Module m = one(func("f", 1, {block("entry", {br(v(0), "then", "else")}), block("then", {jmp("end")}),
+                                     block("else", {}), block("end", {ret(n(7))})}));
+        optimizeModule(m);
+        check("empty branches vanish", text(m) == "func f\nentry:\n  ret 7\n", text(m));
     }
     {  // a chain of jumps becomes one block
         Module m = one(func("f", 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), jmp("b")}),

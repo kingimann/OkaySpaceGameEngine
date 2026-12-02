@@ -164,11 +164,15 @@ void foldBranches(Function& f) {
     }
 }
 
-// A jump to a block that holds nothing but a jump goes straight to where that one goes.
+// A jump to a block that holds nothing but a jump (or nothing at all) goes straight to where that one goes.
 void threadJumps(Function& f) {
     std::map<std::string, std::string> via;
-    for (const Block& b : f.blocks)
+    for (std::size_t i = 0; i < f.blocks.size(); ++i) {
+        const Block& b = f.blocks[i];
         if (b.code.size() == 1 && b.code[0].op == Inst::Op::Jmp && b.code[0].label != b.name) via[b.name] = b.code[0].label;
+        // an empty block falls into the next one: it is a jump to it
+        if (b.code.empty() && i + 1 < f.blocks.size()) via[b.name] = f.blocks[i + 1].name;
+    }
     if (via.empty()) return;
     auto resolve = [&](std::string name) {
         for (std::size_t hops = 0; hops <= via.size(); ++hops) {
@@ -215,20 +219,22 @@ void mergeBlocks(Function& f) {
         if (gone[static_cast<std::size_t>(i)]) continue;
         for (;;) {
             Block& b = f.blocks[static_cast<std::size_t>(i)];
+            int next = i + 1;  // the block after this one in the layout, skipping those already joined into others
+            while (next < n && gone[static_cast<std::size_t>(next)]) ++next;
             int c = -1;
             bool viaJmp = false;
             if (!b.code.empty() && b.code.back().op == Inst::Op::Jmp) {
                 auto it = g.id.find(b.code.back().label);
                 if (it != g.id.end()) c = it->second;
                 viaJmp = true;
-            } else if (firstTerminator(b) < 0 && i + 1 < n) {
-                c = i + 1;
+            } else if (firstTerminator(b) < 0 && next < n) {
+                c = next;
             }
             if (c <= 0 || c == i || gone[static_cast<std::size_t>(c)]) break;
             if (g.pred[static_cast<std::size_t>(c)].size() != 1 || find(g.pred[static_cast<std::size_t>(c)][0]) != i) break;
             Block& cb = f.blocks[static_cast<std::size_t>(c)];
-            // C's own end must not rely on what follows it in the layout.
-            if (firstTerminator(cb) < 0) break;
+            // C's own end must not rely on what follows it in the layout, unless it is the block right after this one.
+            if (firstTerminator(cb) < 0 && c != next) break;
             if (viaJmp) b.code.pop_back();
             for (Inst& in : cb.code) b.code.push_back(std::move(in));
             cb.code.clear();

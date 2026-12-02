@@ -191,10 +191,26 @@ void simplify(Inst& in) {
         if (isImmOf(b, 0)) makeCopy(in, a);
         break;
     case Inst::Op::Div:
-        if (isImmOf(b, 1)) makeCopy(in, a);
+        if (isImmOf(b, 1)) {
+            makeCopy(in, a);
+        } else if (in.uns && b.kind == Operand::Kind::Imm && b.imm > 1 && (b.imm & (b.imm - 1)) == 0) {
+            // unsigned x / 2^k is a logical shift right by k, exactly
+            int k = 0;
+            while ((std::int64_t{1} << k) != b.imm) ++k;
+            in.op = Inst::Op::Shr;
+            in.b = Operand::number(k);
+            in.arith = false;
+        }
         break;
     case Inst::Op::Mod:
-        if (isImmOf(b, 1)) makeConst(in, 0);
+        if (isImmOf(b, 1)) {
+            makeConst(in, 0);
+        } else if (in.uns && b.kind == Operand::Kind::Imm && b.imm > 1 && (b.imm & (b.imm - 1)) == 0) {
+            // unsigned x % 2^k keeps the low k bits, exactly
+            in.op = Inst::Op::And;
+            in.b = Operand::number(b.imm - 1);
+            in.uns = false;
+        }
         break;
     case Inst::Op::Ceq:
     case Inst::Op::Cle:

@@ -11,6 +11,7 @@
 #include "OkayUIHost.hpp"            // the touch feed the Rust launcher's window gets on a phone
 #include "AppIcon.hpp"               // okay::AppIconRgba / AppLaunchRgba: the app icon and the launch screen
 #include "okay/CApi/okay.h"
+#include "fake_cloud_rows.hpp"         // the cloud tables' rows, as the fake answers them
 
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
 #include "okayinstall/Manifest.hpp"     // okayinstall::WriteRecord: an install record as the Versions page leaves one
@@ -1247,9 +1248,8 @@ void CloudAnswer(void* user, const char* method, const char* url, const char* he
             for (const auto& f : kv.second.files) {
                 if (pid.empty() && f.second.deleted) continue;   // the storage total asks for live files only
                 if (i++ < offset) continue;
-                out += (out.empty() ? "" : ",") + std::string("{\"path\":\"") + f.first + "\",\"sha256\":\"" + f.second.sha +
-                       "\",\"size\":" + std::to_string(f.second.size) + ",\"deleted\":" + (f.second.deleted ? "true" : "false") +
-                       ",\"revision\":" + std::to_string(f.second.rev) + ",\"device\":\"\"}";
+                out += (out.empty() ? "" : ",") + fakecloud::FileRow("\"" + f.first + "\"", f.second.sha, (std::uint64_t)f.second.size,
+                                                                     f.second.deleted, f.second.rev, "\"\"");
             }
         }
         return say(200, "[" + out + "]");
@@ -1329,8 +1329,8 @@ void CloudAnswer(void* user, const char* method, const char* url, const char* he
         if (it == s.sessions.end() || it->second.revoked || (it->second.owner != me && !it->second.joined.count(me))) return say(200, "[]");
         std::string out;
         for (const auto& f : it->second.files)
-            out += (out.empty() ? "" : ",") + std::string("{\"path\":\"") + f.first + "\",\"sha256\":\"" + f.second.sha + "\",\"size\":" +
-                   std::to_string(f.second.size) + ",\"object_path\":\"" + it->second.owner + "/" + it->second.project + "/" + f.second.sha + "\"}";
+            out += (out.empty() ? "" : ",") + fakecloud::SessionFileRow("\"" + f.first + "\"", f.second.sha, (std::uint64_t)f.second.size,
+                                                                        it->second.owner + "/" + it->second.project + "/" + f.second.sha);
         return say(200, "[" + out + "]");
     }
     if (path == "/rest/v1/reports" && m == "POST") { s.lastReport = b; return say(201, ""); }

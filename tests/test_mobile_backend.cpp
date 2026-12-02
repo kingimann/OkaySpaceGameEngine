@@ -8,6 +8,7 @@
 // No request ever leaves the process: every call goes to a RecordingTransport or the account service's test transport. The
 // address, key, names and tokens are made up.
 #include "test_framework.hpp"
+#include "fake_cloud_rows.hpp"       // the cloud tables' rows, as the fakes answer them
 #include "okay_backend_golden.hpp"   // made-up tokens, the account service fake
 #include "okay/Backend/Backend.hpp"
 #include "okay/Platform/Account/AccountService.hpp"
@@ -197,9 +198,8 @@ struct FakeCloud {
             long long i = 0;
             for (const auto& f : it->second.files) {
                 if (i++ < offset || i > offset + limit) continue;
-                out += (out.empty() ? "" : ",") + std::string("{\"path\":") + okay::json::Quoted(f.first) + ",\"sha256\":\"" + f.second.sha +
-                       "\",\"size\":" + std::to_string(f.second.size) + ",\"deleted\":" + (f.second.deleted ? "true" : "false") +
-                       ",\"revision\":" + std::to_string(f.second.rev) + ",\"device\":" + okay::json::Quoted(f.second.device) + "}";
+                out += (out.empty() ? "" : ",") + fakecloud::FileRow(okay::json::Quoted(f.first), f.second.sha, f.second.size, f.second.deleted,
+                                                                     f.second.rev, okay::json::Quoted(f.second.device));
             }
             return Ok("[" + out + "]");
         }
@@ -243,8 +243,8 @@ struct FakeCloud {
             if (it == sessions.end() || it->second.revoked || (it->second.owner != user && !it->second.joined.count(user))) return Ok("[]");
             std::string out;
             for (const auto& f : it->second.files)
-                out += (out.empty() ? "" : ",") + std::string("{\"path\":") + okay::json::Quoted(f.first) + ",\"sha256\":\"" + f.second.sha +
-                       "\",\"size\":" + std::to_string(f.second.size) + ",\"object_path\":\"" + it->second.owner + "/" + it->second.project + "/" + f.second.sha + "\"}";
+                out += (out.empty() ? "" : ",") + fakecloud::SessionFileRow(okay::json::Quoted(f.first), f.second.sha, f.second.size,
+                                                                            it->second.owner + "/" + it->second.project + "/" + f.second.sha);
             return Ok("[" + out + "]");
         }
         if (path == "/rest/v1/test_feedback" && r.method == "POST") {

@@ -324,6 +324,7 @@ impl App {
             let me = a.username();
             self.people.mine = a.open_person(&me, true).ok();
         }
+        self.ach_watch.soon(); // your pins are known now
     }
 
     /// The card at the top of a profile: banner, picture, name, @handle, presence, status, about me and the numbers.
@@ -413,7 +414,7 @@ impl App {
         let username = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
         let p = self.profile.loaded.clone().unwrap_or_default();
         let name = if p.display_name.is_empty() { username.clone() } else { p.display_name.clone() };
-        let mine = crate::achievements();
+        let mine = self.ach_watch.mine.clone();
         let games = self.launcher.games();
         let played: i64 = games.iter().map(|g| g.seconds).sum();
         let friends = self.social.friends.iter().filter(|x| !x.pending).count();

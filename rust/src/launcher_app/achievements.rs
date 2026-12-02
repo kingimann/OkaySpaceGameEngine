@@ -57,6 +57,15 @@ pub fn unlock_toast(a: &UnlockedAchievement) -> String {
 pub struct Watch {
     known: Option<HashSet<String>>,
     next: f64,
+    /// The last read (the pages draw from it rather than reading the file every frame).
+    pub mine: crate::MyAchievements,
+}
+
+impl Watch {
+    /// Read again on the next frame (after a pin changed).
+    pub fn soon(&mut self) {
+        self.next = 0.0;
+    }
 }
 
 fn unix_now() -> i64 {
@@ -71,7 +80,8 @@ impl App {
             return;
         }
         self.ach_watch.next = self.now + 2.0;
-        let list = crate::achievements().list;
+        self.ach_watch.mine = crate::achievements();
+        let list = self.ach_watch.mine.list.clone();
         if let Some(known) = &self.ach_watch.known {
             if let Some(last) = unlocked_since(known, &list).last() {
                 self.status = unlock_toast(last);
@@ -83,7 +93,7 @@ impl App {
 
     pub(super) fn achievements_page(&mut self, f: &mut Frame) {
         let k = self.k;
-        let mine = crate::achievements();
+        let mine = self.ach_watch.mine.clone();
         let signed_in = self.signed_in();
         // the summary: level, points, the bar to the next level
         let (x, y) = f.cursor();
@@ -156,6 +166,7 @@ impl App {
                                 Err(e) => e.message,
                             };
                         }
+                        self.ach_watch.soon();
                         self.haptic(0);
                     }
                     None => self.status = format!("Your showcase holds {} achievements. Unpin one first.", MAX_PINS),

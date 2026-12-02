@@ -252,27 +252,15 @@ impl App {
         self.run_pending();
         self.read_statuses();
         self.read_cloud();
-        let projects = self.launcher.projects();
         k.section(f, "Cloud backup", None);
-        let rows: Vec<Row> = projects
-            .iter()
-            .map(|p| {
-                let s = self.cloud.statuses.get(&p.dir).cloned().unwrap_or_default();
-                let mut r = Row::new(p.name.clone()).icon(Icon::ArrowUp, k.l.info).sub(status_line(&s)).chevron();
-                if let Some((w, t)) = badge(s.state, self.cloud.busy_dir.as_deref() == Some(p.dir.as_str())) {
-                    r = r.badge(w, t.color(&k.l));
-                }
-                r
-            })
-            .collect();
-        if !rows.is_empty() {
-            if let Some(i) = k.group(f, "##cloudrows", &rows) {
-                let p = &projects[i];
-                self.cloud.project = Some((p.name.clone(), PathBuf::from(&p.dir)));
-                let conflicted = self.cloud.statuses.get(&p.dir).is_some_and(|s| s.state == CloudState::Conflict);
-                self.open_cloud(if conflicted { CloudSheet::Conflicts } else { CloudSheet::Project });
-            }
-        }
+        k.para(
+            f,
+            "Each project's badge shows whether it is backed up. Tap \u{22ef} on a project to back it up, share it to test, or choose a version.",
+            text::CAPTION + 0.5,
+            k.l.dim,
+            0.0,
+        );
+        f.reserve(k.col, space::XS);
         if let Some(u) = self.cloud.usage {
             k.para(f, &usage_line(&u), text::CAPTION + 0.5, k.l.dim, 0.0);
             f.reserve(k.col, space::S);
@@ -304,6 +292,52 @@ impl App {
     pub(super) fn ask(&mut self, p: Pending) {
         self.cloud.pending = Some(p);
         self.cloud.pending_frame = self.frames;
+    }
+
+    /// A project card's cloud badge, drawn at (x, y) over its picture (the Create page, editor/start.rs).
+    pub(super) fn cloud_card_badge(&mut self, f: &mut crate::Frame, dir: &str, x: f32, y: f32) {
+        if let Some((w, c)) = self.cloud_badge(dir) {
+            self.k.badge(f, x, y, &w, c);
+        }
+    }
+
+    /// A project's cloud actions in its \u{22ef} menu (editor/start.rs): its state, Choose a version (when files clash), Back up
+    /// now, Share to test. True when one was tapped: the cloud sheet then takes the menu's place.
+    pub(super) fn cloud_menu_buttons(&mut self, f: &mut crate::Frame, name: &str, dir: &str) -> bool {
+        let k = self.k;
+        if !self.signed_in() {
+            return false;
+        }
+        self.read_statuses();
+        let s = self.cloud.statuses.get(dir).cloned().unwrap_or_default();
+        k.para(f, &status_line(&s), text::CAPTION + 0.5, k.l.dim, 0.0);
+        f.reserve(k.col, space::S);
+        self.cloud.project = Some((name.to_string(), PathBuf::from(dir)));
+        if s.state == CloudState::Conflict && k.button(f, "##pmconflicts", "Choose a version", Some(Icon::Info), Variant::Tonal) {
+            self.cloud.conflicts.clear();
+            self.open_cloud(CloudSheet::Conflicts);
+            return true;
+        }
+        let pair = k.button_pair(
+            f,
+            "##pmcloud",
+            ("Back up now", Some(Icon::ArrowUp), Variant::Secondary),
+            ("Share to test", Some(Icon::Friends), Variant::Secondary),
+        );
+        match pair {
+            Some(0) => {
+                self.open_cloud(CloudSheet::Project);
+                self.cloud.busy_dir = Some(dir.to_string());
+                self.ask(Pending::Backup);
+                true
+            }
+            Some(_) => {
+                self.cloud.share = None;
+                self.open_cloud(CloudSheet::Share);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Run the action that waited a frame (so its "working" state showed first).
@@ -350,6 +384,7 @@ impl App {
             Err(e) => e.message,
         };
         let _ = self.launcher.refresh();
+        self.editor.projects_version = self.editor.projects_version.wrapping_add(1); // the Create page reads its list again
         self.cloud.read_at = None;
         self.cloud.fresh = false;
     }

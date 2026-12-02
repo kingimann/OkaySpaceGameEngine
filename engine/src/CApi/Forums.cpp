@@ -75,14 +75,17 @@ int okay_account_forums_refresh(okay_account* a) {
         ReadBlocks(a);
         okay::Forums f(*a->svc);
         bool supported = false;
-        const std::vector<okay::ForumSection> secs = f.Sections(&supported);
+        const std::vector<okay::ForumSection> secs = f.Sections(&supported);   // (a server without forum_sections.sql answers 404: no sections)
+        const okay::capi::ReadWatch watch(a);
         std::vector<okay::ForumThread> threads = f.Threads();
+        if (watch.Failed()) return watch.Error();   // the sections and threads read before stay
         std::map<long, long> latest;
         const std::map<long, int> replies = f.CommentCounts(&latest);
         const std::map<long, long> scores = f.Scores("thread");
         const std::map<long, int> mine = f.MyVotes("thread");
         const std::set<long> edited = f.Edited();
-        a->forumStaff = a->svc->IsLoggedIn() && f.AmStaff();
+        const bool staff = a->svc->IsLoggedIn() && f.AmStaff();
+        a->forumStaff = staff;
         a->forumThreads.clear();
         for (okay::ForumThread& t : threads) {
             if (BlockedName(a, t.author) || (!t.authorId.empty() && a->blocked.count(t.authorId))) continue;
@@ -166,10 +169,12 @@ int okay_account_forum_posts_refresh(okay_account* a, int64_t thread) {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         if (thread <= 0) return Fail(OKAY_ERR_ARGUMENT, "no such thread");
         ReadBlocks(a);
+        okay::Forums f(*a->svc);
+        const okay::capi::ReadWatch watch(a);
+        const std::vector<okay::ForumPost> posts = f.Posts((long)thread);
+        if (watch.Failed()) return watch.Error();   // the posts read before stay
         a->openThread = thread;
         a->forumPosts.clear();
-        okay::Forums f(*a->svc);
-        const std::vector<okay::ForumPost> posts = f.Posts((long)thread);
         const std::map<long, long> scores = posts.empty() ? std::map<long, long>{} : f.Scores("post");
         const std::map<long, int> mine = posts.empty() ? std::map<long, int>{} : f.MyVotes("post");
         const std::set<long> edited = posts.empty() ? std::set<long>{} : f.Edited((long)thread);

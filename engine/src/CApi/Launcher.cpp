@@ -58,7 +58,7 @@ namespace {
 struct ProjectRow { std::string name, scene, version, dir; };
 struct VersionRow { std::string version, source; long long lastUsed = 0; fs::path dir; };
 struct NewsRow { std::string title, line; };
-struct DownloadRow { int id = 0; std::string title, status; float fraction = 0.0f; };
+struct DownloadRow { int id = 0; std::string title, status; float fraction = 0.0f; long long received = 0, total = 0; };
 }  // namespace
 
 struct okay_launcher {
@@ -92,7 +92,7 @@ struct okay_launcher {
         downloads.clear();
         if (!queue) return;
         for (const okaydl::View& v : queue->Items())
-            downloads.push_back({v.id, v.title, okaydl::StatusText(v.status), v.Fraction()});
+            downloads.push_back({v.id, v.title, okaydl::StatusText(v.status), v.Fraction(), v.received, v.total});
     }
 
     /// Where projects are: launcher.cfg's projects_dir, else <data>/Projects (the launcher's rule).
@@ -502,6 +502,14 @@ int okay_launcher_download(okay_launcher* l, int i, okay_download_info* out) {
     out->title = d.title.c_str();
     out->status = d.status.c_str();
     out->fraction = d.fraction;
+    return OKAY_OK;
+}
+
+int okay_launcher_download_size(okay_launcher* l, int i, int64_t* received, int64_t* total) {
+    if (Bad(l, i, l ? l->downloads.size() : 0)) return BadIndex();
+    const DownloadRow& d = l->downloads[(std::size_t)i];
+    if (received) *received = d.received;
+    if (total) *total = d.total;
     return OKAY_OK;
 }
 

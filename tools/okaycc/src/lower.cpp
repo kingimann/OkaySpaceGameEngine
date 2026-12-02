@@ -1,6 +1,7 @@
 // Lowering the checked tree to the IR (class Lowerer), and lowerSource.
 // Moved out of parser.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "ast.hpp"
+#include "x64/abi_sysv.hpp"
 
 namespace okaycc {
 namespace compiler {
@@ -103,6 +104,13 @@ private:
 
     Diagnostics& diags_;
     std::string file_;
+    // The target's calling convention: where arguments and parameters go (OkayCodegen ir/abi.hpp).
+    const okaycodegen::CallConv& cc_ = okaycodegen::x64::sysv();
+    // The source position the next instruction gets (Inst::pos): the innermost expression or
+    // statement being lowered. lastFile_/lastFileId_ cache the file's index in mod_.files.
+    SrcPos pos_;
+    FileName lastFile_;
+    int lastFileId_ = -1;
     Module mod_;
     Function fn_;
     int cur_ = -1;
@@ -134,7 +142,38 @@ private:
         fn_.blocks.back().name = name;
         cur_ = static_cast<int>(fn_.blocks.size()) - 1;
     }
-    void emit(Inst in) { fn_.blocks[static_cast<std::size_t>(cur_)].code.push_back(std::move(in)); }
+    void emit(Inst in) {
+        in.pos = pos_;
+        fn_.blocks[static_cast<std::size_t>(cur_)].code.push_back(std::move(in));
+    }
+    int fileId(const FileName& f) {
+        if (f.empty()) return pos_.file;
+        if (lastFileId_ >= 0 && f == lastFile_) return lastFileId_;
+        int id = -1;
+        for (std::size_t i = 0; i < mod_.files.size(); ++i)
+            if (mod_.files[i] == f.str()) id = static_cast<int>(i);
+        if (id < 0) {
+            id = static_cast<int>(mod_.files.size());
+            mod_.files.push_back(f.str());
+        }
+        lastFile_ = f;
+        lastFileId_ = id;
+        return id;
+    }
+    // Sets the position for the instructions of one expression or statement, and puts the outer
+    // one back when it ends.
+    struct PosScope {
+        Lowerer& l;
+        SrcPos saved;
+        PosScope(Lowerer& lw, const FileName& f, int line, int col) : l(lw), saved(lw.pos_) {
+            l.pos_.file = l.fileId(f);
+            l.pos_.line = line;
+            l.pos_.col = col;
+        }
+        ~PosScope() { l.pos_ = saved; }
+        PosScope(const PosScope&) = delete;
+        PosScope& operator=(const PosScope&) = delete;
+    };
     int fresh() { return nextReg_++; }
     std::string lab(const std::string& prefix) { return prefix + std::to_string(tmpN_++); }
 
@@ -1473,12 +1512,14 @@ private:
         if (!c) return false;
         return c->needDtor || hasCopyCtor(c);
     }
-    static int structPieces(const Type* t, int& sz, bool& memClass) {
+    // How a value of type t is passed, by the target's calling convention (cc_): in memory
+    // (memClass), or in this many integer registers.
+    int structPieces(const Type* t, int& sz, bool& memClass) const {
         sz = t ? sizeOf(t) : 8;
         bool rec = t && (t->kind == Type::Kind::Struct || t->kind == Type::Kind::Union);
-        memClass = rec && sz > 16;
+        memClass = rec && cc_.aggregateInMemory(sz);
         if (memClass) return 0;
-        if (rec && sz > 8) return 2;
+        if (rec) return cc_.aggregatePieces(sz);
         return 1;
     }
 
@@ -1502,6 +1543,7 @@ private:
 
     Val lowerExpr(Expr& e) {
         if (!e.file.empty()) file_ = e.file;
+        PosScope here(*this, e.file, e.line, e.col);
         switch (e.kind) {
         case Expr::Kind::Int:
         case Expr::Kind::Char:
@@ -2100,7 +2142,7 @@ private:
     Val storeCall(Sym& dst, Expr& call) {
         int sz = dst.objSize > 0 ? dst.objSize : dst.width;
         Operand addr = addrOf(dst);
-        if (sz > 16) {
+        if (cc_.aggregateInMemory(sz)) {
             lowerCall(call, &addr);
             return {};
         }
@@ -2408,16 +2450,17 @@ private:
 
     Val lowerVa(Expr& e, const std::string& fname) {
         if (e.kids.size() < 2 || !e.kids[1]) return {};
+        const okaycodegen::CallConv::VarArgs& va = cc_.varArgs();
         Operand ap = lowerExpr(*e.kids[1]).op;
         if (fname == "__va_start") {
-            int named = fn_.vaNamed < 0 ? 0 : fn_.vaNamed;
-            storeBits(ap, Operand::number(named * 8), 4);
-            storeBits(addAddr(ap, 4), Operand::number(48 + 16 * fn_.vaXmm), 4);
-            storeBits(addAddr(ap, 8), frameAddr(16), 8);
-            storeBits(addAddr(ap, 16), Operand::vreg(vaSave_), 8);
+            int named = fn_.varIntNamed < 0 ? 0 : fn_.varIntNamed;
+            storeBits(addAddr(ap, va.gpOffsetField), Operand::number(named * va.intSlot), 4);
+            storeBits(addAddr(ap, va.fpOffsetField), Operand::number(va.gpLimit + va.fpSlot * fn_.varFpNamed), 4);
+            storeBits(addAddr(ap, va.overflowField), frameAddr(cc_.memArgBase()), 8);
+            storeBits(addAddr(ap, va.saveAreaField), Operand::vreg(vaSave_), 8);
             return {};
         }
-        int step = 8;
+        int step = va.intSlot;
         bool fpArg = false;
         if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
             e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
@@ -2427,10 +2470,10 @@ private:
             Operand sz = lowerExpr(*e.kids[2]).op;
             if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
         }
-        int offAt = fpArg ? 4 : 0;
-        int limit = fpArg ? 176 : 48;
-        int bump = fpArg ? 16 : step;
-        int stackBump = fpArg ? 8 : step;
+        int offAt = fpArg ? va.fpOffsetField : va.gpOffsetField;
+        int limit = fpArg ? va.fpLimit : va.gpLimit;
+        int bump = fpArg ? va.fpSlot : step;
+        int stackBump = fpArg ? va.memSlot : step;
         std::string id = std::to_string(tmpN_++);
         std::string regL = "va" + id + "_reg";
         std::string stkL = "va" + id + "_stk";
@@ -2441,7 +2484,7 @@ private:
         emitBr(cmp, stkL, regL);
         int result = fresh();
         startBlock(regL);
-        Operand save = loadBits(addAddr(ap, 16), 8);
+        Operand save = loadBits(addAddr(ap, va.saveAreaField), 8);
         int ptr = fresh();
         emitBin(Inst::Op::Add, ptr, save, gp);
         int gp2 = fresh();
@@ -2450,11 +2493,11 @@ private:
         emitMov(result, Operand::vreg(ptr));
         emitJmp(endL);
         startBlock(stkL);
-        Operand ov = loadBits(addAddr(ap, 8), 8);
+        Operand ov = loadBits(addAddr(ap, va.overflowField), 8);
         emitMov(result, ov);
         int ov2 = fresh();
         emitBin(Inst::Op::Add, ov2, ov, Operand::number(stackBump));
-        storeBits(addAddr(ap, 8), Operand::vreg(ov2), 8);
+        storeBits(addAddr(ap, va.overflowField), Operand::vreg(ov2), 8);
         emitJmp(endL);
         startBlock(endL);
         Val out;
@@ -2505,11 +2548,11 @@ private:
             return out;
         }
         if (!direct) target = lowerExpr(*e.kids[0]).op;
-        int reg = 0;
+        okaycodegen::CallConv::Count placed;  // the arguments placed so far (cc_)
         bool retRec = e.checked &&
                       (e.checked->kind == Type::Kind::Struct || e.checked->kind == Type::Kind::Union);
-        bool retMem = retRec && sizeOf(e.checked.get()) > 16;
-        bool retPair = retRec && sizeOf(e.checked.get()) > 8 && sizeOf(e.checked.get()) <= 16;
+        bool retMem = retRec && cc_.aggregateInMemory(sizeOf(e.checked.get()));
+        bool retPair = retRec && !retMem && cc_.aggregatePieces(sizeOf(e.checked.get())) == 2;
         int retSz = retRec ? sizeOf(e.checked.get()) : 0;
         std::vector<Operand> regs;
         std::vector<Operand> stack;
@@ -2527,7 +2570,7 @@ private:
                 retSlot = Operand::vreg(slot);
             }
             regs.push_back(retSlot);
-            reg = 1;
+            placed.ints = cc_.hiddenResultRegs();
         }
         const Type* fnty = nullptr;
         if (e.kids[0]->checked) {
@@ -2535,9 +2578,8 @@ private:
             if (t->kind == Type::Kind::Pointer && t->inner && t->inner->kind == Type::Kind::Function) t = t->inner.get();
             if (t->kind == Type::Kind::Function) fnty = t;
         }
-        int xmn = 0;
-        std::vector<Operand> xmm;
-        std::vector<int> xmmW;
+        std::vector<Operand> fpArgs;
+        std::vector<int> fpWidths;
         // A written call's arguments are evaluated last to first (Expr::argsRtl); the object of a
         // member call (its "this", first) still comes before them ([expr.call] p8: the postfix
         // expression is sequenced before the arguments).
@@ -2572,10 +2614,9 @@ private:
             if (want) {
                 int src = v.fpw ? v.fpw : fpWidthOf(t);
                 if (src != want) v = cvtFp(v, src, want);
-                if (xmn < 8) {
-                    xmm.push_back(v.op);
-                    xmmW.push_back(want);
-                    ++xmn;
+                if (!cc_.placeFp(placed, 8).memory) {
+                    fpArgs.push_back(v.op);
+                    fpWidths.push_back(want);
                 } else {
                     stack.push_back(v.op);
                 }
@@ -2591,16 +2632,13 @@ private:
                 bool uns = t && !decay && t->unsign;
                 Operand val = declared && declared->kind == Type::Kind::Bool ? asBool(v.op, v.fpw)
                               : (w > 0 && w < 8) ? narrow(v.op, w, uns) : v.op;
-                if (reg >= 6) stack.push_back(val);
-                else {
-                    regs.push_back(val);
-                    ++reg;
-                }
+                if (cc_.placeInt(placed, 1, 8).memory) stack.push_back(val);
+                else regs.push_back(val);
                 continue;
             }
             // A struct of up to 16 bytes that is a call's result arrives in registers (rax, or
             // rax:rdx), not as an address: pass those eightbytes on as they are.
-            const bool inRegs = !memClass && sz <= 16 && e.kids[i]->kind == Expr::Kind::Call;
+            const bool inRegs = !memClass && !cc_.aggregateInMemory(sz) && e.kids[i]->kind == Expr::Kind::Call;
             if (!varExtra && byAddress(declared ? declared : t)) {
                 Operand at = v.op;
                 if (inRegs && (v.pair || nreg == 1)) {  // a call's result: into memory first
@@ -2614,30 +2652,23 @@ private:
                     if (v.pair) storeBits(addAddr(Operand::vreg(slot), 8), v.hi, sz - 8);
                     at = Operand::vreg(slot);
                 }
-                if (reg >= 6) stack.push_back(at);
-                else {
-                    regs.push_back(at);
-                    ++reg;
-                }
+                if (cc_.placeInt(placed, 1, 8).memory) stack.push_back(at);
+                else regs.push_back(at);
                 continue;
             }
             if (inRegs && (v.pair || nreg == 1)) {
                 Operand lo = v.op;
                 Operand hi = v.pair ? v.hi : Operand::number(0);
-                if (reg + nreg > 6) {
+                if (cc_.placeInt(placed, nreg, sz).memory) {
                     stack.push_back(lo);
                     if (nreg == 2) stack.push_back(hi);
                 } else {
                     regs.push_back(lo);
-                    ++reg;
-                    if (nreg == 2) {
-                        regs.push_back(hi);
-                        ++reg;
-                    }
+                    if (nreg == 2) regs.push_back(hi);
                 }
                 continue;
             }
-            if (memClass || reg + nreg > 6) {
+            if (memClass ? cc_.placeMem(placed, sz).memory : cc_.placeInt(placed, nreg, sz).memory) {
                 int off = 0;
                 int whole = (sz + 7) & ~7;
                 while (off < whole) {
@@ -2652,7 +2683,6 @@ private:
             } else {
                 regs.push_back(loadBits(v.op, sz >= 8 ? 8 : sz));
                 if (nreg == 2) regs.push_back(loadBits(addAddr(v.op, 8), sz - 8));
-                reg += nreg;
             }
         }
         while (stack.size() % 2) stack.push_back(Operand::number(0));
@@ -2665,14 +2695,14 @@ private:
         if (direct) in.func = std::move(fname);
         else in.a = target;
         in.args = std::move(regs);
-        in.stack = std::move(stack);
-        in.xmm = std::move(xmm);
-        in.xmmW = std::move(xmmW);
+        in.memArgs = std::move(stack);
+        in.fpArgs = std::move(fpArgs);
+        in.fpWidths = std::move(fpWidths);
         if (hi >= 0) in.b = Operand::vreg(hi);
         if (e.kids[0]->checked) {
             const Type* t = e.kids[0]->checked.get();
             if (t->kind == Type::Kind::Pointer && t->inner && t->inner->kind == Type::Kind::Function) t = t->inner.get();
-            if (t->kind == Type::Kind::Function && t->variadic) in.va = true;
+            if (t->kind == Type::Kind::Function && t->variadic) in.variadic = true;
         }
         if (e.checked && isFp(*e.checked)) {
             in.fp = true;
@@ -2703,6 +2733,7 @@ private:
     // dup-allow: lowers the syntax tree to IR, not a string helper (the lint matches the word "lower")
     void lowerStmt(Stmt& s) {
         if (!s.file.empty()) file_ = s.file;
+        PosScope here(*this, s.file, s.line, s.col);
         switch (s.kind) {
         case Stmt::Kind::Block:
             scopes_.emplace_back();
@@ -2726,7 +2757,7 @@ private:
                 emit(in);
                 break;
             }
-            if (s.expr && retStruct_ && retWidth_ > 16 && hiddenReg_ >= 0) {
+            if (s.expr && retStruct_ && cc_.aggregateInMemory(retWidth_) && hiddenReg_ >= 0) {
                 Operand hid = Operand::vreg(hiddenReg_);
                 if (s.expr->kind == Expr::Kind::Call) lowerCall(*s.expr, &hid);
                 else if (s.expr->kind == Expr::Kind::Name) {
@@ -2740,7 +2771,7 @@ private:
                 emit(in);
                 break;
             }
-            if (s.expr && retStruct_ && retWidth_ > 8) {
+            if (s.expr && retStruct_ && cc_.aggregatePieces(retWidth_) == 2) {
                 Operand lo;
                 Operand hi;
                 if (s.expr->kind == Expr::Kind::Call) {
@@ -3125,6 +3156,7 @@ private:
 
     // dup-allow: lowers the syntax tree to IR, not a string helper (the lint matches the word "lower")
     void lowerFunc(Decl& d) {
+        PosScope here(*this, d.file, d.line, d.col);  // the prologue's instructions: the declaration
         fn_ = Function();
         fn_.name = d.asmName.empty() ? d.name : d.asmName;
         fn_.localSym = d.isStatic;
@@ -3180,12 +3212,10 @@ private:
             int xmmAt = -1;
         };
         std::vector<PPlan> plans;
-        int reg = 0;
-        int xm = 0;
-        int stack = 0;
-        if (retStruct_ && retWidth_ > 16) {
+        okaycodegen::CallConv::Count placed;  // the parameters placed so far (cc_)
+        if (retStruct_ && cc_.aggregateInMemory(retWidth_)) {
             hiddenReg_ = 0;
-            reg = 1;
+            placed.ints = cc_.hiddenResultRegs();
         }
         if (d.type) {
             for (const Param& p : d.type->params) {
@@ -3194,13 +3224,12 @@ private:
                 if (p.type && (p.type->kind == Type::Kind::Float || p.type->kind == Type::Kind::Double)) {
                     plan.isFp = true;
                     plan.size = sizeOf(p.type.get());
-                    if (xm >= 8) {
+                    okaycodegen::CallConv::Place at = cc_.placeFp(placed, 8);
+                    if (at.memory) {
                         plan.memory = true;
-                        stack = alignUp(stack, 8);
-                        plan.stackOff = stack;
-                        stack += 8;
+                        plan.stackOff = at.memOff;
                     } else {
-                        plan.xmmAt = xm++;
+                        plan.xmmAt = at.reg;
                     }
                     plans.push_back(plan);
                     continue;
@@ -3212,30 +3241,30 @@ private:
                     plan.nreg = 1;
                     memClass = false;
                 }
-                if (memClass || reg + plan.nreg > 6) {
+                const int bytes = plan.byAddr ? 8 : plan.size;
+                okaycodegen::CallConv::Place at =
+                    memClass ? cc_.placeMem(placed, bytes) : cc_.placeInt(placed, plan.nreg, bytes);
+                if (at.memory) {
                     plan.memory = true;
                     plan.nreg = 0;
-                    stack = alignUp(stack, 8);
-                    plan.stackOff = stack;
-                    stack += plan.byAddr ? 8 : (plan.size + 7) & ~7;
+                    plan.stackOff = at.memOff;
                 } else {
-                    plan.regAt = reg;
-                    reg += plan.nreg;
+                    plan.regAt = at.reg;
                 }
                 plans.push_back(plan);
             }
         }
-        fn_.params = reg;
-        fn_.vaNamed = d.type && d.type->variadic ? reg : -1;
-        fn_.vaXmm = d.type && d.type->variadic ? xm : 0;
-        nextReg_ = reg;
+        fn_.params = placed.ints;
+        fn_.varIntNamed = d.type && d.type->variadic ? placed.ints : -1;
+        fn_.varFpNamed = d.type && d.type->variadic ? placed.fps : 0;
+        nextReg_ = placed.ints;
         startBlock("entry");
-        if (fn_.vaNamed >= 0) {
+        if (fn_.varIntNamed >= 0) {
             int save = fresh();
             Inst loc;
             loc.op = Inst::Op::Local;
             loc.dst = save;
-            loc.a = Operand::number(176);
+            loc.a = Operand::number(cc_.varArgs().saveSize);
             emit(loc);
             vaSave_ = save;
         }
@@ -3247,7 +3276,7 @@ private:
                 if (p.type) describe(s, p.type.get());
                 if (plan.isStruct && plan.byAddr) {
                     int addr = fresh();
-                    if (plan.memory) emitMov(addr, loadBits(frameAddr(16 + plan.stackOff), 8), 8, true);
+                    if (plan.memory) emitMov(addr, loadBits(frameAddr(cc_.memArgBase() + plan.stackOff), 8), 8, true);
                     else emitMov(addr, Operand::vreg(plan.regAt), 8, true);
                     s.reg = addr;
                     s.agg = true;
@@ -3277,16 +3306,16 @@ private:
                     s.reg = fresh();
                     s.fpw = plan.size;
                     s.width = plan.size;
-                    if (static_cast<int>(fn_.xmmSlot.size()) <= plan.xmmAt) {
-                        fn_.xmmSlot.resize(static_cast<std::size_t>(plan.xmmAt + 1), -1);
-                        fn_.xmmWidth.resize(static_cast<std::size_t>(plan.xmmAt + 1), 8);
+                    if (static_cast<int>(fn_.fpParams.size()) <= plan.xmmAt) {
+                        fn_.fpParams.resize(static_cast<std::size_t>(plan.xmmAt + 1), -1);
+                        fn_.fpParamWidths.resize(static_cast<std::size_t>(plan.xmmAt + 1), 8);
                     }
-                    fn_.xmmSlot[static_cast<std::size_t>(plan.xmmAt)] = s.reg;
-                    fn_.xmmWidth[static_cast<std::size_t>(plan.xmmAt)] = plan.size;
+                    fn_.fpParams[static_cast<std::size_t>(plan.xmmAt)] = s.reg;
+                    fn_.fpParamWidths[static_cast<std::size_t>(plan.xmmAt)] = plan.size;
                 } else if (plan.memory) {
                     int w = p.type ? sizeOf(p.type.get()) : 8;
                     bool uns = p.type && p.type->unsign;
-                    Operand src = loadBits(frameAddr(16 + plan.stackOff), w);
+                    Operand src = loadBits(frameAddr(cc_.memArgBase() + plan.stackOff), w);
                     int slot = fresh();
                     emitMov(slot, src, w, uns);
                     s.reg = slot;
@@ -3456,6 +3485,11 @@ Module lowerSource(const std::string& source, Diagnostics& diags, const std::str
     Module m = lowerProgram(source, diags, file, includes);
     if (diags.ok()) optimizeModule(m);
     return m;
+}
+
+std::string irText(const std::string& source, Diagnostics& diags, const std::string& file,
+                   const std::vector<std::string>& includes) {
+    return okaycodegen::printModule(lowerSource(source, diags, file, includes));
 }
 
 void setForceExceptions(bool on) { forceExceptions() = on; }

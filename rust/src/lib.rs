@@ -23,7 +23,7 @@ mod servers;
 mod social;
 mod ui;
 
-pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
+pub use account::{Account, SharedHttp, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
 pub use cloud::{share_code_of, CloudProject, CloudState, CloudStatus, CloudUsage, Keep, SharedGame, SyncReport};
 pub use engine::{json_string, Answer, Engine, TileMapInfo};
 pub use forums::{ForumPost, ForumSection, ForumThread};
@@ -36,7 +36,7 @@ pub use profile::{
 };
 pub use servers::{GameServer, Ping, ServerPlayer};
 pub use social::{
-    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, Member, MessageKind, Receipt, ReportKind, Starred, REACTIONS,
+    parse_reactions, report_reasons, utc_offset_seconds, voice, Chat, ChatMark, ChatMessage, EditVersion, Member, MessageKind, Receipt, ReportKind, Starred, REACTIONS,
 };
 pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Picture, Rgba, TextBox, TouchPull, Ui};
 

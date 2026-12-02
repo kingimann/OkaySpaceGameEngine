@@ -8,6 +8,7 @@
 #include "test_framework.hpp"
 #include "okay/CApi/okay.h"
 #include "okay/Components/CameraFollow.hpp"   // CameraFollow::KeepInside: the clamp on its own
+#include "okay/Components/Tilemap.hpp"        // the tile turns on their own
 
 #include <cmath>
 #include <cstdint>
@@ -82,6 +83,22 @@ char Hue(const uint32_t* px, int w, int x, int y) {
 
 }  // namespace
 
+// The editor on `proj` with a new empty 2D scene (the template's green box deleted: the test's sprites alone), looked at
+// straight on as a 2D scene opens. nullptr (and a failed check) when the editor does not open.
+static okay_engine* OpenEmpty2D(const fs::path& proj) {
+    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (!ed) return nullptr;
+    CHECK(Num2(Run2(ed, "scene.new", "{\"template\":\"2d\",\"discard\":true}"), "ok") == 1.0);
+    CHECK(Num2(Run2(ed, "object.delete", "{\"objects\":[\"Sprite\"]}"), "ok") == 1.0);
+    float cam[6];
+    CHECK(okay_view_camera(ed, cam) == OKAY_OK);
+    okay_view_orbit(ed, -cam[3], -cam[4]);
+    return ed;
+}
+
+static void TestEditor2DMore(const fs::path& tmp);
+
 void TestEditor2D(const fs::path& tmp) {
     RUN_SUITE("2D in the touch editor: pictures as sprites, drawing order, layers, one-tap physics, animation, tile maps painted by strokes");
     {   // the camera's clamp on its own: inside, against an edge, and a level smaller than the view
@@ -112,14 +129,8 @@ void TestEditor2D(const fs::path& tmp) {
         CHECK(okay_picture_size(png.string().c_str(), &pw, &ph) == 1 && pw == 2 && ph == 3);
         CHECK(okay_picture_write_png(png.string().c_str(), 0, 3, rgba) == OKAY_ERR_ARGUMENT && okay_picture_write_png(nullptr, 2, 3, rgba) == OKAY_ERR_ARGUMENT);
     }
-    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
-    CHECK(ed != nullptr);
+    okay_engine* ed = OpenEmpty2D(proj);
     if (!ed) return;
-    CHECK(Num2(Run2(ed, "scene.new", "{\"template\":\"2d\",\"discard\":true}"), "ok") == 1.0);
-    CHECK(Num2(Run2(ed, "object.delete", "{\"objects\":[\"Sprite\"]}"), "ok") == 1.0);   // the start's green box: our sprites alone
-    float cam[6];
-    CHECK(okay_view_camera(ed, cam) == OKAY_OK);
-    okay_view_orbit(ed, -cam[3], -cam[4]);   // looked at straight on, as a 2D scene opens
     const int W = 200, H = 120;
     CHECK(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR) != nullptr);
 
@@ -331,4 +342,184 @@ void TestEditor2D(const fs::path& tmp) {
     CHECK(okay_tilemap_add(re, "Assets/tiles.bmp", 0, 1, 4, 4) == OKAY_ERR_ARGUMENT);
     CHECK(okay_tilemap_add(re, nullptr, 1, 1, 4, 4) == OKAY_OK);   // no tile set: coloured tiles
     okay_engine_destroy(re);
+    TestEditor2DMore(tmp);
+}
+
+// Tile maps that grow when painted past their edge, a tile turned and flipped on its own, several tile maps in a drawing
+// order (moved, hidden one by one), and a sprite's animation clips by name (kept in the scene file, played at the start).
+static void TestEditor2DMore(const fs::path& tmp) {
+    const fs::path proj = tmp / "TwoDMoreProj";
+    std::error_code ec;
+    fs::create_directories(proj / "Assets" / "Scenes", ec);
+    // one tile of 4 x 4 pixels: top-left red, top-right green, bottom-left blue, bottom-right red
+    WriteBmp(proj / "Assets" / "one.bmp", 4, 4, [](int x, int y) { return y < 2 ? (x < 2 ? kRed : kGreen) : (x < 2 ? kBlue : kRed); });
+    // a sprite sheet of 4 frames across and 2 rows
+    WriteBmp(proj / "Assets" / "sheet.bmp", 8, 4, [](int x, int y) { return y >= 2 ? kGreen : (x / 2 == 1 ? kGreen : x / 2 == 2 ? kBlue : kRed); });
+    okay_engine* ed = OpenEmpty2D(proj);
+    if (!ed) return;
+    const int W = 240, H = 160;
+    int info[4];
+
+    // ---- a map grows inside a stroke: one undo step, the tiles stay where they are in the world
+    CHECK(okay_tilemap_add(ed, "Assets/one.bmp", 1, 1, 4, 3) == OKAY_OK);
+    const std::string m = Text2(Run2(ed, "editor.selection", "{}"), "data.primary");
+    const std::string t0 = Run2(ed, "transform.get", "{\"object\":\"" + m + "\"}");
+    const double ox = Num2(t0, "data.position.x"), oy = Num2(t0, "data.position.y");
+    const int s0 = Steps(ed);
+    CHECK(okay_tilemap_grow(ed, m.c_str(), -1, 0, 0, 0) == OKAY_ERR_ARGUMENT);
+    CHECK(okay_tilemap_grow(ed, m.c_str(), 2000, 0, 0, 0) == OKAY_ERR_REFUSED);
+    CHECK(okay_tilemap_paint_begin(ed, m.c_str()) == OKAY_OK);
+    const int a[] = {1, 1, 1};
+    CHECK(okay_tilemap_paint(ed, a, 1) == 1);
+    CHECK(okay_tilemap_grow(ed, m.c_str(), 2, 1, 0, 3) == OKAY_OK);   // two to the left, one below, three above
+    CHECK(okay_tilemap_info(ed, m.c_str(), info, nullptr) == OKAY_OK && info[0] == 6 && info[1] == 7);
+    std::vector<int> tiles(64, -1);
+    CHECK(okay_tilemap_tiles(ed, m.c_str(), tiles.data(), (int)tiles.size()) == 42);
+    CHECK(tiles[2 * 6 + 3] == 1 && tiles[1 * 6 + 1] == 0);   // the painted tile is now at (3, 2)
+    const int b[] = {0, 0, 1 | OKAY_TILE_FLIP_H, 9, 9, 1 | OKAY_TILE_TRANSPOSE | OKAY_TILE_FLIP_V};   // the second is past the edge: left out
+    CHECK(okay_tilemap_paint(ed, b, 2) == 1);
+    CHECK(okay_tilemap_paint_end(ed, 1) == OKAY_OK);
+    CHECK(Steps(ed) == s0 + 1);
+    const std::string t1 = Run2(ed, "transform.get", "{\"object\":\"" + m + "\"}");
+    CHECK_NEAR(Num2(t1, "data.position.x"), ox - 2.0, 1e-4);
+    CHECK_NEAR(Num2(t1, "data.position.y"), oy - 1.0, 1e-4);
+    CHECK(okay_tilemap_tiles(ed, m.c_str(), tiles.data(), (int)tiles.size()) == 42 && tiles[0] == (1 | OKAY_TILE_FLIP_H) && (tiles[0] & OKAY_TILE_ID_MASK) == 1);
+    CHECK(Num2(Run2(ed, "undo.undo", "{}"), "ok") == 1.0);   // one Undo takes back the growing and the painting
+    CHECK(okay_tilemap_info(ed, m.c_str(), info, nullptr) == OKAY_OK && info[0] == 4 && info[1] == 3);
+    CHECK_NEAR(Num2(Run2(ed, "transform.get", "{\"object\":\"" + m + "\"}"), "data.position.x"), ox, 1e-4);
+    CHECK(Num2(Run2(ed, "undo.redo", "{}"), "ok") == 1.0);
+    CHECK(okay_tilemap_info(ed, m.c_str(), info, nullptr) == OKAY_OK && info[0] == 6 && info[1] == 7);
+    // a cancelled stroke shrinks it back
+    CHECK(okay_tilemap_paint_begin(ed, m.c_str()) == OKAY_OK);
+    CHECK(okay_tilemap_grow(ed, m.c_str(), 1, 1, 1, 1) == OKAY_OK);
+    CHECK(okay_tilemap_paint_end(ed, 0) == OKAY_OK);
+    CHECK(okay_tilemap_info(ed, m.c_str(), info, nullptr) == OKAY_OK && info[0] == 6 && info[1] == 7);
+    CHECK_NEAR(Num2(Run2(ed, "transform.get", "{\"object\":\"" + m + "\"}"), "data.position.x"), ox - 2.0, 1e-4);
+    CHECK(okay_tilemap_tiles(ed, m.c_str(), tiles.data(), (int)tiles.size()) == 42 && tiles[0] == (1 | OKAY_TILE_FLIP_H) && tiles[2 * 6 + 3] == 1);
+    // on its own a grow is one step too; the desktop's resize keeps the turns
+    const int s1 = Steps(ed);
+    CHECK(okay_tilemap_grow(ed, m.c_str(), 0, 0, 1, 0) == OKAY_OK && Steps(ed) == s1 + 1);
+    CHECK(okay_tilemap_grow(ed, m.c_str(), 0, 0, 0, 0) == OKAY_OK && Steps(ed) == s1 + 1);
+    CHECK(okay_tilemap_resize(ed, m.c_str(), 6, 7) == OKAY_OK);
+    CHECK(okay_tilemap_tiles(ed, m.c_str(), tiles.data(), (int)tiles.size()) == 42 && tiles[0] == (1 | OKAY_TILE_FLIP_H));
+
+    // ---- turned tiles are drawn turned: the one tile (red, green / blue, red) as cut, flipped, and turned to the right
+    CHECK(okay_tilemap_resize(ed, m.c_str(), 3, 1) == OKAY_OK);
+    CHECK(okay_tilemap_paint_begin(ed, m.c_str()) == OKAY_OK);
+    const int c[] = {0, 0, 1, 1, 0, 1 | OKAY_TILE_FLIP_H, 2, 0, 1 | OKAY_TILE_TRANSPOSE | OKAY_TILE_FLIP_V};
+    CHECK(okay_tilemap_paint(ed, c, 3) == 3);
+    CHECK(okay_tilemap_paint_end(ed, 1) == OKAY_OK);
+    CHECK(okay_view_frame_selected(ed) == OKAY_OK);
+    const uint32_t* px = okay_view_render(ed, W, H, OKAY_VIEW_EDITOR);
+    CHECK(px != nullptr);
+    if (px) {
+        auto corner = [&](int cx, int which) {   // a point a quarter in from a corner of cell (cx, 0): 0 = TL, 1 = TR, 2 = BL
+            float q[8];
+            CHECK(okay_tilemap_cell_quad(ed, m.c_str(), cx, 0, cx, 0, q) == OKAY_OK);
+            const float mx = (q[0] + q[4]) * 0.5f, my = (q[1] + q[5]) * 0.5f;
+            const float ex = which == 0 ? q[6] : which == 1 ? q[4] : q[0], ey = which == 0 ? q[7] : which == 1 ? q[5] : q[1];
+            return Hue(px, W, (int)(ex + (mx - ex) * 0.5f), (int)(ey + (my - ey) * 0.5f));
+        };
+        CHECK(corner(0, 0) == 'r' && corner(0, 1) == 'g' && corner(0, 2) == 'b');   // as cut
+        CHECK(corner(1, 0) == 'g' && corner(1, 1) == 'r' && corner(1, 2) == 'r');   // flipped left to right
+        CHECK(corner(2, 0) == 'b' && corner(2, 1) == 'r' && corner(2, 2) == 'r');   // a quarter turn to the right: the bottom-left goes up
+    }
+    {   // the turns on their own: as cut reads the picture as the player always did, and the eight are all different
+        float uv[4][2];
+        okay::Tilemap::TileCornerUv(0, 0, 0, 1, 1, uv);
+        CHECK(uv[0][0] == 0 && uv[0][1] == 1 && uv[2][0] == 1 && uv[2][1] == 0);
+        int seen[8] = {0};
+        for (int f = 0; f < 8; ++f) {
+            okay::Tilemap::TileCornerUv(f, 0, 0, 1, 1, uv);
+            seen[f] = (int)(uv[0][0] * 1 + uv[0][1] * 2 + uv[1][0] * 4 + uv[1][1] * 8 + 0.5f);
+            for (int g = 0; g < f; ++g) CHECK(seen[g] != seen[f]);
+        }
+    }
+
+    // ---- several tile maps: a drawing order, one at a time shown or hidden
+    CHECK(okay_tilemap_add(ed, "Assets/one.bmp", 1, 1, 3, 1) == OKAY_OK);
+    const std::string m2 = Text2(Run2(ed, "editor.selection", "{}"), "data.primary");
+    std::vector<char> list(512, 0);
+    const int len = okay_tilemap_list(ed, list.data(), (int)list.size());
+    CHECK(len == (int)std::strlen(list.data()) && std::string(list.data()).find(m + "\t") == 0 && std::string(list.data()).find("\n" + m2 + "\t") != std::string::npos);
+    CHECK(okay_tilemap_order(ed, m2.c_str(), 1) == OKAY_ERR_REFUSED);   // already the front one
+    const int s2 = Steps(ed);
+    CHECK(okay_tilemap_order(ed, m2.c_str(), -1) == OKAY_OK && Steps(ed) == s2 + 1);
+    list.assign(512, 0);
+    okay_tilemap_list(ed, list.data(), (int)list.size());
+    CHECK(std::string(list.data()).find(m2 + "\t") == 0);
+    CHECK(Num2(Run2(ed, "undo.undo", "{}"), "ok") == 1.0);
+    list.assign(512, 0);
+    okay_tilemap_list(ed, list.data(), (int)list.size());
+    CHECK(std::string(list.data()).find(m + "\t") == 0);
+    CHECK(okay_tilemap_hidden(ed, m.c_str(), -1) == 0);
+    CHECK(okay_tilemap_hidden(ed, m.c_str(), 1) == 1);
+    list.assign(512, 0);
+    okay_tilemap_list(ed, list.data(), (int)list.size());
+    {
+        const std::string t(list.data());
+        CHECK(t.find(m + "\t") == 0 && t.substr(0, t.find('\n')).back() == '1');
+    }
+    CHECK(okay_tilemap_hidden(ed, "no such object", 1) == -1);
+    okay_tilemap_hidden(ed, m.c_str(), 0);
+
+    // ---- a sprite's animation clips by name
+    CHECK(okay_sprite_add_picture(ed, "Assets/sheet.bmp") == OKAY_OK);
+    const std::string sp = Text2(Run2(ed, "editor.selection", "{}"), "data.primary");
+    CHECK(okay_sprite_set_clips(ed, sp.c_str(), "\nrun\t0\t0\t0\t8\t1\n") == OKAY_ERR_REFUSED);   // not animated yet
+    CHECK(okay_sprite_animate(ed, sp.c_str(), 4, 2, 0, 8.0f, 1) == OKAY_OK);
+    const int s3 = Steps(ed);
+    CHECK(okay_sprite_set_clips(ed, sp.c_str(), "run\nidle\t0\t0\t1\t4\t1\nrun\t0\t1\t3\t10\t1\nrun\t0\t0\t2\t8\t1\n") == OKAY_ERR_ARGUMENT);   // two called run
+    CHECK(okay_sprite_set_clips(ed, sp.c_str(), "jump\nidle\t0\t0\t1\t4\t1\n") == OKAY_ERR_ARGUMENT);   // the start clip is not there
+    CHECK(okay_sprite_set_clips(ed, sp.c_str(), "\nidle\t5\t0\t1\t4\t1\n") == OKAY_ERR_ARGUMENT);   // a row not on the sheet
+    CHECK(okay_sprite_set_clips(ed, sp.c_str(), "\n\t0\t0\t1\t4\t1\n") == OKAY_ERR_ARGUMENT);   // no name
+    CHECK(Steps(ed) == s3);
+    CHECK(okay_sprite_set_clips(ed, sp.c_str(), "run\nidle\t0\t0\t1\t4\t1\nrun\t1\t1\t3\t10\t1\n") == OKAY_OK);
+    CHECK(Steps(ed) == s3 + 1);
+    std::vector<char> clips(512, 0);
+    const int cl = okay_sprite_clips(ed, sp.c_str(), clips.data(), (int)clips.size());
+    CHECK(cl == (int)std::strlen(clips.data()));
+    CHECK(std::string(clips.data()) == "run\nidle\t0\t0\t1\t4\t1\nrun\t1\t1\t3\t10\t1\n");
+    const fs::path scene = proj / "Assets" / "Scenes" / "More.okayscene";
+    CHECK(Num2(Run2(ed, "scene.save", "{\"path\":\"" + scene.generic_string() + "\"}"), "ok") == 1.0);
+    // the game starts with the clip named: row 1, the row's second frame is what the sprite shows
+    CHECK(Num2(Run2(ed, "play.start", "{}"), "ok") == 1.0);
+    Run2(ed, "play.step", "{\"frames\":2,\"dt\":0.0166667}");
+    CHECK_NEAR(PropNum(ed, sp, "SpriteRenderer.uvMin.x"), 0.25, 1e-5);
+    CHECK_NEAR(PropNum(ed, sp, "SpriteRenderer.uvMin.y"), 0.5, 1e-5);
+    Run2(ed, "play.stop", "{}");
+    okay_engine_destroy(ed);
+
+    // ---- kept in the scene file: the turns, the clips and the start clip; and a file without the turns still loads
+    okay_engine* re = okay_editor_open(proj.string().c_str(), scene.string().c_str());
+    CHECK(re != nullptr);
+    if (!re) return;
+    const std::string found = Text2(Run2(re, "scene.find", "{\"component\":\"Tilemap\"}"), "data.objects.0.id");
+    CHECK(!found.empty());
+    CHECK(okay_tilemap_info(re, found.c_str(), info, nullptr) == OKAY_OK && info[0] == 3 && info[1] == 1);
+    CHECK(okay_tilemap_tiles(re, found.c_str(), tiles.data(), 3) == 3 && tiles[0] == 1 && tiles[1] == (1 | OKAY_TILE_FLIP_H) &&
+          tiles[2] == (1 | OKAY_TILE_TRANSPOSE | OKAY_TILE_FLIP_V));
+    const std::string sp2 = Text2(Run2(re, "scene.find", "{\"component\":\"SpriteAnimator\"}"), "data.objects.0.id");
+    std::vector<char> clips2(512, 0);
+    CHECK(okay_sprite_clips(re, sp2.c_str(), clips2.data(), (int)clips2.size()) > 0);
+    CHECK(std::string(clips2.data()) == "run\nidle\t0\t0\t1\t4\t1\nrun\t1\t1\t3\t10\t1\n");
+    okay_engine_destroy(re);
+    {   // this map's line as an older build wrote it: no turns
+        std::ifstream in(scene, std::ios::binary);
+        std::string whole((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::size_t at = whole.find(" turns ");
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) return;
+        whole.erase(at, whole.find('\n', at) - at);
+        const fs::path oldScene = proj / "Assets" / "Scenes" / "Old.okayscene";
+        std::ofstream(oldScene, std::ios::binary) << whole;
+        okay_engine* oe = okay_editor_open(proj.string().c_str(), oldScene.string().c_str());
+        CHECK(oe != nullptr);
+        if (oe) {
+            const std::string om = Text2(Run2(oe, "scene.find", "{\"component\":\"Tilemap\"}"), "data.objects.0.id");
+            CHECK(okay_tilemap_info(oe, om.c_str(), info, nullptr) == OKAY_OK && info[0] == 3);
+            CHECK(okay_tilemap_tiles(oe, om.c_str(), tiles.data(), 3) == 3 && tiles[0] == 1 && tiles[1] == 1 && tiles[2] == 1);   // no turns: as cut
+            okay_engine_destroy(oe);
+        }
+    }
 }

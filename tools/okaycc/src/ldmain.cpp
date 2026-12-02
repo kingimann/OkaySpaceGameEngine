@@ -1,4 +1,4 @@
-#include "link.hpp"
+#include "link/link.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
         objs.push_back(std::move(b));
     }
     std::string error;
-    auto exe = okaycc::linkObjects(objs, error);
+    auto exe = okaycodegen::linkObjects(objs, error);
     if (exe.empty()) {
         std::cerr << "okay-ld: " << error << "\n";
         return 1;

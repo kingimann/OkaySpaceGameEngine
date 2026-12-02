@@ -23,6 +23,7 @@ add_library(okay_c STATIC
     Launcher.cpp    # the launcher's data and actions, through the launcher's own code below
     Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
     Social.cpp      # messages, reports and blocks (the launcher's social code)
+    ChatExtras.cpp  # Messages extras: the list's typing and receipts, playing a voice message
     Forums.cpp      # the forums: sections, threads, replies, votes, joining, edits, moderation
     Servers.cpp     # the game server list, favourites and history (servers.cfg), pings and who is playing
     Marketplace.cpp # the Marketplace, the Community showcase and public profiles (okay::Workshop, okay::Profiles)

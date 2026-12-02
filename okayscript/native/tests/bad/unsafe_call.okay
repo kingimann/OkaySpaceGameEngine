@@ -1,0 +1,11 @@
+module unsafecall
+
+unsafe void poke(ptr<i32> p) { *p = 1 }
+
+void main() {
+    i32 x = 0
+    unsafe {
+        ptr<i32> p = &x
+    }
+    poke(0 as ptr<i32>)
+}

@@ -1,0 +1,18 @@
+module factorial
+
+i64 fact(i64 n) {
+    if (n <= 1) { return 1 }
+    return n * fact(n - 1)
+}
+
+u64 factU(u64 n) {
+    if (n == 0) { return 1 }
+    return n * factU(n - 1)
+}
+
+void main() {
+    print(fact(10))
+    print(fact(20))
+    print(factU(20))
+    print(factU(21))   // wraps: 21! mod 2^64
+}

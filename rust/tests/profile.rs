@@ -291,6 +291,57 @@ fn achievements_level_and_pins() {
     let _ = fs::remove_dir_all(home);
 }
 
+#[test]
+fn links_banner_and_games_are_saved_each_on_its_own() {
+    let _t = turn();
+    let home = sample_achievements("links");
+    let fx = Fixture::new("links");
+    let mut a = fx.signed_in();
+    a.open_person("maya", true).unwrap();
+    let links = vec![("x".to_string(), "maya".to_string()), ("website".to_string(), "https://maya.example".to_string())];
+    a.set_social_links(&links).unwrap();
+    let body = |fx: &Fixture| fx.sent("PATCH", "/rest/v1/profiles").last().unwrap().body.clone();
+    assert!(body(&fx).contains("{\"social_links\":{\"x\":\"maya\",\"website\":\"https://maya.example\"}}"));
+    assert_eq!(a.person().unwrap().socials, links); // the open profile shows them at once
+    a.set_banner(Some(4)).unwrap();
+    assert!(body(&fx).contains("\"banner_accent\":4"));
+    assert_eq!(a.person().unwrap().banner_accent, Some(4));
+    a.set_showcase_games(&[7, 4, 7]).unwrap();
+    assert!(body(&fx).contains("\"showcase_games\":[7,4]") && body(&fx).contains("\"banner_accent\":4"));
+    assert_eq!(a.person().unwrap().showcase_games, [7, 4]);
+    assert!(a.set_showcase_games(&[1, 2, 3, 4, 5]).is_err()); // four at most
+    a.set_banner(None).unwrap();
+    assert!(body(&fx).contains("\"banner_accent\":null"));
+    // another person's page open: saving still changes MY profile, not theirs
+    a.open_person("sam", true).unwrap();
+    a.set_banner(Some(1)).unwrap();
+    assert!(fx.sent("PATCH", "/rest/v1/profiles").last().unwrap().url.contains("u-me"));
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn the_edit_form_saves_links_only_when_they_changed() {
+    let _t = turn();
+    let home = sample_achievements("form");
+    let fx = Fixture::new("form");
+    let mut a = fx.signed_in();
+    let mut form = ProfileForm::default();
+    assert!(form.load(&mut a));
+    assert!(!form.changed());
+    form.links[0].set("not a name!");
+    assert!(form.changed() && !form.save(&mut a)); // refused in words, nothing sent
+    assert!(form.message.starts_with("X: "), "{}", form.message);
+    assert!(fx.sent("PATCH", "/rest/v1/profiles").is_empty());
+    form.links[0].set("@maya_makes");
+    form.banner = Some(2);
+    assert!(form.save(&mut a), "{}", form.message);
+    assert_eq!(fx.sent("PATCH", "/rest/v1/profiles").len(), 2); // the links, then the banner: no profile fields changed
+    assert!(!form.changed());
+    assert!(form.save(&mut a) && form.message == "Nothing changed.");
+    assert_eq!(fx.sent("PATCH", "/rest/v1/profiles").len(), 2);
+    let _ = fs::remove_dir_all(home);
+}
+
 /// The app at iPhone size (390 x 844 points, a notch and a home bar) into OKAY_SHOT_DIR (never the repository): Profile, Edit
 /// profile, a public profile, Settings and its pages, and Achievements. Skipped without it.
 #[test]
@@ -303,6 +354,8 @@ fn phone_pictures() {
     let shots: &[(&str, &[&str])] = &[
         ("profile", &["--page", "profile"]),
         ("edit_profile", &["--page", "edit"]),
+        ("downloads", &["--page", "downloads"]),
+        ("list_something", &["--page", "listing-new"]),
         ("public_profile", &["--person", "sam"]),
         ("settings", &["--page", "settings"]),
         ("settings_privacy", &["--page", "privacy"]),

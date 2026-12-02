@@ -6,7 +6,7 @@
 
 use crate::launcher::{list, zeroed_default};
 use crate::{check, cstr, ffi, text, Account, Result};
-use std::os::raw::c_int;
+use std::os::raw::{c_char, c_int};
 
 /// A conversation in the Messages list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +97,19 @@ pub struct Starred {
     pub body: String,
 }
 
+/// One earlier version of an edited message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditVersion {
+    /// Its words before that edit.
+    pub body: String,
+    /// When that edit replaced them (unix seconds).
+    pub when: i64,
+}
+
+/// One message found by a search over every conversation (same shape as [`Starred`]: the conversation to open and the
+/// message to jump to).
+pub type SearchHit = Starred;
+
 /// One message of the open conversation (oldest first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -170,7 +183,14 @@ pub fn report_reasons() -> Vec<(String, String)> {
     (0..n).map(|i| unsafe { (text(ffi::okay_report_reason_key(i)), text(ffi::okay_report_reason_label(i))) }).collect()
 }
 
-zeroed_default!(ffi::okay_chat_info, ffi::okay_message_info, ffi::okay_member_info, ffi::okay_starred_info);
+zeroed_default!(
+    ffi::okay_chat_info,
+    ffi::okay_message_info,
+    ffi::okay_member_info,
+    ffi::okay_starred_info,
+    ffi::okay_message_edit_info,
+    ffi::okay_search_hit_info
+);
 
 impl Account {
     // ---- Messages ----
@@ -336,10 +356,59 @@ impl Account {
             |x| Starred { key: text(x.key), id: x.id, when: x.when, chat: text(x.chat), sender: text(x.sender), body: text(x.body) },
         )
     }
+    /// The earlier versions of an edited message of the open conversation, oldest first (empty when the server kept none).
+    pub fn edit_history(&mut self, id: i64) -> Vec<EditVersion> {
+        let p = self.ptr;
+        list(
+            unsafe { ffi::okay_account_chat_edit_history(p, id) },
+            |i, out: &mut ffi::okay_message_edit_info| unsafe { ffi::okay_account_chat_edit_version(p, i, out) },
+            |x| EditVersion { body: text(x.body), when: x.when },
+        )
+    }
+    /// Search every conversation (direct chats and groups) for messages with these words, newest first.
+    pub fn search_chats(&mut self, query: &str) -> Vec<SearchHit> {
+        let (p, q) = (self.ptr, cstr(query));
+        list(
+            unsafe { ffi::okay_account_chat_search(p, q.as_ptr()) },
+            |i, out: &mut ffi::okay_search_hit_info| unsafe { ffi::okay_account_chat_search_hit(p, i, out) },
+            |x| Starred { key: text(x.key), id: x.id, when: x.when, chat: text(x.chat), sender: text(x.sender), body: text(x.body) },
+        )
+    }
     /// Send a message of the open conversation again, as it is, to another conversation.
     pub fn forward_message(&mut self, id: i64, to_key: &str) -> Result<()> {
         let k = cstr(to_key);
         check(unsafe { ffi::okay_account_chat_forward(self.ptr, id, k.as_ptr()) })
+    }
+    /// The newest message of a conversation in the list read last: its id and time, and whether I sent it.
+    pub fn chat_last(&self, key: &str) -> Option<(i64, i64, bool)> {
+        let k = cstr(key);
+        let (mut id, mut when, mut mine) = (0i64, 0i64, 0 as c_int);
+        let found = unsafe { ffi::okay_account_chat_last(self.ptr, k.as_ptr(), &mut id, &mut when, &mut mine) };
+        (found == 1).then_some((id, when, mine != 0))
+    }
+    /// A direct chat's other person: typing to me now, and how far my newest message got (`last` is what [`Account::chat_last`]
+    /// gave when it is mine). Asks the server: a few requests.
+    pub fn chat_status(&mut self, peer: &str, last: Option<(i64, i64)>) -> Option<(bool, Receipt)> {
+        let p = cstr(peer);
+        let mut out = ffi::okay_chat_status::default();
+        let (id, when) = last.unwrap_or((0, 0));
+        if unsafe { ffi::okay_account_chat_status(self.ptr, p.as_ptr(), id, when, &mut out) } != 0 {
+            return None;
+        }
+        let r = match out.receipt {
+            ffi::OKAY_RECEIPT_SEEN => Receipt::Seen,
+            ffi::OKAY_RECEIPT_DELIVERED => Receipt::Delivered,
+            ffi::OKAY_RECEIPT_SENT => Receipt::Sent,
+            _ => Receipt::None,
+        };
+        Some((out.typing != 0, r))
+    }
+    /// A voice message's sound, fetched once from this server's chat files: its place on this device.
+    pub fn voice_fetch(&mut self, url: &str) -> Result<String> {
+        let u = cstr(url);
+        let mut buf = vec![0 as c_char; 1024];
+        check(unsafe { ffi::okay_account_voice_fetch(self.ptr, u.as_ptr(), buf.as_mut_ptr(), buf.len() as c_int) })?;
+        Ok(text(buf.as_ptr()))
     }
     /// Read a group's people.
     pub fn refresh_members(&mut self, key: &str) -> Result<()> {
@@ -401,5 +470,43 @@ impl Account {
     pub fn is_blocked(&mut self, account_id: &str) -> bool {
         let i = cstr(account_id);
         unsafe { ffi::okay_account_is_blocked(self.ptr, i.as_ptr()) == 1 }
+    }
+}
+
+/// This device's time zone: seconds east of UTC now.
+pub fn utc_offset_seconds() -> i64 {
+    unsafe { ffi::okay_utc_offset_seconds() as i64 }
+}
+
+/// Playing one voice message at a time through the engine's audio (ChatExtras.cpp).
+pub mod voice {
+    use crate::{check, cstr, ffi, Result};
+
+    /// Where a clip is.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum State {
+        Idle,
+        Playing(f32),
+        Paused(f32),
+    }
+    pub fn play(path: &str) -> Result<()> {
+        let p = cstr(path);
+        check(unsafe { ffi::okay_voice_play(p.as_ptr()) })
+    }
+    pub fn pause(on: bool) {
+        unsafe { ffi::okay_voice_pause(on as std::os::raw::c_int) };
+    }
+    pub fn stop() {
+        unsafe { ffi::okay_voice_stop() }
+    }
+    /// How far `path` has played (Idle when it is not the clip on the speaker, or when it ended).
+    pub fn state(path: &str) -> State {
+        let p = cstr(path);
+        let mut pos = 0.0f32;
+        match unsafe { ffi::okay_voice_state(p.as_ptr(), &mut pos) } {
+            1 => State::Playing(pos),
+            2 => State::Paused(pos),
+            _ => State::Idle,
+        }
     }
 }

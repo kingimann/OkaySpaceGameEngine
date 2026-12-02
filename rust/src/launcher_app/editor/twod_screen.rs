@@ -9,7 +9,7 @@
 
 use super::layout::{Panel, R};
 use super::screen::{sheet_row, Sym};
-use super::tilemap::Brush;
+use super::tilemap::{self, Brush, Turn};
 use super::twod::{self, has_part, prop_bool, prop_num, prop_text, Panel2D, PictureFor, LAYERS, TILE_MAPS};
 use super::{AddItem, EditorView};
 use crate::launcher_app::kit::{Kit, Variant};
@@ -29,7 +29,7 @@ pub(super) fn add_items_2d() -> Vec<AddItem> {
 }
 
 /// The paint strip's height over the bottom of the view.
-const STRIP_H: f32 = 118.0;
+const STRIP_H: f32 = 176.0;
 /// A palette tile's size.
 const TILE_PX: f32 = 46.0;
 
@@ -88,6 +88,44 @@ impl EditorView {
                 let _ = self.reload();
                 self.paint_refresh();
             }
+            "turn" => {
+                self.paint_turn(match arg {
+                    "across" => Turn::FlipAcross,
+                    "down" => Turn::FlipDown,
+                    _ => Turn::Right,
+                });
+            }
+            "movemap" if nums.len() == 2 => {
+                let maps = self.tile_maps();
+                if let Some((id, _, _)) = maps.get(nums[0] as usize) {
+                    self.move_tile_map(&id.clone(), nums[1] as i32);
+                }
+            }
+            "hidemap" => {
+                let maps = self.tile_maps();
+                if let Some((id, _, h)) = maps.get(arg.parse::<usize>().unwrap_or(0)) {
+                    self.hide_tile_map(&id.clone(), !*h);
+                }
+            }
+            // clip:NAME,ROW,FIRST,COUNT,FPS adds a clip; startclip:NAME chooses the one that plays first; clips opens the list
+            "clip" => {
+                let f: Vec<&str> = arg.split(',').collect();
+                if f.len() == 5 {
+                    let clip = twod::Clip {
+                        name: f[0].to_string(),
+                        row: f[1].parse().unwrap_or(0),
+                        first: f[2].parse().unwrap_or(0),
+                        count: f[3].parse().unwrap_or(0),
+                        fps: f[4].parse().unwrap_or(8.0),
+                        looped: true,
+                    };
+                    self.save_clip(None, &clip);
+                }
+            }
+            "startclip" => {
+                self.set_start_clip(if arg.is_empty() { None } else { Some(arg) });
+            }
+            "clips" => self.open_animation(),
             "paintmode" => {
                 self.paint_start();
             }
@@ -290,7 +328,7 @@ impl App {
             }
         }
         let now = self.now;
-        if self.editor.twod.preview_t0.is_some() && !matches!(self.editor.twod.panel, Some(Panel2D::Animate { .. })) {
+        if self.editor.twod.preview_t0.is_some() && !matches!(self.editor.twod.panel, Some(Panel2D::Animate { .. } | Panel2D::Clip { .. })) {
             self.editor.twod.preview_t0 = None; // the animation panel closed: the preview stops
             self.editor.preview_tick(now);
         } else if self.editor.twod.preview_t0.is_some() {
@@ -482,6 +520,33 @@ impl App {
             }
             self.haptic(0);
         }
+        // turning and flipping the tile being painted (and what the Turn tool does when a placed tile is tapped)
+        let by = ty + TILE_PX + 8.0;
+        let bw = (strip.w - 16.0 - 2.0 * space::XS) / 3.0;
+        let mut turned = None;
+        for (i, t) in Turn::ALL.iter().enumerate() {
+            let on = p.action == *t && p.brush == Brush::Turn;
+            let v = if on { Variant::Primary } else { Variant::Secondary };
+            if k.button_at(f, &format!("##turn{}", i), strip.x + 8.0 + i as f32 * (bw + space::XS), by, bw, 38.0, t.short(), None, v, true) {
+                turned = Some(*t);
+            }
+        }
+        if let Some(t) = turned {
+            self.editor.paint_turn(t);
+            self.status = format!("{}: {}.", t.label(), tilemap::turn_words(self.editor.twod.paint.as_ref().map_or(0, |pp| pp.turn)));
+            self.haptic(0);
+        }
+        let now = self.editor.twod.paint.as_ref().map_or((p.tile, p.turn), |pp| (pp.tile, pp.turn));
+        let caption = if p.brush == Brush::Turn {
+            format!("Tap a tile in the map to {}.", Turn::ALL.iter().find(|t| **t == p.action).map_or("turn it", |t| match t {
+                Turn::Right => "rotate it",
+                Turn::FlipAcross => "flip it left to right",
+                Turn::FlipDown => "flip it up to down",
+            }))
+        } else {
+            format!("Painting with tile {}: {}", now.0, tilemap::turn_words(now.1).to_lowercase())
+        };
+        f.draw_text(strip.x + 12.0, by + 44.0, &caption, Rgba::rgb(200, 203, 212), text::CAPTION);
         // a hint over the map, while nothing was painted yet
         if p.grid.tiles.iter().all(|t| *t == 0) {
             let msg = "Draw with one finger. Two fingers move the view.";
@@ -700,6 +765,48 @@ impl App {
             f.reserve(k.col, 46.0);
         }
         f.reserve(k.col, space::S);
+        // the tile maps one by one: drawn in this order (front first), each moved back or forward and shown or hidden here
+        let maps = self.editor.tile_maps();
+        if !maps.is_empty() {
+            let (x, y) = f.cursor();
+            k.strong(f, x + 4.0, y, "Tile maps, front first", l.text, text::BODY - 1.0);
+            f.reserve(k.col, 26.0);
+            let n = maps.len();
+            for (at, (id, name, hidden)) in maps.iter().enumerate().rev() {
+                let (x, y) = f.cursor();
+                f.fill_rect(x, y, k.col, 42.0, l.card, radius::SMALL);
+                let shown = crate::launcher_app::style::fit(name, k.col - 150.0, |s| f.measure(s, text::BODY - 1.0).0);
+                k.strong(f, x + 12.0, y + 12.0, &shown, if *hidden { l.faint } else { l.text }, text::BODY - 1.0);
+                let can_front = twod::map_move_target(n, at, 1).is_some();
+                let can_back = twod::map_move_target(n, at, -1).is_some();
+                let cy = y + 21.0;
+                if k.icon_button(f, &format!("##mfront{}", at), x + k.col - 116.0, cy, 40.0, Icon::ArrowUp, if can_front { l.text } else { l.faint }, None, can_front) {
+                    self.editor.move_tile_map(id, 1);
+                    self.haptic(0);
+                }
+                if k.icon_button(f, &format!("##mback{}", at), x + k.col - 70.0, cy, 40.0, Icon::ArrowDown, if can_back { l.text } else { l.faint }, None, can_back) {
+                    self.editor.move_tile_map(id, -1);
+                    self.haptic(0);
+                }
+                if k.icon_button(
+                    f,
+                    &format!("##mhide{}", at),
+                    x + k.col - 24.0,
+                    cy,
+                    40.0,
+                    if *hidden { Icon::EyeOff } else { Icon::Eye },
+                    if *hidden { l.faint } else { l.text },
+                    None,
+                    true,
+                ) {
+                    self.editor.hide_tile_map(id, !*hidden);
+                    self.status = if *hidden { format!("{} is shown again.", name) } else { format!("{} is hidden here; the game still shows it.", name) };
+                    self.haptic(0);
+                }
+                f.reserve(k.col, 46.0);
+            }
+            f.reserve(k.col, space::S);
+        }
     }
 
     /// The More sheet's 2D rows: the snap step and the camera kept inside the level. True when the sheet should close.
@@ -749,6 +856,8 @@ impl App {
             Panel2D::Pictures(..) => "Choose a picture",
             Panel2D::TileSet { .. } => "Cut it into tiles",
             Panel2D::Animate { .. } => "Animation",
+            Panel2D::Clip { index: Some(_), .. } => "Animation clip",
+            Panel2D::Clip { .. } => "New animation clip",
         };
         k.strong(f, px + pad, py + 18.0, title, l.text, text::HEADLINE);
         if k.icon_button(f, "##p2close", px + pw - 30.0, py + 28.0, 40.0, Icon::Close, l.dim, Some(l.fill), true) {
@@ -763,6 +872,7 @@ impl App {
                 Panel2D::Pictures(purpose, list) => self.pictures_body(f, k, purpose, &list),
                 Panel2D::TileSet { path, cols, rows } => self.tileset_body(f, k, &path, cols, rows),
                 Panel2D::Animate { cols, rows, count, fps, looped } => self.animate_body(f, k, cols, rows, count, fps, looped),
+                Panel2D::Clip { index, clip } => self.clip_body(f, k, index, clip),
             };
             f.reserve(k.col, space::XXL);
         });
@@ -881,6 +991,92 @@ impl App {
         false
     }
 
+    /// One named clip: its name, which row of the sheet, the first frame, how many, the speed, loop; a live preview.
+    fn clip_body(&mut self, f: &mut Frame, k: Kit, index: Option<usize>, clip: twod::Clip) -> bool {
+        let l = k.l;
+        let Some(o) = self.editor.inspected.clone() else { return true };
+        let (cols, rows) = self.editor.sheet_frames();
+        let file = self.editor.picture_file(&prop_text(&o, "SpriteRenderer", "texture"));
+        // the preview: this clip alone
+        let (x, y) = f.cursor();
+        let bh = 120.0;
+        f.fill_rect(x, y, k.col, bh, l.fill, radius::SMALL);
+        let n = twod::clip_frames(&clip, cols);
+        let t = self.editor.twod.preview_t0.map_or(0.0, |t0| (self.now - t0).max(0.0));
+        let at = if clip.fps > 0.0 {
+            let i = (t * clip.fps as f64) as i32;
+            if clip.looped {
+                i % n
+            } else {
+                i.min(n - 1)
+            }
+        } else {
+            0
+        };
+        if let Some((iw, ih)) = f.image_size(&file) {
+            let frame = clip.row.clamp(0, rows - 1) * cols + clip.first.clamp(0, cols - 1) + at;
+            if let Some(reg) = twod::tile_rect(iw, ih, cols, rows, frame + 1) {
+                picture_part(f, &file, iw as f32, ih as f32, reg, x + 8.0, y + 8.0, bh - 16.0, bh - 16.0);
+            }
+            f.draw_text(x + bh + 4.0, y + 12.0, &twod::clip_summary(&clip, cols), l.dim, text::CAPTION + 0.5);
+            f.draw_text(x + bh + 4.0, y + 34.0, &format!("Showing frame {} of {}", at + 1, n), l.dim, text::CAPTION + 0.5);
+        }
+        f.reserve(k.col, bh + space::S);
+        k.label(f, "Name");
+        let tb = self.editor.fields.entry("clipname".into()).or_insert_with(|| crate::ui::TextBox::with(64, &clip.name));
+        f.next_width(k.col);
+        f.input("##clipname", "run, jump, idle ...", tb, false);
+        f.reserve(k.col, space::XS);
+        let ideas: Vec<&str> = twod::CLIP_NAME_IDEAS.to_vec();
+        if let Some(i) = segments(f, k, "##clipidea", &ideas, None) {
+            if let Some(tb) = self.editor.fields.get_mut("clipname") {
+                tb.set(ideas[i]);
+            }
+        }
+        let mut next = clip.clone();
+        if let Some(v) = step_row(f, k, "##cprow", "Row of the sheet", clip.row + 1, 1, rows) {
+            next.row = v - 1;
+        }
+        if let Some(v) = step_row(f, k, "##cpfirst", "First frame", clip.first + 1, 1, cols) {
+            next.first = v - 1;
+        }
+        if let Some(v) = step_row(f, k, "##cpcount", "Frames (0 = to the end)", clip.count, 0, cols - clip.first.clamp(0, cols - 1)) {
+            next.count = v;
+        }
+        if let Some(v) = step_row(f, k, "##cpfps", "Frames a second", clip.fps.round() as i32, 1, 60) {
+            next.fps = v as f32;
+        }
+        if let Some(on) = switch_line(f, k, "##cploop", "Loop", "Start again after the last frame", clip.looped) {
+            next.looped = on;
+        }
+        let next = twod::clip_fitted(&next, cols, rows);
+        if next.row != clip.row || next.first != clip.first || next.count != clip.count || next.fps != clip.fps || next.looped != clip.looped {
+            let next = twod::Clip { name: clip.name.clone(), ..next };
+            self.editor.twod.panel = Some(Panel2D::Clip { index, clip: next });
+        }
+        f.reserve(k.col, space::S);
+        if k.button(f, "##cpsave", "Save the clip", Some(Icon::Check), Variant::Primary) {
+            let name = self.editor.fields.get("clipname").map(|t| t.text()).unwrap_or_default();
+            let want = match self.editor.twod.panel.clone() {
+                Some(Panel2D::Clip { clip, .. }) => twod::Clip { name, ..clip },
+                _ => twod::Clip { name, ..clip.clone() },
+            };
+            if self.editor.save_clip(index, &want) {
+                self.editor.open_animation();
+            }
+        }
+        if let Some(i) = index {
+            if k.button(f, "##cpdel", "Delete the clip", Some(Icon::Trash), Variant::Secondary) {
+                self.editor.delete_clip(i);
+                self.editor.open_animation();
+            }
+        }
+        if k.button(f, "##cpback", "Back", None, Variant::Secondary) {
+            self.editor.open_animation();
+        }
+        false
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn animate_body(&mut self, f: &mut Frame, k: Kit, cols: i32, rows: i32, count: i32, fps: f32, looped: bool) -> bool {
         let l = k.l;
@@ -939,6 +1135,51 @@ impl App {
         {
             self.editor.twod.panel = Some(Panel2D::Animate { cols: next.0, rows: next.1, count: next.2, fps: next.3, looped: next.4 });
         }
+        // named animations: parts of the sheet with a name, so Logic and scripts can play "run" or "jump"
+        if has_part(&o, "SpriteAnimator") {
+            k.section(f, "Named animations", None);
+            f.draw_text(
+                f.cursor().0 + 4.0,
+                f.cursor().1,
+                "Name a row of frames (idle, run, jump). Logic and scripts play one by its name.",
+                l.dim,
+                text::CAPTION,
+            );
+            f.reserve(k.col, 22.0);
+            let clips = self.editor.clips_now();
+            for (i, c) in clips.list.iter().enumerate() {
+                let (cx, cy) = f.cursor();
+                let hit = k.hit(f, &format!("##a2clip{}", i), cx, cy, k.col, 56.0);
+                k.card(f, cx, cy, k.col, 56.0, hit.held);
+                k.strong(f, cx + 12.0, cy + 8.0, &c.name, l.text, text::BODY);
+                f.draw_text(cx + 12.0, cy + 31.0, &twod::clip_summary(c, cols), l.dim, text::CAPTION);
+                if clips.start == c.name {
+                    let w = k.width(f, "Plays first", text::CAPTION) + 16.0;
+                    f.fill_rect(cx + k.col - w - 10.0, cy + 18.0, w, 22.0, l.accent, radius::PILL);
+                    f.draw_text(cx + k.col - w - 2.0, cy + 22.0, "Plays first", l.on_accent, text::CAPTION);
+                }
+                f.reserve(k.col, 56.0 + space::XS);
+                if hit.pressed {
+                    self.editor.open_clip(Some(i));
+                }
+            }
+            if clips.list.is_empty() {
+                f.draw_text(f.cursor().0 + 4.0, f.cursor().1, "No clips yet: the whole sheet plays.", l.faint, text::CAPTION + 0.5);
+                f.reserve(k.col, 24.0);
+            }
+            if k.button(f, "##a2addclip", "Add a clip", Some(Icon::Plus), Variant::Tonal) {
+                self.editor.open_clip(None);
+            }
+            if !clips.list.is_empty() {
+                k.label(f, "Plays when the game starts");
+                let mut names: Vec<&str> = vec!["Whole sheet"];
+                names.extend(clips.names());
+                let on = if clips.start.is_empty() { Some(0) } else { clips.list.iter().position(|c| c.name == clips.start).map(|i| i + 1) };
+                if let Some(i) = segments(f, k, "##a2start", &names, on) {
+                    self.editor.set_start_clip(if i == 0 { None } else { Some(clips.list[i - 1].name.as_str()) });
+                }
+            }
+        }
         f.reserve(k.col, space::S);
         if k.button(f, "##a2stop", "Stop animating", None, Variant::Secondary) {
             self.editor.animate(0, 1, 0, next.3, next.4);
@@ -977,5 +1218,6 @@ fn brush_glyph(f: &mut Frame, b: Brush, cx: f32, cy: f32, c: Rgba) {
             f.line(cx - 7.0, cy + 7.0, cx + 4.0, cy - 4.0, c, 3.0);
             f.fill_circle(cx + 6.0, cy - 6.0, 4.0, c);
         }
+        Brush::Turn => f.icon(Icon::Refresh, cx, cy, 20.0, c),
     }
 }

@@ -1,0 +1,1 @@
+bad/needs_unsafe.okay:5:18: error OS2009: `&` needs an `unsafe` block

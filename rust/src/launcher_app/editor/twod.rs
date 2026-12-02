@@ -8,7 +8,7 @@
 //! and our own pictures.
 
 use super::fields::{self, Inspected, Value};
-use super::tilemap::{self, Brush, Grid, Stroke};
+use super::tilemap::{self, Brush, Grid, Stroke, Turn};
 use super::EditorView;
 use crate::{ffi, json_string, TileMapInfo};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,133 @@ pub const TILE_MAPS: (i32, &str) = (ffi::OKAY_LAYER_TILE_MAPS, "Tile maps");
 /// A sorting layer's name ("Layer 5" for one the editor does not name).
 pub fn layer_name(layer: i32) -> String {
     LAYERS.iter().find(|l| l.0 == layer).map(|l| l.1.to_string()).unwrap_or_else(|| format!("Layer {}", layer))
+}
+
+// ---- named animation clips -------------------------------------------------------------------------------------------------
+
+/// One named animation on a sprite sheet: a row of it, from a frame, for some frames (0 = to the end of the row).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub name: String,
+    pub row: i32,
+    pub first: i32,
+    pub count: i32,
+    pub fps: f32,
+    pub looped: bool,
+}
+
+/// A sprite's clips and the one that plays when the game starts ("" = none: the whole sheet plays as before).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clips {
+    pub start: String,
+    pub list: Vec<Clip>,
+}
+
+impl Clips {
+    /// From the engine's text (okay.h okay_sprite_clips): the start clip, then a line a clip, tab apart.
+    pub fn parse(text: &str) -> Clips {
+        let mut lines = text.lines();
+        let start = lines.next().unwrap_or("").to_string();
+        let list = lines
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f.len() == 6).then(|| Clip {
+                    name: f[0].to_string(),
+                    row: f[1].parse().unwrap_or(0),
+                    first: f[2].parse().unwrap_or(0),
+                    count: f[3].parse().unwrap_or(0),
+                    fps: f[4].parse().unwrap_or(8.0),
+                    looped: f[5] == "1",
+                })
+            })
+            .collect();
+        Clips { start, list }
+    }
+    /// The engine's text again.
+    pub fn to_text(&self) -> String {
+        let mut t = format!("{}\n", self.start);
+        for c in &self.list {
+            t.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\n", c.name, c.row, c.first, c.count, fields::fmt_num(c.fps as f64), c.looped as i32));
+        }
+        t
+    }
+    pub fn names(&self) -> Vec<&str> {
+        self.list.iter().map(|c| c.name.as_str()).collect()
+    }
+}
+
+/// The most letters in a clip's name.
+pub const CLIP_NAME_MAX: usize = 40;
+/// Names to offer first: the usual ones for a character.
+pub const CLIP_NAME_IDEAS: [&str; 6] = ["idle", "run", "jump", "attack", "hurt", "fall"];
+
+/// A clip's name as it will be kept (spaces at the ends cut), or why it cannot be used. `others` are the other clips' names.
+pub fn check_clip_name(name: &str, others: &[&str]) -> std::result::Result<String, &'static str> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Give the clip a name, like run or jump.");
+    }
+    if n.chars().count() > CLIP_NAME_MAX {
+        return Err("A clip's name has up to 40 letters.");
+    }
+    if n.chars().any(|c| c == '"' || c.is_control()) {
+        return Err("A clip's name has no quotes or tabs.");
+    }
+    if others.iter().any(|o| o.trim().eq_ignore_ascii_case(n)) {
+        return Err("Another clip already has that name.");
+    }
+    Ok(n.to_string())
+}
+
+/// The first of the usual names that no clip has yet, else "clip 2", "clip 3" ...
+pub fn suggest_clip_name(existing: &[&str]) -> String {
+    let taken = |n: &str| existing.iter().any(|o| o.eq_ignore_ascii_case(n));
+    if let Some(n) = CLIP_NAME_IDEAS.iter().find(|n| !taken(n)) {
+        return n.to_string();
+    }
+    (2..).map(|i| format!("clip {}", i)).find(|n| !taken(n)).unwrap_or_default()
+}
+
+/// A clip kept on its sheet (`cols` x `rows` frames): its row and first frame inside it, a speed 0 to 120.
+pub fn clip_fitted(c: &Clip, cols: i32, rows: i32) -> Clip {
+    let first = c.first.clamp(0, (cols - 1).max(0));
+    Clip { name: c.name.clone(), row: c.row.clamp(0, (rows - 1).max(0)), first, count: c.count.clamp(0, cols - first), fps: c.fps.clamp(0.0, 120.0), looped: c.looped }
+}
+
+/// How many frames a clip plays on a sheet `cols` across.
+pub fn clip_frames(c: &Clip, cols: i32) -> i32 {
+    let room = (cols - c.first.clamp(0, (cols - 1).max(0))).max(1);
+    if c.count > 0 {
+        c.count.min(room)
+    } else {
+        room
+    }
+}
+
+/// A clip in plain words: "Row 1, frames 3 to 6, 8 a second".
+pub fn clip_summary(c: &Clip, cols: i32) -> String {
+    let n = clip_frames(c, cols);
+    let frames = if n == 1 { format!("frame {}", c.first + 1) } else { format!("frames {} to {}", c.first + 1, c.first + n) };
+    format!("Row {}, {}, {} a second", c.row + 1, frames, fields::fmt_num(c.fps as f64))
+}
+
+// ---- the tile maps' drawing order ----------------------------------------------------------------------------------------------
+
+/// A tile map's place after a move one step `dir` (-1 back, 1 front) in a list of `len` kept back to front: None at the end.
+pub fn map_move_target(len: usize, index: usize, dir: i32) -> Option<usize> {
+    let t = index as i64 + dir.signum() as i64;
+    (dir != 0 && index < len && t >= 0 && (t as usize) < len).then_some(t as usize)
+}
+
+/// The list after the move (what the engine's draw order becomes); false when it is already at that end.
+pub fn move_map<T>(list: &mut [T], index: usize, dir: i32) -> bool {
+    match map_move_target(list.len(), index, dir) {
+        Some(t) => {
+            list.swap(index, t);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The snap steps a 2D scene offers: a whole tile, half of one, one pixel of a 16-pixel tile.
@@ -283,6 +410,8 @@ pub enum Panel2D {
     TileSet { path: String, cols: i32, rows: i32 },
     /// The selected sprite's animation: frames across and down, how many, speed, loop.
     Animate { cols: i32, rows: i32, count: i32, fps: f32, looped: bool },
+    /// One named clip of the selected sprite's animation (`index` None: a new one).
+    Clip { index: Option<usize>, clip: Clip },
 }
 
 /// Painting a tile map.
@@ -295,6 +424,9 @@ pub struct Paint {
     pub grid: Grid,
     pub brush: Brush,
     pub tile: i32,
+    /// How the tile being painted is turned (tilemap::FLIP_H | FLIP_V | TRANSPOSE bits), and what the Turn tool does when tapped.
+    pub turn: i32,
+    pub action: Turn,
     /// The finger's stroke, and the cell under it (the brush's square shows there).
     pub stroke: Option<Stroke>,
     pub cursor: Option<(i32, i32)>,
@@ -568,6 +700,103 @@ impl EditorView {
         }
     }
 
+    /// The selected sprite's animation clips.
+    pub fn clips_now(&mut self) -> Clips {
+        self.eng().and_then(|e| e.sprite_clips(None).ok()).map(|t| Clips::parse(&t)).unwrap_or_default()
+    }
+    /// Keep these clips on the selected sprite (one undo step); the reason is said when the engine refuses.
+    pub fn set_clips(&mut self, clips: &Clips) -> bool {
+        let r = self.eng().map_or(Ok(()), |e| e.sprite_set_clips(None, &clips.to_text()));
+        self.after2d(r, "")
+    }
+    /// The selected sprite sheet's size in frames: (across, down).
+    pub fn sheet_frames(&self) -> (i32, i32) {
+        let Some(o) = self.inspected.as_ref() else { return (1, 1) };
+        (
+            prop_num(o, "SpriteAnimator", "atlasColumns").unwrap_or(1.0).max(1.0) as i32,
+            prop_num(o, "SpriteAnimator", "atlasRows").unwrap_or(1.0).max(1.0) as i32,
+        )
+    }
+    /// Open one clip for editing (None: a new one, named from the usual names).
+    pub fn open_clip(&mut self, index: Option<usize>) {
+        let clips = self.clips_now();
+        let clip = index.and_then(|i| clips.list.get(i).cloned()).unwrap_or_else(|| Clip {
+            name: suggest_clip_name(&clips.names()),
+            row: 0,
+            first: 0,
+            count: 0,
+            fps: 8.0,
+            looped: true,
+        });
+        self.fields.insert("clipname".into(), crate::ui::TextBox::with(64, &clip.name));
+        self.twod.panel = Some(Panel2D::Clip { index, clip });
+        self.twod.preview_t0 = Some(self.last_now);
+    }
+    /// Save the clip being edited (a new one is added); false (the reason said) when its name cannot be used.
+    pub fn save_clip(&mut self, index: Option<usize>, clip: &Clip) -> bool {
+        let mut clips = self.clips_now();
+        let others: Vec<&str> = clips.list.iter().enumerate().filter(|(i, _)| Some(*i) != index).map(|(_, c)| c.name.as_str()).collect();
+        let name = match check_clip_name(&clip.name, &others) {
+            Ok(n) => n,
+            Err(why) => {
+                self.message = why.into();
+                return false;
+            }
+        };
+        let (cols, rows) = self.sheet_frames();
+        let mut kept = clip_fitted(clip, cols, rows);
+        kept.name = name;
+        match index.filter(|i| *i < clips.list.len()) {
+            Some(i) => {
+                if clips.start == clips.list[i].name {
+                    clips.start = kept.name.clone();
+                }
+                clips.list[i] = kept;
+            }
+            None => clips.list.push(kept),
+        }
+        self.set_clips(&clips)
+    }
+    /// Take a clip away (the start clip goes with it).
+    pub fn delete_clip(&mut self, index: usize) -> bool {
+        let mut clips = self.clips_now();
+        if index >= clips.list.len() {
+            return false;
+        }
+        let gone = clips.list.remove(index);
+        if clips.start == gone.name {
+            clips.start.clear();
+        }
+        self.set_clips(&clips)
+    }
+    /// Choose the clip that plays when the game starts (None: none).
+    pub fn set_start_clip(&mut self, name: Option<&str>) -> bool {
+        let mut clips = self.clips_now();
+        clips.start = name.unwrap_or("").to_string();
+        self.set_clips(&clips)
+    }
+
+    // ---- tile map order ----
+
+    /// The scene's tile maps, back to front: (object id, name, hidden here).
+    pub fn tile_maps(&mut self) -> Vec<(String, String, bool)> {
+        self.eng().map(|e| e.tilemap_list()).unwrap_or_default()
+    }
+    /// Draw a tile map one place further back (-1) or front (1).
+    pub fn move_tile_map(&mut self, id: &str, dir: i32) -> bool {
+        let r = self.eng().map_or(Ok(()), |e| e.tilemap_order(Some(id), dir));
+        self.after2d(r, if dir > 0 { "Moved the tile map forward." } else { "Moved the tile map back." })
+    }
+    /// Hide or show one tile map while editing (the game always shows it).
+    pub fn hide_tile_map(&mut self, id: &str, hidden: bool) {
+        if let Some(e) = self.engine.as_mut() {
+            e.tilemap_hidden(Some(id), Some(hidden));
+        }
+        if let Err(e) = self.reload() {
+            self.message = e.message;
+        }
+    }
+
     // ---- tile maps ----
 
     /// A new tile map (24 x 12 tiles) cut from `tileset` into `cols` x `rows`; painting starts on it.
@@ -595,6 +824,8 @@ impl EditorView {
             grid: Grid::new(info.width, info.height, tiles),
             brush: Brush::Paint,
             tile: 1,
+            turn: 0,
+            action: Turn::Right,
             stroke: None,
             cursor: None,
         });
@@ -610,16 +841,21 @@ impl EditorView {
     /// The finger went down on picture point (x, y): the stroke starts there.
     pub fn paint_down(&mut self, x: f32, y: f32) {
         let Some(mut p) = self.twod.paint.take() else { return };
-        let Some(e) = self.engine.as_mut() else { return };
+        let Some(e) = self.engine.as_mut() else {
+            self.twod.paint = Some(p);
+            return;
+        };
         let cell = e.tilemap_cell_at(Some(&p.object), x, y);
         if let Some(c) = cell {
             if e.tilemap_paint_begin(Some(&p.object)).is_ok() {
-                let mut s = Stroke::new(p.brush, p.tile);
+                let mut s = Stroke::new(p.brush, tilemap::with_turn(p.tile, p.turn));
+                s.turn = p.action;
                 let changes = s.down(&p.grid, c);
-                if !changes.is_empty() && e.tilemap_paint(&changes).is_ok() {
-                    tilemap::apply(&mut p.grid, &changes);
-                }
+                let said = push_changes(e, &mut p, &mut s, changes);
                 p.stroke = Some(s);
+                if let Some(m) = said {
+                    self.message = m;
+                }
             }
         }
         p.cursor = cell;
@@ -631,47 +867,60 @@ impl EditorView {
         let Some(mut p) = self.twod.paint.take() else { return };
         if let Some(e) = self.engine.as_mut() {
             let cell = e.tilemap_cell_at(Some(&p.object), x, y);
-            if let (Some(c), Some(s)) = (cell, p.stroke.as_mut()) {
+            if let (Some(c), Some(mut s)) = (cell, p.stroke.take()) {
                 let changes = s.moved(&p.grid, c);
-                if !changes.is_empty() && e.tilemap_paint(&changes).is_ok() {
-                    tilemap::apply(&mut p.grid, &changes);
+                let said = push_changes(e, &mut p, &mut s, changes);
+                p.stroke = Some(s);
+                if let Some(m) = said {
+                    self.message = m;
                 }
             }
-            p.cursor = cell;
+            // after a grow the cell under the finger has new numbers
+            p.cursor = e.tilemap_cell_at(Some(&p.object), x, y);
         }
         self.twod.paint = Some(p);
         self.stale();
     }
-    /// The finger lifted: the stroke is one undo step (a Box paints now; Pick takes the tile).
+    /// The finger lifted: the stroke is one undo step (a Box paints now; Pick takes the tile and its turn).
     pub fn paint_up(&mut self) {
         let Some(mut p) = self.twod.paint.take() else { return };
         if let (Some(mut s), Some(e)) = (p.stroke.take(), self.engine.as_mut()) {
             let changes = s.up(&p.grid);
-            if !changes.is_empty() && e.tilemap_paint(&changes).is_ok() {
-                tilemap::apply(&mut p.grid, &changes);
-            }
+            let said = push_changes(e, &mut p, &mut s, changes);
             let _ = e.tilemap_paint_end(true);
-            if let Some(t) = s.picked.filter(|t| *t > 0) {
-                p.tile = t;
+            if let Some(m) = said {
+                self.message = m;
+            }
+            if let Some(v) = s.picked.filter(|v| tilemap::tile_id(*v) > 0) {
+                p.tile = tilemap::tile_id(v);
+                p.turn = tilemap::tile_turn(v);
                 p.brush = Brush::Paint;
             }
         }
         self.twod.paint = Some(p);
         let _ = self.reload();
     }
-    /// A second finger came down: the stroke is taken back.
+    /// A second finger came down: the stroke is taken back (the map's size too).
     pub fn paint_cancel(&mut self) {
         let Some(mut p) = self.twod.paint.take() else { return };
         if p.stroke.take().is_some() {
             if let Some(e) = self.engine.as_mut() {
                 let _ = e.tilemap_paint_end(false);
-                if let Ok(t) = e.tilemap_tiles(Some(&p.object)) {
-                    p.grid.tiles = t;
+                if let (Ok(info), Ok(t)) = (e.tilemap_info(Some(&p.object)), e.tilemap_tiles(Some(&p.object))) {
+                    p.info = info;
+                    p.grid = Grid::new(info.width, info.height, t);
                 }
             }
         }
         self.twod.paint = Some(p);
         self.stale();
+    }
+    /// Turn the tile being painted (and choose what the Turn tool does).
+    pub fn paint_turn(&mut self, how: Turn) {
+        if let Some(p) = self.twod.paint.as_mut() {
+            p.action = how;
+            p.turn = how.apply(p.turn);
+        }
     }
     /// The brush's square (or the Box) on the picture: its quad's corners.
     pub fn paint_cursor_quad(&mut self) -> Option<[f32; 8]> {
@@ -731,6 +980,41 @@ impl EditorView {
             self.stale();
         }
     }
+}
+
+/// Paint the changes into the stroke now, growing the tile map first when they reach past its edge (inside the stroke, so one
+/// Undo takes back both). What the grid, the cells the stroke remembers and the changes hold moves with the map. Returns
+/// a sentence when the map could not grow (it has 1024 tiles each way at most); the cells outside are then left out.
+fn push_changes(e: &mut crate::Engine, p: &mut Paint, s: &mut Stroke, mut changes: Vec<(i32, i32, i32)>) -> Option<String> {
+    let mut said = None;
+    if !changes.is_empty() {
+        let cells: Vec<(i32, i32)> = changes.iter().map(|c| (c.0, c.1)).collect();
+        match tilemap::grow_for(p.grid.width, p.grid.height, &cells) {
+            Some(g) if !g.none() => {
+                if e.tilemap_grow(Some(&p.object), g.left, g.down, g.right, g.up).is_ok() {
+                    p.grid = p.grid.grown(g);
+                    p.info.width = p.grid.width;
+                    p.info.height = p.grid.height;
+                    s.shifted(g);
+                    for c in changes.iter_mut() {
+                        c.0 += g.left;
+                        c.1 += g.down;
+                    }
+                } else {
+                    changes.retain(|c| p.grid.inside(c.0, c.1));
+                }
+            }
+            Some(_) => {}
+            None => {
+                changes.retain(|c| p.grid.inside(c.0, c.1));
+                said = Some("A tile map has up to 1024 tiles across and down.".to_string());
+            }
+        }
+    }
+    if !changes.is_empty() && e.tilemap_paint(&changes).is_ok() {
+        tilemap::apply(&mut p.grid, &changes);
+    }
+    said
 }
 
 /// A picture file's size from its header (any format the engine reads: its own decoder's header read).
@@ -805,5 +1089,78 @@ mod tests {
         assert_eq!(free_name(&pics, ""), pics.join("Picture.png"));
         assert!(is_picture(Path::new("x.WebP")) && !is_picture(Path::new("x.txt")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_names_are_checked_in_plain_words() {
+        assert_eq!(check_clip_name("  run ", &[]), Ok("run".to_string()));
+        assert!(check_clip_name("", &[]).is_err());
+        assert!(check_clip_name("   ", &[]).is_err());
+        assert!(check_clip_name(&"x".repeat(41), &[]).is_err());
+        assert!(check_clip_name(&"x".repeat(40), &[]).is_ok());
+        assert!(check_clip_name("say \"hi\"", &[]).is_err());
+        assert!(check_clip_name("a\tb", &[]).is_err());
+        // the same name in any case is the same name
+        assert_eq!(check_clip_name("Run", &["idle", "run"]), Err("Another clip already has that name."));
+        assert!(check_clip_name("jump", &["idle", "run"]).is_ok());
+        // the usual names first, then numbered ones
+        assert_eq!(suggest_clip_name(&[]), "idle");
+        assert_eq!(suggest_clip_name(&["idle"]), "run");
+        assert_eq!(suggest_clip_name(&["Idle", "run", "jump"]), "attack");
+        assert_eq!(suggest_clip_name(&CLIP_NAME_IDEAS), "clip 2");
+        let mut many: Vec<&str> = CLIP_NAME_IDEAS.to_vec();
+        many.push("clip 2");
+        assert_eq!(suggest_clip_name(&many), "clip 3");
+    }
+
+    #[test]
+    fn clips_go_to_the_engine_as_text_and_back() {
+        let c = Clips {
+            start: "idle".into(),
+            list: vec![
+                Clip { name: "idle".into(), row: 0, first: 0, count: 2, fps: 4.0, looped: true },
+                Clip { name: "run fast".into(), row: 1, first: 2, count: 0, fps: 12.5, looped: false },
+            ],
+        };
+        let t = c.to_text();
+        assert_eq!(t, "idle\nidle\t0\t0\t2\t4\t1\nrun fast\t1\t2\t0\t12.5\t0\n");
+        assert_eq!(Clips::parse(&t), c);
+        assert_eq!(Clips::parse("\n"), Clips::default());
+        assert_eq!(Clips::parse(""), Clips::default());
+        assert_eq!(Clips::parse("run\nbad line\n").list.len(), 0); // a line that is not six things is left out
+        assert_eq!(c.names(), vec!["idle", "run fast"]);
+    }
+
+    #[test]
+    fn a_clip_stays_on_its_sheet() {
+        let c = Clip { name: "run".into(), row: 5, first: 9, count: 20, fps: 500.0, looped: true };
+        let f = clip_fitted(&c, 4, 2);
+        assert_eq!((f.row, f.first, f.count, f.fps), (1, 3, 1, 120.0));
+        let g = clip_fitted(&Clip { row: -1, first: -2, count: -3, fps: -1.0, ..c.clone() }, 4, 2);
+        assert_eq!((g.row, g.first, g.count, g.fps), (0, 0, 0, 0.0));
+        // how many frames play: all of the row's rest when the count is 0, never more than the row has
+        assert_eq!(clip_frames(&Clip { first: 1, count: 0, ..c.clone() }, 4), 3);
+        assert_eq!(clip_frames(&Clip { first: 1, count: 2, ..c.clone() }, 4), 2);
+        assert_eq!(clip_frames(&Clip { first: 3, count: 9, ..c.clone() }, 4), 1);
+        assert_eq!(clip_summary(&Clip { name: "idle".into(), row: 0, first: 0, count: 4, fps: 8.0, looped: true }, 4), "Row 1, frames 1 to 4, 8 a second");
+        assert_eq!(clip_summary(&Clip { name: "hit".into(), row: 1, first: 2, count: 1, fps: 6.0, looped: false }, 4), "Row 2, frame 3, 6 a second");
+    }
+
+    #[test]
+    fn tile_maps_move_one_place_at_a_time() {
+        assert_eq!(map_move_target(3, 1, 1), Some(2));
+        assert_eq!(map_move_target(3, 1, -1), Some(0));
+        assert_eq!(map_move_target(3, 2, 1), None); // already at the front
+        assert_eq!(map_move_target(3, 0, -1), None); // already at the back
+        assert_eq!(map_move_target(3, 7, 1), None);
+        assert_eq!(map_move_target(3, 1, 0), None);
+        let mut l = vec!["ground", "trees", "sky"];
+        assert!(move_map(&mut l, 0, 1));
+        assert_eq!(l, vec!["trees", "ground", "sky"]);
+        assert!(move_map(&mut l, 2, -1));
+        assert_eq!(l, vec!["trees", "sky", "ground"]);
+        assert!(!move_map(&mut l, 2, 1));
+        assert!(!move_map(&mut l[..1], 0, -1));
+        assert_eq!(l, vec!["trees", "sky", "ground"]);
     }
 }

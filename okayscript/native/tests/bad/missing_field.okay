@@ -1,0 +1,7 @@
+module missingfield
+
+struct Vec2 { i32 x; i32 y }
+
+void main() {
+    var v = Vec2 { x = 1 }
+}

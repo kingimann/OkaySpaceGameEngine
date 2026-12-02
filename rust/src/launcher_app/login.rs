@@ -108,7 +108,7 @@ impl App {
                 x + k.col - w + 8.0,
                 y + 4.0,
                 "Forgot password?",
-                if hit.held { k.l.accent_pressed } else { k.l.accent },
+                if hit.held { k.l.accent_text_held } else { k.l.accent_text },
                 text::BODY,
             );
             f.reserve(k.col, 36.0);
@@ -174,7 +174,7 @@ impl App {
         let start = x + (k.col - qw - 6.0 - aw) * 0.5;
         f.draw_text(start, y + 12.0, q, k.l.dim, text::BODY);
         let hit = k.hit(f, "##othermode", start + qw, y, aw + 12.0, BUTTON_H - 4.0);
-        k.strong(f, start + qw + 6.0, y + 12.0, act, if hit.held { k.l.accent_pressed } else { k.l.accent }, text::BODY);
+        k.strong(f, start + qw + 6.0, y + 12.0, act, if hit.held { k.l.accent_text_held } else { k.l.accent_text }, text::BODY);
         f.reserve(k.col, BUTTON_H);
         if hit.pressed {
             self.signin.set_mode(mode);
@@ -183,7 +183,7 @@ impl App {
             let (x, y) = f.cursor();
             let w = k.width(f, "Send a new code", text::BODY) + 16.0;
             let hit = k.hit(f, "##resend", x + (k.col - w) * 0.5, y - 4.0, w, 44.0);
-            f.draw_text(x + (k.col - w) * 0.5 + 8.0, y + 6.0, "Send a new code", k.l.accent, text::BODY);
+            f.draw_text(x + (k.col - w) * 0.5 + 8.0, y + 6.0, "Send a new code", k.l.accent_text, text::BODY);
             f.reserve(k.col, 40.0);
             if hit.pressed {
                 self.signin.set_mode(AuthMode::Forgot);

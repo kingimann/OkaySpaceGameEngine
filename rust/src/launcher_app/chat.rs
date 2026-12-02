@@ -7,6 +7,8 @@
 //! screen. (Blocked people are in Settings > Privacy and safety, settings.rs.) Every action is one call of [`super::forms::Chats`] (the launcher's Messages code in
 //! the engine). Our own layout, written from what phone messaging apps visibly do; no code from anywhere else.
 
+use super::chatkinds::{self, parse_sticker, parse_voice};
+use super::chatlive::{history_rows, pin_bar, worth_searching, FLASH_SECS, JUMP_PAGES};
 use super::chattext::{self, Piece, Style};
 use super::chrome::Sheet;
 use super::community::{ago_of, name_shown, time_breaks, COMPOSER_H};
@@ -19,9 +21,6 @@ use crate::{ChatMark, ChatMessage, Frame, Friend, Icon, MessageKind, Picture, Re
 
 /// The room the quote of the message being answered (or changed) takes over the box.
 pub const QUOTE_H: f32 = 46.0;
-/// How long a bubble is held before its menu opens (seconds), and how far the finger may move meanwhile (points).
-pub const HOLD_SECS: f64 = 0.45;
-const HOLD_SLOP: f32 = 10.0;
 
 /// What the screenshots set up once a conversation is read (`--chat NAME`): its menu, a reply, its options, its search, a
 /// photo full screen; "group..." opens the group first.
@@ -40,6 +39,10 @@ pub fn chat_demo_names() -> &'static [&'static str] {
         "info",
         "groupinfo",
         "pinned",
+        "stickers",
+        "later",
+        "mention",
+        "waiting",
     ]
 }
 
@@ -61,17 +64,18 @@ fn quote_line(m: &ChatMessage) -> String {
     match m.kind {
         MessageKind::Image => "Photo".into(),
         MessageKind::File => format!("File: {}", m.file_name),
-        _ => m.body.replace('\n', " "),
+        _ => chatkinds::list_line(&m.body.replace('\n', " ")),
     }
 }
 
 impl App {
     /// The height of the box under a conversation: taller while the quote of the message it answers (or changes) sits over it.
     pub(super) fn composer_height(&self) -> f32 {
+        let strips = self.strips_height();
         if self.chats.reply.is_some() || self.chats.editing.is_some() {
-            COMPOSER_H + QUOTE_H
+            COMPOSER_H + QUOTE_H + strips
         } else {
-            COMPOSER_H
+            COMPOSER_H + strips
         }
     }
 
@@ -83,8 +87,18 @@ impl App {
             k.skeleton_rows(f, 5);
             return;
         }
-        let m = self.chats.message.clone();
-        self.note_if(f, &m);
+        let read_error = self.chats.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##chatsfail", "Couldn't load your messages", &read_error, !self.chats.list.is_empty()) {
+                self.chats.fresh = false;
+            }
+            if self.chats.list.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.chats.message.clone();
+            self.note_if(f, &m);
+        }
         if self.chats.list.is_empty() {
             match k.empty(
                 f,
@@ -137,8 +151,12 @@ impl App {
             }
             f.reserve(k.col, 32.0 + space::M);
         }
+        if let Some(a) = self.account.as_mut() {
+            self.chats.search_all(a, self.now);
+            self.chats.poll_status(a, self.now);
+        }
         let list = self.chats.shown_list();
-        if list.is_empty() {
+        if list.is_empty() && self.chats.live.groups.is_empty() {
             let words = if !self.chats.search.text().trim().is_empty() {
                 "No conversation matches that."
             } else if self.chats.filter == ChatFilter::Archived {
@@ -152,10 +170,10 @@ impl App {
         let rows: Vec<Row> = list
             .iter()
             .map(|c| {
+                let (typing, receipt) = self.chats.status_of(&c.key);
                 let line = match self.chats.draft_of(&c.key) {
-                    Some(d) => format!("Draft: {}", d.replace('\n', " ")),
-                    None if c.line.is_empty() => "No messages yet".to_string(),
-                    None => c.line.clone(),
+                    Some(d) if !typing => format!("Draft: {}", d.replace('\n', " ")),
+                    _ => chatkinds::row_line(c, typing),
                 };
                 let mut r = Row::new(c.title.clone()).sub(if c.pinned { format!("Pinned \u{b7} {}", line) } else { line });
                 r = if c.group { r.icon(Icon::Friends, k.l.accent) } else { r.avatar(c.title.clone(), Some(c.online)) };
@@ -164,7 +182,10 @@ impl App {
                     r = r.badge(n, if c.muted { k.l.faint } else { k.l.danger });
                     r.dot = !c.muted;
                 } else {
-                    let when = ago_of(c.when);
+                    let mut when = ago_of(c.when);
+                    if !c.group && receipt != Receipt::None && c.line.starts_with("You: ") {
+                        when = format!("{} \u{b7} {}", receipt_words(receipt), when);
+                    }
                     r = r.value(if c.muted { format!("Muted \u{b7} {}", when) } else { when });
                     r.dot = c.marked_unread;
                 }
@@ -172,9 +193,61 @@ impl App {
             })
             .collect();
         if !rows.is_empty() {
-            if let Some(i) = k.group(f, "##chats", &rows) {
+            // a tap opens it; holding a row opens its menu (pin, mute, archive, mark unread: kept on this device)
+            let (px, py, _) = f.pointer();
+            let (sy, now, fresh) = (f.scroll_y(), self.now, !self.prev_down);
+            let hold = &mut self.chats.hold;
+            let (tapped, held) = k.group_hold(f, "##chats", &rows, &mut |i, down| {
+                let id = -(i as i64) - 1;
+                let fired = down && hold.step(id, true, fresh, (px, py, sy), now);
+                (fired, hold.used(id))
+            });
+            if let Some(i) = held {
+                self.haptic(0);
+                self.chats.row_menu = Some(list[i].clone());
+                self.open_sheet(Sheet::ChatRow);
+            } else if let Some(i) = tapped {
                 self.chats.choose(&list[i]);
                 self.open(Page::Chat);
+            }
+        }
+        // Archived: a row at the bottom opens the conversations put away (the chips have it too)
+        let (archived, news) = chatkinds::archived_counts(&self.chats.list);
+        if archived > 0 && self.chats.filter != ChatFilter::Archived && self.chats.search.text().trim().is_empty() {
+            let mut r = Row::new("Archived").icon(Icon::Folder, GREY).value(archived.to_string()).chevron();
+            if news > 0 {
+                r.dot = true;
+            }
+            if k.group(f, "##archivedrow", &[r]).is_some() {
+                self.chats.filter = ChatFilter::Archived;
+            }
+        }
+        // the words in the box found in the messages of every conversation: one section for each conversation, a tap opens it at
+        // the message
+        let query = self.chats.search.text().trim().to_string();
+        if worth_searching(&query) {
+            let groups = self.chats.live.groups.clone();
+            if groups.is_empty() {
+                let words = if self.chats.live.sent_query == query { "No message has those words." } else { "Searching messages..." };
+                k.para(f, words, text::CAPTION, k.l.dim, 0.0);
+                f.reserve(k.col, space::S);
+            }
+            let mut open_hit = None;
+            for (gi, g) in groups.iter().enumerate() {
+                k.section(f, &format!("In {}", g.chat), None);
+                let rows: Vec<Row> = g
+                    .hits
+                    .iter()
+                    .map(|h| Row::new(format!("{}: {}", h.sender, chatkinds::list_line(&h.body).replace('\n', " "))).sub(ago_of(h.when)).chevron())
+                    .collect();
+                if let Some(i) = k.group(f, &format!("##hits{}", gi), &rows) {
+                    open_hit = Some((g.key.clone(), g.hits[i].id));
+                }
+            }
+            if let Some((key, id)) = open_hit {
+                if self.chats.open_hit(&key, id) {
+                    self.open(Page::Chat);
+                }
             }
         }
         f.reserve(k.col, space::S);
@@ -220,13 +293,34 @@ impl App {
                 self.chats.tick(a, self.now);
             }
         }
+        // the keyboard came up (or grew, e.g. a word bar) over the conversation: keep the newest message in view above it,
+        // as phone messaging apps do; going down leaves the place alone
+        if keyboard_rose(self.chats.keyboard_seen, self.keyboard) {
+            self.chats.to_end = 3;
+        }
+        self.chats.keyboard_seen = self.keyboard;
+        if self.chats.live.jump.is_some() {
+            self.chats.to_end = 0; // going to a message, not to the end
+        }
         if self.chats.to_end > 0 {
             f.set_scroll_y(1.0e7);
             self.chats.to_end -= 1;
         }
         let (_, start) = f.cursor();
-        let m = self.chats.message.clone();
-        self.note_if(f, &m);
+        self.chats.live.places.clear();
+        if !self.chats.open_error.is_empty() {
+            // the conversation could not be read: not "no messages"; the messages read before stay under a small note
+            let why = self.chats.open_error.clone();
+            if k.read_failed(f, "##openfail", "Couldn't load this conversation", &why, !self.chats.messages.is_empty()) {
+                self.chats.open_fresh = false;
+            }
+            if self.chats.messages.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.chats.message.clone();
+            self.note_if(f, &m);
+        }
         if self.chats.finding {
             let (x0, y0) = f.cursor();
             f.next_width(k.col - 52.0);
@@ -255,27 +349,25 @@ impl App {
                 }
             }
         }
-        // the newest pinned message, over the conversation (a tap opens its menu)
-        if let Some(p) = self.chats.messages.iter().rev().find(|m| m.pinned).cloned() {
-            let (x, y) = f.cursor();
-            let h = 46.0;
-            let hit = k.hit(f, "##pinnedbar", x, y, k.col, h);
-            f.fill_rect(x, y, k.col, h, if hit.held { k.l.fill_pressed } else { k.l.fill }, radius::MEDIUM);
-            f.fill_rect(x + 10.0, y + 9.0, 3.0, h - 18.0, k.l.accent, 1.5);
-            let n = self.chats.messages.iter().filter(|m| m.pinned).count();
-            let title = if n > 1 { format!("Pinned message ({} pinned)", n) } else { "Pinned message".to_string() };
-            k.strong(f, x + 22.0, y + 6.0, &title, k.l.accent, text::CAPTION);
-            let what = match p.kind {
-                MessageKind::Image => "Photo".to_string(),
-                MessageKind::File => format!("File: {}", p.file_name),
-                _ => p.body.replace('\n', " "),
-            };
-            let line = style::fit(&format!("{}: {}", p.sender, what), k.col - 34.0, |t| f.measure(t, text::CAPTION).0);
-            f.draw_text(x + 22.0, y + 24.0, &line, k.l.dim, text::CAPTION);
-            f.reserve(k.col, h + space::S);
-            if hit.pressed {
-                self.chats.pressed = Some(p);
-                self.open_sheet(Sheet::Message);
+        // the pinned message, over the conversation: a tap goes to it in the conversation (and on to the next pinned one the
+        // next time); its menu has Unpin
+        if let Some(bar) = pin_bar(&self.chats.messages, self.chats.live.pin_cursor) {
+            let p = self.chats.messages.iter().find(|m| m.id == bar.id).cloned();
+            if let Some(p) = p {
+                let (x, y) = f.cursor();
+                let h = 46.0;
+                let hit = k.hit(f, "##pinnedbar", x, y, k.col, h);
+                f.fill_rect(x, y, k.col, h, if hit.held { k.l.fill_pressed } else { k.l.fill }, radius::MEDIUM);
+                f.fill_rect(x + 10.0, y + 9.0, 3.0, h - 18.0, k.l.accent, 1.5);
+                k.strong(f, x + 22.0, y + 6.0, &bar.title(), k.l.accent_text, text::CAPTION);
+                let line = style::fit(&format!("{}: {}", p.sender, quote_line(&p)), k.col - 34.0, |t| f.measure(t, text::CAPTION).0);
+                f.draw_text(x + 22.0, y + 24.0, &line, k.l.dim, text::CAPTION);
+                f.reserve(k.col, h + space::S);
+                if hit.pressed {
+                    self.chats.live.jump = Some(bar.id);
+                    self.chats.live.jump_pages = 0;
+                    self.chats.live.pin_cursor = bar.next_cursor();
+                }
             }
         }
         let msgs = self.chats.shown_messages();
@@ -295,7 +387,10 @@ impl App {
         let last_mine = if group { None } else { msgs.iter().rposition(|m| m.mine) };
         let mut menu = None;
         let mut view = None;
+        let mut details: Option<ChatMessage> = None;
         let mut toggle: Option<(i64, String)> = None;
+        let mut swipe_reply: Option<ChatMessage> = None;
+        let mut voice_tap: Option<String> = None;
         for (i, m) in msgs.iter().enumerate() {
             let (x, y) = f.cursor();
             let mut top = y;
@@ -310,7 +405,21 @@ impl App {
                 f.draw_text(x + 12.0, top, &m.sender, k.l.dim, text::CAPTION);
                 top += 18.0;
             }
-            let (bx, bw, bh) = self.draw_message(f, x, top, m);
+            let aside = self.chats.swipe.shift(m.id);
+            let (bx, bw, bh) = self.draw_message(f, x + aside, top, m);
+            if aside > 0.0 {
+                // the arrow shows from the left edge as the bubble moves over, firmer as it nears the line
+                let r = self.chats.swipe.reach(m.id);
+                f.fill_circle(x + 18.0, top + bh * 0.5, 14.0, k.l.fill.mix(k.l.accent, r * 0.35));
+                f.icon(Icon::Undo, x + 18.0, top + bh * 0.5, 16.0, if r >= 1.0 { k.l.accent } else { k.l.dim });
+            }
+            self.chats.live.places.push((m.id, y - start));
+            if let Some((fid, t0)) = self.chats.live.flash {
+                if fid == m.id && self.now - t0 < FLASH_SECS {
+                    let a = (1.0 - ((self.now - t0) / FLASH_SECS) as f32).clamp(0.0, 1.0);
+                    f.stroke_rect(bx - 3.0, top - 3.0, bw + 6.0, bh + 6.0, k.l.accent.alpha(0.35 + 0.65 * a), radius::LARGE, 2.0);
+                }
+            }
             // a tap opens the message's menu (a photo opens full screen); holding it opens the menu too, with a buzz
             let hit = k.hit(f, &format!("##msg{}", m.id), bx, top, bw, bh);
             if self.chats.selecting {
@@ -330,9 +439,13 @@ impl App {
                 }
             } else if self.held(f, m.id, hit.held) {
                 menu = Some(m.clone());
-            } else if hit.pressed && !self.chats.hold.is_some_and(|h| h.0 == m.id && h.4) {
+            } else if self.swiped(f, m.id, (bx, top, bw, bh), hit.held) {
+                swipe_reply = Some(m.clone());
+            } else if hit.pressed && !self.chats.hold.used(m.id) && !self.chats.swipe.used(m.id) {
                 if m.kind == MessageKind::Image && !m.media_path.is_empty() {
                     view = Some(m.media_path.clone());
+                } else if let Some(v) = parse_voice(&m.body) {
+                    voice_tap = Some(v.url); // a voice message: a tap plays or pauses it (holding opens its menu)
                 } else {
                     menu = Some(m.clone());
                 }
@@ -357,7 +470,7 @@ impl App {
                     f.stroke_rect(cx, cy, w, 26.0, if mine { k.l.accent } else { k.l.line }, radius::PILL, 1.0);
                     f.emoji(&key, cx + 16.0, cy + 13.0, 17.0);
                     if n > 1 {
-                        f.draw_text(cx + 28.0, cy + 6.0, &n.to_string(), if mine { k.l.accent } else { k.l.dim }, text::CAPTION);
+                        f.draw_text(cx + 28.0, cy + 6.0, &n.to_string(), if mine { k.l.accent_text } else { k.l.dim }, text::CAPTION);
                     }
                     if chip.pressed {
                         toggle = Some((m.id, key.clone()));
@@ -365,6 +478,19 @@ impl App {
                     cx += w + 4.0;
                 }
                 bottom = cy + 26.0;
+            }
+            // "edited" under a changed message; a tap shows the earlier versions
+            if m.edited && m.kind == MessageKind::Text && !m.party_invite {
+                let label = "edited";
+                let tw = k.width(f, label, text::CAPTION);
+                let ex = if m.mine { bx + bw - tw - 4.0 } else { bx + 4.0 };
+                let ey = bottom + 1.0;
+                let ehit = k.hit(f, &format!("##edited{}", m.id), ex - 8.0, ey - 4.0, tw + 16.0, 24.0);
+                f.draw_text(ex, ey, label, if ehit.held { k.l.accent } else { k.l.faint }, text::CAPTION);
+                if ehit.pressed && !self.chats.selecting {
+                    details = Some(m.clone());
+                }
+                bottom += 16.0;
             }
             if Some(i) == last_mine && m.receipt != Receipt::None {
                 let words = receipt_words(m.receipt);
@@ -415,10 +541,62 @@ impl App {
         if let Some(p) = view {
             self.chats.viewer = Some(p);
         }
-        if let Some(m) = menu {
+        if let Some(url) = voice_tap {
+            if let Some(a) = self.account.as_mut() {
+                self.chats.voice_tap(a, &url);
+            }
+        }
+        if let Some(m) = swipe_reply {
+            self.chats.start_reply(&m);
+            self.haptic(0);
+        }
+        if let Some(m) = details {
+            self.open_details(&m);
+        } else if let Some(m) = menu {
             self.chats.pressed = Some(m);
             self.open_sheet(Sheet::Message);
         }
+        self.apply_jump(f);
+    }
+
+    /// Go to the message `live.jump` names, once it is drawn: scroll it near the top and light it for a moment. A message
+    /// older than the ones read asks for the page before (a few times), then gives up in words.
+    fn apply_jump(&mut self, f: &mut Frame) {
+        let Some(id) = self.chats.live.jump else { return };
+        if let Some((_, y)) = self.chats.live.places.iter().find(|p| p.0 == id).copied() {
+            f.set_scroll_y((y - 96.0).max(0.0));
+            self.chats.live.jump = None;
+            self.chats.live.flash = Some((id, self.now));
+            return;
+        }
+        if self.chats.has_older && self.chats.live.jump_pages < JUMP_PAGES && !self.chats.finding {
+            self.chats.live.jump_pages += 1;
+            if let Some(a) = self.account.as_mut() {
+                self.chats.older(a);
+            }
+        } else {
+            self.chats.live.jump = None;
+            self.status = "That message is too far back to find.".into();
+        }
+    }
+
+    /// A message's details (when it was sent and edited, who has read it, its earlier versions).
+    fn open_details(&mut self, m: &ChatMessage) {
+        if self.chats.open.group {
+            if let Some(a) = self.account.as_mut() {
+                self.chats.load_members(a);
+            }
+        }
+        self.chats.live.history.clear();
+        self.chats.live.history_of = m.id;
+        if m.edited {
+            if let Some(a) = self.account.as_mut() {
+                self.chats.sync_main(a);
+                self.chats.live.history = a.edit_history(m.id);
+            }
+        }
+        self.chats.info = Some(m.clone());
+        self.open_sheet(Sheet::MessageInfo);
     }
 
     /// A bubble held down this frame (`down`): true once, when it has been held long enough without moving (its menu opens).
@@ -429,27 +607,23 @@ impl App {
         }
         let (px, py, _) = f.pointer();
         let fresh = !self.prev_down;
-        match self.chats.hold {
-            Some((hid, t0, x0, y0, used)) if hid == id && !fresh => {
-                if used {
-                    return false;
-                }
-                if (px - x0).abs() > HOLD_SLOP || (py - y0).abs() > HOLD_SLOP {
-                    self.chats.hold = Some((hid, t0, x0, y0, true)); // a scroll, not a hold
-                    return false;
-                }
-                if self.now - t0 >= HOLD_SECS {
-                    self.chats.hold = Some((hid, t0, x0, y0, true));
-                    self.haptic(0);
-                    return true;
-                }
-                false
-            }
-            _ => {
-                self.chats.hold = Some((id, self.now, px, py, false));
-                false
-            }
+        if self.chats.hold.step(id, true, fresh, (px, py, f.scroll_y()), self.now) {
+            self.haptic(0);
+            return true;
         }
+        false
+    }
+
+    /// A bubble dragged to the right this frame: true once, when the finger lets go far enough across (the reply starts). `rect`
+    /// is the bubble (x, y, w, h) and `held` whether the bubble is held down. A press that goes down on the bubble is followed
+    /// wherever the finger goes (it soon leaves the bubble sideways), also a scripted finger (--drag).
+    fn swiped(&mut self, f: &Frame, id: i64, rect: (f32, f32, f32, f32), held: bool) -> bool {
+        let (px, py, pointer_down) = self.pointer(f);
+        let fresh = !self.prev_down;
+        let (x, y, w, h) = rect;
+        let on_it = px >= x && px <= x + w && py >= y && py <= y + h;
+        let down = if self.chats.swipe.tracking(id) { pointer_down } else { held || (fresh && pointer_down && on_it) };
+        self.chats.swipe.step(id, down, fresh, (px, py, f.scroll_y()))
     }
 
     /// Draw one message at (x, top): the bubble (or a photo, a file card, a party invite, big emoji). Returns its left edge,
@@ -485,7 +659,7 @@ impl App {
             let who = if m.reply_sender.is_empty() { "An earlier message".to_string() } else { m.reply_sender.clone() };
             let w = bw - 2.0 * pad - 12.0;
             let who = style::fit(&who, w, |s| f.measure(s, text::CAPTION).0);
-            k.strong(f, qx + 10.0, top + 8.0, &who, if m.mine { k.l.on_accent } else { k.l.accent }, text::CAPTION);
+            k.strong(f, qx + 10.0, top + 8.0, &who, if m.mine { k.l.on_accent } else { k.l.accent_text }, text::CAPTION);
             let line = style::fit(&m.reply_body.replace('\n', " "), w, |s| f.measure(s, text::CAPTION).0);
             f.draw_text(qx + 10.0, top + 24.0, &line, tc.alpha(0.75), text::CAPTION);
         };
@@ -533,9 +707,19 @@ impl App {
                 (bx, w, bh)
             }
             _ => {
-                let body = if m.edited { format!("{} (edited)", m.body) } else { m.body.clone() };
+                if let Some(st) = parse_sticker(&m.body) {
+                    // one of our stickers: drawn big, without a bubble
+                    let s = 128.0;
+                    let bx = place(s);
+                    super::chatsticker::draw(f, st, bx, top, s);
+                    return (bx, s, s);
+                }
+                if let Some(v) = parse_voice(&m.body) {
+                    return self.draw_voice(f, x, top, m, &v);
+                }
+                let body = m.body.clone();
                 let pieces = chattext::pieces(&body);
-                let big = if quote || m.edited { 0 } else { chattext::emoji_only(&pieces) };
+                let big = if quote { 0 } else { chattext::emoji_only(&pieces) };
                 if big > 0 {
                     // one to three emoji: big, without a bubble
                     let s = 44.0;
@@ -599,7 +783,10 @@ impl App {
             return;
         }
         self.chats.keep_draft();
-        let mut y = y;
+        if let Some(a) = self.account.as_mut() {
+            self.chats.mention_cache = self.chats.mention_names(a);
+        }
+        let mut y = self.draw_strips(f, x, y, w);
         let quote = match (&self.chats.editing, &self.chats.reply) {
             (Some(m), _) => Some(("Editing your message".to_string(), quote_line(m))),
             (None, Some(m)) => Some((format!("Replying to {}", if m.mine { "yourself" } else { m.sender.as_str() }), quote_line(m))),
@@ -607,7 +794,7 @@ impl App {
         };
         if let Some((title, line)) = quote {
             f.fill_rect(x, y + 9.0, 3.0, 30.0, k.l.accent, 1.5);
-            k.strong(f, x + 12.0, y + 8.0, &title, k.l.accent, text::CAPTION);
+            k.strong(f, x + 12.0, y + 8.0, &title, k.l.accent_text, text::CAPTION);
             let l = style::fit(&line, w - 70.0, |s| f.measure(s, text::CAPTION).0);
             f.draw_text(x + 12.0, y + 25.0, &l, k.l.dim, text::CAPTION);
             if k.icon_button(f, "##quoteclose", x + w - 20.0, y + 24.0, 36.0, Icon::Close, k.l.dim, Some(k.l.fill), true) {
@@ -616,9 +803,20 @@ impl App {
             y += QUOTE_H;
         }
         let editing = self.chats.editing.is_some();
-        let lead = if editing { 0.0 } else { 46.0 };
+        let lead = if editing { 0.0 } else { 92.0 };
         if !editing && k.icon_button(f, "##attach", x + 20.0, y + 8.0 + 23.0, 40.0, Icon::Camera, k.l.accent, None, true) {
             self.open_sheet(Sheet::Attach);
+        }
+        if !editing {
+            // stickers: a small drawn face
+            let hit = k.hit(f, "##stickers", x + 46.0, y + 8.0 + 3.0, 40.0, 40.0);
+            if hit.held {
+                f.fill_circle(x + 66.0, y + 8.0 + 23.0, 20.0, k.l.fill_pressed);
+            }
+            super::chatsticker::draw(f, super::chatkinds::Sticker::Laugh, x + 52.0, y + 8.0 + 9.0, 28.0);
+            if hit.pressed {
+                self.open_sheet(Sheet::Stickers);
+            }
         }
         f.set_cursor(x + lead, y + 8.0);
         f.next_width(w - 56.0 - lead);
@@ -700,6 +898,27 @@ impl App {
             "search" => {
                 self.chats.finding = true;
                 self.chats.find.set("map");
+            }
+            "stickers" => {
+                self.open_sheet(Sheet::Stickers);
+                self.sheet_t0 = -10.0;
+            }
+            "later" => {
+                self.chats.compose.set("Bringing the new desert map tonight");
+                self.open_sheet(Sheet::SendLater);
+                self.sheet_t0 = -10.0;
+            }
+            "mention" => {
+                self.chats.compose.set("Thanks @sa");
+            }
+            "waiting" => {
+                let (dir, user) = (self.launcher.data_dir(), self.account.as_ref().map(|a| a.username()).unwrap_or_default());
+                let chat = self.chats.open.clone();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                self.chats.schedule_message(&dir, &user, &chat, "Bringing the new desert map tonight", now + 3 * 3600);
+                self.chats.schedule_message(&dir, &user, &chat, "Happy birthday!", now + 20 * 3600);
+                self.open_sheet(Sheet::Scheduled);
+                self.sheet_t0 = -10.0;
             }
             "photo" => {
                 self.chats.viewer = self.chats.messages.iter().find(|m| !m.media_path.is_empty()).map(|m| m.media_path.clone());
@@ -803,6 +1022,9 @@ impl App {
         acts.push(("pin", Row::new(if m.pinned { "Unpin" } else { "Pin in this chat" }).icon(Icon::ArrowUp, k.l.accent)));
         acts.push(("star", Row::new(if m.starred { "Remove from saved" } else { "Save" }).icon(Icon::Save, k.l.warning)));
         acts.push(("select", Row::new("Select messages").icon(Icon::Check, k.l.info)));
+        if m.edited && text_msg {
+            acts.push(("history", Row::new("Earlier versions").icon(Icon::Pencil, k.l.info).chevron()));
+        }
         acts.push(("info", Row::new("Details").icon(Icon::Info, k.l.info).chevron()));
         if text_msg {
             acts.push(("copy", Row::new("Copy text").icon(Icon::Text, k.l.info)));
@@ -858,14 +1080,8 @@ impl App {
                     self.chats.selecting = true;
                     self.chats.selected = vec![m.id];
                 }
-                "info" => {
-                    if self.chats.open.group {
-                        if let Some(a) = self.account.as_mut() {
-                            self.chats.load_members(a);
-                        }
-                    }
-                    self.chats.info = Some(m.clone());
-                    self.sheet = Some(Sheet::MessageInfo);
+                "info" | "history" => {
+                    self.open_details(&m);
                     return false;
                 }
                 "copy" => {
@@ -925,6 +1141,7 @@ impl App {
         f.reserve(k.col, space::M);
         let mut acts: Vec<(&str, Row)> = vec![
             ("search", Row::new("Search in this conversation").icon(Icon::Search, k.l.info)),
+            ("later", Row::new("Send later...").icon(Icon::Refresh, k.l.accent).sub("Write the message in the box first, then choose when")),
             ("pin", Row::new(if c.pinned { "Unpin" } else { "Pin to the top" }).icon(Icon::ArrowUp, k.l.accent)),
             (
                 "mute",
@@ -944,6 +1161,10 @@ impl App {
                 }),
             ),
         ];
+        let waiting = self.chats.scheduled_here().len();
+        if waiting > 0 {
+            acts.push(("waiting", Row::new("Waiting to be sent").icon(Icon::Refresh, k.l.info).value(waiting.to_string()).chevron()));
+        }
         if c.group {
             acts.push(("people", Row::new("People").icon(Icon::Friends, k.l.accent).value(c.members.to_string()).chevron()));
             if c.owner {
@@ -960,6 +1181,14 @@ impl App {
         };
         let Some(a) = self.account.as_mut() else { return true };
         match acts[i].0 {
+            "later" => {
+                self.sheet = Some(Sheet::SendLater);
+                return false;
+            }
+            "waiting" => {
+                self.sheet = Some(Sheet::Scheduled);
+                return false;
+            }
             "search" => {
                 self.chats.finding = true;
                 self.pending_top = true; // the search box is at the top
@@ -1258,6 +1487,24 @@ impl App {
             rows.push(Row::new(words).icon(Icon::Check, k.l.success).sub(sub));
         }
         k.group(f, "##infosent", &rows);
+        if m.edited && self.chats.live.history_of == m.id {
+            k.section(f, "Edit history", None);
+            let versions = history_rows(&self.chats.live.history, &m.body);
+            if self.chats.live.history.is_empty() {
+                k.para(f, "No earlier versions were kept for this message.", text::CAPTION, k.l.dim, 0.0);
+                f.reserve(k.col, space::S);
+            }
+            let hrows: Vec<Row> = versions
+                .iter()
+                .map(|v| {
+                    let r = Row::new(v.body.replace('\n', " ")).sub(if v.label == "Now" { "Now".to_string() } else { format!("Replaced {}", ago_of(v.when)) });
+                    r
+                })
+                .collect();
+            if !self.chats.live.history.is_empty() {
+                k.group(f, "##infohistory", &hrows);
+            }
+        }
         if self.chats.open.group {
             let others: Vec<crate::Member> = self.chats.members.iter().filter(|p| !p.me && p.id != m.sender_id).cloned().collect();
             let (read, not): (Vec<_>, Vec<_>) = others.iter().partition(|p| p.last_read >= m.id);
@@ -1296,7 +1543,7 @@ impl App {
             .iter()
             .map(|s| {
                 let title = if s.sender == s.chat { s.sender.clone() } else { format!("{} in {}", s.sender, s.chat) };
-                Row::new(title).sub(s.body.clone()).value(ago_of(s.when)).chevron()
+                Row::new(title).sub(chatkinds::list_line(&s.body)).value(ago_of(s.when)).chevron()
             })
             .collect();
         if let Some(i) = k.group(f, "##saved", &rows) {
@@ -1311,9 +1558,23 @@ impl App {
     }
 }
 
+/// The on-screen keyboard opened or grew since the last frame (points; a change under 1 point is not a change).
+fn keyboard_rose(before: f32, now: f32) -> bool {
+    now > before + 1.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_opening_keeps_the_newest_message_in_view() {
+        assert!(keyboard_rose(0.0, 336.0)); // it opens
+        assert!(keyboard_rose(291.0, 336.0)); // a word bar appears on top of it
+        assert!(!keyboard_rose(336.0, 336.0)); // it stays
+        assert!(!keyboard_rose(336.0, 0.0)); // it closes: the place is kept
+        assert!(!keyboard_rose(300.0, 300.5)); // a rounding change
+    }
 
     #[test]
     fn receipts_in_words() {

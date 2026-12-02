@@ -37,7 +37,7 @@ pub const MARKET_SORTS: [&str; 3] = ["Newest", "Popular", "Top rated"];
 pub const SHOWCASE_VIEWS: [&str; 5] = ["Featured", "New", "Popular", "Following", "Your creations"];
 
 /// One listing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MarketItem {
     pub id: i64,
     pub title: String,
@@ -183,6 +183,12 @@ impl Account {
     pub fn market_publish(&mut self, title: &str, description: &str, kind: &str, file: &str) -> Result<()> {
         let (t, d, k, f) = (cstr(title), cstr(description), cstr(kind), cstr(file));
         check(unsafe { ffi::okay_account_market_publish(self.ptr, t.as_ptr(), d.as_ptr(), k.as_ptr(), f.as_ptr()) })
+    }
+    /// List a game for these devices ("windows", "android", "ios", "web"); `data_folder` false = an exported Windows program.
+    pub fn market_publish_game(&mut self, title: &str, description: &str, file: &str, platforms: &[&str], data_folder: bool) -> Result<()> {
+        let (t, d, f) = (cstr(title), cstr(description), cstr(file));
+        let (pl, pk) = (cstr(&platforms.join(",")), cstr(if data_folder { "data" } else { "windows_exe" }));
+        check(unsafe { ffi::okay_account_market_publish_game(self.ptr, t.as_ptr(), d.as_ptr(), f.as_ptr(), pl.as_ptr(), pk.as_ptr()) })
     }
     /// The top creators (at most `max`).
     pub fn top_creators(&mut self, max: i32) -> Vec<Creator> {

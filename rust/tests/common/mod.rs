@@ -5,6 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub mod perf;
+
 /// A token whose subject is "u-me" and that expires in 2100 (header and body base64url, as a JWT has them).
 pub const TOKEN: &str = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1LW1lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.sig";
 
@@ -39,7 +41,12 @@ pub fn open_account(
     answer: impl FnMut(&okay::HttpRequest) -> Option<(i32, String)> + 'static,
 ) -> okay::Account {
     let mut a = okay::Account::open(Some(data), Some(config)).expect("open");
-    a.set_http(Some(Box::new(answer))).unwrap();
+    let mut answer = answer;
+    a.set_http(Some(Box::new(move |r: &okay::HttpRequest| {
+        perf::note(r); // the speed runs (tests/common/perf.rs): logs the request and waits as a slow network does; idle otherwise
+        answer(r)
+    })))
+    .unwrap();
     a
 }
 
@@ -123,13 +130,15 @@ pub fn phone_shot_paced(
     pause_ms: u64,
 ) {
     let frames = frames.to_string();
+    // OKAY_SHOT_SIZE=820x1180 draws another size (the UI audit's tablet pictures); the default is an iPhone's
+    let size = std::env::var("OKAY_SHOT_SIZE").unwrap_or_else(|_| "390x844".into());
     let mut args: Vec<String> = [
         "--data",
         &data.to_string_lossy(),
         "--config",
         &config.to_string_lossy(),
         "--size",
-        "390x844",
+        &size,
         "--safe-area",
         "0,47,0,34",
         "--frame-time",

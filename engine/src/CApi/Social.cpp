@@ -443,11 +443,14 @@ extern "C" {
 int okay_account_chats_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        const std::vector<ChatRow> keptChats = a->chats;
+        const int keptUnread = a->chatUnread;
         a->chats.clear();
         a->chatUnread = 0;
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
-        a->ReadFriends();   // the names and who is online
+        a->ReadFriends();   // the names and who is online (a failed read keeps the old names)
         ReadBlocks(a);
+        const okay::capi::ReadWatch watch(a);
         okay::Messages m(*a->svc);
         const std::string me = MyId(a);
         okaychat::SeenMarks marks = okaychat::ReadSeen(ChatSeenFile(a));
@@ -508,6 +511,11 @@ int okay_account_chats_refresh(okay_account* a) {
             r.unread = g.lastId > mark && who != myName && !BlockedName(a, who) ? 1 : 0;
             a->chats.push_back(r);
         }
+        if (watch.Failed()) {   // the conversations read before stay
+            a->chats = keptChats;
+            a->chatUnread = keptUnread;
+            return watch.Error();
+        }
         ApplyFlags(a);
         SortChats(a->chats);
         Total(a);
@@ -557,11 +565,16 @@ int okay_account_chat_open(okay_account* a, const char* key) {
         if (!ParseKey(key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         ReadBlocks(a);
-        a->openChat = key;
-        a->chatMessages.clear();
-        a->peerTyping = 0; a->peerRead = a->peerSeenAt = 0;
+        const okay::capi::ReadWatch watch(a);
         bool more = false;
-        a->chatMessages = ReadPage(a, group, peer, gid, 0, 50, &more, OpenTitle(a, group, peer));
+        std::vector<MessageRow> page = ReadPage(a, group, peer, gid, 0, 50, &more, OpenTitle(a, group, peer));
+        if (watch.Failed()) {   // the same conversation keeps the messages read before; another one opens empty
+            if (a->openChat != key) { a->openChat = key; a->chatMessages.clear(); a->chatHasOlder = false; a->peerTyping = 0; a->peerRead = a->peerSeenAt = 0; }
+            return watch.Error();
+        }
+        a->openChat = key;
+        a->peerTyping = 0; a->peerRead = a->peerSeenAt = 0;
+        a->chatMessages = std::move(page);
         a->chatHasOlder = more;
         long long newest = 0;
         for (const MessageRow& r : a->chatMessages) newest = std::max(newest, r.id);
@@ -642,6 +655,58 @@ int okay_account_starred_count(okay_account* a) {
 int okay_account_starred(okay_account* a, int index, okay_starred_info* out) {
     if (!a || !out || index < 0 || index >= (int)a->stars.size()) return Fail(OKAY_ERR_ARGUMENT, "no such saved message");
     const okay::capi::StarRow& r = a->stars[(std::size_t)index];
+    out->key = r.key.c_str(); out->id = r.id; out->when = r.when; out->chat = r.chat.c_str(); out->sender = r.sender.c_str();
+    out->body = r.body.c_str();
+    return OKAY_OK;
+}
+
+int okay_account_chat_edit_history(okay_account* a, int64_t id) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        a->editVersions.clear();
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (!HeldMessage(a, id)) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
+        bool known = true;
+        const std::vector<okay::Messages::EditVersion> got = okay::Messages(*a->svc).EditHistory(ScopeOf(a), (long)id, &known);
+        for (const auto& v : got) a->editVersions.push_back({v.body, v.when});
+        if (!known) { a->Say(OKAY_OK, "Earlier versions aren't kept on this server yet (docs/sql/chat_extras.sql)."); return 0; }
+        a->Say(OKAY_OK, a->editVersions.empty() ? "No earlier versions were kept." : "");
+        return (int)a->editVersions.size();
+    });
+}
+int okay_account_chat_edit_version(okay_account* a, int index, okay_message_edit_info* out) {
+    if (!a || !out || index < 0 || index >= (int)a->editVersions.size()) return Fail(OKAY_ERR_ARGUMENT, "no such version");
+    const okay::capi::EditRow& r = a->editVersions[(std::size_t)index];
+    out->body = r.body.c_str(); out->when = r.when;
+    return OKAY_OK;
+}
+
+int okay_account_chat_search(okay_account* a, const char* query) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        a->searchHits.clear();
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        std::string q = query ? query : "";
+        while (!q.empty() && (q.back() == ' ' || q.back() == '\n')) q.pop_back();
+        if (q.empty()) { a->Say(OKAY_OK, ""); return 0; }
+        for (const auto& h : okay::Messages(*a->svc).Search(q, 40)) {
+            okay::capi::StarRow x;
+            x.key = h.scope == "group" ? "g:" + std::to_string(h.groupId) : "d:" + h.uid;
+            x.id = h.id; x.when = h.when;
+            x.sender = h.mine ? "You" : h.senderName;
+            x.body = LastLine("", h.body);
+            const ChatRow* c = ChatOf(a, x.key);
+            x.chat = c ? c->title : (h.scope == "group" ? std::string("Group") : h.senderName);
+            if (x.sender.empty() && c) x.sender = c->title;
+            a->searchHits.push_back(x);
+        }
+        a->Say(OKAY_OK, a->searchHits.empty() ? "Nothing matches that." : "");
+        return (int)a->searchHits.size();
+    });
+}
+int okay_account_chat_search_hit(okay_account* a, int index, okay_search_hit_info* out) {
+    if (!a || !out || index < 0 || index >= (int)a->searchHits.size()) return Fail(OKAY_ERR_ARGUMENT, "no such result");
+    const okay::capi::StarRow& r = a->searchHits[(std::size_t)index];
     out->key = r.key.c_str(); out->id = r.id; out->when = r.when; out->chat = r.chat.c_str(); out->sender = r.sender.c_str();
     out->body = r.body.c_str();
     return OKAY_OK;
@@ -864,10 +929,12 @@ int okay_account_group_create(okay_account* a, const char* title, const int64_t*
 int okay_account_group_members_refresh(okay_account* a, const char* key) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        const std::vector<MemberRow> keptMembers = a->members;
         a->members.clear();
         bool group = false; std::string peer; long gid = 0;
         if (!ParseKey(key, group, peer, gid) || !group) return Fail(OKAY_ERR_ARGUMENT, "not a group");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        const okay::capi::ReadWatch watch(a);
         const std::string me = MyId(a);
         const ChatRow* row = ChatOf(a, key);
         const std::string owner = row ? row->owner : std::string();
@@ -885,6 +952,7 @@ int okay_account_group_members_refresh(okay_account* a, const char* key) {
             if (x.owner != y.owner) return x.owner > y.owner;
             return okay::str::LowerAscii(x.name) < okay::str::LowerAscii(y.name);
         });
+        if (watch.Failed()) { a->members = keptMembers; return watch.Error(); }
         if (a->members.empty()) return a->Say(OKAY_ERR, "The people in this group could not be read. Check the connection and try again.");
         return (int)OKAY_OK;
     });

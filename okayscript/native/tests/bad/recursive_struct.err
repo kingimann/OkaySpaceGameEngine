@@ -1,0 +1,1 @@
+bad/recursive_struct.okay:3:8: error OS2018: struct Node contains itself

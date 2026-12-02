@@ -195,7 +195,16 @@ int okay_view_layer(okay_engine* e, int layer, int flags);
 int okay_tilemap_add(okay_engine* e, const char* tileset, int columns, int rows, int width, int height);
 /* out: width, height, the tile set's columns and rows; *tile_size (may be NULL) one tile's size in the world. */
 int okay_tilemap_info(okay_engine* e, const char* object, int out[4], float* tile_size);
-/* The tiles (0 = empty), row 0 at the bottom, into `out` (up to `cap`); returns how many there are (-1 on an error). */
+/* A tile as the editor reads and paints it: the tile set cell (0 = empty) in the low 28 bits, how the tile is turned in the
+ * three bits above (OKAY_TILE_FLIP_H, OKAY_TILE_FLIP_V, OKAY_TILE_TRANSPOSE; a quarter turn to the right is TRANSPOSE |
+ * FLIP_V, to the left TRANSPOSE | FLIP_H). Kept in the scene file with the tile map. */
+#define OKAY_TILE_ID_MASK 0x0FFFFFFF
+#define OKAY_TILE_TURN_SHIFT 28
+#define OKAY_TILE_FLIP_H (1 << 28)
+#define OKAY_TILE_FLIP_V (1 << 29)
+#define OKAY_TILE_TRANSPOSE (1 << 30)
+/* The tiles (0 = empty, each with its turn above), row 0 at the bottom, into `out` (up to `cap`); returns how many there are
+ * (-1 on an error). */
 int okay_tilemap_tiles(okay_engine* e, const char* object, int* out, int cap);
 /* The cell under picture point (x, y) of the last okay_view_render (it may be outside the map); and the screen quad of the
  * cells from (x0, y0) to (x1, y1): its bottom-left, bottom-right, top-right and top-left corners as x, y pairs. */
@@ -208,6 +217,27 @@ int okay_tilemap_paint(okay_engine* e, const int* cells, int count);
 int okay_tilemap_paint_end(okay_engine* e, int keep);
 /* A new size in tiles; the tiles stay where they are (those off the new edge go). */
 int okay_tilemap_resize(okay_engine* e, const char* object, int width, int height);
+/* Grow a tile map by `left`, `down`, `right` and `up` tiles (0 or more, up to 1024 in all each way): every tile stays where it is
+ * in the world (the object moves when it grows left or down; cell numbers shift by `left` and `down`). Inside a stroke it is
+ * part of the stroke's one undo step (and a cancelled stroke shrinks it back); on its own it is one step. */
+int okay_tilemap_grow(okay_engine* e, const char* object, int left, int down, int right, int up);
+/* The scene's tile maps in drawing order (the first is drawn first, at the back) as text, a line each: the object's id, its
+ * name and 1 if the editor hides it, tab apart. Writes up to `cap` bytes (with the end 0); returns the full length (-1 on an
+ * error). */
+int okay_tilemap_list(okay_engine* e, char* out, int cap);
+/* Draw a tile map one place further back (dir -1) or front (dir 1) among the tile maps; one undo step. Refused when it is
+ * already last that way. */
+int okay_tilemap_order(okay_engine* e, const char* object, int dir);
+/* Hide (1) or show (0) one tile map in the editor, or only read (< 0); not saved, the game draws every tile map. Returns 1 when it
+ * is hidden, 0 when shown, -1 on an error. A hidden map cannot be tapped. */
+int okay_tilemap_hidden(okay_engine* e, const char* object, int hidden);
+/* A sprite's named animation clips (on its sprite sheet, set up by okay_sprite_animate), as text: the first line is the clip
+ * that plays when the game starts (empty: none), then a line for each clip: name, row of the sheet, first frame in the row,
+ * how many frames (0 = to the end of the row), frames a second and loop (0 or 1), tab apart. okay_sprite_clips writes up to
+ * `cap` bytes and returns the full length (-1 on an error); okay_sprite_set_clips replaces them as one undo step (names are
+ * 1 to 40 characters, not repeated). Scripts and Logic play one by name. */
+int okay_sprite_clips(okay_engine* e, const char* object, char* out, int cap);
+int okay_sprite_set_clips(okay_engine* e, const char* object, const char* text);
 /* The game camera keeps its picture inside the level (every tile map and every sprite that does not move by physics), or
  * goes free again (on 0). A camera with no Camera Follow gets one that follows the Player. */
 int okay_camera2d_bounds(okay_engine* e, int on);
@@ -623,6 +653,8 @@ typedef struct okay_download_info {
 int okay_launcher_download_add(okay_launcher* l, const char* url, const char* title); /* the new id, or -1 */
 int okay_launcher_download_count(okay_launcher* l);
 int okay_launcher_download(okay_launcher* l, int index, okay_download_info* out);
+/* Bytes so far and in all for one entry (total 0 = the server has not said), for "12 MB of 40 MB". */
+int okay_launcher_download_size(okay_launcher* l, int index, int64_t* received, int64_t* total);
 int okay_launcher_download_cancel(okay_launcher* l, int id);
 void okay_launcher_download_pump(okay_launcher* l); /* call once a frame */
 
@@ -832,6 +864,19 @@ int okay_account_person_follow(okay_account* a, int follow);
  * published games and banner stay as the last read of your own profile had them. */
 int okay_account_set_showcase(okay_account* a, const char* const* achievement_ids, int count);
 /* Copy your achievements on this device to your public profile (Profiles::SyncAchievements, user_achievements). */
+/* The links on the profile open (key "x", "youtube", "twitch", "tiktok", "instagram", "discord" or "website", and the handle or
+ * address) and saving yours (at most 12; an empty value is left out; needs docs/sql/profile_extras.sql). The caller tidies what
+ * people type. */
+int okay_account_person_social_count(okay_account* a);
+int okay_account_person_social(okay_account* a, int index, const char** key, const char** value);
+int okay_account_set_social_links(okay_account* a, const char* const* keys, const char* const* values, int count);
+/* The games on the profile open: Marketplace listing ids in display order, and saving yours (at most 4; the pinned
+ * achievements and the banner stay as they are; needs docs/sql/profile_showcase.sql). The banner colour is an
+ * okay_profile_color index, -1 = follow the profile colour. Both read your own profile first when another is open. */
+int okay_account_person_showcase_game_count(okay_account* a);
+int64_t okay_account_person_showcase_game(okay_account* a, int index);
+int okay_account_set_showcase_games(okay_account* a, const int64_t* ids, int count);
+int okay_account_set_banner(okay_account* a, int colour);
 int okay_account_achievements_sync(okay_account* a);
 
 /* Who can reach you and what others see (okay::BlockList::FetchSettings / SaveSettings, the privacy_settings table of
@@ -1003,6 +1048,28 @@ typedef struct okay_starred_info {
 } okay_starred_info;
 int okay_account_starred_count(okay_account* a);   /* reads the saved list */
 int okay_account_starred(okay_account* a, int index, okay_starred_info* out);
+/* An edited message's earlier versions (okay_message_info.edited; the server's message_edits, docs/sql/chat_extras.sql): reads
+ * them for message `id` of the open conversation and returns how many (oldest first; 0 when none were kept or the server has no
+ * such table, and okay_account_message says which). okay_account_chat_edit_version gives one by index. */
+typedef struct okay_message_edit_info {
+    const char* body;   /* its words before that edit */
+    int64_t when;       /* when that edit replaced them (unix seconds) */
+} okay_message_edit_info;
+int okay_account_chat_edit_history(okay_account* a, int64_t id);
+int okay_account_chat_edit_version(okay_account* a, int index, okay_message_edit_info* out);
+/* Search every conversation (my direct chats and my groups) for messages with `query` in their words (any case), newest first;
+ * returns how many were found (at most 40). Each hit names the conversation (`key`, for okay_account_chat_open) and the message
+ * (`id`) to jump to once it is open. */
+typedef struct okay_search_hit_info {
+    const char* key;     /* the conversation: "d:<account id>" or "g:<group id>" */
+    int64_t id;          /* the message */
+    int64_t when;
+    const char* chat;    /* the conversation's name */
+    const char* sender;  /* who wrote it ("You" for me) */
+    const char* body;    /* its words on one line ("Photo", "File: name") */
+} okay_search_hit_info;
+int okay_account_chat_search(okay_account* a, const char* query);
+int okay_account_chat_search_hit(okay_account* a, int index, okay_search_hit_info* out);
 /* Send a message of the open conversation again, as it is, to another conversation (`to_key`). */
 int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key);
 /* Open the direct chat with a friend (their friendship row, as okay_friend_info gives it). */
@@ -1235,6 +1302,11 @@ int okay_account_market_remove(okay_account* a, int64_t id);
 int okay_account_market_publish(okay_account* a, const char* title, const char* description, const char* kind, const char* file);
 /* Top creators: everyone who listed something, by downloads, at most `max`. */
 typedef struct okay_creator_info { const char* name; int64_t downloads; int creations; } okay_creator_info;
+/* List a game for the devices named in `platforms` ("windows,android,ios,web", comma between): `package_kind` "windows_exe" (an
+ * exported Windows program: Windows only) or "data" (a data-folder game, the only kind phones and the web run; NULL = "data").
+ * The same check the server makes (okay::Workshop::PlatformFields) is made before anything is uploaded. */
+int okay_account_market_publish_game(okay_account* a, const char* title, const char* description, const char* file,
+                                     const char* platforms, const char* package_kind);
 int okay_account_market_creators(okay_account* a, int max);
 int okay_account_market_creator(okay_account* a, int index, okay_creator_info* out);
 /* Reviews of one listing (newest first), and writing or deleting yours (1 to 5 stars). */
@@ -1457,6 +1529,29 @@ int okay_updates_content_info(okay_updates* u, okay_content_info* out);
 char* okay_updates_content_file(okay_updates* u, const char* name);
 /* A live config value now ("app.message"), or NULL when it is not set. Free it. */
 char* okay_updates_config(okay_updates* u, const char* key);
+
+/* ---- Messages extras (ChatExtras.cpp): the list's typing and Sent / Delivered / Seen, and playing a voice message ---- */
+typedef struct okay_chat_status {
+    int typing;    /* the other person is typing to me now */
+    int receipt;   /* Sent / Delivered / Seen of my newest message (OKAY_RECEIPT_*); 0 when it is theirs or there is none */
+} okay_chat_status;
+/* The newest message of a conversation in the list read last (okay_account_chats_refresh): its id and time, and whether I sent
+   it. 1 when there is one. */
+int okay_account_chat_last(okay_account* a, const char* key, int64_t* id, int64_t* when, int* mine);
+/* A direct chat's other person (their account id): typing now, and my newest message's receipt when `last_id` is not 0 (the id
+   and time okay_account_chat_last gave). Asks the server (a few requests): not for every frame. */
+int okay_account_chat_status(okay_account* a, const char* peer_id, int64_t last_id, int64_t last_when, okay_chat_status* out);
+/* A voice message's sound ("[Voice] m:ss <address>"): fetched once from this server's chat files into the account's folder; its
+   path goes into `path_out` (cap bytes). Asks the server: not for every frame. */
+int okay_account_voice_fetch(okay_account* a, const char* url, char* path_out, int cap);
+/* Play a WAV clip from the start (one clip at a time: it replaces the one playing), pause or continue it, stop it. */
+int okay_voice_play(const char* path);
+int okay_voice_pause(int paused);
+void okay_voice_stop(void);
+/* This device's time zone: seconds east of UTC now ("tonight" and "tomorrow morning" in Send later). */
+int okay_utc_offset_seconds(void);
+/* Whether `path` is the clip playing (1), paused (2) or not (0), and how far it has played (0 to 1; 1 once it ended). */
+int okay_voice_state(const char* path, float* position);
 
 #ifdef __cplusplus
 }

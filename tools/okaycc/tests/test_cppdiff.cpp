@@ -1,5 +1,5 @@
-#include "elf.hpp"
-#include "link.hpp"
+#include "compile.hpp"
+#include "link/link.hpp"
 #include "diag.hpp"
 #include "harness.hpp"
 
@@ -58,7 +58,7 @@ static void diffOne(const std::string& name, const std::string& srcPath, const s
         std::string error;
         if (d2.ok() && !obj.empty() && !libc.empty()) {
             libc.insert(libc.begin(), std::move(obj));
-            bin = okaycc::linkObjects(libc, error);
+            bin = okaycodegen::linkObjects(libc, error);
             if (!bin.empty()) d.clear();
         }
     }
@@ -127,7 +127,7 @@ static void linkTwo() {
     }
     for (auto& o : libc) objs.push_back(std::move(o));
     std::string error;
-    auto bin = okaycc::linkObjects(objs, error);
+    auto bin = okaycodegen::linkObjects(objs, error);
     if (bin.empty()) {
         std::fprintf(stderr, "FAIL multi link: %s\n", error.c_str());
         ++okaycc_test::gFail;
@@ -191,7 +191,7 @@ static void engineDiffFiles(const std::vector<const char*>& files) {
     auto libc = loadLibc();
     for (auto& o : libc) objs.push_back(std::move(o));
     std::string error;
-    auto bin = okaycc::linkObjects(objs, error);
+    auto bin = okaycodegen::linkObjects(objs, error);
     if (bin.empty()) {
         std::fprintf(stderr, "FAIL engine link: %s\n", error.c_str());
         ++okaycc_test::gFail;

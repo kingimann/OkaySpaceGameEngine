@@ -1,0 +1,117 @@
+module std.core
+import std.arch.linux_x64 as sys
+
+// The prelude of every module file (design note 8): what `print` calls. Written in OkayScript itself and compiled with
+// each program; it needs no C library, only the write(2) and writev(2) system calls of std.arch.linux_x64.
+// `print(x)` writes x and a newline: a signed integer through PrintI64, an unsigned one through PrintU64, a bool as
+// true or false, a str as its bytes. Our own code.
+
+// struct iovec of writev(2): where some bytes are and how many.
+struct IoVec {
+    ptr<u8> base
+    u64 len
+}
+
+struct IoVec2 {
+    IoVec first
+    IoVec second
+}
+
+// Room for the longest number: 20 digits, a sign and a newline.
+struct Digits {
+    u64 a
+    u64 b
+    u64 c
+}
+
+// Write `len` bytes at `p` to standard output; write(2) may take fewer than asked, so it goes on until all are out.
+unsafe void WriteAll(ptr<u8> p, u64 len) {
+    ptr<u8> at = p
+    u64 left = len
+    while (left > 0) {
+        i64 n = sys.Syscall3(sys.WRITE, 1, at as i64, left as i64)
+        if (n <= 0) {
+            return
+        }
+        at = at + n
+        left = left - (n as u64)
+    }
+}
+
+// The decimal digits of `magnitude` and a newline, written backwards so they end at `end`, with a '-' in front when
+// `negative`. Returns where the text starts.
+unsafe ptr<u8> Format(ptr<u8> end, u64 magnitude, bool negative) {
+    ptr<u8> p = end - 1
+    *p = 10
+    u64 n = magnitude
+    p = p - 1
+    *p = (48 + n % 10) as u8
+    n = n / 10
+    while (n != 0) {
+        p = p - 1
+        *p = (48 + n % 10) as u8
+        n = n / 10
+    }
+    if (negative) {
+        p = p - 1
+        *p = 45
+    }
+    return p
+}
+
+public void PrintU64(u64 v) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsafe {
+        ptr<u8> end = (&buf as ptr<u8>) + 24
+        ptr<u8> start = Format(end, v, false)
+        WriteAll(start, (end as u64) - (start as u64))
+    }
+}
+
+public void PrintI64(i64 v) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    u64 magnitude = v as u64
+    if (v < 0) {
+        magnitude = 0 - magnitude  // two's complement: right for the most negative value too
+    }
+    unsafe {
+        ptr<u8> end = (&buf as ptr<u8>) + 24
+        ptr<u8> start = Format(end, magnitude, v < 0)
+        WriteAll(start, (end as u64) - (start as u64))
+    }
+}
+
+// The text and a newline in one writev(2); if the kernel takes fewer bytes, the rest goes through WriteAll.
+public void PrintStr(str s) {
+    str nl = "\n"
+    var parts = IoVec2 {
+        first = IoVec { base = s.Data(), len = s.Length() },
+        second = IoVec { base = nl.Data(), len = 1 }
+    }
+    unsafe {
+        i64 n = sys.Syscall3(sys.WRITEV, 1, &parts as i64, 2)
+        u64 total = s.Length() + 1
+        if (n >= 0 && (n as u64) < total) {
+            u64 done = n as u64
+            if (done < s.Length()) {
+                WriteAll(s.Data() + done, s.Length() - done)
+            }
+            WriteAll(nl.Data(), 1)
+        }
+    }
+}
+
+public void PrintBool(bool b) {
+    if (b) {
+        PrintStr("true")
+    } else {
+        PrintStr("false")
+    }
+}
+
+public void PrintNewline() {
+    str nl = "\n"
+    unsafe {
+        WriteAll(nl.Data(), 1)
+    }
+}

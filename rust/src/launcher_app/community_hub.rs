@@ -87,9 +87,7 @@ impl App {
             }
         }
         if !self.social.fresh && self.signed_in() {
-            if let Some(a) = self.account.as_mut() {
-                self.social.refresh(a);
-            }
+            self.read_ready(|a| &mut a.social, |s, a| s.refresh(a)); // on the reading thread (work.rs)
         }
         k.section(f, "Friends playing now", None);
         let playing = playing_now(&self.social.friends);
@@ -134,7 +132,7 @@ impl App {
         let who = k.hit(f, &format!("##showby{}", it.id), x + pad, cy, bw, 32.0);
         k.avatar(f, x + pad + 13.0, cy + 15.0, 13.0, &by);
         let byf = style::fit(&by, bw - 34.0, |s| f.measure(s, text::BODY).0);
-        f.draw_text(x + pad + 34.0, cy + 6.0, &byf, if who.held { k.l.accent } else { k.l.text }, text::BODY);
+        f.draw_text(x + pad + 34.0, cy + 6.0, &byf, if who.held { k.l.accent_text } else { k.l.text }, text::BODY);
         cy += 36.0;
         for l in &shown {
             f.draw_text(x + pad, cy, l, k.l.dim, text::BODY);

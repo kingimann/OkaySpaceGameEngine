@@ -164,6 +164,14 @@ pub struct okay_chat_info {
     pub archived: c_int,
 }
 
+/// okay_account_chat_status (ChatExtras.cpp).
+#[repr(C)]
+#[derive(Default)]
+pub struct okay_chat_status {
+    pub typing: c_int,
+    pub receipt: c_int,
+}
+
 /// okay_account_chat_set_flag's marks.
 pub const OKAY_CHAT_PINNED: c_int = 1;
 pub const OKAY_CHAT_MUTED: c_int = 2;
@@ -216,6 +224,22 @@ pub struct okay_member_info {
 
 #[repr(C)]
 pub struct okay_starred_info {
+    pub key: *const c_char,
+    pub id: i64,
+    pub when: i64,
+    pub chat: *const c_char,
+    pub sender: *const c_char,
+    pub body: *const c_char,
+}
+
+#[repr(C)]
+pub struct okay_message_edit_info {
+    pub body: *const c_char,
+    pub when: i64,
+}
+
+#[repr(C)]
+pub struct okay_search_hit_info {
     pub key: *const c_char,
     pub id: i64,
     pub when: i64,
@@ -530,6 +554,7 @@ extern "C" {
     pub fn okay_launcher_download_add(l: *mut okay_launcher, url: *const c_char, title: *const c_char) -> c_int;
     pub fn okay_launcher_download_count(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_download(l: *mut okay_launcher, index: c_int, out: *mut okay_download_info) -> c_int;
+    pub fn okay_launcher_download_size(l: *mut okay_launcher, index: c_int, received: *mut i64, total: *mut i64) -> c_int;
     pub fn okay_launcher_download_cancel(l: *mut okay_launcher, id: c_int) -> c_int;
     pub fn okay_launcher_download_pump(l: *mut okay_launcher);
     pub fn okay_launcher_hold_instance(l: *mut okay_launcher) -> c_int;
@@ -600,7 +625,19 @@ extern "C" {
     pub fn okay_account_chat_star(a: *mut okay_account, id: i64, on: c_int) -> c_int;
     pub fn okay_account_starred_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_starred(a: *mut okay_account, index: c_int, out: *mut okay_starred_info) -> c_int;
+    pub fn okay_account_chat_edit_history(a: *mut okay_account, id: i64) -> c_int;
+    pub fn okay_account_chat_edit_version(a: *mut okay_account, index: c_int, out: *mut okay_message_edit_info) -> c_int;
+    pub fn okay_account_chat_search(a: *mut okay_account, query: *const c_char) -> c_int;
+    pub fn okay_account_chat_search_hit(a: *mut okay_account, index: c_int, out: *mut okay_search_hit_info) -> c_int;
     pub fn okay_account_chat_forward(a: *mut okay_account, id: i64, to_key: *const c_char) -> c_int;
+    pub fn okay_account_chat_last(a: *mut okay_account, key: *const c_char, id: *mut i64, when: *mut i64, mine: *mut c_int) -> c_int;
+    pub fn okay_account_chat_status(a: *mut okay_account, peer_id: *const c_char, last_id: i64, last_when: i64, out: *mut okay_chat_status) -> c_int;
+    pub fn okay_account_voice_fetch(a: *mut okay_account, url: *const c_char, path_out: *mut c_char, cap: c_int) -> c_int;
+    pub fn okay_voice_play(path: *const c_char) -> c_int;
+    pub fn okay_voice_pause(paused: c_int) -> c_int;
+    pub fn okay_voice_stop();
+    pub fn okay_utc_offset_seconds() -> c_int;
+    pub fn okay_voice_state(path: *const c_char, position: *mut f32) -> c_int;
     pub fn okay_account_group_members_refresh(a: *mut okay_account, key: *const c_char) -> c_int;
     pub fn okay_account_group_member_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_group_member(a: *mut okay_account, index: c_int, out: *mut okay_member_info) -> c_int;
@@ -730,6 +767,14 @@ extern "C" {
         kind: *const c_char,
         file: *const c_char,
     ) -> c_int;
+    pub fn okay_account_market_publish_game(
+        a: *mut okay_account,
+        title: *const c_char,
+        description: *const c_char,
+        file: *const c_char,
+        platforms: *const c_char,
+        package_kind: *const c_char,
+    ) -> c_int;
     pub fn okay_account_market_creators(a: *mut okay_account, max: c_int) -> c_int;
     pub fn okay_account_market_creator(a: *mut okay_account, index: c_int, out: *mut okay_creator_info) -> c_int;
     pub fn okay_account_market_reviews_refresh(a: *mut okay_account, id: i64) -> c_int;
@@ -788,5 +833,11 @@ extern "C" {
     pub fn okay_tilemap_paint(e: *mut okay_engine, cells: *const c_int, count: c_int) -> c_int;
     pub fn okay_tilemap_paint_end(e: *mut okay_engine, keep: c_int) -> c_int;
     pub fn okay_tilemap_resize(e: *mut okay_engine, object: *const c_char, width: c_int, height: c_int) -> c_int;
+    pub fn okay_tilemap_grow(e: *mut okay_engine, object: *const c_char, left: c_int, down: c_int, right: c_int, up: c_int) -> c_int;
+    pub fn okay_tilemap_list(e: *mut okay_engine, out: *mut c_char, cap: c_int) -> c_int;
+    pub fn okay_tilemap_order(e: *mut okay_engine, object: *const c_char, dir: c_int) -> c_int;
+    pub fn okay_tilemap_hidden(e: *mut okay_engine, object: *const c_char, hidden: c_int) -> c_int;
+    pub fn okay_sprite_clips(e: *mut okay_engine, object: *const c_char, out: *mut c_char, cap: c_int) -> c_int;
+    pub fn okay_sprite_set_clips(e: *mut okay_engine, object: *const c_char, text: *const c_char) -> c_int;
     pub fn okay_camera2d_bounds(e: *mut okay_engine, on: c_int) -> c_int;
 }

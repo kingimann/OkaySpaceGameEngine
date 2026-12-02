@@ -1,0 +1,10 @@
+module beforeset
+
+void main() {
+    i32 x
+    i32 y = 2
+    if (y > 1) {
+        x = 1
+    }
+    print(x)
+}

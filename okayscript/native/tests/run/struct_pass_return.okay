@@ -1,0 +1,26 @@
+module passreturn
+
+struct Vec2 { i32 x; i32 y }
+
+Vec2 add(Vec2 a, Vec2 b) {
+    return Vec2 { x = a.x + b.x, y = a.y + b.y }
+}
+
+Vec2 scale(Vec2 v, i32 k) {
+    var r = v
+    r.x *= k
+    r.y *= k
+    return r
+}
+
+i32 dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y }
+
+void main() {
+    var r = add(Vec2 { x = 1, y = 2 }, Vec2 { x = 10, y = 20 })
+    print(r.x)
+    print(r.y)
+    print(scale(r, 3).y)
+    print(dot(r, scale(r, 2)))
+    r = add(r, r)
+    print(r.x)
+}

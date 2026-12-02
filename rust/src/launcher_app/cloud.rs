@@ -140,6 +140,8 @@ pub struct CloudView {
     pub remote: Vec<CloudProject>,
     pub usage: Option<CloudUsage>,
     pub shares: Vec<SharedGame>,
+    /// Why the last read of the cloud projects or the shared games failed ("" when it worked); the old rows stay.
+    pub read_error: String,
     pub fresh: bool,
     /// The project the sheet is about (its name and folder), its conflict copies, and the shared game it is about.
     pub project: Option<(String, PathBuf)>,
@@ -219,12 +221,24 @@ impl App {
         if self.cloud.fresh {
             return;
         }
-        self.cloud.fresh = true;
-        if let Some(a) = self.account.as_mut() {
-            self.cloud.remote = a.cloud_projects().unwrap_or_default();
-            self.cloud.usage = a.cloud_usage().ok();
-            self.cloud.shares = a.shares().unwrap_or_default();
-        }
+        // three reads of the server, on the reading thread (work.rs): the lists fill in when they are there
+        self.read_ready(|a| &mut a.cloud, |c, a| {
+            c.fresh = true;
+            let mut why = Vec::new();
+            match a.cloud_projects() {
+                Ok(v) => c.remote = v,
+                Err(e) => why.push(e.message),
+            }
+            if let Ok(u) = a.cloud_usage() {
+                c.usage = Some(u);
+            }
+            match a.shares() {
+                Ok(v) => c.shares = v,
+                Err(e) => why.push(e.message),
+            }
+            why.dedup();
+            c.read_error = why.join(" ");
+        });
     }
 
     /// Open the cloud sheet on one face.
@@ -243,6 +257,7 @@ impl App {
             self.cloud.fresh = false;
             self.cloud.remote.clear();
             self.cloud.shares.clear();
+            self.cloud.read_error.clear();
             self.cloud.usage = None;
             k.section(f, "Cloud", None);
             k.note(f, Icon::Info, k.l.info, "Sign in to back up your projects, open them on your other devices and share games to test.");
@@ -261,6 +276,14 @@ impl App {
             0.0,
         );
         f.reserve(k.col, space::XS);
+        if !self.cloud.read_error.is_empty() {
+            // the cloud could not be read: said here, under the projects of this device (they are still there), with Try again
+            let why = format!("Couldn't refresh your cloud projects. {}", self.cloud.read_error.trim());
+            k.note(f, Icon::Info, k.l.warning, &why);
+            if k.button_ex(f, "##cloudretry", "Try again", Some(Icon::Refresh), Variant::Secondary, true) {
+                self.cloud.fresh = false;
+            }
+        }
         if let Some(u) = self.cloud.usage {
             k.para(f, &usage_line(&u), text::CAPTION + 0.5, k.l.dim, 0.0);
             f.reserve(k.col, space::S);

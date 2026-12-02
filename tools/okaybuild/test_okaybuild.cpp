@@ -2536,14 +2536,15 @@ static void testOkayCcEngineFiles() {
     if (okayCompilerPath("okay-cc").empty() || okayCompilerPath("okay-ld").empty()) { skip(4, "okay-cc and okay-ld are not built (OKAYBUILD_OKAY_COMPILERS)"); return; }
     fresh("own_cc_engine"); fs::create_directory_symlink(repoRoot(), gRoot / "repo");
     struct P { const char* name; const char* driver; std::vector<string> files; };
-    const std::vector<P> progs = {{"font", "font_main", {"Graphics/Font.cpp"}}, {"focus", "focus_main", {"UI/FocusGraph.cpp"}},
-                             {"mip", "mip_main", {"Texture/Mip.cpp", "Texture/Texture.cpp"}}, {"gesture", "gesture_main", {"Input/GestureRecognizer.cpp"}},
-                             {"bc", "bc_main", {"Texture/Bc.cpp"}}};
+    // paths from the repository root: the input code (the gesture recogniser) lives in okayinput/, not engine/
+    const std::vector<P> progs = {{"font", "font_main", {"engine/src/Graphics/Font.cpp"}}, {"focus", "focus_main", {"engine/src/UI/FocusGraph.cpp"}},
+                             {"mip", "mip_main", {"engine/src/Texture/Mip.cpp", "engine/src/Texture/Texture.cpp"}},
+                             {"gesture", "gesture_main", {"okayinput/src/GestureRecognizer.cpp"}}, {"bc", "bc_main", {"engine/src/Texture/Bc.cpp"}}};
     string targets;
     for (auto& p : progs) {
         targets += string("target ") + p.name + " exe\n sources = repo/tools/okaycc/tests/progs_cpp_engine/" + p.driver + ".cpp";
-        for (auto& f : p.files) targets += " repo/engine/src/" + f;
-        targets += "\n include = repo/engine/include\n deps = {rt}\nend\n";
+        for (auto& f : p.files) targets += " repo/" + f;
+        targets += "\n include = repo/engine/include repo/okayinput/include\n deps = {rt}\nend\n";
     }
     string rt; for (const char* f : {"write", "exit", "mem", "str", "printf", "extra", "alloc", "eh", "m", "stdio"}) rt += string(" repo/tools/okaycc/lib/") + f + ".c";
     auto fill = [&](string t, const string& v) { for (size_t q; (q = t.find("{rt}")) != string::npos;) t.replace(q, 4, v); return t; };

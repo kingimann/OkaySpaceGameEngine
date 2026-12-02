@@ -1,0 +1,31 @@
+module nested
+
+struct Vec2 { i64 x; i64 y }
+struct Rect { Vec2 min; Vec2 max }
+
+i64 area(Rect r) {
+    return (r.max.x - r.min.x) * (r.max.y - r.min.y)
+}
+
+Rect grow(Rect r, i64 by) {
+    var g = r
+    g.min.x -= by
+    g.min.y -= by
+    g.max.x += by
+    g.max.y += by
+    return g
+}
+
+void main() {
+    var r = Rect { min = Vec2 { x = 1, y = 2 }, max = Vec2 { x = 5, y = 7 } }
+    print(area(r))
+    var g = grow(r, 1)
+    print(area(g))
+    print(r.min.x)
+    print(g.min.x)
+    r.min.y = 5
+    print(area(r))
+    var copy = g.max
+    copy.x = 100
+    print(g.max.x)
+}

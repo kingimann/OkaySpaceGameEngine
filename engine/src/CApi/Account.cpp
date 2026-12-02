@@ -192,7 +192,9 @@ int okay_account_keep_alive(okay_account* a) {
 int okay_account_friends_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        if (!a->ReadFriends()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        bool failed = false;
+        if (!a->ReadFriends(&failed)) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (failed) return a->Say(OKAY_ERR, a->svc->ReadFailureWords());   // the friends read before stay
         return (int)OKAY_OK;
     });
 }
@@ -234,11 +236,13 @@ int okay_account_friend_request(okay_account* a, const char* who) {
 int okay_account_invites_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->invites.clear();
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (!a->svc->IsLoggedIn()) { a->invites.clear(); return a->Say(OKAY_ERR_REFUSED, "Sign in first."); }
         okay::Invites inv(*a->svc);
+        const okay::capi::ReadWatch watch(a);
         std::vector<okay::GameInvite> list = inv.Incoming();
-        if (inv.SupportState() == okay::Invites::Support::Missing) return a->Say(OKAY_ERR, okay::Invites::SetupNote());
+        if (inv.SupportState() == okay::Invites::Support::Missing) { a->invites.clear(); return a->Say(OKAY_ERR, okay::Invites::SetupNote()); }
+        if (watch.Failed()) return watch.Error();   // the invites read before stay
+        a->invites.clear();
         const long now = (long)std::time(nullptr);
         for (okay::GameInvite& g : list) {
             for (const FriendRow& f : a->friends)   // the sender's name, from the friend list (only friends can invite)

@@ -15,6 +15,10 @@
 
 pub mod achievements;
 mod chat;
+mod chatextras;
+pub mod chatkinds;
+pub mod chatlive;
+pub mod chatsticker;
 pub mod chattext;
 mod chrome;
 pub mod cloud;
@@ -36,6 +40,7 @@ pub mod settings;
 pub mod share;
 pub mod style;
 pub mod updates;
+mod work;
 
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
@@ -88,6 +93,8 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "marketplace" | "market" => (Section::Games, Some(Page::Marketplace)),
         "item" | "listing" => (Section::Games, Some(Page::MarketItem)),
         "community" => (Section::Home, Some(Page::Community)),
+        "listing-new" | "list" => (Section::Games, Some(Page::NewListing)),
+        "downloads" => (Section::Games, Some(Page::Downloads)),
         _ => return None,
     })
 }
@@ -401,6 +408,8 @@ pub struct App {
     login_focus: Option<forms::AuthField>,
     /// Friends and notifications load on the frame after their placeholders were shown.
     loading_shown: bool,
+    /// The read that holds the account away from the frame, and what the frame knew of it (work.rs).
+    work: work::Work,
     /// Games: the search box.
     search: TextBox,
     /// Home: how far "Continue playing" is scrolled sideways, and the drag that scrolls it.
@@ -487,6 +496,7 @@ impl App {
             login_busy: 0,
             login_focus: None,
             loading_shown: false,
+            work: Default::default(),
             search: TextBox::new(64),
             shelf_x: 0.0,
             shelf_drag: None,
@@ -503,16 +513,15 @@ impl App {
             chat_demo: None,
         };
         app.updates = updates::Updates::start(&app.launcher.data_dir(), app.device);
-        if let Some(a) = app.account.as_mut() {
-            if a.signed_in() {
-                a.keep_alive();
-            }
+        if app.account.as_ref().is_some_and(|a| a.signed_in()) {
+            app.work_frame(); // what the first frame knows of the account (work.rs)
+            app.keep_alive_away(); // renewed on a thread: the first frame does not wait for the server
         }
         app
     }
 
     fn signed_in(&self) -> bool {
-        self.account.as_ref().is_some_and(|a| a.signed_in())
+        self.is_signed_in()
     }
 
     /// Go to a section, on the page it was left on (and leave what the last page said behind): a short fade between sections.
@@ -587,6 +596,8 @@ impl App {
             Page::Servers => self.servers.fresh = false,
             Page::Marketplace | Page::Community => self.market.fresh = false,
             Page::MarketItem => self.market.reviews_for = -1,
+            Page::NewListing => self.market.listing = None,
+            Page::Downloads => self.market.files = None,
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,
@@ -730,6 +741,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
             return Err(1);
         }
     };
+    // an account of the app's own (not one a test gave, which answers as a fake server) lets Messages look at the server
+    // from a thread of its own, on the same folders
+    let own_account = given.is_none();
     let account = match given {
         Some(a) => Ok(a),
         None => Account::open(args.data.as_deref(), args.config.as_deref()).map_err(|e| e.message),
@@ -763,6 +777,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.drag_script = args.drag;
+    if own_account {
+        app.chats.live.paths = Some((args.data.clone(), args.config.clone()));
+    }
     app.stage.forced_scroll = args.scroll;
     app.frame_time = args.frame_time;
     app.chat_demo = args.chat;

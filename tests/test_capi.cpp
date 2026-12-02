@@ -39,6 +39,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <functional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -765,6 +766,9 @@ void TestLauncher(const fs::path& tmp) {
     CHECK(id > 0 && okay_launcher_download_count(l) >= 1);
     okay_download_info di{};
     CHECK(okay_launcher_download(l, okay_launcher_download_count(l) - 1, &di) == OKAY_OK && std::string(di.title) == "Pack");
+    int64_t got = -1, all = -1;
+    CHECK(okay_launcher_download_size(l, okay_launcher_download_count(l) - 1, &got, &all) == OKAY_OK && got >= 0 && all >= 0);
+    CHECK(okay_launcher_download_size(l, 999, &got, &all) != OKAY_OK);
     CHECK(okay_launcher_download_cancel(l, id) == OKAY_OK);
 
     // Sign-in and the single-instance lock answer (their values depend on the machine).
@@ -943,6 +947,7 @@ struct SocialServer {
     std::string lastEdit, lastHistory, lastKick, lastRename, lastAdd, lastTyping;
     int uploads = 0, downloads = 0;
     std::vector<long> pins;   // message_pins (scope dm)
+    std::vector<std::pair<long, std::string>> edits;   // message_edits: (target id, old words), oldest first
 };
 
 std::string Dms(const SocialServer& s, const std::string& onlyWith) {
@@ -1013,6 +1018,15 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
                 }
             return say(204, "");
         }
+        if (has("body=ilike.")) {   // a search: the messages with the words in them (the address's "*words*", spaces as %20)
+            const std::size_t at = u.find("body=ilike.*") + 12;
+            std::string w = u.substr(at, u.find('*', at) - at);
+            for (std::size_t p; (p = w.find("%20")) != std::string::npos;) w.replace(p, 3, " ");
+            SocialServer found = s;
+            found.dms.erase(std::remove_if(found.dms.begin(), found.dms.end(), [&](const SocialServer::Dm& d) { return d.body.find(w) == std::string::npos; }),
+                            found.dms.end());
+            return say(200, Dms(found, std::string()));
+        }
         if (!has("or=")) return say(200, Dms(s, std::string()));
         // a page of Sam's chat: below id=lt.N, at most limit=N rows, newest first (as PostgREST answers one)
         SocialServer page = s;
@@ -1054,7 +1068,14 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
                  std::get<1>(r) + "\",\"reactor\":\"" + std::get<2>(r) + "\"}";
         return say(200, o + "]");
     }
-    if (has("/rest/v1/message_edits")) { s.lastHistory = b; return say(201, ""); }
+    if (has("/rest/v1/message_edits")) {
+        if (m == "POST") { s.lastHistory = b; s.edits.emplace_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12), field("old_body")); return say(201, ""); }
+        const long id = number("target_id=eq.");
+        std::string o = "[";
+        for (const auto& e : s.edits)
+            if (e.first == id) o += (o.size() > 1 ? "," : "") + std::string("{\"old_body\":\"") + e.second + "\",\"edited_at\":\"2026-11-30T13:01:00Z\"}";
+        return say(200, o + "]");
+    }
     if (has("/rest/v1/message_pins")) {
         if (m == "POST") { s.pins.push_back(std::atol(b.c_str() + b.find("\"target_id\":") + 12)); return say(201, ""); }
         if (m == "DELETE") { const long id = number("target_id=eq."); s.pins.erase(std::remove(s.pins.begin(), s.pins.end(), id), s.pins.end()); return say(204, ""); }
@@ -1082,6 +1103,10 @@ void SocialAnswer(void* user, const char* method, const char* url, const char* h
     }
     if (has("/rest/v1/group_messages")) {
         if (m == "POST") return say(201, "");
+        if (has("body=ilike.*hi%20all*"))
+            return say(200, std::string("[{\"id\":38,\"convo_id\":9,\"sender\":\"") + kSam + "\",\"sender_name\":\"sam\",\"body\":\"hi all\",\"created_at\":\"2026-11-30T11:50:00Z\"}]");
+        if (has("body=ilike."))
+            return say(200, "[]");
         if (!has("convo_id=eq.9")) return say(200, "[]");
         return say(200, std::string("[{\"id\":38,\"sender\":\"") + kSam + "\",\"sender_name\":\"sam\",\"body\":\"hi all\",\"created_at\":\"2026-11-30T11:50:00Z\"},"
                         "{\"id\":39,\"sender\":\"" + kTroll + "\",\"sender_name\":\"troll\",\"body\":\"coins\",\"created_at\":\"2026-11-30T11:55:00Z\"},"
@@ -1324,6 +1349,15 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chat_edit(a, mineId, "yes, that map") == OKAY_OK);
     CHECK(srv.lastHistory.find("\"old_body\":\"yes, that one\"") != std::string::npos && srv.lastHistory.find("\"scope\":\"dm\"") != std::string::npos);
     CHECK(okay_account_chat_message(a, 63, &msg) == OKAY_OK && std::string(msg.body) == "yes, that map" && msg.edited == 1);
+    // The edit history: the earlier versions, oldest first (a second edit adds a second one).
+    okay_message_edit_info ver{};
+    CHECK(okay_account_chat_edit_history(a, mineId) == 1 && okay_account_chat_edit_version(a, 0, &ver) == OKAY_OK);
+    CHECK(std::string(ver.body) == "yes, that one" && ver.when > 0);
+    CHECK(okay_account_chat_edit(a, mineId, "yes, that map!") == OKAY_OK && okay_account_chat_edit_history(a, mineId) == 2);
+    CHECK(okay_account_chat_edit_version(a, 0, &ver) == OKAY_OK && std::string(ver.body) == "yes, that one");
+    CHECK(okay_account_chat_edit_version(a, 1, &ver) == OKAY_OK && std::string(ver.body) == "yes, that map");
+    CHECK(okay_account_chat_edit_version(a, 2, &ver) == OKAY_ERR_ARGUMENT && okay_account_chat_edit_history(a, 424242) == OKAY_ERR_NOT_FOUND);
+    CHECK(okay_account_chat_edit_history(a, 258) == 0);   // never edited: nothing kept
     CHECK(okay_account_chat_edit(a, 258, "not mine") == OKAY_ERR_REFUSED && okay_account_chat_edit(a, mineId, "  ") == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_chat_delete(a, 258) == OKAY_ERR_REFUSED);
     CHECK(okay_account_chat_delete(a, mineId) == OKAY_OK && okay_account_chat_message_count(a) == 63);
@@ -1354,6 +1388,51 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat(a, 0, &newest) == OKAY_OK && std::string(newest.line) == "You: Photo");
     CHECK(okay_account_chat_message(a, okay_account_chat_message_count(a) - 1, &msg) == OKAY_OK && msg.kind == OKAY_MESSAGE_IMAGE && Read(msg.media_path) == "MY-PHOTO");
     CHECK(okay_account_chat_send_file(a, sam.c_str(), (data / "none.png").string().c_str()) == OKAY_ERR_NOT_FOUND);
+
+    // Messages extras (ChatExtras.cpp): the list's newest message and, for a direct chat, typing and how far my newest one got.
+    {
+        int64_t lastId = 0, lastWhen = 0;
+        int lastMine = 0;
+        CHECK(okay_account_chats_refresh(a) == OKAY_OK);
+        CHECK(okay_account_chat_last(a, sam.c_str(), &lastId, &lastWhen, &lastMine) == 1 && lastMine == 1 && lastId > 0 && lastWhen > 0);   // my photo is the newest
+        CHECK(okay_account_chat_last(a, "d:nobody", &lastId, &lastWhen, &lastMine) == 0 && okay_account_chat_last(nullptr, sam.c_str(), nullptr, nullptr, nullptr) == 0);
+        okay_chat_status cs{};
+        CHECK(okay_account_chat_status(a, kSam, lastId, lastWhen, &cs) == OKAY_OK && cs.typing == 1);   // Sam is typing (srv.samTyping)
+        CHECK(cs.receipt == OKAY_RECEIPT_SENT || cs.receipt == OKAY_RECEIPT_DELIVERED);                 // Sam read up to 258 only
+        srv.samRead = (long)lastId;
+        srv.samTyping = false;
+        CHECK(okay_account_chat_status(a, kSam, lastId, lastWhen, &cs) == OKAY_OK && cs.typing == 0 && cs.receipt == OKAY_RECEIPT_SEEN);
+        CHECK(okay_account_chat_status(a, kSam, 0, 0, &cs) == OKAY_OK && cs.receipt == OKAY_RECEIPT_NONE);   // theirs is the newest: no receipt
+        CHECK(okay_account_chat_status(a, "", 0, 0, &cs) == OKAY_ERR_ARGUMENT && okay_account_chat_status(a, kSam, 0, 0, nullptr) == OKAY_ERR_ARGUMENT);
+        srv.samRead = 258;
+        srv.samTyping = true;
+        // a voice message's sound: fetched once from this server's chat files; elsewhere is refused; a file that is not a sound does not play
+        char vpath[512];
+        const std::string vurl = "https://fake.supabase.test/storage/v1/object/public/chat/u/c3-hello.wav";
+        const int before = srv.downloads;
+        CHECK(okay_account_voice_fetch(a, vurl.c_str(), vpath, sizeof vpath) == OKAY_OK && Read(vpath) == "PICTURE-BYTES" && srv.downloads == before + 1);
+        char again[512];
+        CHECK(okay_account_voice_fetch(a, vurl.c_str(), again, sizeof again) == OKAY_OK && std::string(again) == vpath && srv.downloads == before + 1);   // kept
+        CHECK(okay_account_voice_fetch(a, "https://elsewhere.example/v.wav", again, sizeof again) == OKAY_ERR_REFUSED);
+        CHECK(okay_account_voice_fetch(a, vurl.c_str(), again, 4) == OKAY_ERR_ARGUMENT && okay_account_voice_fetch(a, nullptr, again, sizeof again) == OKAY_ERR_ARGUMENT);
+        CHECK(okay_voice_play(vpath) != OKAY_OK && okay_voice_play(nullptr) == OKAY_ERR_ARGUMENT);
+        float pos = 0.5f;
+        CHECK(okay_voice_state(vpath, &pos) == 0 && pos == 0.0f && okay_voice_pause(1) == OKAY_ERR_NOT_FOUND);
+        okay_voice_stop();
+        // the time zone: whole minutes, within a day's reach, and following TZ where the system has it
+        const int off = okay_utc_offset_seconds();
+        CHECK(off % 60 == 0 && off >= -14 * 3600 && off <= 14 * 3600);
+#ifndef _WIN32
+        setenv("TZ", "Etc/GMT-3", 1);   // POSIX names it with the sign turned: three hours east of UTC
+        tzset();
+        CHECK(okay_utc_offset_seconds() == 3 * 3600);
+        setenv("TZ", "Etc/GMT+5", 1);
+        tzset();
+        CHECK(okay_utc_offset_seconds() == -5 * 3600);
+        unsetenv("TZ");
+        tzset();
+#endif
+    }
 
     // Pin, mute and mark unread: kept on this device, pinned first, a muted chat left out of the total.
     CHECK(okay_account_chats_refresh(a) == OKAY_OK);
@@ -1402,6 +1481,14 @@ void TestChatMore(const fs::path& tmp) {
     CHECK(okay_account_chat_forward(a, 258, leeKey.c_str()) == OKAY_OK && srv.dms.size() == dmsBefore + 1);
     CHECK(srv.dms.back().to == kLee && srv.dms.back().body == "line 58");
     CHECK(okay_account_chat_forward(a, 258, "nope") == OKAY_ERR_ARGUMENT);
+    // Search every conversation: a direct chat's hit and a group's hit, each with the conversation to open; nothing for no words.
+    okay_search_hit_info hit{};
+    CHECK(okay_account_chat_search(a, "line 59") == 1 && okay_account_chat_search_hit(a, 0, &hit) == OKAY_OK);
+    CHECK(std::string(hit.key) == sam && hit.id == 259 && std::string(hit.body) == "line 59" && std::string(hit.chat) == "Sam");
+    CHECK(okay_account_chat_search(a, "hi all") == 1 && okay_account_chat_search_hit(a, 0, &hit) == OKAY_OK);
+    CHECK(std::string(hit.key) == "g:9" && hit.id == 38 && std::string(hit.sender) == "sam" && std::string(hit.chat) == "Group");   // g:9 was left above: not in the list, so the plain name
+    CHECK(okay_account_chat_search(a, "zzz nothing") == 0 && okay_account_chat_search(a, "  ") == 0);
+    CHECK(okay_account_chat_search_hit(a, 0, &hit) == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_chat_set_flag(a, leeKey.c_str(), OKAY_CHAT_ARCHIVED, 1) == OKAY_OK);
     CHECK(okay_account_chats_refresh(a) == OKAY_OK);
     for (int i = 0; i < okay_account_chat_count(a); ++i)
@@ -1857,6 +1944,15 @@ void TestMarketplace(const fs::path& tmp) {
     CHECK(okay_account_market_publish(a, "Pack", "", "nonsense", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_market_publish(a, "Pack", "", "model", (data / "nothing.zip").string().c_str()) == OKAY_ERR_ARGUMENT);
     CHECK(srv.social.nextId == calls && srv.lastListing.empty());
+    // An iPhone lists no scripts or templates (App Store 2.5.2); a phone lists only data-folder games, checked before the upload.
+    CHECK(okay_account_market_set_platform(a, "ios") == OKAY_OK);
+    CHECK(okay_account_market_publish(a, "Pack", "", "script", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_market_publish(a, "Pack", "", "template", (data / "launcher.cfg").string().c_str()) == OKAY_ERR_REFUSED);
+    CHECK(okay_account_market_publish_game(a, "Moss", "", (data / "launcher.cfg").string().c_str(), "ios", "windows_exe") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_market_publish_game(a, "Moss", "", (data / "launcher.cfg").string().c_str(), "", "data") == OKAY_ERR_ARGUMENT);
+    CHECK(okay_account_market_publish_game(a, "Moss", "", (data / "nothing.zip").string().c_str(), "ios", "data") == OKAY_ERR_ARGUMENT);
+    CHECK(srv.social.nextId == calls && srv.lastListing.empty());
+    CHECK(okay_account_market_set_platform(a, nullptr) == OKAY_OK);
 
     CHECK(okay_account_market_item(nullptr, 0, &it) == OKAY_ERR_ARGUMENT && okay_account_market_query(nullptr, 0, -1, 0, "", 0) == OKAY_ERR_ARGUMENT);
     okay_account_close(a);
@@ -2791,6 +2887,126 @@ void TestAppUpdates(const fs::path& tmp) {
 
 }  // namespace
 
+// ---- a server that fails: every refresh says so, in words, and keeps the data it read before ----------------------------------
+
+/// A fake server that answers like `fn` while `mode` is 0, and otherwise fails every request except the sign-in:
+/// 1 = 503, 2 = 200 with an answer that is not JSON, 3 = 401 (asks to sign in again), 4 = no answer (no connection).
+struct Flaky {
+    okay_http_fn fn;
+    void* user;
+    int mode = 0;
+};
+void FlakyAnswer(void* user, const char* method, const char* url, const char* headers, const char* body, okay_http_reply* reply) {
+    Flaky& f = *static_cast<Flaky*>(user);
+    const std::string u = url;
+    if (f.mode == 0 || u.find("/auth/v1/") != std::string::npos) return f.fn(f.user, method, url, headers, body, reply);
+    if (f.mode == 1) { const std::string t = "{\"message\":\"upstream unavailable\"}"; return okay_http_reply_set(reply, 503, t.data(), t.size()); }
+    if (f.mode == 2) { const std::string t = "<html>Bad gateway</html>"; return okay_http_reply_set(reply, 200, t.data(), t.size()); }
+    if (f.mode == 3) { const std::string t = "{\"message\":\"JWT expired\"}"; return okay_http_reply_set(reply, 401, t.data(), t.size()); }
+    // mode 4: no answer
+}
+
+/// One refresh call and its count of rows.
+struct ReadCase {
+    const char* name;
+    std::function<int(okay_account*)> refresh;
+    std::function<int(okay_account*)> count;
+};
+
+void RunReadCases(okay_account* a, Flaky& f, const std::vector<ReadCase>& cases) {
+    for (const ReadCase& c : cases) {
+        f.mode = 0;
+        CHECK(c.refresh(a) == OKAY_OK);
+        const int rows = c.count(a);
+        for (int mode = 1; mode <= 4; ++mode) {
+            f.mode = mode;
+            const int r = c.refresh(a);
+            if (r == OKAY_OK) std::cout << "  " << c.name << " said success with mode " << mode << "\n";
+            CHECK(r != OKAY_OK);
+            CHECK(c.count(a) == rows);   // the last good data stays
+            const std::string words = okay_account_message(a);
+            if (words.empty()) std::cout << "  " << c.name << " gave no words with mode " << mode << "\n";
+            CHECK(!words.empty());
+            CHECK(words.find("HTTP") == std::string::npos && words.find("503") == std::string::npos);   // plain words only
+        }
+        f.mode = 0;
+        CHECK(c.refresh(a) == OKAY_OK && c.count(a) == rows);   // and it recovers
+    }
+}
+
+void TestReadFailures(const fs::path& tmp) {
+    RUN_SUITE("account: a server that fails (503, garbage, 401, no connection) is an error with words, and the last good data stays");
+    {   // friends, invites, messages, group people (the social fake)
+        SocialServer srv;
+        Flaky f{&SocialAnswer, &srv};
+        okay_account* a = OpenFakeAccount(tmp / "fail_social", tmp / "fail_social" / "config");
+        CHECK(a != nullptr);
+        if (a) {
+            CHECK(okay_account_set_http(a, &FlakyAnswer, &f) == OKAY_OK);
+            CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+            RunReadCases(a, f, {
+                {"friends", [](okay_account* x) { return okay_account_friends_refresh(x); }, [](okay_account* x) { return okay_account_friend_count(x); }},
+                {"invites", [](okay_account* x) { return okay_account_invites_refresh(x); }, [](okay_account* x) { return okay_account_invite_count(x); }},
+                {"chats", [](okay_account* x) { return okay_account_chats_refresh(x); }, [](okay_account* x) { return okay_account_chat_count(x); }},
+                {"a conversation", [](okay_account* x) { return okay_account_chat_open(x, (std::string("d:") + kSam).c_str()); },
+                 [](okay_account* x) { return okay_account_chat_message_count(x); }},
+                {"group people", [](okay_account* x) { return okay_account_group_members_refresh(x, "g:9"); },
+                 [](okay_account* x) { return okay_account_group_member_count(x); }},
+            });
+            CHECK(okay_account_chats_refresh(a) == OKAY_OK && okay_account_chat_count(a) == 3);
+            okay_account_close(a);
+        }
+    }
+    {   // forums, posts, servers (the forum fake)
+        ForumServer srv;
+        srv.servers = "[{\"id\":\"s1\",\"name\":\"Arena\",\"room\":\"\",\"host_addr\":\"127.0.0.1\",\"port\":1,\"players\":1,\"max_players\":8,"
+                      "\"region\":\"EU\",\"game\":\"Star Arena\",\"map\":\"Docks\",\"has_password\":false,\"dedicated\":false,\"host_id\":\"" + std::string(kSam) + "\"}]";
+        Flaky f{&ForumAnswer, &srv};
+        okay_account* a = OpenSignedIn(tmp, "fail_forums", &FlakyAnswer, &f);
+        CHECK(a != nullptr);
+        if (a) {
+            RunReadCases(a, f, {
+                {"forums", [](okay_account* x) { return okay_account_forums_refresh(x); }, [](okay_account* x) { return okay_account_forum_section_count(x); }},
+                {"forum posts", [](okay_account* x) { return okay_account_forum_posts_refresh(x, 3); }, [](okay_account* x) { return okay_account_forum_post_count(x); }},
+                {"servers", [](okay_account* x) { return okay_account_servers_refresh(x, nullptr); }, [](okay_account* x) { return okay_account_server_count(x); }},
+            });
+            CHECK(okay_account_forums_refresh(a) == OKAY_OK && okay_account_forum_section_count(a) == 3);
+            okay_account_close(a);
+        }
+    }
+    {   // the Marketplace and its reviews
+        MarketServer srv;
+        Flaky f{&MarketAnswer, &srv};
+        okay_account* a = OpenFakeAccount(tmp / "fail_market", tmp / "fail_market" / "config");
+        CHECK(a != nullptr);
+        if (a) {
+            CHECK(okay_account_set_http(a, &FlakyAnswer, &f) == OKAY_OK);
+            CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+            RunReadCases(a, f, {
+                {"marketplace", [](okay_account* x) { return okay_account_market_refresh(x); },
+                 [](okay_account* x) { return okay_account_market_query(x, 0, -1, 0.0f, nullptr, 0); }},
+                {"reviews", [](okay_account* x) { return okay_account_market_reviews_refresh(x, 1); }, [](okay_account* x) { return okay_account_market_review_count(x); }},
+            });
+            okay_account_close(a);
+        }
+    }
+    {   // cloud projects and shared games
+        CloudServer srv;
+        Flaky f{&CloudAnswer, &srv};
+        okay_account* a = OpenFakeAccount(tmp / "fail_cloud", tmp / "fail_cloud" / "config");
+        CHECK(a != nullptr);
+        if (a) {
+            CHECK(okay_account_set_http(a, &FlakyAnswer, &f) == OKAY_OK);
+            CHECK(okay_account_sign_in(a, "maya@example.com", "pw-123") == OKAY_OK);
+            RunReadCases(a, f, {
+                {"cloud projects", [](okay_account* x) { return okay_cloud_projects_refresh(x); }, [](okay_account* x) { return okay_cloud_project_count(x); }},
+                {"shared games", [](okay_account* x) { return okay_share_refresh(x); }, [](okay_account* x) { return okay_share_count(x); }},
+            });
+            okay_account_close(a);
+        }
+    }
+}
+
 int main() {
     const fs::path tmp = fs::temp_directory_path() / ("okay_capi_test_" + std::to_string((long long)std::time(nullptr)));
     std::error_code ec;
@@ -2820,6 +3036,7 @@ int main() {
     TestProfileSettings(tmp);
     TestMarketplace(tmp);
     TestAppUpdates(tmp);
+    TestReadFailures(tmp);
     fs::remove_all(tmp, ec);
     TEST_MAIN_RESULT();
 }

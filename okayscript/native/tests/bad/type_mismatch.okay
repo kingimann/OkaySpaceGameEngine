@@ -1,0 +1,5 @@
+module mismatch
+
+void main() {
+    i32 x = true
+}

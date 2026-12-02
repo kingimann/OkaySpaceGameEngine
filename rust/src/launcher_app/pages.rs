@@ -95,17 +95,11 @@ impl App {
     /// The friends, invites and notifications are read once the page has shown its placeholders for a frame (the reading
     /// waits for the server). True when they are there to draw.
     pub(super) fn social_ready(&mut self) -> bool {
-        if self.social.fresh || !self.signed_in() {
+        if (self.social.fresh && self.chats.fresh) || !self.signed_in() {
             return true;
         }
-        if !self.read_now() {
-            return false;
-        }
-        if let Some(a) = self.account.as_mut() {
-            self.social.refresh(a);
-            self.chats.refresh(a); // the unread count on Home's Messages button, Profile and the tab
-        }
-        true
+        // read on the reading thread (work.rs), the unread count on Home's Messages button, Profile and the tab with it
+        (self.social.fresh || self.read_ready(|a| &mut a.social, |s, a| s.refresh(a))) && self.read_chats_now()
     }
 
     pub(super) fn test_version_card(&mut self, f: &mut Frame) {
@@ -457,7 +451,17 @@ impl App {
             k.skeleton_rows(f, 4);
             return;
         }
-        if !self.social.message.is_empty() {
+        let read_error = self.social.read_error.clone();
+        if !read_error.is_empty() && self.social.friends.is_empty() && self.social.invites.is_empty() {
+            // nothing read yet and the server failed: not "No friends yet"
+            if k.read_failed(f, "##friendsfail", "Couldn't load your friends", &read_error, false) {
+                self.social.fresh = false;
+            }
+            return;
+        }
+        if !read_error.is_empty() {
+            k.read_failed(f, "##friendsfail", "Couldn't load your friends", &read_error, true);
+        } else if !self.social.message.is_empty() {
             let m = self.social.message.clone();
             let ok = reads_ok(&m);
             k.note(f, if ok { Icon::Check } else { Icon::Info }, if ok { k.l.success } else { k.l.warning }, &m);
@@ -551,6 +555,15 @@ impl App {
             return;
         }
         let notes = self.social.notifications.clone();
+        let read_error = self.social.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##notesfail", "Couldn't load your notifications", &read_error, !notes.is_empty()) {
+                self.social.fresh = false;
+            }
+            if notes.is_empty() {
+                return;
+            }
+        }
         if notes.is_empty() {
             k.empty(f, "##nonotes", Icon::Bell, "Nothing here", "Friend requests, invites and updates show here.", None, None);
             return;
@@ -623,6 +636,10 @@ impl App {
             Sheet::Attach => self.attach_sheet(f),
             Sheet::Forward => self.forward_sheet(f),
             Sheet::MessageInfo => self.message_info_sheet(f),
+            Sheet::Stickers => self.sticker_sheet(f),
+            Sheet::SendLater => self.send_later_sheet(f),
+            Sheet::Scheduled => self.scheduled_sheet(f),
+            Sheet::ChatRow => self.chat_row_sheet(f),
         }
     }
     // the Delete account sheet: settings.rs

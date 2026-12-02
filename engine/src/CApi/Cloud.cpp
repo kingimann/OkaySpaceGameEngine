@@ -207,13 +207,16 @@ int okay_cloud_sync(okay_account* a, const char* project_dir, const char* name, 
 int okay_cloud_projects_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->cloudProjects.clear();
-        if (int r = SignedIn(a, "Sign in to see your cloud projects.")) return r;
+        if (int r = SignedIn(a, "Sign in to see your cloud projects.")) { a->cloudProjects.clear(); return r; }
         auto db = a->svc->Db();
         bool reached = false;
-        for (const okay::projectsync::CloudProject& p : okay::projectsync::ListProjects(db, &reached))
+        const okay::capi::ReadWatch watch(a);
+        const auto list = okay::projectsync::ListProjects(db, &reached);
+        if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the server. Check your connection and try again.");
+        if (watch.Failed()) return watch.Error();   // the projects read before stay
+        a->cloudProjects.clear();
+        for (const okay::projectsync::CloudProject& p : list)
             a->cloudProjects.push_back(CloudRow{p.id, p.name, p.revision, p.updated});
-        if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the server.");
         return a->Say(OKAY_OK, "");
     });
 }
@@ -343,13 +346,15 @@ int okay_share_create(okay_account* a, const char* project_dir, const char* titl
 int okay_share_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        a->shares.clear();
-        if (int r = SignedIn(a, "Sign in to see shared games.")) return r;
+        if (int r = SignedIn(a, "Sign in to see shared games.")) { a->shares.clear(); return r; }
         auto db = a->svc->Db();
         auto st = a->svc->Storage();
         bool reached = false;
+        const okay::capi::ReadWatch watch(a);
         const std::vector<okay::TestSession> list = okay::TestSessions(db, st).List(&reached);
-        if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the server.");
+        if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the server. Check your connection and try again.");
+        if (watch.Failed()) return watch.Error();   // the shared games read before stay
+        a->shares.clear();
         const std::string me = a->svc->UserId();
         std::map<std::string, std::string> names;   // the sharers' public names, asked once each (profiles.username)
         for (const okay::TestSession& s : list) {

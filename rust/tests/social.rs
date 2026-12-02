@@ -5,6 +5,7 @@
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
 use common::{field, iso, now, turn, LEE, ME, SAM, TROLL};
+use okay::launcher_app::chatlive::{history_rows, pin_bar};
 use okay::launcher_app::forms::{ChatFilter, Chats};
 use okay::launcher_app::forums::Forums;
 use okay::launcher_app::servers::Servers;
@@ -39,6 +40,8 @@ struct Server {
     edited: Vec<i64>,
     /// Pinned direct messages (message_pins).
     pins: Vec<i64>,
+    /// How the server fails after the sign-in: 0 not at all, 1 a 503, 2 an answer that is not JSON, 3 no answer at all.
+    down: u8,
 }
 
 impl Server {
@@ -86,12 +89,40 @@ impl Server {
     }
 }
 
+/// A 0.1 second 8-bit mono WAV whose every byte is plain ASCII (the fake server's bodies are text): 8000 Hz, so the rate and byte
+/// rate are 0x1F40, and the samples are 0x40 to 0x7F.
+fn tiny_wav() -> String {
+    let mut b: Vec<u8> = Vec::new();
+    b.extend(b"RIFF");
+    b.extend(&(36u32 + 800).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(&16u32.to_le_bytes());
+    b.extend(&1u16.to_le_bytes()); // PCM
+    b.extend(&1u16.to_le_bytes()); // mono
+    b.extend(&8000u32.to_le_bytes());
+    b.extend(&8000u32.to_le_bytes());
+    b.extend(&1u16.to_le_bytes());
+    b.extend(&8u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend(&800u32.to_le_bytes());
+    b.extend((0..800).map(|i| 0x40 + (i % 0x40) as u8));
+    String::from_utf8(b).unwrap()
+}
+
+const VOICE_URL: &str = "https://fake.supabase.test/storage/v1/object/public/chat/u/v1.wav";
+
 fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
     s.log.push(r.clone());
     let u = r.url.as_str();
     let get = r.method == "GET";
     if let Some(reply) = common::sign_in_reply(u).or_else(|| common::id_by_name_reply(u)) {
         return Some(reply);
+    }
+    match s.down {
+        1 => return Some((503, r#"{"message":"upstream unavailable"}"#.into())),
+        2 => return Some((200, "<html>Bad gateway</html>".into())),
+        3 => return None,
+        _ => {}
     }
     if u.contains("/rest/v1/profiles") {
         if !get {
@@ -153,9 +184,11 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
             }
             return Some((204, String::new()));
         }
+        // a search: the messages with the words in them (the address's "*words*", spaces as %20)
+        let found = u.split("body=ilike.*").nth(1).map(|x| x.split('*').next().unwrap_or("").replace("%20", " ").to_lowercase());
         let with = [SAM, LEE, TROLL].into_iter().find(|p| u.contains("or=") && u.contains(p));
         let mut rows: Vec<&(i64, String, String, String, i64)> =
-            s.dms.iter().filter(|m| with.is_none_or(|p| m.1 == p || m.2 == p)).collect();
+            s.dms.iter().filter(|m| with.is_none_or(|p| m.1 == p || m.2 == p)).filter(|m| found.as_ref().is_none_or(|w| m.3.to_lowercase().contains(w))).collect();
         rows.sort_by_key(|m| std::cmp::Reverse(m.0));
         let rows: Vec<String> = rows
             .iter()
@@ -182,7 +215,7 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some(if get { (200, "[]".into()) } else { (204, String::new()) });
     }
     if u.contains("/rest/v1/typing_state") {
-        if get && s.sam_typing {
+        if get && s.sam_typing && u.contains(SAM) {
             return Some((200, format!(r#"[{{"at":"{}"}}]"#, iso(now()))));
         }
         return Some(if get { (200, "[]".into()) } else { (201, String::new()) });
@@ -223,6 +256,17 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some((200, format!("[{}]", rows.join(","))));
     }
     if u.contains("/rest/v1/message_edits") {
+        if get {
+            // the earlier versions of one message, oldest first
+            let id = num("target_id=eq.");
+            let rows: Vec<String> = s
+                .history
+                .iter()
+                .filter(|h| h.contains(&format!("\"target_id\":{},", id)))
+                .map(|h| format!(r#"{{"old_body":"{}","edited_at":"{}"}}"#, field(h, "old_body").unwrap_or_default(), iso(now() - 60)))
+                .collect();
+            return Some((200, format!("[{}]", rows.join(","))));
+        }
         s.history.push(r.body.clone());
         return Some((201, String::new()));
     }
@@ -237,6 +281,9 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
             ));
         }
         return Some((204, String::new()));
+    }
+    if get && u.contains("/storage/v1/object/public/chat/") && u.ends_with(".wav") {
+        return Some((200, tiny_wav()));
     }
     if u.contains("/storage/v1/object/chat/") {
         return Some((200, r#"{"Key":"chat/x"}"#.into()));
@@ -262,13 +309,24 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         if r.method == "POST" {
             return Some((201, String::new()));
         }
-        if !u.contains("convo_id=eq.9") {
+        let found = u.split("body=ilike.*").nth(1).map(|x| x.split('*').next().unwrap_or("").replace("%20", " ").to_lowercase());
+        if !u.contains("convo_id=eq.9") && found.is_none() {
             return Some((200, "[]".into()));
         }
         let rows: Vec<String> = s
             .group
             .iter()
-            .map(|m| format!(r#"{{"id":{},"sender":"{}","sender_name":"{}","body":"{}","created_at":"{}"}}"#, m.0, m.1, m.2, m.3, iso(m.4)))
+            .filter(|m| found.as_ref().is_none_or(|w| m.3.to_lowercase().contains(w)))
+            .map(|m| {
+                format!(
+                    r#"{{"id":{},"convo_id":9,"sender":"{}","sender_name":"{}","body":"{}","created_at":"{}"}}"#,
+                    m.0,
+                    m.1,
+                    m.2,
+                    m.3,
+                    iso(m.4)
+                )
+            })
             .collect();
         return Some((200, format!("[{}]", rows.join(","))));
     }
@@ -553,6 +611,196 @@ fn replies_edits_reactions_receipts_marks_people_and_files() {
 }
 
 #[test]
+fn pins_edit_history_and_search_over_every_chat() {
+    let _t = turn();
+    let fx = fixture("round3");
+    let mut a = fx.signed_in();
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    let sam = c.list.iter().find(|x| !x.group && x.title == "Sam").unwrap().clone();
+    c.choose(&sam);
+    c.load_open(&mut a);
+    // the pinned bar: the newest pinned message first, a tap goes on to the next, round to the newest again
+    assert!(pin_bar(&c.messages, c.live.pin_cursor).is_none());
+    assert_eq!(c.pin(&mut a, 1, true), "Pinned for everyone in this chat.");
+    assert_eq!(c.pin(&mut a, 3, true), "Pinned for everyone in this chat.");
+    let bar = pin_bar(&c.messages, c.live.pin_cursor).unwrap();
+    assert_eq!((bar.id, bar.title()), (3, "Pinned message 1 of 2".to_string()));
+    c.live.pin_cursor = bar.next_cursor();
+    assert_eq!(pin_bar(&c.messages, c.live.pin_cursor).unwrap().id, 1);
+    assert_eq!(c.pin(&mut a, 1, false), "Unpinned.");
+    assert_eq!(pin_bar(&c.messages, 5).unwrap().title(), "Pinned message");
+    // edit history: each edit keeps the words it replaced; the sheet lists them newest first under what the message says now
+    c.compose.set("first words");
+    assert!(c.send(&mut a), "{}", c.message);
+    let mine = c.messages.last().unwrap().clone();
+    assert!(a.edit_history(mine.id).is_empty(), "never edited: nothing kept");
+    for words in ["second words", "third words"] {
+        let m = c.messages.iter().find(|m| m.id == mine.id).unwrap().clone();
+        c.start_edit(&m);
+        c.compose.set(words);
+        assert!(c.send(&mut a), "{}", c.message);
+    }
+    let versions = a.edit_history(mine.id);
+    assert_eq!(versions.iter().map(|v| v.body.as_str()).collect::<Vec<_>>(), ["first words", "second words"]);
+    assert!(versions.iter().all(|v| v.when > 0));
+    let rows = history_rows(&versions, &c.messages.iter().find(|m| m.id == mine.id).unwrap().body);
+    assert_eq!(rows.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(), ["third words", "second words", "first words"]);
+    // search over every conversation: the box's words, once they have stood still, give hits by conversation
+    c.refresh(&mut a);
+    c.search.set("map");
+    c.search_all(&mut a, 10.0); // the words just changed: wait
+    assert!(c.live.groups.is_empty());
+    c.search_all(&mut a, 11.0);
+    let found: Vec<(String, Vec<i64>)> = c.live.groups.iter().map(|g| (g.chat.clone(), g.hits.iter().map(|h| h.id).collect())).collect();
+    assert_eq!(found, vec![("Saturday crew".to_string(), vec![40]), ("Sam".to_string(), vec![3])]);
+    c.search.set("a");
+    c.search_all(&mut a, 12.0);
+    assert!(c.live.groups.is_empty(), "one letter is not searched");
+    // a hit opens its conversation and asks to go to the message
+    c.search.set("hosting");
+    c.search_all(&mut a, 20.0);
+    c.search_all(&mut a, 21.0);
+    let g = c.live.groups[0].clone();
+    assert!(c.open_hit(&g.key, g.hits[0].id));
+    assert_eq!((c.open.title.as_str(), c.live.jump), ("Sam", Some(3)));
+    assert!(!c.open_hit("d:nobody", 1));
+}
+
+#[test]
+fn the_list_knows_typing_receipts_voice_sounds_and_the_time_zone() {
+    let _t = turn();
+    let fx = fixture("status");
+    let t = now();
+    {
+        let mut srv = fx.server.borrow_mut();
+        srv.dms.push((20, ME.into(), SAM.into(), "see you there".into(), t - 100));
+        srv.sam_read = 2;
+        srv.sam_typing = true;
+    }
+    let mut a = fx.signed_in();
+    a.refresh_chats().unwrap();
+    let sam_key = format!("d:{}", SAM);
+    // the newest message of a chat and whether it is mine; nothing for a chat that is not there
+    assert_eq!(a.chat_last(&sam_key), Some((20, t - 100, true)));
+    assert_eq!(a.chat_last(&format!("d:{}", LEE)).map(|l| (l.0, l.2)), Some((5, false)));
+    assert_eq!(a.chat_last("d:nobody"), None);
+    // typing now; Sam read up to 2 and their app was online after my message: Delivered
+    assert_eq!(a.chat_status(SAM, Some((20, t - 100))), Some((true, Receipt::Delivered)));
+    // they read it: Seen
+    fx.server.borrow_mut().sam_read = 20;
+    fx.server.borrow_mut().sam_typing = false;
+    assert_eq!(a.chat_status(SAM, Some((20, t - 100))), Some((false, Receipt::Seen)));
+    // my newest message is not the chat's newest: no receipt asked for
+    assert_eq!(a.chat_status(SAM, None), Some((false, Receipt::None)));
+    assert!(a.chat_status("", None).is_none());
+    // a voice message's sound: fetched once from this server's chat files, never from anywhere else
+    let path = a.voice_fetch(VOICE_URL).expect("fetch");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!((&bytes[..4], bytes.len()), (&b"RIFF"[..], 844));
+    let asked = fx.server.borrow().log.iter().filter(|r| r.url.ends_with("v1.wav")).count();
+    assert_eq!(a.voice_fetch(VOICE_URL).unwrap(), path);
+    assert_eq!(fx.server.borrow().log.iter().filter(|r| r.url.ends_with("v1.wav")).count(), asked, "fetched again");
+    assert!(a.voice_fetch("https://elsewhere.example/v.wav").is_err());
+    // playing needs a sound device: where there is none it says so in words and nothing is left playing
+    assert_eq!(okay::voice::state(&path), okay::voice::State::Idle);
+    match okay::voice::play(&path) {
+        Ok(()) => assert!(!matches!(okay::voice::state(&path), okay::voice::State::Idle)),
+        Err(e) => assert!(e.message.contains("udio") || e.message.contains("sound"), "{}", e.message),
+    }
+    okay::voice::stop();
+    assert_eq!(okay::voice::state(&path), okay::voice::State::Idle);
+    // the time zone: a whole number of minutes, within a day's reach
+    let off = okay::utc_offset_seconds();
+    assert!(off % 60 == 0 && off.abs() <= 14 * 3600, "{}", off);
+}
+
+#[test]
+fn stickers_voice_messages_and_messages_for_later_in_a_conversation() {
+    use okay::launcher_app::chatkinds::{parse_sticker, parse_voice, row_line, sticker_body, Sticker};
+    let _t = turn();
+    let fx = fixture("later");
+    let t = now();
+    fx.server.borrow_mut().dms.push((30, SAM.into(), ME.into(), format!("[Voice] 0:12 {}", VOICE_URL), t - 50));
+    let mut a = fx.signed_in();
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    let sam = c.list[0].clone();
+    c.choose(&sam);
+    c.load_open(&mut a);
+    // a voice message is read as one, with its length
+    let v = c.messages.iter().find_map(|m| parse_voice(&m.body)).expect("a voice message");
+    assert_eq!((v.secs, v.url.as_str()), (12, VOICE_URL));
+    // a tap fetches it (no worker here: on the spot), remembers its place, and plays it where there is a sound device
+    assert!(c.voice_path(VOICE_URL).is_none());
+    c.voice_tap(&mut a, VOICE_URL);
+    let path = c.voice_path(VOICE_URL).expect("fetched").to_string();
+    assert!(fs::metadata(&path).is_ok());
+    okay::voice::stop();
+    // a sticker goes as a message of its own kind and reads back; the list says it in words
+    assert!(c.send_body(&mut a, &sticker_body(Sticker::Heart)), "{}", c.message);
+    assert_eq!(fx.server.borrow().dms.last().map(|m| m.3.clone()), Some("[Sticker] okay:heart".to_string()));
+    assert_eq!(c.messages.last().and_then(|m| parse_sticker(&m.body)), Some(Sticker::Heart));
+    c.refresh(&mut a);
+    let row = c.list.iter().find(|x| x.key == sam.key).unwrap();
+    assert_eq!(row_line(row, false), "You: Sticker: heart");
+    assert_eq!(row_line(row, true), "typing...");
+    // a message for later: kept on this device, listed for the conversation, sent when its time comes and not before
+    let at = t + 3600;
+    c.schedule_message(&fx.data, "maya", &sam, "On my way", at);
+    c.schedule_message(&fx.data, "maya", &sam, "Second", at + 60);
+    assert_eq!(c.scheduled_here().iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["On my way", "Second"]);
+    let before = fx.server.borrow().dms.len();
+    assert!(c.send_due(&mut a, &fx.data, "maya", at - 1).is_empty());
+    assert_eq!(fx.server.borrow().dms.len(), before);
+    // it survives the app being closed: another Chats reads the same file
+    let mut again = Chats::default();
+    again.load_scheduled(&fx.data, "maya");
+    assert_eq!(again.scheduled.len(), 2);
+    let id = again.scheduled[1].id;
+    again.cancel_scheduled(&fx.data, "maya", id); // cancelled before its time
+    let sent = c.send_due(&mut a, &fx.data, "maya", at + 10);
+    assert_eq!(sent, ["Sent your scheduled message to Sam"]);
+    assert_eq!(fx.server.borrow().dms.last().map(|m| (m.2.clone(), m.3.clone())), Some((SAM.to_string(), "On my way".to_string())));
+    assert_eq!(c.scheduled.len(), 1); // the other one is still waiting here (this Chats did not know it was cancelled)
+    // the file is the launcher's format: id, time, group, account, name, words
+    let text = fs::read_to_string(fx.data.join("chat_scheduled_maya.cfg")).unwrap();
+    assert!(text.contains(&format!("\t{}\t0\t{}\tSam\tSecond", at + 60, SAM)), "{}", text);
+    // the @mention bar: the other person in a direct chat, the people in a group
+    assert_eq!(c.mention_names(&mut a), ["Sam"]);
+    let group = c.list.iter().find(|x| x.group).unwrap().clone();
+    c.choose(&group);
+    c.load_open(&mut a);
+    let names = c.mention_names(&mut a);
+    assert!(names.len() == 3 && names.iter().any(|n| n.to_lowercase().contains("lee")), "{:?}", names);
+}
+
+#[test]
+fn the_list_orders_pinned_first_and_keeps_archived_apart() {
+    let _t = turn();
+    let fx = fixture("order");
+    let mut a = fx.signed_in();
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    let titles = |c: &Chats| c.shown_list().iter().map(|x| x.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&c), ["Sam", "Saturday crew", "Lee"]);
+    // pin Lee: first; archive the group: out of the list, in Archived, and its news does not count
+    let lee = format!("d:{}", LEE);
+    c.set_mark(&mut a, &lee, ChatMark::Pinned, true);
+    c.set_mark(&mut a, "g:9", ChatMark::Archived, true);
+    c.refresh(&mut a);
+    assert_eq!(titles(&c), ["Lee", "Sam"]);
+    c.filter = ChatFilter::Archived;
+    assert_eq!(titles(&c), ["Saturday crew"]);
+    assert_eq!(okay::launcher_app::chatkinds::archived_counts(&c.list).0, 1);
+    // marked unread by hand: shows under Unread
+    c.set_mark(&mut a, &format!("d:{}", SAM), ChatMark::MarkedUnread, true);
+    c.refresh(&mut a);
+    c.filter = ChatFilter::Unread;
+    assert!(titles(&c).contains(&"Sam".to_string()));
+}
+
+#[test]
 fn report_and_block() {
     let _t = turn();
     let fx = fixture("block");
@@ -614,6 +862,66 @@ fn forums_sections_threads_and_replies() {
     assert_eq!(fo.section.as_ref().map(|s| s.threads), Some(2));
     fo.new_title.set("");
     assert!(!fo.post_thread(&mut a)); // a title is needed
+}
+
+/// A server that fails (a 503, an answer that is not JSON, no answer): each read says why in plain words and keeps the rows read
+/// before, so a page shows its error state or a small note over the old rows, never "nothing here".
+#[test]
+fn a_failing_server_is_an_error_and_keeps_the_last_rows() {
+    let _t = turn();
+    let fx = fixture("failing");
+    let mut a = fx.signed_in();
+    let mut social = okay::launcher_app::forms::Social::default();
+    let mut chats = Chats::default();
+    let mut forums = Forums::default();
+    let mut servers = Servers::default();
+    social.refresh(&mut a);
+    chats.refresh(&mut a);
+    forums.refresh(&mut a);
+    servers.refresh(&mut a, 0.0);
+    let general = forums.sections[0].clone();
+    forums.open_section(&mut a, &general);
+    forums.thread = forums.threads.first().cloned();
+    assert!(forums.thread.is_some());
+    assert!(social.read_error.is_empty() && chats.read_error.is_empty() && forums.read_error.is_empty() && servers.read_error.is_empty());
+    let (friends, invites, chat_rows, sections, threads, server_rows) =
+        (social.friends.len(), social.invites.len(), chats.list.len(), forums.sections.len(), forums.threads.len(), servers.list.len());
+    assert!(friends > 0 && chat_rows > 0 && sections > 1 && server_rows > 0);
+    for mode in 1..=3u8 {
+        fx.server.borrow_mut().down = mode;
+        social.refresh(&mut a);
+        chats.refresh(&mut a);
+        forums.refresh(&mut a);
+        servers.refresh(&mut a, 0.0);
+        for (what, why) in [("friends", &social.read_error), ("messages", &chats.read_error), ("forums", &forums.read_error), ("servers", &servers.read_error)] {
+            assert!(!why.is_empty(), "{} said nothing with failure {}", what, mode);
+            assert!(!why.contains("HTTP") && !why.contains("503"), "{}: {}", what, why);
+        }
+        // the rows read before stay
+        assert_eq!(
+            (social.friends.len(), social.invites.len(), chats.list.len(), forums.sections.len(), forums.threads.len(), servers.list.len()),
+            (friends, invites, chat_rows, sections, threads, server_rows),
+            "failure {}",
+            mode
+        );
+        // the open post's replies too
+        forums.load_posts(&mut a);
+        assert!(!forums.posts_error.is_empty(), "failure {}", mode);
+    }
+    // and a server that is back clears it
+    fx.server.borrow_mut().down = 0;
+    social.refresh(&mut a);
+    chats.refresh(&mut a);
+    forums.refresh(&mut a);
+    servers.refresh(&mut a, 0.0);
+    assert!(social.read_error.is_empty() && chats.read_error.is_empty() && forums.read_error.is_empty() && servers.read_error.is_empty());
+    // nothing read yet and the server fails: no rows and an error (the page shows its error state, not "No friends yet")
+    let first = fixture("failing_first");
+    first.server.borrow_mut().down = 1;
+    let mut b = first.signed_in();
+    let mut s2 = okay::launcher_app::forms::Social::default();
+    s2.refresh(&mut b);
+    assert!(s2.friends.is_empty() && !s2.read_error.is_empty());
 }
 
 #[test]
@@ -739,6 +1047,60 @@ fn phone_pictures() {
         let shot = dir.join(format!("{}.png", name));
         let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
         common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
+    }
+}
+
+/// Pictures of Messages' later features (OKAY_SHOT_DIR; nothing without it): the list with a pinned chat, "typing..." and an
+/// Archived row, the sticker grid, a conversation with a sticker and a voice message, Send later, the waiting messages, the
+/// @mention bar and the Saved page.
+#[test]
+fn messages_more_pictures() {
+    let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
+    let _t = turn();
+    let dir = PathBuf::from(dir);
+    fs::create_dir_all(&dir).unwrap();
+    let shots: &[(&str, &str, &[&str], u32)] = &[
+        ("msg2_list", "messages", &[], 14),
+        ("msg2_stickers", "chat", &["--chat", "stickers"], 14),
+        ("msg2_chat", "chat", &[], 14),
+        ("msg2_later", "chat", &["--chat", "later"], 14),
+        ("msg2_waiting", "chat", &["--chat", "waiting"], 14),
+        ("msg2_mention", "chat", &["--chat", "mention"], 14),
+        ("msg2_saved", "saved", &[], 14),
+        // a finger dragging "Server's up" to the right: part way (the arrow shows), and let go past the line (a reply starts)
+        ("msg2_swipe_half", "chat", &["--drag-hold", "40,292,110,292,8,14"], 16),
+        ("msg2_swipe_reply", "chat", &["--drag", "40,292,140,292,8,14"], 24),
+    ];
+    for (name, page, extra, frames) in shots {
+        let fx = fixture(&format!("shot_{}", name));
+        {
+            let t = now();
+            let mut srv = fx.server.borrow_mut();
+            srv.dms.push((40, SAM.to_string(), ME.to_string(), format!("[Voice] 0:12 {}", VOICE_URL), t - 120));
+            srv.dms.push((41, ME.to_string(), SAM.to_string(), "[Sticker] okay:heart".into(), t - 100));
+            srv.dms.push((42, SAM.to_string(), ME.to_string(), "[Sticker] okay:thumbs up".into(), t - 90));
+            if *name == "msg2_list" {
+                srv.dms.push((43, ME.to_string(), LEE.to_string(), "Sent you the level, tell me what you think".into(), t - 20));
+            }
+            srv.sam_read = 41;
+            srv.sam_typing = *name == "msg2_list";
+        }
+        let mut a = fx.signed_in();
+        {
+            let mut c = Chats::default();
+            c.refresh(&mut a);
+            if *name == "msg2_list" {
+                c.set_mark(&mut a, &format!("d:{}", LEE), ChatMark::Pinned, true);
+            }
+            c.set_mark(&mut a, "g:9", ChatMark::Archived, true);
+            if let Some(sam) = c.list.iter().find(|x| x.title == "Sam").cloned() {
+                c.choose(&sam);
+                c.load_open(&mut a);
+                c.star(&mut a, 3, true);
+                c.star(&mut a, 42, true);
+            }
+        }
+        common::phone_shot(a, &fx.data, &fx.config, &dir.join(format!("{}.png", name)), *frames, &["--page", page].iter().chain(extra.iter()).copied().collect::<Vec<_>>());
     }
 }
 

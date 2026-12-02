@@ -7,7 +7,6 @@
 #include "packs.hpp"
 
 #include "files.hpp"
-#include "ir.hpp"
 #include "preproc.hpp"
 #include "lexer.hpp"
 #include "token.hpp"

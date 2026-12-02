@@ -1,0 +1,25 @@
+#pragma once
+// The module-file parser: the tokens of OkayScript's own lexer (okayscript/src/Lexer.cpp, called, not changed) to a
+// ModuleFile (ModuleAst.hpp). Grammar: design note 1.4, the part stage 2 accepts (docs/scripting/
+// okayscript_native_reference.md). Throws CompileError (Diag.hpp) at the first mistake. Our own code.
+//
+// Known duplicate (CLAUDE.md rule 19c, listed in docs/engine/shared_code.md): this is a second parser beside
+// okayscript/src/Parser.cpp, for the module grammar only. Design note 6.1 puts the module grammar inside that one
+// parser; open PR #1517 rewrites Parser.cpp, so this one waits here and folds into it after #1517 merges.
+// dup-allow: the module grammar waits outside okayscript/src/Parser.cpp until PR #1517 merges (design note 6.1)
+#include "ModuleAst.hpp"
+
+#include <string>
+
+namespace okayscript {
+namespace native {
+
+// Lex and parse one module file. `path` is only for the tree (messages are printed by the driver).
+ModuleFile ParseModule(const std::string& source, const std::string& path);
+
+// True when the source's first token is `module` followed by a name on the same line (design note 1.1: a script
+// whose first line is `module = 5` stays a script). False also when the lexer refuses the source.
+bool IsModuleSource(const std::string& source);
+
+}  // namespace native
+}  // namespace okayscript

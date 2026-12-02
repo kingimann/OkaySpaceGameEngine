@@ -1,5 +1,5 @@
-#include "elf.hpp"
-#include "link.hpp"
+#include "compile.hpp"
+#include "link/link.hpp"
 #include "diag.hpp"
 #include "harness.hpp"
 
@@ -52,7 +52,7 @@ static void diffOne(const std::string& name, const std::string& srcPath) {
         std::string error;
         if (d2.ok() && !obj.empty() && !libc.empty()) {
             libc.insert(libc.begin(), std::move(obj));
-            bin = okaycc::linkObjects(libc, error);
+            bin = okaycodegen::linkObjects(libc, error);
             if (!bin.empty()) d.clear();
         }
     }

@@ -93,8 +93,8 @@ impl App {
     /// (the read holds the frame until the server answers: started half way through the slide, the page stayed half way in
     /// until then): true when it is time to read.
     pub(super) fn read_now(&mut self) -> bool {
-        if self.motion.is_some() {
-            return false;
+        if self.motion.is_some() || self.work.busy() {
+            return false; // (a read already running holds the account: work.rs)
         }
         if !self.loading_shown {
             self.loading_shown = true;
@@ -179,13 +179,12 @@ impl App {
         if self.chats.fresh {
             return true;
         }
-        if !self.read_now() {
-            return false;
-        }
-        if let Some(a) = self.account.as_mut() {
-            self.chats.refresh(a);
-        }
-        true
+        self.read_chats_now()
+    }
+
+    /// The conversation list read (on the reading thread, work.rs): true when it is there to draw.
+    pub(super) fn read_chats_now(&mut self) -> bool {
+        self.chats.fresh || self.read_ready(|a| &mut a.chats, |c, a| c.refresh(a))
     }
 
     fn new_group_page(&mut self, f: &mut Frame) {

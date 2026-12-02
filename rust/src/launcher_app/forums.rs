@@ -203,6 +203,9 @@ pub struct Forums {
     pub new_title: TextBox,
     pub new_body: TextBox,
     pub message: String,
+    /// Why the last read of the sections, or of the open post's replies, failed ("" when it worked); the old rows stay.
+    pub read_error: String,
+    pub posts_error: String,
     pub sort: ThreadSort,
     /// The search over every section (Forums) or the open one's posts (a section).
     pub search: TextBox,
@@ -230,6 +233,8 @@ impl Default for Forums {
             new_title: TextBox::new(200),
             new_body: TextBox::new(4000),
             message: String::new(),
+            read_error: String::new(),
+            posts_error: String::new(),
             sort: ThreadSort::New,
             search: TextBox::new(80),
             shown: PAGE,
@@ -267,6 +272,7 @@ impl Forums {
             Ok(()) => String::new(),
             Err(e) => e.message,
         };
+        self.read_error = self.message.clone();
         self.sections = account.forum_sections();
         if let Some(s) = self.section.as_ref() {
             let id = s.id;
@@ -322,6 +328,7 @@ impl Forums {
             Ok(()) => String::new(),
             Err(e) => e.message,
         };
+        self.posts_error = self.message.clone();
         self.posts = account.forum_posts();
         self.posts_fresh = true;
     }
@@ -553,13 +560,7 @@ impl App {
         if self.forums.fresh {
             return true;
         }
-        if !self.read_now() {
-            return false;
-        }
-        if let Some(a) = self.account.as_mut() {
-            self.forums.refresh(a);
-        }
-        true
+        self.read_ready(|a| &mut a.forums, |m, a| m.refresh(a))
     }
 
     /// Draw a forum page (Forums, a section, a post, writing); false for any other page.
@@ -673,19 +674,19 @@ impl App {
             k.skeleton_rows(f, 4);
             return;
         }
-        let m = self.forums.message.clone();
-        self.note_if(f, &m);
         let sections = self.forums.sections.clone();
+        let read_error = self.forums.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##noforums", "Couldn't load the forums", &read_error, !sections.is_empty()) {
+                self.forums.fresh = false;
+            }
+        } else {
+            let m = self.forums.message.clone();
+            self.note_if(f, &m);
+        }
         if sections.is_empty() {
-            if k.empty(
-                f,
-                "##noforums",
-                Icon::Forum,
-                "The forums could not be read",
-                "Check the connection, then look again.",
-                Some(("Look again", Icon::Refresh)),
-                None,
-            ) == Some(0)
+            if read_error.is_empty()
+                && k.error(f, "##noforums", "The forums could not be read", "Check the connection, then try again.")
             {
                 self.forums.fresh = false;
             }
@@ -1053,7 +1054,7 @@ impl App {
         cy += th + space::XS;
         let author_hit = k.hit(f, "##threadauthor", tx, cy - 2.0, tw * 0.7, 26.0);
         k.avatar(f, tx + 10.0, cy + 10.0, 10.0, &t.author);
-        k.strong(f, tx + 26.0, cy + 2.0, &t.author, if author_hit.held { k.l.accent_pressed } else { k.l.accent }, text::CAPTION + 1.0);
+        k.strong(f, tx + 26.0, cy + 2.0, &t.author, if author_hit.held { k.l.accent_text_held } else { k.l.accent_text }, text::CAPTION + 1.0);
         let aw = k.width(f, &t.author, text::CAPTION + 1.0);
         let mut when = format!(" \u{b7} {}", ago(t.when, now));
         if t.edited {
@@ -1075,12 +1076,24 @@ impl App {
         if let Some(up) = vote {
             self.cast_vote(0, up);
         }
-        let m = self.forums.message.clone();
-        if !m.is_empty() {
-            f.reserve(k.col, space::S);
-            self.note_if(f, &m);
-        }
         let posts = self.forums.posts.clone();
+        let posts_error = self.forums.posts_error.clone();
+        if !posts_error.is_empty() {
+            // the replies could not be read: not "0 replies"; the ones read before stay under a small note
+            f.reserve(k.col, space::S);
+            if k.read_failed(f, "##postsfail", "Couldn't load the replies", &posts_error, !posts.is_empty()) {
+                self.forums.posts_fresh = false;
+            }
+            if posts.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.forums.message.clone();
+            if !m.is_empty() {
+                f.reserve(k.col, space::S);
+                self.note_if(f, &m);
+            }
+        }
         k.section(f, &format!("{} repl{}", posts.len(), if posts.len() == 1 { "y" } else { "ies" }), None);
         for p in &posts {
             self.reply_card(f, p, &t, now);
@@ -1124,7 +1137,7 @@ impl App {
         let author_hit = k.hit(f, &format!("##pa{}", p.id), x + pad, y + pad - 4.0, inner * 0.6, 26.0);
         k.avatar(f, x + pad + 9.0, y + pad + 9.0, 9.0, &p.author);
         let ac = if p.author == t.author { k.l.accent } else { k.l.text };
-        k.strong(f, x + pad + 24.0, y + pad + 1.0, &p.author, if author_hit.held { k.l.accent_pressed } else { ac }, text::CAPTION + 0.5);
+        k.strong(f, x + pad + 24.0, y + pad + 1.0, &p.author, if author_hit.held { k.l.accent_text_held } else { ac }, text::CAPTION + 0.5);
         let mut when = ago(p.when, now);
         if p.edited {
             when += " \u{b7} edited";
@@ -1158,8 +1171,8 @@ impl App {
         let rx = dx + 44.0;
         let reply = if can_reply {
             let hh = k.hit(f, &format!("##pr{}", p.id), rx - 6.0, by - 4.0, 70.0, 34.0);
-            f.icon(Icon::Chat, rx + 7.0, by + 13.0, 15.0, if hh.held { k.l.accent_pressed } else { k.l.accent });
-            f.draw_text(rx + 20.0, by + 5.0, "Reply", if hh.held { k.l.accent_pressed } else { k.l.accent }, text::CAPTION + 0.5);
+            f.icon(Icon::Chat, rx + 7.0, by + 13.0, 15.0, if hh.held { k.l.accent_text_held } else { k.l.accent_text });
+            f.draw_text(rx + 20.0, by + 5.0, "Reply", if hh.held { k.l.accent_text_held } else { k.l.accent_text }, text::CAPTION + 0.5);
             hh.pressed
         } else {
             false
@@ -1284,11 +1297,11 @@ impl App {
                     let ww2 = f.measure(word, size).0;
                     match word_kind(word) {
                         Word::Plain => f.draw_text(lx, ty, word, col, size),
-                        Word::Mention => k.strong(f, lx, ty, word, k.l.accent, size),
+                        Word::Mention => k.strong(f, lx, ty, word, k.l.accent_text, size),
                         Word::Link => {
                             n += 1;
                             let hit = k.hit(f, &format!("{}l{}", id, n), lx, ty - 2.0, ww2, lh + 2.0);
-                            let lc = if hit.held { k.l.accent_pressed } else { k.l.accent };
+                            let lc = if hit.held { k.l.accent_text_held } else { k.l.accent_text };
                             f.draw_text(lx, ty, word, lc, size);
                             f.line(lx, ty + size + 2.0, lx + ww2, ty + size + 2.0, lc, 1.0);
                             if hit.pressed {

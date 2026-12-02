@@ -209,8 +209,10 @@ int okay_account_market_refresh(okay_account* a) {
         okay::capi::ReadBlocksOf(a);
         okay::Workshop ws(*a->svc);
         bool reached = false;
+        const okay::capi::ReadWatch watch(a);
         std::vector<okay::WorkshopItem> list = ws.List(&reached);
         if (!reached) return a->Say(OKAY_ERR, "Couldn't reach the Marketplace. Check your internet connection, then try again.");
+        if (watch.Failed()) return watch.Error();   // the listings read before stay
         MarketState& m = Market(a);
         m.items = std::move(list);
         m.ratings = ws.Ratings();
@@ -390,24 +392,59 @@ int okay_account_market_remove(okay_account* a, int64_t id) {
     });
 }
 
+// Upload `file`, list it with `publish` (Workshop::Publish or PublishFor), and say how it went: the steps both listing calls share.
+extern "C++" {   // a template cannot have C linkage (this file's calls are inside extern "C")
+template <class PublishFn>
+static int UploadAndList(okay_account* a, const char* file, PublishFn publish) {
+    okay::Workshop ws(*a->svc);
+    std::string err;
+    const std::string url = ws.UploadFile(file, &err);
+    if (url.empty()) return a->Say(OKAY_ERR, err.empty() ? "The upload failed." : err);
+    if (!publish(ws, url, err)) return a->Say(OKAY_ERR, err.empty() ? "Listing it failed." : err);
+    // a server with listing reviews (docs/sql/admin.sql) has a status column: the listing waits for a moderator
+    const bool reviewed = a->svc->Api("/rest/v1/workshop_items?select=status&limit=1", "GET").ok;
+    return a->Say(OKAY_OK, reviewed ? "Sent in: it goes live once a moderator approves it." : "Listed on the Marketplace.");
+}
+}   // extern "C++"
+
 int okay_account_market_publish(okay_account* a, const char* title, const char* description, const char* kind, const char* file) {
     return Guard([&] {
         if (!a || !title || !file) return Fail(OKAY_ERR_ARGUMENT, "null account, title or file");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to list something.");
         const std::string k = kind && *kind ? kind : "game";
+        if (PlatformOf(a) == "ios" && (k == "script" || k == "template"))   // App Store guideline 2.5.2, as for Get
+            return a->Say(OKAY_ERR_REFUSED, "An iPhone cannot list scripts or templates: list them from a computer.");
         bool known = false;
         for (int i = 0; i < okay::kWorkshopKindN; ++i) known = known || k == okay::kWorkshopKinds[i].key;
         if (!known) return a->Say(OKAY_ERR_ARGUMENT, "Pick what kind of thing it is.");
         std::error_code ec;
         if (!fs::is_regular_file(file, ec)) return a->Say(OKAY_ERR_ARGUMENT, "Pick a file to upload.");
-        okay::Workshop ws(*a->svc);
+        return UploadAndList(a, file, [&](okay::Workshop& ws, const std::string& url, std::string& err) {
+            return ws.Publish(title, description ? description : "", k, url, &err);
+        });
+    });
+}
+
+int okay_account_market_publish_game(okay_account* a, const char* title, const char* description, const char* file,
+                                     const char* platforms, const char* package_kind) {
+    return Guard([&] {
+        if (!a || !title || !file) return Fail(OKAY_ERR_ARGUMENT, "null account, title or file");
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to list something.");
+        std::vector<std::string> list;
+        {
+            std::istringstream in(platforms ? platforms : "");
+            std::string one;
+            while (std::getline(in, one, ',')) if (!one.empty()) list.push_back(one);
+        }
+        const std::string pk = package_kind && *package_kind ? package_kind : "data";
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec)) return a->Say(OKAY_ERR_ARGUMENT, "Pick a file to upload.");
         std::string err;
-        const std::string url = ws.UploadFile(file, &err);
-        if (url.empty()) return a->Say(OKAY_ERR, err.empty() ? "The upload failed." : err);
-        if (!ws.Publish(title, description ? description : "", k, url, &err)) return a->Say(OKAY_ERR, err.empty() ? "Listing it failed." : err);
-        // a server with listing reviews (docs/sql/admin.sql) has a status column: the listing waits for a moderator
-        const bool reviewed = a->svc->Api("/rest/v1/workshop_items?select=status&limit=1", "GET").ok;
-        return a->Say(OKAY_OK, reviewed ? "Sent in: it goes live once a moderator approves it." : "Listed on the Marketplace.");
+        // the same check the server makes, before anything is uploaded (a phone runs only data-folder games)
+        if (okay::Workshop::PlatformFields(list, pk, file, &err).empty()) return a->Say(OKAY_ERR_ARGUMENT, err);
+        return UploadAndList(a, file, [&](okay::Workshop& ws, const std::string& url, std::string& listErr) {
+            return ws.PublishFor(title, description ? description : "", url, list, pk, &listErr);
+        });
     });
 }
 
@@ -440,9 +477,12 @@ int okay_account_market_reviews_refresh(okay_account* a, int64_t id) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         MarketState& m = Market(a);
+        if (!a->svc->IsLoggedIn()) { m.reviews.clear(); return a->Say(OKAY_ERR_REFUSED, "Sign in to read reviews."); }
+        const okay::capi::ReadWatch watch(a);
+        std::vector<okay::WorkshopReview> got = okay::Workshop(*a->svc).Reviews((long)id);
+        if (watch.Failed()) return watch.Error();   // the reviews read before stay
         m.reviews.clear();
-        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to read reviews.");
-        for (okay::WorkshopReview& r : okay::Workshop(*a->svc).Reviews((long)id))
+        for (okay::WorkshopReview& r : got)
             if (!okay::capi::BlockedNameOf(a, r.reviewer)) m.reviews.push_back(std::move(r));
         return (int)OKAY_OK;
     });

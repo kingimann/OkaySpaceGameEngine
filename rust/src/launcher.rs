@@ -53,6 +53,9 @@ pub struct Download {
     pub title: String,
     pub status: String,
     pub fraction: f32,
+    /// Bytes so far and in all (0 = not known yet).
+    pub received: i64,
+    pub total: i64,
 }
 
 /// The launcher's data folder. Dropping it closes it (a download in flight is stopped).
@@ -230,8 +233,26 @@ impl Launcher {
         list(
             unsafe { ffi::okay_launcher_download_count(p) },
             |i, o| unsafe { ffi::okay_launcher_download(p, i, o) },
-            |x: &ffi::okay_download_info| Download { id: x.id, title: text(x.title), status: text(x.status), fraction: x.fraction },
+            |x: &ffi::okay_download_info| Download {
+                id: x.id,
+                title: text(x.title),
+                status: text(x.status),
+                fraction: x.fraction,
+                received: 0,
+                total: 0,
+            },
         )
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut d)| {
+            let (mut got, mut all) = (0i64, 0i64);
+            if unsafe { ffi::okay_launcher_download_size(p, i as std::os::raw::c_int, &mut got, &mut all) } == 0 {
+                d.received = got;
+                d.total = all;
+            }
+            d
+        })
+        .collect()
     }
     pub fn add_download(&mut self, url: &str, title: &str) -> Result<i32> {
         let u = cstr(url);

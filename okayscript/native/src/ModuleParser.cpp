@@ -1,0 +1,669 @@
+// The module-file parser (ModuleParser.hpp). Recursive descent over the tokens of OkayScript's lexer, one function per
+// precedence level (C-family operator order, as today's OkayScript). Written for this project from the grammar in the
+// design note; no other parser's code.
+//
+// Statements end at a newline or ';'. An expression goes on over a line break only inside ( ) [ ] { }, or when the
+// next line starts with a binary operator other than '*' (a line starting with '*', '(', '[', '++' or '--' starts a
+// new statement: `*p = 1`).
+// dup-allow: the module grammar waits outside okayscript/src/Parser.cpp until PR #1517 merges (design note 6.1)
+#include "ModuleParser.hpp"
+
+#include "Diag.hpp"
+#include "okayscript/Lexer.hpp"
+
+#include <set>
+#include <utility>
+
+namespace okayscript {
+namespace native {
+namespace {
+
+using ExprP = std::unique_ptr<Expr>;
+using StmtP = std::unique_ptr<Stmt>;
+
+const char* LaterStage(const std::string& word) {
+    if (word == "for" || word == "foreach" || word == "break" || word == "continue" || word == "switch" ||
+        word == "do" || word == "const")
+        return "stage 3";
+    if (word == "match" || word == "enum" || word == "interface" || word == "extend") return "stage 4";
+    if (word == "try" || word == "throw" || word == "catch") return "stage 6";
+    if (word == "class") return "stage 7";
+    if (word == "extern" || word == "export") return "stage 9";
+    if (word == "spawn" || word == "async" || word == "await") return "a later stage";
+    return nullptr;
+}
+
+class Parser {
+public:
+    explicit Parser(const std::vector<Token>& toks) : t_(toks) {
+        // Struct names, so `Name {` can be read as a struct literal.
+        for (std::size_t i = 0; i + 1 < t_.size(); ++i)
+            if (t_[i].type == Tok::Ident && t_[i].text == "struct" && t_[i + 1].type == Tok::Ident)
+                structs_.insert(t_[i + 1].text);
+    }
+
+    ModuleFile File(const std::string& path) {
+        ModuleFile m;
+        m.path = path;
+        const Token& first = Peek();
+        if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
+              Peek(1).line == first.line))
+            Fail("OS1003", first.line, first.column, "a module file starts with `module name`");
+        m.line = first.line;
+        m.col = first.column;
+        Next();
+        m.name = Next().text;
+        EndOfStatement();
+        while (IsWord("import")) {
+            ImportDecl im;
+            im.line = Peek().line;
+            im.col = Peek().column;
+            Next();
+            if (Peek().type == Tok::String)
+                Fail("OS2011", Peek().line, Peek().column, "importing a file is not in the language yet (stage 3)");
+            im.path = ExpectIdent("a module name");
+            if (IsWord("as") && !AtLineStart()) {
+                Next();
+                im.alias = ExpectPlainIdent("a name after `as`");
+            }
+            EndOfStatement();
+            m.imports.push_back(std::move(im));
+        }
+        while (Peek().type != Tok::End) Item(m);
+        return m;
+    }
+
+private:
+    const std::vector<Token>& t_;
+    std::size_t pos_ = 0;
+    int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
+    std::set<std::string> structs_;
+
+    const Token& Peek(int o = 0) const {
+        std::size_t i = pos_ + static_cast<std::size_t>(o);
+        return i < t_.size() ? t_[i] : t_.back();
+    }
+    const Token& Next() {
+        const Token& tk = t_[pos_];
+        if (pos_ + 1 < t_.size()) ++pos_;
+        return tk;
+    }
+    bool AtLineStart() const { return pos_ > 0 && t_[pos_].line > t_[pos_ - 1].line; }
+    bool IsWord(const char* w, int o = 0) const { return Peek(o).type == Tok::Ident && Peek(o).text == w; }
+    bool Is(Tok k) const { return Peek().type == k; }
+
+    static std::string Describe(const Token& tk) {
+        switch (tk.type) {
+        case Tok::Ident: return "'" + tk.text + "'";
+        case Tok::Number: return "'" + tk.text + "'";
+        case Tok::String: return "a string";
+        default: return TokName(tk.type);
+        }
+    }
+    [[noreturn]] void Expected(const std::string& what) {
+        Fail("OS1002", Peek().line, Peek().column, "expected " + what + ", found " + Describe(Peek()));
+    }
+    void Expect(Tok k) {
+        if (!Is(k)) Expected(TokName(k));
+        Next();
+    }
+    std::string ExpectIdent(const char* what) {
+        if (!Is(Tok::Ident)) Expected(what);
+        return Next().text;
+    }
+    std::string ExpectPlainIdent(const char* what) {
+        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) Expected(what);
+        return Next().text;
+    }
+    void EndOfStatement() {
+        if (Is(Tok::Semicolon)) {
+            Next();
+            return;
+        }
+        if (Is(Tok::RBrace) || Is(Tok::End) || Is(Tok::Else) || AtLineStart()) return;  // `if (c) a() else b()`
+        Expected("the end of the statement");
+    }
+    void CheckLaterStage(const Token& tk) {
+        std::string word = tk.text;
+        if (tk.type == Tok::For) word = "for";
+        else if (tk.type == Tok::Break) word = "break";
+        else if (tk.type == Tok::Continue) word = "continue";
+        else if (tk.type == Tok::Function) word = "function";
+        else if (tk.type != Tok::Ident) return;
+        if (word == "function")
+            Fail("OS2011", tk.line, tk.column, "`function` is for script files; a module file writes the result type");
+        if (const char* stage = LaterStage(word))
+            Fail("OS2011", tk.line, tk.column, "`" + word + "` is not in the language yet (" + stage + ")");
+    }
+
+    // ---- types
+    std::unique_ptr<TypeRef> Type() {
+        auto ty = std::make_unique<TypeRef>();
+        ty->line = Peek().line;
+        ty->col = Peek().column;
+        if (!Is(Tok::Ident)) Expected("a type");
+        std::string word = Next().text;
+        if (word == "ptr" && Is(Tok::Lt)) {
+            Next();
+            ty->kind = TypeRef::Kind::Ptr;
+            ty->elem = Type();
+            Expect(Tok::Gt);
+            return ty;
+        }
+        ty->name = word;
+        return ty;
+    }
+
+    // ---- items
+    void Item(ModuleFile& m) {
+        bool isPublic = false;
+        bool isUnsafe = false;
+        CheckLaterStage(Peek());
+        if (IsWord("public")) {
+            Next();
+            isPublic = true;
+        }
+        if (IsWord("struct")) {
+            Struct(m, isPublic);
+            return;
+        }
+        if (IsWord("unsafe")) {
+            Next();
+            isUnsafe = true;
+        }
+        CheckLaterStage(Peek());
+        FuncDecl f;
+        f.isPublic = isPublic;
+        f.isUnsafe = isUnsafe;
+        if (IsWord("void")) Next();
+        else f.result = Type();
+        f.line = Peek().line;
+        f.col = Peek().column;
+        f.name = ExpectPlainIdent("a function name");
+        if (!Is(Tok::LParen)) {
+            if (Is(Tok::Assign) || Is(Tok::Semicolon) || AtLineStart())
+                Fail("OS2011", f.line, f.col, "module-level variables are not in the language yet (stage 3)");
+            Expected("'('");
+        }
+        Next();
+        if (!Is(Tok::RParen)) {
+            for (;;) {
+                Param p;
+                if (IsWord("ref") || IsWord("own") || IsWord("this"))
+                    Fail("OS2011", Peek().line, Peek().column,
+                         "`" + Peek().text + "` parameters are not in the language yet (stage 5)");
+                p.type = Type();
+                p.line = Peek().line;
+                p.col = Peek().column;
+                p.name = ExpectPlainIdent("a parameter name");
+                f.params.push_back(std::move(p));
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+        }
+        Expect(Tok::RParen);
+        if (IsWord("throws")) Fail("OS2011", Peek().line, Peek().column, "`throws` is not in the language yet (stage 6)");
+        if (!Is(Tok::LBrace)) Expected("'{'");
+        f.body = Block();
+        m.funcs.push_back(std::move(f));
+    }
+
+    void Struct(ModuleFile& m, bool isPublic) {
+        Next();  // struct
+        StructDecl s;
+        s.isPublic = isPublic;
+        s.line = Peek().line;
+        s.col = Peek().column;
+        s.name = ExpectPlainIdent("a struct name");
+        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "generic structs are not in the language yet (stage 4)");
+        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "interfaces are not in the language yet (stage 4)");
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            if (IsWord("public") || IsWord("weak")) Next();
+            FieldDecl fd;
+            fd.type = Type();
+            fd.line = Peek().line;
+            fd.col = Peek().column;
+            fd.name = ExpectPlainIdent("a field name");
+            if (Is(Tok::LParen))
+                Fail("OS2011", fd.line, fd.col, "struct methods are not in the language yet (stage 4)");
+            if (Is(Tok::Assign))
+                Fail("OS2011", Peek().line, Peek().column, "field starting values are not in the language yet (stage 3)");
+            EndOfStatement();
+            s.fields.push_back(std::move(fd));
+        }
+        Next();
+        m.structs.push_back(std::move(s));
+    }
+
+    // ---- statements
+    StmtP NewStmt(StmtKind k, const Token& at) {
+        auto s = std::make_unique<Stmt>();
+        s->kind = k;
+        s->line = at.line;
+        s->col = at.column;
+        return s;
+    }
+
+    StmtP Block() {
+        StmtP b = NewStmt(StmtKind::Block, Peek());
+        Expect(Tok::LBrace);
+        int saved = depth_;
+        depth_ = 0;
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            b->body.push_back(Statement());
+        }
+        depth_ = saved;
+        Next();
+        return b;
+    }
+
+    bool StartsDeclaration() const {
+        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) return false;
+        if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
+        const Token& n = Peek(1);
+        return n.type == Tok::Ident && n.line == Peek().line && n.text.find('.') == std::string::npos &&
+               n.text != "as";
+    }
+
+    StmtP Statement() {
+        const Token& at = Peek();
+        CheckLaterStage(at);
+        if (Is(Tok::LBrace)) return Block();
+        if (IsWord("unsafe") && Peek(1).type == Tok::LBrace) {
+            Next();
+            StmtP s = Block();
+            s->kind = StmtKind::Unsafe;
+            s->line = at.line;
+            s->col = at.column;
+            return s;
+        }
+        if (Is(Tok::If)) {
+            StmtP s = NewStmt(StmtKind::If, at);
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            s->expr = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            s->thenS = Statement();
+            if (Is(Tok::Else)) {
+                Next();
+                s->elseS = Statement();
+            }
+            return s;
+        }
+        if (Is(Tok::While)) {
+            StmtP s = NewStmt(StmtKind::While, at);
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            s->expr = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            s->loop = Statement();
+            return s;
+        }
+        if (Is(Tok::Return)) {
+            StmtP s = NewStmt(StmtKind::Return, at);
+            Next();
+            if (!Is(Tok::RBrace) && !Is(Tok::Semicolon) && !Is(Tok::End) && !AtLineStart()) s->expr = Expression();
+            EndOfStatement();
+            return s;
+        }
+        if (Is(Tok::Var) || StartsDeclaration()) {
+            StmtP s = NewStmt(StmtKind::VarDecl, at);
+            if (Is(Tok::Var)) Next();
+            else s->declType = Type();
+            s->nameLine = Peek().line;
+            s->nameCol = Peek().column;
+            s->name = ExpectPlainIdent("a variable name");
+            if (Is(Tok::Assign)) {
+                Next();
+                s->expr = Expression();
+            } else if (!s->declType) {
+                Expected("'=' (`var` takes its type from a value)");
+            }
+            EndOfStatement();
+            return s;
+        }
+        ExprP e = Expression();
+        if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
+            Is(Tok::PercentEq)) {
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            Tok k = Next().type;
+            s->op = k == Tok::Assign ? "=" : k == Tok::PlusEq ? "+=" : k == Tok::MinusEq ? "-=" : k == Tok::StarEq ? "*="
+                  : k == Tok::SlashEq ? "/=" : "%=";
+            s->target = std::move(e);
+            s->expr = Expression();
+            EndOfStatement();
+            return s;
+        }
+        if ((Is(Tok::Inc) || Is(Tok::Dec)) && !AtLineStart()) {
+            StmtP s = NewStmt(StmtKind::IncDec, at);
+            s->op = Next().type == Tok::Inc ? "++" : "--";
+            s->target = std::move(e);
+            EndOfStatement();
+            return s;
+        }
+        StmtP s = NewStmt(StmtKind::ExprStmt, at);
+        s->expr = std::move(e);
+        EndOfStatement();
+        return s;
+    }
+
+    // ---- expressions
+    ExprP NewExpr(ExprKind k, int line, int col) {
+        auto e = std::make_unique<Expr>();
+        e->kind = k;
+        e->line = line;
+        e->col = col;
+        return e;
+    }
+
+    // An operator token continues the expression unless it starts a new line (outside brackets) and could start a
+    // statement itself.
+    bool Continues() const {
+        if (depth_ > 0 || !AtLineStart()) return true;
+        Tok k = Peek().type;
+        return !(k == Tok::Star || k == Tok::LParen || k == Tok::LBracket || k == Tok::Inc || k == Tok::Dec);
+    }
+    // '<' '<' and '>' '>' side by side are the shift operators (the lexer has no token for them).
+    bool IsShift(Tok k) const {
+        return Peek().type == k && Peek(1).type == k && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
+    }
+
+    ExprP Binary(ExprP l, const Token& opTok, const std::string& op, ExprP r) {
+        ExprP e = NewExpr(ExprKind::Binary, opTok.line, opTok.column);
+        e->op = op;
+        e->kids.push_back(std::move(l));
+        e->kids.push_back(std::move(r));
+        return e;
+    }
+
+    ExprP Expression() { return Or(); }
+
+    ExprP Or() {
+        ExprP l = And();
+        while (Is(Tok::Or) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, "||", And());
+        }
+        return l;
+    }
+    ExprP And() {
+        ExprP l = BitOr();
+        while (Is(Tok::And) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, "&&", BitOr());
+        }
+        return l;
+    }
+    ExprP BitOr() {
+        ExprP l = BitXor();
+        while (Is(Tok::BitOr) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, "|", BitXor());
+        }
+        return l;
+    }
+    ExprP BitXor() {
+        ExprP l = BitAnd();
+        while (Is(Tok::BitXor) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, "^", BitAnd());
+        }
+        return l;
+    }
+    ExprP BitAnd() {
+        ExprP l = Equality();
+        while (Is(Tok::BitAnd) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, "&", Equality());
+        }
+        return l;
+    }
+    ExprP Equality() {
+        ExprP l = Comparison();
+        while ((Is(Tok::Eq) || Is(Tok::Ne)) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Eq ? "==" : "!=", Comparison());
+        }
+        return l;
+    }
+    ExprP Comparison() {
+        ExprP l = Shift();
+        while ((Is(Tok::Lt) || Is(Tok::Gt) || Is(Tok::Le) || Is(Tok::Ge)) && !IsShift(Tok::Lt) && !IsShift(Tok::Gt) &&
+               Continues()) {
+            Token op = Next();
+            const char* s = op.type == Tok::Lt ? "<" : op.type == Tok::Gt ? ">" : op.type == Tok::Le ? "<=" : ">=";
+            l = Binary(std::move(l), op, s, Shift());
+        }
+        return l;
+    }
+    ExprP Shift() {
+        ExprP l = Additive();
+        while ((IsShift(Tok::Lt) || IsShift(Tok::Gt)) && Continues()) {
+            Token op = Next();
+            Next();
+            l = Binary(std::move(l), op, op.type == Tok::Lt ? "<<" : ">>", Additive());
+        }
+        return l;
+    }
+    ExprP Additive() {
+        ExprP l = Multiplicative();
+        while ((Is(Tok::Plus) || Is(Tok::Minus)) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Plus ? "+" : "-", Multiplicative());
+        }
+        return l;
+    }
+    ExprP Multiplicative() {
+        ExprP l = AsCast();
+        while ((Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) && Continues()) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", AsCast());
+        }
+        return l;
+    }
+    ExprP AsCast() {
+        ExprP l = Unary();
+        while (IsWord("as") && Continues()) {
+            Token op = Next();
+            ExprP e = NewExpr(ExprKind::Cast, op.line, op.column);
+            e->kids.push_back(std::move(l));
+            e->type = Type();
+            l = std::move(e);
+        }
+        return l;
+    }
+
+    static bool IsPrimitiveWord(const std::string& w) {
+        static const std::set<std::string> words = {
+            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool",
+            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort"};
+        return words.count(w) != 0;
+    }
+
+    ExprP Unary() {
+        const Token& at = Peek();
+        if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
+            Token op = Next();
+            ExprP e = NewExpr(ExprKind::Unary, op.line, op.column);
+            e->op = op.type == Tok::Minus ? "-" : op.type == Tok::Not ? "!" : op.type == Tok::Star ? "*" : "&";
+            e->kids.push_back(Unary());
+            return e;
+        }
+        // (i64)x: the C-style cast, for the primitive type words only (design note 1.3).
+        if (Is(Tok::LParen) && Peek(1).type == Tok::Ident && IsPrimitiveWord(Peek(1).text) &&
+            Peek(2).type == Tok::RParen) {
+            Next();
+            ExprP e = NewExpr(ExprKind::Cast, at.line, at.column);
+            e->type = Type();
+            Next();
+            e->kids.push_back(Unary());
+            return e;
+        }
+        return Postfix(Primary());
+    }
+
+    ExprP Postfix(ExprP e) {
+        for (;;) {
+            if (Is(Tok::LParen) && Continues()) {
+                Token open = Next();
+                ExprP call = NewExpr(ExprKind::Call, e->line, e->col);
+                if (e->kind != ExprKind::Name && e->kind != ExprKind::Field)
+                    Fail("OS1002", open.line, open.column, "only a function can be called");
+                call->kids.push_back(std::move(e));
+                ++depth_;
+                if (!Is(Tok::RParen)) {
+                    for (;;) {
+                        call->kids.push_back(Expression());
+                        if (!Is(Tok::Comma)) break;
+                        Next();
+                    }
+                }
+                --depth_;
+                Expect(Tok::RParen);
+                e = std::move(call);
+            } else if (Is(Tok::LBracket) && Continues()) {
+                Token open = Next();
+                ExprP ix = NewExpr(ExprKind::Index, open.line, open.column);
+                ix->kids.push_back(std::move(e));
+                ++depth_;
+                ix->kids.push_back(Expression());
+                --depth_;
+                Expect(Tok::RBracket);
+                e = std::move(ix);
+            } else if (Is(Tok::Dot)) {
+                Next();
+                if (!Is(Tok::Ident)) Expected("a field name after '.'");
+                const Token& name = Next();
+                e = FieldChain(std::move(e), name.text, name.line, name.column);
+            } else {
+                return e;
+            }
+        }
+    }
+
+    // "a.b.c" (one token from the lexer) as field accesses on `base`, each with its own column.
+    ExprP FieldChain(ExprP base, const std::string& dotted, int line, int col) {
+        std::size_t start = 0;
+        while (start <= dotted.size()) {
+            std::size_t dot = dotted.find('.', start);
+            std::string part = dotted.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+            ExprP f = NewExpr(ExprKind::Field, line, col + static_cast<int>(start));
+            f->text = part;
+            if (base) f->kids.push_back(std::move(base));
+            base = std::move(f);
+            if (dot == std::string::npos) break;
+            start = dot + 1;
+        }
+        return base;
+    }
+
+    ExprP Primary() {
+        const Token& at = Peek();
+        switch (at.type) {
+        case Tok::Number: {
+            Next();
+            if (at.suffix || at.isLong || at.text.find('.') != std::string::npos)
+                Fail("OS2011", at.line, at.column, "only whole numbers without a suffix are in the language yet (stage 3)");
+            ExprP e = NewExpr(ExprKind::Int, at.line, at.column);
+            e->text = at.text;
+            return e;
+        }
+        case Tok::String: {
+            Next();
+            ExprP e = NewExpr(ExprKind::Str, at.line, at.column);
+            e->text = at.text;
+            return e;
+        }
+        case Tok::True:
+        case Tok::False: {
+            Next();
+            ExprP e = NewExpr(ExprKind::Bool, at.line, at.column);
+            e->boolValue = at.type == Tok::True;
+            return e;
+        }
+        case Tok::LParen: {
+            Next();
+            ++depth_;
+            ExprP e = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            e->parens = true;
+            return e;
+        }
+        case Tok::Ident: {
+            CheckLaterStage(at);
+            Next();
+            std::size_t dot = at.text.find('.');
+            std::string head = at.text.substr(0, dot);
+            if (dot == std::string::npos && structs_.count(head) && Is(Tok::LBrace) && Peek().line == at.line)
+                return StructLiteral(at);
+            ExprP e = NewExpr(ExprKind::Name, at.line, at.column);
+            e->text = head;
+            if (dot != std::string::npos)
+                return FieldChain(std::move(e), at.text.substr(dot + 1), at.line, at.column + static_cast<int>(dot) + 1);
+            return e;
+        }
+        case Tok::InterpString:
+            Fail("OS2011", at.line, at.column, "interpolated strings are not in the language yet (stage 3)");
+        default:
+            Expected("an expression");
+        }
+    }
+
+    ExprP StructLiteral(const Token& name) {
+        ExprP e = NewExpr(ExprKind::StructLit, name.line, name.column);
+        e->text = name.text;
+        Next();  // {
+        ++depth_;
+        while (!Is(Tok::RBrace)) {
+            e->fieldLines.push_back(Peek().line);
+            e->fieldCols.push_back(Peek().column);
+            e->fieldNames.push_back(ExpectPlainIdent("a field name"));
+            Expect(Tok::Assign);
+            e->kids.push_back(Expression());
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        --depth_;
+        Expect(Tok::RBrace);
+        return e;
+    }
+};
+
+std::vector<Token> Lex(const std::string& source) {
+    try {
+        Lexer lx(source);
+        return lx.Scan();
+    } catch (const ScriptError& e) {
+        Fail("OS1001", e.line, e.column, e.what());
+    }
+}
+
+}  // namespace
+
+ModuleFile ParseModule(const std::string& source, const std::string& path) {
+    std::vector<Token> toks = Lex(source);
+    Parser p(toks);
+    return p.File(path);
+}
+
+bool IsModuleSource(const std::string& source) {
+    try {
+        std::vector<Token> toks = Lex(source);
+        return toks.size() >= 2 && toks[0].type == Tok::Ident && toks[0].text == "module" &&
+               toks[1].type == Tok::Ident && toks[1].line == toks[0].line;
+    } catch (const CompileError&) {
+        return false;
+    }
+}
+
+}  // namespace native
+}  // namespace okayscript

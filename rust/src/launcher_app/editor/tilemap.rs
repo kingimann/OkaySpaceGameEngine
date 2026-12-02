@@ -15,10 +15,12 @@ pub enum Brush {
     Fill,
     Rect,
     Pick,
+    /// Tap a placed tile to turn or flip it (how: the stroke's [`Turn`]).
+    Turn,
 }
 
 impl Brush {
-    pub const ALL: [Brush; 5] = [Brush::Paint, Brush::Erase, Brush::Fill, Brush::Rect, Brush::Pick];
+    pub const ALL: [Brush; 6] = [Brush::Paint, Brush::Erase, Brush::Fill, Brush::Rect, Brush::Pick, Brush::Turn];
     pub fn label(self) -> &'static str {
         match self {
             Brush::Paint => "Paint",
@@ -26,6 +28,7 @@ impl Brush {
             Brush::Fill => "Fill",
             Brush::Rect => "Box",
             Brush::Pick => "Pick",
+            Brush::Turn => "Turn",
         }
     }
     /// What it does, for the tooltip and the screen reader.
@@ -36,7 +39,177 @@ impl Brush {
             Brush::Fill => "Fill the area of matching tiles you tap",
             Brush::Rect => "Drag a box; it fills with the tile when you lift your finger",
             Brush::Pick => "Tap a tile in the map to paint with it",
+            Brush::Turn => "Tap a tile in the map to rotate or flip it, the way chosen below",
         }
+    }
+}
+
+
+// ---- a tile turned or flipped on its own ----------------------------------------------------------------------------------------
+
+/// A tile's value as the engine reads and paints it (okay.h OKAY_TILE_*): the tile set cell in the low 28 bits, how the tile is
+/// turned in the three bits above.
+pub const TILE_ID_MASK: i32 = 0x0FFF_FFFF;
+pub const TURN_SHIFT: i32 = 28;
+pub const FLIP_H: i32 = 1;
+pub const FLIP_V: i32 = 2;
+pub const TRANSPOSE: i32 = 4;
+
+/// The tile set cell of a tile value (0 = empty).
+pub fn tile_id(v: i32) -> i32 {
+    v & TILE_ID_MASK
+}
+/// A tile value's turn: a set of FLIP_H, FLIP_V and TRANSPOSE (0 = as cut).
+pub fn tile_turn(v: i32) -> i32 {
+    (v >> TURN_SHIFT) & 7
+}
+/// A tile's value from its cell and its turn (an empty tile has no turn).
+pub fn with_turn(id: i32, turn: i32) -> i32 {
+    let id = id & TILE_ID_MASK;
+    if id == 0 {
+        0
+    } else {
+        id | ((turn & 7) << TURN_SHIFT)
+    }
+}
+
+/// How a tap or a button changes a tile's turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turn {
+    /// A quarter turn to the right.
+    #[default]
+    Right,
+    /// Mirrored left to right.
+    FlipAcross,
+    /// Mirrored top to bottom.
+    FlipDown,
+}
+
+impl Turn {
+    pub const ALL: [Turn; 3] = [Turn::Right, Turn::FlipAcross, Turn::FlipDown];
+    pub fn label(self) -> &'static str {
+        match self {
+            Turn::Right => "Rotate tile",
+            Turn::FlipAcross => "Flip left-right",
+            Turn::FlipDown => "Flip up-down",
+        }
+    }
+    /// The word on a narrow button.
+    pub fn short(self) -> &'static str {
+        match self {
+            Turn::Right => "Rotate tile",
+            Turn::FlipAcross => "Flip across",
+            Turn::FlipDown => "Flip down",
+        }
+    }
+    /// The turn after this change (the picture drawn is changed that way on top of how it is turned now).
+    pub fn apply(self, turn: i32) -> i32 {
+        match self {
+            Turn::Right => rotate_right(turn),
+            Turn::FlipAcross => flip_across(turn),
+            Turn::FlipDown => flip_down(turn),
+        }
+    }
+}
+
+/// Where a point (x, y) of a drawn tile (the tile's square centred on 0, y down) reads its own picture for a turn: swapped,
+/// then x negated, then y negated, as each bit is set (the engine's `Tilemap::TileSourcePoint`).
+fn source_of(turn: i32, p: (i32, i32)) -> (i32, i32) {
+    let (mut x, mut y) = p;
+    if turn & TRANSPOSE != 0 {
+        std::mem::swap(&mut x, &mut y);
+    }
+    if turn & FLIP_H != 0 {
+        x = -x;
+    }
+    if turn & FLIP_V != 0 {
+        y = -y;
+    }
+    (x, y)
+}
+
+/// The turn whose drawing reads the picture as `read` does: found by trying the eight (two generic points tell them apart).
+fn turn_reading(read: impl Fn((i32, i32)) -> (i32, i32)) -> i32 {
+    (0..8).find(|t| [(1, 2), (-3, 5)].iter().all(|p| source_of(*t, *p) == read(*p))).unwrap_or(0)
+}
+
+/// The turn after a quarter turn to the right of what is drawn (four of them are none).
+pub fn rotate_right(turn: i32) -> i32 {
+    // the new drawing at p shows what was drawn a quarter turn to the left of p: (x, y) -> (y, -x)
+    turn_reading(|(x, y)| source_of(turn, (y, -x)))
+}
+/// The turn after what is drawn is mirrored left to right.
+pub fn flip_across(turn: i32) -> i32 {
+    turn_reading(|(x, y)| source_of(turn, (-x, y)))
+}
+/// The turn after what is drawn is mirrored top to bottom.
+pub fn flip_down(turn: i32) -> i32 {
+    turn_reading(|(x, y)| source_of(turn, (x, -y)))
+}
+/// In words, for the screen: "Not turned", "Turned right", "Flipped and turned left" ...
+pub fn turn_words(turn: i32) -> String {
+    let turn = turn & 7;
+    let quarter = ["", " right", " upside down", " left"];
+    let mut t = 0;
+    for q in 0..4 {
+        if t == turn {
+            return if q == 0 { "Not turned".into() } else { format!("Turned{}", quarter[q]) };
+        }
+        t = rotate_right(t);
+    }
+    let mut t = flip_across(0);
+    for q in 0..4 {
+        if t == turn {
+            return if q == 0 { "Flipped".into() } else { format!("Flipped, then turned{}", quarter[q]) };
+        }
+        t = rotate_right(t);
+    }
+    "Turned".into()
+}
+
+// ---- a map that grows ---------------------------------------------------------------------------------------------------------
+
+/// The most tiles a tile map has each way (the engine's limit).
+pub const MAP_LIMIT: i32 = 1024;
+
+/// How many tiles a map grows on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Grow {
+    pub left: i32,
+    pub down: i32,
+    pub right: i32,
+    pub up: i32,
+}
+
+impl Grow {
+    pub fn none(self) -> bool {
+        self == Grow::default()
+    }
+}
+
+/// How far a map `width` x `height` must grow so every cell in `cells` is inside it; None when that would pass the limit.
+pub fn grow_for(width: i32, height: i32, cells: &[(i32, i32)]) -> Option<Grow> {
+    let mut g = Grow::default();
+    for &(x, y) in cells {
+        g.left = g.left.max(-x);
+        g.down = g.down.max(-y);
+        g.right = g.right.max(x - (width - 1));
+        g.up = g.up.max(y - (height - 1));
+    }
+    (width + g.left + g.right <= MAP_LIMIT && height + g.down + g.up <= MAP_LIMIT).then_some(g)
+}
+
+impl Grid {
+    /// The same cells in a bigger map: the cell (x, y) is (x + left, y + down) now; the new cells are empty.
+    pub fn grown(&self, g: Grow) -> Grid {
+        let (w, h) = (self.width + g.left + g.right, self.height + g.down + g.up);
+        let mut out = Grid::new(w, h, vec![0; (w.max(0) * h.max(0)) as usize]);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                out.set(x + g.left, y + g.down, self.get(x, y));
+            }
+        }
+        out
     }
 }
 
@@ -144,6 +317,19 @@ pub fn rect(grid: &Grid, a: (i32, i32), b: (i32, i32), id: i32) -> Vec<(i32, i32
     out
 }
 
+/// The box from `a` to `b` (either corner first) set to `id`, also where it passes the map's edge (the map grows to hold it).
+pub fn rect_open(grid: &Grid, a: (i32, i32), b: (i32, i32), id: i32) -> Vec<(i32, i32, i32)> {
+    let mut out = Vec::new();
+    for y in a.1.min(b.1)..=a.1.max(b.1) {
+        for x in a.0.min(b.0)..=a.0.max(b.0) {
+            if grid.get(x, y) != id {
+                out.push((x, y, id));
+            }
+        }
+    }
+    out
+}
+
 /// One finger's stroke with a tool: what each step paints. `tile` is the tile chosen (Erase paints 0).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stroke {
@@ -152,13 +338,25 @@ pub struct Stroke {
     /// The cell the finger went down on and the one it is on now.
     pub start: Option<(i32, i32)>,
     pub last: Option<(i32, i32)>,
-    /// Pick's answer: the tile under the finger.
+    /// Pick's answer: the tile under the finger (its turn too).
     pub picked: Option<i32>,
+    /// What the Turn tool does to a tile it is tapped on.
+    pub turn: Turn,
 }
 
 impl Stroke {
     pub fn new(brush: Brush, tile: i32) -> Stroke {
         Stroke { brush, tile, ..Default::default() }
+    }
+    /// The map grew on its left and bottom: the cells this stroke remembers moved with it.
+    pub fn shifted(&mut self, g: Grow) {
+        for c in [&mut self.start, &mut self.last].into_iter().flatten() {
+            *c = (c.0 + g.left, c.1 + g.down);
+        }
+    }
+    /// Paint and Box reach past the map's edge (the map then grows); the other tools stay inside.
+    fn grows(&self) -> bool {
+        matches!(self.brush, Brush::Paint | Brush::Rect) && self.id() != 0
     }
     fn id(&self) -> i32 {
         if self.brush == Brush::Erase {
@@ -173,10 +371,18 @@ impl Stroke {
         self.last = Some(cell);
         match self.brush {
             Brush::Paint | Brush::Erase => {
-                if grid.inside(cell.0, cell.1) && grid.get(cell.0, cell.1) != self.id() {
+                if (self.grows() || grid.inside(cell.0, cell.1)) && grid.get(cell.0, cell.1) != self.id() {
                     vec![(cell.0, cell.1, self.id())]
                 } else {
                     Vec::new()
+                }
+            }
+            Brush::Turn => {
+                let v = grid.get(cell.0, cell.1);
+                if tile_id(v) == 0 {
+                    Vec::new()
+                } else {
+                    vec![(cell.0, cell.1, with_turn(v, self.turn.apply(tile_turn(v))))]
                 }
             }
             Brush::Fill => fill(grid, cell.0, cell.1, self.id(), 200_000),
@@ -199,9 +405,10 @@ impl Stroke {
         match self.brush {
             Brush::Paint | Brush::Erase => {
                 let id = self.id();
+                let grows = self.grows();
                 line_cells(last, cell)
                     .into_iter()
-                    .filter(|c| grid.inside(c.0, c.1) && grid.get(c.0, c.1) != id)
+                    .filter(|c| (grows || grid.inside(c.0, c.1)) && grid.get(c.0, c.1) != id)
                     .map(|c| (c.0, c.1, id))
                     .collect()
             }
@@ -211,12 +418,13 @@ impl Stroke {
                 }
                 Vec::new()
             }
-            Brush::Fill | Brush::Rect => Vec::new(),
+            Brush::Fill | Brush::Rect | Brush::Turn => Vec::new(),
         }
     }
     /// The finger lifted: the changes to paint now (Rectangle's box).
     pub fn up(&mut self, grid: &Grid) -> Vec<(i32, i32, i32)> {
         match (self.brush, self.start, self.last) {
+            (Brush::Rect, Some(a), Some(b)) if self.grows() => rect_open(grid, a, b, self.id()),
             (Brush::Rect, Some(a), Some(b)) => rect(grid, a, b, self.id()),
             _ => Vec::new(),
         }
@@ -304,8 +512,9 @@ mod tests {
         assert!(s.moved(&g, (3, 0)).is_empty());
         apply(&mut g, &m);
         assert!(s.up(&g).is_empty());
-        // off the map: nothing
-        assert!(Stroke::new(Brush::Paint, 2).down(&g, (-1, 0)).is_empty());
+        // Paint reaches past the map's edge (the map grows); Erase does not
+        assert_eq!(Stroke::new(Brush::Paint, 2).down(&g, (-1, 0)), vec![(-1, 0, 2)]);
+        assert!(Stroke::new(Brush::Erase, 2).down(&g, (-1, 0)).is_empty());
         // Erase paints 0 where there is something
         let mut e = Stroke::new(Brush::Erase, 2);
         let erased = e.down(&g, (1, 0));
@@ -325,6 +534,124 @@ mod tests {
         assert!(r.moved(&g, (3, 2)).is_empty());
         assert_eq!(r.preview(), Some(((1, 1), (3, 2))));
         assert_eq!(r.up(&g).len(), 6);
-        assert_eq!(Brush::ALL.iter().map(|b| b.label()).collect::<Vec<_>>(), ["Paint", "Erase", "Fill", "Box", "Pick"]);
+        assert_eq!(Brush::ALL.iter().map(|b| b.label()).collect::<Vec<_>>(), ["Paint", "Erase", "Fill", "Box", "Pick", "Turn"]);
+    }
+
+    #[test]
+    fn a_map_grows_to_hold_what_is_painted() {
+        // inside: nothing to grow; past each edge: just enough
+        assert_eq!(grow_for(4, 3, &[(0, 0), (3, 2)]), Some(Grow::default()));
+        assert_eq!(grow_for(4, 3, &[(-2, 1), (5, 1)]), Some(Grow { left: 2, down: 0, right: 2, up: 0 }));
+        assert_eq!(grow_for(4, 3, &[(1, -1), (1, 6)]), Some(Grow { left: 0, down: 1, right: 0, up: 4 }));
+        assert_eq!(grow_for(4, 3, &[]), Some(Grow::default()));
+        // the limit is the engine's: 1024 each way
+        assert!(grow_for(1000, 3, &[(1100, 0)]).is_none());
+        assert!(grow_for(1000, 3, &[(1023, 0)]).is_some());
+        // the cells move with the map: the cell (x, y) is (x + left, y + down) after growing left and down
+        let mut g = grid(3, 2);
+        g.set(1, 1, 7);
+        let big = g.grown(Grow { left: 2, down: 1, right: 1, up: 0 });
+        assert_eq!((big.width, big.height), (6, 3));
+        assert_eq!(big.get(3, 2), 7);
+        assert_eq!(big.tiles.iter().filter(|t| **t != 0).count(), 1);
+        // a stroke that goes past the edge asks for the change and keeps its place after the grow
+        let mut s = Stroke::new(Brush::Paint, 2);
+        let d = s.down(&g, (-1, 0));
+        assert_eq!(d, vec![(-1, 0, 2)]);
+        let m = s.moved(&g, (-1, 3));
+        assert_eq!(m.len(), 4); // the line from the last cell: (-1, 0) again, then (-1, 1) (-1, 2) (-1, 3)
+        let cells: Vec<(i32, i32)> = d.iter().chain(m.iter()).map(|c| (c.0, c.1)).collect();
+        let need = grow_for(3, 2, &cells).unwrap();
+        assert_eq!(need, Grow { left: 1, down: 0, right: 0, up: 2 });
+        s.shifted(need);
+        assert_eq!(s.last, Some((0, 3)));
+        // a Box past the edge paints all of it; erasing stays inside
+        let mut r = Stroke::new(Brush::Rect, 3);
+        r.down(&g, (2, 1));
+        r.moved(&g, (4, 2));
+        assert_eq!(r.up(&g).len(), 6);
+        let mut e = Stroke::new(Brush::Rect, 0);
+        e.down(&g, (2, 1));
+        e.moved(&g, (4, 2));
+        assert!(e.up(&g).is_empty()); // nothing there to erase
+    }
+
+    #[test]
+    fn a_tile_turns_and_flips() {
+        // a quarter turn to the right and to the left, as the engine names them (okay.h): TRANSPOSE | FLIP_V and TRANSPOSE | FLIP_H
+        assert_eq!(rotate_right(0), TRANSPOSE | FLIP_V);
+        assert_eq!(flip_across(0), FLIP_H);
+        assert_eq!(flip_down(0), FLIP_V);
+        // four quarter turns come back; a flip twice comes back; every one of the eight turns can be reached
+        let mut t = 0;
+        let mut seen = vec![0];
+        for _ in 0..4 {
+            t = rotate_right(t);
+            seen.push(t);
+        }
+        assert_eq!(t, 0);
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 4);
+        for start in 0..8 {
+            assert_eq!(flip_across(flip_across(start)), start);
+            assert_eq!(flip_down(flip_down(start)), start);
+            let mut r = start;
+            for _ in 0..4 {
+                r = rotate_right(r);
+            }
+            assert_eq!(r, start);
+            assert!(rotate_right(start) < 8);
+        }
+        // flipping both ways is a half turn
+        assert_eq!(flip_down(flip_across(0)), rotate_right(rotate_right(0)));
+        // the flipped ones are the other four
+        let mut f = flip_across(0);
+        let mut flipped = vec![f];
+        for _ in 0..3 {
+            f = rotate_right(f);
+            flipped.push(f);
+        }
+        flipped.sort();
+        flipped.dedup();
+        assert_eq!(flipped.len(), 4);
+        assert!(flipped.iter().all(|t| !seen.contains(t)));
+        // words
+        assert_eq!(turn_words(0), "Not turned");
+        assert_eq!(turn_words(rotate_right(0)), "Turned right");
+        assert_eq!(turn_words(rotate_right(rotate_right(0))), "Turned upside down");
+        assert_eq!(turn_words(flip_across(0)), "Flipped");
+        assert!(turn_words(rotate_right(flip_across(0))).starts_with("Flipped, then turned"));
+        for t in 0..8 {
+            assert!(!turn_words(t).is_empty());
+        }
+        // a tile value keeps the cell and the turn apart; an empty tile has no turn
+        let v = with_turn(5, rotate_right(0));
+        assert_eq!((tile_id(v), tile_turn(v)), (5, rotate_right(0)));
+        assert_eq!(with_turn(0, 7), 0);
+        assert_eq!(with_turn(TILE_ID_MASK, 7) & TILE_ID_MASK, TILE_ID_MASK);
+        assert!(with_turn(5, 7) > 0); // the top turn bit is bit 30: still a positive number for the engine
+        assert_eq!(Turn::Right.apply(0), rotate_right(0));
+    }
+
+    #[test]
+    fn the_turn_tool_turns_a_placed_tile() {
+        let mut g = grid(3, 1);
+        g.set(1, 0, 4);
+        let mut s = Stroke::new(Brush::Turn, 1);
+        assert!(s.down(&g, (0, 0)).is_empty()); // an empty cell
+        assert!(s.down(&g, (9, 0)).is_empty()); // off the map
+        let c = s.down(&g, (1, 0));
+        assert_eq!(c, vec![(1, 0, with_turn(4, rotate_right(0)))]);
+        apply(&mut g, &c);
+        s.turn = Turn::FlipAcross;
+        let c = s.down(&g, (1, 0));
+        assert_eq!(tile_id(c[0].2), 4);
+        assert_eq!(tile_turn(c[0].2), flip_across(rotate_right(0)));
+        // Paint puts down the tile with its turn; the same tile turned another way is a change, the same turn is none
+        let mut p = Stroke::new(Brush::Paint, with_turn(4, TRANSPOSE));
+        assert_eq!(p.down(&g, (1, 0)), vec![(1, 0, with_turn(4, TRANSPOSE))]);
+        let mut q = Stroke::new(Brush::Paint, with_turn(4, rotate_right(0)));
+        assert!(q.down(&g, (1, 0)).is_empty());
     }
 }

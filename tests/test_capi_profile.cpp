@@ -200,6 +200,30 @@ void TestProfileSettings(const fs::path& tmp) {
     CHECK(okay_account_set_showcase(a, seven, 7) == OKAY_ERR_ARGUMENT);
     CHECK(okay_account_achievements_sync(a) == OKAY_OK);
 
+    // The games and banner on my profile, and my links: saved on their own, each keeping the rest.
+    CHECK(okay_account_person_showcase_game_count(a) == 1 && okay_account_person_showcase_game(a, 0) == 4 && okay_account_person_showcase_game(a, 1) == 0);
+    const int64_t picks[] = {7, 4, 7, 9};
+    srv.lastPatch.clear();
+    CHECK(okay_account_set_showcase_games(a, picks, 4) == OKAY_OK);
+    CHECK(srv.lastPatch.find("\"showcase_games\":[7,4,9]") != std::string::npos);   // a repeat is dropped, the order kept
+    CHECK(srv.lastPatch.find("\"showcase_achievements\":[\"first_win\",\"night_owl\"]") != std::string::npos && srv.lastPatch.find("\"banner_accent\":1") != std::string::npos);
+    const int64_t five[] = {1, 2, 3, 4, 5};
+    CHECK(okay_account_set_showcase_games(a, five, 5) == OKAY_ERR_ARGUMENT);
+    srv.lastPatch.clear();
+    CHECK(okay_account_set_banner(a, 5) == OKAY_OK && srv.lastPatch.find("\"banner_accent\":5") != std::string::npos);
+    CHECK(srv.lastPatch.find("\"showcase_games\":[7,4,9]") != std::string::npos);
+    srv.lastPatch.clear();
+    CHECK(okay_account_set_banner(a, -1) == OKAY_OK && srv.lastPatch.find("\"banner_accent\":null") != std::string::npos);
+    const char* lk[] = {"x", "website", "tiktok"};
+    const char* lv[] = {"maya_makes", "https://maya.example/", ""};
+    srv.lastPatch.clear();
+    CHECK(okay_account_set_social_links(a, lk, lv, 3) == OKAY_OK);
+    CHECK(srv.lastPatch.find("{\"social_links\":{\"x\":\"maya_makes\",\"website\":\"https://maya.example/\"}}") != std::string::npos);
+    CHECK(okay_account_person_social_count(a) == 2);
+    const char *sk = nullptr, *sv = nullptr;
+    CHECK(okay_account_person_social(a, 1, &sk, &sv) == OKAY_OK && std::string(sk) == "website" && std::string(sv) == "https://maya.example/");
+    CHECK(okay_account_person_social(a, 2, &sk, &sv) == OKAY_ERR_ARGUMENT);
+
     // Privacy: read from the account, saved to it, and a server without blocks.sql says so.
     CHECK(okay_account_privacy(a, &priv) == OKAY_OK && priv.support == 1);
     CHECK(priv.dm_from == 1 && priv.profile_visibility == 0 && priv.online_visibility == 2 && priv.friend_requests == 0 && priv.calls_from == 1);

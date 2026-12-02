@@ -1,0 +1,1 @@
+bad/wrong_arg_count.okay:6:11: error OS2005: `f` takes 1 argument, got 2

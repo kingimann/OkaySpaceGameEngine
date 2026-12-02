@@ -1,0 +1,15 @@
+module i64test
+
+void main() {
+    i64 x = 9223372036854775807
+    print(x)
+    x += 1
+    print(x)
+    i64 y = -9
+    print(y / 4)
+    print(y % 4)
+    print(y >> 1)
+    print(y << 60)
+    i64 z = 1000000007
+    print(z * z)
+}

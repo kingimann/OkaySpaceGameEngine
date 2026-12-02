@@ -180,6 +180,8 @@ pub struct Servers {
     pub fresh: bool,
     pub search: TextBox,
     pub message: String,
+    /// Why the last read of the list failed ("" when it worked); the old list stays.
+    pub read_error: String,
     pub filter: ServerFilter,
     pub sort: ServerSort,
     pub filters_open: bool,
@@ -201,6 +203,7 @@ impl Default for Servers {
             fresh: false,
             search: TextBox::new(64),
             message: String::new(),
+            read_error: String::new(),
             filter: ServerFilter::default(),
             sort: ServerSort::Players,
             filters_open: false,
@@ -221,6 +224,7 @@ impl Servers {
             Ok(()) => String::new(),
             Err(e) => e.message,
         };
+        self.read_error = self.message.clone();
         self.list = account.servers();
         self.fresh = true;
         self.read_at = now;
@@ -291,12 +295,10 @@ impl App {
             return;
         }
         if !self.servers.fresh {
-            if !self.read_now() {
+            let now = self.now;
+            if !self.read_ready(|a| &mut a.servers, move |s, a| s.refresh(a, now)) {
                 k.skeleton_rows(f, 5);
                 return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.servers.refresh(a, self.now);
             }
         } else if self.now - self.servers.read_at > AUTO_REFRESH && self.motion.is_none() && self.sheet.is_none() {
             // a fresh read every 30 seconds while the list is shown (no placeholders: the list stays as it is meanwhile)
@@ -309,8 +311,18 @@ impl App {
             k.note(f, Icon::Info, k.l.info, "Joining starts the game on a computer. Here you can see what people are playing.");
         }
         self.search_box(f, "##serversearch", "Search by name, game, map or region");
-        let m = self.servers.message.clone();
-        self.note_if(f, &m);
+        let read_error = self.servers.read_error.clone();
+        if !read_error.is_empty() {
+            if k.read_failed(f, "##serversfail", "Couldn't load the servers", &read_error, !self.servers.list.is_empty()) {
+                self.servers.fresh = false;
+            }
+            if self.servers.list.is_empty() {
+                return;
+            }
+        } else {
+            let m = self.servers.message.clone();
+            self.note_if(f, &m);
+        }
         if self.servers.list.is_empty() {
             if k.empty(
                 f,
@@ -495,12 +507,10 @@ impl App {
     fn server_info_page(&mut self, f: &mut Frame) {
         let k = self.k;
         if !self.servers.fresh {
-            if !self.read_now() {
+            let now = self.now;
+            if !self.read_ready(|a| &mut a.servers, move |s, a| s.refresh(a, now)) {
                 k.skeleton_rows(f, 3);
                 return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.servers.refresh(a, self.now);
             }
         }
         if self.servers.open.is_empty() {

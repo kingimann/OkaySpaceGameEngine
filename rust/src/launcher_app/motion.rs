@@ -28,6 +28,36 @@ pub struct Spring {
     pub omega: f32,
 }
 
+/// The motions the app starts itself, for [`length`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// A page pushed in or popped back (a slide).
+    Page,
+    /// Another section (already a quick fade).
+    Section,
+    /// A sheet coming up or going away.
+    Sheet,
+    /// A scroll glide to the top.
+    ToTop,
+    /// Content fading in over its placeholders.
+    Arrive,
+}
+
+/// How long a motion takes (seconds): with Reduce motion off, its own time. With it on, a page slide becomes a quick fade, and
+/// the others (the sheet, the glide to the top, content arriving) happen at once; a section change was a fade already and stays
+/// one. One place for the rule, so a new motion cannot forget the setting.
+pub fn length(kind: Kind, reduce: bool) -> f64 {
+    match (kind, reduce) {
+        (Kind::Page, false) => motion::PUSH,
+        (Kind::Page, true) => motion::FADE,
+        (Kind::Section, _) => motion::TAB,
+        (Kind::Sheet, false) => motion::SHEET,
+        (Kind::ToTop, false) => motion::TO_TOP,
+        (Kind::Arrive, false) => motion::ARRIVE,
+        (Kind::Sheet | Kind::ToTop | Kind::Arrive, true) => 0.0,
+    }
+}
+
 /// A spring is at rest when it is this close to its end and this slow (in the value's units; a page's 0..1 is 0.4 points of
 /// a phone's width).
 const REST: f32 = 0.001;
@@ -320,6 +350,20 @@ pub fn press_amount(id: &str, held: bool, now: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reduce_motion_turns_slides_into_quick_fades_and_the_rest_into_nothing() {
+        assert_eq!(length(Kind::Page, false), motion::PUSH);
+        assert_eq!(length(Kind::Page, true), motion::FADE);
+        assert!(length(Kind::Page, true) < length(Kind::Page, false) / 2.0 + 0.001);
+        assert_eq!(length(Kind::Section, false), length(Kind::Section, true)); // a fade already
+        for k in [Kind::Sheet, Kind::ToTop, Kind::Arrive] {
+            assert!(length(k, false) > 0.0, "{:?}", k);
+            assert_eq!(length(k, true), 0.0, "{:?}", k);
+        }
+        // a zero length is finished at once (progress is 1), so nothing is left half moved
+        assert_eq!(super::super::style::progress(5.0, 5.0, length(Kind::ToTop, true)), 1.0);
+    }
+
     use super::*;
 
     #[test]

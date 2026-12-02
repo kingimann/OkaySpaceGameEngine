@@ -1,0 +1,13 @@
+module exitsys
+import std.arch.linux_x64 as sys
+
+void finish(i64 code) {
+    unsafe { sys.Syscall1(sys.EXIT, code) }
+}
+
+i32 main() {
+    print("before")
+    finish(3)
+    print("after")
+    return 0
+}

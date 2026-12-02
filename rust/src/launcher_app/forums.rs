@@ -677,15 +677,7 @@ impl App {
         self.note_if(f, &m);
         let sections = self.forums.sections.clone();
         if sections.is_empty() {
-            if k.empty(
-                f,
-                "##noforums",
-                Icon::Forum,
-                "The forums could not be read",
-                "Check the connection, then look again.",
-                Some(("Look again", Icon::Refresh)),
-                None,
-            ) == Some(0)
+            if k.error(f, "##noforums", "The forums could not be read", "Check the connection, then try again.")
             {
                 self.forums.fresh = false;
             }
@@ -1053,7 +1045,7 @@ impl App {
         cy += th + space::XS;
         let author_hit = k.hit(f, "##threadauthor", tx, cy - 2.0, tw * 0.7, 26.0);
         k.avatar(f, tx + 10.0, cy + 10.0, 10.0, &t.author);
-        k.strong(f, tx + 26.0, cy + 2.0, &t.author, if author_hit.held { k.l.accent_pressed } else { k.l.accent }, text::CAPTION + 1.0);
+        k.strong(f, tx + 26.0, cy + 2.0, &t.author, if author_hit.held { k.l.accent_text_held } else { k.l.accent_text }, text::CAPTION + 1.0);
         let aw = k.width(f, &t.author, text::CAPTION + 1.0);
         let mut when = format!(" \u{b7} {}", ago(t.when, now));
         if t.edited {
@@ -1124,7 +1116,7 @@ impl App {
         let author_hit = k.hit(f, &format!("##pa{}", p.id), x + pad, y + pad - 4.0, inner * 0.6, 26.0);
         k.avatar(f, x + pad + 9.0, y + pad + 9.0, 9.0, &p.author);
         let ac = if p.author == t.author { k.l.accent } else { k.l.text };
-        k.strong(f, x + pad + 24.0, y + pad + 1.0, &p.author, if author_hit.held { k.l.accent_pressed } else { ac }, text::CAPTION + 0.5);
+        k.strong(f, x + pad + 24.0, y + pad + 1.0, &p.author, if author_hit.held { k.l.accent_text_held } else { ac }, text::CAPTION + 0.5);
         let mut when = ago(p.when, now);
         if p.edited {
             when += " \u{b7} edited";
@@ -1158,8 +1150,8 @@ impl App {
         let rx = dx + 44.0;
         let reply = if can_reply {
             let hh = k.hit(f, &format!("##pr{}", p.id), rx - 6.0, by - 4.0, 70.0, 34.0);
-            f.icon(Icon::Chat, rx + 7.0, by + 13.0, 15.0, if hh.held { k.l.accent_pressed } else { k.l.accent });
-            f.draw_text(rx + 20.0, by + 5.0, "Reply", if hh.held { k.l.accent_pressed } else { k.l.accent }, text::CAPTION + 0.5);
+            f.icon(Icon::Chat, rx + 7.0, by + 13.0, 15.0, if hh.held { k.l.accent_text_held } else { k.l.accent_text });
+            f.draw_text(rx + 20.0, by + 5.0, "Reply", if hh.held { k.l.accent_text_held } else { k.l.accent_text }, text::CAPTION + 0.5);
             hh.pressed
         } else {
             false
@@ -1284,11 +1276,11 @@ impl App {
                     let ww2 = f.measure(word, size).0;
                     match word_kind(word) {
                         Word::Plain => f.draw_text(lx, ty, word, col, size),
-                        Word::Mention => k.strong(f, lx, ty, word, k.l.accent, size),
+                        Word::Mention => k.strong(f, lx, ty, word, k.l.accent_text, size),
                         Word::Link => {
                             n += 1;
                             let hit = k.hit(f, &format!("{}l{}", id, n), lx, ty - 2.0, ww2, lh + 2.0);
-                            let lc = if hit.held { k.l.accent_pressed } else { k.l.accent };
+                            let lc = if hit.held { k.l.accent_text_held } else { k.l.accent_text };
                             f.draw_text(lx, ty, word, lc, size);
                             f.line(lx, ty + size + 2.0, lx + ww2, ty + size + 2.0, lc, 1.0);
                             if hit.pressed {

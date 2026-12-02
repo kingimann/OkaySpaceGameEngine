@@ -119,7 +119,10 @@ impl Kit {
         if self.blocked {
             crate::Hit::default()
         } else {
-            f.hit(id, x, y, w, h)
+            // a small control still gets a 44-point area around it (the mark keeps its size)
+            let (hx, hw) = style::centred_hit(x + w * 0.5, w);
+            let (hy, hh) = style::centred_hit(y + h * 0.5, h);
+            f.hit(id, hx, hy, hw, hh)
         }
     }
 
@@ -190,8 +193,8 @@ impl Kit {
         let mut tapped = false;
         if let Some(a) = action {
             let aw = self.width(f, a, text::BODY);
-            let hit = self.hit(f, &format!("##sec{}", title), x + w - aw - 12.0, top - 8.0, aw + 12.0, 36.0);
-            let c = if hit.held { self.l.accent_pressed } else { self.l.accent };
+            let hit = self.hit(f, &format!("##sec{}", title), x + w - aw - 12.0, top - 12.0, aw + 12.0, style::TOUCH);
+            let c = if hit.held { self.l.accent_text_held } else { self.l.accent_text };
             f.draw_text(x + w - aw, top + 2.0, a, c, text::BODY);
             tapped = hit.pressed;
         }
@@ -235,7 +238,7 @@ impl Kit {
         let tw = self.width(f, s, text::CAPTION);
         let w = tw + 16.0;
         f.fill_rect(x, y, w, 22.0, c.alpha(0.2), radius::PILL);
-        f.draw_text(x + 8.0, y + 3.5, s, c, text::CAPTION);
+        f.draw_text(x + 8.0, y + 3.5, s, self.l.tint_text(c), text::CAPTION);
         w
     }
 
@@ -250,13 +253,13 @@ impl Kit {
         let ini = style::initials(name);
         let size = (r * 0.78).max(11.0);
         let (tw, th) = f.measure(&ini, size);
-        self.strong(f, cx - tw * 0.5, cy - th * 0.5, &ini, Rgba::rgb(255, 255, 255), size);
+        self.strong(f, cx - tw * 0.5, cy - th * 0.5, &ini, style::on_color(style::avatar_color(name)), size);
     }
 
     /// An icon on a rounded coloured tile (settings rows, shortcuts).
     pub fn tile(&self, f: &mut Frame, x: f32, y: f32, s: f32, icon: Icon, c: Rgba) {
         f.fill_rect(x, y, s, s, c, s * 0.28);
-        f.icon(icon, x + s * 0.5, y + s * 0.5, s * 0.6, Rgba::rgb(255, 255, 255));
+        f.icon(icon, x + s * 0.5, y + s * 0.5, s * 0.6, style::on_color(c));
     }
 
     // ---- buttons ---------------------------------------------------------------------------------------------------------
@@ -267,9 +270,9 @@ impl Kit {
         let (rest, held, fg) = match v {
             Variant::Primary => (l.accent, l.accent_pressed, l.on_accent),
             Variant::Secondary => (l.fill, l.fill_pressed, l.text),
-            Variant::Tonal => (l.tonal, l.accent.alpha(0.3), l.accent.mix(l.text, 0.25)),
+            Variant::Tonal => (l.tonal, l.accent.alpha(0.3), l.accent_text),
             Variant::Destructive => (l.danger.alpha(0.16), l.danger.alpha(0.28), l.danger),
-            Variant::Plain => (l.fill.alpha(0.0), l.fill, l.accent),
+            Variant::Plain => (l.fill.alpha(0.0), l.fill, l.accent_text),
         };
         let fill = if p <= 0.0 { rest } else { rest.mix(held, p) };
         (if v == Variant::Plain && p <= 0.0 { Rgba(0) } else { fill }, fg)
@@ -501,29 +504,28 @@ impl Kit {
             right -= vw + space::S;
         }
         let room = (right - tx).max(20.0);
-        let mut ttx = tx;
-        if r.dot {
-            f.fill_circle(tx + 4.0, if r.sub.is_some() { cy - 10.0 } else { cy }, 4.0, l.accent);
-            ttx += 14.0;
-        }
-        let title = style::fit(&r.title, room - (ttx - tx), |t| f.measure(t, text::HEADLINE - 1.0).0);
+        // the unread dot follows the title, so the title and the line under it start at the same place
+        let dot_room = if r.dot { 14.0 } else { 0.0 };
+        let title = style::fit(&r.title, room - dot_room, |t| f.measure(t, text::HEADLINE - 1.0).0);
         let tc = r.tint.unwrap_or(l.text);
-        match &r.sub {
-            Some(s) => {
-                self.strong(f, ttx, cy - 20.0, &title, tc, text::HEADLINE - 1.0);
-                let s = style::fit(s, room, |t| f.measure(t, text::BODY - 1.5).0);
-                f.draw_text(tx, cy + 3.0, &s, l.dim, text::BODY - 1.5);
-            }
-            None => self.strong(f, ttx, cy - 10.5, &title, tc, text::HEADLINE - 1.0),
+        let title_y = if r.sub.is_some() { cy - 20.0 } else { cy - 10.5 };
+        self.strong(f, tx, title_y, &title, tc, text::HEADLINE - 1.0);
+        if r.dot {
+            let tw = self.width(f, &title, text::HEADLINE - 1.0);
+            f.fill_circle(tx + tw + 10.0, title_y + (text::HEADLINE - 1.0) * 0.62, 4.0, l.accent);
+        }
+        if let Some(s) = &r.sub {
+            let s = style::fit(s, room, |t| f.measure(t, text::BODY - 1.5).0);
+            f.draw_text(tx, cy + 3.0, &s, l.dim, text::BODY - 1.5);
         }
         tx
     }
 
     // ---- empty states ----------------------------------------------------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
     /// An empty state: a big icon on a soft disc, a title, a line and up to two buttons (primary, then secondary). Which
     /// button was tapped.
+    #[allow(clippy::too_many_arguments)]
     pub fn empty(
         &self,
         f: &mut Frame,
@@ -534,15 +536,49 @@ impl Kit {
         primary: Option<(&str, Icon)>,
         secondary: Option<&str>,
     ) -> Option<usize> {
+        self.state(f, id, icon, self.l.accent, self.l.tonal, title, line, primary, secondary)
+    }
+
+    /// The one error state: something could not be read. A red mark, what happened in plain words (`line`), and "Try again".
+    /// True when "Try again" was tapped.
+    pub fn error(&self, f: &mut Frame, id: &str, title: &str, line: &str) -> bool {
+        // a reason that starts by repeating the title says only what is new
+        let line = match line.strip_prefix(title) {
+            Some(rest) if !rest.trim_start_matches(['.', ' ']).is_empty() => rest.trim_start_matches(['.', ' ']),
+            _ => line,
+        };
+        self.state(f, id, Icon::Info, self.l.danger, self.l.danger.alpha(0.16), title, line, Some(("Try again", Icon::Refresh)), None)
+            == Some(0)
+    }
+
+    /// An empty or error state in a tone (the icon's colour and the disc behind it).
+    #[allow(clippy::too_many_arguments)]
+    fn state(
+        &self,
+        f: &mut Frame,
+        id: &str,
+        icon: Icon,
+        tone: Rgba,
+        disc: Rgba,
+        title: &str,
+        line: &str,
+        primary: Option<(&str, Icon)>,
+        secondary: Option<&str>,
+    ) -> Option<usize> {
         let (x, y) = f.cursor();
         let w = self.col;
         let mut cy = y + space::XL;
-        f.fill_circle(x + w * 0.5, cy + 44.0, 44.0, self.l.tonal);
-        f.icon(icon, x + w * 0.5, cy + 44.0, 40.0, self.l.accent);
+        f.fill_circle(x + w * 0.5, cy + 44.0, 44.0, disc);
+        f.icon(icon, x + w * 0.5, cy + 44.0, 40.0, tone);
         cy += 88.0 + space::L;
-        let tw = self.width(f, title, text::TITLE);
-        self.strong(f, x + (w - tw) * 0.5, cy, title, self.l.text, text::TITLE);
-        cy += text::TITLE * 1.4;
+        // a long title wraps (centred, three lines at most) instead of running off the screen
+        let room = w - 2.0 * space::L;
+        let lines = style::fit_lines(title, room, 3, |t| f.measure(t, text::TITLE).0);
+        for (i, l) in lines.iter().enumerate() {
+            let lw = self.width(f, l, text::TITLE);
+            self.strong(f, x + (w - lw) * 0.5, cy + i as f32 * (text::TITLE * 1.3).round(), l, self.l.text, text::TITLE);
+        }
+        cy += lines.len() as f32 * (text::TITLE * 1.3).round() + text::TITLE * 0.1;
         let pw = (w - 2.0 * space::XL).min(320.0);
         cy += self.para_at(f, x + (w - pw) * 0.5, cy, line, text::BODY, self.l.dim, pw, true) + space::L;
         let bw = (w - 2.0 * space::XL).min(300.0);

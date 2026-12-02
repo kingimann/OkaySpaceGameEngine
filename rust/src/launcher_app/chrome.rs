@@ -561,7 +561,7 @@ impl App {
         let id = format!("##pg:{}", key);
         f.panel(&id, x, 0.0, w, lay.page_h, false, |f| {
             f.fill_rect(x, 0.0, w, lay.page_h, self.k.l.page, 0.0);
-            let col = w - 2.0 * MARGIN;
+            let (lead, col) = page_column(w);
             self.k.col = col;
             if self.editor_takes_page() {
                 // the touch editor fills the page (editor/screen.rs), ending on the keyboard while one is up so the box
@@ -574,13 +574,13 @@ impl App {
             }
             let scroll = self.stage.scroll.get(&key);
             let fold = if large { collapse(scroll, LARGE_H) } else { 1.0 };
-            let head = self.header(f, x + MARGIN, lay.top, col, fold);
+            let head = self.header(f, x + lead, lay.top, col, fold);
             // the scrolling column (its own inner margin taken back, 8 points on the right for the slim scroll bar), ending
             // above the keyboard, the box pinned under a conversation, or the tab bar
             let pad = self.child_pad;
             let body_top = lay.top + head;
-            f.set_cursor(x + MARGIN - pad, body_top);
-            self.child_at = x + MARGIN - pad;
+            f.set_cursor(x + lead - pad, body_top);
+            self.child_at = x + lead - pad;
             let body_h = (lay.body_bottom - body_top).max(80.0);
             f.scroll("##body", col + 8.0 + 2.0 * pad, body_h, |f| {
                 if live {
@@ -619,7 +619,7 @@ impl App {
             if chat {
                 f.fill_rect(x, lay.body_bottom, w, lay.page_h - lay.body_bottom, self.k.l.elevated, 0.0);
                 f.line(x, lay.body_bottom, x + w, lay.body_bottom, self.k.l.line, 1.0);
-                self.chat_composer(f, x + MARGIN, lay.body_bottom, col);
+                self.chat_composer(f, x + lead, lay.body_bottom, col);
             }
         });
     }
@@ -906,7 +906,7 @@ impl App {
             let lw = if label.is_empty() { 0.0 } else { f.measure(&label, text::BODY + 1.0).0 + 6.0 };
             let hit = k.hit(f, "##back", x - 8.0, y, 44.0 + lw, row);
             let p = k.press("##back", hit.held);
-            let c = k.l.accent.mix(k.l.accent_pressed, p).alpha(1.0 - 0.35 * p);
+            let c = k.l.accent_text.mix(k.l.accent_text_held, p).alpha(1.0 - 0.35 * p);
             if p > 0.0 && label.is_empty() {
                 f.fill_circle(x + 12.0, cy, 20.0, k.l.fill.alpha(p));
             }
@@ -1019,7 +1019,7 @@ impl App {
         let bw = (tw + 10.0).max(18.0);
         f.fill_rect(cx - bw * 0.5 - 1.5, cy - 10.5, bw + 3.0, 21.0, k.l.elevated, radius::PILL); // a ring so it stands off the icon
         f.fill_rect(cx - bw * 0.5, cy - 9.0, bw, 18.0, k.l.danger, radius::PILL);
-        k.strong(f, cx - tw * 0.5, cy - size * 0.62, text, Rgba::rgb(255, 255, 255), size);
+        k.strong(f, cx - tw * 0.5, cy - size * 0.62, text, super::style::on_color(k.l.danger), size);
     }
 
     /// The tab bar: an icon over each section's name across the whole bar (each tab is its full width and [`TAB_BAR`] points tall
@@ -1038,7 +1038,7 @@ impl App {
             let hit = k.hit(f, &id, tx, y, tw, TAB_BAR);
             let p = k.press(&id, hit.held);
             let on = i == current;
-            let c = if on { k.l.accent } else { k.l.dim };
+            let c = if on { k.l.accent_text } else { k.l.dim };
             let mid = tx + tw * 0.5;
             let icon_y = y + 17.0;
             let pill = (tw - 8.0).min(56.0);
@@ -1049,11 +1049,11 @@ impl App {
             // the icon dips a little while pressed and comes back after
             let size = if k.still { 21.0 } else { 21.0 - 2.0 * p };
             f.icon(section_icon(*sec), mid, icon_y, size, c);
-            let lw = k.width(f, name, 11.0);
+            let lw = k.width(f, name, text::CAPTION);
             if on {
-                k.strong(f, mid - lw * 0.5, y + 33.0, name, c, 11.0);
+                k.strong(f, mid - lw * 0.5, y + 33.0, name, c, text::CAPTION);
             } else {
-                f.draw_text(mid - lw * 0.5, y + 33.0, name, c, 11.0);
+                f.draw_text(mid - lw * 0.5, y + 33.0, name, c, text::CAPTION);
             }
             if *sec == Section::Profile {
                 if let Some(b) = badge.as_deref() {
@@ -1089,9 +1089,9 @@ impl App {
                 let fill = if on { k.l.tonal.mix(k.l.accent.alpha(0.3), p) } else { k.l.fill.alpha(p) };
                 f.fill_rect(x, cy + 2.0, w, row - 4.0, fill, radius::MEDIUM);
             }
-            let ic = if on { k.l.accent } else { k.l.dim };
+            let ic = if on { k.l.accent_text } else { k.l.dim };
             f.icon(dest_icon(*d), x + 24.0, cy + row * 0.5, 21.0, ic);
-            let tc = if on { k.l.accent } else { k.l.text };
+            let tc = if on { k.l.accent_text } else { k.l.text };
             k.strong(f, x + 48.0, cy + row * 0.5 - text::BODY * 0.62, d.name(), tc, text::BODY);
             if let Some(b) = badge_text(self.dest_count(*d)) {
                 self.badge(f, x + w - 22.0, cy + row * 0.5, &b);
@@ -1129,7 +1129,7 @@ impl App {
             None => {
                 f.fill_circle(x + 28.0, cy, 20.0, k.l.fill);
                 f.icon(Icon::Person, x + 28.0, cy, 22.0, k.l.dim);
-                k.strong(f, x + 58.0, cy - 20.0, "Sign in", k.l.accent, text::HEADLINE);
+                k.strong(f, x + 58.0, cy - 20.0, "Sign in", k.l.accent_text, text::HEADLINE);
                 f.draw_text(x + 58.0, cy + 3.0, "Friends, messages, your games", k.l.dim, text::CAPTION);
             }
         }
@@ -1397,6 +1397,15 @@ pub fn sheet_frame(h: f32, top: f32, keyboard: f32, want: f32, p: f32, phone: bo
     }
 }
 
+/// The widest a page's column gets (points): on a tablet the page keeps a column a phone-app reader's eye can follow, in the middle.
+pub const MAX_COLUMN: f32 = 640.0;
+
+/// (the column's left edge from the page's, the column's width) for a page `w` wide.
+pub fn page_column(w: f32) -> (f32, f32) {
+    let col = (w - 2.0 * MARGIN).min(MAX_COLUMN);
+    ((w - col) * 0.5, col)
+}
+
 /// The width of each of `n` buttons side by side across `col` with 8-point gaps.
 pub fn split(col: f32, n: usize) -> f32 {
     let n = n.max(1) as f32;
@@ -1459,6 +1468,18 @@ mod tests {
         assert_eq!(y, 47.0 + 24.0);
         let (_, y0, _) = sheet_frame(844.0, 47.0, 0.0, 400.0, 0.0, true);
         assert_eq!(y0, 844.0); // closed: below the screen
+    }
+
+    #[test]
+    fn the_column_is_capped_and_centred_on_a_wide_screen() {
+        // a phone: the whole width less the margins, nothing to centre
+        assert_eq!(page_column(390.0), (MARGIN, 390.0 - 2.0 * MARGIN));
+        // a tablet: lines of text stay a readable length, the column in the middle
+        let (lead, col) = page_column(820.0);
+        assert_eq!(col, MAX_COLUMN);
+        assert_eq!(lead * 2.0 + col, 820.0);
+        // never narrower than the phone's
+        assert!(page_column(700.0).1 >= 700.0 - 2.0 * MARGIN || page_column(700.0).1 == MAX_COLUMN);
     }
 
     #[test]

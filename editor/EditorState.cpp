@@ -18,6 +18,7 @@
 #include "okay/Core/TimerDebug.hpp"
 #include "okay/Scene/PrefabTools.hpp"
 #include "okay/Scene/EnsureCamera.hpp"
+#include "okay/Components/Light.hpp"
 #include <map>
 #include <set>
 #include <filesystem>
@@ -350,6 +351,26 @@ GameObject* EditorState::CreateSprite(const std::string& name) {
     sr->color = Color::White;
     m_selected = go;
     dirty = true;
+    return go;
+}
+
+GameObject* EditorState::CreateLight(int kind) {   // moved here from editor/main.cpp AddLightObject (the app's editor makes lights too)
+    GameObject* go = nullptr;
+    if (kind == 0) {
+        go = CreateEmpty("Directional Light");
+        go->AddComponent<Light>();
+        go->transform->localRotation = Quat::Euler({50, -30, 0}); // angled key light
+    } else if (kind == 1) {
+        go = CreateEmpty("Point Light");
+        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Point; l->range = 12.0f;
+        go->transform->localPosition = {0, 3, 0};
+    } else {
+        go = CreateEmpty("Spot Light");
+        auto* l = go->AddComponent<Light>(); l->type = Light::Type::Spot; l->range = 16.0f; l->spotAngle = 50.0f;
+        go->transform->localPosition = {0, 5, 0};
+        go->transform->localRotation = Quat::Euler({90, 0, 0}); // aim down
+    }
+    Select(go);
     return go;
 }
 

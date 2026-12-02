@@ -94,6 +94,13 @@ struct okay_launcher {
             downloads.push_back({v.id, v.title, okaydl::StatusText(v.status), v.Fraction()});
     }
 
+    /// Where projects are: launcher.cfg's projects_dir, else <data>/Projects (the launcher's rule).
+    std::string ProjectsFolder() {
+        std::string projectsDir;
+        if (!okayver::FindKeyInText(okayfile::ReadAll(Cfg()), "projects_dir", &projectsDir) || projectsDir.empty()) projectsDir = (dir / "Projects").string();
+        return projectsDir;
+    }
+
     void Refresh() {
         // The library, as OkayConsole reads it (the official game is listed on its own by the launcher, not here).
         const okaygames::History history = okaygames::ReadHistory(Cfg());
@@ -110,8 +117,7 @@ struct okay_launcher {
 
         // Projects: launcher.cfg's projects_dir (else <data>/Projects), its hidden and extra projects.
         const std::string cfgText = okayfile::ReadAll(Cfg());
-        std::string projectsDir;
-        if (!okayver::FindKeyInText(cfgText, "projects_dir", &projectsDir) || projectsDir.empty()) projectsDir = (dir / "Projects").string();
+        const std::string projectsDir = ProjectsFolder();
         std::vector<std::string> extras, hidden;
         std::istringstream lines(cfgText);
         for (std::string ln; std::getline(lines, ln);) {
@@ -318,6 +324,18 @@ int okay_launcher_open_project(okay_launcher* l, int i) {
         }
         l->message = "Opening " + p.name + " in the editor";
         return (int)OKAY_OK;
+    });
+}
+
+char* okay_launcher_create_project(okay_launcher* l, const char* name, const char* template_title) {
+    return okay::capi::GuardPtr<char>([&]() -> char* {
+        if (!l || !name) { Fail(OKAY_ERR_ARGUMENT, "null launcher or name"); return nullptr; }
+        std::string err;
+        const std::string root = okay::capi::CreateProjectIn(l->ProjectsFolder(), name, template_title ? template_title : "", err);
+        if (root.empty()) { l->message = err; Fail(OKAY_ERR_REFUSED, err); return nullptr; }
+        l->Refresh();
+        l->message = "Made " + fs::u8path(root).filename().u8string();
+        return okay::capi::Dup(root);
     });
 }
 

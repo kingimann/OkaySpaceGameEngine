@@ -62,6 +62,9 @@ public:
     GameObject* CreateEmpty(const std::string& name = "GameObject");
     GameObject* CreateSprite(const std::string& name = "Sprite");
     GameObject* CreateCamera(const std::string& name = "Camera");
+    /// A light as GameObject > Create > Light makes it: 0 directional (angled key light), 1 point (3 up, range 12), 2 spot
+    /// (5 up, aimed down, range 16, 50 degrees). Selected; one undo step.
+    GameObject* CreateLight(int kind);
     /// Make `cam` the camera the Game view and builds render through (clears the
     /// main flag on the others), and remove the placeholder camera the editor
     /// added to a camera-less scene if it's still untouched.

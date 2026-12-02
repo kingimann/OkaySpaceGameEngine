@@ -100,6 +100,10 @@ pub struct okay_profile_info {
     pub bio: *const c_char,
     pub avatar_url: *const c_char,
     pub friend_code: *const c_char,
+    pub status: *const c_char,
+    pub favorite_game: *const c_char,
+    pub location: *const c_char,
+    pub accent: c_int,
 }
 
 #[repr(C)]
@@ -440,12 +444,7 @@ extern "C" {
     ) -> c_int;
     pub fn okay_account_keep_alive(a: *mut okay_account) -> c_int;
     pub fn okay_account_profile(a: *mut okay_account, out: *mut okay_profile_info) -> c_int;
-    pub fn okay_account_set_profile(
-        a: *mut okay_account,
-        display_name: *const c_char,
-        bio: *const c_char,
-        avatar_url: *const c_char,
-    ) -> c_int;
+    pub fn okay_account_set_profile(a: *mut okay_account, changes: *const okay_profile_info) -> c_int;
     pub fn okay_account_friends_refresh(a: *mut okay_account) -> c_int;
     pub fn okay_account_friend_count(a: *mut okay_account) -> c_int;
     pub fn okay_account_friend(a: *mut okay_account, index: c_int, out: *mut okay_friend_info) -> c_int;

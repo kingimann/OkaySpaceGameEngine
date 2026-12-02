@@ -235,7 +235,9 @@ public:
             const int a = idx ? idx[i] : i, b = idx ? idx[i + 1] : i + 1, c = idx ? idx[i + 2] : i + 2;
             if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) continue;
             TriRec t; t.v[0] = V(a); t.v[1] = V(b); t.v[2] = V(c);
-            if (!raster::TriangleRows(clip, m_w, m_h, t.v[0], t.v[1], t.v[2], t.y0, t.y1)) continue;   // draws no pixel
+            double area = 0; std::int64_t box[4];
+            if (!raster::PixelBox(clip, m_w, m_h, t.v[0], t.v[1], t.v[2], area, box)) continue;   // draws no pixel
+            t.y0 = (int)box[1]; t.y1 = (int)box[3];
             if (!opAdded) { m_ops.push_back(o); opAdded = true; }
             t.op = (int)m_ops.size() - 1;
             m_tris.push_back(t);
@@ -504,7 +506,7 @@ private:
                 const OpRec& o = m_ops[(std::size_t)t.op];
                 if (o.clear) {
                     std::uint8_t* row = &m_px[(std::size_t)r0 * (std::size_t)m_w * 4];
-                    raster::FillRow(row, m_w, o.c);
+                    raster::FillPixels(row, m_w, o.c);
                     for (std::int64_t y = r0 + 1; y < r1; ++y) std::memcpy(&m_px[(std::size_t)y * (std::size_t)m_w * 4], row, (std::size_t)m_w * 4);
                     continue;
                 }

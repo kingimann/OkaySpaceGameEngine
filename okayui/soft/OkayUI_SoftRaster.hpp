@@ -142,7 +142,7 @@ inline void EdgeSpan(const Edge& e, double py, std::int64_t& xs, std::int64_t& x
 }
 
 /// Fill `n` pixels from `d` with one colour (4 bytes), as whole 32-bit words.
-inline void FillRow(std::uint8_t* d, std::int64_t n, const std::uint8_t c[4]) {
+inline void FillPixels(std::uint8_t* d, std::int64_t n, const std::uint8_t c[4]) {
     std::uint32_t w; std::memcpy(&w, c, 4);
     for (std::int64_t i = 0; i < n; ++i) std::memcpy(d + i * 4, &w, 4);
 }
@@ -167,43 +167,34 @@ inline void BlendRow(std::uint8_t* d, std::int64_t n, const std::uint8_t c[4]) {
     }
 }
 
-/// The rows [y0, y1) that Triangle can write for this triangle inside `clip` on a w x h surface, worked out the way Triangle works
-/// out its box (the same early exits). False when it writes nothing.
-inline bool TriangleRows(const Clip& clip, int w, int h, const DrawVertex& v0, const DrawVertex& v1, const DrawVertex& v2, int& y0, int& y1) {
+/// The pixel box [x0, x1) x [y0, y1) a triangle can write inside `clip` on a w x h surface (pixel centres at +0.5), and its signed
+/// doubled area. False when it writes nothing: a non-finite or absurd coordinate (it must never reach a float to int conversion), no
+/// area, or a box outside the clip. Triangle draws inside it; the software painter bins triangles into bands of rows with it.
+inline bool PixelBox(const Clip& clip, int w, int h, const DrawVertex& v0, const DrawVertex& v1, const DrawVertex& v2, double& area, std::int64_t box[4]) {
     if (!Ok(v0.x) || !Ok(v0.y) || !Ok(v1.x) || !Ok(v1.y) || !Ok(v2.x) || !Ok(v2.y)) return false;
-    const double area = ((double)v1.x - v0.x) * ((double)v2.y - v0.y) - ((double)v2.x - v0.x) * ((double)v1.y - v0.y);
+    area = ((double)v1.x - v0.x) * ((double)v2.y - v0.y) - ((double)v2.x - v0.x) * ((double)v1.y - v0.y);
     if (area == 0) return false;
     const float fx0 = std::min({v0.x, v1.x, v2.x}), fx1 = std::max({v0.x, v1.x, v2.x});
     const float fy0 = std::min({v0.y, v1.y, v2.y}), fy1 = std::max({v0.y, v1.y, v2.y});
-    std::int64_t x0 = (std::int64_t)std::floor(fx0 - 0.5f), ya = (std::int64_t)std::floor(fy0 - 0.5f);
-    std::int64_t x1 = (std::int64_t)std::ceil(fx1 + 0.5f), yb = (std::int64_t)std::ceil(fy1 + 0.5f);
-    x0 = std::max<std::int64_t>(x0, std::max<std::int64_t>(clip.x0, 0)); ya = std::max<std::int64_t>(ya, std::max<std::int64_t>(clip.y0, 0));
-    x1 = std::min<std::int64_t>(x1, std::min<std::int64_t>(clip.x1, w)); yb = std::min<std::int64_t>(yb, std::min<std::int64_t>(clip.y1, h));
-    if (x0 >= x1 || ya >= yb) return false;
-    y0 = (int)ya; y1 = (int)yb;
-    return true;
+    box[0] = std::max<std::int64_t>((std::int64_t)std::floor(fx0 - 0.5f), std::max<std::int64_t>(clip.x0, 0));
+    box[1] = std::max<std::int64_t>((std::int64_t)std::floor(fy0 - 0.5f), std::max<std::int64_t>(clip.y0, 0));
+    box[2] = std::min<std::int64_t>((std::int64_t)std::ceil(fx1 + 0.5f), std::min<std::int64_t>(clip.x1, w));
+    box[3] = std::min<std::int64_t>((std::int64_t)std::ceil(fy1 + 0.5f), std::min<std::int64_t>(clip.y1, h));
+    return box[0] < box[2] && box[1] < box[3];
 }
 
 /// Fill one triangle. `tex` null = flat / vertex colour only. `blend` false = replace (SDL_BLENDMODE_NONE).
 /// The vertex colour multiplies the texel, then the texture's colour / alpha modulation.
 inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
                      const DrawVertex& v0, const DrawVertex& v1, const DrawVertex& v2) {
-    // Bug fix 1 (kept from the fuzz test of the first rasteriser): a non-finite or absurd coordinate
-    // must never reach the float to int conversions below.
-    if (!Ok(v0.x) || !Ok(v0.y) || !Ok(v1.x) || !Ok(v1.y) || !Ok(v2.x) || !Ok(v2.y)) return;
-    const double area = ((double)v1.x - v0.x) * ((double)v2.y - v0.y) - ((double)v2.x - v0.x) * ((double)v1.y - v0.y);
-    if (area == 0) return;
+    // Bug fix 1 (kept from the fuzz test of the first rasteriser): a non-finite or absurd coordinate never reaches an int conversion
+    // (PixelBox refuses it). The box is intersected with the scissor and the bitmap.
+    double area = 0; std::int64_t box[4];
+    if (!PixelBox(clip, bm.w, bm.h, v0, v1, v2, area, box)) return;
     const DrawVertex* a = &v0; const DrawVertex* b = &v1; const DrawVertex* c = &v2;
     if (area < 0) std::swap(b, c);                    // make the winding consistent
     const double ar = std::fabs(area);
-    const float fx0 = std::min({a->x, b->x, c->x}), fx1 = std::max({a->x, b->x, c->x});
-    const float fy0 = std::min({a->y, b->y, c->y}), fy1 = std::max({a->y, b->y, c->y});
-    // Pixel bounding box (pixel centres at +0.5), intersected with the scissor and the bitmap.
-    std::int64_t x0 = (std::int64_t)std::floor(fx0 - 0.5f), y0 = (std::int64_t)std::floor(fy0 - 0.5f);
-    std::int64_t x1 = (std::int64_t)std::ceil(fx1 + 0.5f), y1 = (std::int64_t)std::ceil(fy1 + 0.5f);
-    x0 = std::max<std::int64_t>(x0, std::max<std::int64_t>(clip.x0, 0)); y0 = std::max<std::int64_t>(y0, std::max<std::int64_t>(clip.y0, 0));
-    x1 = std::min<std::int64_t>(x1, std::min<std::int64_t>(clip.x1, bm.w)); y1 = std::min<std::int64_t>(y1, std::min<std::int64_t>(clip.y1, bm.h));
-    if (x0 >= x1 || y0 >= y1) return;
+    const std::int64_t x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3];
     const Edge e0 = MakeEdge(*b, *c), e1 = MakeEdge(*c, *a), e2 = MakeEdge(*a, *b);
     const bool flat = SameColor(*a, *b) && SameColor(*b, *c);
     const bool modded = tex && (tex->modR != 255 || tex->modG != 255 || tex->modB != 255 || tex->modA != 255);
@@ -281,7 +272,7 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
             if (rowOne) {
                 if (cc[3] == 0 && blend) continue;
                 const std::uint8_t px4[4] = {(std::uint8_t)cc[0], (std::uint8_t)cc[1], (std::uint8_t)cc[2], (std::uint8_t)cc[3]};
-                if (!blend || cc[3] == 255) FillRow(rowPx + xa * 4, xb - xa + 1, px4);   // Put's replace case
+                if (!blend || cc[3] == 255) FillPixels(rowPx + xa * 4, xb - xa + 1, px4);   // Put's replace case
                 else if (little) BlendRow(rowPx + xa * 4, xb - xa + 1, px4);            // Put's source-over case, two channels at a time
                 else for (std::int64_t x = xa; x <= xb; ++x) Put(rowPx + x * 4, cc[0], cc[1], cc[2], cc[3], blend);
                 continue;

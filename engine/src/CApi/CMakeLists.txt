@@ -37,6 +37,7 @@ add_library(okay_c STATIC
     ${CMAKE_SOURCE_DIR}/shared/DownloadQueue.cpp
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp
     ${CMAKE_SOURCE_DIR}/shared/ChatSeen.cpp       # which chat messages were read (chat_seen_<account>.cfg, the launcher's file)
+    ${CMAKE_SOURCE_DIR}/shared/ChatEmoji.cpp      # the chat's emoji drawings and reaction palette (the launcher's)
     ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
 if(_okay_c_installs)   # installed versions and Verify files: a desktop's (OkayInstaller's core)

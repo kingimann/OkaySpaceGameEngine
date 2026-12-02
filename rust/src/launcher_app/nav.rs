@@ -55,10 +55,12 @@ pub enum Page {
     NewThread,
     /// The sign-in page (and making an account, and a forgotten password), opened over whatever needed an account.
     SignIn,
+    /// Settings > Blocked people: who I blocked, to unblock them.
+    Blocked,
 }
 
 /// Every page but Main, for reading a saved place back.
-const PAGES: [(Page, &str); 16] = [
+const PAGES: [(Page, &str); 17] = [
     (Page::Edit, "edit"),
     (Page::Friends, "friends"),
     (Page::Notifications, "notifications"),
@@ -75,6 +77,7 @@ const PAGES: [(Page, &str); 16] = [
     (Page::ForumThread, "thread"),
     (Page::NewThread, "newpost"),
     (Page::SignIn, "signin"),
+    (Page::Blocked, "blocked"),
 ];
 
 impl Section {
@@ -110,6 +113,7 @@ impl Page {
             Page::ForumThread => "Post",
             Page::NewThread => "New post",
             Page::SignIn => "Sign in",
+            Page::Blocked => "Blocked people",
         }
     }
     /// The page needs a signed-in account.
@@ -124,6 +128,7 @@ impl Page {
                 | Page::Chat
                 | Page::NewGroup
                 | Page::NewThread
+                | Page::Blocked
         )
     }
     /// The page is kept as where the app was left. A page about one thing (a conversation, a section, a post) and a page

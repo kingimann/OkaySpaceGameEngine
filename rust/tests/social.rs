@@ -6,7 +6,7 @@
 mod common;
 use common::{field, turn, TOKEN};
 use okay::launcher_app::forms::{server_line, server_matches, Chats, Forums, Servers};
-use okay::{Account, GameServer, HttpRequest, ReportKind};
+use okay::{Account, ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
@@ -56,6 +56,14 @@ struct Server {
     reports: Vec<String>,
     next: i64,
     log: Vec<HttpRequest>,
+    /// Reactions: (message id, key, who); how far Sam read my messages; whether Sam is typing; edits recorded.
+    reactions: Vec<(i64, String, String)>,
+    sam_read: i64,
+    sam_typing: bool,
+    history: Vec<String>,
+    /// (message, the one it answers), and the messages edited.
+    replies: Vec<(i64, i64)>,
+    edited: Vec<i64>,
 }
 
 impl Server {
@@ -158,13 +166,35 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         let rows: Vec<String> = s.blocked.iter().map(|(id, n)| format!(r#"{{"blocked":"{}","blocked_name":"{}"}}"#, id, n)).collect();
         return Some((200, format!("[{}]", rows.join(","))));
     }
+    let num = |key: &str| -> i64 {
+        u.split(key)
+            .nth(1)
+            .map(|x| x.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0)
+    };
     if u.contains("/rest/v1/messages") {
         if r.method == "POST" {
             let to = field(&r.body, "recipient").unwrap_or_default();
             let body = field(&r.body, "body").unwrap_or_default();
             s.next += 1;
             s.dms.push((s.next, ME.into(), to, body, now()));
+            if let Some(to) =
+                r.body.split("\"reply_to\":").nth(1).and_then(|x| x.split([',', '}']).next()).and_then(|x| x.parse::<i64>().ok())
+            {
+                s.replies.push((s.next, to));
+            }
             return Some((201, String::new()));
+        }
+        if r.method == "PATCH" || r.method == "DELETE" {
+            let id = num("id=eq.");
+            if r.method == "DELETE" {
+                s.dms.retain(|m| m.0 != id);
+            } else if let Some(m) = s.dms.iter_mut().find(|m| m.0 == id) {
+                m.3 = field(&r.body, "body").unwrap_or_default();
+                s.edited.push(id);
+            }
+            return Some((204, String::new()));
         }
         let with = [SAM, LEE, TROLL].into_iter().find(|p| u.contains("or=") && u.contains(p));
         let mut rows: Vec<&(i64, String, String, String, i64)> =
@@ -173,20 +203,67 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         let rows: Vec<String> = rows
             .iter()
             .map(|m| {
+                let reply = s.replies.iter().find(|x| x.0 == m.0).map(|x| x.1.to_string()).unwrap_or_else(|| "null".into());
                 format!(
-                    r#"{{"id":{},"sender":"{}","recipient":"{}","body":"{}","created_at":"{}","edited":false,"reply_to":null}}"#,
+                    r#"{{"id":{},"sender":"{}","recipient":"{}","body":"{}","created_at":"{}","edited":{},"reply_to":{}}}"#,
                     m.0,
                     m.1,
                     m.2,
                     m.3,
-                    iso(m.4)
+                    iso(m.4),
+                    s.edited.contains(&m.0),
+                    reply
                 )
             })
             .collect();
         return Some((200, format!("[{}]", rows.join(","))));
     }
-    if u.contains("/rest/v1/message_reads") || u.contains("/rest/v1/group_members") {
+    if u.contains("/rest/v1/message_reads") {
+        if get && u.contains(&format!("reader=eq.{}", SAM)) && s.sam_read > 0 {
+            return Some((200, format!(r#"[{{"last_read_id":{},"updated_at":"{}"}}]"#, s.sam_read, iso(now()))));
+        }
+        return Some(if get { (200, "[]".into()) } else { (204, String::new()) });
+    }
+    if u.contains("/rest/v1/typing_state") {
+        if get && s.sam_typing {
+            return Some((200, format!(r#"[{{"at":"{}"}}]"#, iso(now()))));
+        }
+        return Some(if get { (200, "[]".into()) } else { (201, String::new()) });
+    }
+    if u.contains("/rest/v1/message_reactions") {
+        if r.method == "POST" {
+            let id = r.body.split("\"target_id\":").nth(1).and_then(|x| x.split(',').next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+            s.reactions.push((id, field(&r.body, "emoji").unwrap_or_default(), ME.into()));
+            return Some((201, String::new()));
+        }
+        if r.method == "DELETE" {
+            let id = num("target_id=eq.");
+            let key = u.split("emoji=eq.").nth(1).map(|x| x.split('&').next().unwrap_or("").to_string()).unwrap_or_default();
+            s.reactions.retain(|x| !(x.0 == id && x.1 == key && x.2 == ME));
+            return Some((204, String::new()));
+        }
+        let rows: Vec<String> =
+            s.reactions.iter().map(|x| format!(r#"{{"target_id":{},"emoji":"{}","reactor":"{}"}}"#, x.0, x.1, x.2)).collect();
+        return Some((200, format!("[{}]", rows.join(","))));
+    }
+    if u.contains("/rest/v1/message_edits") {
+        s.history.push(r.body.clone());
+        return Some((201, String::new()));
+    }
+    if u.contains("/rest/v1/group_members") {
+        if get {
+            return Some((
+                200,
+                format!(
+                    r#"[{{"member":"{}","last_read":40,"role":"owner"}},{{"member":"{}","last_read":40,"role":"member"}},{{"member":"{}","last_read":38,"role":"member"}}]"#,
+                    SAM, ME, LEE
+                ),
+            ));
+        }
         return Some((204, String::new()));
+    }
+    if u.contains("/storage/v1/object/chat/") {
+        return Some((200, r#"{"Key":"chat/x"}"#.into()));
     }
     if u.contains("/rest/v1/rpc/my_groups") {
         let last = s.group.last().unwrap();
@@ -382,6 +459,122 @@ fn messages_list_conversation_and_send() {
     assert!(made);
 }
 
+/// Where the app keeps a downloaded chat picture (engine/src/CApi/Social.cpp ImageCacheFile: FNV-1a of its address, its
+/// ending), so a test can put one there without a server sending its bytes.
+fn cached_picture(data: &std::path::Path, url: &str) -> PathBuf {
+    let mut h: u64 = 1469598103934665603;
+    for b in url.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    data.join("chat_images").join(format!("{:016x}.png", h))
+}
+
+const PHOTO_URL: &str = "https://fake.supabase.test/storage/v1/object/public/chat/22222222/a1-desert.png";
+
+#[test]
+fn replies_edits_reactions_receipts_marks_people_and_files() {
+    let _t = turn();
+    let fx = Fixture::new("extras");
+    {
+        let mut srv = fx.server.borrow_mut();
+        srv.reactions.push((3, "heart".into(), SAM.into()));
+        srv.reactions.push((3, "laugh".into(), LEE.into()));
+        srv.reactions.push((3, "fire".into(), TROLL.into())); // blocked: not counted
+        srv.sam_read = 2;
+    }
+    let mut a = fx.signed_in();
+    let mut c = Chats::default();
+    c.refresh(&mut a);
+    let sam = c.list[0].clone();
+    c.choose(&sam);
+    c.load_open(&mut a);
+    let by = |c: &Chats, id: i64| c.messages.iter().find(|m| m.id == id).cloned().unwrap();
+    // reactions under Sam's message; Seen under mine (Sam read up to it)
+    assert_eq!(by(&c, 3).reactions, vec![("heart".to_string(), 1), ("laugh".to_string(), 1)]);
+    assert_eq!(by(&c, 2).receipt, Receipt::Seen);
+    assert_eq!(by(&c, 3).receipt, Receipt::None);
+    assert_eq!(c.toggle_reaction(&mut a, 3, "heart"), "");
+    assert_eq!((by(&c, 3).reactions[0].1, by(&c, 3).my_reactions.clone()), (2, vec!["heart".to_string()]));
+    assert_eq!(c.toggle_reaction(&mut a, 3, "heart"), "");
+    assert!(by(&c, 3).my_reactions.is_empty());
+    // a reply: the quote of what it answers
+    let m3 = by(&c, 3);
+    c.start_reply(&m3);
+    c.compose.set("Count me in");
+    assert!(c.send(&mut a), "{}", c.message);
+    let last = c.messages.last().unwrap().clone();
+    assert_eq!((last.reply_to, last.reply_sender.as_str(), c.reply.is_none()), (3, "Sam", true));
+    assert!(last.reply_body.starts_with("Great. I'm hosting"));
+    assert_eq!(last.receipt, Receipt::Sent);
+    // changing it: its words in the box, the old words kept in the edit history
+    c.start_edit(&last);
+    assert_eq!(c.compose.text(), "Count me in");
+    c.compose.set("Count me in, I'll bring Lee");
+    assert!(c.send(&mut a), "{}", c.message);
+    let changed = by(&c, last.id);
+    assert_eq!((changed.body.as_str(), changed.edited, c.editing.is_none()), ("Count me in, I'll bring Lee", true, true));
+    assert!(fx.server.borrow().history.iter().any(|h| h.contains("\"old_body\":\"Count me in\"")));
+    // taking it back for everyone
+    assert_eq!(c.delete(&mut a, last.id), "Deleted for everyone.");
+    assert!(c.messages.iter().all(|m| m.id != last.id));
+    // live: Sam typing and a new message show on the next look
+    {
+        let mut srv = fx.server.borrow_mut();
+        srv.sam_typing = true;
+        srv.next += 1;
+        let id = srv.next;
+        srv.dms.push((id, SAM.into(), ME.into(), "Desert map is up".into(), now()));
+    }
+    assert!(!c.tick(&mut a, 1.0)); // not time yet
+    assert!(c.tick(&mut a, 10.0));
+    assert!(c.peer_typing);
+    assert_eq!(c.messages.last().map(|m| m.body.as_str()), Some("Desert map is up"));
+    // search in the conversation and in the list
+    c.finding = true;
+    c.find.set("DESERT");
+    assert_eq!(c.shown_messages().len(), 2);
+    c.finding = false;
+    assert_eq!(c.shown_messages().len(), c.messages.len());
+    c.refresh(&mut a);
+    c.search.set("crew");
+    assert_eq!(c.shown_list().iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["Saturday crew"]);
+    c.search.set("");
+    // pin, mute, mark unread (this device)
+    let lee = c.list.iter().find(|x| x.title == "Lee").unwrap().key.clone();
+    assert_eq!(c.set_mark(&mut a, &lee, ChatMark::Pinned, true), "Pinned.");
+    assert_eq!((c.list[0].title.as_str(), c.list[0].pinned), ("Lee", true));
+    let before = c.unread;
+    c.set_mark(&mut a, &lee, ChatMark::Muted, true);
+    assert_eq!(c.unread, before - 1);
+    c.set_mark(&mut a, &sam.key, ChatMark::MarkedUnread, true);
+    assert!(c.list.iter().any(|x| x.key == sam.key && x.marked_unread));
+    // a photo sent from this device: shown from its own copy
+    let pic = fx.data.join("map.png");
+    okay::write_app_icon_png(&pic, 64, 48, false).unwrap();
+    c.choose(&sam);
+    c.load_open(&mut a);
+    assert_eq!(c.send_file(&mut a, &pic.to_string_lossy()), "Photo sent.");
+    let sent = c.messages.last().unwrap();
+    assert_eq!(sent.kind, MessageKind::Image);
+    assert!(std::path::Path::new(&sent.media_path).exists());
+    assert!(c.send_file(&mut a, "/no/such/file.png").contains("could not be found"));
+    // a group's people: its owner first, me marked; only the owner takes people out
+    let group = c.list.iter().find(|x| x.group).unwrap().clone();
+    c.choose(&group);
+    c.load_open(&mut a);
+    c.load_members(&mut a);
+    let names: Vec<&str> = c.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Sam", "Lee", "Maya (you)"]);
+    assert!(c.members[0].owner && c.members[2].me && !c.open.owner);
+    assert!(c.remove_member(&mut a, LEE).contains("Only the person who made the group"));
+    // Settings > Blocked people
+    c.load_blocked(&mut a);
+    assert_eq!(c.blocked.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["troll"]);
+    assert_eq!(c.unblock(&mut a, TROLL), "Unblocked.");
+    assert!(c.blocked.is_empty());
+}
+
 #[test]
 fn report_and_block() {
     let _t = turn();
@@ -529,6 +722,16 @@ fn phone_pictures() {
         ("notifications", "notifications", true, &[]),
         ("settings", "settings", true, &[]),
         ("newscene_keyboard", "newscene", true, &["--keyboard", "336"]),
+        // Messages' features
+        ("chat_menu", "chat", true, &["--chat", "menu"]),
+        ("chat_reply", "chat", true, &["--chat", "reply"]),
+        ("chat_options", "chat", true, &["--chat", "options"]),
+        ("chat_search", "chat", true, &["--chat", "search"]),
+        ("chat_photo", "chat", true, &["--chat", "photo"]),
+        ("group_options", "chat", true, &["--chat", "groupoptions"]),
+        ("group_people", "chat", true, &["--chat", "people"]),
+        ("newchat", "newchat", true, &[]),
+        ("blocked", "blocked", true, &[]),
     ];
     for (name, page, signed_in, extra) in shots {
         let fx = Fixture::new(&format!("shot_{}", name));
@@ -544,7 +747,26 @@ fn phone_pictures() {
                 t - 200,
             ));
             srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
+            // a photo, a message with a link, a mention and emoji, a reply, reactions and Seen
+            srv.dms.push((9, SAM.to_string(), ME.to_string(), PHOTO_URL.into(), t - 90));
+            srv.dms.push((
+                10,
+                SAM.to_string(),
+                ME.to_string(),
+                "@maya the map is on https://okay.example/maps/desert \u{1F525}\u{1F525} see you at 8 \u{1F44D}".into(),
+                t - 80,
+            ));
+            srv.dms.push((11, ME.to_string(), SAM.to_string(), "Perfect, see you there".into(), t - 60));
+            srv.dms.push((12, SAM.to_string(), ME.to_string(), "\u{1F602}\u{1F602}".into(), t - 50));
+            srv.replies.push((11, 10));
+            srv.reactions.push((10, "heart".into(), ME.into()));
+            srv.reactions.push((10, "fire".into(), LEE.into()));
+            srv.reactions.push((11, "thumbsup".into(), SAM.into()));
+            srv.sam_read = 11;
         }
+        let pic = cached_picture(&fx.data, PHOTO_URL);
+        fs::create_dir_all(pic.parent().unwrap()).unwrap();
+        okay::write_app_icon_png(&pic, 480, 320, false).unwrap();
         let a = if *signed_in {
             fx.signed_in()
         } else {

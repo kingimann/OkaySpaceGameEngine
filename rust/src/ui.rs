@@ -1,6 +1,6 @@
 //! [`Ui`]: a window drawn by OkayUI, the engine's own UI toolkit (okay_ui_* in okay.h).
 
-use crate::{check, cstr, ffi, Error, Result};
+use crate::{check, cstr, ffi, text, Error, Result};
 use std::any::Any;
 use std::os::raw::{c_float, c_int, c_void};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -552,6 +552,43 @@ impl Frame {
     /// A short buzz on a phone (0 light, 1 success, 2 warning); false where there is none.
     pub fn haptic(&mut self, kind: i32) -> bool {
         unsafe { ffi::okay_ui_haptic(kind) == 1 }
+    }
+    /// A picture file drawn to fill x, y, w, h (cropped to keep its shape); false when it does not decode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image(&mut self, path: &str, x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool {
+        let p = cstr(path);
+        unsafe { ffi::okay_ui_image(p.as_ptr(), x, y, w, h, radius) == 1 }
+    }
+    /// A picture file's size in pixels (None when it does not decode).
+    pub fn image_size(&mut self, path: &str) -> Option<(i32, i32)> {
+        let p = cstr(path);
+        let (mut w, mut h) = (0, 0);
+        (unsafe { ffi::okay_ui_image_size(p.as_ptr(), &mut w, &mut h) } == 1).then_some((w, h))
+    }
+    /// One of the chat's own emoji drawings ("heart", "laugh", ... the reaction keys; "smile", "star", ...) centred at cx, cy.
+    pub fn emoji(&mut self, key: &str, cx: f32, cy: f32, size: f32) {
+        let k = cstr(key);
+        unsafe { ffi::okay_ui_emoji(k.as_ptr(), cx, cy, size) }
+    }
+    /// Copy text to the clipboard.
+    pub fn copy_text(&mut self, text: &str) {
+        let t = cstr(text);
+        unsafe { ffi::okay_ui_copy_text(t.as_ptr()) }
+    }
+    /// Open a web or mail link in the system's browser (http, https, mailto); false when refused or not possible here.
+    pub fn open_url(&mut self, url: &str) -> bool {
+        let u = cstr(url);
+        unsafe { ffi::okay_ui_open_url(u.as_ptr()) == 1 }
+    }
+    /// Ask for a photo from the phone's library: false when this device has no picker the app can reach.
+    pub fn pick_photo(&mut self) -> bool {
+        unsafe { ffi::okay_ui_pick_photo() == 1 }
+    }
+    /// The picker's answer, once: Some(file) ("" when the person cancelled); None while none came.
+    pub fn picked_photo(&mut self) -> Option<String> {
+        let mut ready = 0;
+        let p = unsafe { ffi::okay_ui_picked_photo(&mut ready) };
+        (ready == 1).then(|| text(p))
     }
 }
 

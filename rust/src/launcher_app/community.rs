@@ -8,17 +8,17 @@ use super::chrome::Sheet;
 use super::forms::{server_line, Act, ReportTarget};
 use super::kit::{Row, Variant};
 use super::nav::Page;
-use super::style::{self, radius, space, text};
+use super::style::{self, space, text};
 use super::App;
 use crate::{report_reasons, Frame, Friend, Icon, ReportKind};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn now_secs() -> i64 {
+pub(super) fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// "5 min ago" for a unix time ("" for none).
-fn ago_of(when: i64) -> String {
+pub(super) fn ago_of(when: i64) -> String {
     if when <= 0 {
         String::new()
     } else {
@@ -57,9 +57,8 @@ impl App {
         let k = self.k;
         match self.nav.page() {
             Page::Messages => {
-                if k.icon_button(f, "##newgroup", right, cy, 44.0, Icon::Plus, k.l.text, None, true) {
-                    self.chats.picked.clear();
-                    self.open(Page::NewGroup);
+                if k.icon_button(f, "##newchat", right, cy, 44.0, Icon::Plus, k.l.text, None, true) {
+                    self.open_sheet(Sheet::NewChat);
                 }
             }
             Page::ForumSection => {
@@ -72,11 +71,9 @@ impl App {
                     }
                 }
             }
-            Page::Chat if !self.chats.open.group && !self.chats.open.peer.is_empty() => {
+            Page::Chat if !self.chats.open.key.is_empty() => {
                 if k.icon_button(f, "##chatmore", right, cy, 44.0, Icon::More, k.l.text, None, true) {
-                    let (peer, name) = (self.chats.open.peer.clone(), self.chats.open.title.clone());
-                    let target = ReportTarget { kind: ReportKind::Player, id: peer.clone(), what: name.clone() };
-                    self.open_actions(&name, vec![Act::Report(target), Act::Block { id: peer, name: name.clone(), shown: name.clone() }]);
+                    self.open_sheet(Sheet::ChatOptions);
                 }
             }
             Page::ForumThread => {
@@ -140,6 +137,7 @@ impl App {
                 | Page::ForumSection
                 | Page::ForumThread
                 | Page::NewThread
+                | Page::Blocked
         ) {
             return false;
         }
@@ -155,6 +153,7 @@ impl App {
             Page::Forums => self.forums_page(f),
             Page::ForumSection => self.section_page(f),
             Page::ForumThread => self.thread_page(f),
+            Page::Blocked => self.blocked_page(f),
             _ => self.new_thread_page(f),
         }
         true
@@ -188,7 +187,7 @@ impl App {
         }
     }
 
-    fn note_if(&mut self, f: &mut Frame, m: &str) {
+    pub(super) fn note_if(&mut self, f: &mut Frame, m: &str) {
         if !m.is_empty() {
             let k = self.k;
             let ok = super::chrome::ToastKind::of(m) == super::chrome::ToastKind::Done;
@@ -198,7 +197,7 @@ impl App {
 
     // ---- Messages ------------------------------------------------------------------------------------------------------
 
-    fn load_chats(&mut self) -> bool {
+    pub(super) fn load_chats(&mut self) -> bool {
         if self.chats.fresh {
             return true;
         }
@@ -209,185 +208,6 @@ impl App {
             self.chats.refresh(a);
         }
         true
-    }
-
-    fn messages_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if !self.load_chats() {
-            k.skeleton_rows(f, 5);
-            return;
-        }
-        let m = self.chats.message.clone();
-        self.note_if(f, &m);
-        let list = self.chats.list.clone();
-        if list.is_empty() {
-            match k.empty(
-                f,
-                "##nochats",
-                Icon::Chat,
-                "No messages yet",
-                "Message a friend from your friends list, or make a group with a few of them.",
-                Some(("Message a friend", Icon::Friends)),
-                Some("Make a group"),
-            ) {
-                Some(0) => self.open(Page::Friends),
-                Some(_) => self.open(Page::NewGroup),
-                None => {}
-            }
-            return;
-        }
-        let rows: Vec<Row> = list
-            .iter()
-            .map(|c| {
-                let mut r = Row::new(c.title.clone()).sub(if c.line.is_empty() { "No messages yet".to_string() } else { c.line.clone() });
-                r = if c.group { r.icon(Icon::Friends, k.l.accent) } else { r.avatar(c.title.clone(), Some(c.online)) };
-                if c.unread > 0 {
-                    r = r.badge(if c.group { "New".to_string() } else { c.unread.to_string() }, k.l.danger);
-                    r.dot = true;
-                } else {
-                    r = r.value(ago_of(c.when));
-                }
-                r
-            })
-            .collect();
-        if let Some(i) = k.group(f, "##chats", &rows) {
-            self.chats.choose(&list[i]);
-            self.open(Page::Chat);
-        }
-    }
-
-    fn chat_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if self.chats.open.key.is_empty() {
-            // no conversation chosen (`--page chat`): the newest one
-            if !self.load_chats() {
-                k.skeleton_rows(f, 3);
-                return;
-            }
-            match self.chats.list.first().cloned() {
-                Some(c) => self.chats.choose(&c),
-                None => {
-                    k.empty(f, "##nochat", Icon::Chat, "No conversation", "Pick someone to message from Messages.", None, None);
-                    return;
-                }
-            }
-        }
-        if !self.chats.open_fresh {
-            if !self.read_now() {
-                k.skeleton_rows(f, 4);
-                return;
-            }
-            if let Some(a) = self.account.as_mut() {
-                self.chats.load_open(a);
-            }
-        }
-        if self.chats.to_end > 0 {
-            f.set_scroll_y(1.0e7);
-            self.chats.to_end -= 1;
-        }
-        let m = self.chats.message.clone();
-        self.note_if(f, &m);
-        let msgs = self.chats.messages.clone();
-        let group = self.chats.open.group;
-        if msgs.is_empty() {
-            let line = if group { "Say hello to the group." } else { "Say hello." };
-            k.para(f, line, text::BODY, k.l.dim, 0.0);
-            f.reserve(k.col, space::L);
-        }
-        let breaks = time_breaks(&msgs.iter().map(|m| m.when).collect::<Vec<_>>());
-        let maxw = (k.col * 0.78).round();
-        let pad = 12.0;
-        let mut tapped = None;
-        for (i, m) in msgs.iter().enumerate() {
-            let (x, y) = f.cursor();
-            let mut top = y;
-            if breaks[i] {
-                let t = ago_of(m.when);
-                let tw = k.width(f, &t, text::CAPTION);
-                f.draw_text(x + (k.col - tw) * 0.5, top + 6.0, &t, k.l.faint, text::CAPTION);
-                top += 28.0;
-            }
-            let prev = if i > 0 { Some(msgs[i - 1].sender.as_str()) } else { None };
-            if name_shown(group, m.mine, &m.sender, prev, breaks[i]) {
-                f.draw_text(x + pad, top, &m.sender, k.l.dim, text::CAPTION);
-                top += 18.0;
-            }
-            let inner = maxw - 2.0 * pad;
-            if m.party_invite {
-                // a party invite from the launcher: a card saying who invited, never the party's id
-                let (bw, bh) = (maxw, 64.0);
-                let bx = if m.mine { x + k.col - bw } else { x };
-                k.card(f, bx, top, bw, bh, false);
-                k.tile(f, bx + 12.0, top + 12.0, 40.0, Icon::Friends, k.l.accent);
-                let from = if !m.invite_from.is_empty() { m.invite_from.clone() } else { m.sender.clone() };
-                let title = if m.mine { "You sent a party invite".to_string() } else { format!("Party invite from {}", from) };
-                let t = style::fit(&title, bw - 76.0, |s| f.measure(s, text::BODY).0);
-                k.strong(f, bx + 64.0, top + 13.0, &t, k.l.text, text::BODY);
-                let line =
-                    if m.mine { "Parties are joined in the launcher on a computer" } else { "Join it from the launcher on a computer" };
-                let l = style::fit(line, bw - 76.0, |s| f.measure(s, text::CAPTION).0);
-                f.draw_text(bx + 64.0, top + 36.0, &l, k.l.dim, text::CAPTION);
-                f.reserve(k.col, top - y + bh + space::XS);
-                continue;
-            }
-            let body = if m.edited { format!("{} (edited)", m.body) } else { m.body.clone() };
-            // the bubble is sized from the same wrap that draws its text, so long and multi-line messages always fit inside
-            let (tw, th) = k.para_size(f, &body, text::BODY, inner);
-            let (bw, bh) = (tw.max(12.0) + 2.0 * pad, th + 2.0 * 9.0);
-            let bx = if m.mine { x + k.col - bw } else { x };
-            let hit = if m.mine { Default::default() } else { k.hit(f, &format!("##msg{}", m.id), bx, top, bw, bh) };
-            let fill = if m.mine {
-                k.l.accent
-            } else if hit.held {
-                k.l.fill_pressed
-            } else {
-                k.l.fill
-            };
-            f.fill_rect(bx, top, bw, bh, fill, radius::LARGE);
-            let tc = if m.mine { k.l.on_accent } else { k.l.text };
-            k.para_at(f, bx + pad, top + 9.0, &body, text::BODY, tc, inner, false);
-            f.reserve(k.col, top - y + bh + space::XS);
-            if hit.pressed {
-                tapped = Some(m.clone());
-            }
-        }
-        f.reserve(k.col, space::S);
-        if let Some(m) = tapped {
-            let kind = if group { ReportKind::GroupMessage } else { ReportKind::Message };
-            let target = ReportTarget { kind, id: m.id.to_string(), what: format!("{}\u{2019}s message", m.sender) };
-            let about = format!("{}: \u{201c}{}\u{201d}", m.sender, style::fit(&m.body, k.col - 80.0, |t| f.measure(t, text::BODY).0));
-            let acts = self.acts_for(target, &m.sender_id, &m.sender);
-            self.open_actions(&about, acts);
-        }
-    }
-
-    /// The box to write in and Send, pinned under a conversation (above the home bar, or above the keyboard while it is up):
-    /// `x`, `y` its top left, `w` wide. Its height is [`COMPOSER_H`].
-    pub(super) fn chat_composer(&mut self, f: &mut Frame, x: f32, y: f32, w: f32) {
-        let k = self.k;
-        f.set_cursor(x, y + 8.0);
-        f.next_width(w - 56.0);
-        f.input("##compose", "Message", &mut self.chats.compose, false);
-        let ready = !self.chats.compose.text().trim().is_empty();
-        if k.icon_button(
-            f,
-            "##send",
-            x + w - 22.0,
-            y + 8.0 + 23.0,
-            44.0,
-            Icon::ArrowUp,
-            k.l.on_accent,
-            Some(if ready { k.l.accent } else { k.l.fill }),
-            ready,
-        ) {
-            if let Some(a) = self.account.as_mut() {
-                if self.chats.send(a) {
-                    self.haptic(0);
-                } else {
-                    self.status = self.chats.message.clone();
-                }
-            }
-        }
     }
 
     fn new_group_page(&mut self, f: &mut Frame) {

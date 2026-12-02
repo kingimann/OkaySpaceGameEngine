@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 2
+#define OKAY_CAPI_VERSION 3
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -302,6 +302,23 @@ int okay_ui_scroll_bars(void);
 #define OKAY_UI_HAPTIC_SUCCESS 1
 #define OKAY_UI_HAPTIC_WARNING 2
 int okay_ui_haptic(int kind);
+/* A picture file (PNG, JPEG, ...) drawn to fill x, y, w, h (cropped to keep its shape, corners `radius`), loaded once per file:
+ * 1 when drawn, 0 when it does not decode (draw a placeholder then). okay_ui_image_size gives its size in pixels (1 when known). */
+int okay_ui_image(const char* path, float x, float y, float w, float h, float radius);
+int okay_ui_image_size(const char* path, int* w, int* h);
+/* One of the chat's own emoji drawings (the font has none), centred at cx, cy in a box `size` wide: "smile", "grin", "sad",
+ * "heart", "fire", "star", "laugh", "wow", "cool", "thumbsup" (the reaction keys); anything else a plain tile. */
+void okay_ui_emoji(const char* key, float cx, float cy, float size);
+/* Copy text to the clipboard (OkayUI's, mirrored to the system's when a window system runs). */
+void okay_ui_copy_text(const char* text);
+/* Open a web or mail link in the system's browser or mail app (okay::mobile::OpenUrl: http, https and mailto only): 1 when
+ * something opened it, 0 when it was refused or this device opens no links this way (a desktop). */
+int okay_ui_open_url(const char* url);
+/* Ask for a photo from the phone's library (okay::mobile::PickPhoto): 1 when a picker was shown, 0 when this device has none
+ * the app can reach. The answer comes later: okay_ui_picked_photo sets *ready to 1 once, with the photo's file ("" when the
+ * person cancelled); *ready 0 while none came. */
+int okay_ui_pick_photo(void);
+const char* okay_ui_picked_photo(int* ready);
 /* The OkaySpace app icon (icon 1: the ringed planet, square and opaque, width == height, up to 4096; the window icon's drawing,
  * shared/AppIcon.hpp AppIconRgba) or the launch screen (icon 0: the app's page colour with the icon centred, up to 8192) as a
  * width x height PNG, for the iOS and Android packers. OKAY_OK or an error. */
@@ -524,11 +541,21 @@ typedef struct okay_chat_info {
     int group;         /* 1 = a group chat */
     int members;       /* a group's member count */
     int online;        /* a direct chat with a friend who is online now */
+    int pinned;        /* kept at the top of the list (okay_account_chat_set_flag OKAY_CHAT_PINNED) */
+    int muted;         /* its unread messages do not count in okay_account_chat_unread (OKAY_CHAT_MUTED) */
+    int marked_unread; /* marked unread by hand (OKAY_CHAT_MARKED_UNREAD): shown as unread until it is opened */
+    int owner;         /* a group I made (I may rename it and add or remove people) */
 } okay_chat_info;
 int okay_account_chats_refresh(okay_account* a);
 int okay_account_chat_count(okay_account* a);
 int okay_account_chat(okay_account* a, int index, okay_chat_info* out);
-int okay_account_chat_unread(okay_account* a); /* the unread count over every conversation */
+int okay_account_chat_unread(okay_account* a); /* the unread count over every conversation (muted ones left out) */
+/* Pin, mute or mark unread a conversation (`flag` one of these, `on` 1 or 0). Kept on this device (chat_flags_<account>.cfg
+ * beside chat_seen_<account>.cfg); the list is sorted again (pinned first). */
+#define OKAY_CHAT_PINNED 1
+#define OKAY_CHAT_MUTED 2
+#define OKAY_CHAT_MARKED_UNREAD 4
+int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int on);
 /* Read a conversation (the newest 100 messages, oldest first) and mark it seen: in chat_seen_<account>.cfg (the launcher's and
  * OkayConsole's file) and on the server (the other side's "Seen"). */
 int okay_account_chat_open(okay_account* a, const char* key);
@@ -543,16 +570,68 @@ typedef struct okay_message_info {
     int edited;
     int kind;                /* OKAY_MESSAGE_TEXT, or OKAY_MESSAGE_PARTY_INVITE (body is then "Party invite", never the raw party id) */
     const char* invite_from; /* a party invite: the inviter's name as the invite carries it ("" when it has none); "" otherwise */
+    int64_t reply_to;         /* the message this one answers (0 = none) */
+    const char* reply_sender; /* that message's sender ("" when it is not among the messages read) */
+    const char* reply_body;   /* and its words, as the bubble's quote shows them ("" when it is not read) */
+    const char* reactions;    /* the reactions, "heart:2,laugh:1" (key:count, the most first); "" for none */
+    const char* my_reactions; /* the ones I left, "heart,laugh" */
+    const char* media_url;    /* OKAY_MESSAGE_IMAGE or _FILE: the file's address */
+    const char* media_path;   /* OKAY_MESSAGE_IMAGE: the picture on this device ("" until it is downloaded) */
+    const char* file_name;    /* OKAY_MESSAGE_FILE: its name and size ("2.5 MB") */
+    const char* file_size;
+    int receipt;              /* a message of mine in a direct chat: OKAY_RECEIPT_SENT, _DELIVERED or _SEEN; else 0 */
 } okay_message_info;
-enum { OKAY_MESSAGE_TEXT = 0, OKAY_MESSAGE_PARTY_INVITE = 1 };
+enum { OKAY_MESSAGE_TEXT = 0, OKAY_MESSAGE_PARTY_INVITE = 1, OKAY_MESSAGE_IMAGE = 2, OKAY_MESSAGE_FILE = 3 };
+/* Sent: the server has it. Delivered: the other person's app was online after it. Seen: they read up to it
+ * (docs/sql/chat_receipts.sql; without it on the server every message stays at Sent). */
+enum { OKAY_RECEIPT_NONE = 0, OKAY_RECEIPT_SENT = 1, OKAY_RECEIPT_DELIVERED = 2, OKAY_RECEIPT_SEEN = 3 };
 int okay_account_chat_message_count(okay_account* a);
 int okay_account_chat_message(okay_account* a, int index, okay_message_info* out);
 /* Send a message (refused in words by the text filter or a privacy rule); the open conversation is read again. */
 int okay_account_chat_send(okay_account* a, const char* key, const char* body);
+/* The same, as an answer to the message `reply_to` (its id; 0 = a plain message). */
+int okay_account_chat_reply(okay_account* a, const char* key, const char* body, int64_t reply_to);
+/* Change the words of one of my messages in the open conversation (the old words are kept in its edit history when the
+ * server has docs/sql/chat_extras.sql), or take one of mine back for everyone. */
+int okay_account_chat_edit(okay_account* a, int64_t id, const char* body);
+int okay_account_chat_delete(okay_account* a, int64_t id);
+/* Add (on 1) or take back (on 0) my reaction `emoji` (a key of the reaction palette: heart, thumbsup, laugh, wow, sad, fire)
+ * on a message of the open conversation. */
+int okay_account_chat_react(okay_account* a, int64_t id, const char* emoji, int on);
+/* The open conversation reads its newest 50 messages; this reads the 50 before the oldest held (the list grows at the
+ * front). okay_account_chat_has_older: 1 while there are more. */
+int okay_account_chat_older(okay_account* a);
+int okay_account_chat_has_older(okay_account* a);
+/* Look for what changed in the open conversation (new messages, edits, reactions, Seen, typing): 1 when something did, 0
+ * when nothing did, below 0 on a failure. It waits for the server (a few short requests): call it every few seconds while a
+ * conversation is shown. New messages are marked seen. */
+int okay_account_chat_poll(okay_account* a);
+/* A direct chat: tell the other person I am typing (call it now and then while the box has words), and whether they are
+ * typing to me now (as the last open or poll read it). */
+int okay_account_chat_typing(okay_account* a);
+int okay_account_chat_peer_typing(okay_account* a);
+/* Send a picture or another file from this device (`path`): uploaded to the server's chat files (docs/sql/chat_media.sql),
+ * then a picture is sent as its address (shown as the picture) and any other file as "[File] name (size) address". */
+int okay_account_chat_send_file(okay_account* a, const char* key, const char* path);
 /* Open the direct chat with a friend (their friendship row, as okay_friend_info gives it). */
 int okay_account_chat_start(okay_account* a, int64_t friend_row);
 /* Make a group chat with friends (their friendship rows) and open it. */
 int okay_account_group_create(okay_account* a, const char* title, const int64_t* friend_rows, int count);
+/* A group's people (`key` "g:<id>"), the owner first. */
+typedef struct okay_member_info {
+    const char* id;   /* their account id */
+    const char* name;
+    int owner;        /* made the group */
+    int me;
+} okay_member_info;
+int okay_account_group_members_refresh(okay_account* a, const char* key);
+int okay_account_group_member_count(okay_account* a);
+int okay_account_group_member(okay_account* a, int index, okay_member_info* out);
+/* The group's owner: rename it, add a friend (their friendship row), take someone out. Anyone: leave it. */
+int okay_account_group_rename(okay_account* a, const char* key, const char* title);
+int okay_account_group_add(okay_account* a, const char* key, int64_t friend_row);
+int okay_account_group_remove(okay_account* a, const char* key, const char* member_id);
+int okay_account_group_leave(okay_account* a, const char* key);
 
 /* Report something to the moderators (the reports table): `kind` "user" (an account id), "message", "group_message",
  * "forum_thread", "forum_post" or "server" (a number); `reason` one of okay_report_reason_key. okay_account_message says what
@@ -566,6 +645,10 @@ int okay_account_report(okay_account* a, const char* kind, const char* id, const
 int okay_account_block(okay_account* a, const char* account_id, const char* name);
 int okay_account_unblock(okay_account* a, const char* account_id);
 int okay_account_is_blocked(okay_account* a, const char* account_id);
+/* The people I blocked (read from the server once per sign-in), for Settings > Blocked people: their account id and the name
+ * saved with the block ("" when none was). */
+int okay_account_blocked_count(okay_account* a);
+int okay_account_blocked(okay_account* a, int index, const char** account_id, const char** name);
 
 /* Forums: the sections (the first is the general board, id 0), each section's threads, a thread's replies. */
 typedef struct okay_forum_section_info {

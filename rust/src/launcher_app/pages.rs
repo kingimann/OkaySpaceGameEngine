@@ -988,12 +988,14 @@ impl App {
             let who = self.account.as_ref().map(|a| a.username()).unwrap_or_default();
             let rows = [
                 Row::new(format!("Signed in as {}", who)).avatar(self.display_name(), None),
+                Row::new("Blocked people").icon(Icon::Block, GREY).sub("See who you blocked, and unblock them").chevron(),
                 Row::new("Sign out").icon(Icon::SignOut, k.l.danger).tint(k.l.danger),
                 Row::new("Delete account").icon(Icon::Trash, k.l.danger).tint(k.l.danger).chevron(),
             ];
             match k.group(f, "##account", &rows) {
-                Some(1) => self.sign_out(),
-                Some(2) => self.open_sheet(Sheet::Delete),
+                Some(1) => self.open(Page::Blocked),
+                Some(2) => self.sign_out(),
+                Some(3) => self.open_sheet(Sheet::Delete),
                 _ => {}
             }
         } else if k.group(f, "##signinrow", &[Row::new("Sign in").icon(Icon::Person, k.l.accent).chevron()]).is_some() {
@@ -1094,6 +1096,12 @@ impl App {
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
+            Sheet::Message => self.message_sheet(f),
+            Sheet::ChatOptions => self.chat_options_sheet(f),
+            Sheet::Members => self.members_sheet(f),
+            Sheet::Rename => self.rename_sheet(f),
+            Sheet::NewChat => self.new_chat_sheet(f),
+            Sheet::Attach => self.attach_sheet(f),
         }
     }
 

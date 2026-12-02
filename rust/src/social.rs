@@ -25,6 +25,64 @@ pub struct Chat {
     pub group: bool,
     pub members: i32,
     pub online: bool,
+    /// Kept at the top of the list (on this device).
+    pub pinned: bool,
+    /// Its unread messages do not count in [`Account::chat_unread`].
+    pub muted: bool,
+    /// Marked unread by hand: shown as unread until it is opened.
+    pub marked_unread: bool,
+    /// A group I made (I may rename it and add or remove people).
+    pub owner: bool,
+}
+
+/// What [`Account::set_chat_mark`] sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatMark {
+    Pinned,
+    Muted,
+    MarkedUnread,
+}
+
+/// What a message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageKind {
+    Text,
+    /// A party invite from the launcher (the body is then "Party invite"; the party's id is never shown).
+    PartyInvite,
+    /// A picture: [`ChatMessage::media_url`], and [`ChatMessage::media_path`] once it is on this device.
+    Image,
+    /// A file: its name, size and address.
+    File,
+}
+
+/// How far a message of mine in a direct chat got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receipt {
+    /// Not mine, or a group.
+    None,
+    /// The server has it.
+    Sent,
+    /// Their app was online after it.
+    Delivered,
+    /// They read it.
+    Seen,
+}
+
+/// Someone in a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub owner: bool,
+    pub me: bool,
+}
+
+/// Someone I blocked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocked {
+    pub id: String,
+    /// The name saved with the block ("" when none was).
+    pub name: String,
 }
 
 /// One message of the open conversation (oldest first).
@@ -41,6 +99,25 @@ pub struct ChatMessage {
     pub party_invite: bool,
     /// A party invite: who sent it, as the invite carries it ("" when it does not say).
     pub invite_from: String,
+    pub kind: MessageKind,
+    /// The message this one answers (0 = none), and its sender and words when it is among the ones read.
+    pub reply_to: i64,
+    pub reply_sender: String,
+    pub reply_body: String,
+    /// The reactions: (key, count), the most first; and the keys I left.
+    pub reactions: Vec<(String, i32)>,
+    pub my_reactions: Vec<String>,
+    /// A picture or a file: its address; a picture on this device; a file's name and size.
+    pub media_url: String,
+    pub media_path: String,
+    pub file_name: String,
+    pub file_size: String,
+    pub receipt: Receipt,
+}
+
+/// "heart:2,laugh:1" into its parts (a part that does not read is skipped).
+pub fn parse_reactions(s: &str) -> Vec<(String, i32)> {
+    s.split(',').filter_map(|p| p.split_once(':')).filter_map(|(k, n)| n.parse().ok().map(|n| (k.to_string(), n))).collect()
 }
 
 /// A forum section (id 0: the general board).
@@ -121,6 +198,9 @@ impl ReportKind {
     }
 }
 
+/// The reaction palette (the keys stored on the server, as the launcher's): what the long-press menu offers.
+pub const REACTIONS: [&str; 6] = ["heart", "thumbsup", "laugh", "wow", "sad", "fire"];
+
 /// The reasons a report can give: (key, the words shown), the server's fixed list.
 pub fn report_reasons() -> Vec<(String, String)> {
     let n = unsafe { ffi::okay_report_reason_count() };
@@ -130,6 +210,7 @@ pub fn report_reasons() -> Vec<(String, String)> {
 zeroed_default!(
     ffi::okay_chat_info,
     ffi::okay_message_info,
+    ffi::okay_member_info,
     ffi::okay_forum_section_info,
     ffi::okay_forum_thread_info,
     ffi::okay_forum_post_info,
@@ -158,8 +239,22 @@ impl Account {
                 group: c.group != 0,
                 members: c.members,
                 online: c.online != 0,
+                pinned: c.pinned != 0,
+                muted: c.muted != 0,
+                marked_unread: c.marked_unread != 0,
+                owner: c.owner != 0,
             },
         )
+    }
+    /// Pin, mute or mark unread a conversation (kept on this device; the list is sorted again).
+    pub fn set_chat_mark(&mut self, key: &str, mark: ChatMark, on: bool) -> Result<()> {
+        let k = cstr(key);
+        let flag = match mark {
+            ChatMark::Pinned => ffi::OKAY_CHAT_PINNED,
+            ChatMark::Muted => ffi::OKAY_CHAT_MUTED,
+            ChatMark::MarkedUnread => ffi::OKAY_CHAT_MARKED_UNREAD,
+        };
+        check(unsafe { ffi::okay_account_chat_set_flag(self.ptr, k.as_ptr(), flag, on as c_int) })
     }
     /// The unread count over every conversation.
     pub fn chat_unread(&self) -> i32 {
@@ -189,6 +284,27 @@ impl Account {
                 edited: m.edited != 0,
                 party_invite: m.kind == ffi::OKAY_MESSAGE_PARTY_INVITE,
                 invite_from: text(m.invite_from),
+                kind: match m.kind {
+                    ffi::OKAY_MESSAGE_PARTY_INVITE => MessageKind::PartyInvite,
+                    ffi::OKAY_MESSAGE_IMAGE => MessageKind::Image,
+                    ffi::OKAY_MESSAGE_FILE => MessageKind::File,
+                    _ => MessageKind::Text,
+                },
+                reply_to: m.reply_to,
+                reply_sender: text(m.reply_sender),
+                reply_body: text(m.reply_body),
+                reactions: parse_reactions(&text(m.reactions)),
+                my_reactions: text(m.my_reactions).split(',').filter(|k| !k.is_empty()).map(String::from).collect(),
+                media_url: text(m.media_url),
+                media_path: text(m.media_path),
+                file_name: text(m.file_name),
+                file_size: text(m.file_size),
+                receipt: match m.receipt {
+                    ffi::OKAY_RECEIPT_SENT => Receipt::Sent,
+                    ffi::OKAY_RECEIPT_DELIVERED => Receipt::Delivered,
+                    ffi::OKAY_RECEIPT_SEEN => Receipt::Seen,
+                    _ => Receipt::None,
+                },
             },
         )
     }
@@ -196,6 +312,94 @@ impl Account {
     pub fn send(&mut self, key: &str, body: &str) -> Result<()> {
         let (k, b) = (cstr(key), cstr(body));
         check(unsafe { ffi::okay_account_chat_send(self.ptr, k.as_ptr(), b.as_ptr()) })
+    }
+    /// Send a message as an answer to the message `reply_to` (0 = a plain message).
+    pub fn send_reply(&mut self, key: &str, body: &str, reply_to: i64) -> Result<()> {
+        let (k, b) = (cstr(key), cstr(body));
+        check(unsafe { ffi::okay_account_chat_reply(self.ptr, k.as_ptr(), b.as_ptr(), reply_to) })
+    }
+    /// Change the words of one of my messages in the open conversation.
+    pub fn edit_message(&mut self, id: i64, body: &str) -> Result<()> {
+        let b = cstr(body);
+        check(unsafe { ffi::okay_account_chat_edit(self.ptr, id, b.as_ptr()) })
+    }
+    /// Take one of my messages back for everyone.
+    pub fn delete_message(&mut self, id: i64) -> Result<()> {
+        check(unsafe { ffi::okay_account_chat_delete(self.ptr, id) })
+    }
+    /// Add or take back my reaction (a key of [`REACTIONS`]).
+    pub fn react(&mut self, id: i64, key: &str, on: bool) -> Result<()> {
+        let k = cstr(key);
+        check(unsafe { ffi::okay_account_chat_react(self.ptr, id, k.as_ptr(), on as c_int) })
+    }
+    /// Read the 50 messages before the oldest held.
+    pub fn older_messages(&mut self) -> Result<()> {
+        check(unsafe { ffi::okay_account_chat_older(self.ptr) })
+    }
+    pub fn has_older_messages(&self) -> bool {
+        unsafe { ffi::okay_account_chat_has_older(self.ptr) == 1 }
+    }
+    /// Look for what changed in the open conversation: true when something did.
+    pub fn poll_chat(&mut self) -> Result<bool> {
+        let r = unsafe { ffi::okay_account_chat_poll(self.ptr) };
+        if r < 0 {
+            return Err(crate::Error::last(r));
+        }
+        Ok(r == 1)
+    }
+    /// Tell the other person of the open direct chat that I am typing.
+    pub fn typing(&mut self) -> Result<()> {
+        check(unsafe { ffi::okay_account_chat_typing(self.ptr) })
+    }
+    /// The other person of the open direct chat is typing (as the last open or poll read it).
+    pub fn peer_typing(&self) -> bool {
+        unsafe { ffi::okay_account_chat_peer_typing(self.ptr) == 1 }
+    }
+    /// Send a picture or another file from this device.
+    pub fn send_file(&mut self, key: &str, path: &str) -> Result<()> {
+        let (k, p) = (cstr(key), cstr(path));
+        check(unsafe { ffi::okay_account_chat_send_file(self.ptr, k.as_ptr(), p.as_ptr()) })
+    }
+    /// Read a group's people.
+    pub fn refresh_members(&mut self, key: &str) -> Result<()> {
+        let k = cstr(key);
+        check(unsafe { ffi::okay_account_group_members_refresh(self.ptr, k.as_ptr()) })
+    }
+    pub fn members(&self) -> Vec<Member> {
+        let p = self.ptr;
+        list(
+            unsafe { ffi::okay_account_group_member_count(p) },
+            |i, out: &mut ffi::okay_member_info| unsafe { ffi::okay_account_group_member(p, i, out) },
+            |m| Member { id: text(m.id), name: text(m.name), owner: m.owner != 0, me: m.me != 0 },
+        )
+    }
+    pub fn rename_group(&mut self, key: &str, title: &str) -> Result<()> {
+        let (k, t) = (cstr(key), cstr(title));
+        check(unsafe { ffi::okay_account_group_rename(self.ptr, k.as_ptr(), t.as_ptr()) })
+    }
+    /// Add a friend (their friendship row) to a group I made.
+    pub fn add_to_group(&mut self, key: &str, row: i64) -> Result<()> {
+        let k = cstr(key);
+        check(unsafe { ffi::okay_account_group_add(self.ptr, k.as_ptr(), row) })
+    }
+    pub fn remove_from_group(&mut self, key: &str, member: &str) -> Result<()> {
+        let (k, m) = (cstr(key), cstr(member));
+        check(unsafe { ffi::okay_account_group_remove(self.ptr, k.as_ptr(), m.as_ptr()) })
+    }
+    pub fn leave_group(&mut self, key: &str) -> Result<()> {
+        let k = cstr(key);
+        check(unsafe { ffi::okay_account_group_leave(self.ptr, k.as_ptr()) })
+    }
+    /// The people I blocked (Settings > Blocked people).
+    pub fn blocked(&mut self) -> Vec<Blocked> {
+        let n = unsafe { ffi::okay_account_blocked_count(self.ptr) };
+        (0..n)
+            .filter_map(|i| {
+                let (mut id, mut name) = (std::ptr::null(), std::ptr::null());
+                let ok = unsafe { ffi::okay_account_blocked(self.ptr, i, &mut id, &mut name) } == ffi::OKAY_OK;
+                ok.then(|| Blocked { id: text(id), name: text(name) })
+            })
+            .collect()
     }
     /// Open the direct chat with a friend (their friendship row, [`crate::Friend::row`]).
     pub fn chat_with_friend(&mut self, row: i64) -> Result<()> {

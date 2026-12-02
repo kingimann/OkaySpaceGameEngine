@@ -3,8 +3,8 @@
 //! only hold the boxes' text and the last outcome, so their logic is tested against a fake server (rust/tests/account.rs).
 
 use crate::{
-    Account, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, Friend, GameServer, Invite, Notification, Profile, ReportKind,
-    TextBox,
+    Account, Blocked, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, Friend, GameServer, Invite, Member, MessageKind,
+    Notification, Profile, ReportKind, TextBox,
 };
 
 /// Where the sign-in form is.
@@ -383,7 +383,44 @@ pub struct Chats {
     pub picked: Vec<i64>,
     /// The last action's outcome in words ("" after one that worked).
     pub message: String,
+    /// The message the box answers (a quote over the box), or the message of mine it changes (the box holds its words).
+    pub reply: Option<ChatMessage>,
+    pub editing: Option<ChatMessage>,
+    /// The message held down (the long-press menu's).
+    pub pressed: Option<ChatMessage>,
+    /// Messages: the search box over the list. A conversation: its own search (`finding`: the box is shown).
+    pub search: TextBox,
+    pub find: TextBox,
+    pub finding: bool,
+    /// The picture shown full screen (a file on this device).
+    pub viewer: Option<String>,
+    /// When the open conversation was last looked at for news, and when "typing" was last sent (seconds on the app's clock).
+    pub polled_at: f64,
+    pub typed_at: f64,
+    /// The other person is typing (a direct chat), as the last look read it.
+    pub peer_typing: bool,
+    /// An older page exists.
+    pub has_older: bool,
+    /// A group's people, the rename box, and the file box (a desktop: a file's path).
+    pub members: Vec<Member>,
+    pub rename: TextBox,
+    pub file_path: TextBox,
+    /// Settings > Blocked people.
+    pub blocked: Vec<Blocked>,
+    pub blocked_fresh: bool,
+    /// A bubble held down: its message id, when and where the press started, and whether its menu already opened.
+    pub hold: Option<(i64, f64, f32, f32, bool)>,
+    /// The conversation's height last frame, and its height before an older page was added (to keep the same message
+    /// under the reader); the top was left since the last older page (reaching it again reads the next one).
+    pub chat_h: f32,
+    pub older_from: Option<f32>,
+    pub older_armed: bool,
 }
+
+/// How often an open conversation is looked at for new messages, typing and Seen (seconds).
+pub const POLL_SECS: f64 = 4.0;
+/// How often "typing" is sent while the box has words (seconds; the server counts it fresh for 6).
+pub const TYPING_SECS: f64 = 3.0;
 
 impl Default for Chats {
     fn default() -> Self {
@@ -399,6 +436,26 @@ impl Default for Chats {
             group_name: TextBox::new(64),
             picked: Vec::new(),
             message: String::new(),
+            reply: None,
+            editing: None,
+            pressed: None,
+            search: TextBox::new(64),
+            find: TextBox::new(64),
+            finding: false,
+            viewer: None,
+            polled_at: 0.0,
+            typed_at: 0.0,
+            peer_typing: false,
+            has_older: false,
+            members: Vec::new(),
+            rename: TextBox::new(64),
+            file_path: TextBox::new(1024),
+            blocked: Vec::new(),
+            blocked_fresh: false,
+            hold: None,
+            chat_h: 0.0,
+            older_from: None,
+            older_armed: false,
         }
     }
 }
@@ -414,6 +471,18 @@ fn empty_chat() -> Chat {
         group: false,
         members: 0,
         online: false,
+        pinned: false,
+        muted: false,
+        marked_unread: false,
+        owner: false,
+    }
+}
+
+/// The words of what a person did, or why it failed.
+fn said(account: &Account, r: crate::Result<()>) -> String {
+    match r {
+        Ok(()) => account.message(),
+        Err(e) => e.message,
     }
 }
 
@@ -433,6 +502,11 @@ impl Chats {
         if self.open.key != chat.key {
             self.compose.clear();
             self.messages.clear();
+            self.reply = None;
+            self.editing = None;
+            self.finding = false;
+            self.find.clear();
+            self.peer_typing = false;
         }
         self.open = chat.clone();
         self.open_fresh = false;
@@ -447,6 +521,8 @@ impl Chats {
     }
     fn after_open(&mut self, account: &mut Account) {
         self.messages = account.chat_messages();
+        self.has_older = account.has_older_messages();
+        self.peer_typing = account.peer_typing();
         self.list = account.chats();
         self.unread = account.chat_unread();
         if let Some(c) = self.list.iter().find(|c| c.key == self.open.key) {
@@ -455,17 +531,30 @@ impl Chats {
         self.open_fresh = true;
         self.to_end = 3; // a few frames: the list's height is known once it is drawn
     }
-    /// Send what is in the box; it is emptied when the message went.
+    /// Send what is in the box (as an answer when a message is being replied to; the new words of a message being changed);
+    /// it is emptied when that worked.
     pub fn send(&mut self, account: &mut Account) -> bool {
         let body = self.compose.text();
         if body.trim().is_empty() {
             return false;
         }
-        match account.send(&self.open.key, &body) {
+        let r = if let Some(m) = self.editing.clone() {
+            account.edit_message(m.id, &body)
+        } else {
+            let to = self.reply.as_ref().map(|m| m.id).unwrap_or(0);
+            account.send_reply(&self.open.key, &body, to)
+        };
+        match r {
             Ok(()) => {
+                let edited = self.editing.is_some();
                 self.compose.clear();
                 self.message.clear();
-                self.after_open(account);
+                self.reply = None;
+                self.editing = None;
+                self.messages = account.chat_messages();
+                if !edited {
+                    self.after_open(account);
+                }
                 // the list's last line and order change with it
                 self.fresh = false;
                 true
@@ -475,6 +564,196 @@ impl Chats {
                 false
             }
         }
+    }
+    /// Answer a message: its quote goes over the box.
+    pub fn start_reply(&mut self, m: &ChatMessage) {
+        self.editing = None;
+        self.reply = Some(m.clone());
+    }
+    /// Change one of my messages: its words go into the box.
+    pub fn start_edit(&mut self, m: &ChatMessage) {
+        self.reply = None;
+        self.compose.set(&m.body);
+        self.editing = Some(m.clone());
+    }
+    /// Stop answering or changing (the box is emptied after a change).
+    pub fn cancel_compose(&mut self) {
+        if self.editing.take().is_some() {
+            self.compose.clear();
+        }
+        self.reply = None;
+    }
+    /// Add my reaction `key` to a message, or take it back when I left it already. The outcome's words ("" when it worked).
+    pub fn toggle_reaction(&mut self, account: &mut Account, id: i64, key: &str) -> String {
+        let mine = self.messages.iter().find(|m| m.id == id).is_some_and(|m| m.my_reactions.iter().any(|k| k == key));
+        let r = account.react(id, key, !mine);
+        self.messages = account.chat_messages();
+        match r {
+            Ok(()) => String::new(),
+            Err(e) => e.message,
+        }
+    }
+    /// Take one of my messages back for everyone.
+    pub fn delete(&mut self, account: &mut Account, id: i64) -> String {
+        let r = account.delete_message(id);
+        let words = said(account, r);
+        self.messages = account.chat_messages();
+        if self.reply.as_ref().is_some_and(|m| m.id == id) || self.editing.as_ref().is_some_and(|m| m.id == id) {
+            self.cancel_compose();
+        }
+        self.fresh = false;
+        words
+    }
+    /// Read the page before the oldest message held: true when messages were added.
+    pub fn older(&mut self, account: &mut Account) -> bool {
+        if !self.has_older {
+            return false;
+        }
+        let before = self.messages.len();
+        if let Err(e) = account.older_messages() {
+            self.message = e.message;
+        }
+        self.messages = account.chat_messages();
+        self.has_older = account.has_older_messages();
+        self.messages.len() > before
+    }
+    /// Every [`POLL_SECS`] while a conversation is open: what changed (true when the conversation shown changed). Sends "typing"
+    /// every [`TYPING_SECS`] while the box has words (a direct chat).
+    pub fn tick(&mut self, account: &mut Account, now: f64) -> bool {
+        if self.open.key.is_empty() || !self.open_fresh {
+            return false;
+        }
+        if !self.open.group && !self.compose.text().trim().is_empty() && self.editing.is_none() && now - self.typed_at >= TYPING_SECS {
+            self.typed_at = now;
+            let _ = account.typing();
+        }
+        if now - self.polled_at < POLL_SECS {
+            return false;
+        }
+        self.polled_at = now;
+        let changed = account.poll_chat().unwrap_or(false);
+        if changed {
+            let was_last = self.messages.last().map(|m| m.id);
+            self.messages = account.chat_messages();
+            self.has_older = account.has_older_messages();
+            if self.messages.last().map(|m| m.id) != was_last {
+                self.to_end = 3; // a new message: to the end
+                self.fresh = false;
+            }
+        }
+        self.peer_typing = account.peer_typing();
+        changed
+    }
+    /// The list as the search box filters it (every word in the name or the last line, any case).
+    pub fn shown_list(&self) -> Vec<Chat> {
+        let q = self.search.text();
+        self.list.iter().filter(|c| super::chattext::matches(&format!("{} {}", c.title, c.line), "", &q)).cloned().collect()
+    }
+    /// The open conversation's messages as its search filters them (all while it is not searching).
+    pub fn shown_messages(&self) -> Vec<ChatMessage> {
+        let q = self.find.text();
+        if !self.finding || q.trim().is_empty() {
+            return self.messages.clone();
+        }
+        self.messages
+            .iter()
+            .filter(|m| {
+                let words = match m.kind {
+                    MessageKind::File => m.file_name.clone(),
+                    MessageKind::Image => "photo picture".to_string(),
+                    _ => m.body.clone(),
+                };
+                super::chattext::matches(&words, &m.sender, &q)
+            })
+            .cloned()
+            .collect()
+    }
+    /// Pin, mute or mark unread a conversation; the list is read back sorted.
+    pub fn set_mark(&mut self, account: &mut Account, key: &str, mark: ChatMark, on: bool) -> String {
+        let r = account.set_chat_mark(key, mark, on);
+        let words = said(account, r);
+        self.list = account.chats();
+        self.unread = account.chat_unread();
+        if let Some(c) = self.list.iter().find(|c| c.key == self.open.key) {
+            self.open = c.clone();
+        }
+        words
+    }
+    /// Read the open group's people.
+    pub fn load_members(&mut self, account: &mut Account) {
+        self.message = match account.refresh_members(&self.open.key) {
+            Ok(()) => String::new(),
+            Err(e) => e.message,
+        };
+        self.members = account.members();
+    }
+    /// Rename the open group to what is in the rename box.
+    pub fn rename_group(&mut self, account: &mut Account) -> String {
+        let name = self.rename.text().trim().to_string();
+        let r = account.rename_group(&self.open.key, &name);
+        let ok = r.is_ok();
+        let words = said(account, r);
+        if ok {
+            self.list = account.chats();
+            if let Some(c) = self.list.iter().find(|c| c.key == self.open.key) {
+                self.open = c.clone();
+            }
+            self.fresh = false;
+        }
+        words
+    }
+    /// Add a friend to the open group, or take someone out (the group's owner).
+    pub fn add_member(&mut self, account: &mut Account, row: i64) -> String {
+        let r = account.add_to_group(&self.open.key, row);
+        let words = said(account, r);
+        self.members = account.members();
+        self.fresh = false;
+        words
+    }
+    pub fn remove_member(&mut self, account: &mut Account, id: &str) -> String {
+        let r = account.remove_from_group(&self.open.key, id);
+        let words = said(account, r);
+        self.members = account.members();
+        self.fresh = false;
+        words
+    }
+    /// Leave the open group: true when I left (the conversation is closed).
+    pub fn leave_group(&mut self, account: &mut Account) -> (bool, String) {
+        let r = account.leave_group(&self.open.key);
+        let ok = r.is_ok();
+        let words = said(account, r);
+        if ok {
+            self.open = empty_chat();
+            self.messages.clear();
+            self.list = account.chats();
+            self.unread = account.chat_unread();
+        }
+        (ok, words)
+    }
+    /// Send a picture or a file from this device (its path).
+    pub fn send_file(&mut self, account: &mut Account, path: &str) -> String {
+        let r = account.send_file(&self.open.key, path.trim());
+        let ok = r.is_ok();
+        let words = said(account, r);
+        if ok {
+            self.file_path.clear();
+            self.after_open(account);
+            self.fresh = false;
+        }
+        words
+    }
+    /// Read the people I blocked.
+    pub fn load_blocked(&mut self, account: &mut Account) {
+        self.blocked = account.blocked();
+        self.blocked_fresh = true;
+    }
+    /// Unblock someone (their chats come back on the next read of the list).
+    pub fn unblock(&mut self, account: &mut Account, id: &str) -> String {
+        let r = account.unblock(id);
+        let words = said(account, r);
+        self.blocked = account.blocked();
+        self.fresh = false;
+        words
     }
     /// Open the direct chat with a friend.
     pub fn start_with(&mut self, account: &mut Account, friend: &Friend) -> bool {

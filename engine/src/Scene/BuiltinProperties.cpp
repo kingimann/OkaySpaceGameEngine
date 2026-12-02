@@ -670,7 +670,10 @@ void RegisterSimpleBehaviours() {
         PropertyBuilder<CameraFollow> b("CameraFollow", "camerafollow", "Camera");
         b.AddString("targetName", &CameraFollow::targetName).Tooltip("Name of the object to follow")
          .AddVec3("offset", &CameraFollow::offset).Range(-kBig, kBig, 0.1).Tooltip("Position relative to the target")
-         .AddFloat("smoothing", &CameraFollow::smoothing).Range(0, 1000, 0.1).Tooltip("Higher is snappier; 0 snaps at once");
+         .AddFloat("smoothing", &CameraFollow::smoothing).Range(0, 1000, 0.1).Tooltip("Higher is snappier; 0 snaps at once")
+         .AddBool("keepInside", &CameraFollow::keepInside).Tooltip("Keep the picture inside the box below (a 2D level's edges)")
+         .AddVec2("boundsMin", &CameraFollow::boundsMin).Range(-kBig, kBig, 0.5).Tooltip("The box's lower left corner")
+         .AddVec2("boundsMax", &CameraFollow::boundsMax).Range(-kBig, kBig, 0.5).Tooltip("The box's upper right corner");
         b.Commit();
     }
 }

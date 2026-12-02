@@ -196,9 +196,9 @@ static void FillUIShape(okay::platform::Painter* ren, const ui2d::Rect& r, UISha
 
 // A stable, distinct color for each non-zero tile id (no palette is stored).
 static ui2d::RGBA TileColor(int id) {
-    unsigned h = (unsigned)id * 2654435761u;
-    return ui2d::RGBA{(std::uint8_t)(80 + (h & 0x7F)), (std::uint8_t)(80 + ((h >> 8) & 0x7F)),
-                     (std::uint8_t)(80 + ((h >> 16) & 0x7F)), 255};
+    unsigned char c[3];
+    Tilemap::TileColor(id, c);   // the one rule, shared with the touch editor's picture
+    return ui2d::RGBA{c[0], c[1], c[2], 255};
 }
 
 // Draw a world-space axis-aligned quad (used for tiles and particles).
@@ -3088,6 +3088,38 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
             float ortho = cam ? cam->EffectiveOrthoSize() : 5.0f;
             Vec3 camPos = (cam && cam->transform) ? cam->RenderPosition() : Vec3::Zero;
             float scale = h / (2.0f * ortho);
+            // Tilemaps first, behind every sprite (the touch editor's picture draws them the same way): each non-empty
+            // cell is its tile set picture's cell (Tilemap::TileUv), or a coloured quad when there is no picture.
+            renderer->SetBlendMode(okay::platform::BlendMode::Blend);
+            for (const auto& up : scene.Objects()) {
+                auto* tm = up->GetComponent<Tilemap>();
+                if (!tm || !up->active || UIHidden(up.get())) continue;
+                ui2d::Tex tiles = tm->tileset.empty() ? nullptr : GetTexture(renderer, tm->tileset);
+                if (tiles) renderer->SetTextureScaleMode(tiles, okay::platform::ScaleMode::Nearest);   // crisp pixel tiles
+                for (int y = 0; y < tm->Height(); ++y)
+                    for (int x = 0; x < tm->Width(); ++x) {
+                        int id = tm->GetTile(x, y);
+                        if (id == 0) continue;
+                        float u0, v0, u1, v1;
+                        if (tiles && tm->TileUv(id, u0, v0, u1, v1)) {
+                            const Vec3 c = tm->CellToWorld(x, y);
+                            const float hs = tm->tileSize * 0.5f;
+                            const Vec3 corners[4] = {{c.x - hs, c.y - hs, c.z}, {c.x + hs, c.y - hs, c.z}, {c.x + hs, c.y + hs, c.z}, {c.x - hs, c.y + hs, c.z}};
+                            const ui2d::FPoint uv[4] = {{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}};
+                            ui2d::Vertex vtx[4];
+                            for (int k = 0; k < 4; ++k) {
+                                const ui2d::Point sp = W2S(corners[k], camPos, scale, w, h);
+                                vtx[k] = ui2d::Vertex{{(float)sp.x, (float)sp.y}, ui2d::RGBA{255, 255, 255, 255}, uv[k]};
+                            }
+                            const int idx[6] = {0, 1, 2, 0, 2, 3};
+                            renderer->Geometry(tiles, (const ui2d::Vertex*)vtx, 4, idx, 6);
+                            continue;
+                        }
+                        FillWorldQuad(renderer, tm->CellToWorld(x, y), tm->tileSize,
+                                      tm->tileSize, camPos, scale, w, h, TileColor(id));
+                    }
+            }
+
             // Gather active sprites and draw back-to-front by sort key — sorting
             // layer first, then order-in-layer (stable, so same-key sprites keep
             // scene order). Enables layered 2D scenes.
@@ -3136,20 +3168,6 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 FillWorldQuad(renderer, up->transform->Position(),
                               sr->size.x * ls.x, sr->size.y * ls.y,
                               camPos, scale, w, h, ui2d::RGBA{255, 255, 255, 70});
-            }
-
-            // Tilemaps: draw each non-empty cell as a colored quad.
-            renderer->SetBlendMode(okay::platform::BlendMode::Blend);
-            for (const auto& up : scene.Objects()) {
-                auto* tm = up->GetComponent<Tilemap>();
-                if (!tm || !up->active || UIHidden(up.get())) continue;
-                for (int y = 0; y < tm->Height(); ++y)
-                    for (int x = 0; x < tm->Width(); ++x) {
-                        int id = tm->GetTile(x, y);
-                        if (id == 0) continue;
-                        FillWorldQuad(renderer, tm->CellToWorld(x, y), tm->tileSize,
-                                      tm->tileSize, camPos, scale, w, h, TileColor(id));
-                    }
             }
 
             // Particle systems: draw each live particle as a small fading quad.

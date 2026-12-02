@@ -33,6 +33,7 @@
 
 extern "C" int okay_capi_c_check(void);
 void TestProfileSettings(const std::filesystem::path& tmp);   // test_capi_profile.cpp
+void TestEditor2D(const std::filesystem::path& tmp);          // test_capi_2d.cpp
 
 namespace fs = std::filesystem;
 
@@ -1560,6 +1561,7 @@ int main() {
     TestEditor(tmp);
     TestSceneView(tmp);
     TestSceneViewEasy(tmp);
+    TestEditor2D(tmp);
     TestCreateProject(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);

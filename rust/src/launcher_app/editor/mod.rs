@@ -6,7 +6,8 @@
 //! scene put back unchanged); Save is `scene.save`, and autosave is the desktop editor's recovery copies. Every action is one
 //! command of the editor: no editing is written again here. The drawing is in `screen` (the editor), `settings` (Object
 //! Settings) and `start` (the Projects page and New project), the touch rules in [`touch`], where things go in [`layout`], what
-//! a beginner is told in [`guide`], the drawn pictures in [`glyph`].
+//! a beginner is told in [`guide`], the drawn pictures in [`glyph`]; 2D (pictures, tile maps painted by finger, layers, one-tap
+//! physics, animation) in [`twod`], [`tilemap`] and `twod_screen`.
 
 pub mod fields;
 pub mod glyph;
@@ -16,7 +17,10 @@ pub mod perf;
 mod screen;
 mod settings;
 mod start;
+pub mod tilemap;
 pub mod touch;
+pub mod twod;
+mod twod_screen;
 
 use crate::{ffi, json_string, Engine, Icon, Result, TextBox};
 use fields::{Inspected, Schema};
@@ -48,7 +52,7 @@ pub fn kind_icon(components: &[String], has_children: bool, name: &str) -> Icon 
         Icon::Audio
     } else if has("text") {
         Icon::Text
-    } else if has("sprite") {
+    } else if has("sprite") || has("tilemap") {
         Icon::Sprite
     } else if has("mesh") || has("renderer") {
         if name.to_ascii_lowercase().contains("sphere") {
@@ -266,6 +270,8 @@ pub struct EditorView {
     pub projects_version: u32,
     /// The Create page's menu of one project (Open, Rename, Duplicate, Delete), shown in the More sheet.
     pub project_menu: Option<ProjectMenu>,
+    /// 2D: painting a tile map, the picture and animation panels, the layers list, the photo picker ([`twod`]).
+    pub twod: twod::TwoD,
 }
 
 /// A project's menu on the Create page: which one (its place in the launcher's list, its name and folder), the new name
@@ -400,6 +406,9 @@ impl EditorView {
     }
     /// Add what the Add menu offers: an object.create kind, or an Object Template's file. It is selected.
     pub fn add(&mut self, item: &AddItem) -> bool {
+        if let Some(done) = self.add_2d(item) {
+            return done; // a picture, a tile map (twod_screen.rs)
+        }
         // both go where the camera looks, on clear ground (EditorState::SettleSpawn)
         let ok = if item.template {
             self.act("prefab.instantiate", &format!("{{\"path\":{}}}", json_string(&item.id)), "")
@@ -443,6 +452,9 @@ impl EditorView {
             let Some(path) = a.text(&format!("{}.path", at)) else { break };
             let label = a.text(&format!("{}.label", at)).unwrap_or_else(|| path.clone());
             items.push(AddItem { id: path, label, group: "Object Templates".into(), template: true });
+        }
+        if self.is_2d {
+            items.extend(twod_screen::add_items_2d()); // a picture from the phone or the project, a tile map
         }
         if items != self.add_items {
             self.add_items = items;
@@ -535,10 +547,14 @@ impl EditorView {
         }
     }
     pub fn undo(&mut self) -> bool {
-        self.act("undo.undo", "{}", "Undone.")
+        let ok = self.act("undo.undo", "{}", "Undone.");
+        self.paint_refresh(); // a tile map being painted shows its cells as they are now
+        ok
     }
     pub fn redo(&mut self) -> bool {
-        self.act("undo.redo", "{}", "Redone.")
+        let ok = self.act("undo.redo", "{}", "Redone.");
+        self.paint_refresh();
+        ok
     }
     /// Save the scene into the project.
     pub fn save(&mut self) -> bool {
@@ -899,6 +915,7 @@ impl EditorView {
                         None => self.message = format!("OKAY_APP_EDITOR: no choice called {}", arg),
                     }
                 }
+                _ if self.try_step_2d(what, arg) => {} // 2D steps (twod_screen.rs)
                 _ => self.message = format!("OKAY_APP_EDITOR: unknown step {}", what),
             }
         }

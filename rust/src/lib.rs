@@ -19,7 +19,7 @@ mod social;
 mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
-pub use engine::{json_string, Answer, Engine};
+pub use engine::{json_string, Answer, Engine, TileMapInfo};
 pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use profile::{
     achievements, appearance, design_names, engine_version, notification_permission, online_status_label, open_app_settings,

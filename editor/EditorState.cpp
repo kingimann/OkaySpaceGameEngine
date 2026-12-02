@@ -5,6 +5,7 @@
 #include "EditorState.hpp"
 #include "okay/Modeling/MeshAsset.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
+#include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsVariables.hpp"
 #include "okay/Core/Log.hpp"
@@ -1180,6 +1181,17 @@ void EditorState::Play() {
         LoadSceneAudio(m_scene, m_projectDir, AudioMixer::sampleRate, &missing);
         for (const auto& p : missing) Log::Warning("Audio Source: can't read ", p, " (WAV, OGG, MP3 or FLAC)");
     }
+    // A graph that runs from a file runs what the file holds now: a file edited outside the Visual Script window (the phone's
+    // logic editor and Automation's vs.* commands write the file; Undo of such an edit puts the file back) is read again.
+    for (const auto& up : m_scene.Objects())
+        for (auto* vc : up->GetComponents<VisualScriptComponent>()) {
+            if (vc->Path().empty()) continue;
+            std::ifstream f(vc->Path(), std::ios::binary);
+            if (!f) continue;
+            std::ostringstream text;
+            text << f.rdbuf();
+            if (text.str() != vc->Source()) vc->Reload();
+        }
     // Check every visual script first and say what's wrong in the Console
     // (errors in red: that part won't work; warnings: probably not what you meant).
     {

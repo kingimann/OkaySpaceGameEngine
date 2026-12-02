@@ -9,6 +9,7 @@
 
 pub mod fields;
 pub mod layout;
+pub mod logic;
 mod screen;
 pub mod touch;
 
@@ -165,6 +166,8 @@ pub struct EditorView {
     pub new_name: Option<TextBox>,
     pub new_template: usize,
     pub all_templates: bool,
+    /// The selected object's logic (its Visual Script) while it is open over the editor ([`logic`]).
+    pub logic: Option<logic::Logic>,
 }
 
 impl EditorView {
@@ -632,6 +635,7 @@ impl EditorView {
                 "play" => {
                     self.play_start();
                 }
+                _ if self.logic_try_step(what, arg) => {}
                 _ => self.message = format!("OKAY_APP_EDITOR: unknown step {}", what),
             }
         }

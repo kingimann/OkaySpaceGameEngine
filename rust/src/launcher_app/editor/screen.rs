@@ -114,6 +114,9 @@ impl App {
         let dt = (self.now - self.editor_last_now()).clamp(0.0, 0.1) as f32;
         self.editor_set_now(self.now);
         self.editor.tick(dt);
+        if self.editor.logic.is_some() && self.editor.play.is_none() {
+            return self.logic_screen(f, x, y, w, h, top); // the selected object's logic (logic.rs)
+        }
         let panel = if self.editor.play.is_some() { Panel::None } else { self.editor.panel };
         let mut lay = layout::layout(x, y, w, h, top, panel);
         if self.editor.play.is_some() {
@@ -258,7 +261,11 @@ impl App {
         let focus = R::new(v.x + v.w - 104.0, v.y + v.h - 52.0, 92.0, 40.0);
         let pad = R::new(v.x + 12.0, v.y + v.h - 162.0, 150.0, 150.0);
         let jump = R::new(v.x + v.w - 100.0, v.y + v.h - 100.0, 88.0, 88.0);
+        let logic = super::logic::logic_button_rect(v);
         let mut controls: Vec<R> = if playing { vec![pad, jump] } else { vec![tools, focus] };
+        if !playing && self.editor.selected.is_some() {
+            controls.push(logic);
+        }
         let banner_h = if self.editor.confirm_close || self.editor.recovered > 0 { 132.0 } else { 0.0 };
         if banner_h > 0.0 {
             controls.push(R::new(v.x, v.y, v.w, banner_h + 16.0));
@@ -342,6 +349,7 @@ impl App {
             self.editor_play_controls(f, v, pad, jump);
         } else {
             self.editor_view_controls(f, v, tools, focus);
+            self.logic_entry(f, logic);
         }
         if self.editor.confirm_close {
             self.editor_close_question(f, v);

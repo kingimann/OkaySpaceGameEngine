@@ -462,6 +462,12 @@ int main() {
           vs::SceneVariables(&r.scene)["score"] = vs::VsValue(2.0f); r.Tick(1, 0.016f); CHECK(r.vs->GetVariable("ok").AsFloat() == 1.0f); }
         { Rig r(rule("update", "", "chance", "0", {"score", "1"})); r.Start(); r.Tick(20, 0.016f); CHECK(scoreOf(r) == 0.0f); }
         { Rig r(rule("update", "", "chance", "1", {"score", "1"})); r.Start(); r.Tick(5, 0.016f); CHECK(scoreOf(r) >= 5.0f); }
+        // "this is lower than": nothing while the object is above the height, the actions once it is below
+        { Rig r(rule("update", "", "below", "-10", {"score", "1"})); r.Start(); r.Tick(3, 0.016f); CHECK(scoreOf(r) == 0.0f);
+          r.go->transform->localPosition = {0, -12, 0}; r.Tick(2, 0.016f); CHECK(scoreOf(r) >= 2.0f); }
+        // "start the scene again": a scene never loaded from a file says there is nothing to restart (the action ran)
+        { g_errors.clear(); Rig r(rule("start", "", "none", "", {"restart"})); r.Start(); r.Tick(1, 0.016f);
+          bool said = false; for (const auto& e : g_errors) if (e.find("restart") != std::string::npos) said = true; CHECK(said); }
         // Actions in order: 1, 2, 3, 4 -> 10.
         { Rig r(rule("start", "", "none", "", {"score", "1", "score", "2", "score", "3", "score", "4"})); r.Start(); CHECK(scoreOf(r) == 10.0f); }
         // Each action kind (event: the game starts).

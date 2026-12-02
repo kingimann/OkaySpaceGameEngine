@@ -197,6 +197,21 @@ int main() {
         vs->OnTriggerEnter3D(nullptr);
         CHECK(scene.HasPendingLoad());
     }
+    {   // Restart when falling: nothing while it is up; below -10 the scene is asked to start again (a test scene was never
+        // loaded from a file, so the restart says why it cannot, which shows the Rule got that far).
+        static int restarts = 0;
+        auto keep = okay::Log::sink;
+        okay::Log::sink = [](okay::Log::Level, const std::string& m) { if (m.find("nothing to restart") != std::string::npos) ++restarts; };
+        Scene scene("Fall");
+        auto* vs = Attach(scene, R("Restart when falling"));
+        scene.Start();
+        scene.Update(0.016f);
+        CHECK(restarts == 0);
+        vs->gameObject->transform->localPosition = {0, -20, 0};
+        scene.Update(0.016f);
+        CHECK(restarts >= 1);
+        okay::Log::sink = keep;
+    }
     {   // Lava that hurts / Heart that heals: the OTHER object's health changes.
         for (int heal = 0; heal < 2; ++heal) {
             Scene scene("Touch");

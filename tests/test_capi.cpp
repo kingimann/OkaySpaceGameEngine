@@ -1,6 +1,7 @@
 // The Engine C interface (okay/CApi/okay.h, engine/src/CApi): every call through the C header only, as a C or Rust program
 // makes them. The engine headless (a scene file loaded, objects and transforms read and changed through Automation, keys fed
-// and read, the frame loop, a picture), the editor's state through okay_editor_open (object.create, undo, redo, scene.save),
+// and read, the frame loop, a picture), the editor's state through okay_editor_open (object.create, undo, redo, scene.save,
+// a phone's logic editor: vs.attach, blocks and wires, details, the Add Block list, a recipe run in Play),
 // the JSON readers, the account against a fake server (sign-in, profile, a friend request, notifications, deleting),
 // the launcher's data on a temporary folder (an exported game played with a stand-in player and the play
 // recorded, a project, an installed version checked by Verify files and found changed, news, launcher.cfg settings kept line
@@ -308,6 +309,119 @@ void TestSceneView(const fs::path& tmp) {
     CHECK(okay_editor_autosave_answer(b, 0) == OKAY_ERR_NOT_FOUND);
     CHECK(okay_editor_autosave_start(nullptr, rec.string().c_str(), 30.0f) == -1);
     okay_engine_destroy(b);
+}
+
+/// A JSON string for `s` (paths with backslashes on Windows).
+std::string Quoted(const std::string& s) {
+    std::string o = "\"";
+    for (char c : s) { if (c == '"' || c == '\\') o += '\\'; o += c; }
+    return o + "\"";
+}
+/// How many items the array at `path` holds.
+int Count(const std::string& json, const std::string& path) {
+    int n = 0;
+    while (true) {
+        char* t = okay_json_text(json.c_str(), (path + "." + std::to_string(n)).c_str());
+        if (!t) return n;
+        okay_string_free(t);
+        ++n;
+    }
+}
+
+void TestLogic(const fs::path& tmp) {
+    RUN_SUITE("logic on a phone: vs.attach gives an object its graph, blocks added, wired, unwired, copied with undo, details to draw, the Add Block list, a recipe that runs in Play");
+    const fs::path proj = tmp / "LogicProj";
+    std::error_code ec;
+    fs::create_directories(proj / "Assets", ec);
+    Write(proj / "project.okayproj", "engine_version=2.900.0\n");
+    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (!ed) return;
+    const std::string hero = Take(okay_json_text(Run(ed, "object.create", "{\"kind\":\"cube\",\"name\":\"Hero\",\"position\":[0,0,0]}").c_str(), "data.id"));
+    CHECK(!hero.empty());
+    // "Add logic": a new graph in Assets/Logic named after the object, and a Visual Script part that runs it, one undo step
+    const std::string att = Run(ed, "vs.attach", "{\"object\":\"Hero\"}");
+    CHECK(Num(att, "ok") == 1.0 && Num(att, "data.created") == 1.0);
+    const std::string graph = Take(okay_json_text(att.c_str(), "data.graph"));
+    CHECK(fs::path(graph).filename() == "Hero.okayvs" && fs::exists(proj / "Assets" / "Logic" / "Hero.okayvs"));
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Hero\"}").find("VisualScriptComponent") != std::string::npos);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Hero\"}").find("VisualScriptComponent") == std::string::npos);
+    CHECK(!fs::exists(proj / "Assets" / "Logic" / "Hero.okayvs"));
+    CHECK(Num(Run(ed, "undo.redo", "{}"), "ok") == 1.0);
+    CHECK(fs::exists(proj / "Assets" / "Logic" / "Hero.okayvs"));
+    // the second time: the graph it already runs
+    const std::string again = Run(ed, "vs.attach", "{\"object\":\"Hero\"}");
+    CHECK(Num(again, "data.created") == 0.0 && Take(okay_json_text(again.c_str(), "data.graph")) == graph);
+    const std::string g = "\"graph\":" + Quoted(graph);
+    // blocks: On Start, then Print joined to it (placed beside it and wired, as the Add Block list does)
+    const double start = Num(Run(ed, "vs.add_node", "{" + g + ",\"type\":\"OnStart\",\"x\":40,\"y\":40}"), "data.node");
+    const std::string pr = Run(ed, "vs.add_node", "{" + g + ",\"type\":\"Print\",\"after\":" + std::to_string((int)start) + "}");
+    CHECK(Num(pr, "ok") == 1.0 && Num(pr, "data.wired") == 1.0);
+    const int print = (int)Num(pr, "data.node");
+    std::string ins = Run(ed, "vs.inspect", "{" + g + "}");
+    CHECK(Count(ins, "data.nodes") == 2 && Count(ins, "data.exec") == 1);
+    CHECK(Num(ins, "data.nodes.1.x") > Num(ins, "data.nodes.0.x"));
+    // take the wire away, Undo puts it back
+    CHECK(Num(Run(ed, "vs.disconnect", "{" + g + ",\"kind\":\"exec\",\"from\":" + std::to_string((int)start) + ",\"pin\":0,\"to\":" + std::to_string(print) + "}"), "ok") == 1.0);
+    CHECK(Count(Run(ed, "vs.inspect", "{" + g + "}"), "data.exec") == 0);
+    CHECK(Take(okay_json_text(Run(ed, "vs.disconnect", "{" + g + ",\"kind\":\"exec\",\"from\":1,\"pin\":0,\"to\":2}").c_str(), "error.code")) == "not_found");
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK(Count(Run(ed, "vs.inspect", "{" + g + "}"), "data.exec") == 1);
+    // a block's menu: Disconnect takes every wire of the block in one step
+    CHECK(Num(Run(ed, "vs.disconnect", "{" + g + ",\"kind\":\"all\",\"node\":" + std::to_string(print) + "}"), "ok") == 1.0);
+    CHECK(Count(Run(ed, "vs.inspect", "{" + g + "}"), "data.exec") == 0);
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK(Count(Run(ed, "vs.inspect", "{" + g + "}"), "data.exec") == 1);
+    // a typed value, then Duplicate copies the block with it
+    CHECK(Num(Run(ed, "vs.set_node", "{" + g + ",\"node\":" + std::to_string(print) + ",\"input\":0,\"value\":\"Hi\"}"), "ok") == 1.0);
+    const std::string dup = Run(ed, "vs.duplicate", "{" + g + ",\"node\":" + std::to_string(print) + "}");
+    CHECK(Num(dup, "ok") == 1.0 && Num(dup, "data.node") > print);
+    ins = Run(ed, "vs.inspect", "{" + g + ",\"details\":true}");
+    CHECK(Count(ins, "data.nodes") == 3);
+    CHECK(Take(okay_json_text(ins.c_str(), "data.nodes.2.inputs.0.value")) == "Hi");
+    CHECK(Take(okay_json_text(ins.c_str(), "data.nodes.1.title")) == "Print");
+    CHECK(Num(ins, "data.nodes.1.execIn") == 1.0 && Num(ins, "data.nodes.0.execIn") == 0.0 && Count(ins, "data.nodes.0.execOut") == 1);
+    CHECK(Num(ins, "data.nodes.1.color") > 0.0 && !Take(okay_json_text(ins.c_str(), "data.nodes.1.sentence")).empty());
+    CHECK(Take(okay_json_text(ins.c_str(), "data.nodes.1.badge")) == "Ready");
+    // a block that needs something says so, in words, on the block
+    const int branch = (int)Num(Run(ed, "vs.add_node", "{" + g + ",\"type\":\"Branch\",\"x\":40,\"y\":400}"), "data.node");
+    ins = Run(ed, "vs.inspect", "{" + g + ",\"details\":true}");
+    const std::string badge = Take(okay_json_text(ins.c_str(), "data.nodes.3.badge"));
+    CHECK(Num(ins, "data.nodes.3.id") == branch && badge != "Ready" && !Take(okay_json_text(ins.c_str(), "data.nodes.3.sentence")).empty());
+    CHECK(Num(Run(ed, "vs.remove_node", "{" + g + ",\"node\":" + std::to_string(branch) + "}"), "ok") == 1.0);
+    // the Add Block list: topics, a topic's blocks, a search, the starter blocks first
+    const std::string pal = Run(ed, "vs.palette", "{}");
+    CHECK(Count(pal, "data.topics") > 10 && Count(pal, "data.blocks") > 5);
+    CHECK(Run(ed, "vs.palette", "{\"query\":\"jump\"}").find("\"QbJumpOnKey\"") != std::string::npos);
+    const std::string quick = Run(ed, "vs.palette", "{\"topic\":\"Quick blocks\"}");
+    CHECK(Count(quick, "data.blocks") > 5 && Take(okay_json_text(quick.c_str(), "data.blocks.0.topic")) == "Quick blocks");
+    CHECK(!Take(okay_json_text(quick.c_str(), "data.blocks.0.help")).empty());
+    CHECK(Take(okay_json_text(Run(ed, "vs.palette", "{\"topic\":\"Nope\"}").c_str(), "error.code")) == "not_found");
+    // a recipe on another object: its graph, the part it needs, and it runs in Play (held arrow keys move it)
+    Run(ed, "object.create", "{\"kind\":\"cube\",\"name\":\"Runner\",\"position\":[0,0,0]}");
+    const std::string rg = Take(okay_json_text(Run(ed, "vs.attach", "{\"object\":\"Runner\"}").c_str(), "data.graph"));
+    const std::string recipes = Run(ed, "vs.recipes", "{}");
+    CHECK(recipes.find("Restart when falling") != std::string::npos && recipes.find("Move with arrow keys") != std::string::npos);
+    const std::string added = Run(ed, "vs.add_recipe", "{\"graph\":" + Quoted(rg) + ",\"recipe\":\"Move with arrow keys\",\"object\":\"Runner\"}");
+    CHECK(Num(added, "ok") == 1.0 && Count(added, "data.nodes") == 1 && Num(added, "data.errors") == 0.0);
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("BoxCollider") != std::string::npos);   // "Solid"
+    CHECK(Num(Run(ed, "play.start", "{}"), "ok") == 1.0);
+    CHECK(Num(Run(ed, "play.step", "{\"frames\":30,\"dt\":0.0166667,\"keys\":[\"right\"]}"), "ok") == 1.0);
+    const double ran = Num(Run(ed, "transform.get", "{\"object\":\"Runner\"}"), "data.position.x");
+    CHECK(ran > 1.0);
+    CHECK(Num(Run(ed, "play.stop", "{}"), "ok") == 1.0);
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"Runner\"}"), "data.position.x"), 0.0, 1e-4);
+    // Undo takes the recipe back: the graph empty again and the part gone; Play then does not move it
+    CHECK(Num(Run(ed, "undo.undo", "{}"), "ok") == 1.0);
+    CHECK(Count(Run(ed, "vs.inspect", "{\"graph\":" + Quoted(rg) + "}"), "data.nodes") == 0);
+    CHECK(Run(ed, "object.inspect", "{\"object\":\"Runner\"}").find("BoxCollider") == std::string::npos);
+    CHECK(Num(Run(ed, "play.start", "{}"), "ok") == 1.0);
+    Run(ed, "play.step", "{\"frames\":10,\"keys\":[\"right\"]}");
+    CHECK_NEAR(Num(Run(ed, "transform.get", "{\"object\":\"Runner\"}"), "data.position.x"), 0.0, 1e-4);
+    Run(ed, "play.stop", "{}");
+    CHECK(Take(okay_json_text(Run(ed, "vs.add_recipe", "{\"graph\":" + Quoted(rg) + ",\"recipe\":\"Nope\"}").c_str(), "error.code")) == "not_found");
+    okay_engine_destroy(ed);
 }
 
 void TestCreateProject(const fs::path& tmp) {
@@ -1169,6 +1283,7 @@ int main() {
     TestEngine(tmp);
     TestEditor(tmp);
     TestSceneView(tmp);
+    TestLogic(tmp);
     TestCreateProject(tmp);
     TestLauncher(tmp);
     TestAccount(tmp);

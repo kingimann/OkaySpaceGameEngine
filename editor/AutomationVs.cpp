@@ -2,13 +2,24 @@
 // model (VisualScriptModel.hpp: VsEditGraph load / add / linkExec / linkData / removeNode / toText, the node table
 // Registry(), the pin types VsOutPinType / VsInPinType with PinCompatible and ConversionHint), and check them with the
 // graph checker the Problems button runs (okay::vs::ValidateGraphText). Every edit is one step of the editor's undo
-// history, carried as a file edit (EditorState::AttachUndoFiles), so Undo puts the file back. Our own code.
+// history, carried as a file edit (EditorState::AttachUndoFiles), so Undo puts the file back. The phone's logic editor (the
+// OkaySpace app, rust/src/launcher_app/editor/logic.rs) works only through these: vs.attach gives an object its graph,
+// vs.inspect with details is what it draws (titles, plain sentences, badges, plugs, typed values, problems), vs.palette is
+// the Add Block list's topics and search (the Visual Script app's rules: VsPlaceForNode, VsMatchScore, VsNodeHelp), vs.recipes
+// and vs.add_recipe the one-click recipes (VsRecipes, VsInsertRecipe, VsAddTemplateComponents), vs.duplicate and
+// vs.disconnect a block's menu. Our own code.
 #include "AutomationEditor.hpp"
 #include "VisualScriptModel.hpp"
 
+#include "okay/VisualScript/VsNodeRegistry.hpp"   // VsNodeSuppressed: blocks the Add Block list never offers
 #include "okay/VisualScript/VsTypes.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <set>
 
 namespace oked::automation {
 
@@ -50,12 +61,86 @@ Value IssuesJson(const std::string& text, const std::string& baseDir, int* error
     return out;
 }
 
-Value GraphJson(const VsEditGraph& g) {
+/// A colour (0xAABBGGRR, as the canvas packs it) as a number.
+Value Colour(unsigned c) { return Value::Num((double)c); }
+
+/// What a value field is, so a phone shows the right keyboard or picker: "number", "text", "key", "choice" (with `choices`,
+/// "Label~value|..."), "object" (an object's name). A Quick block's field says it; else the plug's type.
+Value FieldKind(const VsEditNode& n, int pin, okay::vs::PinType type) {
+    Value k = Value::Obj();
+    if (const okay::vs::QuickBlock* qb = okay::vs::FindQuickBlock(n.type)) {
+        const std::vector<okay::vs::QbField> fields = okay::vs::QbAllFields(*qb);
+        if (pin >= 0 && pin < (int)fields.size()) {
+            const okay::vs::QbField& f = fields[(std::size_t)pin];
+            const char* kind = "text";
+            switch (f.kind) {
+                case okay::vs::QbKind::Number: kind = "number"; break;
+                case okay::vs::QbKind::Key: kind = "key"; break;
+                case okay::vs::QbKind::Object: kind = "object"; break;
+                case okay::vs::QbKind::Choice: case okay::vs::QbKind::Preset: kind = "choice"; break;
+                default: break;
+            }
+            k.Set("kind", Value::Str(kind));
+            if (f.choices && *f.choices) k.Set("choices", Value::Str(f.choices));
+            return k;
+        }
+    }
+    using okay::vs::PinType;
+    k.Set("kind", Value::Str(type == PinType::Number ? "number" : type == PinType::Bool ? "choice" : type == PinType::Object ? "object" : "text"));
+    if (type == PinType::Bool) k.Set("choices", Value::Str("yes~true|no~false"));
+    return k;
+}
+
+/// What the phone's canvas draws for one block (vs.inspect with details): its title, header colour, badge (Ready, Needs input,
+/// Error) with the plain sentence or what it needs, its first problem, its setting, and every plug with its label, colour and
+/// typed value. The same model calls the Visual Script app's canvas makes (shared/VisualScriptAppCanvas.cpp).
+void DetailsJson(const VsEditGraph& g, const std::vector<okay::vs::VsIssue>& issues, const VsEditNode& n, const VsDef& d, Value& j) {
+    j.Set("title", Value::Str(vsed::VsNodeTitle(n, d))).Set("color", Colour(vsed::CatColor(d.cat)));
+    std::string miss;
+    const vsed::VsReady ready = vsed::VsBlockReadiness(g, issues, n, d, miss);
+    j.Set("badge", Value::Str(ready == vsed::VsReady::Missing ? "Needs input" : vsed::VsReadyName(ready)));
+    j.Set("sentence", Value::Str(ready == vsed::VsReady::Missing && !miss.empty() ? miss : vsed::VsPlainLineCached(d)));
+    for (const okay::vs::VsIssue& is : issues)
+        if (is.node == n.id && is.severity == 0) { j.Set("problem", Value::Str(is.message)); break; }
+    if (d.param) {
+        const char* kind = d.param == 2 ? "compare" : vsed::IsKeyNode(n.type) ? "key" : "text";
+        std::string shown = (d.param >= 3 && d.param <= 5) ? vsed::VsStepLine(n) : n.arg;
+        if (vsed::IsKeyNode(n.type) && !n.arg.empty()) shown = "Key: " + vsed::VsKeyLabel(n.arg);
+        j.Set("setting", Value::Obj().Set("kind", Value::Str(kind)).Set("shown", Value::Str(shown))
+                             .Set("hint", Value::Str(d.paramHint ? d.paramHint : "")).Set("editable", Value::Boolean(d.param <= 2)));
+    }
+    j.Set("execIn", Value::Boolean(d.execIn));
+    Value execOut = Value::Arr(), ins = Value::Arr(), outs = Value::Arr();
+    for (const char* l : d.execOut) execOut.Push(Value::Str(l ? l : ""));
+    for (int i = 0; i < (int)d.dataIn.size(); ++i) {
+        const okay::vs::PinType t = vsed::VsInPinType(g, n.id, i);
+        const auto pd = n.pinDefault.find(i);
+        Value in = Value::Obj().Set("label", Value::Str(d.dataIn[(std::size_t)i] ? d.dataIn[(std::size_t)i] : ""))
+                       .Set("type", Value::Str(okay::vs::PinTypeName(t))).Set("color", Colour(vsed::VsPinColor(t)))
+                       .Set("wired", Value::Boolean(vsed::VsInputWired(g, n.id, i)))
+                       .Set("value", Value::Str(pd != n.pinDefault.end() ? pd->second : std::string()))
+                       .Set("needed", Value::Boolean(vsed::VsPinNeedsInput(d, i) && !vsed::VsPinFilled(g, n, i)));
+        const Value k = FieldKind(n, i, t);
+        for (const auto& kv : k.object) in.Set(kv.first, kv.second);
+        ins.Push(std::move(in));
+    }
+    for (int i = 0; i < (int)d.dataOut.size(); ++i) {
+        const okay::vs::PinType t = vsed::VsOutPinType(g, n.id, i);
+        outs.Push(Value::Obj().Set("label", Value::Str(d.dataOut[(std::size_t)i] ? d.dataOut[(std::size_t)i] : ""))
+                      .Set("type", Value::Str(okay::vs::PinTypeName(t))).Set("color", Colour(vsed::VsPinColor(t))));
+    }
+    j.Set("execOut", std::move(execOut)).Set("inputs", std::move(ins)).Set("outputs", std::move(outs));
+}
+
+Value GraphJson(const VsEditGraph& g, const std::vector<okay::vs::VsIssue>* details = nullptr) {
     Value nodes = Value::Arr();
     for (const VsEditNode& n : g.nodes) {
         Value j = Value::Obj().Set("id", Value::Num(n.id)).Set("type", Value::Str(n.type)).Set("arg", Value::Str(n.arg))
                       .Set("x", Value::Num(n.x)).Set("y", Value::Num(n.y));
-        if (const VsDef* d = vsed::VsDefFor(g, n)) j.Set("title", Value::Str(d->title ? d->title : ""));
+        if (const VsDef* d = vsed::VsDefFor(g, n)) {
+            j.Set("title", Value::Str(d->title ? d->title : ""));
+            if (details) DetailsJson(g, *details, n, *d, j);
+        }
         if (!n.pinDefault.empty()) {
             Value pd = Value::Obj();
             for (const auto& kv : n.pinDefault) pd.Set(std::to_string(kv.first), Value::Str(kv.second));
@@ -130,17 +215,21 @@ void AddVsCommands(Registry& reg) {
                   const double n = (double)out.array.size();
                   return Result::Ok(Value::Obj().Set("count", Value::Num(n)).Set("types", std::move(out)));
               }));
-    r.Add(EditorCommand("vs.inspect", "Read a visual script graph: its nodes, flow and data wires, variables, and the checker's problems.",
-              {kGraph}, "{graph, nodes, exec, data, variables, issues, errors}", 0, [](Call& c, EditorState& ed) {
+    r.Add(EditorCommand("vs.inspect", "Read a visual script graph: its nodes, flow and data wires, variables, and the checker's problems. With details: what the canvas draws for each block (title, colour, badge, plain sentence, problem, setting, plugs with their typed values).",
+              {kGraph, okay::automation::Arg("details", ParamType::Boolean, "Also each block's drawing details (a phone's canvas draws from them).")},
+              "{graph, nodes, exec, data, variables, issues, errors}", 0, [](Call& c, EditorState& ed) {
                   const std::string path = GraphPath(c, ed);
                   std::string text;
                   if (!EditorState::ReadTextFile(path, text)) return Result::Fail(code::NotFound, "There is no graph file " + path + ".");
                   VsEditGraph g;
                   g.fromText(text);
-                  Value v = GraphJson(g);
+                  const std::string base = ed.projectDir().empty() ? fs::u8path(path).parent_path().string() : ed.projectDir();
+                  std::vector<okay::vs::VsIssue> found;
+                  if (c.Bool("details", false)) found = okay::vs::ValidateGraphText(text, base);
+                  Value v = GraphJson(g, c.Bool("details", false) ? &found : nullptr);
                   int errors = 0;
                   v.Set("graph", Value::Str(path));
-                  v.Set("issues", IssuesJson(text, ed.projectDir().empty() ? fs::u8path(path).parent_path().string() : ed.projectDir(), &errors));
+                  v.Set("issues", IssuesJson(text, base, &errors));
                   v.Set("errors", Value::Num(errors));
                   return Result::Ok(std::move(v));
               }, {code::NotFound}));
@@ -155,15 +244,21 @@ void AddVsCommands(Registry& reg) {
     r.Add(EditorCommand("vs.add_node", "Add a node to a graph (vs.node_types lists the types), with its text field and where it sits.",
               {kGraph, okay::automation::Arg("type", ParamType::String, "The node type (\"OnStart\", \"Print\", \"Translate\" ...).", true),
                okay::automation::Arg("arg", ParamType::String, "Its text field (a key name, a number, an event name ...)."),
-               okay::automation::Arg("x", ParamType::Number, "Where it sits on the canvas."), okay::automation::Arg("y", ParamType::Number, "Where it sits on the canvas.")},
-              "{node, graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
+               okay::automation::Arg("x", ParamType::Number, "Where it sits on the canvas."), okay::automation::Arg("y", ParamType::Number, "Where it sits on the canvas."),
+               okay::automation::Arg("after", ParamType::Integer, "A block to join it to, as the Add Block list does with the selected block: placed beside it and wired when a plug fits.")},
+              "{node, graph, wired, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
                   if (!vsed::FindDef(c.Str("type"))) return Result::Fail(code::NotFound, "There is no node type '" + c.Str("type") + "' (vs.node_types lists them).");
                   return EditGraph(c, ed, false, [&](VsEditGraph& g) {
                       float y = 40.0f;
                       for (const VsEditNode& n : g.nodes) y = std::max(y, n.y + 120.0f);
-                      const int id = g.add(c.Str("type"), (float)c.Num("x", 40.0), (float)c.Num("y", y));
+                      const int after = c.Has("after") ? (int)c.Int("after", -1) : -1;
+                      if (after >= 0 && !g.find(after)) return Result::Fail(code::NotFound, "The graph has no node " + std::to_string(after) + ".");
+                      float x = (float)c.Num("x", 40.0), yy = (float)c.Num("y", y);
+                      if (after >= 0 && !c.Has("x") && !c.Has("y")) { const auto at = vsed::VsPlaceBeside(g, after, c.Str("type").c_str()); x = at.first; yy = at.second; }
+                      const int id = g.add(c.Str("type"), x, yy);
                       if (c.Has("arg")) if (VsEditNode* n = g.find(id)) n->arg = c.Str("arg");
-                      return Result::Ok(Value::Obj().Set("node", Value::Num(id)));
+                      const bool wired = after >= 0 && vsed::VsAutoWire(g, after, id).any();
+                      return Result::Ok(Value::Obj().Set("node", Value::Num(id)).Set("wired", Value::Boolean(wired)));
                   });
               }, {code::NotFound, code::Failed}));
     r.Add(EditorCommand("vs.connect", "Wire two nodes: a flow wire (exec: from's output pin to the next node) or a data wire (from's output pin into to's input pin; refused when the types cannot fit, with the conversion to use).",
@@ -221,6 +316,156 @@ void AddVsCommands(Registry& reg) {
                       g.removeNode(id);
                       return Result::Ok();
                   });
+              }, {code::NotFound}));
+    r.Add(EditorCommand("vs.disconnect", "Take wires away: a flow wire (exec: from, pin, to), the data wire into an input (data: to, toPin), or every wire of a block (all: node).",
+              {kGraph, okay::automation::Arg("kind", ParamType::String, "exec, data or all.", true), okay::automation::Arg("from", ParamType::Integer, "exec: the node the wire leaves."),
+               okay::automation::Arg("pin", ParamType::Integer, "exec: its output pin."), okay::automation::Arg("to", ParamType::Integer, "exec and data: the node the wire goes into."),
+               okay::automation::Arg("toPin", ParamType::Integer, "data: the input pin of `to`."), okay::automation::Arg("node", ParamType::Integer, "all: the block whose wires all go.")},
+              "{graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  const std::string kind = c.Str("kind");
+                  if (kind != "exec" && kind != "data" && kind != "all") return Result::Fail(code::InvalidParams, "kind must be exec, data or all.");
+                  return EditGraph(c, ed, false, [&](VsEditGraph& g) {
+                      const int to = (int)c.Int("to", -1);
+                      bool gone = false;
+                      if (kind == "all") {
+                          const int id = (int)c.Int("node", -1);
+                          const std::size_t before = g.execLinks.size() + g.dataLinks.size();
+                          g.execLinks.erase(std::remove_if(g.execLinks.begin(), g.execLinks.end(), [&](const VsExecLink& l) { return l.from == id || l.to == id; }), g.execLinks.end());
+                          g.dataLinks.erase(std::remove_if(g.dataLinks.begin(), g.dataLinks.end(), [&](const VsDataLink& l) { return l.producer == id || l.consumer == id; }), g.dataLinks.end());
+                          gone = g.execLinks.size() + g.dataLinks.size() < before;
+                          if (gone) g.dirty = true;
+                      } else {
+                          gone = kind == "exec" ? g.unlinkExec((int)c.Int("from", -1), (int)c.Int("pin", 0), to) : g.unlinkPin(to, 1, 0, (int)c.Int("toPin", 0)) > 0;
+                      }
+                      if (!gone) return Result::Fail(code::NotFound, "There is no such wire.");
+                      return Result::Ok();
+                  });
+              }, {code::NotFound}));
+    r.Add(EditorCommand("vs.duplicate", "Copy a block beside itself, with its setting and typed values (its wires stay on the original).",
+              {kGraph, okay::automation::Arg("node", ParamType::Integer, "The node.", true)}, "{node, graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  return EditGraph(c, ed, false, [&](VsEditGraph& g) {
+                      const VsEditNode* n = g.find((int)c.Int("node", -1));
+                      if (!n) return Result::Fail(code::NotFound, "The graph has no node " + std::to_string(c.Int("node", -1)) + ".");
+                      const std::set<int> made = vsed::VsPasteText(g, vsed::VsSelectionText(g, {n->id}), n->x + 30.0f, n->y + 30.0f);
+                      return Result::Ok(Value::Obj().Set("node", Value::Num(made.empty() ? -1 : *made.begin())));
+                  });
+              }, {code::NotFound}));
+    r.Add(EditorCommand("vs.attach", "Give an object logic: the Visual Script graph file it runs. An object that already runs a graph file gets that one back; otherwise a new empty graph is made in Assets/Logic (named after the object) and a Visual Script part that runs it is added, as one undo step.",
+              {okay::automation::Arg("object", ParamType::String, "The object (id, path or name).", true),
+               okay::automation::Arg("graph", ParamType::String, "The graph file to use instead of a new one in Assets/Logic.")},
+              "{graph, created, attached}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  okay::automation::Error err;
+                  okay::GameObject* go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
+                  if (!go) return okay::automation::Fail(err);
+                  for (okay::VisualScriptComponent* vc : go->GetComponents<okay::VisualScriptComponent>())
+                      if (!vc->Path().empty() && !c.Has("graph"))
+                          return Result::Ok(Value::Obj().Set("graph", Value::Str(vc->Path())).Set("created", Value::Boolean(false)).Set("attached", Value::Boolean(false)));
+                  if (ed.isPlaying()) return Result::Fail(code::Refused, "Stop the game first.");
+                  std::string path;
+                  if (c.Has("graph")) path = ProjectFile(ed, c.Str("graph"), true);
+                  else {
+                      std::string stem;   // the object's name as a file name: letters, digits, spaces, - and _
+                      for (char ch : go->name) stem += (std::isalnum((unsigned char)ch) || ch == ' ' || ch == '-' || ch == '_') ? ch : '_';
+                      if (stem.find_first_not_of(" _") == std::string::npos) stem = "Logic";
+                      const fs::path dir = fs::u8path(ed.projectDir().empty() ? fs::current_path().u8string() : ed.projectDir()) / "Assets" / "Logic";
+                      std::error_code ec;
+                      for (int i = 1; i < 1000; ++i) {
+                          const fs::path p = dir / (stem + (i > 1 ? " " + std::to_string(i) : std::string()) + ".okayvs");
+                          if (!fs::exists(p, ec)) { path = p.u8string(); break; }
+                      }
+                      if (path.empty()) return Result::Fail(code::Failed, "No free file name in " + dir.u8string() + ".");
+                  }
+                  std::error_code ec;
+                  const bool existed = fs::exists(fs::u8path(path), ec);
+                  if (!existed) {
+                      fs::create_directories(fs::u8path(path).parent_path(), ec);
+                      std::string why;
+                      if (!okay::automation::WriteAssetText(c, path, VsEditGraph().toText(), &why)) return Result::Fail(code::Failed, why);
+                  }
+                  auto* vc = go->AddComponent<okay::VisualScriptComponent>();
+                  std::string lerr;
+                  if (!vc->LoadFromFile(path, &lerr)) return Result::Fail(code::Failed, "The graph " + path + " could not be loaded: " + lerr);
+                  return Result::Ok(Value::Obj().Set("graph", Value::Str(path)).Set("created", Value::Boolean(!existed)).Set("attached", Value::Boolean(true)));
+              }, {code::NotFound, code::Refused, code::Failed}));
+    r.Add(EditorCommand("vs.palette", "The Add Block list: its topics (with how many blocks each has), and the blocks of one topic or those matching a search, each with a short plain description. With neither: the starter blocks and the Quick blocks.",
+              {okay::automation::Arg("query", ParamType::String, "Words to search for (names, other names and descriptions)."),
+               okay::automation::Arg("topic", ParamType::String, "A topic's name (from topics)."),
+               okay::automation::Arg("max", ParamType::Integer, "At most this many blocks (default 80).")},
+              "{topics: [{name, blurb, count}], blocks: [{type, title, help, topic}]}", 0, [](Call& c, EditorState&) {
+                  const std::string q = c.Str("query"), topic = c.Str("topic");
+                  const int topicIndex = topic.empty() ? -1 : vsed::VsPaletteCategoryIndex(topic.c_str());
+                  if (!topic.empty() && topicIndex < 0) return Result::Fail(code::NotFound, "There is no topic '" + topic + "'.");
+                  const std::size_t most = (std::size_t)std::max<long long>(1, std::min<long long>(500, c.Int("max", 80)));
+                  struct Row { const VsDef* d; std::string help; int cat; int score; bool starter; };
+                  std::vector<Row> rows;
+                  std::vector<int> counts((std::size_t)vsed::VsPaletteCategoryCount(), 0);
+                  for (const VsDef& d : vsed::Registry()) {   // the Visual Script app's buildPaletteAll rules, without the Actions steps
+                      if (!d.type || okay::vs::VsNodeSuppressed(d.type) || vsed::VsPaletteHidden(d)) continue;
+                      if (std::strcmp(d.type, "Action") == 0 || std::strcmp(d.type, "Condition") == 0) continue;
+                      const okay::vs::VsApiEntry* api = okay::vs::VsApiFind(d.type);
+                      const vsed::VsPlace place = api ? vsed::VsPlaceForApi(api->apiType.c_str(), api->member.c_str()) : vsed::VsPlaceForNode(d.type);
+                      const int cat = vsed::VsPaletteCategoryIndex(place.category);
+                      if (cat >= 0 && place.browse) ++counts[(std::size_t)cat];
+                      const char* help = vsed::VsNodeHelp(d.type);
+                      const bool starter = vsed::VsIsStarter(d.type) || okay::vs::FindQuickBlock(d.type) != nullptr;
+                      int score = 1;
+                      if (!q.empty()) {
+                          score = vsed::VsMatchScore(q, d.title ? d.title : d.type, vsed::VsPaletteKeywords(d), help ? help : "");
+                          if (score <= 0) continue;
+                          score = vsed::VsStarterBoost(score, starter, std::strncmp(d.type, "Fn.", 3) == 0);
+                      } else if (topicIndex >= 0) {
+                          if (cat != topicIndex || !place.browse) continue;
+                      } else if (!starter) continue;
+                      rows.push_back({&d, help ? help : "", cat, score, starter});
+                  }
+                  std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+                      if (a.score != b.score) return a.score > b.score;
+                      if (a.starter != b.starter) return a.starter;
+                      return std::strcmp(a.d->title ? a.d->title : a.d->type, b.d->title ? b.d->title : b.d->type) < 0;
+                  });
+                  Value topics = Value::Arr(), blocks = Value::Arr();
+                  for (int i = 0; i < vsed::VsPaletteCategoryCount(); ++i)
+                      if (counts[(std::size_t)i] > 0)
+                          topics.Push(Value::Obj().Set("name", Value::Str(vsed::kPaletteCategories[i].name)).Set("blurb", Value::Str(vsed::kPaletteCategories[i].blurb))
+                                          .Set("count", Value::Num(counts[(std::size_t)i])));
+                  for (std::size_t i = 0; i < rows.size() && i < most; ++i) {
+                      const Row& r = rows[i];
+                      blocks.Push(Value::Obj().Set("type", Value::Str(r.d->type)).Set("title", Value::Str(r.d->title ? r.d->title : r.d->type))
+                                      .Set("help", Value::Str(r.help)).Set("topic", Value::Str(r.cat >= 0 ? vsed::kPaletteCategories[r.cat].name : "")));
+                  }
+                  return Result::Ok(Value::Obj().Set("topics", std::move(topics)).Set("blocks", std::move(blocks)).Set("more", Value::Boolean(rows.size() > most)));
+              }, {code::NotFound}));
+    r.Add(EditorCommand("vs.recipes", "The one-click recipes (the Visual Script editor's Pick a Recipe): small ready graphs for a whole job, with a plain sentence each and what the object needs.",
+              {}, "{recipes: [{index, name, blurb, needs, blocks}]}", 0, [](Call&, EditorState&) {
+                  Value out = Value::Arr();
+                  int i = 0;
+                  for (const vsed::VsRecipe& rc : vsed::VsRecipes())
+                      out.Push(Value::Obj().Set("index", Value::Num(i++)).Set("name", Value::Str(rc.name)).Set("blurb", Value::Str(rc.blurb))
+                                   .Set("needs", Value::Str(rc.needs)).Set("blocks", Value::Num(vsed::VsGraphNodeCount(rc.graph))));
+                  return Result::Ok(Value::Obj().Set("recipes", std::move(out)));
+              }));
+    r.Add(EditorCommand("vs.add_recipe", "Put a recipe on a graph, beside what is there, wired and ready; with an object, that object also gets the parts the recipe needs (a physics body, a touch zone ...). One undo step.",
+              {kGraph, okay::automation::Arg("recipe", ParamType::String, "The recipe's name or index (vs.recipes).", true),
+               okay::automation::Arg("object", ParamType::String, "The object that runs the graph: it gets the parts the recipe needs.")},
+              "{nodes: [ids], graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  const std::string want = c.Str("recipe");
+                  const vsed::VsRecipe* rc = nullptr;
+                  int k = 0;
+                  for (const vsed::VsRecipe& x : vsed::VsRecipes()) { if (want == x.name || want == std::to_string(k)) rc = &x; ++k; }
+                  if (!rc) return Result::Fail(code::NotFound, "There is no recipe '" + want + "' (vs.recipes lists them).");
+                  okay::GameObject* go = nullptr;
+                  if (c.Has("object")) {
+                      okay::automation::Error err;
+                      go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
+                      if (!go) return okay::automation::Fail(err);
+                  }
+                  Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
+                      Value ids = Value::Arr();
+                      for (int id : vsed::VsInsertRecipe(g, rc->graph)) ids.Push(Value::Num(id));
+                      return Result::Ok(Value::Obj().Set("nodes", std::move(ids)));
+                  });
+                  if (r.ok && go) vsed::VsAddTemplateComponents(go, rc->add);
+                  return r;
               }, {code::NotFound}));
 }
 

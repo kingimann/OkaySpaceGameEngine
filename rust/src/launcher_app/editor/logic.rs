@@ -1119,12 +1119,14 @@ impl App {
         }
     }
 
+    /// The bar: Back to the scene, "Logic: <object>" with its problem count, Undo, Redo and Play. The page's colour reaches up
+    /// under the notch.
     fn logic_bar(&mut self, f: &mut Frame, r: R) {
-        let k = self.k;
+        let (k, cy) = (self.k, r.y + r.h * 0.5);
         let l = k.l;
-        f.fill_rect(r.x, r.y - 200.0, r.w, r.h + 200.0, l.page, 0.0);
-        f.fill_rect(r.x, r.y + r.h - 1.0, r.w, 1.0, l.line, 0.0);
-        let cy = r.y + r.h * 0.5;
+        let under_notch = R::new(r.x, r.y - 200.0, r.w, r.h + 200.0);
+        f.fill_rect(under_notch.x, under_notch.y, under_notch.w, under_notch.h, l.page, 0.0);
+        f.fill_rect(r.x, cy + r.h * 0.5 - 1.0, r.w, 1.0, l.line, 0.0);
         if k.icon_button(f, "##lgback", r.x + 28.0, cy, 44.0, Icon::ChevronLeft, l.text, None, true) {
             self.editor.logic_close();
             return;

@@ -1,0 +1,1 @@
+bad/match_unknown_case.okay:8:9: error OS2052: Shape has no case `Square` (its cases: Rect, Dot)

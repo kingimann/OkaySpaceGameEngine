@@ -35,7 +35,7 @@ Operand I(std::int64_t v) { return Operand::number(v); }
 std::int64_t Norm(__int128 v, const Type* t) {
     std::uint64_t u = static_cast<std::uint64_t>(static_cast<unsigned __int128>(v));
     int bits = t->size * 8;
-    if (t->IsInt() && bits < 64) {
+    if ((t->IsInt() || t->IsPlainEnum()) && bits < 64) {
         std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
         u &= mask;
         if (t->isSigned && (u >> (bits - 1)) & 1) u |= ~mask;
@@ -44,7 +44,8 @@ std::int64_t Norm(__int128 v, const Type* t) {
 }
 
 int Width(const Type* t) {
-    return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Char ? t->size
+    return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Char || t->IsPlainEnum()
+               ? t->size
            : t->kind == Type::Kind::Bool                                                              ? 1
                                                                                                       : 8;
 }
@@ -55,7 +56,7 @@ std::int64_t DoubleBits(double d) {
     std::memcpy(&b, &d, 8);
     return b;
 }
-bool Unsigned(const Type* t) { return !(t->kind == Type::Kind::Int && t->isSigned); }
+bool Unsigned(const Type* t) { return !((t->kind == Type::Kind::Int || t->IsPlainEnum()) && t->isSigned); }
 
 // The smallest value of a signed integer type, as its register holds it.
 std::int64_t MinOf(const Type* t) { return Norm(-(static_cast<__int128>(1) << (t->size * 8 - 1)), t); }
@@ -712,6 +713,30 @@ private:
             StartBlock(end);
             return;
         }
+        case StmtKind::Match: {
+            // Each arm tests its pattern (and its `if`) and goes on to the next arm when it does not fit. The checker
+            // proved that some arm fits every value.
+            const Type* t = s.expr->ty;
+            Operand v = Value(*s.expr);
+            if (!t->IsAggregate()) v = R(Mov(v, 8, false));
+            std::string end = NewLabel();
+            for (const MatchArm& arm : s.arms) {
+                std::string next = NewLabel();
+                pos_ = SrcPos{F.file, arm.line, arm.col};
+                TestPattern(arm.pattern, v, t, next);
+                if (arm.guard) {
+                    std::string body = NewLabel();
+                    Branch(Value(*arm.guard), body, next);
+                    StartBlock(body);
+                }
+                Statement(*arm.body);
+                Jump(end);
+                StartBlock(next);
+            }
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
         case StmtKind::Return: {
             const Type* t = F.result;
             if (!s.expr) {
@@ -733,6 +758,70 @@ private:
             return;
         }
         }
+    }
+
+    // Go to `fail` unless the value `v` (a number, or the address of an aggregate) of type `t` fits pattern `p`;
+    // set the names it binds (an aggregate name is the address of the part it names: a borrow, nothing is copied).
+    void TestPattern(const Pattern& p, Operand v, const Type* t, const std::string& fail) {
+        auto expect = [&](Operand same) {
+            std::string ok = NewLabel();
+            Branch(same, ok, fail);
+            StartBlock(ok);
+        };
+        switch (p.kind) {
+        case Pattern::Kind::Wild: return;
+        case Pattern::Kind::Bind: {
+            std::size_t var = static_cast<std::size_t>(p.var);
+            if (t->IsAggregate()) {
+                varReg_[var] = Mov(v, 8, false);
+                varMem_[var] = 1;
+            } else {
+                AllocVar(var);
+                SetVar(var, v);
+            }
+            return;
+        }
+        case Pattern::Kind::Literal: {
+            if (t->kind == Type::Kind::Str) {
+                Inst in;
+                in.op = Op::Call;
+                in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("StrEq"))].symbol;
+                in.args.push_back(v);
+                in.args.push_back(Value(*p.literal));
+                in.dst = NewReg();
+                expect(R(Emit(in).dst));
+                return;
+            }
+            expect(R(Bin(Op::Ceq, v, I(Norm(p.literal->value, t)))));
+            return;
+        }
+        case Pattern::Kind::Variant: {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            const VariantInfo& vi = en.variants[static_cast<std::size_t>(p.variant)];
+            Operand tag = t->payload ? R(Load(v, en.tagType->size, Unsigned(en.tagType))) : v;
+            expect(R(Bin(Op::Ceq, tag, I(Norm(vi.value, en.tagType)))));
+            for (std::size_t i = 0; i < p.subs.size(); ++i) {
+                const FieldInfo& f = vi.fields[i];
+                if (p.subs[i].kind == Pattern::Kind::Wild) continue;
+                TestPattern(p.subs[i], LoadOrAddress(Plus(v, f.offset), f.type), f.type, fail);
+            }
+            return;
+        }
+        }
+    }
+
+    // An enum value with data: the tag, then the case's fields from the arguments (kids[1..] of a call).
+    Operand MakeEnum(const Expr& e, const Type* t, int variant, std::size_t firstArg) {
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+        const VariantInfo& vi = en.variants[static_cast<std::size_t>(variant)];
+        int tmp = Local(t->size);
+        ZeroFill(R(tmp), t->size);
+        Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+        for (std::size_t i = 0; i < vi.fields.size(); ++i) {
+            Operand a = Value(*e.kids[firstArg + i]);
+            StoreValue(Plus(R(tmp), vi.fields[i].offset), a, vi.fields[i].type);
+        }
+        return R(tmp);
     }
 
     // a op b for integers (cut to t's width), or a pointer moved by b elements. `line`, `col`: where the operator is,
@@ -888,6 +977,7 @@ private:
         case ExprKind::Binary: return Binary(e);
         case ExprKind::Call: return Call(e);
         case ExprKind::Field:
+            if (e.variant >= 0) return MakeEnum(e, e.ty, e.variant, 1);  // `Token.End`: a case with no data
             if (e.isLength) {  // a slice's length: its second word (an array's is a constant)
                 Operand sl = Value(*e.kids[0]);
                 return R(Load(Plus(sl, 8), 8, true));
@@ -1075,7 +1165,8 @@ private:
     }
 
     Operand Call(const Expr& e) {
-        if (e.builtin >= kSyscall0) {
+        if (e.builtin == kEnumMake) return MakeEnum(e, e.ty, e.variant, 1);
+        if (e.builtin >= kSyscall0 && e.builtin < kMake) {
             Inst in;
             in.op = Op::Call;
             in.func = "syscall";

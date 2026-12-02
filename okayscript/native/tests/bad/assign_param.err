@@ -1,1 +1,1 @@
-tests/bad/assign_param.okay:4:5: error OS2006: `n` is a parameter: it can be read, not changed (`ref` lends it to be changed)
+bad/assign_param.okay:4:5: error OS2006: `n` is a parameter: it can be read, not changed (`ref` lends it to be changed)

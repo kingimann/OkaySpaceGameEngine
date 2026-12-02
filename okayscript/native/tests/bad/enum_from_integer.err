@@ -1,0 +1,1 @@
+bad/enum_from_integer.okay:6:15: error OS2016: cannot convert i64 to Color with `as`: name one of its cases

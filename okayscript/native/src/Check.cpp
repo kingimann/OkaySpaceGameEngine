@@ -241,6 +241,8 @@ public:
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.enums.size(); ++i)
+            if (!P.enums[i].isGeneric) InFile(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.funcs.size(); ++i)
             if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
         signaturesDone = true;
@@ -476,6 +478,10 @@ private:
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         if (const StructInfo* si = FindStruct(n, ms, r.line, r.col)) return si->type;
+        if (EnumInfo* ei = FindEnum(n, ms, r.line, r.col)) {
+            LayoutEnum(ei->type->enumId);
+            return ei->type;
+        }
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
     }
 
@@ -516,6 +522,25 @@ private:
             P.structs.push_back(std::move(si));
             if (!sd.typeParams.empty()) continue;  // a template: its instances get the methods
             for (const FuncDecl& md : sd.methods) DeclareMethod(id, md, ms);
+        }
+        for (const EnumDecl& ed : file.enums) {
+            int prev = 0;
+            if (ms.structs.count(ed.name)) prev = P.structs[static_cast<std::size_t>(ms.structs[ed.name])].decl->line;
+            if (ms.enums.count(ed.name)) prev = P.enums[static_cast<std::size_t>(ms.enums[ed.name])].decl->line;
+            if (prev) Fail("OS2004", ed.line, ed.col, "`" + ed.name + "` is already defined (line " + std::to_string(prev) + ")");
+            EnumInfo ei;
+            ei.name = ed.name;
+            ei.module = ms.name;
+            ei.decl = &ed;
+            ei.isGeneric = !ed.typeParams.empty();
+            auto t = std::make_unique<Type>();
+            t->kind = Type::Kind::Enum;
+            t->name = ed.name;
+            t->enumId = static_cast<int>(P.enums.size());
+            ei.type = t.get();
+            P.typeStore.push_back(std::move(t));
+            ms.enums[ed.name] = static_cast<int>(P.enums.size());
+            P.enums.push_back(std::move(ei));
         }
         for (const FuncDecl& fd : file.funcs) {
             auto dup = ms.funcs.find(fd.name);
@@ -824,22 +849,59 @@ private:
         e.global = g->second;
         return P.globals[static_cast<std::size_t>(g->second)].type;
     }
-    // The struct a (maybe qualified) type name stands for, or null.
-    const StructInfo* FindStruct(const std::string& name, const ModScope& ms, int line, int col) {
+    // What a (maybe qualified) name of a struct (which 0), an enum (1) or a function (2) stands for: its index, or
+    // -1. An unqualified name not in the module is looked up in the prelude last: std.core and the std modules it
+    // imports (their public names are usable everywhere, as `print` is).
+    enum { kFindStruct = 0, kFindEnum = 1, kFindFunc = 2 };
+    static const std::map<std::string, int>& Names(const ModScope& m, int which) {
+        return which == kFindStruct ? m.structs : which == kFindEnum ? m.enums : m.funcs;
+    }
+    bool IsPublicItem(int which, int idx) const {
+        if (which == kFindStruct) return P.structs[static_cast<std::size_t>(idx)].decl->isPublic;
+        if (which == kFindEnum) return P.enums[static_cast<std::size_t>(idx)].decl->isPublic;
+        return P.funcs[static_cast<std::size_t>(idx)].decl->isPublic;
+    }
+    std::vector<const ModScope*> PreludeScopes() {
+        std::vector<const ModScope*> out;
+        if (mods.size() < 2) return out;
+        out.push_back(&mods[1]);
+        for (const auto& im : mods[1].imports)
+            if (im.second != kArchModule) out.push_back(&ScopeOf(im.second));
+        return out;
+    }
+    int FindNamed(const std::string& name, const ModScope& ms, int which, int line, int col) {
         std::size_t dot = name.rfind('.');
         const ModScope* owner = &ms;
         std::string plain = name;
         if (dot != std::string::npos) {
             auto imp = ms.imports.find(name.substr(0, dot));
-            if (imp == ms.imports.end() || imp->second == kArchModule) return nullptr;
+            if (imp == ms.imports.end() || imp->second == kArchModule) return -1;
             owner = &ScopeOf(imp->second);
             plain = name.substr(dot + 1);
         }
-        auto s = owner->structs.find(plain);
-        if (s == owner->structs.end()) return nullptr;
-        const StructInfo& si = P.structs[static_cast<std::size_t>(s->second)];
-        if (owner != &ms) NeedPublic(si.decl->isPublic, plain, *owner, line, col);
-        return &si;
+        const auto& names = Names(*owner, which);
+        auto s = names.find(plain);
+        if (s != names.end()) {
+            if (owner != &ms) NeedPublic(IsPublicItem(which, s->second), plain, *owner, line, col);
+            return s->second;
+        }
+        if (dot != std::string::npos) return -1;
+        for (const ModScope* pre : PreludeScopes()) {
+            if (pre == &ms) continue;
+            const auto& pn = Names(*pre, which);
+            auto f = pn.find(plain);
+            if (f != pn.end() && IsPublicItem(which, f->second)) return f->second;
+        }
+        return -1;
+    }
+    // The struct a (maybe qualified) type name stands for, or null.
+    const StructInfo* FindStruct(const std::string& name, const ModScope& ms, int line, int col) {
+        int i = FindNamed(name, ms, kFindStruct, line, col);
+        return i < 0 ? nullptr : &P.structs[static_cast<std::size_t>(i)];
+    }
+    EnumInfo* FindEnum(const std::string& name, const ModScope& ms, int line, int col) {
+        int i = FindNamed(name, ms, kFindEnum, line, col);
+        return i < 0 ? nullptr : &P.enums[static_cast<std::size_t>(i)];
     }
 
     ModScope& ScopeOf(const std::string& module) {
@@ -876,6 +938,107 @@ private:
         si.type->size = offset;
         si.type->align = align;
         si.state = 2;
+    }
+
+    // An enum: a plain one is a number of its tag type (i32 unless `enum E : u8`), its cases 0, 1, 2... or the values
+    // written; one with data is the tag, then (at the largest alignment of any case's data) the case's fields, sized
+    // for the largest case.
+    void LayoutEnum(int id) {
+        EnumInfo& en = P.enums[static_cast<std::size_t>(id)];
+        if (en.state == 2) return;
+        if (en.state == 1) Fail("OS2018", en.decl->line, en.decl->col, "enum " + en.name + " contains itself");
+        en.state = 1;
+        const ModScope& ms = ScopeOf(en.module);
+        const auto* savedBind = bind;
+        bind = en.tbind.empty() ? nullptr : &en.tbind;
+        en.tagType = i32;
+        if (en.decl->base) {
+            en.tagType = Resolve(*en.decl->base, ms);
+            if (!en.tagType->IsInt())
+                Fail("OS2002", en.decl->base->line, en.decl->base->col, "an enum's number is an integer type, not " + en.tagType->name);
+        }
+        bool payload = false;
+        for (const VariantDecl& v : en.decl->variants) payload = payload || !v.fields.empty();
+        int dataAlign = 1;
+        std::vector<std::vector<const Type*>> types;
+        std::set<std::string> names;
+        i128 next = 0;
+        std::map<std::string, int> seenValue;
+        en.variants.clear();
+        for (const VariantDecl& v : en.decl->variants) {
+            if (!names.insert(v.name).second)
+                Fail("OS2004", v.line, v.col, "case `" + v.name + "` is already defined in " + en.name);
+            VariantInfo vi;
+            vi.name = v.name;
+            vi.decl = &v;
+            if (v.value) {
+                if (payload) FailAt("OS2052", *v.value, "only a plain enum (no case carries data) gives its cases numbers");
+                next = SizeConst(*v.value, ms);
+            }
+            if (!Fits(next, en.tagType))
+                Fail("OS2003", v.line, v.col, Dec(next) + " does not fit in " + en.tagType->name);
+            auto dupv = seenValue.find(Dec(next));
+            if (dupv != seenValue.end())
+                Fail("OS2004", v.line, v.col, "the number " + Dec(next) + " is already used by case `" +
+                                                  en.decl->variants[static_cast<std::size_t>(dupv->second)].name + "`");
+            seenValue[Dec(next)] = static_cast<int>(en.variants.size());
+            vi.value = next++;
+            std::vector<const Type*> ft;
+            std::set<std::string> fnames;
+            for (const FieldDecl& fd : v.fields) {
+                if (!fnames.insert(fd.name).second)
+                    Fail("OS2004", fd.line, fd.col, "`" + fd.name + "` is already used in case " + v.name);
+                const Type* t = Resolve(*fd.type, ms);
+                if (ContainsSlice(t)) Fail("OS2011", fd.line, fd.col, "a slice in an enum case is not in the language yet (stage 5: borrows)");
+                if (t->kind == Type::Kind::Struct) Layout(t->structId);
+                if (t->align > dataAlign) dataAlign = t->align;
+                ft.push_back(t);
+            }
+            types.push_back(ft);
+            en.variants.push_back(vi);
+        }
+        int tagSize = en.tagType->size;
+        int start = tagSize % dataAlign ? tagSize + dataAlign - tagSize % dataAlign : tagSize;
+        int biggest = 0;
+        for (std::size_t i = 0; i < en.variants.size(); ++i) {
+            int off = start;
+            for (std::size_t k = 0; k < types[i].size(); ++k) {
+                const Type* t = types[i][k];
+                if (off % t->align) off += t->align - off % t->align;
+                en.variants[i].fields.push_back(FieldInfo{en.decl->variants[i].fields[k].name, t, off});
+                off += t->size;
+            }
+            if (off - start > biggest) biggest = off - start;
+        }
+        Type* t = en.type;
+        t->payload = payload;
+        t->isSigned = en.tagType->isSigned;
+        int align = payload ? (dataAlign > en.tagType->align ? dataAlign : en.tagType->align) : en.tagType->align;
+        int size = payload ? start + biggest : tagSize;
+        if (size % align) size += align - size % align;
+        t->size = size;
+        t->align = align;
+        en.state = 2;
+        bind = savedBind;
+    }
+    // `E.Case` where `base` names the enum E (maybe `lib.E`): the enum, or null when base is not an enum's name.
+    EnumInfo* EnumOfName(const Expr& base) {
+        if (base.kind == ExprKind::Name && Lookup(base.text) == -1 && !mod->imports.count(base.text) &&
+            !mod->consts.count(base.text) && !mod->globals.count(base.text) && !ThisField(base.text))
+            return FindEnum(base.text, *mod, base.line, base.col);
+        if (base.kind == ExprKind::Field && base.kids.size() == 1 && IsModuleAlias(*base.kids[0]))
+            return FindEnum(base.kids[0]->text + "." + base.text, *mod, base.line, base.col);
+        return nullptr;
+    }
+    int VariantIndex(const EnumInfo& en, const std::string& name) const {
+        for (std::size_t i = 0; i < en.variants.size(); ++i)
+            if (en.variants[i].name == name) return static_cast<int>(i);
+        return -1;
+    }
+    std::string CaseList(const EnumInfo& en) const {
+        std::string out;
+        for (std::size_t i = 0; i < en.variants.size(); ++i) out += (i ? ", " : "") + en.variants[i].name;
+        return out;
     }
 
     void Signature(FuncInfo& f) {
@@ -1194,8 +1357,8 @@ private:
         }
         case StmtKind::Switch: {
             const Type* st = Check(*s.expr, nullptr);
-            if (!st->IsInt() && !st->IsChar())
-                FailAt("OS2012", *s.expr, "`switch` needs an integer or a char, found " + st->name);
+            if (!st->IsInt() && !st->IsChar() && !st->IsPlainEnum())
+                FailAt("OS2012", *s.expr, "`switch` needs an integer, a char or a plain enum, found " + st->name);
             Flow before = flow;
             std::vector<Flow> ends;
             std::map<std::string, int> seen;
@@ -1232,6 +1395,10 @@ private:
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             return;
         }
+        case StmtKind::Match: {
+            MatchStmt(s);
+            return;
+        }
         case StmtKind::Return: {
             if (fn->result == voidT) {
                 if (s.expr)
@@ -1246,7 +1413,217 @@ private:
         }
     }
 
-    void Condition(Expr& e) { Require(e, Check(e, boolT), boolT); }
+    void Condition(Expr& e) {
+        Require(e, Check(e, boolT), boolT);
+        Consume(e, false);
+    }
+
+    // ---- match (design note 1.4, 2.1: "`match` must cover every case")
+    // An arm covers a case fully when its pattern takes every value of it (names and `_` for all its data) and it has
+    // no `if`. Coverage is per case of an enum; for other types (integers, char, bool, str) only `_` or a name covers
+    // everything (bool: `true` and `false` together).
+    static std::string PatternCase(const std::string& name) {
+        std::size_t dot = name.rfind('.');
+        return dot == std::string::npos ? name : name.substr(dot + 1);
+    }
+    bool Irrefutable(const Pattern& p) const {
+        return p.kind == Pattern::Kind::Wild || p.kind == Pattern::Kind::Bind;
+    }
+    void MatchStmt(Stmt& s) {
+        const Type* st = Check(*s.expr, nullptr);
+        Consume(*s.expr, false);
+        bool isEnum = st->kind == Type::Kind::Enum;
+        if (!isEnum && !st->IsInt() && !st->IsChar() && st != boolT && st != strT)
+            FailAt("OS2012", *s.expr, "`match` needs an enum, an integer, a char, a bool or a str, found " + st->name);
+        const EnumInfo* en = isEnum ? &P.enums[static_cast<std::size_t>(st->enumId)] : nullptr;
+        std::vector<char> covered(en ? en->variants.size() : 0, 0);
+        bool all = false;
+        bool seenTrue = false, seenFalse = false;
+        std::set<std::string> literals;
+        Flow before = flow;
+        std::vector<Flow> ends;
+        for (MatchArm& arm : s.arms) {
+            Pattern& p = arm.pattern;
+            if (isEnum && p.kind == Pattern::Kind::Bind && VariantIndex(*en, p.name) >= 0) p.kind = Pattern::Kind::Variant;
+            if (all) Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every value");
+            flow = before;
+            scopes.emplace_back();
+            BindPattern(p, st, true);
+            if (p.kind == Pattern::Kind::Variant && covered[static_cast<std::size_t>(p.variant)])
+                Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every " + en->name +
+                                                  "." + en->variants[static_cast<std::size_t>(p.variant)].name);
+            if (p.kind == Pattern::Kind::Literal) {
+                std::string key = st == strT ? "s" + p.literal->text : Dec(p.literal->value);
+                if (!literals.insert(key).second)
+                    Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above has the same value");
+            }
+            if (arm.guard) Condition(*arm.guard);
+            Scoped(*arm.body);
+            ends.push_back(flow);
+            scopes.pop_back();
+            if (arm.guard) continue;
+            if (Irrefutable(p)) all = true;
+            if (p.kind == Pattern::Kind::Variant) {
+                bool full = true;
+                for (const Pattern& sub : p.subs) full = full && Irrefutable(sub);
+                if (full) covered[static_cast<std::size_t>(p.variant)] = 1;
+            }
+            if (st == boolT && p.kind == Pattern::Kind::Literal) (p.literal->value ? seenTrue : seenFalse) = true;
+        }
+        if (st == boolT && seenTrue && seenFalse) all = true;
+        if (!all) {
+            std::string missing;
+            if (en) {
+                // a case is covered when the arms for it (without `if`) take every combination of its values
+                int n = 0;
+                for (std::size_t i = 0; i < covered.size(); ++i) {
+                    if (covered[i]) continue;
+                    std::vector<std::vector<const Pattern*>> rows;
+                    for (const MatchArm& arm : s.arms) {
+                        if (arm.guard || arm.pattern.kind != Pattern::Kind::Variant ||
+                            arm.pattern.variant != static_cast<int>(i))
+                            continue;
+                        std::vector<const Pattern*> row;
+                        for (const Pattern& sub : arm.pattern.subs) row.push_back(&sub);
+                        rows.push_back(row);
+                    }
+                    std::vector<const Type*> types;
+                    for (const FieldInfo& f : en->variants[i].fields) types.push_back(f.type);
+                    if (!rows.empty() && Covers(rows, types, 0)) continue;
+                    missing += (n++ ? ", " : "") + en->name + "." + en->variants[i].name;
+                }
+                if (missing.empty()) all = true;
+            } else {
+                missing = st == boolT ? (seenTrue ? "false" : "true") : "every other value (add `_ =>`)";
+            }
+            if (!all) Fail("OS2050", s.line, s.col, "this `match` does not cover " + missing);
+        }
+        flow = before;
+        flow.dead = true;  // every value has an arm: only the arms leave the match
+        for (const Flow& f : ends) flow = Merge(flow, f);
+    }
+    // Do the rows of patterns (one per arm, one pattern per column) take every combination of values of `types`,
+    // from column `col` on? Bools and enums are split into their values or cases; other types (numbers, chars,
+    // strs) are only covered by a name or `_`.
+    bool Covers(const std::vector<std::vector<const Pattern*>>& rows, const std::vector<const Type*>& types, std::size_t col) {
+        if (rows.empty()) return false;
+        if (col == types.size()) return true;
+        const Type* t = types[col];
+        std::vector<std::vector<const Pattern*>> rest;
+        auto keep = [&](bool (*fits)(const Pattern&, const void*), const void* what) {
+            std::vector<std::vector<const Pattern*>> out;
+            for (const auto& r : rows)
+                if (Irrefutable(*r[col]) || fits(*r[col], what)) out.push_back(r);
+            return out;
+        };
+        if (t == boolT) {
+            for (int b = 0; b < 2; ++b) {
+                auto sub = keep([](const Pattern& p, const void* w) {
+                    return p.kind == Pattern::Kind::Literal && p.literal->value == *static_cast<const int*>(w);
+                }, &b);
+                if (!Covers(sub, types, col + 1)) return false;
+            }
+            return true;
+        }
+        if (t->kind == Type::Kind::Enum) {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            for (std::size_t v = 0; v < en.variants.size(); ++v) {
+                // rows for case v: its sub-patterns go in as new columns in front of the rest
+                std::vector<std::vector<const Pattern*>> sub;
+                std::vector<const Type*> subTypes;
+                for (const FieldInfo& f : en.variants[v].fields) subTypes.push_back(f.type);
+                for (std::size_t k = col + 1; k < types.size(); ++k) subTypes.push_back(types[k]);
+                static const Pattern wild;
+                for (const auto& r : rows) {
+                    const Pattern& p = *r[col];
+                    std::vector<const Pattern*> nr;
+                    if (Irrefutable(p)) {
+                        for (std::size_t k = 0; k < en.variants[v].fields.size(); ++k) nr.push_back(&wild);
+                    } else if (p.kind == Pattern::Kind::Variant && p.variant == static_cast<int>(v)) {
+                        for (const Pattern& q : p.subs) nr.push_back(&q);
+                    } else {
+                        continue;
+                    }
+                    for (std::size_t k = col + 1; k < r.size(); ++k) nr.push_back(r[k]);
+                    sub.push_back(nr);
+                }
+                if (!Covers(sub, subTypes, 0)) return false;
+            }
+            return true;
+        }
+        for (const auto& r : rows)
+            if (Irrefutable(*r[col])) rest.push_back(r);
+        return Covers(rest, types, col + 1);
+    }
+
+    // Check pattern `p` against a value of type `t` and declare the names it binds (read-only; they borrow the value).
+    void BindPattern(Pattern& p, const Type* t, bool top) {
+        switch (p.kind) {
+        case Pattern::Kind::Wild: return;
+        case Pattern::Kind::Bind: {
+            if (t->kind == Type::Kind::Enum && VariantIndex(P.enums[static_cast<std::size_t>(t->enumId)], p.name) >= 0) {
+                p.kind = Pattern::Kind::Variant;
+                BindPattern(p, t, top);
+                return;
+            }
+            CheckNewName(p.name, p.line, p.col);
+            p.var = NewVar(p.name, t, p.line, true);
+            VarInfo& v = fn->vars[static_cast<std::size_t>(p.var)];
+            v.borrowed = true;
+            v.isRef = t->IsAggregate();
+            MarkSet(p.var);
+            return;
+        }
+        case Pattern::Kind::Literal: {
+            Expr& lit = *p.literal;
+            const Type* lt = Check(lit, t);
+            if (lt != t && !(t->IsInt() && lt->IsInt())) FailAt("OS2052", lit, "this pattern is a " + lt->name + ", the value is a " + t->name);
+            Require(lit, lt, t);
+            if (!lit.isConst && lit.kind != ExprKind::Str) FailAt("OS2052", lit, "a pattern's value is known while compiling");
+            if (t->kind == Type::Kind::Enum || (t->IsAggregate() && t != strT))
+                FailAt("OS2052", lit, "a " + t->name + " is matched with its cases, not a literal");
+            return;
+        }
+        case Pattern::Kind::Variant: {
+            if (t->kind != Type::Kind::Enum)
+                Fail("OS2052", p.line, p.col, "`" + p.name + "` is a case of an enum, but the value is a " + t->name);
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            std::size_t dot = p.name.rfind('.');
+            if (dot != std::string::npos) {
+                std::string owner = p.name.substr(0, dot);
+                std::size_t d2 = owner.rfind('.');
+                std::string plainOwner = d2 == std::string::npos ? owner : owner.substr(d2 + 1);
+                std::size_t lt = en.name.find('<');
+                if (plainOwner != en.name.substr(0, lt))
+                    Fail("OS2052", p.line, p.col, "`" + p.name + "` is not a case of " + en.name);
+            }
+            int vi = VariantIndex(en, PatternCase(p.name));
+            if (vi < 0)
+                Fail("OS2052", p.line, p.col, en.name + " has no case `" + PatternCase(p.name) + "` (its cases: " + CaseList(en) + ")");
+            const VariantInfo& v = en.variants[static_cast<std::size_t>(vi)];
+            p.variant = vi;
+            if (p.hasParens || !p.subs.empty()) {
+                if (v.fields.empty())
+                    Fail("OS2052", p.line, p.col, "`" + en.name + "." + v.name + "` carries no values: leave the ( ) out");
+                if (p.subs.size() != v.fields.size())
+                    Fail("OS2052", p.line, p.col, "`" + en.name + "." + v.name + "` carries " + Plural(v.fields.size(), "value") +
+                                                      ", the pattern has " + std::to_string(p.subs.size()));
+                for (std::size_t i = 0; i < p.subs.size(); ++i) BindPattern(p.subs[i], v.fields[i].type, false);
+            } else if (!v.fields.empty()) {
+                // `Number` alone for a case with data: takes any of its values (as `Number(_)` would)
+                p.subs.clear();
+                for (std::size_t i = 0; i < v.fields.size(); ++i) {
+                    Pattern w;
+                    w.line = p.line;
+                    w.col = p.col;
+                    p.subs.push_back(std::move(w));
+                }
+            }
+            return;
+        }
+        }
+        (void)top;
+    }
 
     void NeedUnsafe(int line, int col, const std::string& what) {
         if (unsafeDepth == 0) Fail("OS2009", line, col, what + " needs an `unsafe` block");
@@ -1752,6 +2129,7 @@ private:
         case ExprKind::Call: return Call(e);
         case ExprKind::Field: {
             Expr& base = *e.kids[0];
+            if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, want, 0);
             if (IsModuleAlias(base)) {
                 ResolveQualified(e);
                 return CheckInner(e, want);
@@ -1938,6 +2316,10 @@ private:
                 Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
             } else if (a == strT && (op == "==" || op == "!=")) {
                 e.builtin = kStrEq;
+            } else if (a->kind == Type::Kind::Enum) {
+                if (a->payload)
+                    Fail("OS2012", e.line, e.col, "`" + op + "` cannot compare " + a->name + " values (they carry data): use `match`");
+                if (op != "==" && op != "!=") Fail("OS2012", e.line, e.col, "`" + op + "` does not order " + a->name + " values");
             } else if (a->kind == Type::Kind::Bool) {
                 if (op != "==" && op != "!=") Fail("OS2012", e.line, e.col, "`" + op + "` does not order bool values");
             } else if (a->kind != Type::Kind::Ptr) {
@@ -2023,6 +2405,7 @@ private:
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
         Expr& base = *callee.kids[0];
         const std::string& member = callee.text;
+        if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, nullptr, 1);
         if (IsModuleAlias(base)) {  // a function of another module: it must be public
             const std::string path = mod->imports.at(base.text);
             ModScope& t = ScopeOf(path);
@@ -2113,6 +2496,44 @@ private:
     void Consume(Expr& e, bool move) {
         (void)e;
         (void)move;
+    }
+
+    // `E.Case` (with `call` 0: e is the Field) or `E.Case(args)` (with `call` 1: e is the Call): a plain enum's
+    // case is a constant; a case with data is made from the arguments, which move into it.
+    const Type* EnumCase(Expr& e, EnumInfo& en, const Type* want, int call) {
+        (void)want;
+        Expr& field = call ? *e.kids[0] : e;
+        LayoutEnum(en.type->enumId);
+        int vi = VariantIndex(en, field.text);
+        if (vi < 0)
+            Fail("OS2010", field.line, field.col, en.name + " has no case `" + field.text + "` (its cases: " + CaseList(en) + ")");
+        const VariantInfo& v = en.variants[static_cast<std::size_t>(vi)];
+        std::size_t nargs = call ? e.kids.size() - 1 : 0;
+        if (!call && !v.fields.empty())
+            Fail("OS2005", field.line, field.col,
+                 "`" + en.name + "." + v.name + "` carries " + Plural(v.fields.size(), "value") + ": write " + en.name + "." +
+                     v.name + "(..)");
+        if (call && v.fields.empty())
+            Fail("OS2005", field.line, field.col, "`" + en.name + "." + v.name + "` carries no values: leave the ( ) out");
+        if (call && nargs != v.fields.size())
+            Fail("OS2005", field.line, field.col,
+                 "`" + en.name + "." + v.name + "` carries " + Plural(v.fields.size(), "value") + ", got " + std::to_string(nargs));
+        for (std::size_t i = 0; i < nargs; ++i) {
+            Expr& a = *e.kids[i + 1];
+            if (a.refArg || a.ownArg) FailAt("OS2048", a, "an enum case takes its values as they are: leave `ref`/`own` out");
+            Require(a, Check(a, v.fields[i].type), v.fields[i].type);
+            Consume(a, true);
+        }
+        e.variant = vi;
+        field.variant = vi;
+        if (!en.type->payload) {
+            e.isConst = true;
+            e.value = v.value;
+        } else {
+            e.builtin = kEnumMake;
+        }
+        e.ty = en.type;
+        return en.type;
     }
 
     static bool IsTemporary(const Expr& e) {
@@ -2245,6 +2666,9 @@ private:
             from = Check(k, nullptr);
         }
         if (from == to) return to;
+        if (from->IsPlainEnum() && to->IsInt()) return to;  // a case's number
+        if (to->kind == Type::Kind::Enum)
+            Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`: name one of its cases");
         bool fromInt = from->IsInt() || from == boolT;
         if (to->IsInt() && fromInt) return to;
         if (to->IsInt() && from->IsFloat()) return to;

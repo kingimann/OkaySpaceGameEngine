@@ -83,6 +83,8 @@ struct Args {
     frame_time: Option<f64>,
     /// After the first frame, go to this page (with its motion): a transition for screenshots.
     go: Option<(Section, Option<Page>)>,
+    /// `--page player`: whose profile (a username).
+    player: Option<String>,
     /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
     shots: Vec<i32>,
     /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
@@ -106,7 +108,7 @@ pub fn usage() -> &'static str {
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
-     \x20      signin, newscene, add (a sheet over its page).\n\
+     \x20      server, player (--player NAME), signin, newscene, add (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --frame-time MS  --go PAGE  --shots N,N,...\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
@@ -120,6 +122,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         menu: false,
         frame_time: None,
         go: None,
+        player: None,
         shots: Vec::new(),
         write_icon: None,
         write_launch: None,
@@ -159,6 +162,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
                 a.page = page_named(&p).ok_or(format!("no page called {}", p))?;
             }
+            "--player" => a.player = Some(it.next().ok_or("--player needs a username")?),
             "--go" => {
                 let p = it.next().ok_or("--go needs a page")?;
                 a.go = Some(page_named(&p).ok_or(format!("no page called {}", p))?);
@@ -650,6 +654,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     let mut app = App::new(launcher, account);
     app.frame_time = args.frame_time;
     app.remember_place = args.frames == 0;
+    if let Some(name) = args.player.clone() {
+        app.forums.player_ask = (String::new(), name);
+    }
     app.place = saved.clone();
     app.go(args.page.0);
     if let Some(p) = args.page.1 {

@@ -173,13 +173,14 @@ fn answer(s: &mut Server, r: &HttpRequest) -> Option<(i32, String)> {
         return Some((200, "0".into()));
     }
     if u.contains("/rest/v1/forum_sections") {
-        return Some((
-            200,
-            format!(
-                r#"[{{"id":3,"slug":"maps","name":"Maps and levels","description":"Share what you built and get feedback.","rules":"","color":3,"owner":"{}"}},{{"id":4,"slug":"help","name":"Help","description":"Stuck? Ask here.","rules":"","color":9,"owner":"{}"}}]"#,
-                SAM, SAM
-            ),
-        ));
+        let section = |id: i64, slug: &str, name: &str, about: &str, color: i32| {
+            format!(r#"{{"id":{},"slug":"{}","name":"{}","description":"{}","color":{},"owner":"{}"}}"#, id, slug, name, about, color, SAM)
+        };
+        let both = [
+            section(3, "maps", "Maps and levels", "Share what you built and get feedback.", 3),
+            section(4, "help", "Help", "Stuck? Ask here.", 9),
+        ];
+        return Some((200, format!("[{}]", both.join(","))));
     }
     if u.contains("/rest/v1/rpc/forum_section_counts") {
         return Some((200, r#"[{"section_id":3,"members":41,"threads":3},{"section_id":4,"members":17,"threads":1}]"#.into()));

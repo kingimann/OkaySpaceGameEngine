@@ -705,9 +705,9 @@ int okay_view_drop(okay_engine* e) {
     return Guard([&] {
         EditorSource* s = EditorOf(e);
         if (!s) return NoEditor(e);
+        if (s->ed.isPlaying()) return Fail(OKAY_ERR_REFUSED, "the game is playing");
         okay::GameObject* go = s->ed.selected();
         if (!go || !go->transform) return Fail(OKAY_ERR_NOT_FOUND, "nothing is selected");
-        if (s->ed.isPlaying()) return Fail(OKAY_ERR_REFUSED, "the game is playing");
         if (okay::SceneLooks2D(s->ed.scene())) return Fail(OKAY_ERR_REFUSED, "a 2D scene has no ground to drop onto");
         const okay::Vec3 p = go->transform->Position();
         okay::Vec3 lo = p, hi = p;   // an object that shows nothing drops its own point

@@ -1,5 +1,5 @@
-#include "elf.hpp"
-#include "link.hpp"
+#include "compile.hpp"
+#include "link/link.hpp"
 #include "diag.hpp"
 
 #include <fstream>
@@ -38,7 +38,7 @@ int main() {
         objs.push_back(std::move(obj));
     }
     std::string error;
-    auto exe = okaycc::linkObjects(objs, error);
+    auto exe = okaycodegen::linkObjects(objs, error);
     if (exe.empty()) {
         std::fprintf(stderr, "FAIL link %s\n", error.c_str());
         return 1;

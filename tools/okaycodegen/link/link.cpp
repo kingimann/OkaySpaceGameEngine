@@ -1,4 +1,4 @@
-#include "link.hpp"
+#include "link/link.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace okaycc {
+namespace okaycodegen {
 
 // Encoded from the Intel SDM vol. 2 (MOV 8B/89, LEA 8D, REX, ModRM and SIB bytes).
 const unsigned char kStartArgs[14] = {
@@ -392,4 +392,4 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
     return out;
 }
 
-}  // namespace okaycc
+}  // namespace okaycodegen

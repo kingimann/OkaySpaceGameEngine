@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace okaycc {
+namespace okaycodegen {
 
 // A relocatable x86-64 COFF object, written from the Microsoft PE/COFF spec.
 // This is not wired to the code generator yet. It shares no code with okayms.
@@ -36,4 +36,4 @@ struct CoffObject {
 
 std::vector<unsigned char> writeCoff(const CoffObject& obj);
 
-}  // namespace okaycc
+}  // namespace okaycodegen

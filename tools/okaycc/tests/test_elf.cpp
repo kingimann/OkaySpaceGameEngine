@@ -1,7 +1,8 @@
-#include "elf.hpp"
-#include "link.hpp"
+#include "compile.hpp"
+#include "link/link.hpp"
 #include "diag.hpp"
 #include "harness.hpp"
+#include "run.hpp"
 
 #include <cstdlib>
 #include <dirent.h>
@@ -15,61 +16,8 @@
 
 static int gOk = 0;
 
-static std::vector<std::vector<unsigned char>> loadLibc() {
-    const char* files[] = {"lib/write.c", "lib/exit.c", "lib/mem.c", "lib/str.c", "lib/printf.c", "lib/extra.c",
-                           "lib/alloc.c"};
-    std::vector<std::string> inc = {"include"};
-    std::vector<std::vector<unsigned char>> objs;
-    for (const char* path : files) {
-        std::ifstream in(path);
-        std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        okaycc::Diagnostics d;
-        auto obj = okaycc::compileToObject(src, d, path, inc);
-        if (!d.ok() || obj.empty()) return {};
-        objs.push_back(std::move(obj));
-    }
-    return objs;
-}
-
-static int runExit(const std::string& src) {
-    okaycc::Diagnostics d;
-    std::vector<unsigned char> bin = okaycc::compileToElf(src, d);
-    if (!d.ok() || bin.empty()) {
-        okaycc::Diagnostics d2;
-        auto obj = okaycc::compileToObject(src, d2, "t.c");
-        auto libc = loadLibc();
-        std::string error;
-        if (d2.ok() && !obj.empty() && !libc.empty()) {
-            libc.insert(libc.begin(), std::move(obj));
-            bin = okaycc::linkObjects(libc, error);
-            if (!bin.empty()) d.clear();
-        }
-    }
-    if (!d.ok() || bin.empty()) {
-        std::fprintf(stderr, "no elf\n%s", d.format().c_str());
-        return -1;
-    }
-    char tmpl[] = "/tmp/okayccXXXXXX";
-    char* dir = mkdtemp(tmpl);
-    if (!dir) return -1;
-    std::string folder(dir);
-    std::string path = folder + "/p";
-    {
-        std::ofstream out(path, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
-    }
-    if (chmod(path.c_str(), 0755) != 0) {
-        std::system(("rm -rf " + folder).c_str());
-        return -1;
-    }
-    int run = std::system(path.c_str());
-    std::system(("rm -rf " + folder).c_str());
-    if (!WIFEXITED(run)) return -1;
-    return WEXITSTATUS(run);
-}
-
 static void expectExit(const char* name, const std::string& src, int want) {
-    int got = runExit(src);
+    int got = okaycc_test::runExit(src);
     if (got != want) {
         std::fprintf(stderr, "FAIL %s exit %d want %d\n", name, got, want);
         ++okaycc_test::gFail;

@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace okaycc {
+namespace okaycodegen {
 
 // Link relocatable ELF64 objects into one static executable. Undefined names
 // must be defined in some object. If main exists and _start does not, a small
@@ -16,4 +16,4 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
 extern const unsigned char kStartArgs[14];
 extern const unsigned char kMainArgs[8];
 
-}  // namespace okaycc
+}  // namespace okaycodegen

@@ -302,20 +302,19 @@ fn phone_pictures() {
     let _t = turn();
     let dir = PathBuf::from(dir);
     let _ = fs::create_dir_all(&dir);
-    let shots: &[(&str, &str, &[&str])] = &[
-        ("market_home", "marketplace", &[]),
-        ("market_item", "item", &[]),
-        ("community", "community", &[]),
-        ("person", "person", &["--person", "sam"]),
-        ("menu", "home", &["--menu"]),
-        ("games", "games", &[]),
+    // (picture, the app's arguments)
+    let shots: &[(&str, &[&str])] = &[
+        ("market_home", &["--page", "marketplace"]),
+        ("market_item", &["--page", "item"]),
+        ("community", &["--page", "community"]),
+        ("person", &["--page", "person", "--person", "sam"]),
+        ("menu", &["--page", "home", "--menu"]),
+        ("games", &["--page", "games"]),
     ];
-    for (name, page, extra) in shots {
+    for (name, args) in shots {
         let fx = fixture(&format!("shot_{}", name));
         let mut a = fx.signed_in();
         a.set_market_platform("ios").unwrap(); // the rules of an iPhone
-        let shot = dir.join(format!("{}.png", name));
-        let extra: Vec<&str> = ["--page", page].iter().chain(extra.iter()).copied().collect();
-        common::phone_shot(a, &fx.data, &fx.config, &shot, 14, &extra);
+        common::phone_shot(a, &fx.data, &fx.config, &dir.join(format!("{}.png", name)), 14, args);
     }
 }

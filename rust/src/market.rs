@@ -213,5 +213,4 @@ impl Account {
     pub fn delete_review(&mut self, id: i64) -> Result<()> {
         check(unsafe { ffi::okay_account_market_review_delete(self.ptr, id) })
     }
-
 }

@@ -5,14 +5,12 @@
 //! [`App::creations_of`]); the friends playing now. Every list and action is the launcher's own code through the engine
 //! ([`crate::Account::showcase`] and the rest: engine/src/CApi/Marketplace.cpp).
 
-use super::chrome::Sheet;
-use super::forms::{Act, ReportTarget};
 use super::kit::{Row, Variant};
 use super::marketplace::{downloads_line, short_count};
 use super::nav::Page;
 use super::style::{self, radius, space, text};
 use super::App;
-use crate::{Frame, Friend, Icon, MarketItem, ReportKind, Rgba, SHOWCASE_VIEWS};
+use crate::{Frame, Friend, Icon, MarketItem, Rgba, SHOWCASE_VIEWS};
 
 /// What a showcase view says when it has nothing.
 pub fn showcase_empty(view: i32) -> (&'static str, &'static str) {

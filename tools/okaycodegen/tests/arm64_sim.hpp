@@ -22,6 +22,7 @@ struct Result {
     bool ok = false;      // the program called exit
     int exitCode = 0;
     std::string out;      // what it wrote to file descriptors 1 and 2
+    std::string out1;     // what it wrote to file descriptor 1 only
     std::string error;    // why it stopped when !ok
     std::uint64_t steps = 0;
 };
@@ -49,6 +50,10 @@ private:
     std::vector<Region> regions_;
     Result res_;
     bool done_ = false;
+    static constexpr std::uint64_t kHeapBase = 0x20000000ULL;  // brk area, grown by brk
+    static constexpr std::uint64_t kHeapMax = 256ULL << 20;
+    std::size_t heap_ = 0;                                      // the brk area's index in regions_
+    std::uint64_t mmapNext_ = 0x40000000ULL;                    // where the next anonymous mmap goes
 
     [[noreturn]] void fail(const std::string& why) { throw Fault{why}; }
 
@@ -178,10 +183,39 @@ inline void Machine::syscall() {
         if (fd == 1 || fd == 2) {
             const unsigned char* p = at(buf, static_cast<int>(n));
             res_.out.append(reinterpret_cast<const char*>(p), static_cast<std::size_t>(n));
+            if (fd == 1) res_.out1.append(reinterpret_cast<const char*>(p), static_cast<std::size_t>(n));
             x_[0] = n;
         } else {
             x_[0] = static_cast<std::uint64_t>(-9);  // EBADF
         }
+    } else if (nr == 214) {  // brk(addr): an address outside the area just asks where it ends
+        Region& h = regions_[heap_];
+        std::uint64_t cur = h.base + h.data.size();
+        if (x_[0] >= h.base && x_[0] - h.base <= kHeapMax) {
+            h.data.resize(static_cast<std::size_t>(x_[0] - h.base), 0);
+            cur = x_[0];
+        }
+        x_[0] = cur;
+    } else if (nr == 222) {  // mmap(addr, len, prot, flags, fd, off): anonymous memory only
+        std::uint64_t len = (x_[1] + 4095) & ~4095ULL;
+        if ((x_[3] & 0x20) == 0 || len == 0 || len > kHeapMax) {
+            x_[0] = static_cast<std::uint64_t>(-22);  // EINVAL
+        } else {
+            Region r;
+            r.base = mmapNext_;
+            r.data.assign(static_cast<std::size_t>(len), 0);
+            mmapNext_ += len + 4096;
+            regions_.push_back(std::move(r));
+            x_[0] = regions_.back().base;
+        }
+    } else if (nr == 226 || nr == 215 || nr == 57) {  // mprotect, munmap, close: nothing to do
+        x_[0] = 0;
+    } else if (nr == 172) {  // getpid
+        x_[0] = 4242;
+    } else if (nr == 63) {  // read: every descriptor is at its end
+        x_[0] = 0;
+    } else if (nr == 56) {  // openat: there are no files
+        x_[0] = static_cast<std::uint64_t>(-2);  // ENOENT
     } else {
         x_[0] = static_cast<std::uint64_t>(-38);  // ENOSYS
     }
@@ -512,6 +546,11 @@ inline Result Machine::run(const std::vector<unsigned char>& elf, std::uint64_t 
         stack.base = 0x7FF00000ULL;
         stack.data.assign(1u << 20, 0);
         regions_.push_back(stack);
+        Region heap;
+        heap.base = kHeapBase;
+        heap_ = regions_.size();
+        regions_.push_back(heap);
+        mmapNext_ = 0x40000000ULL;
         std::uint64_t top = stack.base + stack.data.size();
         std::uint64_t name = top - 16;  // "prog"
         write(name, 0x676F7270ULL, 4);

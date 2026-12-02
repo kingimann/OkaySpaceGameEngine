@@ -471,7 +471,19 @@ double atof(char *s) { return strtod(s, 0); }
 /* getenv (ISO C 7.22.4.6). Our program start does not keep envp, so the environment is read once
  * from /proc/self/environ (Linux proc(5): NAME=value strings, each ended by a zero byte) with the
  * system calls open 2, read 0 and close 3, into a fixed buffer. */
+#include <__okay_sysnum.h>
+#ifdef __aarch64__
+/* the generic system call table has no open: openat with AT_FDCWD (-100) and one more argument */
+long syscall(long n, long a, long b, long c, long d);
+#define ENV_OPEN() syscall(__NR_openat, -100, (long)"/proc/self/environ", 0, 0)
+#define ENV_READ(fd, p, n) syscall(__NR_read, fd, p, n, 0)
+#define ENV_CLOSE(fd) syscall(__NR_close, fd, 0, 0, 0)
+#else
 long syscall(long n, long a, long b, long c);
+#define ENV_OPEN() syscall(__NR_open, (long)"/proc/self/environ", 0, 0)
+#define ENV_READ(fd, p, n) syscall(__NR_read, fd, p, n)
+#define ENV_CLOSE(fd) syscall(__NR_close, fd, 0, 0)
+#endif
 static char gEnv[65536];
 static int gEnvLen = -1;
 static void envLoad(void) {
@@ -479,15 +491,15 @@ static void envLoad(void) {
     long r;
     if (gEnvLen < 0) {
         gEnvLen = 0;
-        fd = syscall(2, (long)"/proc/self/environ", 0, 0);
+        fd = ENV_OPEN();
         if (fd >= 0) {
             for (;;) {
                 if (gEnvLen >= 65535) break;
-                r = syscall(0, fd, (long)(gEnv + gEnvLen), (long)(65535 - gEnvLen));
+                r = ENV_READ(fd, (long)(gEnv + gEnvLen), (long)(65535 - gEnvLen));
                 if (r <= 0) break;
                 gEnvLen = gEnvLen + (int)r;
             }
-            syscall(3, fd, 0, 0);
+            ENV_CLOSE(fd);
         }
         gEnv[gEnvLen] = 0;
     }

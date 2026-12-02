@@ -1,3 +1,4 @@
+#include <__okay_sysnum.h>
 /* Signals for okay-cc programs (ISO C 7.14, POSIX sigaction and sigprocmask), written from the
  * Linux x86-64 system call interface: rt_sigaction takes the kernel's struct (handler, flags,
  * restorer, mask) and the mask size (8). A handler returns into the restorer, which must make the
@@ -35,7 +36,7 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
         k.restorer = (void *)__okay_restore;
         k.mask = act->sa_mask;
     }
-    r = syscall(13, sig, act ? (long)&k : 0, old ? (long)&ko : 0, 8);
+    r = syscall(__NR_rt_sigaction, sig, act ? (long)&k : 0, old ? (long)&ko : 0, 8);
     if (r < 0) return __okay_fail(r);
     if (old) {
         old->sa_handler = (__okay_sighandler_t)ko.handler;
@@ -57,23 +58,23 @@ __okay_sighandler_t signal(int sig, __okay_sighandler_t handler) {
     return old.sa_handler;
 }
 
-int kill(pid_t pid, int sig) { return __okay_fail(syscall(62, pid, sig, 0, 0)); }
+int kill(pid_t pid, int sig) { return __okay_fail(syscall(__NR_kill, pid, sig, 0, 0)); }
 
 int raise(int sig) {
-    long pid = syscall(39, 0, 0, 0, 0);   /* getpid */
-    long tid = syscall(186, 0, 0, 0, 0);  /* gettid */
-    return __okay_fail(syscall(234, pid, tid, sig, 0)) == 0 ? 0 : -1; /* tgkill: to this thread */
+    long pid = syscall(__NR_getpid, 0, 0, 0, 0);   /* getpid */
+    long tid = syscall(__NR_gettid, 0, 0, 0, 0);  /* gettid */
+    return __okay_fail(syscall(__NR_tgkill, pid, tid, sig, 0)) == 0 ? 0 : -1; /* tgkill: to this thread */
 }
 
 int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
-    return __okay_fail(syscall(14, how, (long)set, (long)old, 8));
+    return __okay_fail(syscall(__NR_rt_sigprocmask, how, (long)set, (long)old, 8));
 }
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *old) {
-    long r = syscall(14, how, (long)set, (long)old, 8);
+    long r = syscall(__NR_rt_sigprocmask, how, (long)set, (long)old, 8);
     return r < 0 ? (int)-r : 0;
 }
 int sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *timeout) {
-    return __okay_fail(syscall(128, (long)set, (long)info, (long)timeout, 8));
+    return __okay_fail(syscall(__NR_rt_sigtimedwait, (long)set, (long)info, (long)timeout, 8));
 }
 
 int sigemptyset(sigset_t *set) {

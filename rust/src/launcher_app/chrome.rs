@@ -1018,7 +1018,7 @@ impl App {
         let bw = (tw + 10.0).max(18.0);
         f.fill_rect(cx - bw * 0.5 - 1.5, cy - 10.5, bw + 3.0, 21.0, k.l.elevated, radius::PILL); // a ring so it stands off the icon
         f.fill_rect(cx - bw * 0.5, cy - 9.0, bw, 18.0, k.l.danger, radius::PILL);
-        k.strong(f, cx - tw * 0.5, cy - size * 0.62, text, Rgba::rgb(255, 255, 255), size);
+        k.strong(f, cx - tw * 0.5, cy - size * 0.62, text, super::style::on_color(k.l.danger), size);
     }
 
     /// The tab bar: an icon over each section's name across the whole bar (each tab is its full width and [`TAB_BAR`] points tall

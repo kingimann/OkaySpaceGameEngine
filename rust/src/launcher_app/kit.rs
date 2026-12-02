@@ -238,7 +238,7 @@ impl Kit {
         let tw = self.width(f, s, text::CAPTION);
         let w = tw + 16.0;
         f.fill_rect(x, y, w, 22.0, c.alpha(0.2), radius::PILL);
-        f.draw_text(x + 8.0, y + 3.5, s, c, text::CAPTION);
+        f.draw_text(x + 8.0, y + 3.5, s, self.l.tint_text(c), text::CAPTION);
         w
     }
 

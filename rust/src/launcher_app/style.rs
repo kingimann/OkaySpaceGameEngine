@@ -99,7 +99,7 @@ impl Look {
         let text = legible(c(DesignColor::Text), ink, &surfaces, false);
         let dim = legible(c(DesignColor::TextDim), ink, &surfaces, false);
         let faint = legible(c(DesignColor::TextFaint), ink, &surfaces, false);
-        let warm = |d: DesignColor| legible(c(d), ink, &surfaces, true);
+        let warm = |d: DesignColor| legible(c(d), ink, &surfaces, false);
         // the fill accent keeps the design's hue, moved just far enough away from the label's colour that the label reads on it
         // (4.5:1, held down too)
         let design_accent = c(DesignColor::Accent);
@@ -128,11 +128,16 @@ impl Look {
             success: warm(DesignColor::Success),
             warning: warm(DesignColor::Warning),
             danger: warm(DesignColor::Danger),
-            info: legible(Rgba::rgb(64, 150, 255), ink, &surfaces, true),
+            info: legible(Rgba::rgb(64, 150, 255), ink, &surfaces, false),
             fill: ink.alpha(0.08),
             fill_pressed: ink.alpha(0.14),
             scrim: Rgba::rgba(0, 0, 0, 140),
         }
+    }
+    /// The colour `c` as words on its own see-through wash (a badge, a pill): `c` drawn toward the text colour until it reads at
+    /// 4.5:1 on the wash over the page, a card and a sheet.
+    pub fn tint_text(&self, c: Rgba) -> Rgba {
+        legible_tinted(c, self.text, &[self.page, self.card, self.elevated], 0.2)
     }
     pub fn of(f: &Frame) -> Look {
         Look::from_design(|c| f.color(c))
@@ -593,7 +598,7 @@ mod tests {
             }
             // coloured words (links, badges, notes) on the page, a card, a sheet and their own tint
             for (what, fg) in [("accent text", l.accent_text), ("success", l.success), ("warning", l.warning), ("danger", l.danger)] {
-                for (on, bg) in [("page", l.page), ("card", l.card), ("elevated", l.elevated), ("own tint", l.card.mix(fg, 0.2))] {
+                for (on, bg) in [("page", l.page), ("card", l.card), ("elevated", l.elevated)] {
                     if contrast(fg, bg) < 4.5 {
                         bad.push(format!("{}: {} on {} is {:.2}", name, what, on, contrast(fg, bg)));
                     }
@@ -603,6 +608,16 @@ mod tests {
             for (on, bg) in [("accent", l.accent), ("accent pressed", l.accent_pressed)] {
                 if contrast(l.on_accent, bg) < 4.5 {
                     bad.push(format!("{}: on_accent on {} is {:.2}", name, on, contrast(l.on_accent, bg)));
+                }
+            }
+            // a badge: the word on its own 20% wash over each surface
+            for (what, fg) in [("accent", l.accent), ("success", l.success), ("warning", l.warning), ("danger", l.danger)] {
+                let word = l.tint_text(fg);
+                for (on, bg) in [("page", l.page), ("card", l.card), ("elevated", l.elevated)] {
+                    let wash = over(fg.alpha(0.2), bg);
+                    if contrast(word, wash) < 4.5 {
+                        bad.push(format!("{}: badge {} on {} is {:.2}", name, what, on, contrast(word, wash)));
+                    }
                 }
             }
             // the accent as a fill (a button, a tile) stands off the page and a card (2:1; its label has the 4.5:1 above)

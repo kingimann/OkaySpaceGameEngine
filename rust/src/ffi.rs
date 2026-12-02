@@ -327,7 +327,14 @@ extern "C" {
     pub fn okay_engine_empty_scene(e: *mut okay_engine, name: *const c_char) -> c_int;
     pub fn okay_editor_open(project_dir: *const c_char, scene: *const c_char) -> *mut okay_engine;
     pub fn okay_view_render(e: *mut okay_engine, width: c_int, height: c_int, mode: c_int) -> *const u32;
-    pub fn okay_view_render_scaled(e: *mut okay_engine, width: c_int, height: c_int, scale: c_float, mode: c_int, out: *mut okay_view_picture) -> c_int;
+    pub fn okay_view_render_scaled(
+        e: *mut okay_engine,
+        width: c_int,
+        height: c_int,
+        scale: c_float,
+        mode: c_int,
+        out: *mut okay_view_picture,
+    ) -> c_int;
     pub fn okay_view_quality(e: *mut okay_engine, moving_scale: c_float, settle_seconds: c_float, budget_ms: c_float) -> c_int;
     pub fn okay_view_orbit(e: *mut okay_engine, yaw_degrees: c_float, pitch_degrees: c_float) -> c_int;
     pub fn okay_view_pan(e: *mut okay_engine, dx: c_float, dy: c_float) -> c_int;

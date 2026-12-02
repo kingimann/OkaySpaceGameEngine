@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 6
+#define OKAY_CAPI_VERSION 7
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -85,7 +85,7 @@ const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode
  * drawn with fewer pixels so it keeps up (okay_view_quality); once the camera is still the next call draws it at `scale`
  * (OKAY_VIEW_SHARP). A call with nothing changed since the last (the same camera, size and scale, no command run, nothing
  * moved, the game not playing) draws nothing and gives the last picture again without OKAY_VIEW_NEW. `out` gets the pixels
- * (the engine's, as above), their size and scale and the flags. Since version 6. */
+ * (the engine's, as above), their size and scale and the flags. Since version 7. */
 #define OKAY_VIEW_SHARP 1   /* drawn at the full scale: it stays as it is until something changes */
 #define OKAY_VIEW_NEW 2     /* new pixels (without it: the same picture as the last call) */
 typedef struct okay_view_picture {
@@ -97,7 +97,7 @@ typedef struct okay_view_picture {
 int okay_view_render_scaled(okay_engine* e, int width, int height, float scale, int mode, okay_view_picture* out);
 /* How okay_view_render_scaled draws a moving view: `moving_scale` pixels per point (0 = automatic: as many as fit
  * `budget_ms` per picture, from what the last pictures cost), sharp again after `settle_seconds` without a move (0 to 5;
- * 0 = always sharp). The defaults are 0, 0.15 and 20. Since version 6. */
+ * 0 = always sharp). The defaults are 0, 0.15 and 20. Since version 7. */
 int okay_view_quality(okay_engine* e, float moving_scale, float settle_seconds, float budget_ms);
 int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees); /* turn the camera around what it looks at */
 int okay_view_pan(okay_engine* e, float dx, float dy);                       /* slide it: the scene follows (dx, dy) pixels */
@@ -148,7 +148,7 @@ int okay_view_camera(okay_engine* e, float out[6]);
 int okay_view_drop(okay_engine* e);
 int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
 
-/* ---- 2D in the touch editor (engine/src/CApi/Editor2D.cpp; since version 6) ------------------------------------------------------------
+/* ---- 2D in the touch editor (engine/src/CApi/Editor2D.cpp; since version 7) ------------------------------------------------------------
  * okay_view_render draws the tile maps (behind) and the sprites (back to front by sorting layer and order) with their
  * pictures: a sprite sheet's region, flips and the tint; "Pixel" sprites and tiles crisp (nearest), the rest smooth. In the
  * editor it also draws the snap grid (snap on, a 2D scene) and the selected tile map's cells. Every change below is one
@@ -466,7 +466,7 @@ void okay_ui_gesture_read(okay_ui_gesture* out);
 void okay_ui_clip_push(float x, float y, float w, float h);   /* drawing is cut to this rectangle until okay_ui_clip_pop */
 void okay_ui_clip_pop(void);
 double okay_ui_time(void);                       /* seconds (OkayUI's clock, for motion) */
-float okay_ui_pixel_scale(void);                 /* the screen's pixels per point this frame (3 on most iPhones, 1 on a desktop; since version 6) */
+float okay_ui_pixel_scale(void);                 /* the screen's pixels per point this frame (3 on most iPhones, 1 on a desktop; since version 7) */
 int okay_ui_pointer(float* x, float* y);         /* the mouse or the first finger; 1 while it is down */
 float okay_ui_scroll_y(void);                    /* the scrolling area being drawn: how far it is scrolled */
 void okay_ui_set_scroll_y(float y);
@@ -1041,7 +1041,8 @@ int okay_account_is_blocked(okay_account* a, const char* account_id);
 
 /* Forums (engine/src/CApi/Forums.cpp, okay::Forums): the sections (the first is the general board, id 0), each section's
  * threads, a thread's replies, votes (forum_votes), joining a section, editing and removing your own posts, and the
- * moderators' pin, lock and remove (docs/sql/forum_sections.sql: a section's moderators and admin, and staff). */
+ * moderators' pin, lock and remove (docs/sql/forum_sections.sql: a section's moderators and admin, and staff). The votes,
+ * joining, edits and moderation: since version 7. */
 typedef struct okay_forum_section_info {
     int64_t id;
     const char* name;
@@ -1119,7 +1120,8 @@ int okay_account_forum_lock(okay_account* a, int64_t thread, int on);
 
 /* Game servers (engine/src/CApi/Servers.cpp): the public listing (servers heartbeated in the last few minutes, busiest first)
  * for one game (NULL or "" = every game), then the favourites and servers played before that are not listed now (the
- * launcher's servers.cfg, shared/SavedServers.hpp). Join one with okay_launcher_join and its join_link. */
+ * launcher's servers.cfg, shared/SavedServers.hpp). Join one with okay_launcher_join and its join_link. Pings, favourites,
+ * history and who is playing: since version 7. */
 typedef struct okay_game_server_info {
     const char* name;
     const char* game;
@@ -1258,7 +1260,7 @@ void okay_http_reply_set(okay_http_reply* reply, int status, const char* body, s
 size_t okay_http_request_body_size(const okay_http_reply* reply);
 
 /* ---- the cloud: projects backed up to the account, and games shared to test ------------------------------------------ */
-/* Since version 6 (okay_cloud_*, okay_share_*, okay_http_request_body_size). */
+/* Since version 7 (okay_cloud_*, okay_share_*, okay_http_request_body_size). */
 
 /* Project cloud sync through okay::projectsync::ProjectSync (okay/Platform/ProjectSync.hpp, docs/sql/project_sync.sql): a
  * project folder kept the same on every device of the person signed in, offline first. Only changed files go up or come
@@ -1373,7 +1375,7 @@ char* okay_share_join(okay_account* a, const char* code_or_link, const char* par
 int okay_share_report(okay_account* a, int64_t id, const char* reason, const char* note);
 int okay_share_block(okay_account* a, int64_t id);
 
-/* ---- the app's own updates over the internet (engine/src/CApi/Updates.cpp) ----------------------------------------------- */
+/* ---- the app's own updates over the internet (engine/src/CApi/Updates.cpp; since version 7) ------------------------------ */
 
 /* Everything comes from our own server, the Supabase project the account uses (never GitHub):
  *  - the app versions list, releases/app/versions.json with its signature (checked with the update key built in, exactly as

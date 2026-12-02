@@ -2,11 +2,11 @@
 //! process): the sign-in form's states, the session kept and forgotten, the profile read and saved (only what changed is
 //! sent), a friend request accepted and declined, an invite answered, the notification feed (notifications.cfg) with the
 //! requests and invites in it, and deleting the account (refused until confirmed; a server without the function; a real
-//! deletion signs out). Also the Editor section's model on the editor's own commands.
+//! deletion signs out). The Editor section's model is in tests/editor.rs.
 mod common;
 use common::{field, turn, TOKEN};
-use okay::launcher_app::editor::EditorView;
-use okay::launcher_app::forms::{DeleteForm, ProfileForm, SignInForm, SignInState, Social};
+use okay::launcher_app::forms::{DeleteForm, SignInForm, SignInState, Social};
+use okay::launcher_app::profile::ProfileForm;
 use okay::{Account, ErrorKind, HttpRequest};
 use std::cell::RefCell;
 use std::fs;
@@ -364,38 +364,4 @@ fn deleting_the_account() {
     assert!(ok && words.contains("deleted"), "{}", words);
     assert!(!a.signed_in());
     assert!(!fx.open().signed_in());
-}
-
-#[test]
-fn the_editor_section_edits_through_the_editors_commands() {
-    let _t = turn();
-    let dir = std::env::temp_dir().join(format!("okay_rust_editor_view_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    let mut v = EditorView::default();
-    v.open(None).expect("an empty scene");
-    assert!(v.is_open());
-    let start = v.rows.len();
-    assert!(!v.can_undo);
-    assert!(v.add("cube"), "{}", v.message);
-    assert_eq!(v.message, "Added a cube.");
-    assert_eq!(v.rows.len(), start + 1);
-    let cube = v.rows.iter().find(|r| r.name == "Cube").expect("a Cube row").id.clone();
-    assert_eq!(v.selected.as_deref(), Some(cube.as_str()), "a new object is selected");
-    assert!(v.can_undo);
-    assert!(v.add("empty"));
-    let empty = v.rows.iter().find(|r| r.name == "GameObject").unwrap().id.clone();
-    assert!(v.select(&cube));
-    assert_eq!(v.selected.as_deref(), Some(cube.as_str()));
-    assert!(v.delete_selected(), "{}", v.message);
-    assert!(v.rows.iter().all(|r| r.id != cube));
-    assert!(v.undo());
-    assert!(v.rows.iter().any(|r| r.id == cube), "undo brings it back");
-    assert!(v.can_redo);
-    assert!(v.redo());
-    assert!(v.rows.iter().all(|r| r.id != cube));
-    assert!(v.rows.iter().any(|r| r.id == empty));
-    assert!(!v.select("no-such-id"));
-    v.close();
-    assert!(!v.is_open());
-    let _ = fs::remove_dir_all(&dir);
 }

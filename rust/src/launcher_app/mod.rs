@@ -13,6 +13,9 @@
 //!   okay-launcher [--data DIR] [--config DIR] [--page NAME] [--project DIR] [--frames N] [--screenshot FILE.png] [--size WxH]
 //!   okay-launcher --headless [--data DIR]     the sections as text (tests)
 
+pub mod achievements;
+mod chat;
+pub mod chattext;
 mod chrome;
 mod community;
 pub mod editor;
@@ -22,15 +25,19 @@ pub mod kit;
 mod login;
 pub mod nav;
 mod pages;
+pub mod profile;
+pub mod settings;
 pub mod style;
 pub mod updates;
 
 use crate::{Account, Launcher, TextBox, Ui};
 use chrome::{Motion, Sheet, Toast};
 use editor::EditorView;
-use forms::{Act, Chats, DeleteForm, Forums, ProfileForm, ReportTarget, Servers, SignInForm, Social};
+use forms::{Act, Chats, DeleteForm, Forums, ReportTarget, Servers, SignInForm, Social};
 use kit::Kit;
 use nav::{BackKey, Device, Nav, Page, Section, Tap, SECTIONS};
+use profile::{People, ProfileForm};
+use settings::SettingsState;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -60,6 +67,15 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "thread" | "post" => (Section::Home, Some(Page::ForumThread)),
         "newpost" => (Section::Home, Some(Page::NewThread)),
         "signin" | "login" => (Section::Profile, Some(Page::SignIn)),
+        "saved" => (Section::Home, Some(Page::Saved)),
+        "person" => (Section::Profile, Some(Page::Person)),
+        "achievements" => (Section::Profile, Some(Page::Achievements)),
+        "security" | "account" => (Section::Profile, Some(Page::Security)),
+        "privacy" => (Section::Profile, Some(Page::Privacy)),
+        "alerts" => (Section::Profile, Some(Page::Alerts)),
+        "appearance" => (Section::Profile, Some(Page::Appearance)),
+        "storage" => (Section::Profile, Some(Page::Storage)),
+        "licences" => (Section::Profile, Some(Page::Notices)),
         _ => return None,
     })
 }
@@ -74,12 +90,16 @@ struct Args {
     keyboard: Option<f32>,
     /// Open the side menu at the start (screenshots).
     menu: bool,
+    /// Once the conversation is read: its menu, a reply, its options, its search, a photo full screen (screenshots).
+    chat: Option<String>,
     /// A fixed clock step per frame in seconds (screenshots of motion: the same frames every run).
     frame_time: Option<f64>,
     /// After the first frame, go to this page (with its motion): a transition for screenshots.
     go: Option<(Section, Option<Page>)>,
     /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
     shots: Vec<i32>,
+    /// The Person page opens this player's profile (a username; screenshots).
+    person: Option<String>,
     /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
     write_icon: Option<PathBuf>,
     write_launch: Option<PathBuf>,
@@ -101,8 +121,10 @@ pub fn usage() -> &'static str {
      The OkaySpace app (Home, Games, Projects, Editor, Profile) on the launcher's, account service's and editor's own code.\n\
      Pages: home, games, projects, editor, profile, edit, friends, notifications, settings, device, delete, about,\n\
      \x20      messages, chat, newgroup, servers, forums, section, post, newpost (chat, section and post: the first one),\n\
-     \x20      signin, newscene, add (a sheet over its page).\n\
-     Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --frame-time MS  --go PAGE  --shots N,N,...\n\
+     \x20      signin, person (your own, as others see it), achievements, security, privacy, alerts, appearance,\n\
+     \x20      storage, licences, saved, newscene, add, newchat (a sheet over its page).\n\
+     Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --person USERNAME  --frame-time MS  --go PAGE  --shots N,N,...\n\
+     \x20      --chat menu|reply|options|search|photo|groupoptions|groupmenu|people|select|forward|info|groupinfo (with --page chat)\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
 
@@ -113,9 +135,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         safe_area: None,
         keyboard: None,
         menu: false,
+        chat: None,
         frame_time: None,
         go: None,
         shots: Vec::new(),
+        person: None,
         write_icon: None,
         write_launch: None,
         icon_size: 1024,
@@ -150,6 +174,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                         a.page = (Section::Editor, None);
                         continue;
                     }
+                    "newchat" => {
+                        a.sheet = Some(Sheet::NewChat);
+                        a.page = (Section::Home, Some(Page::Messages));
+                        continue;
+                    }
                     _ => {}
                 }
                 a.page = page_named(&p).ok_or(format!("no page called {}", p))?;
@@ -170,6 +199,18 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.keyboard = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--keyboard needs points")?);
             }
             "--menu" => a.menu = true,
+            "--chat" => {
+                let d = it.next().ok_or("--chat needs what to show")?;
+                if !chat::chat_demo_names().contains(&d.as_str()) {
+                    return Err(format!("--chat: nothing called {}", d));
+                }
+                a.chat = Some(d);
+            }
+            "--person" => {
+                a.person = Some(it.next().ok_or("--person needs a username")?);
+                a.page = (Section::Profile, Some(Page::Person));
+                a.page_set = true;
+            }
             "--frame-time" => {
                 let ms: f64 = it.next().and_then(|n| n.parse().ok()).ok_or("--frame-time needs milliseconds")?;
                 a.frame_time = Some(ms / 1000.0);
@@ -266,6 +307,11 @@ pub struct App {
     account_error: String,
     signin: SignInForm,
     profile: ProfileForm,
+    /// Public profiles (yours and the one open), Settings' pages and the watch for new achievements (profile.rs,
+    /// settings.rs, achievements.rs).
+    people: People,
+    settings: SettingsState,
+    ach_watch: achievements::Watch,
     social: Social,
     /// Messages, the forums and the game server list.
     chats: Chats,
@@ -339,6 +385,8 @@ pub struct App {
     remember_place: bool,
     /// The app's own updates: its versions list and its content (updates.rs).
     updates: updates::Updates,
+    /// `--chat`: what to show once the conversation is read (screenshots).
+    chat_demo: Option<String>,
 }
 
 /// The launcher.cfg key that keeps where the app was left (nav::Nav::place).
@@ -362,6 +410,9 @@ impl App {
             account_error,
             signin: SignInForm::default(),
             profile: ProfileForm::default(),
+            people: People::default(),
+            settings: SettingsState::default(),
+            ach_watch: Default::default(),
             social: Social::default(),
             chats: Chats::default(),
             forums: Forums::default(),
@@ -407,6 +458,7 @@ impl App {
             place: String::new(),
             remember_place: false,
             updates: updates::Updates::off("desktop"),
+            chat_demo: None,
         };
         app.updates = updates::Updates::start(&app.launcher.data_dir(), app.device);
         if let Some(a) = app.account.as_mut() {
@@ -444,6 +496,9 @@ impl App {
     }
     /// Escape or a phone's back button: a sheet closes; else back one page, or from a section's first page to Home.
     pub(super) fn back_key(&mut self) {
+        if self.chats.viewer.take().is_some() {
+            return;
+        }
         if self.active_sheet().is_some() {
             self.close_sheet();
             return;
@@ -476,11 +531,20 @@ impl App {
         match p {
             Page::Friends | Page::Notifications => self.social.fresh = false,
             Page::Messages => self.chats.fresh = false,
+            Page::Saved => {
+                if let Some(a) = self.account.as_mut() {
+                    self.chats.load_starred(a);
+                }
+            }
             Page::Servers => self.servers.fresh = false,
             Page::Forums => self.forums.fresh = false,
             Page::Chat => self.chats.open_fresh = false,
             Page::ForumThread => self.forums.posts_fresh = false,
             Page::Edit => self.profile.loaded = None,
+            Page::Main => self.people.mine_read = false,
+            Page::Person => self.people.fresh = false,
+            Page::Privacy => self.settings.privacy = None,
+            Page::Storage => self.settings.storage = None,
             Page::Delete => self.delete = DeleteForm::default(),
             Page::SignIn => {
                 self.login_busy = 0;
@@ -648,6 +712,7 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
     app.frame_time = args.frame_time;
+    app.chat_demo = args.chat;
     app.remember_place = args.frames == 0;
     app.place = saved.clone();
     app.go(args.page.0);
@@ -664,6 +729,9 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     if args.menu {
         app.drawer.show(-10.0); // already open
     }
+    if let Some(who) = args.person.as_deref() {
+        app.people.target = Some((who.to_string(), true));
+    }
     if let Some(sh) = args.sheet {
         app.open_sheet(sh);
         app.sheet_t0 = -10.0; // already open
@@ -673,12 +741,12 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     }
     if let Some(dir) = args.project.as_deref() {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Err(e) = app.editor.open(Some((&name, dir))) {
-            app.editor.message = e.message;
+        let page = app.nav.section;
+        app.open_in_editor(Some((name, dir.to_path_buf()))); // with autosave, and OKAY_APP_EDITOR's steps (editor/screen.rs)
+        if args.page.0 != Section::Home {
+            app.go(page);
         }
-        if args.page.0 == Section::Home {
-            app.go(Section::Editor);
-        }
+        app.motion = None;
     }
     Ok(Some(Running { app, ui, frames: 0, max_frames: args.frames, screenshot: args.screenshot, shots: args.shots, go: args.go, code: 0 }))
 }

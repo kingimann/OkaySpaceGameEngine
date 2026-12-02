@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 2
+#define OKAY_CAPI_VERSION 5
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -65,6 +65,72 @@ int okay_engine_empty_scene(okay_engine* e, const char* name);
  * prefab.*, vs.*...), each edit one step of the editor's undo history. Steps read input and draw; they do not play the
  * scene (play.start does). Free it with okay_engine_destroy. */
 okay_engine* okay_editor_open(const char* project_dir, const char* scene);
+
+/* The editor's Scene view, for a touch screen (okay_editor_open's engines only; since version 3). The camera is the editor's
+ * orbit camera (EditorState's), the picture the engine's software renderer (editor/SceneViewCore.hpp), and a handle drag ends
+ * as one transform.set (one undo step). Points are the picture's pixels, (0, 0) its top-left.
+ * okay_view_render: the scene drawn `width` x `height` (RGBA bytes, row 0 at the top, opaque: the editor's sky or, while
+ * playing, the game camera's colour behind the meshes; sprites as flat quads in their colour; with the editor's camera the
+ * ground grid, hidden where a mesh is nearer), from the editor's camera (OKAY_VIEW_EDITOR) or the game's
+ * (OKAY_VIEW_GAME; while the game plays it is always the game's). The pixels belong to the engine until the next render or
+ * okay_engine_destroy; NULL on an error. The other calls use the size of the last render. A 2D scene opens looked at
+ * straight on (the camera on +Z). */
+#define OKAY_VIEW_EDITOR 0
+#define OKAY_VIEW_GAME 1
+const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode);
+int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees); /* turn the camera around what it looks at */
+int okay_view_pan(okay_engine* e, float dx, float dy);                       /* slide it: the scene follows (dx, dy) pixels */
+int okay_view_zoom(okay_engine* e, float factor);                            /* > 1 closer, < 1 further */
+int okay_view_frame_selected(okay_engine* e); /* look at the selected object (nothing selected: everything) */
+/* Select the object under (x, y) (meshes, then sprites, topmost); OKAY_ERR_NOT_FOUND when there is none (the selection is
+ * cleared). OKAY_ERR_REFUSED while the game plays. */
+int okay_view_pick(okay_engine* e, float x, float y);
+/* The handles: OKAY_TOOL_MOVE (arrows), OKAY_TOOL_ROTATE (rings), OKAY_TOOL_SIZE (stretch along an axis); `handle_px` is
+ * how long they are on the screen (a finger needs about 90). */
+#define OKAY_TOOL_MOVE 0
+#define OKAY_TOOL_ROTATE 1
+#define OKAY_TOOL_SIZE 2
+/* What to draw over the picture, as records of OKAY_VIEW_RECORD floats: [kind, ...] (x0, y0, x1, y1 for a line; x, y for a
+ * point; the rest of a record is 0).
+ * Writes at most `cap` floats (whole records) and returns how many there are (more than `cap`: call again with room), -1 on an
+ * error. Nothing is listed while the game plays. */
+#define OKAY_VIEW_RECORD 6
+#define OKAY_VIEW_OUTLINE 4      /* the selected object's box */
+#define OKAY_VIEW_HANDLE_X 5     /* a handle's line on the X axis (red) */
+#define OKAY_VIEW_HANDLE_Y 6     /* ... the Y axis (green) */
+#define OKAY_VIEW_HANDLE_Z 7     /* ... the Z axis (blue) */
+#define OKAY_VIEW_TIP_X 8        /* the end of the X handle a finger grabs (a point) */
+#define OKAY_VIEW_TIP_Y 9
+#define OKAY_VIEW_TIP_Z 10
+#define OKAY_VIEW_CENTRE 11      /* the selected object's centre (a point) */
+int okay_view_overlay(okay_engine* e, int tool, float handle_px, float* out, int cap);
+/* The handle axis (0 X, 1 Y, 2 Z) under (x, y), within a finger's reach; -1 for none. */
+int okay_view_handle_at(okay_engine* e, int tool, float handle_px, float x, float y);
+/* Drag a handle: begin where the finger went down, move as it moves (the object follows), end when it lifts: `keep` 1 makes
+ * the change one undo step (transform.set), 0 puts the object back. */
+int okay_view_drag_begin(okay_engine* e, int tool, int axis, float x, float y);
+int okay_view_drag_move(okay_engine* e, float x, float y);
+int okay_view_drag_end(okay_engine* e, int keep);
+
+/* Autosave and recovery, the desktop editor's (editor/AutosaveModel.hpp: rotating copies of the unsaved scene in `dir`, the
+ * copies a crashed or closed-unsaved run left offered at the next start; since version 3). okay_editor_autosave_start returns
+ * how many recovered copies wait (-1 on an error); okay_editor_autosave_tick once a frame (`dt` seconds) returns 1 when it
+ * wrote a copy; okay_editor_autosave_now writes one at once (the app going to the background); okay_editor_autosave_answer
+ * answers the oldest waiting copy: `restore` 1 brings its scene back into the editor (unsaved), 0 deletes it. */
+int okay_editor_autosave_start(okay_engine* e, const char* dir, float interval_seconds);
+int okay_editor_autosave_tick(okay_engine* e, float dt);
+int okay_editor_autosave_now(okay_engine* e);
+int okay_editor_autosave_answer(okay_engine* e, int restore);
+
+/* The templates a new project starts from (okayproj::Templates: the launcher's and the editor's list; since version 3).
+ * `starter` 1 = one of the few the Create page shows first. The strings are the program's own: they stay valid. */
+typedef struct okay_template_info {
+    const char* title;
+    const char* blurb;
+    int starter;
+} okay_template_info;
+int okay_project_template_count(void);
+int okay_project_template(int index, okay_template_info* out);
 
 /* Objects, transforms and components are read and changed through Automation commands (okay_automation_run below):
  * scene.hierarchy, scene.find, transform.get / transform.set, component.get / component.set / component.add, ... An object
@@ -268,6 +334,29 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
 void okay_ui_cover(const char* art, const char* title, float x, float y, float w, float h, float radius);
+/* A picture drawn over (x, y, w, h) with corners `radius` (0 = square); 1 when drawn, 0 when there is nothing to draw (draw a
+ * placeholder then). Two kinds, one call:
+ *  - the caller's pixels (`width` and `height` > 0): `width` x `height` RGBA bytes, stretched over the box. They are kept as a
+ *    texture under `key` and uploaded again only when `version` changes (or the size does), so an unchanged picture costs
+ *    nothing: `rgba` may then be NULL (the Editor's scene view);
+ *  - a picture file (`width` or `height` 0, `rgba` NULL): `key` is its path (PNG, JPEG, ...), decoded once and kept (at most
+ *    1024 pixels on its long side), cropped to fill the box keeping its shape (a chat photo); `version` is not used.
+ * okay_ui_image_size gives a picture file's size in pixels (1 when known). Since version 5. */
+int okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h,
+                  float radius);
+/* This frame's fingers and the gestures OkayUI saw (okay/UI/OkayUI.hpp: touch, GetPinch): with two fingers down `pinch` is 1,
+ * `pinch_delta` their spread now over the last frame's and (center_x, center_y) the point between them (it moves when they
+ * slide together). A desktop's stand-ins: the mouse wheel, and the right or middle button held (`alt_held`). Since version 3. */
+typedef struct okay_ui_gesture {
+    int fingers;
+    int pinch;
+    float pinch_delta;
+    float center_x, center_y;
+    int double_tap; /* a second tap (or click) on the same place this frame */
+    float wheel;
+    int alt_held;
+} okay_ui_gesture;
+void okay_ui_gesture_read(okay_ui_gesture* out);
 void okay_ui_clip_push(float x, float y, float w, float h);   /* drawing is cut to this rectangle until okay_ui_clip_pop */
 void okay_ui_clip_pop(void);
 double okay_ui_time(void);                       /* seconds (OkayUI's clock, for motion) */
@@ -302,6 +391,21 @@ int okay_ui_scroll_bars(void);
 #define OKAY_UI_HAPTIC_SUCCESS 1
 #define OKAY_UI_HAPTIC_WARNING 2
 int okay_ui_haptic(int kind);
+/* A picture file's size in pixels, decoded once as okay_ui_image draws it: 1 when known, 0 when it does not decode. */
+int okay_ui_image_size(const char* path, int* w, int* h);
+/* One of the chat's own emoji drawings (the font has none), centred at cx, cy in a box `size` wide: "smile", "grin", "sad",
+ * "heart", "fire", "star", "laugh", "wow", "cool", "thumbsup" (the reaction keys); anything else a plain tile. */
+void okay_ui_emoji(const char* key, float cx, float cy, float size);
+/* Copy text to the clipboard (OkayUI's, mirrored to the system's when a window system runs). */
+void okay_ui_copy_text(const char* text);
+/* Open a web or mail link in the system's browser or mail app (okay::mobile::OpenUrl: http, https and mailto only): 1 when
+ * something opened it, 0 when it was refused or this device opens no links this way (a desktop). */
+int okay_ui_open_url(const char* url);
+/* Ask for a photo from the phone's library (okay::mobile::PickPhoto): 1 when a picker was shown, 0 when this device has none
+ * the app can reach. The answer comes later: okay_ui_picked_photo sets *ready to 1 once, with the photo's file ("" when the
+ * person cancelled); *ready 0 while none came. */
+int okay_ui_pick_photo(void);
+const char* okay_ui_picked_photo(int* ready);
 /* The OkaySpace app icon (icon 1: the ringed planet, square and opaque, width == height, up to 4096; the window icon's drawing,
  * shared/AppIcon.hpp AppIconRgba) or the launch screen (icon 0: the app's page colour with the icon centred, up to 8192) as a
  * width x height PNG, for the iOS and Android packers. OKAY_OK or an error. */
@@ -355,6 +459,12 @@ int okay_launcher_project_count(okay_launcher* l);
 int okay_launcher_project(okay_launcher* l, int index, okay_project_info* out);
 /* Open it in the editor beside the launcher (--launcher <pid> --open <scene>, as the launcher starts it). */
 int okay_launcher_open_project(okay_launcher* l, int index);
+/* Make a new project called `name` in the projects folder from the template titled `template_title` (NULL or "" = "3D Scene";
+ * okay_project_template lists them), in this program, as the launcher's Create and the editor's New Project make one (the same
+ * checks, folders, settings and template scene; nothing is left behind on a failure). Returns its folder (free it with
+ * okay_string_free; open it with okay_editor_open) and reads the projects again, or NULL: OKAY_ERR_REFUSED with the reason in
+ * words in okay_last_error and okay_launcher_message (a name that cannot be a folder, no room). Since version 3. */
+char* okay_launcher_create_project(okay_launcher* l, const char* name, const char* template_title);
 
 /* Installed editor versions (okayversions::ListInstalled) and Verify files (okayverify: the install's own record checked
  * file by file, okayverify::ScanSummary in okay_launcher_message). */
@@ -443,16 +553,23 @@ int okay_account_reset_password(okay_account* a, const char* email, const char* 
  * valid, sign out. Returns 1 while signed in, 0 when signed out. */
 int okay_account_keep_alive(okay_account* a);
 
-/* The profile others see (okay::Friends::MyProfile). Strings belong to the account until its next call. */
+/* Your profile (okay::Friends::MyProfile), with every field the launcher's Account page edits. Strings belong to the account
+ * until its next call. More about profiles, other people's and your settings is below (okay_account_person_open ...). */
 typedef struct okay_profile_info {
     const char* display_name;
     const char* bio;
     const char* avatar_url;
-    const char* friend_code;
+    const char* friend_code;   /* read only */
+    const char* status;        /* the one-line status under the name */
+    const char* favorite_game;
+    const char* location;
+    int accent;                /* the profile colour: an index for okay_profile_color (-1 in okay_account_set_profile = keep it) */
 } okay_profile_info;
 int okay_account_profile(okay_account* a, okay_profile_info* out);
-/* Change the profile: each non-NULL field is saved (Friends::SetDisplayName / SetBio / SetAvatar). */
-int okay_account_set_profile(okay_account* a, const char* display_name, const char* bio, const char* avatar_url);
+/* Change the profile: each non-NULL string is saved and `accent` when it is 0 or more (friend_code is ignored); Friends::
+ * SetDisplayName / SetBio / SetAvatar / SetStatus / SetFavoriteGame / SetLocation / SetAccent. The text filter may refuse a field:
+ * OKAY_ERR, and okay_account_message names it. */
+int okay_account_set_profile(okay_account* a, const okay_profile_info* changes);
 
 /* Friends and friend requests (okay::Friends::List; Accept / Remove / Request). */
 typedef struct okay_friend_info {
@@ -505,6 +622,160 @@ int okay_account_notification_clear(okay_account* a, const char* key); /* NULL =
 int okay_account_delete_ready(okay_account* a, const char* typed_username, const char* password, int understood);
 int okay_account_delete(okay_account* a, const char* typed_username, const char* password, int understood);
 
+/* ---- profiles, account settings and achievements (Profile.cpp, Settings.cpp, Achievements.cpp) ---------------------------- */
+
+/* This build's engine version ("2.847.0", okay::BuildInfo::Version): what Settings > About shows. */
+const char* okay_engine_version(void);
+
+/* The profile colours (shared/ProfileColours.hpp, the launcher's): how many, a name ("Teal") and the colour as OkayUI's packed
+ * RGBA (red in the low byte, as okay_ui_color). An index out of range gives the default's. */
+int okay_profile_color_count(void);
+const char* okay_profile_color_name(int index);
+unsigned okay_profile_color(int index);
+
+/* Your own status for friends (launcher/FriendsList.hpp okayfriends: 0 Online, 1 Away, 2 Invisible, 3 Do not disturb):
+ * Invisible goes offline for everyone (Friends::GoOffline), the others tell friends (Friends::MarkPresence) as the launcher does.
+ * The choice itself is kept in launcher.cfg (online_status) by the caller (okay_launcher_setting_set). */
+int okay_account_set_online_status(okay_account* a, int status);
+const char* okay_online_status_label(int status); /* "Online", "Away", "Invisible", "Do not disturb" */
+
+/* Somebody's public profile (okay::Profiles::Load: the profile row through the privacy view, their public achievements, time
+ * played, staff badges, friend and follow counts, recent activity when you may see it, and how you two are linked). Read by
+ * account id, or by username when `by_username` is 1 (a forum author). OKAY_ERR_NOT_FOUND when there is no such player. The
+ * page stays read until the next okay_account_person_open; the calls below read it. Your own id opens your own profile. */
+typedef struct okay_person_info {
+    const char* id;
+    const char* username;
+    const char* display_name;
+    const char* avatar_url;
+    const char* bio;
+    const char* status;
+    const char* favorite_game;
+    const char* location;
+    const char* playing;        /* what they are doing now ("" = nothing said) */
+    const char* friend_status;  /* "" (not friends), "pending" or "accepted" */
+    int64_t friend_row;         /* the friendship's id (0 = none) */
+    int64_t last_seen;          /* unix seconds (0 = hidden or never) */
+    int64_t member_since;
+    int64_t seconds_played;     /* over every game they show (0 when they hide it) */
+    int accent;                 /* their profile colour (okay_profile_color) */
+    int banner_accent;          /* -1 = the same as accent */
+    int online;
+    int verified;
+    int is_me;
+    int incoming;               /* a pending request they sent me */
+    int friends;                /* -1 = unknown */
+    int followers;              /* -1 = unknown (follows not set up) */
+    int following;
+    int i_follow;
+    int follows_me;
+    int achievements_shown;     /* 1 = the server keeps public achievements (profile_showcase.sql) */
+    int achievement_points;
+    int games_played;           /* games with time played */
+} okay_person_info;
+int okay_account_person_open(okay_account* a, const char* id_or_username, int by_username);
+int okay_account_person(okay_account* a, okay_person_info* out);
+
+/* An achievement: yours (okay_achievement) or someone's public one (okay_account_person_achievement). */
+typedef struct okay_achievement_info {
+    const char* id;
+    const char* label;
+    int64_t when;   /* unix seconds it was unlocked */
+    int points;     /* 5 to 100 */
+    int pinned;     /* shown on the profile's showcase */
+} okay_achievement_info;
+int okay_account_person_achievement_count(okay_account* a);   /* newest first, the pinned ones marked */
+int okay_account_person_achievement(okay_account* a, int index, okay_achievement_info* out);
+typedef struct okay_playtime_info {
+    const char* key;
+    const char* title;
+    int64_t seconds;
+    int64_t last_played;
+} okay_playtime_info;
+int okay_account_person_playtime_count(okay_account* a);       /* most played first */
+int okay_account_person_playtime(okay_account* a, int index, okay_playtime_info* out);
+typedef struct okay_activity_info {
+    const char* kind;   /* "online", "playing", "achievement" or "publish" */
+    const char* detail; /* the game, the achievement or what was published */
+    int64_t when;
+} okay_activity_info;
+int okay_account_person_activity_count(okay_account* a);       /* newest first; only when you may see it (friends) */
+int okay_account_person_activity(okay_account* a, int index, okay_activity_info* out);
+int okay_account_person_badge_count(okay_account* a);
+const char* okay_account_person_badge(okay_account* a, int index); /* "staff", "developer", "moderator", "beta", "partner" */
+/* What you can do on the profile open (okay::Profiles): ask to be friends, accept their request, remove the friendship (or take
+ * back a request), follow or stop following. The profile is read again after each. Message, block and report use
+ * okay_account_chat_open ("d:" + id), okay_account_block and okay_account_report ("user"). */
+int okay_account_person_add_friend(okay_account* a);
+int okay_account_person_accept(okay_account* a);
+int okay_account_person_unfriend(okay_account* a);
+int okay_account_person_follow(okay_account* a, int follow);
+/* Pin achievements (their ids, at most 6) to your profile's showcase (Profiles::SaveShowcase; profile_showcase.sql). Your
+ * published games and banner stay as the last read of your own profile had them. */
+int okay_account_set_showcase(okay_account* a, const char* const* achievement_ids, int count);
+/* Copy your achievements on this device to your public profile (Profiles::SyncAchievements, user_achievements). */
+int okay_account_achievements_sync(okay_account* a);
+
+/* Who can reach you and what others see (okay::BlockList::FetchSettings / SaveSettings, the privacy_settings table of
+ * blocks.sql, the launcher's Settings > Privacy & Safety): each 0 everyone, 1 friends only, 2 nobody (friend_requests: 0 or 2). */
+typedef struct okay_privacy_info {
+    int dm_from;
+    int profile_visibility;
+    int online_visibility;
+    int friend_requests;
+    int calls_from;
+    int support; /* okay_account_privacy fills it: 1 kept on the account, 2 not set up on the server (blocks.sql), 0 not known */
+} okay_privacy_info;
+int okay_account_privacy(okay_account* a, okay_privacy_info* out);
+int okay_account_set_privacy(okay_account* a, const okay_privacy_info* in);
+/* The people you blocked (okay::BlockList::Fetch, read once per sign-in), for Unblock (okay_account_unblock). */
+typedef struct okay_blocked_info {
+    const char* id;
+    const char* name; /* the name saved with the block ("" when none) */
+} okay_blocked_info;
+int okay_account_blocked_count(okay_account* a);
+int okay_account_blocked(okay_account* a, int index, okay_blocked_info* out);
+/* Sign-in and security (AccountService::ChangePassword / ChangeEmail / ChangeUsername, as the launcher's Account page): a new
+ * email gets a confirmation link first. */
+int okay_account_change_password(okay_account* a, const char* new_password);
+int okay_account_change_email(okay_account* a, const char* new_email);
+int okay_account_change_username(okay_account* a, const char* new_username);
+/* Download my data (okay::account::data::BuildExport, the launcher's): one JSON file of every row your account may read, saved
+ * in `folder` (NULL = <data folder>/exports) as okayspace-data-<username>-<date>.json. okay_account_message says where, and
+ * what could not be read. */
+int okay_account_export_data(okay_account* a, const char* folder);
+
+/* Your achievements on this device (okay::Achievements: achievements.txt in the per-user folder that games and the launcher
+ * share), read again by okay_achievements_refresh, newest first. Points add up to a level (Achievements::Level, shown as
+ * level + 1 like the launcher) and the way to the next (0..1). */
+int okay_achievements_refresh(void); /* how many */
+int okay_achievement_count(void);
+int okay_achievement(int index, okay_achievement_info* out); /* pinned: from the last okay_account_person_open of yourself */
+int okay_achievement_points(void);
+int okay_achievement_level(void);
+float okay_achievement_level_progress(void);
+/* Record an unlock, as a game does (Achievements::Unlock): 1 the first time, 0 when it was already unlocked. */
+int okay_achievement_unlock(const char* id, const char* label, int points);
+
+/* Appearance (OkayUI's design, appearance.json: the launcher's Settings > Appearance and the editor's): the designs by name,
+ * light or dark, text size and reduced motion. A change applies at once and is saved for every program. */
+typedef struct okay_appearance_info {
+    const char* design;   /* a name from okay_ui_design_name */
+    int scheme;           /* 0 like the device, 1 dark, 2 light */
+    float text_size;      /* 0.85 to 1.3 */
+    int reduce_motion;    /* 1 = no motion */
+} okay_appearance_info;
+int okay_ui_design_count(void);
+const char* okay_ui_design_name(int index);
+int okay_ui_appearance(okay_appearance_info* out);
+int okay_ui_set_appearance(const okay_appearance_info* in);
+/* A phone's notification permission (okay::mobile): 0 not asked yet, 1 allowed, 2 refused, 3 refused for good, 4 restricted.
+ * Asking shows the system's question (1 asked, 0 it cannot be asked here; a desktop asks nobody and answers allowed at once);
+ * refused for good is changed in the phone's settings (okay_ui_open_app_settings: 0 when there is no such page). */
+int okay_ui_notification_permission(void);
+int okay_ui_request_notification_permission(void);
+int okay_ui_open_app_settings(void);
+
 /* ---- the account's social side: messages, forums, game servers, reports and blocks ----------------------------------- */
 
 /* Every call is the launcher's own code (engine/src/CApi/Social.cpp): okay::Messages for direct and group chats with
@@ -524,11 +795,23 @@ typedef struct okay_chat_info {
     int group;         /* 1 = a group chat */
     int members;       /* a group's member count */
     int online;        /* a direct chat with a friend who is online now */
+    int pinned;        /* kept at the top of the list (okay_account_chat_set_flag OKAY_CHAT_PINNED) */
+    int muted;         /* its unread messages do not count in okay_account_chat_unread (OKAY_CHAT_MUTED) */
+    int marked_unread; /* marked unread by hand (OKAY_CHAT_MARKED_UNREAD): shown as unread until it is opened */
+    int owner;         /* a group I made (I may rename it and add or remove people) */
+    int archived;      /* moved out of the list by hand (OKAY_CHAT_ARCHIVED); its unread messages do not count */
 } okay_chat_info;
 int okay_account_chats_refresh(okay_account* a);
 int okay_account_chat_count(okay_account* a);
 int okay_account_chat(okay_account* a, int index, okay_chat_info* out);
-int okay_account_chat_unread(okay_account* a); /* the unread count over every conversation */
+int okay_account_chat_unread(okay_account* a); /* the unread count over every conversation (muted ones left out) */
+/* Pin, mute or mark unread a conversation (`flag` one of these, `on` 1 or 0). Kept on this device (chat_flags_<account>.cfg
+ * beside chat_seen_<account>.cfg); the list is sorted again (pinned first). */
+#define OKAY_CHAT_PINNED 1
+#define OKAY_CHAT_MUTED 2
+#define OKAY_CHAT_MARKED_UNREAD 4
+#define OKAY_CHAT_ARCHIVED 8
+int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int on);
 /* Read a conversation (the newest 100 messages, oldest first) and mark it seen: in chat_seen_<account>.cfg (the launcher's and
  * OkayConsole's file) and on the server (the other side's "Seen"). */
 int okay_account_chat_open(okay_account* a, const char* key);
@@ -543,16 +826,87 @@ typedef struct okay_message_info {
     int edited;
     int kind;                /* OKAY_MESSAGE_TEXT, or OKAY_MESSAGE_PARTY_INVITE (body is then "Party invite", never the raw party id) */
     const char* invite_from; /* a party invite: the inviter's name as the invite carries it ("" when it has none); "" otherwise */
+    int64_t reply_to;         /* the message this one answers (0 = none) */
+    const char* reply_sender; /* that message's sender ("" when it is not among the messages read) */
+    const char* reply_body;   /* and its words, as the bubble's quote shows them ("" when it is not read) */
+    const char* reactions;    /* the reactions, "heart:2,laugh:1" (key:count, the most first); "" for none */
+    const char* my_reactions; /* the ones I left, "heart,laugh" */
+    const char* media_url;    /* OKAY_MESSAGE_IMAGE or _FILE: the file's address */
+    const char* media_path;   /* OKAY_MESSAGE_IMAGE: the picture on this device ("" until it is downloaded) */
+    const char* file_name;    /* OKAY_MESSAGE_FILE: its name and size ("2.5 MB") */
+    const char* file_size;
+    int receipt;              /* a message of mine in a direct chat: OKAY_RECEIPT_SENT, _DELIVERED or _SEEN; else 0 */
+    int pinned;               /* pinned in this chat, for everyone in it (docs/sql/chat_extras.sql message_pins) */
+    int starred;              /* saved on this device (okay_account_chat_star) */
 } okay_message_info;
-enum { OKAY_MESSAGE_TEXT = 0, OKAY_MESSAGE_PARTY_INVITE = 1 };
+enum { OKAY_MESSAGE_TEXT = 0, OKAY_MESSAGE_PARTY_INVITE = 1, OKAY_MESSAGE_IMAGE = 2, OKAY_MESSAGE_FILE = 3 };
+/* Sent: the server has it. Delivered: the other person's app was online after it. Seen: they read up to it
+ * (docs/sql/chat_receipts.sql; without it on the server every message stays at Sent). */
+enum { OKAY_RECEIPT_NONE = 0, OKAY_RECEIPT_SENT = 1, OKAY_RECEIPT_DELIVERED = 2, OKAY_RECEIPT_SEEN = 3 };
 int okay_account_chat_message_count(okay_account* a);
 int okay_account_chat_message(okay_account* a, int index, okay_message_info* out);
 /* Send a message (refused in words by the text filter or a privacy rule); the open conversation is read again. */
 int okay_account_chat_send(okay_account* a, const char* key, const char* body);
+/* The same, as an answer to the message `reply_to` (its id; 0 = a plain message). */
+int okay_account_chat_reply(okay_account* a, const char* key, const char* body, int64_t reply_to);
+/* Change the words of one of my messages in the open conversation (the old words are kept in its edit history when the
+ * server has docs/sql/chat_extras.sql), or take one of mine back for everyone. */
+int okay_account_chat_edit(okay_account* a, int64_t id, const char* body);
+int okay_account_chat_delete(okay_account* a, int64_t id);
+/* Add (on 1) or take back (on 0) my reaction `emoji` (a key of the reaction palette: heart, thumbsup, laugh, wow, sad, fire)
+ * on a message of the open conversation. */
+int okay_account_chat_react(okay_account* a, int64_t id, const char* emoji, int on);
+/* The open conversation reads its newest 50 messages; this reads the 50 before the oldest held (the list grows at the
+ * front). okay_account_chat_has_older: 1 while there are more. */
+int okay_account_chat_older(okay_account* a);
+int okay_account_chat_has_older(okay_account* a);
+/* Look for what changed in the open conversation (new messages, edits, reactions, Seen, typing): 1 when something did, 0
+ * when nothing did, below 0 on a failure. It waits for the server (a few short requests): call it every few seconds while a
+ * conversation is shown. New messages are marked seen. */
+int okay_account_chat_poll(okay_account* a);
+/* A direct chat: tell the other person I am typing (call it now and then while the box has words), and whether they are
+ * typing to me now (as the last open or poll read it). */
+int okay_account_chat_typing(okay_account* a);
+int okay_account_chat_peer_typing(okay_account* a);
+/* Send a picture or another file from this device (`path`): uploaded to the server's chat files (docs/sql/chat_media.sql),
+ * then a picture is sent as its address (shown as the picture) and any other file as "[File] name (size) address". */
+int okay_account_chat_send_file(okay_account* a, const char* key, const char* path);
+/* Pin a message of the open conversation for everyone in it (on 1) or unpin it (on 0): the server's message_pins. */
+int okay_account_chat_pin(okay_account* a, int64_t id, int on);
+/* Save a message of the open conversation on this device (on 1) or forget it (on 0); the saved ones, newest saved first. */
+int okay_account_chat_star(okay_account* a, int64_t id, int on);
+typedef struct okay_starred_info {
+    const char* key;    /* the conversation it is in */
+    int64_t id;
+    int64_t when;
+    const char* chat;   /* the conversation's name when it was saved */
+    const char* sender;
+    const char* body;   /* its words on one line ("Photo", "File: name") */
+} okay_starred_info;
+int okay_account_starred_count(okay_account* a);   /* reads the saved list */
+int okay_account_starred(okay_account* a, int index, okay_starred_info* out);
+/* Send a message of the open conversation again, as it is, to another conversation (`to_key`). */
+int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key);
 /* Open the direct chat with a friend (their friendship row, as okay_friend_info gives it). */
 int okay_account_chat_start(okay_account* a, int64_t friend_row);
 /* Make a group chat with friends (their friendship rows) and open it. */
 int okay_account_group_create(okay_account* a, const char* title, const int64_t* friend_rows, int count);
+/* A group's people (`key` "g:<id>"), the owner first. */
+typedef struct okay_member_info {
+    const char* id;   /* their account id */
+    const char* name;
+    int owner;        /* made the group */
+    int me;
+    int64_t last_read;   /* the newest message they have read in the group (a message is Seen by them when its id is at most this) */
+} okay_member_info;
+int okay_account_group_members_refresh(okay_account* a, const char* key);
+int okay_account_group_member_count(okay_account* a);
+int okay_account_group_member(okay_account* a, int index, okay_member_info* out);
+/* The group's owner: rename it, add a friend (their friendship row), take someone out. Anyone: leave it. */
+int okay_account_group_rename(okay_account* a, const char* key, const char* title);
+int okay_account_group_add(okay_account* a, const char* key, int64_t friend_row);
+int okay_account_group_remove(okay_account* a, const char* key, const char* member_id);
+int okay_account_group_leave(okay_account* a, const char* key);
 
 /* Report something to the moderators (the reports table): `kind` "user" (an account id), "message", "group_message",
  * "forum_thread", "forum_post" or "server" (a number); `reason` one of okay_report_reason_key. okay_account_message says what

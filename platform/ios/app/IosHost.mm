@@ -60,6 +60,7 @@ public:
     bool PostNotification(const mobile::Notification& n, int delaySeconds) override { return apple::PostNotification(n, delaySeconds); }
     bool CancelNotification(const std::string& id) override { return apple::CancelNotification(id); }
     bool OpenUrl(const std::string& url) override { return apple::OpenUrl(url); }
+    bool PickPhoto() override { return apple::PickPhoto(vc); }
 };
 
 struct App {

@@ -176,6 +176,10 @@ public:
     /// AndroidJni.cpp InstallApk). False where the OS has no such thing (iOS never installs a downloaded program: Apple's rules;
     /// a desktop) or it did not work; the caller then offers the download link instead.
     virtual bool InstallPackage(const std::string& path) { (void)path; return false; }
+    /// Show the system's photo picker (iOS PHPickerViewController, Android's photo picker, ACTION_PICK_IMAGES). True when it was
+    /// shown; the photo comes back later through mobile::PostPickedPhoto (a file the app may read, "" when the person cancelled).
+    /// False when this platform has no picker the app can reach (the default: nothing here asks for one yet).
+    virtual bool PickPhoto() { return false; }
 };
 
 /// The default when no platform installed one: a desktop answers like a desktop and writes every request down. The simulator
@@ -199,6 +203,8 @@ public:
     bool CancelNotification(const std::string& id) override { cancelledNotifications.push_back(id); return canNotify; }
     bool OpenUrl(const std::string& url) override { openedUrls.push_back(url); return canOpenUrl; }
     bool InstallPackage(const std::string& path) override { installedPackages.push_back(path); return canInstallPackages; }
+    /// The picker "opens" and at once answers `photoAnswer` (the simulator and tests set it) when canPickPhoto.
+    bool PickPhoto() override;
 
     std::string name = "desktop";
     bool hasKeyboard = false;                   ///< an on-screen keyboard exists (the simulator: yes)
@@ -211,6 +217,11 @@ public:
     bool canNotify = false, canOpenUrl = false;
     /// A desktop hands no app package to an installer through this seam (tests set it).
     bool canInstallPackages = false;
+    /// A photo picker: none on a desktop (a file path is typed there instead); the simulator and tests may say yes and pick
+    /// `photoAnswer` ("" = the person cancelled).
+    bool canPickPhoto = false;
+    std::string photoAnswer;
+    int photoPicks = 0;
     /// False (a desktop): every permission reads Granted. True (the simulator): NotDetermined until asked, then `answers`.
     bool asksPermissions = false;
     /// The answer a permission dialog gives, per permission (used when asksPermissions).
@@ -301,6 +312,13 @@ bool OpenUrl(const std::string& url);
 /// Hand a downloaded and checked app package (a regular file ending in ".apk") to the system installer (Services::InstallPackage).
 /// False when it is refused or the platform cannot.
 bool InstallPackage(const std::string& path);
+/// Ask for a photo from the phone's library (Services::PickPhoto). False when there is no picker here; else the answer comes
+/// later: TakePickedPhoto gives it once.
+bool PickPhoto();
+/// The platform's answer to PickPhoto: the picked photo as a file the app can read ("" = cancelled). Called on the game thread.
+void PostPickedPhoto(const std::string& path);
+/// The answer once (true and `path` set, "" when cancelled); false while none came since the last take.
+bool TakePickedPhoto(std::string& path);
 
 /// Turn one platform event into the shared facts and script events: AppWillSuspend / AppSuspended set Status::appPaused and post
 /// on_application_pause(true) once; AppResumed clears it and posts on_application_pause(false); AppLowMemory posts on_low_memory;

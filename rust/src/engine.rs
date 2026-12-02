@@ -275,6 +275,92 @@ impl Engine {
         check(unsafe { ffi::okay_engine_capture_png(self.ptr, p.as_ptr(), width, height) })
     }
 
+    // ---- the editor's Scene view (okay_view_*: an engine from Engine::editor only) ----
+
+    /// The scene drawn `width` x `height` from the editor's camera (`game` false) or the game's (`game` true; always while
+    /// playing): RGBA pixels, row 0 at the top. Borrowed until the next call on the engine.
+    pub fn view_render(&mut self, width: i32, height: i32, game: bool) -> Result<&[u32]> {
+        let mode = if game { ffi::OKAY_VIEW_GAME } else { ffi::OKAY_VIEW_EDITOR };
+        let p = unsafe { ffi::okay_view_render(self.ptr, width, height, mode) };
+        if p.is_null() {
+            return Err(Error::last(ffi::OKAY_ERR));
+        }
+        Ok(unsafe { std::slice::from_raw_parts(p, (width.max(1) as usize) * (height.max(1) as usize)) })
+    }
+    /// Turn the editor's camera around what it looks at (degrees).
+    pub fn view_orbit(&mut self, yaw: f32, pitch: f32) -> Result<()> {
+        check(unsafe { ffi::okay_view_orbit(self.ptr, yaw, pitch) })
+    }
+    /// Slide the camera so the scene follows (dx, dy) pixels.
+    pub fn view_pan(&mut self, dx: f32, dy: f32) -> Result<()> {
+        check(unsafe { ffi::okay_view_pan(self.ptr, dx, dy) })
+    }
+    /// Closer (> 1) or further (< 1).
+    pub fn view_zoom(&mut self, factor: f32) -> Result<()> {
+        check(unsafe { ffi::okay_view_zoom(self.ptr, factor) })
+    }
+    /// Look at the selected object (nothing selected: everything).
+    pub fn view_frame_selected(&mut self) -> Result<()> {
+        check(unsafe { ffi::okay_view_frame_selected(self.ptr) })
+    }
+    /// Select what is under (x, y): true when something was there (nothing: the selection is cleared).
+    pub fn view_pick(&mut self, x: f32, y: f32) -> Result<bool> {
+        match unsafe { ffi::okay_view_pick(self.ptr, x, y) } {
+            ffi::OKAY_OK => Ok(true),
+            ffi::OKAY_ERR_NOT_FOUND => Ok(false),
+            c => Err(Error::last(c)),
+        }
+    }
+    /// What to draw over the picture: records of [`ffi::OKAY_VIEW_RECORD`] floats (okay_view_overlay).
+    pub fn view_overlay(&mut self, tool: i32, handle_px: f32, out: &mut Vec<f32>) {
+        let n = unsafe { ffi::okay_view_overlay(self.ptr, tool, handle_px, std::ptr::null_mut(), 0) };
+        out.clear();
+        if n <= 0 {
+            return;
+        }
+        out.resize(n as usize, 0.0);
+        let m = unsafe { ffi::okay_view_overlay(self.ptr, tool, handle_px, out.as_mut_ptr(), n) };
+        out.truncate(m.clamp(0, n) as usize);
+    }
+    /// The handle axis (0 X, 1 Y, 2 Z) under (x, y), if any.
+    pub fn view_handle_at(&mut self, tool: i32, handle_px: f32, x: f32, y: f32) -> Option<i32> {
+        let a = unsafe { ffi::okay_view_handle_at(self.ptr, tool, handle_px, x, y) };
+        (0..3).contains(&a).then_some(a)
+    }
+    pub fn view_drag_begin(&mut self, tool: i32, axis: i32, x: f32, y: f32) -> Result<()> {
+        check(unsafe { ffi::okay_view_drag_begin(self.ptr, tool, axis, x, y) })
+    }
+    pub fn view_drag_move(&mut self, x: f32, y: f32) -> Result<()> {
+        check(unsafe { ffi::okay_view_drag_move(self.ptr, x, y) })
+    }
+    /// The finger lifted: `keep` makes the change one undo step, else the object goes back.
+    pub fn view_drag_end(&mut self, keep: bool) -> Result<()> {
+        check(unsafe { ffi::okay_view_drag_end(self.ptr, keep as c_int) })
+    }
+
+    /// Autosave of the unsaved scene into `dir` (the desktop editor's model): how many recovered copies wait.
+    pub fn autosave_start(&mut self, dir: &Path, interval_seconds: f32) -> Result<usize> {
+        let d = cstr(&dir.to_string_lossy());
+        let n = unsafe { ffi::okay_editor_autosave_start(self.ptr, d.as_ptr(), interval_seconds) };
+        if n < 0 {
+            Err(Error::last(ffi::OKAY_ERR))
+        } else {
+            Ok(n as usize)
+        }
+    }
+    /// Once a frame: true when a copy was written.
+    pub fn autosave_tick(&mut self, dt: f32) -> bool {
+        unsafe { ffi::okay_editor_autosave_tick(self.ptr, dt) == 1 }
+    }
+    /// Write a copy now (the app going to the background).
+    pub fn autosave_now(&mut self) -> Result<()> {
+        check(unsafe { ffi::okay_editor_autosave_now(self.ptr) })
+    }
+    /// Answer the oldest recovered copy: bring it back (`restore`) or delete it.
+    pub fn autosave_answer(&mut self, restore: bool) -> Result<()> {
+        check(unsafe { ffi::okay_editor_autosave_answer(self.ptr, restore as c_int) })
+    }
+
     /// The last error the engine reported (for a call that returned a plain value).
     pub fn last_error() -> String {
         text(unsafe { ffi::okay_last_error() })

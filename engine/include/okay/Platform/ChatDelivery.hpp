@@ -34,6 +34,7 @@
 #include <map>
 #include <random>
 #include <set>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -247,6 +248,50 @@ inline std::map<std::string, long> SeenWithFloor(const std::map<std::string, lon
     }
     return out;
 }
+/// The first http(s) address in a message that points at a picture (by its ending: .png .jpg .jpeg .bmp .gif .webp, before
+/// any "?"), so the message shows the picture; "" when there is none. Moved out of launcher/main.cpp (FirstImageUrl).
+inline std::string FirstImageUrl(const std::string& body) {
+    std::size_t i = 0, n = body.size();
+    while (i < n) {
+        while (i < n && (body[i] == ' ' || body[i] == '\n')) ++i;
+        std::size_t j = i;
+        while (j < n && body[j] != ' ' && body[j] != '\n') ++j;
+        std::string tok = body.substr(i, j - i);
+        i = j;
+        if (tok.rfind("http://", 0) == 0 || tok.rfind("https://", 0) == 0) {
+            std::string low = tok;
+            for (auto& c : low) c = (char)std::tolower((unsigned char)c);
+            std::size_t q = low.find('?');
+            if (q != std::string::npos) low.erase(q);
+            for (const char* ext : {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}) {
+                const std::size_t e = std::char_traits<char>::length(ext);
+                if (low.size() >= e && low.compare(low.size() - e, e, ext) == 0) return tok;
+            }
+        }
+    }
+    return "";
+}
+/// A file message, "[File] <name> (<size>) <url>" (okay::Messages::FileMessageBody): its parts. False for anything else.
+/// Moved out of launcher/main.cpp (ParseChatFile).
+struct FileMessage { std::string name, size, url; };
+inline bool ParseFileMessage(const std::string& body, FileMessage& out) {
+    if (body.rfind("[File] ", 0) != 0) return false;
+    std::size_t us = body.find_last_of(' ');
+    if (us == std::string::npos || us < 7) return false;
+    out.url = body.substr(us + 1);
+    if (out.url.rfind("http", 0) != 0) return false;
+    std::string mid = body.substr(7, us - 7);   // "<name> (<size>)"
+    std::size_t lp = mid.rfind(" (");
+    if (lp != std::string::npos && !mid.empty() && mid.back() == ')') {
+        out.name = mid.substr(0, lp);
+        out.size = mid.substr(lp + 2, mid.size() - lp - 3);
+    } else {
+        out.name = mid;
+        out.size.clear();
+    }
+    return !out.name.empty();
+}
+
 /// The badge on an avatar or a tab: "" for none, the number, "99+" above 99.
 inline std::string BadgeText(int n) { return n <= 0 ? std::string() : n > 99 ? std::string("99+") : std::to_string(n); }
 

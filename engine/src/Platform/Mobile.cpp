@@ -159,7 +159,14 @@ bool DesktopServices::ShouldShowRationale(Permission p) { return asked[Idx(p)] &
 bool DesktopServices::SetAllowedOrientations(std::uint32_t mask) { allowedOrientations = mask & kOrientAll; return canRotate; }
 bool DesktopServices::SetKeepScreenOn(bool on) { keepScreenOn = on; return canKeepScreenOn; }
 bool DesktopServices::ShareText(const std::string& text, const std::string& subject) { shares.emplace_back(text, subject); return canShare; }
+bool DesktopServices::PickPhoto() {
+    ++photoPicks;
+    if (!canPickPhoto) return false;
+    PostPickedPhoto(photoAnswer);
+    return true;
+}
 void DesktopServices::ResetLogs() {
+    photoPicks = 0;
     vibrations.clear(); shares.clear(); notifications.clear(); scheduled.clear(); cancelledNotifications.clear(); openedUrls.clear(); installedPackages.clear(); cancelCount = 0; keyboardVisible = false; keyboardKind = KeyboardKind::Text; keyboardCalls = 0; settingsOpened = 0; keepScreenOn = false; allowedOrientations = kOrientAll;
     for (int i = 0; i < (int)Permission::Count; ++i) { asked[i] = false; status[i] = PermissionStatus::NotDetermined; }
 }
@@ -225,6 +232,8 @@ struct State {
     std::string rationale[(int)Permission::Count];
     PermissionStatus results[(int)Permission::Count] = {};
     std::pair<std::string, std::string> opened;   // the last notification the game was opened from
+    bool photoReady = false;                       // PostPickedPhoto came and TakePickedPhoto has not taken it
+    std::string photo;
 };
 State& S() { static State s; return s; }
 }
@@ -304,6 +313,15 @@ bool InstallPackage(const std::string& path) {
     const bool apk = path.size() > 4 && path.compare(path.size() - 4, 4, ".apk") == 0;
     return apk && std::filesystem::is_regular_file(std::filesystem::u8path(path), ec) && ActiveServices().InstallPackage(path);
 }
+bool PickPhoto() { return ActiveServices().PickPhoto(); }
+void PostPickedPhoto(const std::string& path) { S().photo = path; S().photoReady = true; }
+bool TakePickedPhoto(std::string& path) {
+    if (!S().photoReady) return false;
+    path = S().photo;
+    S().photoReady = false;
+    S().photo.clear();
+    return true;
+}
 
 bool OnPlatformEvent(const platform::Event& e) {
     using ET = platform::EventType;
@@ -343,6 +361,8 @@ void ResetSession() {
     s.keyboard = false;
     for (int i = 0; i < (int)Permission::Count; ++i) { s.rationale[i].clear(); s.results[i] = PermissionStatus::NotDetermined; }
     s.opened = {};
+    s.photoReady = false;
+    s.photo.clear();
     Desktop().ResetLogs();
 }
 

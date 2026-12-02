@@ -4,12 +4,11 @@
 //! post, the server list and its search, a report and a block (the blocked person's messages, posts and servers leave every
 //! list). With OKAY_SHOT_DIR set, `phone_pictures` also draws each new page at iPhone size into that folder.
 mod common;
-use common::{field, iso, now, turn, LEE, ME, SAM, TOKEN, TROLL};
+use common::{field, iso, now, turn, LEE, ME, SAM, TROLL};
 use okay::launcher_app::forms::{ChatFilter, Chats};
 use okay::launcher_app::forums::Forums;
-use okay::launcher_app::servers::{server_line, server_matches, Servers};
-use okay::{Account, ChatMark, GameServer, HttpRequest, MessageKind, Receipt, ReportKind};
-use std::cell::RefCell;
+use okay::launcher_app::servers::Servers;
+use okay::{ChatMark, HttpRequest, MessageKind, Receipt, ReportKind};
 use std::fs;
 use std::path::PathBuf;
 

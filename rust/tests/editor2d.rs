@@ -79,7 +79,7 @@ fn make_a_2d_level_like_a_finger_would() {
     assert!(p.grid.tiles.iter().all(|t| *t == 0));
     // the picture at a phone's size, the map in view
     v.frame_selected();
-    let _ = v.picture(390, 600);
+    let _ = v.picture(390, 600, 1.0);
     // a finger: down on cell (2, 3), moved to (6, 3), lifted: five cells, one undo step
     let centre = |v: &mut EditorView, c: (i32, i32)| {
         v.twod.paint.as_mut().unwrap().cursor = Some(c);

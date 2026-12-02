@@ -175,10 +175,11 @@ impl Tracker {
         let mut first = last;
         for i in 1..kept {
             let s = self.samples[(self.n - 1 - i) % 8];
-            first = s;
-            if last.0 - s.0 >= TRACK_SPAN {
+            // the oldest sample inside the span (or, with none inside it, the one just before it)
+            if last.0 - s.0 > TRACK_SPAN && i > 1 {
                 break;
             }
+            first = s;
         }
         let dt = (last.0 - first.0) as f32;
         if dt <= 1e-4 {

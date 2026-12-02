@@ -137,7 +137,7 @@ pub struct Stage {
     to_top: Option<(f32, f64)>,
     /// The page's data arrived (it had shown placeholders): when, for the fade in. And whether it was loading last frame.
     arrived: Option<f64>,
-    was_loading: bool,
+    was_loading: Option<String>,
     /// Screenshots: a scroll position forced on the page (--scroll).
     pub forced_scroll: Option<f32>,
 }
@@ -460,10 +460,13 @@ impl App {
         let cur_tabs = tabs_of(&self.nav);
         let other_tabs = !cur_tabs && tabs_of(&other);
         let other_section = other.section_index();
+        let live_on_top = self.stage.top_is_current;
+        // a tab bar that stays put goes over both pages (never dimmed), unless the page on top covers it (a conversation leaving)
+        let bar_last = cur_tabs && (live_on_top || tabs_of(&other));
         let mut draw = |app: &mut App, f: &mut Frame, live: bool| {
             if live {
                 app.page_at(f, cur_x, w, h, true);
-                if cur_tabs {
+                if cur_tabs && !bar_last {
                     go_to = app.tab_bar_at(f, 0.0, w, h, current);
                 }
             } else {
@@ -473,7 +476,6 @@ impl App {
                 }
             }
         };
-        let live_on_top = self.stage.top_is_current;
         draw(self, f, !live_on_top);
         // the page under darkens as it is covered, and the top page casts a soft shadow onto it
         let top_x = fr.top_x;
@@ -485,6 +487,9 @@ impl App {
             }
         }
         draw(self, f, live_on_top);
+        if bar_last {
+            go_to = self.tab_bar_at(f, 0.0, w, h, current);
+        }
         go_to
     }
 
@@ -783,10 +788,11 @@ impl App {
         }
         let loading = self.page_loading();
         // the data came (not a pull's refresh: that has its spinner): fade it in over the placeholders
-        if self.stage.was_loading && !loading && !refreshing && !self.pull.busy() && !self.reduce_motion {
+        let key = self.nav.key();
+        if self.stage.was_loading.as_deref() == Some(key.as_str()) && !loading && !refreshing && !self.pull.busy() && !self.reduce_motion {
             self.stage.arrived = Some(now);
         }
-        self.stage.was_loading = loading;
+        self.stage.was_loading = if loading { Some(key) } else { None };
         self.pull.loaded(loading, now);
         let gap = self.pull.gap(now);
         if gap > 0.5 {

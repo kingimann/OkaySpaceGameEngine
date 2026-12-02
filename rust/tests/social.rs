@@ -531,52 +531,93 @@ fn phone_pictures() {
         ("newscene_keyboard", "newscene", true, &["--keyboard", "336"]),
     ];
     for (name, page, signed_in, extra) in shots {
-        let fx = Fixture::new(&format!("shot_{}", name));
-        {
-            // a long message of mine (it wraps inside its bubble) and a party invite from the launcher (a card, never its id)
-            let t = now();
-            let mut srv = fx.server.borrow_mut();
-            srv.dms.push((
-                7,
-                ME.to_string(),
-                SAM.to_string(),
-                "Bringing Lee and the new desert map, and I fixed the spawn points so nobody starts inside a rock this time".into(),
-                t - 200,
-            ));
-            srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
-        }
-        let a = if *signed_in {
-            fx.signed_in()
-        } else {
-            let s = fx.server.clone();
-            common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
-        };
-        let shot = dir.join(format!("{}.png", name));
-        let mut args: Vec<String> = [
-            "--data",
-            &fx.data.to_string_lossy(),
-            "--config",
-            &fx.config.to_string_lossy(),
-            "--page",
-            page,
-            "--size",
-            "390x844",
-            "--safe-area",
-            "0,47,0,34",
-            "--frame-time",
-            "16",
-            "--frames",
-            "14",
-            "--screenshot",
-            &shot.to_string_lossy(),
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        args.extend(extra.iter().map(|s| s.to_string()));
-        let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
-        while r.frame() {}
-        assert_eq!(r.code, 0);
-        assert!(shot.exists(), "{}", shot.display());
+        picture_run(&dir, name, page, *signed_in, extra, 14, &[]);
+    }
+}
+
+/// One run of the app at 390 x 844 with the fake server's people and messages: `page`, signed in or not, `extra` arguments, for
+/// `frames` frames; the last frame is `dir/name.png` and each of `shots` `dir/name-N.png`.
+fn picture_run(dir: &std::path::Path, name: &str, page: &str, signed_in: bool, extra: &[&str], frames: i32, shots: &[i32]) {
+    let fx = Fixture::new(&format!("shot_{}", name));
+    {
+        // a long message of mine (it wraps inside its bubble) and a party invite from the launcher (a card, never its id)
+        let t = now();
+        let mut srv = fx.server.borrow_mut();
+        srv.dms.push((
+            7,
+            ME.to_string(),
+            SAM.to_string(),
+            "Bringing Lee and the new desert map, and I fixed the spawn points so nobody starts inside a rock this time".into(),
+            t - 200,
+        ));
+        srv.dms.push((8, SAM.to_string(), ME.to_string(), "[Party] 0b5c9e1a-7d1e-4c55-9a30-2f1d6c3b8e77\\nSam".into(), t - 100));
+    }
+    let a = if signed_in {
+        fx.signed_in()
+    } else {
+        let s = fx.server.clone();
+        common::open_account(&fx.data, &fx.config, move |r: &HttpRequest| answer(&mut s.borrow_mut(), r))
+    };
+    let shot = dir.join(format!("{}.png", name));
+    let mut args: Vec<String> = [
+        "--data",
+        &fx.data.to_string_lossy(),
+        "--config",
+        &fx.config.to_string_lossy(),
+        "--page",
+        page,
+        "--size",
+        "390x844",
+        "--safe-area",
+        "0,47,0,34",
+        "--frame-time",
+        "16",
+        "--frames",
+        &frames.to_string(),
+        "--screenshot",
+        &shot.to_string_lossy(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    args.extend(extra.iter().map(|s| s.to_string()));
+    if !shots.is_empty() {
+        args.push("--shots".into());
+        args.push(shots.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(","));
+    }
+    let mut r = okay::launcher_app::start_with_account(args, a).expect("start").expect("a window");
+    while r.frame() {}
+    assert_eq!(r.code, 0);
+    assert!(shot.exists(), "{}", shot.display());
+}
+
+/// Pictures of the app's motion part way through, frame by frame (OKAY_SHOT_DIR; nothing without it): a page pushed, a back
+/// swipe half way, let go and given up, a conversation pushed (the tab bar goes with the page under it), the side menu dragged
+/// half way and let go, a sheet dragged down, the large title folding as the page scrolls. The finger is scripted (--drag).
+#[test]
+fn motion_pictures() {
+    let Ok(dir) = std::env::var("OKAY_SHOT_DIR") else { return };
+    let _t = turn();
+    let dir = PathBuf::from(dir).join("motion");
+    fs::create_dir_all(&dir).unwrap();
+    // (picture, --page, extra arguments, frames, pictures at)
+    type Run<'a> = (&'a str, &'a str, &'a [&'a str], i32, &'a [i32]);
+    let runs: &[Run] = &[
+        ("push", "profile", &["--go", "settings"], 24, &[2, 4, 6, 8, 10, 14]),
+        ("swipe_half", "settings", &["--drag-hold", "6,420,195,420,3,9"], 12, &[6]),
+        ("swipe_back", "settings", &["--drag", "6,420,240,420,3,8"], 30, &[7, 10, 12, 14, 18]),
+        ("swipe_cancel", "settings", &["--drag", "6,420,90,420,3,14"], 34, &[14, 16, 18, 22]),
+        ("chat_push", "messages", &["--go", "chat"], 24, &[3, 6, 9, 12]),
+        ("menu_half", "home", &["--drag-hold", "6,420,150,420,3,9"], 12, &[]),
+        ("menu_open", "home", &["--drag", "6,420,200,420,3,6"], 26, &[8, 10, 13]),
+        ("sheet_drag", "newscene", &["--drag-hold", "195,505,195,640,3,9"], 12, &[]),
+        ("title_0", "home", &["--scroll", "0"], 6, &[]),
+        ("title_25", "home", &["--scroll", "25"], 6, &[]),
+        ("title_40", "home", &["--scroll", "40"], 6, &[]),
+        ("title_80", "home", &["--scroll", "80"], 6, &[]),
+        ("menu", "messages", &["--menu"], 6, &[]),
+    ];
+    for (name, page, extra, frames, shots) in runs {
+        picture_run(&dir, name, page, true, extra, *frames, shots);
     }
 }

@@ -280,9 +280,115 @@ impl SheetDrag {
     }
 }
 
+/// How long a finger rests on something before it counts as a long press (seconds).
+pub const LONG_PRESS_SECS: f64 = 0.5;
+/// How far (points) the finger, or the page under it, may move during a long press before it is a scroll instead.
+pub const LONG_PRESS_SLOP: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rest {
+    id: i64,
+    t0: f64,
+    x0: f32,
+    y0: f32,
+    scroll0: f32,
+    /// The press already did its job (the long press fired) or turned into a scroll: letting go must not tap too.
+    used: bool,
+}
+
+/// A press held on one thing (a message, a row; `id` tells which) without moving: [`LongPress::step`] says once, when
+/// [`LONG_PRESS_SECS`] have passed. Moving the finger more than [`LONG_PRESS_SLOP`], or the page scrolling that far under it,
+/// cancels it (that press was a scroll), and a press that fired or was cancelled is "used" so the tap on letting go is not
+/// also taken. Kept pure (times and positions come in) so it is tested as is; shared by every list that wants a long press.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LongPress {
+    rest: Option<Rest>,
+}
+
+impl LongPress {
+    /// Call each frame for each thing that can be held, with `down` true while the finger is on it. `fresh` is true on the
+    /// frame the finger went down. `at` is the finger's x and y and the page's scroll, `now` the clock (seconds).
+    /// True once, on the frame the hold is long enough.
+    pub fn step(&mut self, id: i64, down: bool, fresh: bool, at: (f32, f32, f32), now: f64) -> bool {
+        let (x, y, scroll_y) = at;
+        if !down {
+            return false;
+        }
+        match self.rest {
+            Some(r) if r.id == id && !fresh => {
+                if r.used {
+                    return false;
+                }
+                if (x - r.x0).abs() > LONG_PRESS_SLOP || (y - r.y0).abs() > LONG_PRESS_SLOP || (scroll_y - r.scroll0).abs() > LONG_PRESS_SLOP {
+                    self.rest = Some(Rest { used: true, ..r }); // a scroll, not a hold
+                    return false;
+                }
+                if now - r.t0 >= LONG_PRESS_SECS {
+                    self.rest = Some(Rest { used: true, ..r });
+                    return true;
+                }
+                false
+            }
+            _ => {
+                self.rest = Some(Rest { id, t0: now, x0: x, y0: y, scroll0: scroll_y, used: false });
+                false
+            }
+        }
+    }
+    /// The press on `id` fired or was cancelled by a scroll: a tap on letting go would be a mistake.
+    pub fn used(&self, id: i64) -> bool {
+        self.rest.is_some_and(|r| r.id == id && r.used)
+    }
+    /// Forget any press (a page was left).
+    pub fn clear(&mut self) {
+        self.rest = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_press_fires_once_after_half_a_second() {
+        let mut lp = LongPress::default();
+        assert!(!lp.step(7, true, true, (50.0, 50.0, 0.0), 10.0)); // the finger goes down
+        assert!(!lp.step(7, true, false, (50.0, 50.0, 0.0), 10.3)); // not yet
+        assert!(!lp.used(7));
+        assert!(lp.step(7, true, false, (52.0, 51.0, 0.0), 10.5)); // a little shake is fine: it fires
+        assert!(lp.used(7));
+        assert!(!lp.step(7, true, false, (52.0, 51.0, 0.0), 11.0)); // only once
+        assert!(lp.used(7) && !lp.used(8)); // letting go is not a tap
+    }
+
+    #[test]
+    fn long_press_is_cancelled_by_moving_or_scrolling() {
+        let mut lp = LongPress::default();
+        lp.step(1, true, true, (50.0, 50.0, 0.0), 0.0);
+        assert!(!lp.step(1, true, false, (50.0, 70.0, 0.0), 0.2)); // dragged: a scroll
+        assert!(lp.used(1));
+        assert!(!lp.step(1, true, false, (50.0, 50.0, 0.0), 2.0)); // and it never fires later
+        // the page scrolling under a still finger cancels it too
+        let mut lp = LongPress::default();
+        lp.step(2, true, true, (50.0, 50.0, 100.0), 0.0);
+        assert!(!lp.step(2, true, false, (50.0, 50.0, 130.0), 0.3));
+        assert!(!lp.step(2, true, false, (50.0, 50.0, 130.0), 0.9) && lp.used(2));
+    }
+
+    #[test]
+    fn long_press_restarts_for_a_new_press_or_another_thing() {
+        let mut lp = LongPress::default();
+        lp.step(1, true, true, (0.0, 0.0, 0.0), 0.0);
+        assert!(lp.step(1, true, false, (0.0, 0.0, 0.0), 0.6));
+        assert!(!lp.step(1, true, true, (0.0, 0.0, 0.0), 1.0)); // a new press on the same thing starts over
+        assert!(!lp.used(1));
+        assert!(!lp.step(1, true, false, (0.0, 0.0, 0.0), 1.4));
+        assert!(lp.step(1, true, false, (0.0, 0.0, 0.0), 1.5));
+        assert!(!lp.step(2, true, false, (0.0, 0.0, 0.0), 9.0)); // another thing under a held finger starts its own count
+        assert!(!lp.step(2, false, false, (0.0, 0.0, 0.0), 9.6)); // not down: nothing
+        lp.clear();
+        assert!(!lp.used(2));
+    }
 
     #[test]
     fn resistance() {

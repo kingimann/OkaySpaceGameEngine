@@ -44,6 +44,8 @@ struct MessageRow {
 struct MemberRow { std::string id, name; int owner = 0, me = 0; long long lastRead = 0; };
 /// A message saved on this device (chat_starred_<account>.cfg).
 struct StarRow { std::string key, chat, sender, body; long long id = 0, when = 0; };
+/// One earlier version of an edited message (message_edits), oldest first.
+struct EditRow { std::string body; long long when = 0; };
 /// A forum section (0 = the general board: threads posted in no section).
 struct SectionRow {
     long long id = 0, threads = 0, members = 0, latest = 0;
@@ -111,6 +113,8 @@ struct okay_account {
     long long peerRead = 0, peerSeenAt = 0;              // how far they read it, and when their app was last online
     std::vector<okay::capi::MemberRow> members;          // the group okay_account_group_members_refresh read
     std::vector<okay::capi::StarRow> stars;              // okay_account_starred: the saved messages read last
+    std::vector<okay::capi::EditRow> editVersions;       // okay_account_chat_edit_history: the earlier versions read last
+    std::vector<okay::capi::StarRow> searchHits;         // okay_account_chat_search: the messages found last (newest first)
     std::vector<okay::capi::SectionRow> sections;
     std::vector<okay::ForumThread> forumThreads;         // every thread the last forums refresh read
     std::vector<okay::ForumThread> threadView;           // the ones okay_account_forum_threads_in picked

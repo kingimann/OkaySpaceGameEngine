@@ -36,7 +36,7 @@ pub use profile::{
 };
 pub use servers::{GameServer, Ping, ServerPlayer};
 pub use social::{
-    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, Member, MessageKind, Receipt, ReportKind, Starred, REACTIONS,
+    parse_reactions, report_reasons, Chat, ChatMark, ChatMessage, EditVersion, Member, MessageKind, Receipt, ReportKind, Starred, REACTIONS,
 };
 pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Picture, Rgba, TextBox, TouchPull, Ui};
 

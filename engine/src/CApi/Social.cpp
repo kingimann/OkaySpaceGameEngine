@@ -647,6 +647,58 @@ int okay_account_starred(okay_account* a, int index, okay_starred_info* out) {
     return OKAY_OK;
 }
 
+int okay_account_chat_edit_history(okay_account* a, int64_t id) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        a->editVersions.clear();
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        if (!HeldMessage(a, id)) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
+        bool known = true;
+        const std::vector<okay::Messages::EditVersion> got = okay::Messages(*a->svc).EditHistory(ScopeOf(a), (long)id, &known);
+        for (const auto& v : got) a->editVersions.push_back({v.body, v.when});
+        if (!known) { a->Say(OKAY_OK, "Earlier versions aren't kept on this server yet (docs/sql/chat_extras.sql)."); return 0; }
+        a->Say(OKAY_OK, a->editVersions.empty() ? "No earlier versions were kept." : "");
+        return (int)a->editVersions.size();
+    });
+}
+int okay_account_chat_edit_version(okay_account* a, int index, okay_message_edit_info* out) {
+    if (!a || !out || index < 0 || index >= (int)a->editVersions.size()) return Fail(OKAY_ERR_ARGUMENT, "no such version");
+    const okay::capi::EditRow& r = a->editVersions[(std::size_t)index];
+    out->body = r.body.c_str(); out->when = r.when;
+    return OKAY_OK;
+}
+
+int okay_account_chat_search(okay_account* a, const char* query) {
+    return Guard([&] {
+        if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
+        a->searchHits.clear();
+        if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
+        std::string q = query ? query : "";
+        while (!q.empty() && (q.back() == ' ' || q.back() == '\n')) q.pop_back();
+        if (q.empty()) { a->Say(OKAY_OK, ""); return 0; }
+        for (const auto& h : okay::Messages(*a->svc).Search(q, 40)) {
+            okay::capi::StarRow x;
+            x.key = h.scope == "group" ? "g:" + std::to_string(h.groupId) : "d:" + h.uid;
+            x.id = h.id; x.when = h.when;
+            x.sender = h.mine ? "You" : h.senderName;
+            x.body = LastLine("", h.body);
+            const ChatRow* c = ChatOf(a, x.key);
+            x.chat = c ? c->title : (h.scope == "group" ? std::string("Group") : h.senderName);
+            if (x.sender.empty() && c) x.sender = c->title;
+            a->searchHits.push_back(x);
+        }
+        a->Say(OKAY_OK, a->searchHits.empty() ? "Nothing matches that." : "");
+        return (int)a->searchHits.size();
+    });
+}
+int okay_account_chat_search_hit(okay_account* a, int index, okay_search_hit_info* out) {
+    if (!a || !out || index < 0 || index >= (int)a->searchHits.size()) return Fail(OKAY_ERR_ARGUMENT, "no such result");
+    const okay::capi::StarRow& r = a->searchHits[(std::size_t)index];
+    out->key = r.key.c_str(); out->id = r.id; out->when = r.when; out->chat = r.chat.c_str(); out->sender = r.sender.c_str();
+    out->body = r.body.c_str();
+    return OKAY_OK;
+}
+
 int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");

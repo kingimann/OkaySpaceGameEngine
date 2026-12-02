@@ -70,6 +70,7 @@ inline const std::vector<QbRuleEntry>& QbRuleConditions() {
         {"key", "a key is held (type the key)", "N k Key {0}\nN b Branch\nW b 0 k 0\nIN b\nOUT b 0\n"},
         {"score", "the score is at least (type the score)", "N s ScoreGet\nN c Compare >=\nW c 0 s 0\nD c 1 {v0}\nN b Branch\nW b 0 c 0\nIN b\nOUT b 0\n"},
         {"chance", "by chance (type 0 to 1)", "N k Chance {0}\nN b Branch\nW b 0 k 0\nIN b\nOUT b 0\n"},
+        {"below", "this is lower than (type the height)", "N y GetY\nN c Compare <\nW c 0 y 0\nD c 1 {v0}\nN b Branch\nW b 0 c 0\nIN b\nOUT b 0\n"},
     };
     return t;
 }
@@ -96,6 +97,7 @@ inline const std::vector<QbRuleEntry>& QbRuleActions() {
         {"checkpoint", "save a checkpoint", "N a CheckpointSave\nIN a\nOUT a 0\n"},
         {"win", "win the game", "N a Win\nIN a\n"},
         {"lose", "lose the game", "N a Lose\nIN a\n"},
+        {"restart", "start the scene again", "N a RestartScene\nIN a\n"},
     };
     return t;
 }

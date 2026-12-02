@@ -1,0 +1,6 @@
+module b17
+
+void main() {
+    char c = 'a'
+    print(c == 97)
+}

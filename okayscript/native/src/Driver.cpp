@@ -123,7 +123,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     if (o.optimize) okaycodegen::optimizeModule(m);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     std::string error;
-    exe = okaycodegen::x64::elfExecutable(m, error);
+    okaycodegen::x64::ExecutableOptions xo;
+    xo.debugLine = true;
+    exe = okaycodegen::x64::elfExecutable(m, error, xo);
     if (exe.empty()) {
         std::cerr << "okayscript: OkayCodegen could not write the executable: " << error << "\n";
         return 70;

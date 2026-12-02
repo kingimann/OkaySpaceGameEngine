@@ -105,7 +105,7 @@ struct GlobalInfo {
 };
 
 // Calls that are not calls of a function in the program.
-enum Builtin { kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kSyscall0 = 10 };  // kSyscall0 + n: SyscallN
+enum Builtin { kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4, kSyscall0 = 10 };  // kSyscall0 + n: SyscallN
 
 struct Program {
     std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, then the standard library files

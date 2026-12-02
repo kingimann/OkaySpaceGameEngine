@@ -1,0 +1,17 @@
+module str_length_index
+
+void main() {
+    str s = "héllo"
+    print(s.length)
+    print(s.Length())
+    print(s[0])
+    print(s[1])
+    print(s[2])
+    print(s[3])
+    str e = ""
+    print(e.length)
+    u64 i = 5
+    print(s[i])
+    u8 first = s[0]
+    print(first + 1)
+}

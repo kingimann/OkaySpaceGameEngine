@@ -1,0 +1,5 @@
+module lib
+
+public i32 one() {
+    return 1
+}

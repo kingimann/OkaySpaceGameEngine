@@ -1,0 +1,20 @@
+module str_utf8_decode
+
+void main() {
+    str edges = "\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}"
+    print(edges.length)
+    foreach (c in edges) {
+        print(c as u32)
+    }
+    str words = "日本語"
+    print(words.length)
+    u64 n = 0
+    foreach (c in words) {
+        print(c as u32)
+        n += 1
+    }
+    print(n)
+    foreach (c in "ß€𐍈") {
+        print(c as u32)
+    }
+}

@@ -1,0 +1,52 @@
+module float_structs_arrays
+
+struct Vec2 {
+    f32 x
+    f32 y
+}
+
+struct Body {
+    f64 mass
+    Vec2 pos
+    f64[3] samples
+}
+
+f64 g = 2.5
+f32[3] gs = [0.5, 1.5, 2.5]
+
+Vec2 add(Vec2 a, Vec2 b) {
+    return Vec2 { x = a.x + b.x, y = a.y + b.y }
+}
+
+f64 total(f64[4] xs) {
+    f64 t = 0.0
+    foreach (v in xs) {
+        t += v
+    }
+    return t
+}
+
+void main() {
+    var v = add(Vec2 { x = 1.5, y = 2.5 }, Vec2 { x = 0.25, y = 0.5 })
+    print(v.x)
+    print(v.y)
+    f64[4] xs = [1.0, 2.0, 3.5, 0.5]
+    print(total(xs))
+    Body b = Body { mass = 10.0, pos = v, samples = [1.0, 2.0, 3.0] }
+    b.samples[1] = 9.5
+    print(b.samples[1])
+    print(b.mass * 2.0)
+    print(b.pos.y)
+    g = g * 2.0
+    print(g)
+    gs[2] += 1.0
+    print(gs[2])
+    f64[2][2] m = [[1.0, 2.0], [3.0, 4.0]]
+    print(m[1][0])
+    f64[] s = xs[1..3]
+    print(s.length)
+    print(s[0] + s[1])
+    foreach (i, f in gs) {
+        print(f * (i as f32))
+    }
+}

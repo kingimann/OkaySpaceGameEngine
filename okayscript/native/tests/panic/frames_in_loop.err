@@ -1,0 +1,4 @@
+panic: division by zero
+  at pf4.half (panic/frames_in_loop.okay:4:16)
+  at pf4.sum (panic/frames_in_loop.okay:10:18)
+  at main (panic/frames_in_loop.okay:17:11)

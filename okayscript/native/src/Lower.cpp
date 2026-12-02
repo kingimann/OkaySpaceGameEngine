@@ -8,6 +8,8 @@
 // the compiler writes (SitePool).
 #include "Lower.hpp"
 
+#include "x64/linux_elf.hpp"
+
 #include <map>
 #include <utility>
 
@@ -862,6 +864,15 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
         }
+        if (e.builtin == kFramePointer) {
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(0);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            return R(Emit(in).dst);
+        }
+        if (e.builtin == kTraceTable) return R(SymAddr(okaycodegen::x64::kTraceGlobal));
         if (e.builtin == kStrLength || e.builtin == kStrData) {
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));
@@ -950,6 +961,18 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
         m.globals.push_back(std::move(g));
         map.push_back(MapEntry{"data", gi.symbol, gi.module});
+    }
+    {
+        // The function and line table (core.okay, PanicSite): OkayCodegen fills it in when it lays the executable out.
+        Global g;
+        g.name = okaycodegen::x64::kTraceGlobal;
+        g.rodata = true;
+        g.localSym = true;
+        g.size = 48;
+        g.bytes.assign(48, 0);
+        g.relocs.push_back({0, "_start"});
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", okaycodegen::x64::kTraceGlobal, "okaycodegen"});
     }
     for (const auto& s : strs.order) {
         Global g;

@@ -3,6 +3,8 @@
 #include "obj/image.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 namespace okaycodegen {
@@ -24,5 +26,29 @@ std::vector<unsigned char> writeElfObject(Image& im);
 // `arch` sets e_machine (and the segment alignment); the payload's code is for that machine.
 std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
                                               Arch arch = Arch::X64);
+
+// ---- debug information (additive: nothing above changes)
+
+// The address of byte 0 of an executable's payload (writeElfExecutable puts the payload after the headers of its one
+// loadable segment). An offset into Image::bytes is at this address + the offset.
+std::uint64_t executablePayloadAddress();
+
+// A section that is not loaded: written after the segment, named in the section header table.
+struct ElfExtraSection {
+    std::string name;  // ".debug_line"
+    std::vector<unsigned char> bytes;
+};
+
+// writeElfExecutable, plus the extra sections after the loadable segment with a section header table (the null section,
+// each extra section, then .shstrtab) that e_shoff, e_shnum and e_shstrndx point at.
+std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
+                                              const std::vector<ElfExtraSection>& extras);
+
+// The DWARF 5 line number program (section 6.2 of the DWARF 5 standard) of the rows of Image::lines, as the bytes of a
+// .debug_line section: one sequence from the first row to `codeEnd` (an offset into Image::bytes), addresses
+// payloadAddress + offset. `files` are the paths of Image/Module file indexes (file entry i is files[i]; directory 0 is
+// "."). One row of the program for each entry of `rows`, in order, then DW_LNE_end_sequence at codeEnd.
+std::vector<unsigned char> writeDebugLine(const std::vector<Image::LineRow>& rows, const std::vector<std::string>& files,
+                                          std::size_t codeEnd, std::uint64_t payloadAddress);
 
 }  // namespace okaycodegen

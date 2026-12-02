@@ -1,2 +1,2 @@
 panic: remainder by zero
-  at panic/remainder_by_zero.okay:6:13
+  at main (panic/remainder_by_zero.okay:6:13)

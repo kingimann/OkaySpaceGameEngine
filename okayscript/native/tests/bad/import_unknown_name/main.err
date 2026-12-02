@@ -1,0 +1,1 @@
+bad/import_unknown_name/main.okay:5:15: error OS2001: `lib.nothing` is not in lib

@@ -1,0 +1,6 @@
+panic: division by zero
+  at pf2.down (panic/frames_recursive.okay:6:18)
+  at pf2.down (panic/frames_recursive.okay:8:12)
+  at pf2.down (panic/frames_recursive.okay:8:12)
+  at pf2.down (panic/frames_recursive.okay:8:12)
+  at main (panic/frames_recursive.okay:12:11)

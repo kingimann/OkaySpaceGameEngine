@@ -1,0 +1,7 @@
+module b21
+
+void main() {
+    str a = "x"
+    str b = "y"
+    print(a < b)
+}

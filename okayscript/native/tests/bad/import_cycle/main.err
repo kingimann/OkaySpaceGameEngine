@@ -1,0 +1,1 @@
+bad/import_cycle/c.okay:2:1: error OS2028: import cycle: a -> b -> c -> a

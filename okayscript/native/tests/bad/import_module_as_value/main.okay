@@ -1,0 +1,6 @@
+module bv1
+import lib
+
+void main() {
+    print(lib)
+}

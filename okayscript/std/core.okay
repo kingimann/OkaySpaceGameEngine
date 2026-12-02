@@ -138,6 +138,112 @@ unsafe void ErrNumber(i64 v, bool unsignedValue) {
     WriteAll(2, start, (end as u64) - (start as u64) - 1)  // without the newline Format puts last
 }
 
+// ---- The stack trace. The compiler writes a table into the executable (OkayCodegen's linux_elf.hpp, buildTraceTable):
+// the address ranges of the functions with their names, the rows that say which source line, column and file each
+// stretch of code came from, and the file names. Every function keeps the frame chain (rbp), so a panic can walk from
+// its own frame up to main: the 8 bytes at the frame pointer are the caller's frame pointer, the 8 bytes after them the
+// return address. Only 20 frames are shown. `w` is the table as 32-bit words (word 4 is the offset of `_start` in the
+// image, 5 the function count, 6 the row count, 8, 9 and 10 the byte offsets of the function, row and file lists).
+
+// The function whose code holds the byte before the return address `ret`, or -1.
+unsafe i64 TraceFunction(ptr<u32> w, u64 base, u64 ret) {
+    if (ret <= base) {
+        return -1
+    }
+    u64 off = ret - 1 - base
+    u64 n = w[5] as u64
+    u64 at = (w[8] as u64) / 4
+    u64 i = 0
+    while (i < n) {
+        u64 first = w[at + i * 4] as u64
+        u64 last = w[at + i * 4 + 1] as u64
+        if (off >= first && off < last) {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// The last row at or before the byte before `ret`, or -1.
+unsafe i64 TraceRow(ptr<u32> w, u64 base, u64 ret) {
+    if (ret <= base) {
+        return -1
+    }
+    u64 off = ret - 1 - base
+    u64 n = w[6] as u64
+    u64 at = (w[9] as u64) / 4
+    i64 best = -1
+    u64 i = 0
+    while (i < n) {
+        if ((w[at + i * 4] as u64) > off) {
+            break
+        }
+        best = i as i64
+        i = i + 1
+    }
+    return best
+}
+
+unsafe void ErrFrame(ptr<u32> w, u64 func, ptr<u8> file, u64 fileLen, u64 line, u64 col) {
+    u64 fn = (w[8] as u64) / 4 + func * 4
+    ErrStr("  at ")
+    WriteAll(2, (w as ptr<u8>) + (w[fn + 2] as u64), w[fn + 3] as u64)
+    ErrStr(" (")
+    WriteAll(2, file, fileLen)
+    ErrStr(":")
+    ErrNumber(line as i64, true)
+    ErrStr(":")
+    ErrNumber(col as i64, true)
+    ErrStr(")\n")
+}
+
+// The frames, innermost first: the function that holds the failed check (its position is the check's own), then the
+// callers, each at the call that is still running.
+unsafe void ErrTrace(ptr<u64> site, ptr<u64> fp, ptr<u32> w) {
+    u64 base = (w as ptr<u64>)[0] - (w[4] as u64)
+    u64 shown = 0
+    u64 total = 0
+    i64 fn = TraceFunction(w, base, fp[1])
+    if (fn >= 0) {
+        ErrFrame(w, fn as u64, site[2] as ptr<u8>, site[3], site[4], site[5])
+        total = 1
+        shown = 1
+    }
+    u64 frame = fp[0]
+    while (frame != 0) {
+        ptr<u64> f = frame as ptr<u64>
+        u64 ret = f[1]
+        i64 k = TraceFunction(w, base, ret)
+        if (k < 0) {
+            break
+        }
+        i64 row = TraceRow(w, base, ret)
+        if (shown < 20) {
+            if (row >= 0) {
+                u64 at = (w[9] as u64) / 4 + (row as u64) * 4
+                u64 fa = (w[10] as u64) / 4 + (w[at + 1] as u64) * 2
+                ErrFrame(w, k as u64, (w as ptr<u8>) + (w[fa] as u64), w[fa + 1] as u64, w[at + 2] as u64, w[at + 3] as u64)
+            } else {
+                str unknown = "?"
+                ErrFrame(w, k as u64, unknown.Data(), 1, 0, 0)
+            }
+            shown = shown + 1
+        }
+        total = total + 1
+        u64 next = f[0]
+        if (next <= frame) {
+            break
+        }
+        frame = next
+    }
+    if (total > shown) {
+        ErrStr("  ... ")
+        ErrNumber((total - shown) as i64, true)
+        ErrStr(" more frames\n")
+    }
+}
+
 public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
     unsafe {
         u64 kind = site[6]
@@ -163,13 +269,8 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
             ErrNumber(a, (kind & 16) != 0)
             ErrStr(")")
         }
-        ErrStr("\n  at ")
-        WriteAll(2, site[2] as ptr<u8>, site[3])
-        ErrStr(":")
-        ErrNumber(site[4] as i64, true)
-        ErrStr(":")
-        ErrNumber(site[5] as i64, true)
         ErrStr("\n")
+        ErrTrace(site, sys.FramePointer(), sys.TraceTable() as ptr<u32>)
         sys.Syscall1(sys.EXIT_GROUP, 70)
     }
 }

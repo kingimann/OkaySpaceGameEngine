@@ -1,0 +1,5 @@
+module lib
+
+public const N = 4
+public const f64 PI = 3.140625
+public const char TAG = '#'

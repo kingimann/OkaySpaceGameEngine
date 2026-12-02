@@ -1,0 +1,1 @@
+bad/import_module_as_value/main.okay:5:11: error OS2001: `lib` is a module, not a value

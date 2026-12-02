@@ -1,0 +1,1 @@
+bad/char_bad_escape.okay:4:14: error OS1001: unknown escape `\q` in a character literal

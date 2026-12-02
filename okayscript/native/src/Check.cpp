@@ -1389,6 +1389,17 @@ private:
                 e.builtin = kSyscall0 + n;
                 return i64;
             }
+            if ((member == "FramePointer" || member == "TraceTable") && mod->imports.at(base.text) == kArchModule) {
+                // FramePointer: the frame pointer (rbp) of the function that calls it, the head of the chain the panic
+                // routine walks. TraceTable: the function and line table the compiler writes into the executable
+                // (design note 17).
+                if (unsafeDepth == 0)
+                    Fail("OS2009", callee.line, base.col, "calling `" + full + "` needs an `unsafe` block");
+                if (nargs != 0)
+                    Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
+                e.builtin = member == "FramePointer" ? kFramePointer : kTraceTable;
+                return PtrTo(u64);
+            }
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));
         }
         const Type* bt = Check(base, nullptr);

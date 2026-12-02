@@ -1,0 +1,6 @@
+module b16
+
+void main() {
+    char c = 'a'
+    print(c as u8)
+}

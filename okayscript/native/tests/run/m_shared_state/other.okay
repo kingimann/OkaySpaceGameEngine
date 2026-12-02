@@ -1,0 +1,11 @@
+module other
+import tally
+
+public void bump_twice() {
+    tally.bump()
+    tally.bump()
+}
+
+public i32 read() {
+    return tally.count * 10
+}

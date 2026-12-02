@@ -72,8 +72,9 @@ if [[ ! -f "$cli_obj" || "$ROOT/okayscript/cli/main.cpp" -nt "$cli_obj" || "$new
 fi
 "$CXX" "${FLAGS[@]}" -o "$B/okayscript" "${objs[@]}" "$cli_obj"
 "$CXX" "${FLAGS[@]}" -o "$B/check_exe" tests/check_exe.cpp
+"$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
 echo "built $HERE/$B/okayscript"
 
 if [[ "${1:-}" == "--test" ]]; then
-  bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe"
+  bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe" "$HERE/$B/check_dwarf"
 fi

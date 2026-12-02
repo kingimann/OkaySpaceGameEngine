@@ -1,0 +1,13 @@
+module util.text
+
+public str greet() {
+    return "hi there"
+}
+
+public u64 chars(str s) {
+    u64 n = 0
+    foreach (c in s) {
+        n += 1
+    }
+    return n
+}

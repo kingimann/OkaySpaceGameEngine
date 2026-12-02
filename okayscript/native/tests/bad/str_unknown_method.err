@@ -1,0 +1,1 @@
+bad/str_unknown_method.okay:5:13: error OS2010: str has no method `size`

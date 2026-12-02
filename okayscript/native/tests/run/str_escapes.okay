@@ -1,0 +1,15 @@
+module str_escapes
+
+void main() {
+    print("tab\there")
+    print("quote\"q")
+    print("back\\slash")
+    print("\u{48}\u{49}")
+    print("a\0b".length)
+    print("line1\nline2")
+    print("\r".length)
+    print('\r' as u32)
+    print('\0' as u32)
+    print('\t' as u32)
+    print("\u{e9}" == "é")
+}

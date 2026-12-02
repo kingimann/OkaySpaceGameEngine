@@ -1,0 +1,42 @@
+module float_compare
+
+void main() {
+    f64 a = 1.5
+    f64 b = 2.5
+    print(a < b)
+    print(a <= b)
+    print(a > b)
+    print(a >= b)
+    print(a == b)
+    print(a != b)
+    print(a == 1.5)
+    print(2.5 >= b)
+    f64 z = 0.0
+    f64 nan = z / z
+    f64 inf = 1.0 / z
+    print(nan == nan)
+    print(nan != nan)
+    print(nan < 1.0)
+    print(nan > 1.0)
+    print(nan <= nan)
+    print(nan >= nan)
+    print(1.0 < nan)
+    print(inf > 1.0e308)
+    print(inf == inf)
+    print(-inf < -1.0e308)
+    print(z == -z)
+    print(inf)
+    print(-inf)
+    print(nan)
+    print(-z)
+    f32 fa = 1.5
+    f32 fb = 2.5
+    print(fa < fb)
+    print(fa >= fb)
+    print(fa == 1.5)
+    f32 fz = 0.0
+    f32 fnan = fz / fz
+    print(fnan == fnan)
+    print(fnan != fnan)
+    print(fnan < fa)
+}

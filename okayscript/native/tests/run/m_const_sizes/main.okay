@@ -1,0 +1,21 @@
+module m_const_sizes
+import lib
+
+void main() {
+    i32[lib.N] arr = [1, 2, 3, 4]
+    i32 total = 0
+    foreach (v in arr) {
+        total += v
+    }
+    print(total)
+    print(arr.length)
+    switch (4) {
+    case lib.N:
+        print("four")
+    default:
+        print("other")
+    }
+    print(lib.PI)
+    print(lib.PI * 2.0)
+    print(lib.TAG)
+}

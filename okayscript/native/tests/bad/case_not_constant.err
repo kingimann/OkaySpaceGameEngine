@@ -1,0 +1,1 @@
+bad/case_not_constant.okay:7:14: error OS2020: a `case` value is known while compiling: a number or a `const`

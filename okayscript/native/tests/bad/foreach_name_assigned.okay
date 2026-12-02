@@ -1,0 +1,8 @@
+module b16
+
+void main() {
+    i32[2] a = [1, 2]
+    foreach (x in a) {
+        x = 5
+    }
+}

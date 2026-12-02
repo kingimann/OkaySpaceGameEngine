@@ -1,0 +1,29 @@
+module arrparams
+
+i32 total(i32[4] a) {
+    i32 s = 0
+    foreach (x in a) s += x
+    return s
+}
+
+i32[3] triple(i32 x) {
+    return [x, x * 2, x * 3]
+}
+
+i32 modify(i32[3] a) {
+    i32[3] mine = a
+    mine[0] = 99
+    return mine[0] + a[0]
+}
+
+void main() {
+    i32[4] a = [1, 2, 3, 4]
+    print(total(a))              // 10
+    var t = triple(5)
+    print(t[2])                  // 15
+    print(triple(2)[1])          // 4
+    i32[3] b = [7, 8, 9]
+    print(modify(b))             // 99 + 7
+    print(b[0])                  // 7
+    print(total([5, 5, 5, 5]))   // 20
+}

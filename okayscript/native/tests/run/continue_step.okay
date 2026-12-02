@@ -1,0 +1,16 @@
+module continuestep
+
+void main() {
+    i32 evens = 0
+    for (i32 i = 0; i < 10; i++) {
+        if (i % 2 == 1) { continue }     // the step i++ still runs
+        evens += i
+    }
+    print(evens)                         // 0 + 2 + 4 + 6 + 8
+    i32 c = 0
+    for (i32 i = 0; i < 100; i += 7) {
+        if (i > 30) { break }
+        c++
+    }
+    print(c)                             // i is 0 7 14 21 28
+}

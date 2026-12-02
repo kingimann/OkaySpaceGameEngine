@@ -1,0 +1,9 @@
+module b2
+
+void main() {
+    i32 x = 1
+    switch (x) {
+        case 1: continue
+        default: print(0)
+    }
+}

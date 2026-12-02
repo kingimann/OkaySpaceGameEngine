@@ -1,0 +1,31 @@
+module arrstruct
+
+struct Bag {
+    i32 count
+    i32[4] items
+    u8[3] marks
+}
+
+Bag fill(i32 start) {
+    var b = Bag { count = 4, items = [start, start + 1, start + 2, start + 3], marks = [1, 2, 3] }
+    return b
+}
+
+i32 sum(Bag b) {
+    i32 s = 0
+    for (i32 i = 0; i < b.count; i++) { s += b.items[i] }
+    return s
+}
+
+void main() {
+    var b = fill(10)
+    print(sum(b))                    // 46
+    Bag c = b                        // copies the array inside
+    c.items[0] = 0
+    print(b.items[0])                // 10
+    print(c.items[0])                // 0
+    print(sum(c))                    // 36
+    b.marks[2] = 9
+    print(b.marks[2] + c.marks[2])   // 9 + 3
+    print(fill(1).items[3])          // 4
+}

@@ -22,9 +22,7 @@ using ExprP = std::unique_ptr<Expr>;
 using StmtP = std::unique_ptr<Stmt>;
 
 const char* LaterStage(const std::string& word) {
-    if (word == "for" || word == "foreach" || word == "break" || word == "continue" || word == "switch" ||
-        word == "do" || word == "const")
-        return "stage 3";
+    if (word == "do") return "stage 3";
     if (word == "match" || word == "enum" || word == "interface" || word == "extend") return "stage 4";
     if (word == "try" || word == "throw" || word == "catch") return "stage 6";
     if (word == "class") return "stage 7";
@@ -125,10 +123,7 @@ private:
     }
     void CheckLaterStage(const Token& tk) {
         std::string word = tk.text;
-        if (tk.type == Tok::For) word = "for";
-        else if (tk.type == Tok::Break) word = "break";
-        else if (tk.type == Tok::Continue) word = "continue";
-        else if (tk.type == Tok::Function) word = "function";
+        if (tk.type == Tok::Function) word = "function";
         else if (tk.type != Tok::Ident) return;
         if (word == "function")
             Fail("OS2011", tk.line, tk.column, "`function` is for script files; a module file writes the result type");
@@ -137,7 +132,9 @@ private:
     }
 
     // ---- types
-    std::unique_ptr<TypeRef> Type() {
+    // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `i32[3][2]` is
+    // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
+    std::unique_ptr<TypeRef> Type(bool dims = true) {
         auto ty = std::make_unique<TypeRef>();
         ty->line = Peek().line;
         ty->col = Peek().column;
@@ -146,11 +143,40 @@ private:
         if (word == "ptr" && Is(Tok::Lt)) {
             Next();
             ty->kind = TypeRef::Kind::Ptr;
-            ty->elem = Type();
+            ty->elem = Type(false);
             Expect(Tok::Gt);
-            return ty;
+        } else {
+            ty->name = word;
         }
-        ty->name = word;
+        if (!dims || !Is(Tok::LBracket)) return ty;
+        const int startLine = ty->line, startCol = ty->col;  // errors about the whole type point at its first word
+        struct Dim {
+            std::unique_ptr<Expr> size;
+            int line, col;
+        };
+        std::vector<Dim> ds;
+        while (Is(Tok::LBracket)) {
+            Dim d;
+            d.line = Peek().line;
+            d.col = Peek().column;
+            Next();
+            if (!Is(Tok::RBracket)) {
+                ++depth_;
+                d.size = Expression();
+                --depth_;
+            }
+            Expect(Tok::RBracket);
+            ds.push_back(std::move(d));
+        }
+        for (std::size_t i = ds.size(); i-- > 0;) {
+            auto wrap = std::make_unique<TypeRef>();
+            wrap->line = startLine;
+            wrap->col = startCol;
+            wrap->kind = ds[i].size ? TypeRef::Kind::Array : TypeRef::Kind::Slice;
+            wrap->size = std::move(ds[i].size);
+            wrap->elem = std::move(ty);
+            ty = std::move(wrap);
+        }
         return ty;
     }
 
@@ -172,19 +198,61 @@ private:
             isUnsafe = true;
         }
         CheckLaterStage(Peek());
+        if (IsWord("const")) {
+            if (isUnsafe) Fail("OS1002", Peek().line, Peek().column, "`unsafe` goes with a function, not a constant");
+            Next();
+            GlobalDecl g;
+            g.isConst = true;
+            g.isPublic = isPublic;
+            if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) g.type = Type();
+            g.line = Peek().line;
+            g.col = Peek().column;
+            g.name = ExpectPlainIdent("a constant name");
+            if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
+            Next();
+            g.init = Expression();
+            EndOfStatement();
+            m.globals.push_back(std::move(g));
+            return;
+        }
         FuncDecl f;
         f.isPublic = isPublic;
         f.isUnsafe = isUnsafe;
-        if (IsWord("void")) Next();
-        else f.result = Type();
+        std::unique_ptr<TypeRef> declType;
+        bool isVar = false;
+        if (IsWord("void")) {
+            Next();
+        } else if (Is(Tok::Var)) {
+            Next();
+            isVar = true;
+        } else {
+            declType = Type();
+            f.result = std::move(declType);
+        }
         f.line = Peek().line;
         f.col = Peek().column;
         f.name = ExpectPlainIdent("a function name");
         if (!Is(Tok::LParen)) {
-            if (Is(Tok::Assign) || Is(Tok::Semicolon) || AtLineStart())
-                Fail("OS2011", f.line, f.col, "module-level variables are not in the language yet (stage 3)");
-            Expected("'('");
+            // A module-level variable: `i32 count = 0`, `var total = 5`, or `i32[8] cells` (zero until set).
+            if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
+            if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
+            GlobalDecl g;
+            g.isPublic = isPublic;
+            g.type = std::move(f.result);
+            g.line = f.line;
+            g.col = f.col;
+            g.name = f.name;
+            if (Is(Tok::Assign)) {
+                Next();
+                g.init = Expression();
+            } else if (isVar) {
+                Expected("'=' (`var` takes its type from a value)");
+            }
+            EndOfStatement();
+            m.globals.push_back(std::move(g));
+            return;
         }
+        if (isVar) Expected("a type before the function name");
         Next();
         if (!Is(Tok::RParen)) {
             for (;;) {
@@ -260,12 +328,87 @@ private:
         return b;
     }
 
+    // `Name name`, `ptr<T> name`, and with array types `T[3] name`, `T[] name`, `T[2][3] name`.
     bool StartsDeclaration() const {
         if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) return false;
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
-        const Token& n = Peek(1);
+        int o = 1;
+        while (Peek(o).type == Tok::LBracket && Peek(o).line == Peek().line) {
+            int depth = 0;
+            for (;; ++o) {
+                Tok k = Peek(o).type;
+                if (k == Tok::End || Peek(o).line != Peek().line) return false;
+                if (k == Tok::LBracket) ++depth;
+                if (k == Tok::RBracket && --depth == 0) break;
+            }
+            ++o;
+        }
+        const Token& n = Peek(o);
         return n.type == Tok::Ident && n.line == Peek().line && n.text.find('.') == std::string::npos &&
                n.text != "as";
+    }
+
+    // `var x = e`, `T x = e`, `T x`; with `terminated` the statement's end is consumed.
+    StmtP DeclStatement(const Token& at, bool terminated) {
+        StmtP s = NewStmt(StmtKind::VarDecl, at);
+        if (Is(Tok::Var)) Next();
+        else s->declType = Type();
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a variable name");
+        if (Is(Tok::Assign)) {
+            Next();
+            s->expr = Expression();
+        } else if (!s->declType) {
+            Expected("'=' (`var` takes its type from a value)");
+        }
+        if (terminated) EndOfStatement();
+        return s;
+    }
+
+    // An assignment, `++`/`--`, or a call; with `terminated` the statement's end is consumed.
+    StmtP SimpleStatement(const Token& at, bool terminated) {
+        ExprP e = Expression();
+        if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
+            Is(Tok::PercentEq)) {
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Tok k = Next().type;
+            s->op = k == Tok::Assign ? "=" : k == Tok::PlusEq ? "+=" : k == Tok::MinusEq ? "-=" : k == Tok::StarEq ? "*="
+                  : k == Tok::SlashEq ? "/=" : "%=";
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
+        if ((Is(Tok::Inc) || Is(Tok::Dec)) && !AtLineStart()) {
+            StmtP s = NewStmt(StmtKind::IncDec, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            s->op = Next().type == Tok::Inc ? "++" : "--";
+            s->target = std::move(e);
+            if (terminated) EndOfStatement();
+            return s;
+        }
+        StmtP s = NewStmt(StmtKind::ExprStmt, at);
+        s->expr = std::move(e);
+        if (terminated) EndOfStatement();
+        return s;
+    }
+
+    StmtP ConstStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::Const, at);
+        Next();  // const
+        if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) s->declType = Type();
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a constant name");
+        if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
+        Next();
+        s->expr = Expression();
+        EndOfStatement();
+        return s;
     }
 
     StmtP Statement() {
@@ -306,6 +449,16 @@ private:
             s->loop = Statement();
             return s;
         }
+        if (Is(Tok::For)) return ForStatement(at);
+        if (IsWord("foreach")) return ForEachStatement(at);
+        if (IsWord("switch") && Peek(1).type == Tok::LParen) return SwitchStatement(at);
+        if (IsWord("const") && Peek(1).type == Tok::Ident) return ConstStatement(at);
+        if (Is(Tok::Break) || Is(Tok::Continue)) {
+            StmtP s = NewStmt(Is(Tok::Break) ? StmtKind::Break : StmtKind::Continue, at);
+            Next();
+            EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Return)) {
             StmtP s = NewStmt(StmtKind::Return, at);
             Next();
@@ -313,44 +466,100 @@ private:
             EndOfStatement();
             return s;
         }
-        if (Is(Tok::Var) || StartsDeclaration()) {
-            StmtP s = NewStmt(StmtKind::VarDecl, at);
+        if (Is(Tok::Var) || StartsDeclaration()) return DeclStatement(at, true);
+        return SimpleStatement(at, true);
+    }
+
+    // for (init; condition; step) body: each of the three may be left out; `init` may declare a variable (it lives
+    // inside the loop only).
+    StmtP ForStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::For, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        if (Is(Tok::Semicolon)) {
+            Next();
+        } else {
+            const Token& first = Peek();
+            s->init = (Is(Tok::Var) || StartsDeclaration()) ? DeclStatement(first, true) : SimpleStatement(first, true);
+        }
+        if (!Is(Tok::Semicolon)) s->expr = Expression();
+        Expect(Tok::Semicolon);
+        if (!Is(Tok::RParen)) s->step = SimpleStatement(Peek(), false);
+        --depth_;
+        Expect(Tok::RParen);
+        s->loop = Statement();
+        return s;
+    }
+
+    // foreach (item in collection) body, or foreach (index, item in collection) body; `var` may stand before a name.
+    StmtP ForEachStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::ForEach, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        if (Is(Tok::Var)) Next();
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a name for the item");
+        if (Is(Tok::Comma)) {
+            Next();
+            s->idxName = s->name;
+            s->idxLine = s->nameLine;
+            s->idxCol = s->nameCol;
             if (Is(Tok::Var)) Next();
-            else s->declType = Type();
             s->nameLine = Peek().line;
             s->nameCol = Peek().column;
-            s->name = ExpectPlainIdent("a variable name");
-            if (Is(Tok::Assign)) {
+            s->name = ExpectPlainIdent("a name for the item");
+        }
+        Expect(Tok::In);
+        s->expr = Expression();
+        --depth_;
+        Expect(Tok::RParen);
+        s->loop = Statement();
+        return s;
+    }
+
+    // switch (value) { case 1, 2: statements  case 3: statements  default: statements }. A case ends where the next
+    // `case`, `default` or the closing brace starts: there is no fall-through.
+    StmtP SwitchStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::Switch, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        s->expr = Expression();
+        --depth_;
+        Expect(Tok::RParen);
+        Expect(Tok::LBrace);
+        int saved = depth_;
+        depth_ = 0;
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            if (!IsWord("case") && !IsWord("default")) Expected("`case`, `default` or '}'");
+            s->caseLines.push_back(Peek().line);
+            s->caseCols.push_back(Peek().column);
+            std::vector<ExprP> values;
+            if (IsWord("case")) {
                 Next();
-                s->expr = Expression();
-            } else if (!s->declType) {
-                Expected("'=' (`var` takes its type from a value)");
+                for (;;) {
+                    values.push_back(Expression());
+                    if (!Is(Tok::Comma)) break;
+                    Next();
+                }
+            } else {
+                Next();
             }
-            EndOfStatement();
-            return s;
+            Expect(Tok::Colon);
+            StmtP body = NewStmt(StmtKind::Block, Peek());
+            while (!Is(Tok::RBrace) && !IsWord("case") && !IsWord("default")) {
+                if (Is(Tok::End)) Expected("'}'");
+                body->body.push_back(Statement());
+            }
+            s->caseValues.push_back(std::move(values));
+            s->body.push_back(std::move(body));
         }
-        ExprP e = Expression();
-        if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
-            Is(Tok::PercentEq)) {
-            StmtP s = NewStmt(StmtKind::Assign, at);
-            Tok k = Next().type;
-            s->op = k == Tok::Assign ? "=" : k == Tok::PlusEq ? "+=" : k == Tok::MinusEq ? "-=" : k == Tok::StarEq ? "*="
-                  : k == Tok::SlashEq ? "/=" : "%=";
-            s->target = std::move(e);
-            s->expr = Expression();
-            EndOfStatement();
-            return s;
-        }
-        if ((Is(Tok::Inc) || Is(Tok::Dec)) && !AtLineStart()) {
-            StmtP s = NewStmt(StmtKind::IncDec, at);
-            s->op = Next().type == Tok::Inc ? "++" : "--";
-            s->target = std::move(e);
-            EndOfStatement();
-            return s;
-        }
-        StmtP s = NewStmt(StmtKind::ExprStmt, at);
-        s->expr = std::move(e);
-        EndOfStatement();
+        depth_ = saved;
+        Next();
         return s;
     }
 
@@ -475,7 +684,7 @@ private:
             Token op = Next();
             ExprP e = NewExpr(ExprKind::Cast, op.line, op.column);
             e->kids.push_back(std::move(l));
-            e->type = Type();
+            e->type = Type(false);
             l = std::move(e);
         }
         return l;
@@ -510,6 +719,12 @@ private:
         return Postfix(Primary());
     }
 
+    // `..` is two '.' tokens side by side (the lexer has no token for it).
+    bool IsRange() const {
+        return Peek().type == Tok::Dot && Peek(1).type == Tok::Dot && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
+    }
+
     ExprP Postfix(ExprP e) {
         for (;;) {
             if (Is(Tok::LParen) && Continues()) {
@@ -531,14 +746,30 @@ private:
                 e = std::move(call);
             } else if (Is(Tok::LBracket) && Continues()) {
                 Token open = Next();
-                ExprP ix = NewExpr(ExprKind::Index, open.line, open.column);
-                ix->kids.push_back(std::move(e));
                 ++depth_;
-                ix->kids.push_back(Expression());
+                ExprP lo, hi;
+                if (!IsRange()) lo = Expression();
+                if (IsRange()) {
+                    // a[lo..hi], a[..hi], a[lo..], a[..]: a slice of an array or a slice
+                    Next();
+                    Next();
+                    if (!Is(Tok::RBracket)) hi = Expression();
+                    --depth_;
+                    Expect(Tok::RBracket);
+                    ExprP sl = NewExpr(ExprKind::Slice, open.line, open.column);
+                    sl->kids.push_back(std::move(e));
+                    sl->kids.push_back(std::move(lo));
+                    sl->kids.push_back(std::move(hi));
+                    e = std::move(sl);
+                    continue;
+                }
                 --depth_;
                 Expect(Tok::RBracket);
+                ExprP ix = NewExpr(ExprKind::Index, open.line, open.column);
+                ix->kids.push_back(std::move(e));
+                ix->kids.push_back(std::move(lo));
                 e = std::move(ix);
-            } else if (Is(Tok::Dot)) {
+            } else if (Is(Tok::Dot) && Peek(1).type != Tok::Dot) {
                 Next();
                 if (!Is(Tok::Ident)) Expected("a field name after '.'");
                 const Token& name = Next();
@@ -587,6 +818,19 @@ private:
             Next();
             ExprP e = NewExpr(ExprKind::Bool, at.line, at.column);
             e->boolValue = at.type == Tok::True;
+            return e;
+        }
+        case Tok::LBracket: {
+            ExprP e = NewExpr(ExprKind::ArrayLit, at.line, at.column);
+            Next();
+            ++depth_;
+            while (!Is(Tok::RBracket)) {
+                e->kids.push_back(Expression());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RBracket);
             return e;
         }
         case Tok::LParen: {
@@ -638,10 +882,54 @@ private:
     }
 };
 
+// The lexer reads `0..3` as the one number "0..3", and `i..3` as `i`, '.', then the number ".3". Put the range's two
+// dots back as two '.' tokens and the numbers beside them as numbers.
+std::vector<Token> SplitRanges(std::vector<Token> in) {
+    std::vector<Token> out;
+    auto number = [](const std::string& text, const Token& at, int col) {
+        Token t{Tok::Number, text, 0.0, at.line};
+        t.number = std::stod(text);
+        t.column = col;
+        return t;
+    };
+    auto dot = [](const Token& at, int col) {
+        Token t{Tok::Dot, "", 0.0, at.line};
+        t.column = col;
+        return t;
+    };
+    auto digits = [](const std::string& x) {
+        for (char c : x)
+            if (c < '0' || c > '9') return false;
+        return true;
+    };
+    for (const Token& tk : in) {
+        std::size_t two = tk.type == Tok::Number ? tk.text.find("..") : std::string::npos;
+        if (two != std::string::npos && !tk.suffix && !tk.isLong && digits(tk.text.substr(0, two)) &&
+            digits(tk.text.substr(two + 2))) {
+            std::string left = tk.text.substr(0, two), right = tk.text.substr(two + 2);
+            int col = tk.column;
+            if (!left.empty()) out.push_back(number(left, tk, col));
+            out.push_back(dot(tk, col + static_cast<int>(left.size())));
+            out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
+            if (!right.empty()) out.push_back(number(right, tk, col + static_cast<int>(left.size()) + 2));
+            continue;
+        }
+        if (tk.type == Tok::Number && tk.text.size() > 1 && tk.text[0] == '.' && !tk.suffix && !out.empty() &&
+            out.back().type == Tok::Dot && out.back().line == tk.line && out.back().column + 1 == tk.column &&
+            digits(tk.text.substr(1))) {
+            out.push_back(dot(tk, tk.column));
+            out.push_back(number(tk.text.substr(1), tk, tk.column + 1));
+            continue;
+        }
+        out.push_back(tk);
+    }
+    return out;
+}
+
 std::vector<Token> Lex(const std::string& source) {
     try {
         Lexer lx(source);
-        return lx.Scan();
+        return SplitRanges(lx.Scan());
     } catch (const ScriptError& e) {
         Fail("OS1001", e.line, e.column, e.what());
     }

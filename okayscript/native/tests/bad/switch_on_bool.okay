@@ -1,0 +1,8 @@
+module b7
+
+void main() {
+    bool b = true
+    switch (b) {
+        default: print(1)
+    }
+}

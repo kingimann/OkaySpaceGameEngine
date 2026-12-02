@@ -1,0 +1,9 @@
+module p18
+
+i32[4] g
+
+void main() {
+    for (i32 i = 0; i <= 4; i++) {
+        g[i] = i
+    }
+}

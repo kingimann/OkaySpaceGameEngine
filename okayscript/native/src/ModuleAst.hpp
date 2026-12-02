@@ -14,13 +14,17 @@ namespace okayscript {
 namespace native {
 
 struct Type;  // Check.hpp
+struct Expr;
 
 struct TypeRef {
-    enum class Kind { Named, Ptr } kind = Kind::Named;
+    enum class Kind { Named, Ptr, Array, Slice } kind = Kind::Named;
     std::string name;               // Named: i32, bool, Vec2, ...
-    std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>
+    std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]
+    std::unique_ptr<Expr> size;     // Array: the N, a constant expression
     int line = 0;
     int col = 0;
+    TypeRef();   // defined below Expr, which the size member needs complete
+    ~TypeRef();
 };
 
 enum class ExprKind {
@@ -35,6 +39,8 @@ enum class ExprKind {
     Index,      // kids[0][kids[1]]
     Cast,       // kids[0] as type
     StructLit,  // text: struct name; fieldNames[i] = kids[i]
+    ArrayLit,   // [a, b, c]: kids are the elements
+    Slice,      // kids[0][kids[1] .. kids[2]]: kids[1] or kids[2] may be null (`a[..n]`, `a[i..]`)
 };
 
 struct Expr {
@@ -58,9 +64,19 @@ struct Expr {
     int callee = -1;         // Call: index into the program's functions
     int builtin = 0;         // Call: a Builtin (Check.hpp) instead of a function
     int fieldOffset = 0;     // Field: byte offset in the struct
+    int global = -1;         // Name: the module-level variable's index in the program's globals
+    bool isLength = false;   // Field: `.length` of an array (a constant) or a slice (its second word)
+    bool toSlice = false;    // an array used where a slice is wanted: the value is a view of it
 };
 
-enum class StmtKind { Block, Unsafe, VarDecl, Assign, IncDec, ExprStmt, If, While, Return };
+enum class StmtKind {
+    Block, Unsafe, VarDecl, Assign, IncDec, ExprStmt, If, While, Return,
+    For,       // init (may be null), expr = the condition (may be null), step (may be null), loop = the body
+    ForEach,   // name (the item) [and idxName, the index], expr = the array or slice, loop = the body
+    Break, Continue,
+    Switch,    // expr = the value; per case i: caseValues[i] (empty: default), body[i] a Block
+    Const,     // a local `const`: name, declType (may be null), expr
+};
 
 struct Stmt {
     StmtKind kind = StmtKind::Block;
@@ -77,9 +93,19 @@ struct Stmt {
     std::string op;                // Assign: "=", "+=", ...; IncDec: "++" or "--"
     std::unique_ptr<Stmt> thenS;   // If
     std::unique_ptr<Stmt> elseS;   // If (may be null)
-    std::unique_ptr<Stmt> loop;    // While
+    std::unique_ptr<Stmt> loop;    // While, For, ForEach body
+    std::unique_ptr<Stmt> init;    // For
+    std::unique_ptr<Stmt> step;    // For
+    int opLine = 0, opCol = 0;     // Assign, IncDec: where the operator is (panic messages point there)
+    // ForEach
+    std::string idxName;
+    int idxLine = 0, idxCol = 0;
+    // Switch: one entry per case, in order
+    std::vector<std::vector<std::unique_ptr<Expr>>> caseValues;
+    std::vector<int> caseLines, caseCols;
 
-    int var = -1;  // VarDecl: filled by the checker
+    int var = -1;     // VarDecl, ForEach (the item): filled by the checker
+    int idxVar = -1;  // ForEach (the index)
 };
 
 struct Param {
@@ -122,6 +148,17 @@ struct ImportDecl {
     int col = 0;
 };
 
+// A module-level `const` or variable.
+struct GlobalDecl {
+    bool isConst = false;
+    bool isPublic = false;
+    std::string name;
+    int line = 0;
+    int col = 0;
+    std::unique_ptr<TypeRef> type;  // null: from the value
+    std::unique_ptr<Expr> init;     // null: a variable starts as zero
+};
+
 struct ModuleFile {
     std::string path;  // the file, for messages
     std::string name;  // `module a.b`
@@ -130,7 +167,11 @@ struct ModuleFile {
     std::vector<ImportDecl> imports;
     std::vector<StructDecl> structs;
     std::vector<FuncDecl> funcs;
+    std::vector<GlobalDecl> globals;
 };
+
+inline TypeRef::TypeRef() = default;
+inline TypeRef::~TypeRef() = default;
 
 }  // namespace native
 }  // namespace okayscript

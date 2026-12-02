@@ -1,0 +1,2 @@
+panic: integer overflow in i32 addition
+  at panic/add_overflow.okay:7:15

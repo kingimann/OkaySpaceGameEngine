@@ -24,12 +24,13 @@ struct Digits {
     u64 c
 }
 
-// Write `len` bytes at `p` to standard output; write(2) may take fewer than asked, so it goes on until all are out.
-unsafe void WriteAll(ptr<u8> p, u64 len) {
+// Write `len` bytes at `p` to file `fd` (1 standard output, 2 standard error); write(2) may take fewer than asked, so
+// it goes on until all are out.
+unsafe void WriteAll(i64 fd, ptr<u8> p, u64 len) {
     ptr<u8> at = p
     u64 left = len
     while (left > 0) {
-        i64 n = sys.Syscall3(sys.WRITE, 1, at as i64, left as i64)
+        i64 n = sys.Syscall3(sys.WRITE, fd, at as i64, left as i64)
         if (n <= 0) {
             return
         }
@@ -64,7 +65,7 @@ public void PrintU64(u64 v) {
     unsafe {
         ptr<u8> end = (&buf as ptr<u8>) + 24
         ptr<u8> start = Format(end, v, false)
-        WriteAll(start, (end as u64) - (start as u64))
+        WriteAll(1, start, (end as u64) - (start as u64))
     }
 }
 
@@ -72,12 +73,12 @@ public void PrintI64(i64 v) {
     var buf = Digits { a = 0, b = 0, c = 0 }
     u64 magnitude = v as u64
     if (v < 0) {
-        magnitude = 0 - magnitude  // two's complement: right for the most negative value too
+        magnitude = (magnitude ^ 18446744073709551615) + 1  // two's complement: right for the most negative value too
     }
     unsafe {
         ptr<u8> end = (&buf as ptr<u8>) + 24
         ptr<u8> start = Format(end, magnitude, v < 0)
-        WriteAll(start, (end as u64) - (start as u64))
+        WriteAll(1, start, (end as u64) - (start as u64))
     }
 }
 
@@ -94,9 +95,9 @@ public void PrintStr(str s) {
         if (n >= 0 && (n as u64) < total) {
             u64 done = n as u64
             if (done < s.Length()) {
-                WriteAll(s.Data() + done, s.Length() - done)
+                WriteAll(1, s.Data() + done, s.Length() - done)
             }
-            WriteAll(nl.Data(), 1)
+            WriteAll(1, nl.Data(), 1)
         }
     }
 }
@@ -112,6 +113,63 @@ public void PrintBool(bool b) {
 public void PrintNewline() {
     str nl = "\n"
     unsafe {
-        WriteAll(nl.Data(), 1)
+        WriteAll(1, nl.Data(), 1)
+    }
+}
+
+// ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only
+// data, written by the compiler: [0] message pointer, [1] message length, [2] file name pointer, [3] its length,
+// [4] line, [5] column, [6] the kind. The kind's low four bits say what follows the message: 0 nothing, 1 an index
+// and a length ("index 7, length 5"), 2 a range and a length ("range 2..9, length 5"), 5 a shift count ("count 40");
+// bits 16, 32 and 64 say that a, b, c are to be shown as unsigned numbers.
+unsafe void ErrStr(str s) {
+    WriteAll(2, s.Data(), s.Length())
+}
+
+unsafe void ErrNumber(i64 v, bool unsignedValue) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    u64 magnitude = v as u64
+    bool negative = v < 0 && !unsignedValue
+    if (negative) {
+        magnitude = (magnitude ^ 18446744073709551615) + 1
+    }
+    ptr<u8> end = (&buf as ptr<u8>) + 24
+    ptr<u8> start = Format(end, magnitude, negative)
+    WriteAll(2, start, (end as u64) - (start as u64) - 1)  // without the newline Format puts last
+}
+
+public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
+    unsafe {
+        u64 kind = site[6]
+        u64 shape = kind & 15
+        ErrStr("panic: ")
+        WriteAll(2, site[0] as ptr<u8>, site[1])
+        if (shape == 1) {
+            ErrStr(" (index ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr(", length ")
+            ErrNumber(b, true)
+            ErrStr(")")
+        } else if (shape == 2) {
+            ErrStr(" (range ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr("..")
+            ErrNumber(b, (kind & 32) != 0)
+            ErrStr(", length ")
+            ErrNumber(c, true)
+            ErrStr(")")
+        } else if (shape == 5) {
+            ErrStr(" (count ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr(")")
+        }
+        ErrStr("\n  at ")
+        WriteAll(2, site[2] as ptr<u8>, site[3])
+        ErrStr(":")
+        ErrNumber(site[4] as i64, true)
+        ErrStr(":")
+        ErrNumber(site[5] as i64, true)
+        ErrStr("\n")
+        sys.Syscall1(sys.EXIT_GROUP, 70)
     }
 }

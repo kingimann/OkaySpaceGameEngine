@@ -1,0 +1,16 @@
+module machine
+
+void main() {
+    i32 state = 0
+    i32 steps = 0
+    while (state != 9) {
+        steps++
+        switch (state) {
+            case 0: state = 3
+            case 3: state = 5
+            case 5, 6: state = 9
+            default: state = 0
+        }
+    }
+    print(steps)    // 0 to 3 to 5 to 9
+}

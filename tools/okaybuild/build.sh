@@ -12,27 +12,31 @@ g++ -std=c++17 -O2 -Wall -Wextra -pthread "$here/okay-build.cpp" -o "$out/okay-b
 g++ -std=c++17 -O0 -Wall -Wextra "$here/test_okaybuild.cpp" -o "$out/test_okaybuild"
 
 # build_compiler_pair DIR SRCDIR INCLUDE MAIN1:NAME1 MAIN2:NAME2 LIBSRC...: build two programs from SRCDIR's library sources
+# INCLUDE may name several folders separated by ':'; LIBSRC paths are relative to SRCDIR (they may start with ../).
 build_compiler_pair() {
     dir=$1; src=$2; inc=$3; m1=$4; m2=$5; shift 5
-    newest=$(find "$src" -newer "$dir/${m2#*:}" -name '*.[ch]pp' 2>/dev/null | head -1)
+    incs=(); IFS=: read -r -a inc_dirs <<< "$inc"
+    for d in "${inc_dirs[@]}"; do incs+=(-I "$d"); done
+    newest=$(find "${inc_dirs[@]}" "$src" -newer "$dir/${m2#*:}" -name '*.[ch]pp' 2>/dev/null | head -1)
     if [ -x "$dir/${m1#*:}" ] && [ -x "$dir/${m2#*:}" ] && [ -z "$newest" ]; then return 0; fi
     mkdir -p "$dir/obj"
     objs=""
     for f in "$@"; do
         o="$dir/obj/$(basename "$f" .cpp).o"
-        g++ -std=c++17 -O1 -I "$inc" -c "$src/$f" -o "$o"
+        g++ -std=c++17 -O1 "${incs[@]}" -c "$src/$f" -o "$o"
         objs="$objs $o"
     done
     # shellcheck disable=SC2086
-    g++ -std=c++17 -O1 -I "$inc" "$src/${m1%%:*}" $objs -o "$dir/${m1#*:}"
+    g++ -std=c++17 -O1 "${incs[@]}" "$src/${m1%%:*}" $objs -o "$dir/${m1#*:}"
     # shellcheck disable=SC2086
-    g++ -std=c++17 -O1 -I "$inc" "$src/${m2%%:*}" $objs -o "$dir/${m2#*:}"
+    g++ -std=c++17 -O1 "${incs[@]}" "$src/${m2%%:*}" $objs -o "$dir/${m2#*:}"
 }
 if [ -z "${OKAYBUILD_OKAY_COMPILERS:-}" ]; then
     cdir="$out/compilers"
-    cc_srcs=$(cd "$tools/okaycc" && ls src/*.cpp | grep -v 'main\.cpp$')
+    # okay-cc's front end plus its back end, OkayCodegen (tools/okaycodegen/, the IR, x86-64, ELF/COFF and linker)
+    cc_srcs="$(cd "$tools/okaycc" && ls src/*.cpp | grep -v 'main\.cpp$') $(cd "$tools/okaycc" && ls ../okaycodegen/ir/*.cpp ../okaycodegen/x64/*.cpp ../okaycodegen/obj/*.cpp ../okaycodegen/link/*.cpp)"
     # shellcheck disable=SC2086
-    build_compiler_pair "$cdir" "$tools/okaycc" "$tools/okaycc/src" src/main.cpp:okay-cc src/ldmain.cpp:okay-ld $cc_srcs
+    build_compiler_pair "$cdir" "$tools/okaycc" "$tools/okaycc/src:$tools/okaycodegen" src/main.cpp:okay-cc src/ldmain.cpp:okay-ld $cc_srcs
     ms_srcs=$(cd "$tools/okayms" && ls src/*.cpp)
     # shellcheck disable=SC2086
     build_compiler_pair "$cdir/ms" "$tools/okayms" "$tools/okayms/include" cmd/okay-cl.cpp:okay-cl cmd/okay-link.cpp:okay-link $ms_srcs

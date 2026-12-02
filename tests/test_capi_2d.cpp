@@ -83,6 +83,20 @@ char Hue(const uint32_t* px, int w, int x, int y) {
 
 }  // namespace
 
+// The editor on `proj` with a new empty 2D scene (the template's green box deleted: the test's sprites alone), looked at
+// straight on as a 2D scene opens. nullptr (and a failed check) when the editor does not open.
+static okay_engine* OpenEmpty2D(const fs::path& proj) {
+    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
+    CHECK(ed != nullptr);
+    if (!ed) return nullptr;
+    CHECK(Num2(Run2(ed, "scene.new", "{\"template\":\"2d\",\"discard\":true}"), "ok") == 1.0);
+    CHECK(Num2(Run2(ed, "object.delete", "{\"objects\":[\"Sprite\"]}"), "ok") == 1.0);
+    float cam[6];
+    CHECK(okay_view_camera(ed, cam) == OKAY_OK);
+    okay_view_orbit(ed, -cam[3], -cam[4]);
+    return ed;
+}
+
 static void TestEditor2DMore(const fs::path& tmp);
 
 void TestEditor2D(const fs::path& tmp) {
@@ -115,14 +129,8 @@ void TestEditor2D(const fs::path& tmp) {
         CHECK(okay_picture_size(png.string().c_str(), &pw, &ph) == 1 && pw == 2 && ph == 3);
         CHECK(okay_picture_write_png(png.string().c_str(), 0, 3, rgba) == OKAY_ERR_ARGUMENT && okay_picture_write_png(nullptr, 2, 3, rgba) == OKAY_ERR_ARGUMENT);
     }
-    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
-    CHECK(ed != nullptr);
+    okay_engine* ed = OpenEmpty2D(proj);
     if (!ed) return;
-    CHECK(Num2(Run2(ed, "scene.new", "{\"template\":\"2d\",\"discard\":true}"), "ok") == 1.0);
-    CHECK(Num2(Run2(ed, "object.delete", "{\"objects\":[\"Sprite\"]}"), "ok") == 1.0);   // the start's green box: our sprites alone
-    float cam[6];
-    CHECK(okay_view_camera(ed, cam) == OKAY_OK);
-    okay_view_orbit(ed, -cam[3], -cam[4]);   // looked at straight on, as a 2D scene opens
     const int W = 200, H = 120;
     CHECK(okay_view_render(ed, W, H, OKAY_VIEW_EDITOR) != nullptr);
 
@@ -347,14 +355,8 @@ static void TestEditor2DMore(const fs::path& tmp) {
     WriteBmp(proj / "Assets" / "one.bmp", 4, 4, [](int x, int y) { return y < 2 ? (x < 2 ? kRed : kGreen) : (x < 2 ? kBlue : kRed); });
     // a sprite sheet of 4 frames across and 2 rows
     WriteBmp(proj / "Assets" / "sheet.bmp", 8, 4, [](int x, int y) { return y >= 2 ? kGreen : (x / 2 == 1 ? kGreen : x / 2 == 2 ? kBlue : kRed); });
-    okay_engine* ed = okay_editor_open(proj.string().c_str(), nullptr);
-    CHECK(ed != nullptr);
+    okay_engine* ed = OpenEmpty2D(proj);
     if (!ed) return;
-    CHECK(Num2(Run2(ed, "scene.new", "{\"template\":\"2d\",\"discard\":true}"), "ok") == 1.0);
-    CHECK(Num2(Run2(ed, "object.delete", "{\"objects\":[\"Sprite\"]}"), "ok") == 1.0);
-    float cam[6];
-    CHECK(okay_view_camera(ed, cam) == OKAY_OK);
-    okay_view_orbit(ed, -cam[3], -cam[4]);
     const int W = 240, H = 160;
     int info[4];
 

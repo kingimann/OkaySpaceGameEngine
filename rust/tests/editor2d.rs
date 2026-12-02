@@ -9,6 +9,14 @@ use okay::launcher_app::editor::twod::{self, PictureFor};
 use okay::launcher_app::editor::EditorView;
 use std::fs;
 
+
+/// Where tile cell `c` of the tile map being painted is on the screen (its middle), for a finger to press.
+fn cell_centre(v: &mut EditorView, c: (i32, i32)) -> (f32, f32) {
+    v.twod.paint.as_mut().unwrap().cursor = Some(c);
+    let q = v.paint_cursor_quad().expect("the cell is on the screen");
+    ((q[0] + q[4]) * 0.5, (q[1] + q[5]) * 0.5)
+}
+
 #[test]
 fn make_a_2d_level_like_a_finger_would() {
     let _t = turn();
@@ -81,14 +89,9 @@ fn make_a_2d_level_like_a_finger_would() {
     v.frame_selected();
     let _ = v.picture(390, 600, 1.0);
     // a finger: down on cell (2, 3), moved to (6, 3), lifted: five cells, one undo step
-    let centre = |v: &mut EditorView, c: (i32, i32)| {
-        v.twod.paint.as_mut().unwrap().cursor = Some(c);
-        let q = v.paint_cursor_quad().expect("the cell is on the screen");
-        ((q[0] + q[4]) * 0.5, (q[1] + q[5]) * 0.5)
-    };
     v.twod.paint.as_mut().unwrap().tile = 4;
-    let a = centre(&mut v, (2, 3));
-    let b = centre(&mut v, (6, 3));
+    let a = cell_centre(&mut v, (2, 3));
+    let b = cell_centre(&mut v, (6, 3));
     let steps = v.can_undo;
     v.paint_down(a.0, a.1);
     v.paint_move((a.0 + b.0) * 0.5, a.1);
@@ -108,13 +111,13 @@ fn make_a_2d_level_like_a_finger_would() {
     assert_eq!(v.twod.paint.as_ref().unwrap().grid.get(4, 3), 4);
     // Fill from an empty cell paints the empty area; Pick takes the tile under the finger
     v.twod.paint.as_mut().unwrap().brush = okay::launcher_app::editor::tilemap::Brush::Pick;
-    let c = centre(&mut v, (4, 3));
+    let c = cell_centre(&mut v, (4, 3));
     v.paint_down(c.0, c.1);
     v.paint_up();
     let p = v.twod.paint.clone().unwrap();
     assert_eq!((p.tile, p.brush), (4, okay::launcher_app::editor::tilemap::Brush::Paint));
     // a second finger cancels a stroke: nothing changes
-    let d = centre(&mut v, (10, 8));
+    let d = cell_centre(&mut v, (10, 8));
     v.paint_down(d.0, d.1);
     assert_eq!(v.twod.paint.as_ref().unwrap().grid.get(10, 8), 4);
     v.paint_cancel();
@@ -162,16 +165,11 @@ fn grow_turn_order_and_name_clips_like_a_finger_would() {
     let first = v.selected.clone().unwrap();
     v.frame_selected();
     let _ = v.picture(390, 600, 1.0);
-    let centre = |v: &mut EditorView, c: (i32, i32)| {
-        v.twod.paint.as_mut().unwrap().cursor = Some(c);
-        let q = v.paint_cursor_quad().expect("the cell is on the screen");
-        ((q[0] + q[4]) * 0.5, (q[1] + q[5]) * 0.5)
-    };
     v.twod.paint.as_mut().unwrap().tile = 4;
 
     // a stroke that starts two tiles left of the map and ends above it: the map grows, one Undo takes it all back
-    let a = centre(&mut v, (-2, 3));
-    let b = centre(&mut v, (-2, 14));
+    let a = cell_centre(&mut v, (-2, 3));
+    let b = cell_centre(&mut v, (-2, 14));
     v.paint_down(a.0, a.1);
     v.paint_move(b.0, b.1);
     v.paint_up();
@@ -190,7 +188,7 @@ fn grow_turn_order_and_name_clips_like_a_finger_would() {
     assert!(v.redo());
     assert_eq!(v.tilemap_size(), Some((26, 15)));
     // a second finger takes back a stroke that grew the map: the size too
-    let c = centre(&mut v, (30, 1));
+    let c = cell_centre(&mut v, (30, 1));
     v.paint_down(c.0, c.1);
     assert_eq!(v.twod.paint.as_ref().unwrap().grid.width, 31);
     v.paint_cancel();
@@ -200,7 +198,7 @@ fn grow_turn_order_and_name_clips_like_a_finger_would() {
     // the tile being painted turned to the right, painted; the Turn tool then flips the placed tile
     v.paint_turn(Turn::Right);
     assert_eq!(v.twod.paint.as_ref().unwrap().turn, tilemap::rotate_right(0));
-    let d = centre(&mut v, (5, 5));
+    let d = cell_centre(&mut v, (5, 5));
     v.paint_down(d.0, d.1);
     v.paint_up();
     let want = tilemap::with_turn(4, tilemap::rotate_right(0));
@@ -214,7 +212,7 @@ fn grow_turn_order_and_name_clips_like_a_finger_would() {
     v.paint_up();
     let want2 = tilemap::with_turn(4, tilemap::flip_across(tilemap::rotate_right(0)));
     assert_eq!(v.twod.paint.as_ref().unwrap().grid.get(5, 5), want2);
-    let e = centre(&mut v, (8, 8)); // an empty cell: the Turn tool does nothing there
+    let e = cell_centre(&mut v, (8, 8)); // an empty cell: the Turn tool does nothing there
     v.paint_down(e.0, e.1);
     v.paint_up();
     assert_eq!(v.twod.paint.as_ref().unwrap().grid.get(8, 8), 0);

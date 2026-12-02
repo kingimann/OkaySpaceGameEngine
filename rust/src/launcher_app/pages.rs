@@ -3,7 +3,6 @@
 //! ([`super::editor`]).
 
 use super::chrome::{split, Sheet, ToastKind};
-use super::editor::ADD_KINDS;
 use super::kit::{Row, Variant};
 use super::nav::{settings_rows, Device, Page, Section};
 use super::style::{self, radius, space, text, NewsKind};
@@ -18,20 +17,6 @@ fn edited_line(scene: &str, dir: &str) -> String {
     match when.map(|t| SystemTime::now().duration_since(t).unwrap_or(Duration::ZERO)) {
         Some(d) => format!("Edited {}", style::ago(d.as_secs() as i64)),
         None => String::new(),
-    }
-}
-
-/// An object kind's tile colour in the Editor's list.
-fn kind_color(i: Icon, l: &style::Look) -> Rgba {
-    match i {
-        Icon::Camera => l.info,
-        Icon::Light => l.warning,
-        Icon::Cube | Icon::Sphere => l.accent,
-        Icon::Sprite => l.success,
-        Icon::Audio => Rgba::rgb(232, 120, 72),
-        Icon::Text => Rgba::rgb(150, 110, 230),
-        Icon::Folder => Rgba::rgb(120, 128, 146),
-        _ => Rgba::rgb(96, 100, 112),
     }
 }
 
@@ -210,14 +195,14 @@ impl App {
         f.reserve(w, h + space::M);
     }
 
-    /// Home's quick actions: four tiles across (a new scene, the last project, the games, Messages), each a coloured icon over
+    /// Home's quick actions: four tiles across (a new project from a template, the last project, the games, Messages), each a coloured icon over
     /// its name.
     fn quick_actions(&mut self, f: &mut Frame) {
         let k = self.k;
         let projects = self.launcher.projects();
         let last = projects.first().cloned();
         let tiles: [(Icon, &str, Rgba); 4] = [
-            (Icon::Plus, "New scene", k.l.accent),
+            (Icon::Plus, "New project", k.l.accent),
             (Icon::Folder, if last.is_some() { "Last project" } else { "Projects" }, k.l.info),
             (Icon::Gamepad, "Games", k.l.success),
             (Icon::Chat, "Messages", k.l.warning),
@@ -416,16 +401,16 @@ impl App {
                 "##noprojects",
                 Icon::Folder,
                 "No projects yet",
-                "Projects in the launcher's projects folder show here. You can try ideas in an empty scene now.",
-                Some(("Start an empty scene", Icon::Plus)),
+                "Make your first game here: pick a template, give it a name, and build it with your fingers.",
+                Some(("New project", Icon::Plus)),
                 None,
             ) == Some(0)
             {
-                self.open_in_editor(None);
+                self.open_sheet(Sheet::NewScene);
             }
             return;
         }
-        if k.button(f, "##newscene", "New scene", Some(Icon::Plus), Variant::Primary) {
+        if k.button(f, "##newscene", "New project", Some(Icon::Plus), Variant::Primary) {
             self.open_sheet(Sheet::NewScene);
         }
         k.section(f, "Your projects", None);
@@ -446,164 +431,6 @@ impl App {
         if let Some(i) = k.group(f, "##projects", &rows) {
             let p = &projects[i];
             self.open_in_editor(Some((p.name.clone(), PathBuf::from(&p.dir))));
-        }
-    }
-
-    fn open_in_editor(&mut self, project: Option<(String, PathBuf)>) {
-        let r = self.editor.open(project.as_ref().map(|(n, d)| (n.as_str(), d.as_path())));
-        self.go(Section::Editor);
-        self.haptic(0);
-        if let Err(e) = r {
-            self.editor.message = format!("Could not open it: {}", e.message);
-        }
-    }
-
-    // ---- Editor --------------------------------------------------------------------------------------------------------
-
-    /// What the editor said after an action, as a toast.
-    fn editor_said(&mut self) {
-        if !self.editor.message.is_empty() {
-            self.status = std::mem::take(&mut self.editor.message);
-        }
-    }
-
-    pub(super) fn editor_page(&mut self, f: &mut Frame) {
-        let k = self.k;
-        if !self.editor.is_open() {
-            let line = if self.editor.message.is_empty() {
-                "Choose a project to edit, or start with an empty scene.".to_string()
-            } else {
-                self.editor.message.clone()
-            };
-            match k.empty(
-                f,
-                "##noproject",
-                Icon::Pencil,
-                "Nothing open",
-                &line,
-                Some(("Choose a project", Icon::Folder)),
-                Some("Start an empty scene"),
-            ) {
-                Some(0) => self.go(Section::Projects),
-                Some(_) => self.open_in_editor(None),
-                None => {}
-            }
-            return;
-        }
-        // the scene's card
-        let title = self.editor.project.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Empty scene".to_string());
-        let n = self.editor.rows.len();
-        let line = format!("{} object{}", n, if n == 1 { "" } else { "s" });
-        let (x, y) = f.cursor();
-        k.card(f, x, y, k.col, 72.0, false);
-        k.tile(f, x + 16.0, y + 18.0, 36.0, Icon::Cube, k.l.accent);
-        let (badge, bc) = if self.editor.project.is_none() {
-            ("Not a project", k.l.dim)
-        } else if self.editor.unsaved {
-            ("Not saved", k.l.warning)
-        } else {
-            ("Saved", k.l.success)
-        };
-        let bw = k.badge_width(f, badge);
-        let t = style::fit(&title, k.col - 64.0 - bw - 28.0, |s| f.measure(s, text::HEADLINE).0);
-        k.strong(f, x + 64.0, y + 15.0, &t, k.l.text, text::HEADLINE);
-        f.draw_text(x + 64.0, y + 40.0, &line, k.l.dim, text::BODY - 1.5);
-        k.badge(f, x + k.col - 16.0 - bw, y + 25.0, badge, bc);
-        f.reserve(k.col, 72.0 + space::S);
-        // the toolbar: icon buttons with their words under them
-        let (x, y) = f.cursor();
-        let th = 70.0;
-        k.card(f, x, y, k.col, th, false);
-        let tools: [(Icon, &str, bool); 5] = [
-            (Icon::Undo, "Undo", self.editor.can_undo),
-            (Icon::Redo, "Redo", self.editor.can_redo),
-            (Icon::Plus, "Add", true),
-            (Icon::Trash, "Delete", self.editor.selected.is_some()),
-            (Icon::Save, "Save", self.editor.project.is_some()),
-        ];
-        let tw = k.col / tools.len() as f32;
-        let mut pressed = None;
-        for (i, (icon, label, on)) in tools.iter().enumerate() {
-            let cx = x + tw * (i as f32 + 0.5);
-            let c = match i {
-                2 => k.l.on_accent,
-                3 => k.l.danger,
-                _ => k.l.text,
-            };
-            let hit = if *on { k.hit(f, &format!("##tool{}", i), cx - tw * 0.5, y, tw, th) } else { Default::default() };
-            if i == 2 {
-                f.fill_circle(cx, y + 25.0, 18.0, if hit.held { k.l.accent_pressed } else { k.l.accent });
-            } else if hit.held {
-                f.fill_circle(cx, y + 25.0, 18.0, k.l.fill_pressed);
-            }
-            f.icon(*icon, cx, y + 25.0, 20.0, if *on { c } else { k.l.faint });
-            let lw = k.width(f, label, 11.5);
-            f.draw_text(cx - lw * 0.5, y + 49.0, label, if *on { k.l.dim } else { k.l.faint }, 11.5);
-            if hit.pressed {
-                pressed = Some(i);
-            }
-        }
-        f.reserve(k.col, th + space::S);
-        match pressed {
-            Some(0) => {
-                self.editor.undo();
-                self.editor_said();
-            }
-            Some(1) => {
-                self.editor.redo();
-                self.editor_said();
-            }
-            Some(2) => self.open_sheet(Sheet::AddObject),
-            Some(3) => {
-                self.editor.delete_selected();
-                self.editor_said();
-            }
-            Some(4) => {
-                self.editor.save();
-                self.editor_said();
-            }
-            _ => {}
-        }
-        if !self.editor.message.is_empty() {
-            self.editor_said();
-        }
-        // the objects
-        k.section(f, "Objects", None);
-        if self.editor.rows.is_empty() {
-            k.note(f, Icon::Info, k.l.info, "No objects yet. Press Add.");
-        } else {
-            let rows: Vec<Row> = self
-                .editor
-                .rows
-                .iter()
-                .map(|r| {
-                    let mut row = Row::new(r.name.clone()).icon(r.icon, kind_color(r.icon, &k.l));
-                    row.indent = 20.0 * r.depth as f32;
-                    row.compact = true;
-                    row.selected = self.editor.selected.as_deref() == Some(r.id.as_str());
-                    row
-                })
-                .collect();
-            if let Some(i) = k.group(f, "##objects", &rows) {
-                let id = self.editor.rows[i].id.clone();
-                self.editor.select(&id);
-            }
-        }
-        if self.device.starts_programs() {
-            if let Some((name, _)) = self.editor.project.clone() {
-                if k.button(f, "##full", "Open in the full editor", Some(Icon::External), Variant::Secondary) {
-                    let projects = self.launcher.projects();
-                    if let Some(i) = projects.iter().position(|p| p.name == name) {
-                        self.status = match self.launcher.open_project(i) {
-                            Ok(()) => self.launcher.message(),
-                            Err(e) => e.message,
-                        };
-                    }
-                }
-            }
-        }
-        if k.button(f, "##closeeditor", "Close", None, Variant::Plain) {
-            self.editor.close();
         }
     }
 
@@ -1091,8 +918,8 @@ impl App {
     /// A sheet's content (at the cursor, the sheet's column wide). True when it should close.
     pub(super) fn sheet_body(&mut self, f: &mut Frame, s: Sheet) -> bool {
         match s {
-            Sheet::NewScene => self.new_scene_sheet(f),
-            Sheet::AddObject => self.add_object_sheet(f),
+            Sheet::NewScene => self.new_project_sheet(f),
+            Sheet::AddObject => self.editor_add_sheet(f),
             Sheet::Delete => self.delete_sheet(f),
             Sheet::Actions => self.actions_sheet(f),
             Sheet::Report => self.report_sheet(f),
@@ -1103,55 +930,6 @@ impl App {
             Sheet::NewChat => self.new_chat_sheet(f),
             Sheet::Attach => self.attach_sheet(f),
         }
-    }
-
-    fn new_scene_sheet(&mut self, f: &mut Frame) -> bool {
-        let k = self.k;
-        k.para(
-            f,
-            "An empty scene opens in the Editor. Try ideas there; to keep them as a project, make one with the full editor on a computer.",
-            text::BODY,
-            k.l.dim,
-            0.0,
-        );
-        f.reserve(k.col, space::M);
-        if k.group(f, "##emptyscene", &[Row::new("Empty scene").icon(Icon::Plus, k.l.accent).sub("Opens in the Editor").chevron()])
-            .is_some()
-        {
-            self.open_in_editor(None);
-            return true;
-        }
-        k.button(f, "##cancelnew", "Cancel", None, Variant::Secondary)
-    }
-
-    fn add_object_sheet(&mut self, f: &mut Frame) -> bool {
-        let k = self.k;
-        let icons = [Icon::Empty, Icon::Cube, Icon::Sphere, Icon::Camera, Icon::Sprite];
-        let (x, y) = f.cursor();
-        let cols = 3;
-        let tw = split(k.col, cols);
-        let th = 96.0;
-        let mut chosen = None;
-        for (i, ((kind, label), icon)) in ADD_KINDS.iter().zip(icons).enumerate() {
-            let (cx, cy) = (x + (i % cols) as f32 * (tw + space::S), y + (i / cols) as f32 * (th + space::S));
-            let hit = k.hit(f, &format!("##addkind{}", i), cx, cy, tw, th);
-            k.card(f, cx, cy, tw, th, hit.held);
-            k.tile(f, cx + (tw - 40.0) * 0.5, cy + 14.0, 40.0, icon, kind_color(icon, &k.l));
-            let lw = k.width(f, label, text::BODY);
-            k.strong(f, cx + (tw - lw) * 0.5, cy + 64.0, label, k.l.text, text::BODY);
-            if hit.pressed {
-                chosen = Some(*kind);
-            }
-        }
-        let rows = ADD_KINDS.len().div_ceil(cols);
-        f.reserve(k.col, rows as f32 * (th + space::S) + space::S);
-        if let Some(kind) = chosen {
-            self.editor.add(kind);
-            self.editor_said();
-            self.haptic(0);
-            return true;
-        }
-        false
     }
 
     fn delete_sheet(&mut self, f: &mut Frame) -> bool {

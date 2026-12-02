@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 3
+#define OKAY_CAPI_VERSION 4
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -65,6 +65,72 @@ int okay_engine_empty_scene(okay_engine* e, const char* name);
  * prefab.*, vs.*...), each edit one step of the editor's undo history. Steps read input and draw; they do not play the
  * scene (play.start does). Free it with okay_engine_destroy. */
 okay_engine* okay_editor_open(const char* project_dir, const char* scene);
+
+/* The editor's Scene view, for a touch screen (okay_editor_open's engines only; since version 3). The camera is the editor's
+ * orbit camera (EditorState's), the picture the engine's software renderer (editor/SceneViewCore.hpp), and a handle drag ends
+ * as one transform.set (one undo step). Points are the picture's pixels, (0, 0) its top-left.
+ * okay_view_render: the scene drawn `width` x `height` (RGBA bytes, row 0 at the top, opaque: the editor's sky or, while
+ * playing, the game camera's colour behind the meshes; sprites as flat quads in their colour; with the editor's camera the
+ * ground grid, hidden where a mesh is nearer), from the editor's camera (OKAY_VIEW_EDITOR) or the game's
+ * (OKAY_VIEW_GAME; while the game plays it is always the game's). The pixels belong to the engine until the next render or
+ * okay_engine_destroy; NULL on an error. The other calls use the size of the last render. A 2D scene opens looked at
+ * straight on (the camera on +Z). */
+#define OKAY_VIEW_EDITOR 0
+#define OKAY_VIEW_GAME 1
+const uint32_t* okay_view_render(okay_engine* e, int width, int height, int mode);
+int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees); /* turn the camera around what it looks at */
+int okay_view_pan(okay_engine* e, float dx, float dy);                       /* slide it: the scene follows (dx, dy) pixels */
+int okay_view_zoom(okay_engine* e, float factor);                            /* > 1 closer, < 1 further */
+int okay_view_frame_selected(okay_engine* e); /* look at the selected object (nothing selected: everything) */
+/* Select the object under (x, y) (meshes, then sprites, topmost); OKAY_ERR_NOT_FOUND when there is none (the selection is
+ * cleared). OKAY_ERR_REFUSED while the game plays. */
+int okay_view_pick(okay_engine* e, float x, float y);
+/* The handles: OKAY_TOOL_MOVE (arrows), OKAY_TOOL_ROTATE (rings), OKAY_TOOL_SIZE (stretch along an axis); `handle_px` is
+ * how long they are on the screen (a finger needs about 90). */
+#define OKAY_TOOL_MOVE 0
+#define OKAY_TOOL_ROTATE 1
+#define OKAY_TOOL_SIZE 2
+/* What to draw over the picture, as records of OKAY_VIEW_RECORD floats: [kind, ...] (x0, y0, x1, y1 for a line; x, y for a
+ * point; the rest of a record is 0).
+ * Writes at most `cap` floats (whole records) and returns how many there are (more than `cap`: call again with room), -1 on an
+ * error. Nothing is listed while the game plays. */
+#define OKAY_VIEW_RECORD 6
+#define OKAY_VIEW_OUTLINE 4      /* the selected object's box */
+#define OKAY_VIEW_HANDLE_X 5     /* a handle's line on the X axis (red) */
+#define OKAY_VIEW_HANDLE_Y 6     /* ... the Y axis (green) */
+#define OKAY_VIEW_HANDLE_Z 7     /* ... the Z axis (blue) */
+#define OKAY_VIEW_TIP_X 8        /* the end of the X handle a finger grabs (a point) */
+#define OKAY_VIEW_TIP_Y 9
+#define OKAY_VIEW_TIP_Z 10
+#define OKAY_VIEW_CENTRE 11      /* the selected object's centre (a point) */
+int okay_view_overlay(okay_engine* e, int tool, float handle_px, float* out, int cap);
+/* The handle axis (0 X, 1 Y, 2 Z) under (x, y), within a finger's reach; -1 for none. */
+int okay_view_handle_at(okay_engine* e, int tool, float handle_px, float x, float y);
+/* Drag a handle: begin where the finger went down, move as it moves (the object follows), end when it lifts: `keep` 1 makes
+ * the change one undo step (transform.set), 0 puts the object back. */
+int okay_view_drag_begin(okay_engine* e, int tool, int axis, float x, float y);
+int okay_view_drag_move(okay_engine* e, float x, float y);
+int okay_view_drag_end(okay_engine* e, int keep);
+
+/* Autosave and recovery, the desktop editor's (editor/AutosaveModel.hpp: rotating copies of the unsaved scene in `dir`, the
+ * copies a crashed or closed-unsaved run left offered at the next start; since version 3). okay_editor_autosave_start returns
+ * how many recovered copies wait (-1 on an error); okay_editor_autosave_tick once a frame (`dt` seconds) returns 1 when it
+ * wrote a copy; okay_editor_autosave_now writes one at once (the app going to the background); okay_editor_autosave_answer
+ * answers the oldest waiting copy: `restore` 1 brings its scene back into the editor (unsaved), 0 deletes it. */
+int okay_editor_autosave_start(okay_engine* e, const char* dir, float interval_seconds);
+int okay_editor_autosave_tick(okay_engine* e, float dt);
+int okay_editor_autosave_now(okay_engine* e);
+int okay_editor_autosave_answer(okay_engine* e, int restore);
+
+/* The templates a new project starts from (okayproj::Templates: the launcher's and the editor's list; since version 3).
+ * `starter` 1 = one of the few the Create page shows first. The strings are the program's own: they stay valid. */
+typedef struct okay_template_info {
+    const char* title;
+    const char* blurb;
+    int starter;
+} okay_template_info;
+int okay_project_template_count(void);
+int okay_project_template(int index, okay_template_info* out);
 
 /* Objects, transforms and components are read and changed through Automation commands (okay_automation_run below):
  * scene.hierarchy, scene.find, transform.get / transform.set, component.get / component.set / component.add, ... An object
@@ -268,6 +334,23 @@ void okay_ui_icon(int icon, float cx, float cy, float size, unsigned color);
 void okay_ui_mark(float cx, float cy, float size);   /* the OkaySpace app icon (the ringed planet on its navy tile), size across */
 /* A game's cover (art = its scene path) or, without one, the launcher's no-cover art in the game's colour, over (x, y, w, h). */
 void okay_ui_cover(const char* art, const char* title, float x, float y, float w, float h, float radius);
+/* A picture of the caller's: `width` x `height` RGBA bytes drawn over (x, y, w, h). It is kept as a texture under `key` and
+ * uploaded again only when `version` changes (or its size does), so an unchanged picture costs nothing: `rgba` may then be
+ * NULL. Since version 3. */
+void okay_ui_image(const char* key, const void* rgba, int width, int height, unsigned version, float x, float y, float w, float h);
+/* This frame's fingers and the gestures OkayUI saw (okay/UI/OkayUI.hpp: touch, GetPinch): with two fingers down `pinch` is 1,
+ * `pinch_delta` their spread now over the last frame's and (center_x, center_y) the point between them (it moves when they
+ * slide together). A desktop's stand-ins: the mouse wheel, and the right or middle button held (`alt_held`). Since version 3. */
+typedef struct okay_ui_gesture {
+    int fingers;
+    int pinch;
+    float pinch_delta;
+    float center_x, center_y;
+    int double_tap; /* a second tap (or click) on the same place this frame */
+    float wheel;
+    int alt_held;
+} okay_ui_gesture;
+void okay_ui_gesture_read(okay_ui_gesture* out);
 void okay_ui_clip_push(float x, float y, float w, float h);   /* drawing is cut to this rectangle until okay_ui_clip_pop */
 void okay_ui_clip_pop(void);
 double okay_ui_time(void);                       /* seconds (OkayUI's clock, for motion) */
@@ -372,6 +455,12 @@ int okay_launcher_project_count(okay_launcher* l);
 int okay_launcher_project(okay_launcher* l, int index, okay_project_info* out);
 /* Open it in the editor beside the launcher (--launcher <pid> --open <scene>, as the launcher starts it). */
 int okay_launcher_open_project(okay_launcher* l, int index);
+/* Make a new project called `name` in the projects folder from the template titled `template_title` (NULL or "" = "3D Scene";
+ * okay_project_template lists them), in this program, as the launcher's Create and the editor's New Project make one (the same
+ * checks, folders, settings and template scene; nothing is left behind on a failure). Returns its folder (free it with
+ * okay_string_free; open it with okay_editor_open) and reads the projects again, or NULL: OKAY_ERR_REFUSED with the reason in
+ * words in okay_last_error and okay_launcher_message (a name that cannot be a folder, no room). Since version 3. */
+char* okay_launcher_create_project(okay_launcher* l, const char* name, const char* template_title);
 
 /* Installed editor versions (okayversions::ListInstalled) and Verify files (okayverify: the install's own record checked
  * file by file, okayverify::ScanSummary in okay_launcher_message). */

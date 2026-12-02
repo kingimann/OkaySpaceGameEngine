@@ -19,12 +19,12 @@ mod ui;
 
 pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
 pub use engine::{json_string, Answer, Engine};
-pub use launcher::{Download, Game, Launcher, NewsCard, Project, Version};
+pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
 pub use social::{
     parse_reactions, report_reasons, Blocked, Chat, ChatMark, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, Member,
     MessageKind, Receipt, ReportKind, REACTIONS,
 };
-pub use ui::{write_app_icon_png, DesignColor, Frame, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
+pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
 
 use std::ffi::{CStr, CString};
 use std::fmt;

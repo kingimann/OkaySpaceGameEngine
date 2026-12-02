@@ -394,6 +394,14 @@ inline std::string SetKeyInText(const std::string& text, const std::string& key,
 }
 /// SetKeyInText for the `engine_version` line. `version` is written as given: pass NormalizeVersion's result.
 inline std::string SetStampInText(const std::string& text, const std::string& version) { return SetKeyInText(text, StampKey(), version); }
+/// A new project's project.okayproj text: `generated` (the settings writer's text) stamped with `engineVersion` (normalized;
+/// nothing when it does not parse) and marked as in this build's project format. The okay program's `okay new` and the app's
+/// New project (Engine C interface) write it.
+inline std::string ProjectFileTextForCreate(std::string generated, const std::string& engineVersion) {
+    const std::string stamp = NormalizeVersion(engineVersion);
+    if (!stamp.empty()) generated = SetStampInText(generated, stamp);
+    return SetKeyInText(generated, FormatKey(), std::to_string(kProjectFormat));
+}
 
 /// The lines of `existing` that a writer does not know, to be appended to the text it is about to write so a newer
 /// editor's keys (and a person's comments) survive a save by this one. `known(key)` says whether the writer owns a

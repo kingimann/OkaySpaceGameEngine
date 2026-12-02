@@ -204,6 +204,10 @@ impl App {
             if s.live {
                 k.para(f, &format!("Send this in Messages: {}", invite_text(&s)), text::BODY, k.l.dim, 0.0);
                 f.reserve(k.col, space::M);
+                if k.button(f, "##copyinvite", "Copy the invite", Some(Icon::Chat), Variant::Primary) {
+                    f.copy_text(&invite_text(&s));
+                    self.status = "Copied. Paste it in Messages.".into();
+                }
                 let stopping = self.cloud.pending == Some(Pending::Stop(s.id));
                 if k.button_ex(
                     f,

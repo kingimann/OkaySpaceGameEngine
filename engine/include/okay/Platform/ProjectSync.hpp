@@ -94,6 +94,8 @@ struct Options {
     std::vector<std::string> ignoreTop = {".okaysync", ".git", "Temp", "Library", "Builds"};   ///< top-level folders left out
     std::vector<std::string> mergeExtensions = {".okayscene", ".okayprefab"};
     MergeFn merge;                                       ///< empty: no merging, a clash always keeps both copies
+    /// Phones: program files (IsNativeCode) on the server are not downloaded (reported in Report::skipped).
+    bool skipNativeDownloads = false;
     /// Called after each file that went up or came down: (done, total, path). Empty = no progress. From the syncing thread.
     std::function<void(int, int, const std::string&)> progress;
 };
@@ -174,6 +176,47 @@ inline std::string OriginalOfConflict(const std::string& copy) {
     const std::size_t devEnd = copy.find('.', mark + 10);   // the device word has no dot: the next dot starts the ending
     if (mark + 10 == (devEnd == std::string::npos ? copy.size() : devEnd)) return {};   // no device word
     return copy.substr(0, mark) + (devEnd == std::string::npos ? std::string() : copy.substr(devEnd));
+}
+
+/// A program file: something a device could run as native code, never something a game made with OkaySpace needs (its
+/// scripts run on the engine's own interpreters). By name (.dll .so .dylib .exe .bat .cmd .sh .app .ipa .apk .jar .dex .msi
+/// .com .scr .ps1 .bundle .framework .o .a .lib) or, when `head` (the file's first bytes) is given, by its start: Windows PE
+/// ("MZ" and at least 64 bytes), ELF (7F 'E' 'L' 'F'), Mach-O (FEEDFACE / FEEDFACF either way round, CAFEBABE: a universal
+/// binary or a Java class), Android DEX ("dex\n"). Shared games never carry these, and phones never download them (App
+/// Store 2.5.2 / 4.7: a downloaded game is data and our own interpreted scripts). Pure; written from the file formats'
+/// published headers (PE/COFF, ELF, Mach-O, DEX).
+inline bool IsNativeCode(const std::string& path, const std::string& head = {}) {
+    const std::size_t slash = path.find_last_of("/\\");
+    std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    for (char& c : name) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    static const char* const kEndings[] = {".dll", ".so", ".dylib", ".exe", ".bat", ".cmd", ".sh", ".app", ".ipa", ".apk", ".jar", ".dex",
+                                           ".msi", ".com", ".scr", ".ps1", ".bundle", ".framework", ".o", ".a", ".lib"};
+    for (const char* e : kEndings) {
+        const std::size_t n = std::char_traits<char>::length(e);
+        if (name.size() > n && name.compare(name.size() - n, n, e) == 0) return true;
+    }
+    if (name.find(".so.") != std::string::npos) return true;   // libfoo.so.1
+    // a folder inside an app bundle ("Game.app/...")
+    for (const char* b : {".app/", ".framework/", ".bundle/"}) {
+        std::string low = path;
+        for (char& c : low) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (low.find(b) != std::string::npos) return true;
+    }
+    auto starts = [&](const char* m, std::size_t n) { return head.size() >= n && head.compare(0, n, m, n) == 0; };
+    if (starts("MZ", 2) && head.size() >= 64) return true;
+    if (starts("\x7F" "ELF", 4) || starts("dex\n", 4)) return true;
+    if (starts("\xFE\xED\xFA\xCE", 4) || starts("\xFE\xED\xFA\xCF", 4) || starts("\xCE\xFA\xED\xFE", 4) || starts("\xCF\xFA\xED\xFE", 4) ||
+        starts("\xCA\xFE\xBA\xBE", 4))
+        return true;
+    return false;
+}
+/// The first bytes of a file (for IsNativeCode); "" when it cannot be read.
+inline std::string FileHead(const fs::path& p, std::size_t n = 64) {
+    std::ifstream f(p, std::ios::binary);
+    std::string out(n, '\0');
+    f.read(&out[0], (std::streamsize)n);
+    out.resize((std::size_t)std::max<std::streamsize>(0, f.gcount()));
+    return out;
 }
 
 /// Read a stored content of the private "projects" bucket and check it is the content `sha256` names. Shared by the sync and
@@ -364,6 +407,12 @@ public:
     std::vector<std::string> ConflictCopies() {
         std::vector<std::string> out;
         for (const auto& kv : Scan()) if (!OriginalOfConflict(kv.first).empty()) out.push_back(kv.first);
+        return out;
+    }
+    /// The program files (IsNativeCode, by name and first bytes) in the folder now: a project that has any cannot be shared.
+    std::vector<std::string> NativeFiles() {
+        std::vector<std::string> out;
+        for (const auto& kv : Scan()) if (IsNativeCode(kv.first, FileHead(root_ / fs::u8path(kv.first)))) out.push_back(kv.first);
         return out;
     }
     /// Settle one conflict copy. `keep` 0: the version under the real name stays and the copy goes; 1: the copy (this device's
@@ -610,10 +659,16 @@ private:
             case Action::Download: {
                 std::string bytes, why;
                 bool got = false;
+                if (opt_.skipNativeDownloads && IsNativeCode(s.path)) { rep.skipped.push_back(s.path + " (a program file: not on phones)"); keepBase(s.path); break; }
                 if (!Unchanged(s.path, s.localSha)) { keepBase(s.path); break; }   // edited meanwhile: next sync decides
                 if (!FetchVerified(st_, ObjectPath(uid_, pid, s.remoteSha), s.remoteSha, bytes, &why, &got)) {
                     if (!got) return Offline(rep, plan, uploaded);
                     rep.skipped.push_back(s.path + " (" + why + ")");
+                    keepBase(s.path);
+                    break;
+                }
+                if (opt_.skipNativeDownloads && IsNativeCode(s.path, bytes.substr(0, 64))) {
+                    rep.skipped.push_back(s.path + " (a program file: not on phones)");
                     keepBase(s.path);
                     break;
                 }
@@ -630,6 +685,7 @@ private:
             case Action::Clash: {
                 std::string theirs, why;
                 bool got = false;
+                if (opt_.skipNativeDownloads && IsNativeCode(s.path)) { rep.skipped.push_back(s.path + " (a program file: not on phones)"); keepBase(s.path); break; }
                 if (!FetchVerified(st_, ObjectPath(uid_, pid, s.remoteSha), s.remoteSha, theirs, &why, &got)) {
                     if (!got) return Offline(rep, plan, uploaded);
                     rep.skipped.push_back(s.path + " (" + why + ")");

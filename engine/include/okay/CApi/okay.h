@@ -1084,7 +1084,8 @@ typedef struct okay_share_info {
     int mine;               /* 1 = I shared it */
 } okay_share_info;
 /* Share a project: it is backed up first (okay_cloud_sync), then that revision is shared. `access` "friends" or "code";
- * `hours` 1..720. */
+ * `hours` 1..720. A project holding program files (.dll .so .dylib .exe .apk .jar ..., or a PE / ELF / Mach-O / DEX file by its
+ * first bytes: okay::projectsync::IsNativeCode) is refused with OKAY_ERR_REFUSED: shared games are data and our own scripts. */
 int okay_share_create(okay_account* a, const char* project_dir, const char* title, const char* access, int hours,
                       okay_share_info* out);
 /* Mine and those shared with me, newest first (people I blocked left out). */
@@ -1096,7 +1097,8 @@ int okay_share_stop(okay_account* a, int64_t id);
 /* The code in what a person typed or tapped (a code, "abcd-2345", or an okay://play link): a string to free, NULL when
  * there is none. Needs no account. */
 char* okay_share_code_of(const char* text);
-/* Join with a code or link and download the game into a new folder in `parent_dir`. Returns the folder (free it; play it with
+/* Join with a code or link and download the game into a new folder in `parent_dir` (program files are never written: they
+ * are left out and okay_account_message says so; a phone's cloud sync skips them too). Returns the folder (free it; play it with
  * okay_editor_open and play.start, in this process), or NULL with the reason in okay_account_message. `out` (may be NULL)
  * gets the session. */
 char* okay_share_join(okay_account* a, const char* code_or_link, const char* parent_dir, okay_cloud_progress_fn progress,

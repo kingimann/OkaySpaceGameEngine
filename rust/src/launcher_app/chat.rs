@@ -810,6 +810,12 @@ impl App {
         if m.kind == MessageKind::Image && !m.media_path.is_empty() {
             acts.push(("view", Row::new("View photo").icon(Icon::Eye, k.l.info)));
         }
+        // an okay://play link (a game shared to test): open it in the app (share.rs)
+        let share_link =
+            m.body.split_whitespace().find(|w| crate::share_code_of(w).is_some() && w.starts_with("okay://play")).map(str::to_string);
+        if share_link.is_some() {
+            acts.push(("playshare", Row::new("Open the shared game").icon(Icon::Play, k.l.success).chevron()));
+        }
         let url = if !link.is_empty() { link.clone() } else { m.media_url.clone() };
         if !url.is_empty() && !m.party_invite {
             let host = chattext::link_host(&url);
@@ -867,6 +873,12 @@ impl App {
                     self.status = "Copied.".into();
                 }
                 "view" => self.chats.viewer = Some(m.media_path.clone()),
+                "playshare" => {
+                    if let Some(l) = share_link.as_deref() {
+                        self.open_share_link(l);
+                        return false;
+                    }
+                }
                 "open" => {
                     if !f.open_url(&url) {
                         f.copy_text(&url);

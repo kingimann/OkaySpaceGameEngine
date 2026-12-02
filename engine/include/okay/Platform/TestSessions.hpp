@@ -185,8 +185,10 @@ public:
     }
     /// Download the snapshot into `dest` (made if missing). Every file is checked against its SHA-256 before it is written,
     /// and no path may leave `dest`. `progress(done, total)` after each file. False with *err at the first failure.
+    /// Program files (okay::projectsync::IsNativeCode, by name or first bytes) are never written: they are left out and named
+    /// in `skipped` (optional).
     bool Download(long long sessionId, const std::string& dest, std::string* err = nullptr,
-                  const std::function<void(std::size_t, std::size_t)>& progress = {}) {
+                  const std::function<void(std::size_t, std::size_t)>& progress = {}, std::vector<std::string>* skipped = nullptr) {
         bool reached = false;
         const std::vector<TestFile> files = Files(sessionId, &reached);
         if (!reached) { if (err) *err = "Couldn't read the test's file list."; return false; }
@@ -194,9 +196,19 @@ public:
         const std::filesystem::path root = std::filesystem::u8path(dest);
         for (std::size_t i = 0; i < files.size(); ++i) {
             std::string bytes, why;
+            if (okay::projectsync::IsNativeCode(files[i].path)) {
+                if (skipped) skipped->push_back(files[i].path);
+                if (progress) progress(i + 1, files.size());
+                continue;
+            }
             if (!okay::projectsync::FetchVerified(st_, files[i].objectPath, files[i].sha256, bytes, &why)) {
                 if (err) *err = files[i].path + ": " + why;
                 return false;
+            }
+            if (okay::projectsync::IsNativeCode(files[i].path, bytes.substr(0, 64))) {
+                if (skipped) skipped->push_back(files[i].path);
+                if (progress) progress(i + 1, files.size());
+                continue;
             }
             if (!okay::projectsync::WriteInside(root, files[i].path, bytes)) { if (err) *err = files[i].path + ": could not be written"; return false; }
             if (progress) progress(i + 1, files.size());

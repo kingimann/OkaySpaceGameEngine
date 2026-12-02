@@ -851,6 +851,29 @@ static void TestConflictChoicesAndCodes() {
     cloud.online = true;
     CHECK(sa.Sync().ok && !sa.HasQueue());
 
+    // program files: by name and by their first bytes; a phone's sync and a shared game's download leave them out
+    CHECK(ps::IsNativeCode("Plugins/speed.DLL") && ps::IsNativeCode("lib/libfoo.so.1") && ps::IsNativeCode("Game.app/Info.plist"));
+    for (const char* n : {"a.so", "a.dylib", "a.exe", "a.bat", "a.cmd", "a.sh", "a.ipa", "a.apk", "a.jar", "classes.dex"}) CHECK(ps::IsNativeCode(n));
+    CHECK(!ps::IsNativeCode("Assets/Scenes/Main.okayscene") && !ps::IsNativeCode("Scripts/run.lua") && !ps::IsNativeCode("notes.txt"));
+    CHECK(ps::IsNativeCode("x.bin", std::string("\x7F" "ELF", 4)) && ps::IsNativeCode("x.bin", "dex\n035"));
+    CHECK(ps::IsNativeCode("x.bin", std::string("\xCF\xFA\xED\xFE", 4)) && ps::IsNativeCode("x.bin", std::string("\xCA\xFE\xBA\xBE", 4)));
+    CHECK(ps::IsNativeCode("x.bin", "MZ" + std::string(62, 'x')) && !ps::IsNativeCode("x.txt", "MZ short"));
+    Put(a, "Plugins/speed.dll", "MZ");
+    Put(a, "Assets/tool.bin", std::string("\x7F" "ELF") + std::string(60, '\0'));
+    std::vector<std::string> native = sa.NativeFiles();
+    CHECK(native.size() == 2);
+    CHECK(sa.Sync().ok);   // a PC backs them up
+    ps::Options phoneOpt;
+    phoneOpt.deviceName = "phone2";
+    phoneOpt.skipNativeDownloads = true;
+    const fs::path c = Dir("cf_c");
+    ps::ProjectSync sc(c, pc.db, pc.st, "u1", phoneOpt);
+    CHECK(sc.Link(pid));
+    const ps::Report pr = sc.Sync();
+    CHECK(pr.ok && !Has(c, "Plugins/speed.dll") && !Has(c, "Assets/tool.bin") && Has(c, "notes.txt") && pr.skipped.size() == 2);
+    CHECK(sc.Sync().ok && !Has(c, "Plugins/speed.dll"));   // and not on the next sync either; nothing is removed from the cloud
+    CHECK(cloud.projects[pid].files.count("Plugins/speed.dll") && !cloud.projects[pid].files["Plugins/speed.dll"].deleted);
+
     // codes and links
     CHECK(okay::TestSessions::Link("abcd-2345") == "okay://play?code=ABCD2345");
     CHECK(okay::TestSessions::CodeFromText(" abcd 2345 ") == "ABCD2345");

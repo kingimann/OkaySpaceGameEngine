@@ -51,6 +51,9 @@ okay::projectsync::Options SyncOptions(const okay_account* a, okay_cloud_progres
     okay::projectsync::Options o;
     o.deviceName = DeviceWord(a);
     o.merge = okay::projectsync::SceneMergeHook();   // two devices' scene edits that do not touch each other merge
+#if defined(OKAY_IOS) || defined(__ANDROID__)
+    o.skipNativeDownloads = true;   // a phone never takes program files from the cloud (App Store 2.5.2)
+#endif
     if (progress)
         o.progress = [progress, user](int done, int total, const std::string& path) { progress(user, done, total, path.c_str()); };
     return o;
@@ -311,6 +314,15 @@ int okay_share_create(okay_account* a, const char* project_dir, const char* titl
         if (!a || !project_dir || !access) return Fail(OKAY_ERR_ARGUMENT, "null account, folder or access");
         if (int r = SignedIn(a, "Sign in to share a game.")) return r;
         const std::string t = title ? title : "";
+        {   // a shared game is data and our own scripts: a project with program files in it is not shared
+            auto db0 = a->svc->Db();
+            auto st0 = a->svc->Storage();
+            const std::vector<std::string> native = okay::projectsync::ProjectSync(fs::u8path(project_dir), db0, st0, a->svc->UserId()).NativeFiles();
+            if (!native.empty())
+                return a->Say(OKAY_ERR_REFUSED, "This project has program files (" + native.front() +
+                                                    (native.size() > 1 ? " and " + std::to_string(native.size() - 1) + " more" : std::string()) +
+                                                    "). Shared games can't contain them: remove them, then share again.");
+        }
         std::string pid;
         okay_cloud_sync_info si{};
         if (SyncFolder(a, fs::u8path(project_dir), t, nullptr, nullptr, &si, &pid) != OKAY_OK)
@@ -407,7 +419,8 @@ char* okay_share_join(okay_account* a, const char* code_or_link, const char* par
         const fs::path dir = NewFolder(parent, (s.title.empty() ? std::string("Shared game") : s.title) + " " + code);
         std::function<void(std::size_t, std::size_t)> each;
         if (progress) each = [progress, user](std::size_t done, std::size_t total) { progress(user, (int)done, (int)total, ""); };
-        if (!ts.Download(s.id, dir.u8string(), &err, each)) {
+        std::vector<std::string> left;
+        if (!ts.Download(s.id, dir.u8string(), &err, each, &left)) {
             fs::remove_all(dir, ec);   // nothing half-made is left behind
             a->Say(OKAY_ERR, err);
             return nullptr;
@@ -418,7 +431,10 @@ char* okay_share_join(okay_account* a, const char* code_or_link, const char* par
         a->lastShare = RowOf(s, a->svc->UserId());
         if (out) Give(a->lastShare, out);
         a->Say(OKAY_OK, "Downloaded " + (s.title.empty() ? std::string("the game") : s.title) +
-                            (s.ownerName.empty() ? std::string() : " from " + s.ownerName) + ".");
+                            (s.ownerName.empty() ? std::string() : " from " + s.ownerName) + "." +
+                            (left.empty() ? std::string()
+                                          : " " + Plural((int)left.size(), "program file was", "program files were") +
+                                                " left out: shared games run only their own scripts."));
         return okay::capi::Dup(dir.u8string());
     });
 }

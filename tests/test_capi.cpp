@@ -11,6 +11,7 @@
 #include "OkayUIHost.hpp"            // the touch feed the Rust launcher's window gets on a phone
 #include "AppIcon.hpp"               // okay::AppIconRgba / AppLaunchRgba: the app icon and the launch screen
 #include "okay/CApi/okay.h"
+#include "okay/Platform/Account/AccountDetail.hpp"   // Sha256Hex: the fake server names stored contents by it
 #include "fake_cloud_rows.hpp"         // the cloud tables' rows, as the fake answers them
 
 #include "InstallVerify.hpp"            // okayverify::HashFile: the record's checksums
@@ -1738,8 +1739,19 @@ void TestCloud(const fs::path& tmp) {
     CHECK(okay_cloud_sync(a, proj.c_str(), nullptr, nullptr, nullptr, &si) == OKAY_OK && si.uploaded == 1);
     CHECK(okay_cloud_status(a, proj.c_str(), &st) == OKAY_OK && st.state == OKAY_CLOUD_SYNCED && st.queued == 0);
 
-    // Share to test: a code and a link; sam joins with the link, downloads the snapshot and plays it in this process.
+    // A project with a program file in it is not shared (App Store 2.5.2): refused before anything is sent.
     okay_share_info sh{};
+    Write(dirA / "Plugins" / "speed.dll", "MZ not really a dll");
+    const int sessionsBefore = (int)srv.sessions.size();
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("Plugins/speed.dll") != std::string::npos && (int)srv.sessions.size() == sessionsBefore);
+    Write(dirA / "Assets" / "tool.bin", std::string("\x7F" "ELF") + std::string(60, '\0'));   // a program by its first bytes
+    fs::remove(dirA / "Plugins" / "speed.dll", ec);
+    CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_ERR_REFUSED);
+    CHECK(std::string(okay_account_message(a)).find("Assets/tool.bin") != std::string::npos);
+    fs::remove(dirA / "Assets" / "tool.bin", ec);
+
+    // Share to test: a code and a link; sam joins with the link, downloads the snapshot and plays it in this process.
     CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 0, &sh) == OKAY_ERR);   // hours 1..720
     CHECK(okay_share_create(a, proj.c_str(), "Moss Run beta", "friends", 48, &sh) == OKAY_OK);
     const std::string code = sh.code;
@@ -1751,6 +1763,16 @@ void TestCloud(const fs::path& tmp) {
     CHECK(Take(okay_share_code_of(("okay://play?code=" + code + "&from=messages").c_str())) == code);
     CHECK(Take(okay_share_code_of(" qwer 2347 ")) == "QWER2347" && okay_share_code_of("https://example.com/?code=QWER2347") == nullptr);
     CHECK(okay_share_code_of("ABC") == nullptr && okay_share_code_of(nullptr) == nullptr);
+    // A snapshot that holds program files anyway (put there by another client): they are never written on the tester's device.
+    {
+        CloudServer::Session& live = srv.sessions[shareId];
+        const std::string dll = "MZ" + std::string(80, 'x'), elf = std::string("\x7F" "ELF") + std::string(60, '\0');
+        for (const auto& f : {std::make_pair(std::string("Plugins/speed.dll"), dll), std::make_pair(std::string("Assets/tool.bin"), elf)}) {
+            const std::string sha = okay::account::detail::Sha256Hex(f.second);
+            srv.blobs[live.owner + "/" + live.project + "/" + sha] = f.second;
+            live.files[f.first] = CloudServer::File{sha, (long long)f.second.size(), false, live.rev};
+        }
+    }
     CHECK(okay_share_join(sam, "ZZZZ9999", (dataSam / "Shared").string().c_str(), nullptr, nullptr, nullptr) == nullptr);
     CHECK(std::string(okay_account_message(sam)).find("isn't valid") != std::string::npos);
     std::vector<std::string> got;
@@ -1760,6 +1782,8 @@ void TestCloud(const fs::path& tmp) {
     CHECK(!playDir.empty() && !got.empty() && joined.id == shareId && joined.mine == 0);
     CHECK(std::string(joined.owner_name) == "maya" && std::string(joined.owner_id) == kMe);
     CHECK(Read(fs::u8path(playDir) / "Assets" / "todo.txt") == "add coins\n");
+    CHECK(!fs::exists(fs::u8path(playDir) / "Plugins" / "speed.dll", ec) && !fs::exists(fs::u8path(playDir) / "Assets" / "tool.bin", ec));
+    CHECK(std::string(okay_account_message(sam)).find("2 program files were left out") != std::string::npos);
     CHECK(!fs::exists(fs::u8path(playDir) / ".okaysync", ec));   // a tester's copy is not linked to maya's project
     okay_engine* game = okay_editor_open(playDir.c_str(), nullptr);
     CHECK(game != nullptr);

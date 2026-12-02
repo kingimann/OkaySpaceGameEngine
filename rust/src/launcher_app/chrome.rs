@@ -1,13 +1,18 @@
-//! The app's frame around the pages: on a phone the large title under the safe area (with Back inside Profile and an action at
-//! the right), the page, and the tab bar with icons above the home bar; on a PC a sidebar. And what moves: pages slide in when
-//! pushed and fade between tabs, a swipe from the left edge (or Escape, or a phone's back button) goes back, a pull at the top refreshes, sheets rise from the bottom
-//! over a dimmed page (a centred card on a PC), and toasts say what happened. Drawn with [`super::kit`] and [`super::style`].
+//! The app's frame around the pages: on a phone the header under the safe area (Back with the page under's name, or the side
+//! menu's button; the small title; actions at the right), the page with its large title that folds into the header as it
+//! scrolls, and the tab bar with icons above the home bar; on a PC a sidebar. And what moves ([`super::motion`]): a page pushed
+//! slides in from the right over the one before it, which moves a third as far and dims; Back slides it out again; a swipe
+//! from the left edge drags the page with the finger, the page under it showing, and finishes or springs back when let go;
+//! sections fade quickly; a pull at the top refreshes; the side menu follows the finger both ways; sheets rise from the bottom
+//! over a dimmed page (a centred card on a PC) and can be dragged down to close; toasts say what happened. Every page keeps
+//! its own scroll position. Drawn with [`super::kit`] and [`super::style`].
 
 #[cfg(test)]
 use super::community::COMPOSER_H;
-use super::gesture::{drawer_width, pointer_pull};
+use super::gesture::{drawer_width, pointer_pull, SheetDrag, SheetLetGo};
 use super::kit::Kit;
-use super::nav::{badge_text, swipe_goes_back, Dest, Page, Section, DESTINATIONS, SECTIONS};
+use super::motion::{collapse, commits, slide_frame, Anim, ScrollMemory, Tracker};
+use super::nav::{badge_text, Dest, Nav, Page, Section, DESTINATIONS, SECTIONS};
 use super::style::{ease_out, motion, progress, radius, space, text};
 use super::{App, MARGIN};
 use crate::{Frame, Icon, Rgba};
@@ -28,6 +33,10 @@ pub enum Motion {
 pub enum Sheet {
     NewScene,
     AddObject,
+    /// The touch editor's More: the selected object's actions (also a long press on it) and the scene's less common jobs.
+    EditorMore,
+    /// The touch editor's picker list: a Part property's values.
+    EditorChoice,
     /// Profile > Settings > Delete account (the nav's Delete page, drawn as a sheet over Settings).
     Delete,
     /// What can be done with a message, a post, a server or a person (report, block, join).
@@ -113,9 +122,46 @@ pub fn motion_frame(m: Motion, p: f32, w: f32) -> (f32, f32) {
     }
 }
 
-/// How far from the left edge a back swipe starts, and how far it must go.
+/// How far from the left edge a back swipe (or the side menu's swipe) starts.
 pub const EDGE: f32 = 24.0;
-pub const SWIPE_BACK: f32 = 90.0;
+/// The large title's height at the top of a page's content (it folds into the header as the page scrolls).
+pub const LARGE_H: f32 = 48.0;
+
+/// What moves between frames on a phone: the two pages of a push, a pop or a back swipe, the fingers dragging the page, the
+/// side menu or a sheet, each page's scroll position, a scroll to the top and content fading in over its placeholders.
+#[derive(Clone, Debug, Default)]
+pub struct Stage {
+    /// The other page of a push, a pop or a back swipe (where it is: the nav it was drawn with), while it shows.
+    pub other: Option<Nav>,
+    /// The page shown is the one on top (a push, a swipe); false while the page left slides off over it (a pop).
+    pub top_is_current: bool,
+    /// How far the page on top is off to the right (0 covering the screen .. 1 gone).
+    pub slide: Anim,
+    /// The last page motion seen (a new one starts a slide).
+    seen: Option<(Motion, f64)>,
+    /// What was shown at the start of this frame (the page a slide starts from).
+    drawn: Nav,
+    /// A back swipe let go past the line: where and how fast, for the pop's spring.
+    release: Option<(f32, f32)>,
+    /// A back swipe: where it started, and the finger's speed.
+    swipe: Option<(f32, Tracker)>,
+    /// The side menu's drag: where it started, the finger's speed, whether the menu was open.
+    drawer_swipe: Option<(f32, Tracker, bool)>,
+    /// A sheet dragged down by its top: where the finger pressed and its speed; the drag; how long the closing slide takes.
+    sheet_grab: Option<(f32, Tracker)>,
+    pub sheet_drag: SheetDrag,
+    pub sheet_close_len: f64,
+    /// Each page's scroll position (headers fold by it), and a page opened afresh (it starts at its top).
+    pub scroll: ScrollMemory,
+    fresh: Option<String>,
+    /// A scroll to the top under way: from where, since when.
+    to_top: Option<(f32, f64)>,
+    /// The page's data arrived (it had shown placeholders): when, for the fade in. And whether it was loading last frame.
+    arrived: Option<f64>,
+    was_loading: Option<String>,
+    /// Screenshots: a scroll position forced on the page (--scroll).
+    pub forced_scroll: Option<f32>,
+}
 /// The header row's height, the tab bar's (above the home bar), and the PC sidebar's width (points).
 pub const HEADER_H: f32 = 52.0;
 pub const TAB_BAR: f32 = 50.0;
@@ -177,7 +223,6 @@ pub fn spinner(f: &mut Frame, cx: f32, cy: f32, r: f32, reach: f32, turning: boo
 pub fn dest_icon(d: Dest) -> Icon {
     match d {
         Dest::Section(s) => section_icon(s),
-        Dest::Page(Page::Messages) => Icon::Chat,
         Dest::Page(Page::Friends) => Icon::Friends,
         Dest::Page(Page::Forums) => Icon::Forum,
         Dest::Page(Page::Servers) => Icon::Server,
@@ -205,18 +250,21 @@ impl App {
     }
 
     pub(super) fn open_sheet(&mut self, s: Sheet) {
+        self.stage.sheet_drag.reset();
+        self.stage.sheet_grab = None;
         if s == Sheet::Delete {
             self.open(Page::Delete);
             return;
         }
         self.sheet = Some(s);
-        self.sheet_t0 = self.now;
+        self.sheet_t0 = if self.reduce_motion { self.now - motion::SHEET } else { self.now };
         self.sheet_closing = None;
         self.haptic(0);
     }
     pub(super) fn close_sheet(&mut self) {
         if self.active_sheet().is_some() && self.sheet_closing.is_none() {
             self.sheet_closing = Some(self.now);
+            self.stage.sheet_close_len = if self.reduce_motion { 0.0 } else { motion::SHEET * 0.8 };
         }
     }
     /// The sheet shown: the one opened, or Delete account while that page is on top.
@@ -233,6 +281,8 @@ impl App {
         }
         self.sheet = None;
         self.sheet_closing = None;
+        self.stage.sheet_drag.reset();
+        self.stage.sheet_grab = None;
     }
 
     /// The signed-in person's name as others see it (the display name once the profile is read, else the username): the
@@ -244,11 +294,27 @@ impl App {
         }
     }
 
-    /// Back one page (the button, the swipe): the page under it comes in from the left.
+    /// Back one page (the button, the swipe): the page slides off to the right, the one under it comes back.
     pub(super) fn back(&mut self) {
         if self.nav.back() {
             self.motion = Some((Motion::Pop, self.now));
         }
+    }
+
+    /// The pointer: OkayUI's, or a scripted drag on runs that take pictures of a gesture half way (--drag).
+    fn pointer(&self, f: &Frame) -> (f32, f32, bool) {
+        if let Some(d) = self.drag_script {
+            let n = self.frames as f32 + 1.0; // this frame's number
+            let [x0, y0, x1, y1, f0, f1] = d.0;
+            if n >= f0 && n <= f1 {
+                let t = if f1 > f0 { (n - f0) / (f1 - f0) } else { 1.0 };
+                return (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, true);
+            }
+            if n > f1 {
+                return (x1, y1, d.1);
+            }
+        }
+        f.pointer()
     }
 
     /// One frame of the whole app.
@@ -267,76 +333,52 @@ impl App {
             self.show_toast(&s);
         }
         if let Some(t) = self.sheet_closing {
-            if progress(self.now, t, motion::SHEET * 0.8) >= 1.0 {
+            if progress(self.now, t, self.stage.sheet_close_len) >= 1.0 {
                 self.finish_closing();
             }
         }
         self.safe = f.safe_area();
         self.keyboard = f.keyboard_inset();
         f.set_phone_scroll_bars(self.phone);
+        self.reduce_motion = crate::appearance().reduce_motion;
         let mut k = Kit::new(f, self.phone, self.now);
+        k.still = self.reduce_motion;
+        self.drawer.still = self.reduce_motion;
         let drawer_shown = self.phone && self.drawer.shown(self.now);
         k.blocked = self.active_sheet().is_some() || drawer_shown;
         self.k = k;
         if f.back_pressed() {
             self.back_key();
         }
+        // a page opened or closed last frame starts its slide; a back swipe let go this frame starts its own
+        self.sync_slide();
         self.gestures(f, w);
+        self.sync_slide();
+        self.stage.drawn = self.nav.clone();
         let current = self.nav.section_index();
         let mut go_to = None;
-        let (mut dx, fade) = match self.motion {
-            Some((m, t0)) => {
-                let len = if m == Motion::Tab { motion::TAB } else { motion::PUSH };
+        let (dx, fade) = match self.motion {
+            // a phone slides two pages (the stage); a PC slides the one page in and fades between sections
+            Some((m, t0)) if !self.phone || m == Motion::Tab || self.reduce_motion => {
+                let len = if m == Motion::Tab || self.reduce_motion { motion::TAB } else { motion::PUSH };
                 let p = progress(self.now, t0, len);
                 if p >= 1.0 {
                     self.motion = None;
                 }
-                motion_frame(m, p, w)
+                let m = if self.reduce_motion { Motion::Tab } else { m };
+                let (dx, fade) = motion_frame(m, p, if self.phone { w } else { w - SIDEBAR_W });
+                (dx, fade * 0.75) // never quite blank: the new page shows through at once
             }
-            None => (0.0, 0.0),
+            _ => (0.0, 0.0),
         };
-        dx += self.swipe_dx;
         let chat = self.nav.page() == Page::Chat;
         if self.phone {
             let [_, st, _, sb] = self.safe;
             let kb = self.keyboard;
             let lay = phone_layout(h, st, sb, kb, if chat { self.composer_height() } else { 0.0 });
-            f.panel("##page", dx, 0.0, w, lay.page_h, false, |f| {
-                f.fill_rect(dx, 0.0, w, lay.page_h, self.k.l.page, 0.0);
-                let col = w - 2.0 * MARGIN;
-                self.k.col = col;
-                if self.editor_takes_page() {
-                    // the touch editor fills the page (editor/screen.rs), ending on the keyboard while one is up so the box
-                    // being typed in (Object Settings) stays above it
-                    self.editor_screen(f, dx, 0.0, w, lay.body_bottom, lay.top);
-                    return;
-                }
-                let head = self.header(f, dx + MARGIN, lay.top, col);
-                // the scrolling column (its own inner margin taken back, 8 points on the right for the slim scroll bar), ending
-                // above the keyboard, the box pinned under a conversation, or the tab bar
-                let pad = self.child_pad;
-                let body_top = lay.top + head;
-                f.set_cursor(dx + MARGIN - pad, body_top);
-                self.child_at = dx + MARGIN - pad;
-                f.scroll("##body", col + 8.0 + 2.0 * pad, (lay.body_bottom - body_top).max(80.0), |f| self.body_with_pull(f));
-                if self.scrolled {
-                    f.line(dx, body_top - 1.0, dx + w, body_top - 1.0, self.k.l.line, 1.0);
-                }
-                if chat {
-                    f.fill_rect(dx, lay.body_bottom, w, lay.page_h - lay.body_bottom, self.k.l.elevated, 0.0);
-                    f.line(dx, lay.body_bottom, dx + w, lay.body_bottom, self.k.l.line, 1.0);
-                    self.chat_composer(f, dx + MARGIN, lay.body_bottom, col);
-                }
+            f.panel("##stage", 0.0, 0.0, w, h, false, |f| {
+                go_to = self.stage_pages(f, w, h, current);
             });
-            if dx > 0.5 {
-                // the edge of a page sliding in: a soft shadow on what lies under it
-                f.layer("##edge", 0.0, 0.0, dx, lay.page_h, self.k.l.scrim.alpha(0.5 * (dx / w).min(1.0)), |_| {});
-            }
-            if lay.tabs_h > 0.0 {
-                f.panel("##tabs", 0.0, lay.page_h, w, lay.tabs_h, true, |f| {
-                    go_to = self.tab_bar(f, 0.0, lay.page_h, w, lay.tabs_h, current);
-                });
-            }
             if fade > 0.01 {
                 f.layer("##fade", 0.0, 0.0, w, lay.page_h, self.k.l.page.alpha(fade), |_| {});
             }
@@ -360,12 +402,12 @@ impl App {
                     return;
                 }
                 let x = side + dx + 32.0;
-                let head = self.header(f, x, 16.0, col);
+                let head = self.header(f, x, 16.0, col, 1.0);
                 let pad = self.child_pad;
                 f.set_cursor(x - pad, 16.0 + head);
                 self.child_at = x - pad;
                 let footer = if chat { self.composer_height() + 8.0 } else { 0.0 };
-                f.scroll("##body", col + 8.0 + 2.0 * pad, (h - 16.0 - head - footer).max(80.0), |f| self.body_with_pull(f));
+                f.scroll("##body", col + 8.0 + 2.0 * pad, (h - 16.0 - head - footer).max(80.0), |f| self.body_with_pull(f, false));
                 if chat {
                     self.chat_composer(f, x, h - footer, col);
                 }
@@ -383,9 +425,223 @@ impl App {
         }
     }
 
+    /// A page motion that started since it was last looked at begins its slide (a phone): pushed, the new page comes in over
+    /// the one shown before; popped, the page left slides off over the one under it (on a spring from where a back swipe let
+    /// go). A finished slide ends.
+    fn sync_slide(&mut self) {
+        if self.motion != self.stage.seen {
+            self.stage.seen = self.motion;
+            let release = self.stage.release.take();
+            if let Some((m, t0)) = self.motion {
+                if m == Motion::Push {
+                    // a page opened afresh starts at its top
+                    let key = self.nav.key();
+                    self.stage.scroll.forget_from(&key);
+                    self.stage.fresh = Some(key);
+                }
+                let slides = self.phone && !self.reduce_motion && m != Motion::Tab;
+                self.stage.other = None;
+                if slides {
+                    self.stage.other = Some(self.stage.drawn.clone());
+                    self.stage.top_is_current = m == Motion::Push;
+                    self.stage.slide = match (m, release) {
+                        (Motion::Push, _) => Anim::Ease { from: 1.0, to: 0.0, t0, len: motion::PUSH },
+                        (_, Some((at, v))) => Anim::Spring(super::motion::Spring::new(at, 1.0, v, t0)),
+                        _ => Anim::Ease { from: 0.0, to: 1.0, t0, len: motion::PUSH },
+                    };
+                }
+            }
+        }
+        let sliding = matches!(self.motion, Some((Motion::Push | Motion::Pop, _))) && self.phone && !self.reduce_motion;
+        if sliding && self.stage.other.is_none() {
+            // nothing to slide (no page was shown before it): the page is simply there
+            self.motion = None;
+            self.stage.seen = None;
+        }
+        if self.stage.other.is_some() && self.stage.slide.done(self.now) {
+            self.stage.other = None;
+            self.stage.slide = Anim::Still(0.0);
+            if matches!(self.motion, Some((Motion::Push | Motion::Pop, _))) {
+                self.motion = None;
+                self.stage.seen = None;
+            }
+        }
+    }
+
+    /// A phone's pages inside the stage: the page shown, and while a slide runs the other page under or over it (the one under
+    /// moved a third as far and dimmed, a soft shadow along the top one's left edge), with the tab bar on whichever has one.
+    /// The tab tapped.
+    fn stage_pages(&mut self, f: &mut Frame, w: f32, h: f32, current: usize) -> Option<usize> {
+        let [_, st, _, sb] = self.safe;
+        let kb = self.keyboard;
+        let composer = self.composer_height();
+        let tabs_of = |n: &Nav| phone_layout(h, st, sb, kb, if n.page() == Page::Chat { composer } else { 0.0 }).tabs_h > 0.0;
+        let mut go_to = None;
+        let Some(other) = self.stage.other.clone() else {
+            self.page_at(f, 0.0, w, h, true);
+            if tabs_of(&self.nav) {
+                go_to = self.tab_bar_at(f, 0.0, w, h, current);
+            }
+            return go_to;
+        };
+        let t = self.stage.slide.value(self.now);
+        let fr = slide_frame(t, w);
+        let (cur_x, other_x) = if self.stage.top_is_current { (fr.top_x, fr.under_x) } else { (fr.under_x, fr.top_x) };
+        // the tab bar goes with a page that has one when the page shown has none (a conversation), else it stays put
+        let cur_tabs = tabs_of(&self.nav);
+        let other_tabs = !cur_tabs && tabs_of(&other);
+        let other_section = other.section_index();
+        let live_on_top = self.stage.top_is_current;
+        // a tab bar that stays put goes over both pages (never dimmed), unless the page on top covers it (a conversation leaving)
+        let bar_last = cur_tabs && (live_on_top || tabs_of(&other));
+        let mut draw = |app: &mut App, f: &mut Frame, live: bool| {
+            if live {
+                app.page_at(f, cur_x, w, h, true);
+                if cur_tabs && !bar_last {
+                    go_to = app.tab_bar_at(f, 0.0, w, h, current);
+                }
+            } else {
+                app.other_page(f, &other, other_x, w, h);
+                if other_tabs {
+                    app.tab_bar_at(f, other_x, w, h, other_section);
+                }
+            }
+        };
+        draw(self, f, !live_on_top);
+        // the page under darkens as it is covered, and the top page casts a soft shadow onto it
+        let top_x = fr.top_x;
+        if fr.dim > 0.002 && top_x > 0.5 {
+            f.fill_rect(0.0, 0.0, top_x, h, Rgba::rgba(0, 0, 0, 255).alpha(fr.dim), 0.0);
+            for i in 0..6 {
+                let a = 0.06 * (1.0 - i as f32 / 6.0) * (1.0 - t);
+                f.fill_rect(top_x - (i + 1) as f32 * 2.0, 0.0, 2.0, h, Rgba::rgba(0, 0, 0, 255).alpha(a), 0.0);
+            }
+        }
+        draw(self, f, live_on_top);
+        if bar_last {
+            go_to = self.tab_bar_at(f, 0.0, w, h, current);
+        }
+        go_to
+    }
+
+    /// The page another nav shows (the other page of a slide), drawn as it was left and taking no taps.
+    fn other_page(&mut self, f: &mut Frame, other: &Nav, x: f32, w: f32, h: f32) {
+        let live = std::mem::replace(&mut self.nav, other.clone());
+        let k = self.k;
+        let m = self.motion;
+        let (scrolled, pad, at) = (self.scrolled, self.child_pad, self.child_at);
+        self.k.blocked = true;
+        if m.is_none() {
+            // read_now waits while anything moves: no read that waits for the server starts under a finger
+            self.motion = Some((Motion::Push, self.now));
+        }
+        self.page_at(f, x, w, h, false);
+        // whatever drawing it did to where the app is (nothing: it took no taps) is dropped with it
+        self.nav = live;
+        self.k = k;
+        self.motion = m;
+        self.scrolled = scrolled;
+        self.child_pad = pad;
+        self.child_at = at;
+    }
+
+    /// One phone page at `x` (the nav shown's): its own region (so its scroll position and its boxes are its own whichever
+    /// role it has), the header, the scrolling body under it, a conversation's message box. `live`: the page that takes taps.
+    fn page_at(&mut self, f: &mut Frame, x: f32, w: f32, h: f32, live: bool) {
+        let [_, st, _, sb] = self.safe;
+        let chat = self.nav.page() == Page::Chat;
+        let lay = phone_layout(h, st, sb, self.keyboard, if chat { self.composer_height() } else { 0.0 });
+        let key = self.nav.key();
+        let large = self.shown_page().large_title();
+        let id = format!("##pg:{}", key);
+        f.panel(&id, x, 0.0, w, lay.page_h, false, |f| {
+            f.fill_rect(x, 0.0, w, lay.page_h, self.k.l.page, 0.0);
+            let col = w - 2.0 * MARGIN;
+            self.k.col = col;
+            if self.editor_takes_page() {
+                // the touch editor fills the page (editor/screen.rs), ending on the keyboard while one is up so the box
+                // being typed in (Object Settings) stays above it. Only the live one: the editor runs its scene once a frame
+                // and owns the fingers, so as the other page of a slide it is just its background.
+                if live {
+                    self.editor_screen(f, x, 0.0, w, lay.body_bottom, lay.top);
+                }
+                return;
+            }
+            let scroll = self.stage.scroll.get(&key);
+            let fold = if large { collapse(scroll, LARGE_H) } else { 1.0 };
+            let head = self.header(f, x + MARGIN, lay.top, col, fold);
+            // the scrolling column (its own inner margin taken back, 8 points on the right for the slim scroll bar), ending
+            // above the keyboard, the box pinned under a conversation, or the tab bar
+            let pad = self.child_pad;
+            let body_top = lay.top + head;
+            f.set_cursor(x + MARGIN - pad, body_top);
+            self.child_at = x + MARGIN - pad;
+            let body_h = (lay.body_bottom - body_top).max(80.0);
+            f.scroll("##body", col + 8.0 + 2.0 * pad, body_h, |f| {
+                if live {
+                    if let Some(y) = self.stage.forced_scroll {
+                        f.set_scroll_y(y);
+                    } else if self.stage.fresh.as_deref() == Some(key.as_str()) {
+                        f.set_scroll_y(0.0);
+                        self.stage.fresh = None;
+                    }
+                    self.body_with_pull(f, large);
+                } else {
+                    self.body_still(f, large);
+                }
+                self.stage.scroll.set(&key, f.scroll_y());
+            });
+            // the header's hairline shows once content is under it
+            let under = if large { fold } else { (scroll / 8.0).clamp(0.0, 1.0) };
+            if under > 0.01 {
+                f.line(x, body_top - 1.0, x + w, body_top - 1.0, self.k.l.line.alpha(under), 1.0);
+            }
+            if live {
+                // the content fades in over its placeholders when it arrives
+                if let Some(t0) = self.stage.arrived {
+                    let p = progress(self.now, t0, motion::ARRIVE);
+                    if p >= 1.0 {
+                        self.stage.arrived = None;
+                    } else {
+                        f.fill_rect(x, body_top, w, body_h, self.k.l.page.alpha(0.85 * (1.0 - ease_out(p))), 0.0);
+                    }
+                }
+                // a tap on the top of the screen (the status bar) scrolls the page to its top
+                if !self.k.blocked && f.hit("##statusbar", x, 0.0, w, lay.top).pressed {
+                    self.pending_top = true;
+                }
+            }
+            if chat {
+                f.fill_rect(x, lay.body_bottom, w, lay.page_h - lay.body_bottom, self.k.l.elevated, 0.0);
+                f.line(x, lay.body_bottom, x + w, lay.body_bottom, self.k.l.line, 1.0);
+                self.chat_composer(f, x + MARGIN, lay.body_bottom, col);
+            }
+        });
+    }
+
+    /// The tab bar of the section `current` at `x` (it slides with a page whose conversation has none).
+    fn tab_bar_at(&mut self, f: &mut Frame, x: f32, w: f32, h: f32, current: usize) -> Option<usize> {
+        let [_, st, _, sb] = self.safe;
+        let lay = phone_layout(h, st, sb, self.keyboard, 0.0);
+        if lay.tabs_h <= 0.0 {
+            return None;
+        }
+        self.tab_bar(f, x, lay.page_h, w, lay.tabs_h, current)
+    }
+
+    /// The page whose title and look the header shows (Delete account is a sheet over Settings).
+    fn shown_page(&self) -> Page {
+        if self.nav.page() == Page::Delete {
+            self.nav.parent().unwrap_or(Page::Main)
+        } else {
+            self.nav.page()
+        }
+    }
+
     /// Go to a place the side menu or the PC's sidebar lists (the side menu closes).
     pub(super) fn go_dest(&mut self, d: Dest) {
         self.drawer.hide(self.now);
+        self.menu_search.clear();
         self.haptic(0);
         if self.nav.go_to(d) {
             self.motion = Some((Motion::Tab, self.now));
@@ -398,55 +654,72 @@ impl App {
         }
     }
 
-    /// The swipes from the left edge on a phone: on a page that has Back it goes back; on a section's first page it pulls the side
+    /// The swipes from the left edge on a phone: on a page that has Back the page follows the finger, the one under it showing,
+    /// and goes back when let go past half way or flicked (else it springs back); on a section's first page it pulls the side
     /// menu out (and a drag on the open menu pushes it back). None while the touch editor fills the page.
     fn gestures(&mut self, f: &mut Frame, w: f32) {
-        let (px, _py, down) = f.pointer();
+        let (px, _py, down) = self.pointer(f);
         self.prev_down = self.was_down;
         let pressed_now = down && !self.was_down;
+        let now = self.now;
         // no edge swipe inside the touch editor: its Scene view owns the fingers (it has its own Back)
         let free = self.phone && self.active_sheet().is_none() && (self.drawer.open || !self.editor_takes_page());
-        if free && pressed_now && self.swipe.is_none() && self.drawer_swipe.is_none() {
-            if self.drawer.open && !self.drawer.busy(self.now) {
-                self.drawer_swipe = Some((px, self.now, true));
+        if free && pressed_now && self.stage.swipe.is_none() && self.stage.drawer_swipe.is_none() {
+            if self.drawer.open && !self.drawer.busy(now) {
+                self.stage.drawer_swipe = Some((px, Tracker::start(now, px), true));
             } else if !self.drawer.open && px < EDGE {
                 if self.nav.can_go_back() {
-                    self.swipe = Some((px, self.now));
+                    if self.stage.other.is_none() || !self.stage.top_is_current {
+                        self.stage.swipe = Some((px, Tracker::start(now, px)));
+                    }
                 } else {
-                    self.drawer_swipe = Some((px, self.now, false));
+                    self.stage.drawer_swipe = Some((px, Tracker::start(now, px), false));
                 }
             }
         }
-        if let Some((sx, t0)) = self.swipe {
+        if let Some((sx, mut tr)) = self.stage.swipe {
+            tr.push(now, px);
+            let t = ((px - sx) / w).clamp(0.0, 1.0);
             if down {
-                self.swipe_dx = (px - sx).clamp(0.0, w);
+                if !self.stage.slide.held() {
+                    // the page under it, as it was left
+                    self.stage.other = self.nav.popped();
+                    self.stage.top_is_current = true;
+                }
+                self.stage.slide.hold(t);
+                self.stage.swipe = Some((sx, tr));
             } else {
-                // far enough, or a quick flick
-                if swipe_goes_back(self.swipe_dx, self.now - t0, SWIPE_BACK) {
+                let v = tr.velocity() / w;
+                if self.stage.slide.held() && commits(t, v) {
+                    self.stage.release = Some((t, v.max(0.0)));
+                    self.stage.slide = Anim::Still(t);
                     self.back();
                     self.haptic(0);
+                } else {
+                    self.stage.slide.spring_to(0.0, v, now);
                 }
-                self.swipe = None;
-                self.swipe_dx = 0.0;
+                self.stage.swipe = None;
             }
         }
-        if let Some((sx, t0, from_open)) = self.drawer_swipe {
+        if let Some((sx, mut tr, from_open)) = self.stage.drawer_swipe {
             let dw = drawer_width(w);
+            tr.push(now, px);
             let dx = px - sx;
             if down {
                 // it follows the finger once the finger has really moved (a tap on the open menu stays a tap)
                 if self.drawer.dragging() || dx.abs() > 8.0 {
                     self.drawer.follow(if from_open { 1.0 + dx.min(0.0) / dw } else { dx / dw });
                 }
+                self.stage.drawer_swipe = Some((sx, tr, from_open));
             } else {
                 if self.drawer.dragging() {
                     let was = self.drawer.open;
-                    self.drawer.let_go(dx, self.now - t0, self.now);
+                    self.drawer.let_go(tr.velocity() / dw, now);
                     if self.drawer.open != was {
                         self.haptic(0);
                     }
                 }
-                self.drawer_swipe = None;
+                self.stage.drawer_swipe = None;
             }
         }
         self.was_down = down;
@@ -467,16 +740,52 @@ impl App {
         }
     }
 
-    /// The page's body with pull to refresh at its top: a finger dragging the page down at its top (or the pointer pressed at the
-    /// top of a page with nothing to scroll) pulls the spinner out with it; let go past the line, the page refreshes once and the
-    /// spinner turns until the new data is there.
-    fn body_with_pull(&mut self, f: &mut Frame) {
+    /// A tab tapped again or the top of the screen tapped: the page glides to its top (at once with Reduce motion).
+    fn scroll_to_top(&mut self, f: &mut Frame) {
         if self.pending_top {
-            f.set_scroll_y(0.0);
             self.pending_top = false;
+            let y = f.scroll_y();
+            if y > 0.5 {
+                self.stage.to_top = Some((y, self.now));
+            }
         }
+        if let Some((from, t0)) = self.stage.to_top {
+            let p = if self.reduce_motion { 1.0 } else { progress(self.now, t0, motion::TO_TOP) };
+            f.set_scroll_y(from * (1.0 - ease_out(p)));
+            if p >= 1.0 {
+                self.stage.to_top = None;
+            }
+        }
+    }
+
+    /// The large title at the top of a page's content (it scrolls up under the header, whose small title takes over).
+    fn large_title(&mut self, f: &mut Frame) {
+        let k = self.k;
+        let (x, y) = f.cursor();
+        let title = self.page_title(self.shown_page());
+        let title = super::style::fit(&title, k.col - 4.0, |t| f.measure(t, text::LARGE_TITLE).0);
+        k.strong(f, x + 2.0, y + 2.0, &title, k.l.text, text::LARGE_TITLE);
+        f.reserve(k.col, LARGE_H);
+    }
+
+    /// The page's body as the other page of a slide draws it: as it was left (its large title, its content), no pull.
+    fn body_still(&mut self, f: &mut Frame, large: bool) {
+        let (cx, _) = f.cursor();
+        self.child_pad = (cx - self.child_at).clamp(0.0, 40.0);
+        if large {
+            self.large_title(f);
+        }
+        self.body(f);
+    }
+
+    /// The page's body with pull to refresh at its top: a finger dragging the page down at its top (or the pointer pressed at the
+    /// top of a page with nothing to scroll) pulls the spinner out with it (a light buzz as it passes the line); let go past the
+    /// line, the page refreshes once and the spinner turns until the new data is there. Content that arrives after its
+    /// placeholders fades in over them.
+    fn body_with_pull(&mut self, f: &mut Frame, large: bool) {
+        self.scroll_to_top(f);
         let can_pull = match self.nav.page() {
-            Page::Main => self.nav.section != Section::Editor && (self.nav.section != Section::Profile || self.signed_in()),
+            Page::Main => !self.editor_takes_page() && (self.nav.section != Section::Profile || self.signed_in()),
             Page::Friends
             | Page::Notifications
             | Page::Messages
@@ -495,7 +804,8 @@ impl App {
             let touch = f.touch_pull();
             let (px, py, down) = f.pointer();
             let inside = px >= cx && px <= cx + self.k.col && py >= cy;
-            if down && !self.prev_down && inside && f.scroll_y() <= 0.5 && self.swipe.is_none() && self.drawer_swipe.is_none() {
+            let gesture = self.stage.swipe.is_some() || self.stage.drawer_swipe.is_some();
+            if down && !self.prev_down && inside && f.scroll_y() <= 0.5 && !gesture {
                 self.pull_start = Some(py);
             }
             let (d, held, released) = if touch.held || touch.released {
@@ -511,10 +821,20 @@ impl App {
         } else {
             self.pull.feed(0.0, false, false, now);
         }
+        if self.pull.take_crossed() {
+            self.haptic(0);
+        }
+        let refreshing = self.pull.refreshing();
         if self.pull.take_refresh(now) {
             self.refresh_all();
         }
         let loading = self.page_loading();
+        // the data came (not a pull's refresh: that has its spinner): fade it in over the placeholders
+        let key = self.nav.key();
+        if self.stage.was_loading.as_deref() == Some(key.as_str()) && !loading && !refreshing && !self.pull.busy() && !self.reduce_motion {
+            self.stage.arrived = Some(now);
+        }
+        self.stage.was_loading = if loading { Some(key) } else { None };
         self.pull.loaded(loading, now);
         let gap = self.pull.gap(now);
         if gap > 0.5 {
@@ -526,6 +846,9 @@ impl App {
             let turning = self.pull.refreshing();
             spinner(f, mid, ycen, r, reach.max(if turning { 1.0 } else { 0.0 }), turning, now, &self.k.l);
             f.reserve(self.k.col, gap);
+        }
+        if large && self.phone {
+            self.large_title(f);
         }
         self.body(f);
     }
@@ -545,20 +868,45 @@ impl App {
         self.haptic(0);
     }
 
-    /// The page's heading: one compact row (the side menu's button on a section's first page on a phone, Back on a page opened
-    /// over it), the title, and the page's actions at the right. Returns its height.
-    fn header(&mut self, f: &mut Frame, x: f32, y: f32, w: f32) -> f32 {
+    /// The page's heading: one compact row (the side menu's button on a section's first page on a phone; Back with the name of
+    /// the page it goes back to on a page opened over it), the title, and the page's actions at the right. On a phone the title
+    /// is the small one in the middle, shown `fold` (0..1) as far as the large title has scrolled under it; on a PC it is large at
+    /// the left. Returns its height.
+    fn header(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, fold: f32) -> f32 {
         let k = self.k;
         let row = HEADER_H;
         let cy = y + row * 0.5;
+        let shown = self.shown_page();
+        let right = x + w - 20.0;
+        let actions = self.header_actions_width();
+        let small = text::HEADLINE;
+        let title = if shown != Page::SignIn { self.page_title(shown) } else { String::new() };
+        // the phone's small title, centred in the room the two sides leave
+        let tw = if self.phone { f.measure(&title, small).0.min(w * 0.5) } else { 0.0 };
         let mut tx = x;
         if self.nav.can_go_back() && self.nav.page() != Page::Delete {
-            let hit = k.hit(f, "##back", x - 8.0, y, 44.0, row);
-            let c = if hit.held { k.l.accent_pressed } else { k.l.accent };
-            if hit.held {
-                f.fill_circle(x + 12.0, cy, 20.0, k.l.fill);
+            let label = if self.phone {
+                let room = (w * 0.5 - tw * 0.5 - 40.0 - 8.0).min(130.0);
+                let parent = self.nav.parent_title();
+                if room >= 44.0 {
+                    super::style::fit(parent, room, |t| f.measure(t, text::BODY + 1.0).0)
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let lw = if label.is_empty() { 0.0 } else { f.measure(&label, text::BODY + 1.0).0 + 6.0 };
+            let hit = k.hit(f, "##back", x - 8.0, y, 44.0 + lw, row);
+            let p = k.press("##back", hit.held);
+            let c = k.l.accent.mix(k.l.accent_pressed, p).alpha(1.0 - 0.35 * p);
+            if p > 0.0 && label.is_empty() {
+                f.fill_circle(x + 12.0, cy, 20.0, k.l.fill.alpha(p));
             }
             f.icon(Icon::ChevronLeft, x + 12.0, cy, 24.0, c);
+            if !label.is_empty() {
+                f.draw_text(x + 30.0, cy - (text::BODY + 1.0) * 0.62, &label, c, text::BODY + 1.0);
+            }
             if hit.pressed {
                 self.back();
             }
@@ -573,21 +921,31 @@ impl App {
             }
             tx = x + 44.0;
         }
-        let size = if self.phone { text::TITLE + 2.0 } else { 28.0 };
-        let shown = if self.nav.page() == Page::Delete { self.nav.parent().unwrap_or(Page::Main) } else { self.nav.page() };
-        let right = x + w - 20.0;
-        let actions = self.header_actions_width();
-        if shown != Page::SignIn {
-            // a name (a person's, a section's) can be long: cut to the room left beside the actions at the right
-            let title = super::style::fit(&self.page_title(shown), (right + 20.0 - actions) - tx - 8.0, |t| f.measure(t, size).0);
-            k.strong(f, tx, cy - size * 0.62, &title, k.l.text, size);
+        if !title.is_empty() {
+            if self.phone {
+                if fold > 0.01 {
+                    let t = super::style::fit(&title, w * 0.5, |t| f.measure(t, small).0);
+                    let tw = f.measure(&t, small).0;
+                    let mut sx = x + (w - tw) * 0.5;
+                    // too long for the middle: after the left side instead
+                    if sx < tx + 4.0 || sx + tw > right + 20.0 - actions {
+                        sx = tx + 4.0;
+                    }
+                    k.strong(f, sx, cy - small * 0.62 + 4.0 * (1.0 - fold), &t, k.l.text.alpha(fold), small);
+                }
+            } else {
+                // a name (a person's, a section's) can be long: cut to the room left beside the actions at the right
+                let size = 28.0;
+                let t = super::style::fit(&title, (right + 20.0 - actions) - tx - 8.0, |t| f.measure(t, size).0);
+                k.strong(f, tx, cy - size * 0.62, &t, k.l.text, size);
+            }
         }
         match self.nav.section {
             Section::Home if self.signed_in() && self.nav.page() == Page::Main => {
                 let name = self.display_name();
                 let unread = if self.social.fresh { self.social.unread() } else { 0 };
                 if k.icon_button(f, "##chats", right - 92.0, cy, 44.0, Icon::Chat, k.l.text, None, true) {
-                    self.open(Page::Messages);
+                    self.go(Section::Messages);
                 }
                 if let Some(b) = badge_text(self.chats.unread.max(0) as usize) {
                     self.badge(f, right - 80.0, cy - 12.0, &b);
@@ -639,7 +997,7 @@ impl App {
         }
         let fresh = self.social.fresh;
         match d {
-            Dest::Page(Page::Messages) => self.chats.unread.max(0) as usize,
+            Dest::Section(Section::Messages) => self.chats.unread.max(0) as usize,
             Dest::Page(Page::Notifications) if fresh => self.social.unread(),
             Dest::Page(Page::Friends) if fresh => self.social.incoming().len(),
             _ => 0,
@@ -669,16 +1027,21 @@ impl App {
         let mut r = None;
         for (i, (sec, name)) in SECTIONS.iter().enumerate() {
             let tx = x + tw * i as f32;
-            let hit = k.hit(f, &format!("##tab{}", i), tx, y, tw, TAB_BAR);
+            let id = format!("##tab{}", i);
+            let hit = k.hit(f, &id, tx, y, tw, TAB_BAR);
+            let p = k.press(&id, hit.held);
             let on = i == current;
             let c = if on { k.l.accent } else { k.l.dim };
             let mid = tx + tw * 0.5;
-            let icon_y = y + 17.0 + if hit.held { 1.0 } else { 0.0 };
+            let icon_y = y + 17.0;
             let pill = (tw - 8.0).min(56.0);
-            if on || hit.held {
-                f.fill_rect(mid - pill * 0.5, icon_y - 13.0, pill, 26.0, if on { k.l.tonal } else { k.l.fill }, radius::PILL);
+            if on || p > 0.0 {
+                let fill = if on { k.l.tonal } else { k.l.fill.alpha(p) };
+                f.fill_rect(mid - pill * 0.5, icon_y - 13.0, pill, 26.0, fill, radius::PILL);
             }
-            f.icon(section_icon(*sec), mid, icon_y, 21.0, c);
+            // the icon dips a little while pressed and comes back after
+            let size = if k.still { 21.0 } else { 21.0 - 2.0 * p };
+            f.icon(section_icon(*sec), mid, icon_y, size, c);
             let lw = k.width(f, name, 11.0);
             if on {
                 k.strong(f, mid - lw * 0.5, y + 33.0, name, c, 11.0);
@@ -688,6 +1051,10 @@ impl App {
             if *sec == Section::Profile {
                 if let Some(b) = badge.as_deref() {
                     self.badge(f, mid + 14.0, y + 7.0, b);
+                }
+            } else if *sec == Section::Messages && self.signed_in() {
+                if let Some(b) = badge_text(self.chats.unread.max(0) as usize) {
+                    self.badge(f, mid + 14.0, y + 7.0, &b); // the unread messages
                 }
             }
             if hit.pressed {
@@ -699,17 +1066,21 @@ impl App {
 
     /// The places (the side menu's and the PC sidebar's one list, [`DESTINATIONS`]) as rows `row` points tall from (x, y), `w`
     /// wide: an icon, the name, a count; the place shown is marked; a line after the sections. Which was tapped.
-    fn dest_list(&mut self, f: &mut Frame, x: f32, y: f32, w: f32, row: f32) -> Option<Dest> {
+    fn dest_list(&mut self, f: &mut Frame, list: &[Dest], x: f32, y: f32, w: f32, row: f32) -> Option<Dest> {
         let k = self.k;
         let shown = self.nav.current_dest();
         let live = self.menu_live();
         let mut cy = y;
         let mut r = None;
-        for (i, d) in DESTINATIONS.iter().enumerate() {
-            let hit = if live { f.hit(&format!("##dest{}", i), x, cy, w, row) } else { Default::default() };
+        let whole = list.len() == DESTINATIONS.len();
+        for d in list.iter() {
+            let id = format!("##dest{}", d.name());
+            let hit = if live { f.hit(&id, x, cy, w, row) } else { Default::default() };
+            let p = super::motion::press_amount(&id, hit.held, self.now);
             let on = shown == Some(*d);
-            if on || hit.held {
-                f.fill_rect(x, cy + 2.0, w, row - 4.0, if on { k.l.tonal } else { k.l.fill }, radius::MEDIUM);
+            if on || p > 0.0 {
+                let fill = if on { k.l.tonal.mix(k.l.accent.alpha(0.3), p) } else { k.l.fill.alpha(p) };
+                f.fill_rect(x, cy + 2.0, w, row - 4.0, fill, radius::MEDIUM);
             }
             let ic = if on { k.l.accent } else { k.l.dim };
             f.icon(dest_icon(*d), x + 24.0, cy + row * 0.5, 21.0, ic);
@@ -722,7 +1093,7 @@ impl App {
                 r = Some(*d);
             }
             cy += row;
-            if d.last_section() {
+            if whole && d.last_section() {
                 f.line(x + 12.0, cy + 4.0, x + w - 12.0, cy + 4.0, k.l.line, 1.0);
                 cy += 9.0;
             }
@@ -784,7 +1155,7 @@ impl App {
         let sub = if self.device == super::nav::Device::Web { "Test version" } else { "Your games and projects" };
         f.draw_text(62.0, 50.0, sub, k.l.dim, text::CAPTION);
         let row = ((h - 84.0 - 76.0 - 9.0) / DESTINATIONS.len() as f32).clamp(34.0, 44.0);
-        let d = self.dest_list(f, 12.0, 78.0, w - 24.0, row);
+        let d = self.dest_list(f, &DESTINATIONS, 12.0, 78.0, w - 24.0, row);
         let y = h - 72.0;
         f.line(16.0, y, w - 16.0, y, k.l.line, 1.0);
         if self.account_row(f, 12.0, y + 8.0, w - 24.0, 56.0) {
@@ -794,7 +1165,8 @@ impl App {
     }
 
     /// The phone's side menu: it slides in from the left over a dim (a tap on the dim, Back or Escape closes it), with who is
-    /// signed in at the top and the places under it.
+    /// signed in at the top, a search box that finds any place by its name or another word for it, and the places under it (the
+    /// one shown marked).
     fn draw_drawer(&mut self, f: &mut Frame, w: f32, h: f32) {
         let a = self.drawer.amount(self.now);
         let dw = drawer_width(w);
@@ -817,9 +1189,19 @@ impl App {
             who = self.account_row(f, x0 + 12.0, top, dw - 24.0, 64.0);
             let y = top + 64.0 + 8.0;
             f.line(x0 + 24.0, y, x0 + dw - 24.0, y, l.line, 1.0);
-            let room = h - y - 12.0 - sb.max(8.0) - 9.0;
+            // the search box: typing narrows the list to the places that match
+            let sy = y + 10.0;
+            f.set_cursor(x0 + 12.0, sy);
+            f.next_width(dw - 24.0);
+            f.input("##menusearch", "Search pages", &mut self.menu_search, false);
+            let list = super::nav::search(&self.menu_search.text());
+            let ly = f.cursor().1.max(sy + 40.0) + 4.0;
+            let room = h - ly - 12.0 - sb.max(8.0) - 9.0;
             let row = (room / DESTINATIONS.len() as f32).clamp(40.0, 50.0);
-            dest = self.dest_list(f, x0 + 12.0, y + 8.0, dw - 24.0, row);
+            if list.is_empty() {
+                f.draw_text(x0 + 24.0, ly + 14.0, "No page is called that", l.dim, text::BODY);
+            }
+            dest = self.dest_list(f, &list, x0 + 12.0, ly, dw - 24.0, row);
         });
         if who {
             self.account_tapped();
@@ -831,12 +1213,13 @@ impl App {
     }
 
     /// The sheet over the page: the dim behind it (a tap there closes it), the sheet rising from the bottom (a centred card
-    /// on a PC) with its grabber, title and close button, then its content.
+    /// on a PC) with its grabber, title and close button, then its content. On a phone its top can be dragged down: it follows
+    /// the finger, closes when pulled a third of the way or flicked down, else springs back up.
     fn draw_sheet(&mut self, f: &mut Frame, w: f32, h: f32) {
         let Some(sheet) = self.active_sheet() else { return };
         let p_in = ease_out(progress(self.now, self.sheet_t0, motion::SHEET));
         let p = match self.sheet_closing {
-            Some(t) => p_in * (1.0 - ease_out(progress(self.now, t, motion::SHEET * 0.8))),
+            Some(t) => p_in * (1.0 - ease_out(progress(self.now, t, self.stage.sheet_close_len))),
             None => p_in,
         };
         let l = self.k.l;
@@ -851,7 +1234,34 @@ impl App {
         let below = if kb > 0.0 { 0.0 } else { sb };
         let (full, sy, slide) = sheet_frame(h, st, kb, head + content + pad + if self.phone { below } else { 0.0 }, p, self.phone);
         let mut close = false;
-        f.layer("##scrim", 0.0, 0.0, w, h, l.scrim.alpha(p), |f| {
+        // dragging it down by its top (the grabber, the title row)
+        let mut drag = 0.0;
+        if self.phone {
+            let (px, py, down) = self.pointer(f);
+            let now = self.now;
+            let top = sy + self.stage.sheet_drag.offset(now);
+            let on_top = py >= top && py <= top + head && px < sx + sw - pad - 34.0; // not on the close button
+            if down && !self.prev_down && on_top && self.sheet_closing.is_none() && self.stage.sheet_grab.is_none() {
+                self.stage.sheet_grab = Some((py - self.stage.sheet_drag.offset(now), Tracker::start(now, py)));
+            }
+            if let Some((start, mut tr)) = self.stage.sheet_grab {
+                tr.push(now, py);
+                if down {
+                    self.stage.sheet_drag.follow(py - start);
+                    self.stage.sheet_grab = Some((start, tr));
+                } else {
+                    self.stage.sheet_grab = None;
+                    if let SheetLetGo::Close(secs) = self.stage.sheet_drag.let_go(tr.velocity(), full, now) {
+                        self.close_sheet();
+                        self.stage.sheet_close_len = secs;
+                    }
+                }
+            }
+            drag = self.stage.sheet_drag.offset(now);
+        }
+        let slide = slide + drag;
+        let shade = p * (1.0 - (drag / full.max(1.0)).clamp(0.0, 1.0) * 0.8);
+        f.layer("##scrim", 0.0, 0.0, w, h, l.scrim.alpha(shade), |f| {
             // a tap on the dim (not on the sheet) closes it
             let (px, py, _) = f.pointer();
             let on_sheet = px >= sx && px <= sx + sw && py >= sy + slide && py <= sy + slide + full;
@@ -942,8 +1352,8 @@ pub fn section_icon(s: Section) -> Icon {
     match s {
         Section::Home => Icon::Home,
         Section::Games => Icon::Gamepad,
-        Section::Projects => Icon::Folder,
-        Section::Editor => Icon::Pencil,
+        Section::Create => Icon::Pencil,
+        Section::Messages => Icon::Chat,
         Section::Profile => Icon::Person,
     }
 }
@@ -952,6 +1362,8 @@ pub fn sheet_title(s: Sheet) -> &'static str {
     match s {
         Sheet::NewScene => "New project",
         Sheet::AddObject => "Add an object",
+        Sheet::EditorMore => "More",
+        Sheet::EditorChoice => "Choose one",
         Sheet::Delete => "Delete account",
         Sheet::Actions => "Options",
         Sheet::Report => "Report",

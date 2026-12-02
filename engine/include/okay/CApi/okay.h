@@ -111,6 +111,21 @@ int okay_view_handle_at(okay_engine* e, int tool, float handle_px, float x, floa
 int okay_view_drag_begin(okay_engine* e, int tool, int axis, float x, float y);
 int okay_view_drag_move(okay_engine* e, float x, float y);
 int okay_view_drag_end(okay_engine* e, int keep);
+/* While editor.tools' snap is on (the desktop toolbar's Snap switch, one setting for both), a handle drag lands on steps: a
+ * move on the grid step (editor.tools' snapSize), a turn on 15 degrees, a size on quarters. */
+
+/* The touch editor's helpers (since version 3). A new object goes where the camera looks already: object.create and (with no
+ * position) prefab.instantiate put it on clear ground there (EditorState::SettleSpawn).
+ * okay_view_camera: the editor camera now: out[0..2] the point it looks at, out[3] its yaw and out[4] its pitch in degrees,
+ * out[5] its distance from that point.
+ * okay_view_drop: "Drop to ground": the selected object moves straight down (or up out of the ground) until its lowest point
+ * rests on the ground (y = 0) or on the highest object under it, as one undo step (none when it already rests there).
+ * OKAY_ERR_NOT_FOUND with nothing selected, OKAY_ERR_REFUSED in a 2D scene or while the game plays.
+ * okay_view_save_png: the editor's view drawn `width` x `height` into a PNG file (a project's thumbnail; folders are made);
+ * the other calls keep the size of the last okay_view_render. */
+int okay_view_camera(okay_engine* e, float out[6]);
+int okay_view_drop(okay_engine* e);
+int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
 
 /* Autosave and recovery, the desktop editor's (editor/AutosaveModel.hpp: rotating copies of the unsaved scene in `dir`, the
  * copies a crashed or closed-unsaved run left offered at the next start; since version 3). okay_editor_autosave_start returns
@@ -473,6 +488,15 @@ int okay_launcher_open_project(okay_launcher* l, int index);
  * okay_string_free; open it with okay_editor_open) and reads the projects again, or NULL: OKAY_ERR_REFUSED with the reason in
  * words in okay_last_error and okay_launcher_message (a name that cannot be a folder, no room). Since version 3. */
 char* okay_launcher_create_project(okay_launcher* l, const char* name, const char* template_title);
+/* The app's project actions on the project list's `index` (since version 3), each followed by the list read again:
+ * okay_launcher_rename_project: the project's folder renamed to `name` (okayproj::CheckName's rules; refused, OKAY_ERR_REFUSED
+ * with the words in okay_last_error, when the name is bad or another folder has it); the new folder (okay_string_free).
+ * okay_launcher_duplicate_project: a copy of the whole folder beside it, "<name> copy" (a free name); the new folder.
+ * okay_launcher_delete_project: the folder deleted for good, after the launcher's own check (okayproj::DeleteRefusal: a
+ * project folder, not the data folder, the projects folder or the home folder). OKAY_ERR_REFUSED with the reason. */
+char* okay_launcher_rename_project(okay_launcher* l, int index, const char* name);
+char* okay_launcher_duplicate_project(okay_launcher* l, int index);
+int okay_launcher_delete_project(okay_launcher* l, int index);
 
 /* Installed editor versions (okayversions::ListInstalled) and Verify files (okayverify: the install's own record checked
  * file by file, okayverify::ScanSummary in okay_launcher_message). */

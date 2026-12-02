@@ -4,12 +4,18 @@
 //! adding is `object.create` over the Scene view's add catalogue (`object.kinds`) and `prefab.instantiate` for Object
 //! Templates; Undo and Redo are the editor's history; Play is the editor's Play (`play.start` / `play.step` / `play.stop`, the
 //! scene put back unchanged); Save is `scene.save`, and autosave is the desktop editor's recovery copies. Every action is one
-//! command of the editor: no editing is written again here. The drawing is in `screen`, the touch rules in [`touch`], where
-//! things go in [`layout`].
+//! command of the editor: no editing is written again here. The drawing is in `screen` (the editor), `settings` (Object
+//! Settings) and `start` (the Projects page and New project), the touch rules in [`touch`], where things go in [`layout`], what
+//! a beginner is told in [`guide`], the drawn pictures in [`glyph`].
 
 pub mod fields;
+pub mod glyph;
+pub mod guide;
 pub mod layout;
+pub mod perf;
 mod screen;
+mod settings;
+mod start;
 pub mod touch;
 
 use crate::{ffi, json_string, Engine, Icon, Result, TextBox};
@@ -94,6 +100,13 @@ pub struct AddItem {
     pub template: bool,
 }
 
+/// Objects' list as drawn: which rows show (indexes into the list) and their rows.
+pub type ObjectRows = (Vec<usize>, Vec<crate::launcher_app::kit::Row>);
+/// The Add sheet's groups: each group's title and items.
+pub type AddGroups = Vec<(String, Vec<AddItem>)>;
+/// The Projects page's cards: each project, its picture and its "Edited ..." line.
+pub type ProjectCards = Vec<(crate::Project, String, String)>;
+
 /// A Part type Add Part offers (`component.types`, the addable ones).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartType {
@@ -115,6 +128,57 @@ pub struct PlayState {
 /// The handles' length on the screen, in points: long enough to grab with a finger.
 pub const HANDLE_PX: f32 = 84.0;
 
+/// A picker list open over the editor (Sheet::EditorChoice): a Part's property with a few named values.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub path: String,
+    pub label: String,
+    pub options: Vec<String>,
+    pub now: String,
+}
+
+/// A number being changed by a finger dragged across it (Object Settings): which one, where the finger went down, its value then
+/// and now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scrub {
+    pub key: String,
+    pub x0: f32,
+    pub start: f64,
+    pub value: f64,
+    /// Moved past a tap's slop: a drag, not a tap.
+    pub moved: bool,
+}
+
+/// The sides the view can be looked at from (the view menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Front,
+    Side,
+    Top,
+}
+
+impl Side {
+    /// The camera's yaw and pitch (degrees) for this side: straight on, a little from above so the ground shows; straight down.
+    pub fn angles(self) -> (f32, f32) {
+        match self {
+            Side::Front => (0.0, 12.0),
+            Side::Side => (90.0, 12.0),
+            Side::Top => (0.0, 89.0),
+        }
+    }
+}
+
+/// The turn (yaw and pitch) that takes a camera at (`yaw`, `pitch`) to (`to_yaw`, `to_pitch`), the short way round.
+pub fn turn_to(yaw: f32, pitch: f32, to_yaw: f32, to_pitch: f32) -> (f32, f32) {
+    let mut dy = (to_yaw - yaw) % 360.0;
+    if dy > 180.0 {
+        dy -= 360.0;
+    } else if dy < -180.0 {
+        dy += 360.0;
+    }
+    (dy, to_pitch - pitch)
+}
+
 #[derive(Default)]
 pub struct EditorView {
     engine: Option<Engine>,
@@ -131,7 +195,7 @@ pub struct EditorView {
     /// The phone's open panel under the Scene view.
     pub panel: Panel,
     /// The selected object as Object Settings shows it.
-    pub inspected: Option<Inspected>,
+    pub inspected: Option<std::rc::Rc<Inspected>>,
     /// The text of Object Settings' fields while they are typed in (by field key); emptied when the object changes some
     /// other way, so they show the new values.
     pub fields: HashMap<String, TextBox>,
@@ -165,6 +229,54 @@ pub struct EditorView {
     pub new_name: Option<TextBox>,
     pub new_template: usize,
     pub all_templates: bool,
+    /// The first-time tips, and the note with Undo at the bottom.
+    pub tips: guide::Tips,
+    pub snack: Option<guide::Snack>,
+    /// Objects' search box.
+    pub search: Option<TextBox>,
+    /// Object Settings shows everything (else the common things first).
+    pub more_settings: bool,
+    /// The picker list open, the number being dragged, the number being typed (its key).
+    pub choice: Option<Choice>,
+    pub scrub: Option<Scrub>,
+    pub typing: Option<String>,
+    /// Snap to grid is on (editor.tools' snap, the desktop toolbar's switch).
+    pub snap: bool,
+    /// The view menu (Front, Side, Top, Show everything) is open.
+    pub view_menu: bool,
+    /// Where the selected object's buttons, the view menu and the note were drawn last frame (a press there is not a tap on
+    /// the scene).
+    pub ctx_rect: Option<layout::R>,
+    pub menu_rect: Option<layout::R>,
+    pub snack_rect: Option<layout::R>,
+    /// The editor's own time per frame and screen (OKAY_PERF_DUMP); kept when a project closes.
+    pub perf: perf::Perf,
+    perf_checked: bool,
+    /// Bumped when the object list or the Add menu changes: what is built from them is built again.
+    pub rows_version: u32,
+    pub add_version: u32,
+    /// Objects' rows as drawn (by list version, search and selection), the Add sheet's groups (by menu version and columns).
+    pub objects_memo: perf::Memo<(u32, String, Option<String>), ObjectRows>,
+    pub add_memo: perf::Memo<(u32, usize), AddGroups>,
+    /// Autosave's clock (moved on only between drags), and Play's frame count (the log is read now and then).
+    autosave_clock: perf::IdleClock,
+    play_frames: u32,
+    /// The Projects page's list (by its refresh and a time bucket).
+    pub projects_memo: perf::Memo<(u32, i64), ProjectCards>,
+    pub projects_version: u32,
+    /// The Create page's menu of one project (Open, Rename, Duplicate, Delete), shown in the More sheet.
+    pub project_menu: Option<ProjectMenu>,
+}
+
+/// A project's menu on the Create page: which one (its place in the launcher's list, its name and folder), the new name
+/// being typed, and whether Delete was tapped once (a second tap deletes).
+#[derive(Clone, Debug, Default)]
+pub struct ProjectMenu {
+    pub index: usize,
+    pub name: String,
+    pub dir: String,
+    pub renaming: Option<TextBox>,
+    pub confirm_delete: bool,
 }
 
 impl EditorView {
@@ -188,6 +300,7 @@ impl EditorView {
         };
         let _ = e.view_frame_selected();
         self.is_2d = e.automation("object.kinds", "{}").ok().and_then(|a| a.number("data.is2D")) == Some(1.0);
+        self.snap = e.automation("editor.tools", "{}").ok().and_then(|a| a.number("data.snap")) == Some(1.0);
         self.engine = Some(e);
         self.project = project.map(|(n, d)| (n.to_string(), d.to_path_buf()));
         self.message.clear();
@@ -196,7 +309,9 @@ impl EditorView {
 
     pub fn close(&mut self) {
         let tool = self.tool;
-        *self = EditorView { tool, ..Default::default() };
+        let perf = std::mem::take(&mut self.perf);
+        let perf_checked = self.perf_checked;
+        *self = EditorView { tool, perf, perf_checked, ..Default::default() };
     }
 
     fn run(&mut self, command: &str, args: &str) -> Result<crate::Answer> {
@@ -211,7 +326,10 @@ impl EditorView {
         let tree = self.run("scene.hierarchy", "{}")?;
         let mut rows = Vec::new();
         flatten(&tree, "data.objects", 0, &mut rows);
-        self.rows = rows;
+        if rows != self.rows {
+            self.rows = rows;
+            self.rows_version = self.rows_version.wrapping_add(1); // Objects' list is built again
+        }
         let sel = self.run("editor.selection", "{}")?;
         let selected = sel.text("data.primary").filter(|s| !s.is_empty() && s != "null");
         if selected != self.selected {
@@ -249,7 +367,7 @@ impl EditorView {
             }
         }
         let schemas = &self.schemas;
-        self.inspected = fields::read_inspected(&a, |t| schemas.get(t).cloned().unwrap_or_default());
+        self.inspected = fields::read_inspected(&a, |t| schemas.get(t).cloned().unwrap_or_default()).map(std::rc::Rc::new);
     }
 
     fn act(&mut self, command: &str, args: &str, done: &str) -> bool {
@@ -282,10 +400,31 @@ impl EditorView {
     }
     /// Add what the Add menu offers: an object.create kind, or an Object Template's file. It is selected.
     pub fn add(&mut self, item: &AddItem) -> bool {
-        if item.template {
-            return self.act("prefab.instantiate", &format!("{{\"path\":{}}}", json_string(&item.id)), &format!("Placed {}.", item.label));
+        // both go where the camera looks, on clear ground (EditorState::SettleSpawn)
+        let ok = if item.template {
+            self.act("prefab.instantiate", &format!("{{\"path\":{}}}", json_string(&item.id)), "")
+        } else {
+            self.act("object.create", &format!("{{\"kind\":{}}}", json_string(&item.id)), "")
+        };
+        if ok {
+            self.note(&guide::added_note(&item.label, self.is_2d), true);
         }
-        self.act("object.create", &format!("{{\"kind\":{}}}", json_string(&item.id)), &format!("Added {}.", item.label))
+        ok
+    }
+    /// A note at the bottom (with Undo when `undo`), in place of a toast.
+    fn note(&mut self, text: &str, undo: bool) {
+        self.message.clear();
+        self.snack = Some(guide::Snack::new(text, undo, self.last_now));
+    }
+    /// The note's Undo: the last step taken back, the note gone.
+    pub fn undo_from_note(&mut self) {
+        self.snack = None;
+        self.undo();
+    }
+    /// The selected object's name, as Objects lists it.
+    pub fn selected_name(&self) -> Option<String> {
+        let id = self.selected.as_ref()?;
+        self.rows.iter().find(|r| &r.id == id).map(|r| r.name.clone())
     }
     /// Read what the Add menu offers (object.kinds: the shapes, lights, camera, sprites, and the project's Object Templates).
     pub fn read_add_items(&mut self) {
@@ -305,7 +444,10 @@ impl EditorView {
             let label = a.text(&format!("{}.label", at)).unwrap_or_else(|| path.clone());
             items.push(AddItem { id: path, label, group: "Object Templates".into(), template: true });
         }
-        self.add_items = items;
+        if items != self.add_items {
+            self.add_items = items;
+            self.add_version = self.add_version.wrapping_add(1);
+        }
     }
     /// Delete the selected object (and what is below it).
     pub fn delete_selected(&mut self) -> bool {
@@ -314,7 +456,11 @@ impl EditorView {
             return false;
         };
         let name = self.rows.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_default();
-        self.act("object.delete", &format!("{{\"objects\":[{}]}}", json_string(&id)), &format!("Deleted {}.", name))
+        let ok = self.act("object.delete", &format!("{{\"objects\":[{}]}}", json_string(&id)), "");
+        if ok {
+            self.note(&format!("Deleted {}.", name), true);
+        }
+        ok
     }
     /// Duplicate the selected object: the copy sits next to it and is selected.
     pub fn duplicate_selected(&mut self) -> bool {
@@ -322,7 +468,71 @@ impl EditorView {
             self.message = "Tap an object first.".into();
             return false;
         };
-        self.act("object.duplicate", &format!("{{\"object\":{}}}", json_string(&id)), "Duplicated.")
+        let ok = self.act("object.duplicate", &format!("{{\"object\":{}}}", json_string(&id)), "");
+        if ok {
+            let name = self.selected_name().unwrap_or_default();
+            self.note(&format!("Made a copy: {}.", name), true);
+        }
+        ok
+    }
+    /// Drop to ground: the selected object rests on the ground or on what is under it.
+    pub fn drop_selected(&mut self) -> bool {
+        let r = match self.engine.as_mut() {
+            Some(e) => e.view_drop(),
+            None => return false,
+        };
+        let ok = r.is_ok();
+        self.message = match r {
+            Ok(()) => "Dropped to the ground.".into(),
+            Err(e) => format!("Could not drop it: {}", e.message),
+        };
+        if let Err(e) = self.reload() {
+            self.message = e.message;
+        }
+        ok
+    }
+    /// Snap to grid on or off (editor.tools: the same switch as the desktop toolbar's).
+    pub fn set_snap(&mut self, on: bool) {
+        if self.run("editor.tools", &format!("{{\"snap\":{}}}", on)).is_ok() {
+            self.snap = on;
+            self.message = if on { "Snap to grid is on: moves land on the grid." } else { "Snap to grid is off." }.into();
+        }
+    }
+    /// Look at the scene from one side (the view menu).
+    pub fn look_from(&mut self, side: Side) {
+        let Some(e) = self.engine.as_mut() else { return };
+        if let Ok(c) = e.view_camera() {
+            let (ty, tp) = side.angles();
+            let (dy, dp) = turn_to(c[3], c[4], ty, tp);
+            let _ = e.view_orbit(dy, dp);
+            self.picture_stale = true;
+        }
+    }
+    /// Show everything in the scene (the selection stays).
+    pub fn show_everything(&mut self) {
+        let keep = self.selected.clone();
+        let _ = self.run("editor.select", "{\"objects\":[]}");
+        self.frame_selected();
+        if let Some(id) = keep {
+            let _ = self.run("editor.select", &format!("{{\"objects\":[{}]}}", json_string(&id)));
+        }
+    }
+    /// Physics on (the scene's rigid body Part added) or off (removed).
+    pub fn set_physics(&mut self, on: bool) -> bool {
+        let Some(o) = self.inspected.clone() else { return false };
+        let (kind, has) = fields::physics(&o, self.is_2d);
+        if on == has {
+            return true;
+        }
+        if on {
+            self.add_part(kind)
+        } else {
+            let p = o.parts.iter().find(|p| p.kind == "Rigidbody2D" || p.kind == "Rigidbody3D").map(|p| (p.kind.clone(), p.index));
+            match p {
+                Some((k, i)) => self.remove_part(&k, i),
+                None => false,
+            }
+        }
     }
     pub fn undo(&mut self) -> bool {
         self.act("undo.undo", "{}", "Undone.")
@@ -417,14 +627,24 @@ impl EditorView {
         self.picture_stale = false;
         self.picture_size = (w, h);
         self.picture_version = self.picture_version.wrapping_add(1);
+        let t0 = std::time::Instant::now();
         let pixels = match e.view_render(w, h, playing) {
             Ok(p) => p.as_ptr(),
             Err(_) => return (&[], self.picture_version),
         };
         // the overlay does not draw again, so the pixels stay where they are until the next render
         e.view_overlay(tool, HANDLE_PX, &mut self.overlay);
+        self.perf.raster_ms += t0.elapsed().as_secs_f64() * 1000.0;
         let len = (w.max(1) as usize) * (h.max(1) as usize);
         (unsafe { std::slice::from_raw_parts(pixels, len) }, self.picture_version)
+    }
+    /// The timing (OKAY_PERF_DUMP read the first time).
+    pub fn perf(&mut self) -> &mut perf::Perf {
+        if !self.perf_checked {
+            self.perf = perf::Perf::from_env();
+            self.perf_checked = true;
+        }
+        &mut self.perf
     }
     /// The picture must be drawn again (the camera or the scene changed).
     pub fn stale(&mut self) {
@@ -539,9 +759,15 @@ impl EditorView {
         args.push('}');
         let r = self.run("play.step", &args);
         let quit = r.as_ref().map(|a| a.number("data.quit") == Some(1.0)).unwrap_or(false);
-        // the newest errors (scripts, missing files)
+        // the newest errors (scripts, missing files), read every few frames
         let after = self.play.as_ref().map(|p| p.log_after).unwrap_or(0.0);
-        let log = self.run("log.read", &format!("{{\"after\":{},\"level\":\"error\",\"max\":20}}", fields::fmt_num(after)));
+        let n = self.play_frames;
+        self.play_frames = n.wrapping_add(1);
+        let log = if perf::reads_log(n) || quit {
+            self.run("log.read", &format!("{{\"after\":{},\"level\":\"error\",\"max\":20}}", fields::fmt_num(after)))
+        } else {
+            Err(crate::Error { code: 0, message: String::new() })
+        };
         if let Some(p) = self.play.as_mut() {
             if let Err(e) = &r {
                 if !p.errors.contains(&e.message) {
@@ -593,7 +819,9 @@ impl EditorView {
 
     /// Steps run once a project opens, for screenshots and tries on a desktop (the OKAY_APP_EDITOR variable, steps joined by
     /// ';'): `select:NAME` (an object by name or path), `panel:objects` / `panel:settings`, `tool:move|rotate|size`,
-    /// `focus`, `orbit:YAW,PITCH`, `play`. A step that does not apply says why in [`EditorView::message`].
+    /// `focus`, `orbit:YAW,PITCH`, `play`, `add:KIND` (an Add item by id or label), `delete`, `tips:N` (that tip card; any
+    /// other value hides them), `more` (Object Settings' More settings open), `view` (the view menu open), `thumb` (the Projects page's picture written now), `choice:PART.PROPERTY` (its picker list open). A step that does
+    /// not apply says why in [`EditorView::message`].
     pub fn try_steps(&mut self, steps: &str) {
         for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let (what, arg) = step.split_once(':').unwrap_or((step, ""));
@@ -632,6 +860,45 @@ impl EditorView {
                 "play" => {
                     self.play_start();
                 }
+                "add" => {
+                    self.read_add_items();
+                    let item = self.add_items.iter().find(|i| i.id == arg || i.label.eq_ignore_ascii_case(arg)).cloned();
+                    match item {
+                        Some(i) => {
+                            self.add(&i);
+                        }
+                        None => self.message = format!("OKAY_APP_EDITOR: nothing to add called {}", arg),
+                    }
+                }
+                "delete" => {
+                    self.delete_selected();
+                }
+                "tips" => self.tips.card = arg.parse().ok().filter(|i: &usize| *i < guide::TIPS.len()),
+                "more" => self.more_settings = arg != "off",
+                "view" => self.view_menu = true,
+                "thumb" => {} // the app keeps the project's picture (App::open_in_editor)
+                "choice" => {
+                    // the picker list of a choice property of the selection ("Light.type"); the app opens it
+                    let found = self.inspected.as_ref().and_then(|o| {
+                        o.parts.iter().find_map(|part| {
+                            part.props.iter().find_map(|p| match (&p.schema.kind, &p.value) {
+                                (fields::Kind::Choice(opts), fields::Value::Text(now)) if part.path(&p.schema.name) == arg => {
+                                    Some(Choice {
+                                        path: arg.to_string(),
+                                        label: p.schema.label.clone(),
+                                        options: opts.clone(),
+                                        now: fields::choice_now(opts, now),
+                                    })
+                                }
+                                _ => None,
+                            })
+                        })
+                    });
+                    match found {
+                        Some(c) => self.choice = Some(c),
+                        None => self.message = format!("OKAY_APP_EDITOR: no choice called {}", arg),
+                    }
+                }
                 _ => self.message = format!("OKAY_APP_EDITOR: unknown step {}", what),
             }
         }
@@ -641,14 +908,30 @@ impl EditorView {
 
     /// Once a frame: autosave's clock.
     pub fn tick(&mut self, dt: f32) {
-        if let Some(e) = self.engine.as_mut() {
-            e.autosave_tick(dt);
+        let busy = self.touch.busy() || self.scrub.is_some();
+        if let (Some(e), Some(t)) = (self.engine.as_mut(), self.autosave_clock.step(dt, busy)) {
+            let t0 = std::time::Instant::now();
+            // a copy is written between drags, never in the middle of one
+            if e.autosave_tick(t) && self.perf.on() {
+                self.perf.add("autosave-write", t0.elapsed().as_secs_f64() * 1000.0);
+            }
         }
     }
     /// The app goes to the background: a recovery copy now.
     pub fn autosave_now(&mut self) {
         if let Some(e) = self.engine.as_mut() {
             let _ = e.autosave_now();
+        }
+    }
+    /// A picture of the editor's view into `path` (the Projects page's thumbnail).
+    pub fn save_thumbnail(&mut self, path: &Path, w: i32, h: i32) -> Result<()> {
+        match self.engine.as_mut() {
+            Some(e) => {
+                let r = e.view_save_png(path, w, h);
+                self.picture_stale = true;
+                r
+            }
+            None => Err(crate::Error { code: crate::ffi::OKAY_ERR_ARGUMENT, message: "No project is open.".into() }),
         }
     }
     /// Bring back (or delete) the work last time left.
@@ -719,6 +1002,15 @@ mod tests {
         assert_eq!(kind_icon(&c(&["AudioSource"]), false, "x"), Icon::Audio);
         assert_eq!(kind_icon(&c(&["Transform"]), true, "x"), Icon::Folder);
         assert_eq!(kind_icon(&c(&["Transform"]), false, "x"), Icon::Empty);
+    }
+
+    #[test]
+    fn the_view_turns_the_short_way_to_a_side() {
+        assert_eq!(turn_to(10.0, 30.0, 0.0, 12.0), (-10.0, -18.0));
+        assert_eq!(turn_to(350.0, 0.0, 10.0, 0.0), (20.0, 0.0));
+        assert_eq!(turn_to(-170.0, 0.0, 170.0, 0.0), (-20.0, 0.0));
+        assert_eq!(Side::Top.angles().1, 89.0);
+        assert_eq!(Side::Side.angles().0 - Side::Front.angles().0, 90.0);
     }
 
     #[test]

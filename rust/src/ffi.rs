@@ -365,6 +365,9 @@ extern "C" {
     pub fn okay_view_drag_begin(e: *mut okay_engine, tool: c_int, axis: c_int, x: c_float, y: c_float) -> c_int;
     pub fn okay_view_drag_move(e: *mut okay_engine, x: c_float, y: c_float) -> c_int;
     pub fn okay_view_drag_end(e: *mut okay_engine, keep: c_int) -> c_int;
+    pub fn okay_view_camera(e: *mut okay_engine, out: *mut c_float) -> c_int;
+    pub fn okay_view_drop(e: *mut okay_engine) -> c_int;
+    pub fn okay_view_save_png(e: *mut okay_engine, path: *const c_char, width: c_int, height: c_int) -> c_int;
     pub fn okay_editor_autosave_start(e: *mut okay_engine, dir: *const c_char, interval_seconds: c_float) -> c_int;
     pub fn okay_editor_autosave_tick(e: *mut okay_engine, dt: c_float) -> c_int;
     pub fn okay_editor_autosave_now(e: *mut okay_engine) -> c_int;
@@ -491,6 +494,9 @@ extern "C" {
     pub fn okay_launcher_project(l: *mut okay_launcher, index: c_int, out: *mut okay_project_info) -> c_int;
     pub fn okay_launcher_open_project(l: *mut okay_launcher, index: c_int) -> c_int;
     pub fn okay_launcher_create_project(l: *mut okay_launcher, name: *const c_char, template_title: *const c_char) -> *mut c_char;
+    pub fn okay_launcher_rename_project(l: *mut okay_launcher, index: c_int, name: *const c_char) -> *mut c_char;
+    pub fn okay_launcher_duplicate_project(l: *mut okay_launcher, index: c_int) -> *mut c_char;
+    pub fn okay_launcher_delete_project(l: *mut okay_launcher, index: c_int) -> c_int;
     pub fn okay_launcher_version_count(l: *mut okay_launcher) -> c_int;
     pub fn okay_launcher_version(l: *mut okay_launcher, index: c_int, out: *mut okay_version_info) -> c_int;
     pub fn okay_launcher_verify_version(l: *mut okay_launcher, index: c_int) -> c_int;

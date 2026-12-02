@@ -24,6 +24,7 @@ pub mod forums;
 pub mod gesture;
 pub mod kit;
 mod login;
+pub mod motion;
 pub mod nav;
 mod pages;
 pub mod profile;
@@ -51,8 +52,7 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
     Some(match n.as_str() {
         "home" => (Section::Home, None),
         "games" | "library" => (Section::Games, None),
-        "projects" => (Section::Projects, None),
-        "editor" => (Section::Editor, None),
+        "create" | "projects" | "editor" => (Section::Create, None),
         "profile" => (Section::Profile, None),
         "edit" => (Section::Profile, Some(Page::Edit)),
         "friends" => (Section::Profile, Some(Page::Friends)),
@@ -61,9 +61,9 @@ fn page_named(n: &str) -> Option<(Section, Option<Page>)> {
         "device" | "versions" => (Section::Profile, Some(Page::Device)),
         "delete" => (Section::Profile, Some(Page::Delete)),
         "about" => (Section::Profile, Some(Page::About)),
-        "messages" => (Section::Home, Some(Page::Messages)),
-        "chat" => (Section::Home, Some(Page::Chat)),
-        "newgroup" => (Section::Home, Some(Page::NewGroup)),
+        "messages" => (Section::Messages, None),
+        "chat" => (Section::Messages, Some(Page::Chat)),
+        "newgroup" => (Section::Messages, Some(Page::NewGroup)),
         "servers" => (Section::Games, Some(Page::Servers)),
         "forums" => (Section::Home, Some(Page::Forums)),
         "section" => (Section::Home, Some(Page::ForumSection)),
@@ -102,6 +102,9 @@ struct Args {
     go: Option<(Section, Option<Page>)>,
     /// Save a picture at each of these frames too (FILE-N.png beside --screenshot's FILE.png).
     shots: Vec<i32>,
+    /// A scripted finger drag (pictures of a gesture half way), and a scroll position forced on the page.
+    drag: Option<([f32; 6], bool)>,
+    scroll: Option<f32>,
     /// The Person page opens this player's profile (a username; screenshots).
     person: Option<String>,
     /// Write the app icon (`--icon-size` square) or the launch screen (`--size`) as a PNG and stop.
@@ -129,6 +132,7 @@ pub fn usage() -> &'static str {
      \x20      storage, licences, saved, newscene, add, newchat (a sheet over its page).\n\
      Phone tries: --safe-area L,T,R,B  --keyboard POINTS  --menu  --person USERNAME  --frame-time MS  --go PAGE  --shots N,N,...\n\
      \x20      --chat menu|reply|options|search|photo|groupoptions|groupmenu|people|select|forward|info|groupinfo (with --page chat)\n\
+     \x20      --drag X0,Y0,X1,Y1,FIRST,LAST (a finger dragged over those frames; --drag-hold keeps it down)  --scroll POINTS\n\
      Icons: --write-icon FILE.png [--icon-size N]   --write-launch FILE.png [--size WxH]\n"
 }
 
@@ -143,6 +147,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         frame_time: None,
         go: None,
         shots: Vec::new(),
+        drag: None,
+        scroll: None,
         person: None,
         write_icon: None,
         write_launch: None,
@@ -170,12 +176,12 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 match p.to_ascii_lowercase().as_str() {
                     "newscene" => {
                         a.sheet = Some(Sheet::NewScene);
-                        a.page = (Section::Projects, None);
+                        a.page = (Section::Create, None);
                         continue;
                     }
                     "add" => {
                         a.sheet = Some(Sheet::AddObject);
-                        a.page = (Section::Editor, None);
+                        a.page = (Section::Create, None);
                         continue;
                     }
                     "newchat" => {
@@ -223,6 +229,15 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--shots needs frame numbers")?;
                 a.shots = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             }
+            "--drag" | "--drag-hold" => {
+                let v = it.next().ok_or("--drag needs X0,Y0,X1,Y1,FIRST,LAST")?;
+                let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 6 {
+                    return Err("--drag needs X0,Y0,X1,Y1,FIRST,LAST".into());
+                }
+                a.drag = Some(([n[0], n[1], n[2], n[3], n[4], n[5]], arg == "--drag-hold"));
+            }
+            "--scroll" => a.scroll = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--scroll needs points")?),
             "--write-icon" => a.write_icon = Some(PathBuf::from(it.next().ok_or("--write-icon needs a file")?)),
             "--write-launch" => a.write_launch = Some(PathBuf::from(it.next().ok_or("--write-launch needs a file")?)),
             "--icon-size" => a.icon_size = it.next().and_then(|n| n.parse().ok()).ok_or("--icon-size needs a number")?,
@@ -347,15 +362,22 @@ pub struct App {
     toast: Option<Toast>,
     /// The pointer was down last frame (a gesture starts on a new press).
     was_down: bool,
-    /// The back swipe from the left edge: where and when it started, and how far it has gone.
-    swipe: Option<(f32, f64)>,
-    swipe_dx: f32,
+    /// What moves on a phone: the two pages of a slide, the fingers' drags, each page's scroll position (chrome.rs).
+    stage: chrome::Stage,
+    /// Reduce motion (the person's appearance, OkayUI's `reduceMotion`, the one switch the launcher and the editor share):
+    /// slides become short fades, the rest happens at once. Read from `crate::appearance()` each frame (Settings > Appearance
+    /// changes it).
+    reduce_motion: bool,
+    /// The side menu's search box.
+    menu_search: TextBox,
+    /// Screenshots of a gesture half way: a scripted drag (x0, y0, x1, y1, first frame, last frame) and whether the finger
+    /// stays down after it (--drag).
+    drag_script: Option<([f32; 6], bool)>,
     /// Pull to refresh: the gesture (the finger's, or the pointer's from where it was pressed at the top of the page).
     pull: gesture::Pull,
     pull_start: Option<f32>,
-    /// The side menu (a phone), and the swipe that drags it: where and when it started, and whether it opened it.
+    /// The side menu (a phone).
     drawer: gesture::Drawer,
-    drawer_swipe: Option<(f32, f64, bool)>,
     /// The page's content is scrolled down (the header then shows its bottom line over it).
     scrolled: bool,
     /// How many points the on-screen keyboard covers this frame.
@@ -425,7 +447,7 @@ impl App {
             delete: DeleteForm::default(),
             editor: EditorView::default(),
             status: String::new(),
-            k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false },
+            k: Kit { l: style::Look::from_design(|_| crate::Rgba(0)), phone: true, now: 0.0, col: 358.0, blocked: false, still: false },
             now: 0.0,
             frame_time: None,
             frames: 0,
@@ -436,12 +458,13 @@ impl App {
             sheet_h: 360.0,
             toast: None,
             was_down: false,
-            swipe: None,
-            swipe_dx: 0.0,
+            stage: chrome::Stage::default(),
+            reduce_motion: false,
+            menu_search: TextBox::new(48),
+            drag_script: None,
             pull: gesture::Pull::default(),
             pull_start: None,
             drawer: gesture::Drawer::default(),
-            drawer_swipe: None,
             scrolled: false,
             keyboard: 0.0,
             login_busy: 0,
@@ -478,6 +501,9 @@ impl App {
         let before = (self.nav.section, self.nav.page());
         self.nav.go(s);
         if (self.nav.section, self.nav.page()) != before {
+            if s == Section::Messages {
+                self.chats.fresh = false; // the conversations are read again, as opening the list does
+            }
             self.motion = Some((Motion::Tab, self.now));
             self.pull_start = None;
         }
@@ -487,6 +513,9 @@ impl App {
     fn tap(&mut self, s: Section) {
         match self.nav.tap(s) {
             Tap::Switched => {
+                if s == Section::Messages {
+                    self.chats.fresh = false;
+                }
                 self.motion = Some((Motion::Tab, self.now));
                 self.pull_start = None;
             }
@@ -711,6 +740,8 @@ fn start_with(args: Vec<String>, given: Option<Account>) -> Result<Option<Runnin
     ui.set_keyboard_inset(args.keyboard.unwrap_or(0.0));
     let saved = launcher.setting(PLACE_KEY).unwrap_or_default();
     let mut app = App::new(launcher, account);
+    app.drag_script = args.drag;
+    app.stage.forced_scroll = args.scroll;
     app.frame_time = args.frame_time;
     app.chat_demo = args.chat;
     app.remember_place = args.frames == 0;
@@ -847,7 +878,10 @@ mod tests {
         assert_eq!(a.page, (Section::Profile, Some(Page::Device)));
         assert_eq!(a.frames, 3);
         assert_eq!(parse(&["--page", "library"]).unwrap().page, (Section::Games, None));
-        assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Editor, None));
+        assert_eq!(parse(&["--page", "Editor"]).unwrap().page, (Section::Create, None)); // older names still work
+        assert_eq!(parse(&["--page", "projects"]).unwrap().page, (Section::Create, None));
+        assert_eq!(parse(&["--page", "create"]).unwrap().page, (Section::Create, None));
+        assert_eq!(parse(&["--page", "messages"]).unwrap().page, (Section::Messages, None));
         assert_eq!(parse(&["--page", "delete"]).unwrap().page, (Section::Profile, Some(Page::Delete)));
         let b = parse(&["--project", "/p", "--config", "/c"]).unwrap();
         assert_eq!((b.project, b.config), (Some(PathBuf::from("/p")), Some(PathBuf::from("/c"))));
@@ -863,7 +897,7 @@ mod tests {
         assert_eq!(c.frame_time, Some(0.016));
         assert_eq!(c.go, Some((Section::Profile, Some(Page::Friends))));
         assert_eq!(c.shots, [2, 4]);
-        assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Projects, None));
+        assert_eq!(parse(&["--page", "newscene"]).unwrap().page, (Section::Create, None));
         assert_eq!(parse(&["--page", "add"]).unwrap().sheet, Some(Sheet::AddObject));
         assert!(parse(&["--safe-area", "1,2"]).is_err());
         let k = parse(&["--keyboard", "336", "--menu"]).unwrap();

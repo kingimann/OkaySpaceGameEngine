@@ -99,11 +99,13 @@ pub struct Kit {
     pub col: f32,
     /// Something lies over this layer (a sheet): its widgets draw but take no taps.
     pub blocked: bool,
+    /// Reduce motion: pressed things darken but do not shrink.
+    pub still: bool,
 }
 
 impl Kit {
     pub fn new(f: &Frame, phone: bool, now: f64) -> Kit {
-        Kit { l: Look::of(f), phone, now, col: f.width, blocked: false }
+        Kit { l: Look::of(f), phone, now, col: f.width, blocked: false, still: false }
     }
 
     /// This kit for a column `col` wide.
@@ -119,6 +121,11 @@ impl Kit {
         } else {
             f.hit(id, x, y, w, h)
         }
+    }
+
+    /// How pressed the button or row `id` looks (0..1): on while held, fading after the finger lifts (a quick tap still shows).
+    pub fn press(&self, id: &str, held: bool) -> f32 {
+        super::motion::press_amount(id, held && !self.blocked, self.now)
     }
 
     // ---- text ------------------------------------------------------------------------------------------------------------
@@ -254,20 +261,23 @@ impl Kit {
 
     // ---- buttons ---------------------------------------------------------------------------------------------------------
 
-    /// The colours of a button: (fill, text) at rest and held.
-    fn button_colors(&self, v: Variant, held: bool) -> (Rgba, Rgba) {
+    /// The colours of a button: (fill, text), `p` (0..1) of the way from at rest to held.
+    fn button_colors(&self, v: Variant, p: f32) -> (Rgba, Rgba) {
         let l = &self.l;
-        match v {
-            Variant::Primary => (if held { l.accent_pressed } else { l.accent }, l.on_accent),
-            Variant::Secondary => (if held { l.fill_pressed } else { l.fill }, l.text),
-            Variant::Tonal => (if held { l.accent.alpha(0.3) } else { l.tonal }, l.accent.mix(l.text, 0.25)),
-            Variant::Destructive => (if held { l.danger.alpha(0.28) } else { l.danger.alpha(0.16) }, l.danger),
-            Variant::Plain => (if held { l.fill } else { Rgba(0) }, l.accent),
-        }
+        let (rest, held, fg) = match v {
+            Variant::Primary => (l.accent, l.accent_pressed, l.on_accent),
+            Variant::Secondary => (l.fill, l.fill_pressed, l.text),
+            Variant::Tonal => (l.tonal, l.accent.alpha(0.3), l.accent.mix(l.text, 0.25)),
+            Variant::Destructive => (l.danger.alpha(0.16), l.danger.alpha(0.28), l.danger),
+            Variant::Plain => (l.fill.alpha(0.0), l.fill, l.accent),
+        };
+        let fill = if p <= 0.0 { rest } else { rest.mix(held, p) };
+        (if v == Variant::Plain && p <= 0.0 { Rgba(0) } else { fill }, fg)
     }
 
-    /// A button over (x, y, w, h) that does not move the cursor: the label, an icon before it, pressed feedback (one shade
-    /// darker and a point smaller while held), greyed out and inert when `enabled` is false. True when tapped.
+    /// A button over (x, y, w, h) that does not move the cursor: the label, an icon before it, pressed feedback (a shade darker
+    /// and 3% smaller while held, easing back after the finger lifts), greyed out and inert when `enabled` is false. True when
+    /// tapped.
     #[allow(clippy::too_many_arguments)]
     pub fn button_at(
         &self,
@@ -283,15 +293,17 @@ impl Kit {
         enabled: bool,
     ) -> bool {
         let hit = if enabled { self.hit(f, id, x, y, w, h) } else { Default::default() };
-        let (mut fill, mut fg) = self.button_colors(v, hit.held);
+        let p = if enabled { self.press(id, hit.held) } else { 0.0 };
+        let (mut fill, mut fg) = self.button_colors(v, p);
         if !enabled {
             fill = if v == Variant::Plain { Rgba(0) } else { self.l.fill };
             fg = self.l.faint;
         }
-        let inset = if hit.held { 1.0 } else { 0.0 };
+        // shrinks about its centre to 97% (whole points' halves, so a still button never moves by a fraction)
+        let (ix, iy) = if self.still { (0.0, 0.0) } else { ((w * 0.015 * p * 2.0).round() * 0.5, (h * 0.015 * p * 2.0).round() * 0.5) };
         let r = (h * 0.5).min(radius::MEDIUM + 2.0);
         if fill.0 != 0 {
-            f.fill_rect(x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset, fill, r);
+            f.fill_rect(x + ix, y + iy, w - 2.0 * ix, h - 2.0 * iy, fill, r);
         }
         let size = if h >= 44.0 { text::HEADLINE - 1.0 } else { text::BODY - 1.0 };
         let (tw, th) = f.measure(label, size);
@@ -357,14 +369,16 @@ impl Kit {
         enabled: bool,
     ) -> bool {
         let hit = if enabled { self.hit(f, id, cx - size * 0.5, cy - size * 0.5, size, size) } else { Default::default() };
-        let fill = match (bg, hit.held) {
-            (Some(b), true) => b.mix(self.l.text, 0.12),
-            (Some(b), false) => b,
-            (None, true) => self.l.fill_pressed,
-            (None, false) => Rgba(0),
+        let p = if enabled { self.press(id, hit.held) } else { 0.0 };
+        let fill = match bg {
+            Some(b) if p > 0.0 => b.mix(self.l.text, 0.12 * p),
+            Some(b) => b,
+            None if p > 0.0 => self.l.fill_pressed.alpha(p),
+            None => Rgba(0),
         };
         if fill.0 != 0 {
-            f.fill_circle(cx, cy, size * 0.5 - if hit.held { 1.0 } else { 0.0 }, fill);
+            let shrink = if self.still { 0.0 } else { (2.0 * p).round() * 0.5 };
+            f.fill_circle(cx, cy, size * 0.5 - shrink, fill);
         }
         f.icon(icon, cx, cy, size * 0.5, if enabled { c } else { self.l.faint });
         hit.pressed
@@ -427,9 +441,13 @@ impl Kit {
         let mut ry = y;
         for (i, r) in rows.iter().enumerate() {
             let h = Kit::row_height(r);
-            let hit = self.hit(f, &format!("{}#{}", id, i), x, ry, w, h);
-            if hit.held || r.selected {
-                let c = if hit.held { self.l.card_pressed } else { self.l.tonal };
+            let rid = format!("{}#{}", id, i);
+            let hit = self.hit(f, &rid, x, ry, w, h);
+            // the row lights while pressed and fades after the finger lifts
+            let p = self.press(&rid, hit.held);
+            if p > 0.0 || r.selected {
+                let base = if r.selected { self.l.tonal } else { self.l.card_pressed.alpha(0.0) };
+                let c = if p > 0.0 { base.mix(self.l.card_pressed, p) } else { base };
                 f.clipped(x, ry, w, h, |f| f.fill_rect(x, y, w, total, c, radius::LARGE));
             }
             if hit.pressed {

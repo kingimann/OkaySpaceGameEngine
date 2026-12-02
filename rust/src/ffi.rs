@@ -6,7 +6,7 @@
 use std::os::raw::{c_char, c_float, c_int, c_void};
 
 /// The header version these declarations match.
-pub const OKAY_CAPI_VERSION: c_int = 5;
+pub const OKAY_CAPI_VERSION: c_int = 6;
 
 pub const OKAY_OK: c_int = 0;
 pub const OKAY_ERR: c_int = 1;

@@ -33,7 +33,7 @@ enum {
 };
 
 /* The interface's version: bumped when a call changes. */
-#define OKAY_CAPI_VERSION 5
+#define OKAY_CAPI_VERSION 6
 int okay_capi_version(void);
 /* Why the last failing call failed ("" when nothing failed yet). Valid until the next call. */
 const char* okay_last_error(void);
@@ -127,7 +127,7 @@ int okay_view_camera(okay_engine* e, float out[6]);
 int okay_view_drop(okay_engine* e);
 int okay_view_save_png(okay_engine* e, const char* path, int width, int height);
 
-/* ---- 2D in the touch editor (engine/src/CApi/Editor2D.cpp) ------------------------------------------------------------
+/* ---- 2D in the touch editor (engine/src/CApi/Editor2D.cpp; since version 6) ------------------------------------------------------------
  * okay_view_render draws the tile maps (behind) and the sprites (back to front by sorting layer and order) with their
  * pictures: a sprite sheet's region, flips and the tint; "Pixel" sprites and tiles crisp (nearest), the rest smooth. In the
  * editor it also draws the snap grid (snap on, a 2D scene) and the selected tile map's cells. Every change below is one

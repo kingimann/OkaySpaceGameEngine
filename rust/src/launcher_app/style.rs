@@ -109,12 +109,26 @@ impl Look {
 
 // ---- motion ----------------------------------------------------------------------------------------------------------------
 
-/// How long things move (seconds).
+/// How things move, in one place (seconds unless said). Motions the app starts ease out (fast, then settling); anything a
+/// finger lets go of springs ([`super::motion::Spring`], critically damped: it never bounces back and forth); nothing moves at
+/// an even speed. With Reduce motion on (the person's appearance) slides become short fades and the rest happens at once.
 pub mod motion {
-    pub const PUSH: f64 = 0.30;
-    pub const TAB: f64 = 0.18;
-    pub const SHEET: f64 = 0.28;
+    /// A page pushed in from the right, or popped back out.
+    pub const PUSH: f64 = 0.32;
+    /// Another section: a quick fade, no slide.
+    pub const TAB: f64 = 0.15;
+    pub const SHEET: f64 = 0.30;
     pub const TOAST: f64 = 2.6;
+    /// What a slide becomes with Reduce motion on.
+    pub const FADE: f64 = 0.15;
+    /// How quick the springs are (per second): about 0.4 s to come to rest.
+    pub const SPRING: f32 = 22.0;
+    /// How far ahead a let-go drag is projected (seconds of its speed) to decide whether it finishes or springs back.
+    pub const PROJECT: f32 = 0.15;
+    /// How long a scroll to the top takes (a tab tapped again, the top of the screen tapped).
+    pub const TO_TOP: f64 = 0.35;
+    /// Content fading in over its placeholders when it arrives.
+    pub const ARRIVE: f64 = 0.22;
 }
 
 /// Fast at first, settling gently (cubic).

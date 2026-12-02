@@ -712,9 +712,9 @@ void selectFunction(Image& im, const Function& f, Target target) {
         int w = i < f.fpParamWidths.size() ? f.fpParamWidths[i] : 8;
         xmmMem(im, static_cast<int>(i), slotDisp(f.fpParams[i]), w, true);
     }
+    // the code, block by block; then the return sequence at "<function>_epilogue"
     selectBlocks(im, f, localOff, homes, [&](const Inst& in, int off) { emitMem(im, in, off); },
                  [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
-    im.labels[f.name + "_epilogue"] = im.bytes.size();
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], false);
     movReg(im, Rsp, Rbp);

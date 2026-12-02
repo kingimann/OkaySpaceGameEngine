@@ -95,7 +95,8 @@ inline bool isMemoryOp(Inst::Op op) {
 
 // The walk every target's instruction selection makes over a function's code: each block's label is set at its first
 // byte, then each instruction goes to `mem(in, localOffset)` if it is a memory instruction (a Local gets the next of
-// `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists.
+// `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists. Ends by
+// setting the label "<function>_epilogue" where the target then writes its return sequence.
 template <class Homes, class Mem, class Other>
 void selectBlocks(Image& im, const Function& f, const std::vector<int>& localOff, const Homes& homes, Mem mem, Other other) {
     std::size_t localIndex = 0;
@@ -113,6 +114,7 @@ void selectBlocks(Image& im, const Function& f, const std::vector<int>& localOff
             }
         }
     }
+    im.labels[f.name + "_epilogue"] = im.bytes.size();
 }
 
 // The module's globals after the code: the read-only ones, then the writable ones.

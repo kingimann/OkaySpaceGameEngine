@@ -563,9 +563,9 @@ void selectFunction(Image& im, const Function& f) {
         int w = i < f.fpParamWidths.size() ? f.fpParamWidths[i] : 8;
         storeFp(im, static_cast<int>(i), f.fpParams[i], w);
     }
+    // the code, block by block; then the return sequence at "<function>_epilogue"
     selectBlocks(im, f, localOff, homes, [&](const Inst& in, int off) { emitMemory(im, in, off); },
                  [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
-    im.labels[f.name + "_epilogue"] = im.bytes.size();
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         frameMem(im, false, kPhys[homes.saved[i]], saveDisp[i], 8);
     movSp(im, Sp, X29);

@@ -23,6 +23,9 @@ add_library(okay_c STATIC
     Account.cpp     # sign-in, profile, friends, invites, notifications and deleting the account (the account service's code)
     Social.cpp      # messages, forums, the game server list, reports and blocks (the launcher's social code)
     Cloud.cpp       # projects backed up to the account (ProjectSync) and games shared to test (TestSessions)
+    Profile.cpp     # your profile, profile colours, online status, public profiles, the showcase (okay::Friends, okay::Profiles)
+    Settings.cpp    # privacy, blocked people, password/email/username, Download my data, appearance, notification permission
+    Achievements.cpp   # your achievements on this device, points and level (okay::Achievements)
     # The editor's ImGui-free state and Automation commands, as the okay command line builds them for `okay mcp --headless`:
     ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp

@@ -16,13 +16,19 @@ mod cloud;
 mod engine;
 mod launcher;
 pub mod launcher_app;
+mod profile;
 mod social;
 mod ui;
 
-pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile};
+pub use account::{Account, Friend, HttpFn, HttpRequest, Invite, Notification, Profile, ProfileChanges};
 pub use cloud::{share_code_of, CloudProject, CloudState, CloudStatus, CloudUsage, Keep, SharedGame, SyncReport};
 pub use engine::{json_string, Answer, Engine};
 pub use launcher::{templates, Download, Game, Launcher, NewsCard, Project, Template, Version};
+pub use profile::{
+    achievements, appearance, design_names, engine_version, notification_permission, online_status_label, open_app_settings,
+    profile_colors, request_notification_permission, set_appearance, unlock_achievement, Activity, Appearance, Blocked, MyAchievements,
+    Permission, Person, Playtime, Privacy, Reach, UnlockedAchievement,
+};
 pub use social::{report_reasons, Chat, ChatMessage, ForumPost, ForumSection, ForumThread, GameServer, ReportKind};
 pub use ui::{write_app_icon_png, DesignColor, Frame, Gesture, Hit, Icon, InputKind, Rgba, TextBox, TouchPull, Ui};
 

@@ -1,0 +1,215 @@
+module fns
+import std.math
+import cfg
+
+// The std.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
+// by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
+// math_ref.cpp; 32 and up are the f32 versions of 0..31. Values travel as bits (an f32's in the low 32 bits).
+
+public u64 Run(i64 f, u64 a, u64 b) {
+    if (f >= 32) {
+        f32 x = math.FromBitsF32(a as u32)
+        f32 y = math.FromBitsF32(b as u32)
+        return math.BitsF32(Run32(f - 32, x, y)) as u64
+    }
+    return math.Bits(Run64(f, math.FromBits(a), math.FromBits(b)))
+}
+
+f64 Bool(bool v) {
+    if (v) {
+        return 1.0
+    }
+    return 0.0
+}
+
+f64 Run64(i64 f, f64 x, f64 y) {
+    switch (f) {
+    case 0: return math.Sqrt(x)
+    case 1: return math.Abs(x)
+    case 2: return math.Floor(x)
+    case 3: return math.Ceil(x)
+    case 4: return math.Trunc(x)
+    case 5: return math.Round(x)
+    case 6: return math.Sin(x)
+    case 7: return math.Cos(x)
+    case 8: return math.Tan(x)
+    case 9: return math.Asin(x)
+    case 10: return math.Acos(x)
+    case 11: return math.Atan(x)
+    case 12: return math.Exp(x)
+    case 13: return math.Exp2(x)
+    case 14: return math.Log(x)
+    case 15: return math.Log2(x)
+    case 16: return math.Log10(x)
+    case 17: return math.Min(x, y)
+    case 18: return math.Max(x, y)
+    case 19: return math.Fmod(x, y)
+    case 20: return math.Atan2(x, y)
+    case 21: return math.Pow(x, y)
+    case 22: return math.Hypot(x, y)
+    case 23: return math.CopySign(x, y)
+    case 24: return math.Clamp(x, -math.Abs(y), math.Abs(y))
+    case 25: return Bool(math.IsNan(x))
+    case 26: return Bool(math.IsInf(x))
+    case 27: return Bool(math.IsFinite(x))
+    }
+    return 0.0
+}
+
+f32 Run32(i64 f, f32 x, f32 y) {
+    switch (f) {
+    case 0: return math.Sqrt(x)
+    case 1: return math.AbsF32(x)
+    case 2: return math.Floor(x)
+    case 3: return math.CeilF32(x)
+    case 4: return math.TruncF32(x)
+    case 5: return math.RoundF32(x)
+    case 6: return math.SinF32(x)
+    case 7: return math.CosF32(x)
+    case 8: return math.TanF32(x)
+    case 9: return math.AsinF32(x)
+    case 10: return math.AcosF32(x)
+    case 11: return math.AtanF32(x)
+    case 12: return math.ExpF32(x)
+    case 13: return math.Exp2F32(x)
+    case 14: return math.LogF32(x)
+    case 15: return math.Log2F32(x)
+    case 16: return math.Log10F32(x)
+    case 17: return math.MinF32(x, y)
+    case 18: return math.MaxF32(x, y)
+    case 19: return math.FmodF32(x, y)
+    case 20: return math.Atan2F32(x, y)
+    case 21: return math.PowF32(x, y)
+    case 22: return math.HypotF32(x, y)
+    case 23: return math.CopySignF32(x, y)
+    case 24: return math.ClampF32(x, -math.AbsF32(y), math.AbsF32(y))
+    case 25: return Bool(math.IsNanF32(x)) as f32
+    case 26: return Bool(math.IsInfF32(x)) as f32
+    case 27: return Bool(math.IsFiniteF32(x)) as f32
+    }
+    return 0.0
+}
+
+public bool TwoArgs(i64 f) {
+    i64 g = f % 32
+    return g >= 17 && g <= 24
+}
+
+// ---- inputs
+u64 state = 0
+
+// xorshift64* (Vigna): the state's shifts, then a multiplication that wraps.
+public u64 Next() {
+    if (state == 0) {
+        state = math.WrappingMul(cfg.SEED as u64, 2654435761) | 1
+    }
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    return math.WrappingMul(state, 2685821657736338717)
+}
+
+// in [0, 1)
+public f64 Unit() { return ((Next() >> 11) as i64 as f64) * 1.1102230246251565e-16 }
+
+public f64 Uniform(f64 lo, f64 hi) { return lo + (hi - lo) * Unit() }
+
+f64[40] EDGES = [
+    0.0, -0.0, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, -3.0, 5e-324, -5e-324,
+    2.2250738585072014e-308, -2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308,
+    1.5707963267948966, 3.141592653589793, -3.141592653589793, 1e300, -1e300, 1e-300, 0.9999999999999999,
+    1.0000000000000002, 709.782712893384, -745.1332191019412, 1024.0, -1075.0, 2.5, -2.5, 0.49999999999999994,
+    4503599627370497.0, 1e16, 88.72283935546875, -103.97208404541016, 3.4028234663852886e38, 1.401298464324817e-45
+]
+
+public i64 EdgeCount() { return 40 }
+
+// The i-th input value of the run (as an f64; the f32 runs round it). The first inputs are the edge values (each
+// pair of them for two arguments); then a mix: random bits, uniform in [LO, HI], log-uniform magnitudes 2^EMIN ..
+// 2^EMAX with either sign, and a function's hard places.
+public u64 Input(i64 f, i64 i, i64 slot) {
+    bool single = f >= 32
+    i64 g = f % 32
+    i64 n = 40
+    if (TwoArgs(f)) {
+        if (i < n * n) {
+            i64 k = i / n
+            if (slot == 1) {
+                k = i % n
+            }
+            return Pack(EDGES[k], single)
+        }
+    } else if (i < n) {
+        return Pack(EDGES[i], single)
+    }
+    u64 c = Next() % 10
+    if (c < 3) {
+        if (single) {
+            return Next() >> 32
+        }
+        return Next()
+    }
+    if (c < 6) {
+        return Pack(Uniform(cfg.LO, cfg.HI), single)
+    }
+    if (c < 9) {
+        f64 e = Trunc(Uniform(cfg.EMIN as f64, (cfg.EMAX + 1) as f64))
+        f64 v = (1.0 + Unit()) * math.Exp2(e)
+        if ((Next() & 1) == 1) {
+            v = -v
+        }
+        return Pack(v, single)
+    }
+    return Pack(Hard(g, slot), single)
+}
+
+f64 Trunc(f64 x) { return math.Trunc(x) }
+
+// Places where a function is hard to get right.
+f64 Hard(i64 g, i64 slot) {
+    u64 r = Next()
+    f64 k = ((r >> 40) as i64) as f64  // up to 2^24
+    i64 nudge = ((r & 15) as i64) - 8
+    if (g >= 6 && g <= 8) {  // near multiples of pi/2
+        f64 x = k * 1.5707963267948966
+        return math.FromBits(((math.Bits(x) as i64) + nudge) as u64)
+    }
+    if (g >= 14 && g <= 16) {  // near 1
+        return 1.0 + Uniform(-1.0, 1.0) * math.Exp2(-Trunc(Uniform(1.0, 50.0)))
+    }
+    if (g == 12) {
+        return Uniform(-745.2, -708.0)  // the subnormal results
+    }
+    if (g == 21) {  // pow: x near 1 with large y, and integers
+        if (slot == 0) {
+            if ((r & 1) == 1) {
+                return 1.0 + Uniform(-1.0, 1.0) * math.Exp2(-Trunc(Uniform(10.0, 50.0)))
+            }
+            return -Trunc(Uniform(1.0, 20.0))
+        }
+        if ((r & 2) == 2) {
+            return Trunc(Uniform(-60.0, 60.0))
+        }
+        return Uniform(-1.0e6, 1.0e6)
+    }
+    if (g == 19) {  // fmod: large quotients
+        if (slot == 0) {
+            return Uniform(-1.0, 1.0) * math.Exp2(Trunc(Uniform(0.0, 1000.0)))
+        }
+        return Uniform(-1.0, 1.0) * math.Exp2(Trunc(Uniform(-100.0, 10.0)))
+    }
+    if (g == 9 || g == 10) {  // near +-1
+        return 1.0 - math.Exp2(-Trunc(Uniform(1.0, 52.0))) * Unit()
+    }
+    return Uniform(cfg.LO, cfg.HI)
+}
+
+u64 Pack(f64 v, bool single) {
+    if (single) {
+        return math.BitsF32(v as f32) as u64
+    }
+    return math.Bits(v)
+}
+
+public u64 Bits64(f64 v) { return math.Bits(v) }
+public u64 Bits32(f64 v) { return math.BitsF32(v as f32) as u64 }

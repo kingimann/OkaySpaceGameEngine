@@ -4,7 +4,8 @@
 # Outside CMake, CI and releases, like OkayCodegen and okay-cc (CLAUDE.md rule 24a; design note 6.6).
 #   okayscript/native/build.sh           build build/okayscript (VM runner + `build`/`check`/`run`) and the test tools
 #                                        (check_exe, check_dwarf, check_pe, arm64_run)
-#   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one)
+#   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one), the
+#                                        C interop test and the short std.math comparison (tests/math/run_math.sh)
 #                                        and tests/run_interop.sh (C interop, linux-x64 only)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 # The `okayscript` built here is the same VM command-line runner (okayscript/cli/main.cpp, compiled unchanged with its
@@ -96,5 +97,16 @@ if [[ "${1:-}" == "--test" ]]; then
       "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
   done
   bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
+  # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
+  for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
+    count=20000
+    [[ "$t" == linux-arm64 ]] && count=5000
+    if ! out="$(OKAYSCRIPT="$HERE/$B/okayscript" NATIVE_BUILD="$HERE/$B" \
+                bash tests/math/run_math.sh --target "$t" --count "$count" 2>&1)"; then
+      status=1
+    fi
+    echo "$out" | grep -E '^(PASS|FAIL)|ulps|mismatch'
+  done
   exit "$status"
 fi

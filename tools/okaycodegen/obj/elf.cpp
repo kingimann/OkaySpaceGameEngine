@@ -374,8 +374,8 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 std::uint64_t executablePayloadAddress() { return kBase + kLoadOff; }
 
 std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
-                                              const std::vector<ElfExtraSection>& extras) {
-    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff);
+                                              const std::vector<ElfExtraSection>& extras, Arch arch) {
+    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, arch);
     if (extras.empty()) return o;
     StrTab names;
     std::vector<std::uint32_t> nameAt;

@@ -38,6 +38,10 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error) {
 }
 
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
+    return elfExecutable(m, error, ExecutableOptions());
+}
+
+std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {
     Image im;
     if (!selectAll(im, m, error)) return {};
     if (!im.labels.count("main")) {
@@ -67,12 +71,22 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
     movReg(im, X0, X19);
     movz(im, X8, 93);
     svc(im, 0);
-    layoutData(im, m);
+    std::size_t codeEnd = im.bytes.size();
+    // The trace table (obj/image.hpp) now that every address in the code is known; the data follows the code.
+    Module data = withTraceTable(im, m, entry, codeEnd);
+    layoutData(im, data);
     if (im.bad || !resolveAll(im)) {
         error = im.why;
         return {};
     }
-    return writeElfExecutable(im.bytes, entry, Arch::Arm64);
+    std::vector<ElfExtraSection> extras;
+    if (options.debugLine && !im.lines.empty()) {
+        ElfExtraSection s;
+        s.name = ".debug_line";
+        s.bytes = writeDebugLine(im.lines, m.files, codeEnd, executablePayloadAddress());
+        extras.push_back(std::move(s));
+    }
+    return writeElfExecutable(im.bytes, entry, extras, Arch::Arm64);
 }
 
 }  // namespace arm64

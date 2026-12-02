@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ir/ir.hpp"
+#include "obj/elf.hpp"
 
 #include <string>
 #include <vector>
@@ -19,6 +20,10 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error);
 // exits with main's result (exit, system call 93). Empty with the reason in `error` (no main, a
 // name not defined, an instruction with no AArch64 form).
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error);
+
+// The same, with what obj/elf.hpp's ExecutableOptions adds: the trace table global filled in (the frame record at x29
+// is { caller's x29, return address }, the same chain a panic walks on x86-64) and, with debugLine, DWARF .debug_line.
+std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options);
 
 }  // namespace arm64
 }  // namespace okaycodegen

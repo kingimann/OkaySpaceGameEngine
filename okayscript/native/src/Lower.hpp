@@ -32,6 +32,8 @@ struct LowerOptions {
     // (`okayscript build --release`): they wrap, as two's complement does. Bounds, division by zero, the most
     // negative value divided by -1 and shifts past the width are checked in both.
     bool overflowChecks = true;
+    // The machine the program is for (Target.hpp): it decides what a system call of std.arch.linux_x64 becomes.
+    Target target = Target::LinuxX64;
 };
 
 okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options);

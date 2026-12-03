@@ -1,0 +1,1 @@
+bad/class_shareable_weak_plain.okay:6:16: error OS2097: a field of the shareable class Holder must be safe to use from several threads at once, and Plain is not: Plain is a class whose reference count is not atomic: write `shareable class Plain` to use its objects from several threads

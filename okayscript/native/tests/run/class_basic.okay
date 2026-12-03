@@ -1,0 +1,63 @@
+module class_basic
+import std.mem
+
+// Classes (design note 38): an object on the heap with a reference count. Copying a reference adds one, a reference
+// that ends takes one, and at zero Cleanup runs and the block is freed. Fields and methods work as for structs.
+class Counter {
+    i64 id
+    i64 hits = 10
+
+    void Init(ref this, i64 i) {
+        id = i
+    }
+    void Hit(ref this) {
+        hits += 1
+    }
+    i64 Hits() {
+        return hits
+    }
+    void Cleanup(ref this) {
+        print(id * 100 + hits)
+    }
+}
+
+void HitTwice(Counter c) {
+    c.Hit()
+    c.Hit()
+}
+
+Counter Pick(Counter a, Counter b, bool first) {
+    if (first) {
+        return a
+    }
+    return b
+}
+
+void Run() {
+    Counter a = Counter(1)
+    Counter b = a          // the same object: two references
+    b.Hit()
+    print(a.Hits())        // 11
+    HitTwice(a)            // the object is shared: the change shows through a
+    print(b.Hits())        // 13
+    print(a == b)          // true: the same object
+    {
+        Counter c = Counter(2)
+        print(c.Hits())    // 10
+    }                      // c ends: Cleanup prints 210
+    Counter d = Counter(3)
+    d = Counter(4)         // the old object ends: 310
+    Counter e = Pick(a, d, false)
+    print(e == d)          // true
+    print(e != a)          // true
+    a = d                  // object 1 still has b
+    print(b.Hits())        // 13
+    b = d                  // object 1 ends: 113
+    print(mem.LiveObjects())  // 1: object 4 (d, e, a and b)
+}                          // object 4 ends: 410
+
+void main() {
+    Run()
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

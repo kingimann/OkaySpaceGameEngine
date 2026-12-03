@@ -1,0 +1,129 @@
+module scene_bench
+import std.math
+
+// Comparative test (section 22, design note 38): the same work as scene_bench.cpp (std::shared_ptr and std::weak_ptr,
+// or an intrusive count with -DOKAY_INTRUSIVE), same checksums. A scene graph of 100,000 class objects: children are
+// strong references, the parent a weak one, and a list of weak references reaches every node. It is walked, half the
+// nodes are moved to new parents (never under themselves), walked again, 10,000 subtrees are dropped, and what is
+// left is counted and walked.
+
+class Node {
+    i64 value
+    weak Node parent
+    List<Node> children
+    void Init(ref this, i64 v) {
+        value = v
+    }
+}
+
+struct Ref {
+    weak Node to
+}
+
+u64 Step(u64 x) {
+    return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
+}
+
+i64 Walk(Node n, i64 depth) {
+    i64 s = n.value * depth
+    for (u64 i = 0; i < n.children.Length(); i++) {
+        s += Walk(n.children.Get(i), depth + 1)
+    }
+    return s
+}
+
+// Is `a` above `b` (or b itself)? Walks up b's parents.
+bool Above(Node a, Node b) {
+    Node? at = Optional<Node>.Has(b)
+    while (true) {
+        match (at) {
+            Has(x) => {
+                if (x == a) {
+                    return true
+                }
+                at = x.parent
+            }
+            None => return false
+        }
+    }
+    return false
+}
+
+void Detach(Node n) {
+    match (n.parent) {
+        Has(p) => {
+            for (u64 i = 0; i < p.children.Length(); i++) {
+                if (p.children.Get(i) == n) {
+                    Node gone = p.children.RemoveAt(i)
+                    gone.parent = Optional<Node>.None
+                    return
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+void main() {
+    u64 n = 100000
+    u64 seed = 7
+    Node root = Node(0)
+    List<Ref> all = List<Ref>()
+    all.Push(Ref { to = root })
+    for (u64 i = 1; i < n; i++) {
+        seed = Step(seed)
+        Node? p = all.Get((seed >> 33) % i).to
+        match (p) {
+            Has(parent) => {
+                Node c = Node(i as i64)
+                c.parent = parent
+                parent.children.Push(c)
+                all.Push(Ref { to = c })
+            }
+            None => {}
+        }
+    }
+    print(Walk(root, 1))
+    i64 moved = 0
+    for (u64 k = 0; k < n / 2; k++) {
+        seed = Step(seed)
+        u64 ai = 1 + (seed >> 33) % (n - 1)
+        seed = Step(seed)
+        u64 bi = (seed >> 33) % n
+        match (all.Get(ai).to) {
+            Has(a) => {
+                match (all.Get(bi).to) {
+                    Has(b) => {
+                        if (!Above(a, b)) {
+                            Detach(a)
+                            a.parent = b
+                            b.children.Push(a)
+                            moved += 1
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    print(moved)
+    print(Walk(root, 1))
+    for (u64 k = 0; k < n / 10; k++) {
+        seed = Step(seed)
+        u64 di = 1 + (seed >> 33) % (n - 1)
+        match (all.Get(di).to) {
+            Has(d) => Detach(d)
+            None => {}
+        }
+    }
+    i64 alive = 0
+    for (u64 i = 0; i < n; i++) {
+        match (all.Get(i).to) {
+            Has(x) => alive += 1
+            None => {}
+        }
+    }
+    print(alive)
+    print(Walk(root, 1))
+}

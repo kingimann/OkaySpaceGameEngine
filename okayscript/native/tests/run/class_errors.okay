@@ -1,0 +1,92 @@
+module class_errors
+import std.mem
+
+// Typed errors (design note 35) with classes (design note 38): every reference made before the error is let go on
+// the error path, objects that were half made are cleaned up, and `catch` gives a fresh object when the call fails.
+enum Oops {
+    Bad,
+    Worse(i32 code),
+}
+
+class Res {
+    i64 id
+    void Init(ref this, i64 i) {
+        id = i
+    }
+    void Cleanup(ref this) {
+        print(id)
+    }
+}
+
+class Holder {
+    Res first
+    Res second
+    void Init(ref this, Res a, Res b) {
+        first = a
+        second = b
+    }
+}
+
+Holder MakeHolder(i64 k) throws Oops {
+    Res a = Res(k)
+    if (k > 50) {
+        throw Oops.Worse(k as i32)  // a is let go
+    }
+    return Holder(a, Res(k + 1))
+}
+
+Res Make(i64 k) throws Oops {
+    Res r = Res(k)
+    Res copy = r
+    if (k > 2) {
+        throw Oops.Bad       // r and copy are let go: Cleanup prints k
+    }
+    return r
+}
+
+Res Twice(i64 k) throws Oops {
+    Res a = try Make(k)
+    Res b = try Make(k + 1)  // fails for k = 2: a is let go
+    print(b.id)
+    return a
+}
+
+void Run() {
+    for (i64 k = 1; k < 4; k++) {
+        Res m = Make(k) catch Res(90 + k)
+        print(m.id * 10)
+    }
+    try {
+        Res t = try Twice(1)
+        print(t.id)
+    } catch (Oops e) {
+        print("unexpected")
+    }
+    try {
+        Res t = try Twice(2)
+        print(t.id)
+    } catch (Oops e) {
+        print("failed")
+    }
+    try {
+        Holder h = try MakeHolder(7)
+        print(h.second.id)
+    } catch (Oops e) {
+        print("unexpected")
+    }
+    try {
+        Holder h = try MakeHolder(60)
+        print(h.first.id)
+    } catch (Oops e) {
+        match (e) {
+            Worse(c) => print(c)
+            Bad => print("bad")
+        }
+    }
+}
+
+void main() {
+    Run()
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

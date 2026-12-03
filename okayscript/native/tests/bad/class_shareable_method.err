@@ -1,0 +1,1 @@
+bad/class_shareable_method.okay:8:9: error OS2098: `lines` is a field of the shareable class Log: it is set by Init and then only read, as several threads may read it at once (keep what changes in an Atomic or a Mutex field)

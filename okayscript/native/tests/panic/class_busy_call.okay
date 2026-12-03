@@ -1,0 +1,21 @@
+module class_busy_call
+
+// A list inside an object is lent to a call (design note 38); the call reaches the same object another way and
+// replaces the list while it is lent: the program stops instead of using freed memory.
+class Bag {
+    List<i64> items
+}
+
+void Fill(ref List<i64> l, Bag b) {
+    b.items = List<i64>()
+    l.Push(1)
+}
+
+void main() {
+    Bag b = Bag()
+    b.items.Push(5)
+    print(b.items.Length())
+    Bag same = b
+    Fill(ref b.items, same)
+    print("not reached")
+}

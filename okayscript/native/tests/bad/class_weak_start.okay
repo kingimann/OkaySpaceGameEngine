@@ -1,0 +1,7 @@
+module class_weak_start
+class Node {
+    i64 v
+    weak Node parent = Node()
+}
+void main() {
+}

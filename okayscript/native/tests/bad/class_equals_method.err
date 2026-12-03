@@ -1,0 +1,1 @@
+bad/class_equals_method.okay:37:13: error OS2065: `==` on the class Name is not an operator call: call Name.Equals by name (`==` compares which object only for a class without Equals)

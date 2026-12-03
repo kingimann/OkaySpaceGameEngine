@@ -284,7 +284,15 @@ struct Owned {
     Operand addr;
     const Type* type = nullptr;
     int flag = -1;
+    // Classes (design note 38): 0 a value to clean up; kBusyRead / kBusyWrite the end of a lend of a place inside the
+    // object at `addr` (a register holding its address); kDone an entry already ended.
+    int kind = 0;
 };
+const int kBusyRead = 1, kBusyWrite = 2, kDone = 3;
+// A class object (design note 38): [0] the strong count (8 bytes), [8] the weak count (4: the weak references, plus one
+// while the strong count is not zero), [12] the busy word (4: how many calls read a place inside it that owns heap
+// memory, or -1 while one changes such a place), then the fields at the offsets the checker gave them.
+const int kStrongAt = 0, kWeakAt = 8, kBusyAt = 12;
 
 // Where main keeps argc and argv for ProcessArgs (design note 27).
 const char* const kArgsGlobal = "__okay_args";
@@ -344,6 +352,7 @@ public:
         }
         if (F.closureOf >= 0) return ClosureCleanup();
         if (F.boxDropOf >= 0) return BoxCleanup();
+        if (F.classDropOf >= 0) return ClassDrop();
         // a `ref` result is an address, in rax; a float result of a function that throws comes back through memory too
         // (design note 35: the error is in the second integer register, which a float result in xmm0 / d0 has no pair for)
         bool hidden = (F.result->IsAggregate() || HiddenFloat(F.result, F.error)) && !F.refResult;
@@ -385,10 +394,17 @@ public:
         if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
+        byValReg_.assign(F.vars.size(), -1);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             int r = preg[i];
             const Type* t = F.params[i];
-            if (t->IsAggregate() || F.modes[i] == ParamMode::Ref) {
+            if (ByValue(t, F.modes[i]) && !F.cAbi) {
+                // a class reference lent to read (and a class method's `this`): the reference itself, in a register
+                // (design note 38); what needs it in memory gets a word of the frame where it is used (ParamWord), so
+                // a function that only reads fields through it has no frame store and stays small enough to inline
+                byValReg_[i] = r;
+                varMem_[i] = 1;
+            } else if (t->IsAggregate() || F.modes[i] == ParamMode::Ref) {
                 // the address of the value (a `ref` parameter of any type: the caller's storage)
                 varReg_[i] = r;
                 varMem_[i] = 1;
@@ -416,6 +432,7 @@ public:
         }
         Stmts(*F.decl->body);
         if (!Terminated()) CleanTo(0, false);
+        if (!Terminated()) LeakCheck();
         if (!Terminated()) {
             if (F.symbol == "main" && F.result->kind == Type::Kind::Void) Ret(I(0), 8, false);
             else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void || HiddenFloat(F.result, F.error))
@@ -428,6 +445,24 @@ public:
 
 private:
     int envReg = -1;  // a lambda: the vreg of its env
+    // Classes (design note 38): per variable, the register holding a class reference passed by value (-1 for none);
+    // the address of the object each Field through a class reference found (for the busy word); the busy entries of
+    // `owned_` that each call with a `ref` result started (ended early when the result is only read as a reference).
+    std::vector<int> byValReg_;
+    // A by-value class parameter in memory (a read parameter cannot be set, so a new word per use holds the same value).
+    Operand ParamWord(std::size_t v) {
+        int m = Local(8);
+        Store(R(m), R(byValReg_[v]), 8);
+        return R(m);
+    }
+    struct Lend {
+        Operand obj;
+        bool write;
+    };
+    std::vector<Lend> preLends_;
+    std::map<const Expr*, Operand> objOf_;
+    std::map<const Expr*, std::vector<std::size_t>> refLends_;
+    static bool ByValue(const Type* t, ParamMode m) { return t->isClass && m == ParamMode::Read; }
     // ---- function values and closures (section 29)
     // The cleanup of an owning closure's env (its one argument): the captures that need it, then the block itself.
     Function ClosureCleanup() {
@@ -454,6 +489,11 @@ private:
         next_ = 1;
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl ? F.decl->line : 1, F.decl ? F.decl->col : 1};
+        if (t->isClass) {  // an interface value that holds a class reference: the object itself, counted (design note 38)
+            Release(R(0), t);
+            Ret(Operand::none(), 8, false);
+            return std::move(f_);
+        }
         DropAt(R(0), t);
         Inst in;
         in.op = Op::Call;
@@ -477,7 +517,9 @@ private:
     Operand ToIface(const Expr& e, Operand v) {
         const Type* st = e.ty;
         int box = Local(16);
-        if (e.boxOwn) {
+        if (st->isClass) {  // the data word is the object; an owned one keeps the count the value brought
+            Store(R(box), R(Load(v, 8, true)), 8);
+        } else if (e.boxOwn) {
             Inst in;
             in.op = Op::Call;
             in.func = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
@@ -1355,6 +1397,321 @@ private:
         PanicIf(R(bad), 1 | (Unsigned(indexType) ? 16 : 0), "index out of bounds", index, length);
     }
 
+    // ---- classes (design note 38)
+    // At the end of main in a debug build of a program that makes objects: std.core reports the objects still alive
+    // (each one an unbroken cycle of strong references, or kept by unsafe code), on standard error.
+    void LeakCheck() {
+        if (F.symbol != "main" || !P.usesClasses || !CountObjects()) return;
+        CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("ClassLeakCheck"))].symbol, {}, false);
+    }
+    const StructInfo& ClassOf(const Type* t) const { return P.structs[static_cast<std::size_t>(t->structId)]; }
+    // Add one to the strong count of the object at p (0: nothing). A shareable class counts with an atomic add (the
+    // design asks only for a relaxed one; OkayCodegen's add is a full barrier, which is allowed).
+    void Retain(Operand p, const Type* cls) {
+        std::string has = NewLabel(), done = NewLabel();
+        Branch(p, has, done);
+        StartBlock(has);
+        if (cls->shareable) CallNamed("__okay_atomic_xadd8", {p, I(1)}, false);
+        else Store(p, R(Bin(Op::Add, R(Load(p, 8, true)), I(1))), 8);
+        Jump(done);
+        StartBlock(done);
+    }
+    // Take one from the strong count of the object at p (0: nothing); at zero, its cleanup function runs. Shareable:
+    // an atomic add of -1 (release order at least; the full barrier also gives the acquire the cleanup needs).
+    void Release(Operand p, const Type* cls) {
+        std::string has = NewLabel(), drop = NewLabel(), done = NewLabel();
+        Branch(p, has, done);
+        StartBlock(has);
+        if (cls->shareable) {
+            Operand old = CallNamed("__okay_atomic_xadd8", {p, I(-1)});
+            Branch(R(Bin(Op::Ceq, old, I(1))), drop, done);
+        } else {
+            int c = Bin(Op::Sub, R(Load(p, 8, true)), I(1));
+            Store(p, R(c), 8);
+            Branch(R(Bin(Op::Ceq, R(c), I(0))), drop, done);
+        }
+        StartBlock(drop);
+        CallNamed(P.funcs[static_cast<std::size_t>(P.classDrop.at(cls->structId))].symbol, {p}, false);
+        Jump(done);
+        StartBlock(done);
+    }
+    // Take one from the weak count of the object at p (0: nothing); at zero its memory goes back to the heap.
+    void WeakRelease(Operand p, const Type* cls) {
+        std::string has = NewLabel(), done = NewLabel();
+        Branch(p, has, done);
+        StartBlock(has);
+        Operand left;
+        if (cls->shareable) left = R(Bin(Op::Sub, CallNamed("__okay_atomic_xadd4", {Plus(p, kWeakAt), I(-1)}), I(1)));
+        else {
+            left = R(Bin(Op::Sub, R(Load(Plus(p, kWeakAt), 4, true)), I(1)));
+            Store(Plus(p, kWeakAt), left, 4);
+        }
+        std::string fr = NewLabel();
+        Branch(R(Bin(Op::Ceq, R(Mov(left, 4, true)), I(0))), fr, done);
+        StartBlock(fr);
+        FreeObject(p, cls);
+        Jump(done);
+        StartBlock(done);
+    }
+    void WeakRetain(Operand p, const Type* cls) {
+        std::string has = NewLabel(), done = NewLabel();
+        Branch(p, has, done);
+        StartBlock(has);
+        if (cls->shareable) CallNamed("__okay_atomic_xadd4", {Plus(p, kWeakAt), I(1)}, false);
+        else Store(Plus(p, kWeakAt), R(Bin(Op::Add, R(Load(Plus(p, kWeakAt), 4, true)), I(1))), 4);
+        Jump(done);
+        StartBlock(done);
+    }
+    void FreeObject(Operand p, const Type* cls) {
+        CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ClassOf(cls).objSize)}, false);
+    }
+    // Debug builds count the objects alive (std.mem's liveObjects), for the leak check at the end of main.
+    bool CountObjects() const { return opt_.overflowChecks && !opt_.objectFile && P.preludeFn.count("ClassLeakCheck"); }
+    void CountObject(const Type* cls, int by) {
+        if (!CountObjects()) return;
+        int g = SymAddr("std.mem.liveObjects");
+        if (cls->shareable) CallNamed("__okay_atomic_xadd8", {R(g), I(by)}, false);
+        else Store(R(g), R(Bin(Op::Add, R(Load(R(g), 8, true)), I(by))), 8);
+    }
+    // The cleanup function of a class's objects (its one argument, an object whose strong count reached zero): its
+    // Cleanup method, its fields, then its memory (now, or when the last weak reference ends).
+    Function ClassDrop() {
+        const Type* cls = P.structs[static_cast<std::size_t>(F.classDropOf)].type;
+        const StructInfo& si = ClassOf(cls);
+        f_.params = 1;
+        next_ = 1;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, si.decl->line, si.decl->col};
+        CountObject(cls, -1);
+        auto m = si.methods.find("Cleanup");
+        if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {R(0)}, false);
+        for (const FieldInfo& f : si.fields) DropAt(Plus(R(0), f.offset), f.type);
+        if (si.weakUsed) WeakRelease(R(0), cls);
+        else FreeObject(R(0), cls);
+        Ret(Operand::none(), 8, false);
+        return std::move(f_);
+    }
+    // `T?` (std.core's Optional<T>): its None and Has cases.
+    struct OptLayout {
+        const EnumInfo* en;
+        const VariantInfo* none;
+        const VariantInfo* has;
+    };
+    OptLayout OptionalLayout(const Type* opt) const {
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(opt->enumId)];
+        OptLayout l{&en, nullptr, nullptr};
+        for (const VariantInfo& v : en.variants) (v.fields.empty() ? l.none : l.has) = &v;
+        return l;
+    }
+    // Make the `T?` at tmp: Has(p) when p is not 0, else None (p already counted).
+    void StoreOptional(Operand tmp, Operand p, const Type* opt) {
+        OptLayout l = OptionalLayout(opt);
+        std::string has = NewLabel(), none = NewLabel(), done = NewLabel();
+        Branch(p, has, none);
+        StartBlock(has);
+        Store(tmp, I(Norm(l.has->value, l.en->tagType)), l.en->tagType->size);
+        Store(Plus(tmp, l.has->fields[0].offset), p, 8);
+        Jump(done);
+        StartBlock(none);
+        Store(tmp, I(Norm(l.none->value, l.en->tagType)), l.en->tagType->size);
+        Jump(done);
+        StartBlock(done);
+    }
+    // The object a `T?` or `T` value refers to (0 for None), not counted.
+    Operand ObjectOfValue(Operand v, const Type* t) {
+        if (t->isClass) return R(Load(v, 8, true));
+        OptLayout l = OptionalLayout(t);
+        int r = NewReg();
+        MovTo(r, I(0));
+        std::string has = NewLabel(), done = NewLabel();
+        Branch(R(Bin(Op::Ceq, R(Load(v, l.en->tagType->size, Unsigned(l.en->tagType))), I(Norm(l.has->value, l.en->tagType)))),
+               has, done);
+        StartBlock(has);
+        MovTo(r, R(Load(Plus(v, l.has->fields[0].offset), 8, true)));
+        Jump(done);
+        StartBlock(done);
+        return R(r);
+    }
+    // Reading a `weak` field (design note 38): Has(the object, counted once more) while its strong count is not zero,
+    // else None. Shareable: the count goes up only from a number that is not zero, with a compare-exchange loop.
+    Operand WeakRead(const Expr& e) {
+        const Type* cls = P.enums[static_cast<std::size_t>(e.ty->enumId)].targs[0];
+        Operand slot = Address(e);
+        int w = Load(slot, 8, true);
+        int got = NewReg();
+        MovTo(got, I(0));
+        std::string has = NewLabel(), done = NewLabel();
+        Branch(R(w), has, done);
+        StartBlock(has);
+        if (cls->shareable) {
+            std::string loop = NewLabel(), tryUp = NewLabel();
+            Jump(loop);
+            StartBlock(loop);
+            Operand n = CallNamed("__okay_atomic_load8", {R(w)});
+            int seen = Mov(n, 8, true);
+            Branch(R(seen), tryUp, done);
+            StartBlock(tryUp);
+            Operand old = CallNamed("__okay_atomic_cas8", {R(w), R(seen), R(Bin(Op::Add, R(seen), I(1)))});
+            std::string won = NewLabel();
+            Branch(R(Bin(Op::Ceq, old, R(seen))), won, loop);
+            StartBlock(won);
+            MovTo(got, R(w));
+            Jump(done);
+        } else {
+            int n = Load(R(w), 8, true);
+            std::string alive = NewLabel();
+            Branch(R(n), alive, done);
+            StartBlock(alive);
+            Store(R(w), R(Bin(Op::Add, R(n), I(1))), 8);
+            MovTo(got, R(w));
+            Jump(done);
+        }
+        StartBlock(done);
+        int tmp = Local(e.ty->size);
+        ZeroFill(R(tmp), e.ty->size);
+        StoreOptional(R(tmp), R(got), e.ty);
+        return R(tmp);
+    }
+    // Set the weak reference at slot to the object of v (a T, or a T?); the old one is let go.
+    void WeakStore(Operand slot, Operand v, const Type* vt, const Type* cls) {
+        Operand np = ObjectOfValue(v, vt);
+        WeakRetain(np, cls);
+        int old = Load(slot, 8, true);
+        Store(slot, np, 8);
+        WeakRelease(R(old), cls);
+    }
+    // A new object of class t: zeros, the counts at one, the field starting values. Its address.
+    Operand MakeObject(const Type* t) {
+        const StructInfo& si = ClassOf(t);
+        Operand p = CallNamed(P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol, {I(si.objSize)});
+        ZeroFill(p, si.objSize);
+        Store(p, I(1), 8);
+        Store(Plus(p, kWeakAt), I(1), 4);
+        CountObject(t, 1);
+        auto m = si.methods.find("$init");
+        if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {p}, false);
+        for (std::size_t k = 0; k < si.fields.size(); ++k)
+            if (!si.decl->fields[k].init) InitDefaults(Plus(p, si.fields[k].offset), si.fields[k].type);
+        return p;
+    }
+    // After an Init: every class reference field it had to set (no starting value) holds an object, else a panic (a
+    // reference is never empty; design note 38). `base` is the object (a class) or the struct's address.
+    void CheckFieldsSet(Operand base, const StructInfo& si) {
+        for (std::size_t k = 0; k < si.fields.size(); ++k) {
+            const FieldInfo& f = si.fields[k];
+            if (!f.type->isClass || si.decl->fields[k].init) continue;
+            PanicIf(R(Bin(Op::Ceq, R(Load(Plus(base, f.offset), 8, true)), I(0))), 0,
+                    si.name + ".Init did not set `" + f.name + "` (a reference to a class object is never empty)");
+        }
+    }
+    // The class reference `b` names a variable that keeps its object alive while the statement runs: a local, an
+    // `own` parameter or a parameter that was given the reference itself (its caller keeps the object). Not a `ref`
+    // parameter, a `match` or `is` name (they point at a place that may change), a `foreach` item, or a name a lambda
+    // borrows.
+    bool SafeRoot(const Expr& b) const {
+        if (b.kind != ExprKind::Name || b.var < 0 || b.global >= 0 || b.builtin == kFuncName) return false;
+        const VarInfo& vi = F.vars[static_cast<std::size_t>(b.var)];
+        if (vi.isRef || (vi.readOnly && !vi.isParam && !vi.ownCopy)) return false;
+        if (F.isLambda && F.envKind == 1)
+            for (int c : F.capVars)
+                if (c == b.var) return false;
+        return true;
+    }
+    static bool Fresh(const Expr& b) {
+        return (b.kind == ExprKind::Call && !b.refPlace) || b.weakField || b.retain;
+    }
+    // The address of the object the class reference `b` refers to. Unless b is a safe variable or a new value (which
+    // the statement keeps), the object gets one more count until the statement ends (`pin`), so code the statement
+    // runs cannot end it while it is used.
+    Operand ObjectOf(const Expr& b, bool pin) {
+        if (b.kind == ExprKind::Name && b.var >= 0 && b.global < 0 && byValReg_[static_cast<std::size_t>(b.var)] >= 0)
+            return R(byValReg_[static_cast<std::size_t>(b.var)]);
+        Operand slot = RefersToStorage(b) || (b.kind == ExprKind::Call && b.refPlace) ? Address(b) : Value(b);
+        int p = Load(slot, 8, true);
+        EndRefLend(b);
+        if (pin && !SafeRoot(b) && !Fresh(b)) {
+            Retain(R(p), b.ty);
+            int keep = Local(8);
+            Store(R(keep), R(p), 8);
+            owned_.push_back(Owned{R(keep), b.ty, -1});
+        }
+        return R(p);
+    }
+    // A `ref` result read as a class reference (`list.Get(i).Walk()`): once the reference is taken (and counted), the
+    // lend of the list it came from can end, so the call that follows may change that list.
+    void EndRefLend(const Expr& b) {
+        if (b.kind != ExprKind::Call || !b.refPlace) return;
+        auto it = refLends_.find(&b);
+        if (it == refLends_.end()) return;
+        for (std::size_t i : it->second) {
+            if (i >= owned_.size() || owned_[i].kind == kDone) continue;
+            BusyEnd(owned_[i].addr, owned_[i].kind == kBusyWrite);
+            owned_[i].kind = kDone;
+        }
+        refLends_.erase(it);
+    }
+    // The innermost class object a place is inside (`a.b.list` is inside the object b refers to), or null, with its
+    // address as the place's computation found it.
+    const Expr* ObjectField(const Expr& place) const {
+        const Expr* e = &place;
+        for (;;) {
+            if (e->kind == ExprKind::Field && !e->isLength && e->variant < 0 && !e->kids.empty()) {
+                if (e->kids[0]->ty && e->kids[0]->ty->isClass) return e;
+                e = e->kids[0].get();
+            } else if (e->kind == ExprKind::Index && e->kids[0]->ty && e->kids[0]->ty->kind == Type::Kind::Array) {
+                e = e->kids[0].get();
+            } else {
+                return nullptr;
+            }
+        }
+    }
+    // Lends of places inside objects (design note 38): a place that owns heap memory, lent to a call, marks its object
+    // busy (to read: the busy word counts up; to change: -1) and a conflicting lend, or an assignment that would replace
+    // such a place, panics instead of freeing memory the call uses. Shareable classes have no busy word: their fields
+    // are fixed after Init.
+    bool LendOf(const Expr& place, bool write, std::vector<Lend>& out) {
+        if (!place.ty || !TypeNeedsCleanup(P, place.ty) || place.ty->isClass) return false;
+        const Expr* f = ObjectField(place);
+        if (!f || f->kids[0]->ty->shareable) return false;
+        auto it = objOf_.find(f);
+        if (it == objOf_.end()) return false;
+        out.push_back(Lend{it->second, write});
+        return true;
+    }
+    void BusyBegin(Operand obj, bool write) {
+        int b = Load(Plus(obj, kBusyAt), 4, false);  // sign-extended: -1 while a call changes a place inside
+        if (write) {
+            PanicIf(R(b), 0, "a place inside this object is changed while a call uses the object's memory (the same object "
+                             "reached twice in one call)");
+            Store(Plus(obj, kBusyAt), I(-1), 4);
+        } else {
+            PanicIf(R(Bin(Op::Clt, R(b), I(0))), 0, "a place inside this object is read while a call changes it (the same "
+                                                    "object reached twice in one call)");
+            Store(Plus(obj, kBusyAt), R(Bin(Op::Add, R(b), I(1))), 4);
+        }
+    }
+    void BusyEnd(Operand obj, bool write) {
+        if (write) Store(Plus(obj, kBusyAt), I(0), 4);
+        else Store(Plus(obj, kBusyAt), R(Bin(Op::Sub, R(Load(Plus(obj, kBusyAt), 4, false)), I(1))), 4);
+    }
+    // An assignment replaces a value that owns heap memory inside an object: no call may be using it.
+    void BusyCheck(const Expr& target) {
+        if (!TypeNeedsCleanup(P, target.ty)) return;
+        const Expr* f = ObjectField(target);
+        if (!f || f->kids[0]->ty->shareable) return;
+        auto it = objOf_.find(f);
+        if (it == objOf_.end()) return;
+        PanicIf(R(Load(Plus(it->second, kBusyAt), 4, true)), 0,
+                "a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)");
+    }
+    // A statement-long lend (`match` on such a place, `foreach` over one): busy until the statement ends.
+    void LendForStatement(const Expr& place) {
+        std::vector<Lend> ls;
+        if (!LendOf(place, false, ls)) return;
+        BusyBegin(ls[0].obj, false);
+        owned_.push_back(Owned{ls[0].obj, nullptr, -1, kBusyRead});
+    }
+
     // ---- statements
     void Stmts(const Stmt& block) {
         std::size_t mark = owned_.size();
@@ -1378,6 +1735,11 @@ private:
     void CleanTo(std::size_t mark, bool pop) {
         for (std::size_t i = owned_.size(); i-- > mark;) {
             const Owned& o = owned_[i];
+            if (o.kind == kDone) continue;
+            if (o.kind == kBusyRead || o.kind == kBusyWrite) {
+                BusyEnd(o.addr, o.kind == kBusyWrite);
+                continue;
+            }
             if (o.flag < 0) {
                 DropAt(o.addr, o.type);
                 continue;
@@ -1396,6 +1758,14 @@ private:
     // case it holds; an array: each element).
     void DropAt(Operand addr, const Type* t) {
         if (!TypeNeedsCleanup(P, t)) return;
+        if (t->isClass) {  // one reference less (design note 38)
+            Release(R(Load(addr, 8, true)), t);
+            return;
+        }
+        if (t->kind == Type::Kind::Weak) {
+            WeakRelease(R(Load(addr, 8, true)), t->elem);
+            return;
+        }
         if (t->kind == Type::Kind::Iface) {  // the vtable's cleanup (0 for one that only looks) with the data
             int vt = Load(Plus(addr, 8), 8, true);
             std::string has = NewLabel(), call = NewLabel(), end = NewLabel();
@@ -1613,9 +1983,16 @@ private:
                 }
                 return;
             }
+            if (target.weakField) {  // design note 38: the value first, then the slot
+                Operand v = Value(*s.expr);
+                const Type* cls = P.enums[static_cast<std::size_t>(t->enumId)].targs[0];
+                WeakStore(Address(target), v, s.expr->ty, cls);
+                return;
+            }
             Operand addr = Address(target);
             if (op.empty()) {
                 Operand v = Value(*s.expr);
+                if (TypeNeedsCleanup(P, t)) BusyCheck(target);
                 if (TypeNeedsCleanup(P, t)) {
                     // the old value ends here (design note 3.1 rule 1: overwrite); a variable whose value moved out, or
                     // that has none yet, has nothing to clean up; memory behind a raw pointer is unsafe code's to manage
@@ -1702,6 +2079,7 @@ private:
         case StmtKind::ForEach: {
             const Type* ct = s.expr->ty;
             Operand coll = Value(*s.expr);
+            if (RefersToStorage(*s.expr)) LendForStatement(*s.expr);  // its items are read in place (design note 38)
             Operand base = coll, len = I(ct->count);
             if (ct->kind == Type::Kind::Slice || ct->kind == Type::Kind::Str) {
                 base = R(Load(coll, 8, true));
@@ -1799,6 +2177,7 @@ private:
             // proved that some arm fits every value.
             const Type* t = s.expr->ty;
             Operand v = Value(*s.expr);
+            if (RefersToStorage(*s.expr)) LendForStatement(*s.expr);  // its names point into the place (design note 38)
             if (!t->IsAggregate()) v = R(Mov(v, 8, false));
             std::string end = NewLabel();
             for (const MatchArm& arm : s.arms) {
@@ -1858,6 +2237,7 @@ private:
             const Type* t = F.result;
             if (!s.expr) {
                 CleanTo(0, false);
+                LeakCheck();
                 Ret(F.symbol == "main" ? I(0) : Operand::none(), 8, false);
             } else if (F.refResult) {
                 Operand a = Address(*s.expr);
@@ -1882,6 +2262,7 @@ private:
             } else {
                 Operand v = Value(*s.expr);
                 CleanTo(0, false);
+                LeakCheck();
                 Ret(v, Width(t), Unsigned(t));
             }
             StartBlock(NewLabel());  // anything after the return is never run
@@ -2067,6 +2448,14 @@ private:
     // used where a slice is wanted (the checker marks it) becomes a slice looking at the array.
     Operand Value(const Expr& e) {
         Operand v = ValueOf(e);
+        if (e.retain) {  // a class reference copied out of a place: one more count (design note 38)
+            int p = Load(v, 8, true);
+            EndRefLend(e);
+            Retain(R(p), e.ty);
+            int tmp = Local(8);
+            Store(R(tmp), R(p), 8);
+            v = R(tmp);
+        }
         if (e.dropAfter) owned_.push_back(Owned{v, e.ty, -1});  // a new value only lent: cleaned up after its statement
         if (e.moveFrom && flagOf_[static_cast<std::size_t>(e.var)] >= 0)
             Store(R(flagOf_[static_cast<std::size_t>(e.var)]), I(0), 8);  // the value moved out: its variable has none
@@ -2096,6 +2485,11 @@ private:
             if (e.var >= 0) {  // `if (x is S name)`: name is the struct inside (its address)
                 varReg_[static_cast<std::size_t>(e.var)] = Load(box, 8, true);
                 varMem_[static_cast<std::size_t>(e.var)] = 1;
+                if (e.made->isClass) {  // a class: the data word is the object; the name is a word holding it
+                    int slot = Local(8);
+                    Store(R(slot), R(varReg_[static_cast<std::size_t>(e.var)]), 8);
+                    varReg_[static_cast<std::size_t>(e.var)] = slot;
+                }
             }
             return HoldsStruct(box, e.made);
         }
@@ -2109,6 +2503,7 @@ private:
             if (e.global >= 0) return LoadOrAddress(Address(e), e.ty);
             std::size_t v = static_cast<std::size_t>(e.var);
             const Type* t = F.vars[v].type;
+            if (byValReg_[v] >= 0) return ParamWord(v);
             if (t->IsAggregate() || !varMem_[v]) return R(varReg_[v]);
             return R(Load(R(varReg_[v]), Width(t), Unsigned(t)));
         }
@@ -2141,6 +2536,12 @@ private:
                 Operand sl = Value(*e.kids[0]);
                 return R(Load(Plus(sl, 8), 8, true));
             }
+            if (e.weakField) return WeakRead(e);
+            if (e.kids[0]->ty && e.kids[0]->ty->isClass && !e.ty->IsAggregate()) {
+                // a number read from an object: read at once, so the object needs no extra count
+                Operand obj = ObjectOf(*e.kids[0], false);
+                return LoadOrAddress(Plus(obj, e.fieldOffset), e.ty);
+            }
             return LoadOrAddress(Address(e), e.ty);
         case ExprKind::Index: return LoadOrAddress(Address(e), e.ty);
         case ExprKind::Slice: return SliceValue(e);
@@ -2167,7 +2568,13 @@ private:
                 for (const VariantInfo& vi : en.variants) {
                     StartBlock(vi.fields.empty() ? no : yes);
                     Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
-                    if (!vi.fields.empty()) Copy(Plus(R(tmp), vi.fields[0].offset), R(Load(box, 8, true)), e.made);
+                    if (!vi.fields.empty() && e.made->isClass) {  // the object, counted once more (design note 38)
+                        int obj = Load(box, 8, true);
+                        Retain(R(obj), e.made);
+                        Store(Plus(R(tmp), vi.fields[0].offset), R(obj), 8);
+                    } else if (!vi.fields.empty()) {
+                        Copy(Plus(R(tmp), vi.fields[0].offset), R(Load(box, 8, true)), e.made);
+                    }
                     Jump(done);
                 }
                 StartBlock(done);
@@ -2202,11 +2609,14 @@ private:
             const StructInfo& si = P.structs[static_cast<std::size_t>(e.ty->structId)];
             int tmp = Local(e.ty->size);
             const std::size_t flying = inflight_.size();
+            for (const FieldInfo& fi : si.fields)  // a weak field not given starts empty (design note 38)
+                if (fi.type->kind == Type::Kind::Weak) Store(Plus(R(tmp), fi.offset), I(0), 8);
             for (std::size_t i = 0; i < e.kids.size(); ++i) {
                 for (const FieldInfo& fi : si.fields) {
                     if (fi.name != e.fieldNames[i]) continue;
                     Operand v = Value(*e.kids[i]);
-                    StoreValue(Plus(R(tmp), fi.offset), v, fi.type);
+                    if (fi.type->kind == Type::Kind::Weak) WeakStore(Plus(R(tmp), fi.offset), v, e.kids[i]->ty, fi.type->elem);
+                    else StoreValue(Plus(R(tmp), fi.offset), v, fi.type);
                     InFlight(R(tmp), fi.offset, fi.type);
                 }
             }
@@ -2266,9 +2676,15 @@ private:
                 // a `threadlocal` variable: in this thread's block, after its header (design note 30)
                 return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
             if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
+            if (byValReg_[static_cast<std::size_t>(e.var)] >= 0) return ParamWord(static_cast<std::size_t>(e.var));
             return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
             const Expr& base = *e.kids[0];
+            if (base.ty && base.ty->isClass) {  // a field of the object the reference refers to (design note 38)
+                Operand obj = ObjectOf(base, true);
+                objOf_[&e] = obj;
+                return Plus(obj, e.fieldOffset);
+            }
             Operand b = base.kind == ExprKind::Name || base.kind == ExprKind::Field || base.kind == ExprKind::Index ||
                                 (base.kind == ExprKind::Unary && base.op == "*")
                             ? Address(base)
@@ -2324,6 +2740,11 @@ private:
         static const std::map<std::string, Op> cmp = {{"==", Op::Ceq}, {"!=", Op::Cne}, {"<", Op::Clt},
                                                      {"<=", Op::Cle}, {">", Op::Cgt},  {">=", Op::Cge}};
         auto c = cmp.find(op);
+        if (e.builtin == kClassSame) {  // the same object (design note 38)
+            Operand a = R(Load(Value(l), 8, true));
+            Operand b = R(Load(Value(r), 8, true));
+            return R(Bin(op == "==" ? Op::Ceq : Op::Cne, a, b, true));
+        }
         if (e.builtin == kStrEq) {
             Operand a = Value(l);
             Operand b = Value(r);
@@ -2459,6 +2880,23 @@ private:
             return R(Emit(in).dst);
         }
         int made = -1;
+        if (e.builtin == kMake && e.made->isClass) {  // a new object (design note 38); Init gets it as `this`
+            Operand obj = MakeObject(e.made);
+            int slot = Local(8);
+            Store(R(slot), obj, 8);
+            if (e.callee >= 0) {
+                const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+                inflight_.push_back(Inflight{R(slot), 0, e.made});  // an error in an argument lets it go
+                const std::size_t flying = inflight_.size() - 1;
+                Inst in;
+                in.op = Op::Call;
+                in.func = g.symbol;
+                CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &obj);
+                inflight_.resize(flying);
+                CheckFieldsSet(obj, ClassOf(e.made));
+            }
+            return R(slot);
+        }
         if (e.builtin == kMake) {  // `T()`: zeros; `T(args)`: zeros, then Init(ref this, args)
             made = Local(e.made->size);
             ZeroFill(R(made), e.made);
@@ -2467,6 +2905,7 @@ private:
         }
         if (e.builtin == kIfaceCall) {  // through the vtable: the method's code, with the struct's address as `this`
             Operand box = BoxOf(*e.kids[0]->kids[0]);
+            LendOf(*e.kids[0]->kids[0], false, preLends_);
             Operand data = R(Load(box, 8, true));
             int vt = Load(Plus(box, 8), 8, true);
             Inst in;
@@ -2477,6 +2916,7 @@ private:
         }
         if (e.builtin == kCallValue) {  // through a function value: its code, with its env after the arguments
             Operand fv = Value(*e.kids[0]);
+            if (RefersToStorage(*e.kids[0])) LendOf(*e.kids[0], false, preLends_);
             Inst in;
             in.op = Op::Call;
             in.a = R(Load(fv, 8, true));
@@ -2490,7 +2930,9 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
-        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr, nullptr, g.error);
+        Operand r = CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr, nullptr, g.error);
+        if (made >= 0 && e.made->kind == Type::Kind::Struct) CheckFieldsSet(R(made), ClassOf(e.made));
+        return r;
     }
     // The arguments and result of a call in this program's own convention (in: the call, its target set). `made`: the
     // new value `T(args)` makes (its Init's `this`); `method`: kids[0] is `recv.Method`; `env`: a closure's env, the
@@ -2514,16 +2956,23 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
+        std::vector<Lend> lends = std::move(preLends_);  // places inside objects this call uses (design note 38)
+        preLends_.clear();
         if (self) {  // `this` given (an interface method's: the struct inside the interface value)
             in.args.push_back(*self);
             first = 1;
         } else if (made >= 0) {
             in.args.push_back(R(made));
             first = 1;
+        } else if (g.isMethod && g.params[0]->isClass) {
+            // a class's method: the reference itself (design note 38)
+            in.args.push_back(ObjectOf(*e.kids[0]->kids[0], true));
+            first = 1;
         } else if (g.isMethod) {
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
+            if (g.modes[0] != ParamMode::Own) LendOf(recv, g.modes[0] == ParamMode::Ref, lends);
             if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
                 int copy = Local(g.params[0]->size);
                 Copy(R(copy), v, g.params[0]);
@@ -2538,9 +2987,15 @@ private:
             const Type* pt = g.params[first + i - 1];
             if (g.modes[first + i - 1] == ParamMode::Ref) {  // the caller's storage itself
                 in.args.push_back(Address(arg));
+                LendOf(arg, true, lends);
+                continue;
+            }
+            if (ByValue(pt, g.modes[first + i - 1])) {  // a class reference lent to read: the reference itself
+                in.args.push_back(ObjectOf(arg, true));
                 continue;
             }
             Operand v = Value(arg);
+            if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
@@ -2565,7 +3020,17 @@ private:
         }
         if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
+        for (const Lend& l : lends) BusyBegin(l.obj, l.write);
+        pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
+        if (g.refResult) {  // the place the call lends is used in the rest of the statement: busy until it ends
+            for (const Lend& l : lends) {
+                refLends_[&e].push_back(owned_.size());
+                owned_.push_back(Owned{l.obj, nullptr, -1, l.write ? kBusyWrite : kBusyRead});
+            }
+        } else {
+            for (const Lend& l : lends) BusyEnd(l.obj, l.write);
+        }
         inflight_.resize(flying);  // the callee owns them now
         if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1);
         if (made >= 0) return R(made);
@@ -2676,14 +3141,37 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (const auto& file : p.files) m.files.push_back(file->path);
     StrPool strs;
     SitePool sites;
+    // The class run time (design note 38: the leak report and the live-object count) is lowered only for a program
+    // that uses classes or calls it, so a program without classes compiles to the same code as before classes.
+    auto classRuntime = [&](const FuncInfo& fi) {
+        return (fi.module == "std.core" && fi.name == "ClassLeakCheck") || (fi.module == "std.mem" && fi.name == "LiveObjects");
+    };
+    std::vector<const FuncInfo*> heldBack;
     for (const FuncInfo& fi : p.funcs) {
         if (fi.isGeneric) continue;  // a template: its instances are lowered
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (CheckOnly(fi)) continue;
+        if (!p.usesClasses && classRuntime(fi)) {
+            heldBack.push_back(&fi);
+            continue;
+        }
         FnLower fl(p, fi, strs, sites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
+    }
+    auto referenced = [&](const std::string& symbol) {
+        for (const okaycodegen::Function& f : m.funcs)
+            for (const okaycodegen::Block& bl : f.blocks)
+                for (const Inst& in : bl.code)
+                    if ((in.op == Op::Call || in.op == Op::LeaSym) && in.func == symbol) return true;
+        return false;
+    };
+    for (const FuncInfo* fi : heldBack) {
+        if (!referenced(fi->symbol)) continue;
+        FnLower fl(p, *fi, strs, sites, options);
+        m.funcs.push_back(fl.Run());
+        map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
     for (int callee : p.spawns) {
         const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
@@ -2782,6 +3270,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     for (const GlobalInfo& gi : p.globals) {
         if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
+        if (!p.usesClasses && gi.symbol == "std.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
         Global g;
         g.name = gi.symbol;
         g.rodata = false;

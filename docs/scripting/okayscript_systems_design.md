@@ -4147,3 +4147,30 @@ three targets in `build.sh --test`, also with `--no-opt` and `--release` by hand
 **Written from**, and IP: the Intel SDM vol. 2 (JMP r/m64, LEA, MOVSXD, CMP, Jcc) and the Arm Architecture Reference
 Manual (ADR, LDRSW register, BR, B.cond); the jump table itself is a general compiler technique (Aho, Lam, Sethi,
 Ullman, "Compilers", 8.5 on switch statements). Our own code. Possible IP conflicts: none found.
+
+## 46. One division in the arctangent core (2026-12-03)
+
+**What.** Atan, Atan2, Asin and Acos all end in `Angle` and `AtanCore` (`okayscript/std/math.okay`). `Angle` divided
+y by x as hi + lo (`DivDD`: two divisions and an exact product), then `AtanCore` divided again for
+t = (u - c) / (1 + u c): four dependent divisions per call. Since u = y / x, t = (y - c x) / (x + c y), so `AtanCore`
+now takes y and x and forms t directly: one plain division picks c = j/8, and one division (a reciprocal, then the
+exact remainder n - q d times the same reciprocal, as `DivDD` does) gives t as hi + lo. c has at most 3 significant
+bits, so c times the top 48 bits of a number (Veltkamp's split with 2^5 + 1) is exact and so is c times the rest: c x
+and c y as hi + lo cost two multiplications each instead of an exact product (`TwoProdLo`). The numerator, the
+denominator and t are each put back in order (hi the rounded value) before use; without that the polynomial was
+evaluated on a quotient up to 2^-44 off and the largest error rose from 0.502 to 0.574 ulp (caught by `run_math.sh`'s
+true-error column, fixed before this was committed).
+
+**Results.** The same results as before: on 1,000,000 inputs each the same number of differences from `<cmath>` (Asin
+547, Acos 285, Atan 53, Atan2 127) and the same largest true errors (0.502, 0.502, 0.500, 0.501 ulp). Wall clock on
+linux-x64, `--release`, inputs in [-1, 1], the fastest of 7 runs with the old and new programs taking turns, against
+the compiler with jump tables (note 45): Asin 52.8 to 41.3 ns (22 % less), Acos 52.0 to 45.3 (13 %), Atan 26.9 to 21.0
+(22 %), Atan2 35.5 to 29.6 (17 %). Executed instructions rise (about 60 per call in the AArch64 simulator): the splits
+and re-normalizations are cheap instructions, the two divisions they replace are each one instruction of about 15 to
+20 cycles, so the count is not the measure here (the benchmark check has no arctangent). `<cmath>` takes about 8 to 13
+ns for these, so Asin and Acos are still about 4 times it: the square root of `Cofactor` (with its own division) and the
+division that picks c remain.
+
+**Written from**, and IP: the identity atan u - atan c = atan((u - c) / (1 + u c)); Veltkamp's splitting and Dekker's
+exact sums and products (T. J. Dekker, "A floating-point technique for extending the available precision", 1971);
+Sterbenz's lemma. Our own code. Possible IP conflicts: none found.

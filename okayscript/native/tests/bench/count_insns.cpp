@@ -7,10 +7,7 @@
 // "count_insns: no hardware counter (<reason>)", does not run the program, and ends with 125.
 // The counter is opened for the child before it calls execve and starts at the execve (enable_on_exec), counts user
 // space only (exclude_kernel, exclude_hv) and includes the program's threads (inherit), so the count is the
-// program's own work.
-#include <linux/perf_event.h>
-#include <sys/ioctl.h>
-#include <sys/syscall.h>
+// program's own work. The counter itself is opened by instruction_counter.hpp (shared with tests/bench_okayscript.cpp).
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,23 +17,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace {
-
-long openCounter(pid_t pid) {
-    perf_event_attr attr;
-    std::memset(&attr, 0, sizeof attr);
-    attr.size = sizeof attr;
-    attr.type = PERF_TYPE_HARDWARE;
-    attr.config = PERF_COUNT_HW_INSTRUCTIONS;
-    attr.disabled = 1;
-    attr.enable_on_exec = 1;
-    attr.inherit = 1;
-    attr.exclude_kernel = 1;
-    attr.exclude_hv = 1;
-    return syscall(SYS_perf_event_open, &attr, pid, -1, -1, 0);
-}
-
-}  // namespace
+#include "instruction_counter.hpp"
 
 int main(int argc, char** argv) {
     if (argc < 2) {
@@ -64,7 +45,7 @@ int main(int argc, char** argv) {
         _exit(127);
     }
     close(go[0]);
-    long fd = openCounter(child);
+    const int fd = insncount::OpenInstructionCounter(child, true);
     if (fd < 0) {
         const int err = errno;
         close(go[1]);
@@ -85,11 +66,11 @@ int main(int argc, char** argv) {
         return 125;
     }
     std::uint64_t count = 0;
-    if (read(static_cast<int>(fd), &count, sizeof count) != static_cast<ssize_t>(sizeof count)) {
+    if (!insncount::Read(fd, count)) {
         std::fprintf(stderr, "count_insns: no hardware counter (the count could not be read)\n");
         return 125;
     }
-    close(static_cast<int>(fd));
+    insncount::Close(fd);
     std::fprintf(stderr, "count_insns: %llu instructions\n", static_cast<unsigned long long>(count));
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);

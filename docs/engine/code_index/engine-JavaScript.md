@@ -33,10 +33,10 @@ Back to the [code index](../code_index.md). 2 headers, 31 names.
 - `SyntaxError` struct, line 272
 - `ErrorType` enum, line 277
 - `Runtime` class, line 280: A JavaScript engine instance: its own heap, globals and budget.
-- `Utf8To16` function, line 542: UTF-8 <-> UTF-16 (lone surrogates become U+FFFD in UTF-8).
-- `Utf16To8` function, line 543
-- `AsciiTo16` function, line 544
+- `Utf8To16` function, line 567: UTF-8 <-> UTF-16 (lone surrogates become U+FFFD in UTF-8).
+- `Utf16To8` function, line 568
+- `AsciiTo16` function, line 569
 
 ## `engine/include/okay/JavaScript/JavaScriptVM.hpp`
 
-- `JavaScriptVM` class, line 27: JavaScript game scripts (language id "javascript", '.js' files) on our own
+- `JavaScriptVM` class, line 29: JavaScript game scripts (language id "javascript", '.js' files) on our own

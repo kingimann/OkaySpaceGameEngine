@@ -11,7 +11,7 @@ Back to the [code index](../code_index.md). 33 headers, 659 names.
 
 ## `engine/include/okay/VisualScript/NodeAliases.hpp`
 
-- `CanonicalNodeType` function, line 11
+- `CanonicalNodeType` function, line 16: The token a saved node type loads as today.
 
 ## `engine/include/okay/VisualScript/NodeGraph.hpp`
 
@@ -550,29 +550,29 @@ Back to the [code index](../code_index.md). 33 headers, 659 names.
 ## `engine/include/okay/VisualScript/NodesWave4.hpp`
 
 - `VsDeliverEvent` function, line 28: Deliver a custom event to one object: its graphs' On Custom Event nodes and
-- `CustomEventNode` struct, line 42: On Custom Event: an entry node whose Value output is the value sent with it.
-- `SendEventNode` struct, line 54: ---- Custom events -------------------------------------------------------
-- `BroadcastEventNode` struct, line 66: Broadcast Event: every graph in the scene that listens for <name>. in0 = value.
-- `SetObjectVarNode` struct, line 83: ---- Other objects' variables --------------------------------------------
-- `GetObjectVarNode` struct, line 105
-- `SaveValueNode` struct, line 126: ---- Save / load (persists between runs, like PlayerPrefs) ----------------
-- `LoadValueNode` struct, line 138
-- `FormatNode` struct, line 151: ---- Text ------------------------------------------------------------------
-- `TextFnNode` struct, line 166
-- `VsPerlin2` function, line 203: ---- Math ------------------------------------------------------------------
-- `MathFn4Node` struct, line 224
-- `TagQueryNode` struct, line 248: ---- Finding objects -------------------------------------------------------
-- `TeleportNode` struct, line 273: ---- Actions ---------------------------------------------------------------
-- `SetVisibleNode` struct, line 290: Show / hide this object's mesh or sprite without deactivating it. in0 = visible.
-- `GameControlNode` struct, line 301
-- `ShowHideUINode` struct, line 317: Show UI: activate a UI object (blank = self) and play its UI Animation intro.
-- `ChanceBranchNode` struct, line 334: ---- Flow ------------------------------------------------------------------
-- `CounterNode` struct, line 343: Counts how many times it has run; Count reads it. in0 = reset (true resets first).
-- `EveryNNode` struct, line 356: Lets the flow through every Nth time (in0 = N).
-- `EventValueNode` struct, line 369: The value handed to an On Custom Event (from Send / Broadcast Event).
-- `RejectRpcNode` struct, line 380: Reject Rpc: inside On Validate Rpc, refuse the RPC being checked (it won't
-- `RejectHitNode` struct, line 390: Reject Hit: inside On Validate Hit, refuse the hit claim being checked (no
-- `ServerBudgetNode` struct, line 401: Server Budget: a player's Net Validator budget for RPC 'rpc' (ammo). in0 = the
+- `CustomEventNode` struct, line 48: On Custom Event: an entry node whose Value output is the value sent with it.
+- `SendEventNode` struct, line 60: ---- Custom events -------------------------------------------------------
+- `BroadcastEventNode` struct, line 72: Broadcast Event: every graph in the scene that listens for <name>. in0 = value.
+- `SetObjectVarNode` struct, line 89: ---- Other objects' variables --------------------------------------------
+- `GetObjectVarNode` struct, line 111
+- `SaveValueNode` struct, line 132: ---- Save / load (persists between runs, like PlayerPrefs) ----------------
+- `LoadValueNode` struct, line 144
+- `FormatNode` struct, line 157: ---- Text ------------------------------------------------------------------
+- `TextFnNode` struct, line 172
+- `VsPerlin2` function, line 209: ---- Math ------------------------------------------------------------------
+- `MathFn4Node` struct, line 230
+- `TagQueryNode` struct, line 254: ---- Finding objects -------------------------------------------------------
+- `TeleportNode` struct, line 279: ---- Actions ---------------------------------------------------------------
+- `SetVisibleNode` struct, line 296: Show / hide this object's mesh or sprite without deactivating it. in0 = visible.
+- `GameControlNode` struct, line 307
+- `ShowHideUINode` struct, line 323: Show UI: activate a UI object (blank = self) and play its UI Animation intro.
+- `ChanceBranchNode` struct, line 340: ---- Flow ------------------------------------------------------------------
+- `CounterNode` struct, line 349: Counts how many times it has run; Count reads it. in0 = reset (true resets first).
+- `EveryNNode` struct, line 362: Lets the flow through every Nth time (in0 = N).
+- `EventValueNode` struct, line 375: The value handed to an On Custom Event (from Send / Broadcast Event).
+- `RejectRpcNode` struct, line 386: Reject Rpc: inside On Validate Rpc, refuse the RPC being checked (it won't
+- `RejectHitNode` struct, line 396: Reject Hit: inside On Validate Hit, refuse the hit claim being checked (no
+- `ServerBudgetNode` struct, line 407: Server Budget: a player's Net Validator budget for RPC 'rpc' (ammo). in0 = the
 
 ## `engine/include/okay/VisualScript/QuickBlocks.hpp`
 

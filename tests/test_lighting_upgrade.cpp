@@ -240,6 +240,20 @@ int main() {
         CHECK(SceneLights::List().size() == before + 1);
         const LightSample& gl = SceneLights::List().back();
         CHECK(gl.type == 1 && !gl.castShadows && gl.range == 5.0f && gl.color.x > gl.color.z);
+        // #888 finding 156: the scene's ambient comes from the sun (the shadow-casting directional light, else the
+        // first directional), not from whichever light is first in the list; with no directional light, the first.
+        {
+            Scene am("ambient");
+            Light* lampFirst = AddLight(am, "Lamp", Light::Type::Point, {0, 1, 0}, 0, 0, Color::White, 1.0f);
+            lampFirst->ambient = 0.05f;
+            Light* sunSecond = AddLight(am, "Sun", Light::Type::Directional, {0, 5, 0}, 50, 0, Color::White, 1.0f);
+            sunSecond->ambient = 0.60f;
+            ApplySceneLight(am);
+            CHECK_NEAR(SceneLight::Ambient(), 0.60f, 1e-5f);
+            sunSecond->enabled = false;               // no directional light left: the first light's value
+            ApplySceneLight(am);
+            CHECK_NEAR(SceneLight::Ambient(), 0.05f, 1e-5f);
+        }
         // panel data and cookie index
         Scene t("shape");
         Light* ar = AddLight(t, "Panel", Light::Type::Area, {0, 2, 0}, 90, 0, Color::White, 1.0f);

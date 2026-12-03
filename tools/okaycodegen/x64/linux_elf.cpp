@@ -59,6 +59,11 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     u8(im, 0x0F);
     u8(im, 0x05);
     std::size_t codeEnd = im.bytes.size();
+    Image::Frame start;  // the start code is the outermost frame of the unwind tables (ExecutableOptions::unwindTables)
+    start.start = start.prologEnd = entry;
+    start.end = codeEnd;
+    start.outermost = true;
+    im.frames.push_back(start);
     while (im.bytes.size() % 8) u8(im, 0);  // the data starts 8-aligned (the trace table is read as 64-bit words)
     // The trace table global gets its contents now that every address in the code is known (data follows the code, so
     // the code does not move).

@@ -70,6 +70,11 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     movz(im, X8, 94);  // exit_group: main's return ends every thread of the process
     svc(im, 0);
     std::size_t codeEnd = im.bytes.size();
+    Image::Frame start;  // the start code is the outermost frame of the unwind tables (ExecutableOptions::unwindTables)
+    start.start = start.prologEnd = entry;
+    start.end = codeEnd;
+    start.outermost = true;
+    im.frames.push_back(start);
     // The trace table (obj/image.hpp) now that every address in the code is known; the data follows the code.
     Module data = withTraceTable(im, m, entry, codeEnd);
     layoutData(im, data);

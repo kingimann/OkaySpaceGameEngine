@@ -1,0 +1,10 @@
+module thread_shared_ptr
+import std.sync
+
+struct Holder {
+    ptr<i64> p
+}
+
+void main() {
+    var s = sync.Shared<Holder>(Holder())
+}

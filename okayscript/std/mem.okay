@@ -17,6 +17,15 @@ const u64 kChunk = 1048576
 const u64 kLargest = 4096
 const u64 kClasses = 9
 
+// Threads (design note 30): once std.thread starts a second thread (ShareHeap), Alloc and Free take a spin lock
+// while they change the lists. In a program that starts no thread, sys.ThreadsUsed() is the constant false and the
+// check is not in the code at all; in one that does, before the first thread the fast path is one load and one branch
+// with no call (heapShared is set only on the main thread, before its first new thread exists; the clone or CreateThread
+// that follows orders it for the new threads). The lock word holds the holder's thread pointer, so Alloc and Free run
+// their own code once the holder is inside: the locked path is SharedAlloc and SharedFree around them.
+u32 heapShared = 0
+u64 heapHolder = 0  // the thread pointer of the thread that holds the heap, 0 when free
+
 u64[9] freeHeads    // per size: the address of the first free block, 0 when none
 u64 chunkNext = 0   // where the next new block of the current chunk starts
 u64 chunkEnd = 0
@@ -55,8 +64,26 @@ u64 ClassOf(u64 size) {
     return c
 }
 
+// The heap is shared by more than one thread from now on (std.thread calls this before it starts a thread).
+public unsafe void ShareHeap() {
+    heapShared = 1
+}
+// Test-and-test-and-set: the compare-exchange only when the heap looked free; the wait reads and spins (PAUSE, YIELD).
+unsafe void LockHeap(u64 me) {
+    while (sys.AtomicCompareExchange(&heapHolder, 0, me) != 0) {
+        while (sys.AtomicLoad(&heapHolder) != 0) {
+            sys.SpinHint()
+        }
+    }
+}
 // `size` bytes (at least 1), 16-byte aligned, not cleared.
 public unsafe ptr<u8> Alloc(u64 size) {
+    if (sys.ThreadsUsed() && heapShared != 0) {
+        u64 got = SharedAlloc(size)
+        if (got != 0) {
+            return got as ptr<u8>
+        }
+    }
     liveBlocks++
     if (size > kLargest) {
         return OsMap(RoundToPage(size)) as ptr<u8>
@@ -77,8 +104,23 @@ public unsafe ptr<u8> Alloc(u64 size) {
     return at as ptr<u8>
 }
 
+// With threads: 0 when this thread holds the heap (Alloc goes on), else the block, allocated under the lock.
+unsafe u64 SharedAlloc(u64 size) {
+    u64 me = sys.ThreadPointer()
+    if (sys.AtomicLoad(&heapHolder) == me) {
+        return 0
+    }
+    LockHeap(me)
+    ptr<u8> p = Alloc(size)
+    sys.AtomicStoreRelease(&heapHolder, 0)
+    return p as u64
+}
+
 // Give back the block at p that Alloc(size) returned (the same size). A null p does nothing.
 public unsafe void Free(ptr<u8> p, u64 size) {
+    if (sys.ThreadsUsed() && heapShared != 0 && SharedFree(p, size)) {
+        return
+    }
     u64 at = p as u64
     if (at == 0) {
         return
@@ -91,6 +133,18 @@ public unsafe void Free(ptr<u8> p, u64 size) {
     u64 c = ClassOf(size)
     (at as ptr<u64>)[0] = freeHeads[c]
     freeHeads[c] = at
+}
+
+// With threads: false when this thread holds the heap (Free goes on), else true once p was freed under the lock.
+unsafe bool SharedFree(ptr<u8> p, u64 size) {
+    u64 me = sys.ThreadPointer()
+    if (sys.AtomicLoad(&heapHolder) == me) {
+        return false
+    }
+    LockHeap(me)
+    Free(p, size)
+    sys.AtomicStoreRelease(&heapHolder, 0)
+    return true
 }
 
 // The block at p (of oldSize bytes; null for none) made newSize bytes: the same block when both sizes round to the

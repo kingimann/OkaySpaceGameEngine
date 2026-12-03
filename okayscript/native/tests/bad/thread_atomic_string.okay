@@ -1,0 +1,7 @@
+module thread_atomic_string
+import std.sync
+
+sync.Atomic<String> name
+
+void main() {
+}

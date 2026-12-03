@@ -49,8 +49,10 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     for (const std::string& n : finis) callRel(im, n);
     u8(im, 0x58);
     u8(im, 0x58);
+    // exit_group (231), not exit (60): main's return ends the whole process, every thread with it (a program of
+    // one thread sees no difference).
     movReg(im, Rdi, Rax);
-    movImm(im, Rax, 60);
+    movImm(im, Rax, 231);
     u8(im, 0x0F);
     u8(im, 0x05);
     std::size_t codeEnd = im.bytes.size();

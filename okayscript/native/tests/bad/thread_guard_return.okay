@@ -1,0 +1,13 @@
+module thread_guard_return
+import std.sync
+
+// A Guard returned from the function that locked would outlive its Mutex (here a local one): refused.
+sync.Guard<i64> Get() {
+    var m = sync.Mutex<i64>(5)
+    return m.Lock()
+}
+
+void main() {
+    var g = Get()
+    print(g.Get())
+}

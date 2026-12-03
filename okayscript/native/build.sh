@@ -63,7 +63,7 @@ SOURCES+=("$HERE/$B/gen/StdFiles.cpp")
 
 newest_header="$(ls -t "$HERE"/src/*.hpp "$CG"/*/*.hpp "$ROOT"/tools/okayms/include/okayms/*.hpp \
                    "$ROOT"/okayscript/include/okayscript/*.hpp \
-                   "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | head -n 1)"
+                   "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | head -n 1 || true)"  # head may end ls early (SIGPIPE)
 objs=()
 pids=()
 for src in "${SOURCES[@]}"; do
@@ -105,6 +105,13 @@ if [[ "${1:-}" == "--test" ]]; then
   # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
   #   build/okayscript build/lexdump_cpp --full
   bash tests/selfhost/run_selfhost.sh "$HERE/$B/okayscript" "$HERE/$B/lexdump_cpp" || status=1
+  # The thread programs again, the short run: 10 runs each natively and with the stand-ins, 3 seeds in the simulator
+  # (section 30). The full run (1,000 runs each): bash tests/thread_stress.sh build/okayscript build/arm64_run
+  for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
+    runs=10
+    [[ "$t" == linux-arm64 ]] && runs=3
+    RUNS="$runs" TARGETS="$t" bash tests/thread_stress.sh "$HERE/$B/okayscript" "$HERE/$B/arm64_run" | grep -E "FAIL|stress" || status=1
+  done
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

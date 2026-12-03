@@ -1,0 +1,10 @@
+module thread_spawn_no_import
+
+i64 F() {
+    return 1
+}
+
+void main() {
+    var h = spawn F()
+    print(h.Join())
+}

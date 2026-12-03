@@ -793,6 +793,23 @@ unsafe void ErrFrame(ptr<u32> w, u64 func, ptr<u8> file, u64 fileLen, u64 line, 
 
 // The frames, innermost first: the function that holds the failed check (its position is the check's own), then the
 // callers, each at the call that is still running.
+// Whether function `func` of the trace table is a thread's entry (`__okay_spawn.NAME`, made by the compiler for spawn).
+unsafe bool ThreadEntryFrame(ptr<u32> w, u64 func) {
+    u64 fn = (w[8] as u64) / 4 + func * 4
+    str prefix = "__okay_spawn."
+    if ((w[fn + 3] as u64) < prefix.Length()) {
+        return false
+    }
+    ptr<u8> name = (w as ptr<u8>) + (w[fn + 2] as u64)
+    ptr<u8> want = prefix.Data()
+    for (u64 i = 0; i < prefix.Length(); i++) {
+        if (name[i] != want[i]) {
+            return false
+        }
+    }
+    return true
+}
+
 unsafe void ErrTrace(ptr<u64> site, ptr<u64> fp, ptr<u32> w) {
     u64 base = (w as ptr<u64>)[0] - (w[4] as u64)
     u64 shown = 0
@@ -808,8 +825,8 @@ unsafe void ErrTrace(ptr<u64> site, ptr<u64> fp, ptr<u32> w) {
         ptr<u64> f = frame as ptr<u64>
         u64 ret = f[1]
         i64 k = TraceFunction(w, base, ret)
-        if (k < 0) {
-            break
+        if (k < 0 || ThreadEntryFrame(w, k as u64)) {
+            break  // the start code, or a thread's entry: the frames before it are not this thread's (design note 30)
         }
         i64 row = TraceRow(w, base, ret)
         if (shown < 20) {
@@ -837,11 +854,31 @@ unsafe void ErrTrace(ptr<u64> site, ptr<u64> fp, ptr<u32> w) {
     }
 }
 
+u32 panicking = 0  // threads (design note 30): the first panic prints and ends the process; a second one waits
+
 public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
     unsafe {
+        if (sys.AtomicExchange(&panicking, 1) != 0) {
+            while (true) {
+                sys.SpinHint()  // another thread is printing its panic and will end the process (exit_group)
+            }
+        }
         u64 kind = site[6]
         u64 shape = kind & 15
-        ErrStr("panic: ")
+        // A spawned thread's panic says which thread (its number in the order threads started; main is 0); the trace
+        // below is that thread's own frames.
+        u64 tp = sys.ThreadPointer()
+        u64 thread = 0
+        if (tp != 0) {
+            thread = (tp as ptr<u64>)[2]
+        }
+        if (thread != 0) {
+            ErrStr("panic in thread ")
+            ErrNumber(thread as i64, true)
+            ErrStr(": ")
+        } else {
+            ErrStr("panic: ")
+        }
         WriteAll(2, site[0] as ptr<u8>, site[1])
         if (shape == 1) {
             ErrStr(" (index ")

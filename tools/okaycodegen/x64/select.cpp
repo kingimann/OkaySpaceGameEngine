@@ -35,7 +35,8 @@ void refuse(Image& im, const std::string& why) {
 
 bool sysvOnlyBuiltin(const std::string& f) {
     return f == "__okay_setjmp" || f == "__okay_longjmp" || f == "syscall" || f == "__okay_sigreturn" ||
-           (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv";
+           (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv" ||
+           f == "__okay_tp_get" || f == "__okay_thread_start" || f == "__okay_spin_hint";
 }
 
 int homeOf(int v) {
@@ -90,6 +91,32 @@ const std::vector<unsigned char>* atomicCode(const std::string& f) {
         {"__okay_atomic_cas4", {0x89, 0xF0, 0xF0, 0x0F, 0xB1, 0x17}},
         {"__okay_atomic_cas1", {0x89, 0xF0, 0xF0, 0x0F, 0xB0, 0x17, 0x0F, 0xB6, 0xC0}},
         {"__okay_atomic_fence", {0x0F, 0xAE, 0xF0}},
+        // Threads (OkayScript's std.sync and std.thread, design note 30). An aligned load or store of 1 to 8 bytes is
+        // atomic on x86-64, and the memory model (Intel SDM vol. 3, 9.2) gives a load acquire and a store release
+        // order without a fence: load{1,2,4,8}(ptr rdi) zero-extends into rax; store{N}(ptr rdi, value rsi) is the
+        // release store (a sequentially consistent store is xchg{N} above).
+        {"__okay_atomic_load1", {0x0F, 0xB6, 0x07}},
+        {"__okay_atomic_load2", {0x0F, 0xB7, 0x07}},
+        {"__okay_atomic_load4", {0x8B, 0x07}},
+        {"__okay_atomic_load8", {0x48, 0x8B, 0x07}},
+        {"__okay_atomic_store1", {0x40, 0x88, 0x37}},
+        {"__okay_atomic_store2", {0x66, 0x89, 0x37}},
+        {"__okay_atomic_store4", {0x89, 0x37}},
+        {"__okay_atomic_store8", {0x48, 0x89, 0x37}},
+        // __okay_tp_get(): the thread pointer, the first word of the thread's block at fs:0 (64 is the FS segment
+        // prefix, ModRM 04 with SIB 25 an absolute disp32 of 0). The block's first word is its own address.
+        {"__okay_tp_get", {0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00}},
+        // __okay_spin_hint(): PAUSE (F3 90), for a loop that waits on a value another thread changes.
+        {"__okay_spin_hint", {0xF3, 0x90}},
+        // __okay_thread_start(flags rdi, stack top rsi, tid word rdx, entry rcx, argument r8): Linux clone (56) with
+        // the new thread's stack holding entry and argument; the kernel takes the child's tid address in r10. The
+        // parent gets the child's id or -errno in rax. The child (rax 0, rsp the new stack) clears rbp (the end of the
+        // frame chain), pops the entry and the argument (into rcx: the fourth System V argument and the first
+        // Microsoft x64 one) and calls the entry, which ends the thread and does not come back (ud2 if it does).
+        // From the clone(2) and syscall(2) manual pages and the Intel SDM vol. 2 encodings.
+        {"__okay_thread_start", {0x48, 0x89, 0x4E, 0xF0, 0x4C, 0x89, 0x46, 0xF8, 0x48, 0x83, 0xEE, 0x10, 0x49, 0x89,
+                                 0xD2, 0xB8, 0x38, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x48, 0x85, 0xC0, 0x75, 0x08, 0x31,
+                                 0xED, 0x58, 0x59, 0xFF, 0xD0, 0x0F, 0x0B}},
         // Inline assembly (parser.cpp parseAsmStmt), from the Intel SDM vol. 2 encodings: CPUID is
         // 0F A2 (eax, ecx in; eax, ebx, ecx, edx out), XGETBV is 0F 01 D0 (ecx in; edx:eax out).
         // __okay_cpuid(leaf in edi, sub in esi, out in rdx): push rbx (53, CPUID writes it and the
@@ -122,6 +149,18 @@ std::string atomicText(const std::string& f) {
         {"__okay_atomic_cas4", "mov eax, esi; lock cmpxchg [rdi], edx"},
         {"__okay_atomic_cas1", "mov eax, esi; lock cmpxchg [rdi], dl; movzx eax, al"},
         {"__okay_atomic_fence", "mfence"},
+        {"__okay_atomic_load1", "movzx eax, byte [rdi]"},
+        {"__okay_atomic_load2", "movzx eax, word [rdi]"},
+        {"__okay_atomic_load4", "mov eax, [rdi]"},
+        {"__okay_atomic_load8", "mov rax, [rdi]"},
+        {"__okay_atomic_store1", "mov [rdi], sil"},
+        {"__okay_atomic_store2", "mov [rdi], si"},
+        {"__okay_atomic_store4", "mov [rdi], esi"},
+        {"__okay_atomic_store8", "mov [rdi], rsi"},
+        {"__okay_tp_get", "mov rax, fs:[0]"},
+        {"__okay_spin_hint", "pause"},
+        {"__okay_thread_start", "mov [rsi-16], rcx; mov [rsi-8], r8; sub rsi, 16; mov r10, rdx; mov eax, 56; syscall; "
+                                "test rax, rax; jnz 1f; xor ebp, ebp; pop rax; pop rcx; call rax; ud2; 1:"},
         {"__okay_cpuid", "push rbx; mov r10, rdx; mov eax, edi; mov ecx, esi; cpuid; mov [r10], eax; "
                          "mov [r10+4], ebx; mov [r10+8], ecx; mov [r10+12], edx; pop rbx"},
         {"__okay_xgetbv", "mov ecx, edi; xgetbv; mov [rsi], eax; mov [rsi+12], edx"},

@@ -175,6 +175,7 @@ struct GlobalInfo {
     const Type* type = nullptr;
     std::vector<InitItem> init;  // everything not listed starts as zero
     int state = 0;
+    int tlsOffset = -1;  // a `threadlocal` variable: its offset in each thread's thread-local area (design note 30)
 };
 
 // Calls that are not calls of a function in the program.
@@ -195,7 +196,13 @@ enum Builtin {
     kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
     // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
     // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
-    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34
+    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
+    // Threads (design note 30): std.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
+    kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
+    kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
+    kStartThread = 90, kEndThread = 91, kOnWindows = 92, kTlsImage = 93, kTlsSize = 94,
+    kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (std.thread.NoResult for void)
+    kThreadsUsed = 96  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
 };
 
 struct Program {
@@ -214,6 +221,13 @@ struct Program {
     bool objectMode = false;
     // The program calls std.arch.linux_x64's ProcessArgs() (std.os's Args): main keeps its argc and argv for it.
     bool usesProcessArgs = false;
+    // Threads (design note 30): the program starts threads or has threadlocal variables, so main sets up the main
+    // thread's block; the thread-local area's size (a multiple of 16); the functions `spawn` starts (each gets an entry
+    // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
+    bool usesThreads = false;
+    int tlsSize = 0;
+    std::vector<int> spawns;
+    std::map<std::string, int> threadFn;
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the

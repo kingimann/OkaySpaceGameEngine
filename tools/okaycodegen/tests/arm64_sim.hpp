@@ -7,9 +7,19 @@
 // branches, scalar floating point, SVC) and answers the Linux arm64 system calls exit (93),
 // exit_group (94), write (64) and writev (66, an array of { base, length }), and getpid (172) with 1.
 // Machine::stackBytes sets the size of the stack (1 MiB unless set). Written from the manual's instruction descriptions and decode
-// tables, without looking at the encoder; it is a test tool, not a faithful model (no caches, one
-// thread, exclusive stores always succeed, floating point uses the host's IEEE arithmetic).
-// A real ARM64 machine remains the proof (stage 13's exit test).
+// tables, without looking at the encoder; it is a test tool, not a faithful model (no caches, floating point uses the
+// host's IEEE arithmetic). A real ARM64 machine remains the proof (stage 13's exit test).
+//
+// Threads (OkayScript stage 10, design note 30): clone (220) with CLONE_VM | CLONE_THREAD starts another thread of the
+// same memory (CLONE_CHILD_CLEARTID: the kernel writes 0 to the tid word and wakes it when the thread ends), exit (93)
+// ends one thread, exit_group (94) all of them, futex (98) FUTEX_WAIT and FUTEX_WAKE (private or not) block and wake,
+// sched_yield (124) and YIELD give the turn away, and TPIDR_EL0 is a register of each thread (MRS and MSR). The threads
+// take turns on one host thread: each runs a slice of 1 to 64 instructions, picked by a seeded generator (Machine::seed),
+// so different seeds give different interleavings. That models every interleaving of instructions as sequentially
+// consistent memory, not the weaker ordering of real ARM64 hardware (a missing barrier is not found here; the real ARM64
+// runner is the proof). The exclusive monitor is per thread: LDXR/LDAXR set it, a turn change clears it (as the
+// kernel's exception return does), and STXR/STLXR succeed only while it is set on the same address, so another
+// thread's store between the two makes the loop go round again. All threads waiting is reported as a deadlock.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -33,6 +43,7 @@ class Machine {
 public:
     Result run(const std::vector<unsigned char>& elf, std::uint64_t maxSteps = 200000000ULL);
     std::size_t stackBytes = 1u << 20;
+    std::uint64_t seed = 1;  // picks the slice lengths, so the order in which threads take turns
 
 private:
     struct Fault {
@@ -57,6 +68,98 @@ private:
     static constexpr std::uint64_t kHeapMax = 256ULL << 20;
     std::size_t heap_ = 0;                                      // the brk area's index in regions_
     std::uint64_t mmapNext_ = 0x40000000ULL;                    // where the next anonymous mmap goes
+    // Threads: the running one's registers are the members above; the others wait in threads_.
+    std::uint64_t tpidr_ = 0;
+    bool monitor_ = false;           // the exclusive monitor is set (by LDXR or LDAXR) ...
+    std::uint64_t monitorAddr_ = 0;  // ... on this address
+    struct Thread {
+        std::uint64_t x[31] = {};
+        std::uint64_t sp = 0, pc = 0, tpidr = 0;
+        bool n = false, z = false, c = false, v = false;
+        std::uint64_t f[32][2] = {};
+        bool alive = true;
+        bool waiting = false;         // in FUTEX_WAIT on waitAddr
+        std::uint64_t waitAddr = 0;
+        std::uint64_t clearTid = 0;   // CLONE_CHILD_CLEARTID's word, or 0
+        int id = 0;
+    };
+    std::vector<Thread> threads_;
+    std::size_t cur_ = 0;
+    std::uint64_t sliceLeft_ = 0;
+    std::uint64_t rng_ = 1;
+    bool switchNow_ = false;  // the running thread gave its turn away (yield, a wait, its end)
+    void saveThread(Thread& t) const {
+        for (int i = 0; i < 31; ++i) t.x[i] = x_[i];
+        t.sp = sp_;
+        t.pc = pc_;
+        t.tpidr = tpidr_;
+        t.n = n_;
+        t.z = z_;
+        t.c = c_;
+        t.v = v_;
+        std::memcpy(t.f, f_, sizeof f_);
+    }
+    void loadThread(const Thread& t) {
+        for (int i = 0; i < 31; ++i) x_[i] = t.x[i];
+        sp_ = t.sp;
+        pc_ = t.pc;
+        tpidr_ = t.tpidr;
+        n_ = t.n;
+        z_ = t.z;
+        c_ = t.c;
+        v_ = t.v;
+        std::memcpy(f_, t.f, sizeof f_);
+    }
+    std::uint64_t nextRandom() {
+        rng_ = rng_ * 6364136223846793005ULL + 1442695040888963407ULL;  // Knuth's MMIX LCG
+        return rng_ >> 33;
+    }
+    // Give the turn to the next thread that can run (round robin from a random start), or report a deadlock.
+    void schedule() {
+        switchNow_ = false;
+        monitor_ = false;
+        sliceLeft_ = 1 + nextRandom() % 64;
+        if (threads_.size() < 2 && threads_[cur_].alive && !threads_[cur_].waiting) return;
+        saveThread(threads_[cur_]);
+        std::size_t n = threads_.size(), start = static_cast<std::size_t>(nextRandom() % n);
+        for (std::size_t k = 0; k < n; ++k) {
+            std::size_t i = (start + k) % n;
+            if (threads_[i].alive && !threads_[i].waiting) {
+                cur_ = i;
+                loadThread(threads_[i]);
+                return;
+            }
+        }
+        fail("deadlock: every thread is waiting");
+    }
+    int wake(std::uint64_t addr, std::uint64_t count) {
+        int woken = 0;
+        for (std::size_t i = 0; i < threads_.size() && static_cast<std::uint64_t>(woken) < count; ++i)
+            if (i != cur_ && threads_[i].alive && threads_[i].waiting && threads_[i].waitAddr == addr) {
+                threads_[i].waiting = false;
+                threads_[i].x[0] = 0;
+                ++woken;
+            }
+        return woken;
+    }
+    // The running thread ends (exit, 93): its tid word is cleared and woken; the last one ends the program.
+    void endThread(int code) {
+        Thread& t = threads_[cur_];
+        t.alive = false;
+        if (t.clearTid) {
+            write(t.clearTid, 0, 4);
+            wake(t.clearTid, ~0ULL);
+        }
+        bool any = false;
+        for (const Thread& o : threads_) any = any || o.alive;
+        if (!any) {
+            res_.ok = true;
+            res_.exitCode = code & 0xFF;
+            done_ = true;
+            return;
+        }
+        switchNow_ = true;
+    }
 
     [[noreturn]] void fail(const std::string& why) { throw Fault{why}; }
 
@@ -177,10 +280,50 @@ private:
 
 inline void Machine::syscall() {
     std::uint64_t nr = x_[8];
-    if (nr == 93 || nr == 94) {
+    if (nr == 94) {
         res_.ok = true;
         res_.exitCode = static_cast<int>(x_[0] & 0xFF);
         done_ = true;
+    } else if (nr == 93) {  // exit: this thread only
+        endThread(static_cast<int>(x_[0]));
+    } else if (nr == 220) {  // clone(flags, stack, ...): threads of the same memory only
+        const std::uint64_t kNeed = 0x100 | 0x800 | 0x10000;  // CLONE_VM, CLONE_SIGHAND, CLONE_THREAD
+        if ((x_[0] & kNeed) != kNeed || x_[1] == 0) {
+            x_[0] = static_cast<std::uint64_t>(-22);  // EINVAL: no processes here
+            return;
+        }
+        Thread child;
+        saveThread(child);
+        child.x[0] = 0;
+        child.sp = x_[1];
+        child.pc = pc_ + 4;
+        child.id = static_cast<int>(threads_.size()) + 1000;
+        // CLONE_CHILD_CLEARTID: the tid word is in x4 (or x2/x3: the callers here pass it in all three)
+        if (x_[0] & 0x200000) child.clearTid = x_[4];
+        threads_.push_back(child);
+        x_[0] = static_cast<std::uint64_t>(child.id);
+    } else if (nr == 98) {  // futex(addr, op, value, timeout)
+        unsigned op = static_cast<unsigned>(x_[1] & 127);
+        if (op == 0) {  // FUTEX_WAIT: sleep while *addr == value
+            if (x_[3] != 0) fail("futex wait with a timeout is not modelled");
+            if (read(x_[0], 4) != (x_[2] & 0xFFFFFFFFULL)) {
+                x_[0] = static_cast<std::uint64_t>(-11);  // EAGAIN
+            } else {
+                threads_[cur_].waiting = true;
+                threads_[cur_].waitAddr = x_[0];
+                x_[0] = 0;
+                switchNow_ = true;
+            }
+        } else if (op == 1) {  // FUTEX_WAKE
+            x_[0] = static_cast<std::uint64_t>(wake(x_[0], x_[2]));
+        } else {
+            x_[0] = static_cast<std::uint64_t>(-38);
+        }
+    } else if (nr == 124) {  // sched_yield
+        x_[0] = 0;
+        switchNow_ = true;
+    } else if (nr == 178) {  // gettid
+        x_[0] = static_cast<std::uint64_t>(threads_[cur_].id);
     } else if (nr == 64 || nr == 66) {  // write(fd, buf, count), writev(fd, iov, count)
         std::uint64_t fd = x_[0];
         if (fd == 1 || fd == 2) {
@@ -223,7 +366,14 @@ inline void Machine::syscall() {
             regions_.push_back(std::move(r));
             x_[0] = regions_.back().base;
         }
-    } else if (nr == 226 || nr == 215 || nr == 57) {  // mprotect, munmap, close: nothing to do
+    } else if (nr == 215) {  // munmap: a whole mapping that mmap made goes away
+        for (std::size_t i = 0; i < regions_.size(); ++i)
+            if (regions_[i].base == x_[0] && x_[0] >= 0x40000000ULL && i > heap_) {
+                regions_.erase(regions_.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+        x_[0] = 0;
+    } else if (nr == 226 || nr == 57) {  // mprotect (a guard page is not modelled), close: nothing to do
         x_[0] = 0;
     } else if (nr == 63) {  // read: every descriptor is at its end
         x_[0] = 0;
@@ -395,6 +545,12 @@ inline void Machine::step() {
     unsigned rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
     bool sf = (w >> 31) & 1;
     if (w == 0xD503201F || (w & 0xFFFFF0FF) == 0xD50330BF) {  // NOP; DMB
+    } else if (w == 0xD503203F) {  // YIELD: give the turn away
+        switchNow_ = true;
+    } else if ((w & 0xFFFFFFE0u) == 0xD53BD040u) {  // MRS Xt, TPIDR_EL0
+        setX(rd, tpidr_, true);
+    } else if ((w & 0xFFFFFFE0u) == 0xD51BD040u) {  // MSR TPIDR_EL0, Xt
+        tpidr_ = getX(rd, true);
     } else if (((w >> 23) & 0x3F) == 0x22) {  // add/subtract immediate
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1, sh = (w >> 22) & 1;
         std::uint64_t imm = static_cast<std::uint64_t>((w >> 10) & 0xFFF) << (sh ? 12 : 0);
@@ -447,14 +603,21 @@ inline void Machine::step() {
     } else if ((w >> 21) == 0x6A1 && (w & 0x1F) == 0) {  // BRK
         fail("brk executed");
     } else if (((w >> 24) & 0x3F) == 0x08) {  // exclusive load/store
-        unsigned size = w >> 30, load = (w >> 22) & 1, rs = (w >> 16) & 31;
+        unsigned size = w >> 30, load = (w >> 22) & 1, rs = (w >> 16) & 31, ordered = (w >> 23) & 1;
         int bytes = 1 << size;
         std::uint64_t addr = getX(rn, true, true);
-        if (load) {
+        if (ordered) {  // LDAR, STLR
+            if (load) setX(rd, read(addr, bytes), true);
+            else write(addr, getX(rd, true), bytes);
+        } else if (load) {  // LDXR, LDAXR: the monitor is set on the address
             setX(rd, read(addr, bytes), true);
-        } else {
-            write(addr, getX(rd, true), bytes);
-            setX(rs, 0, false);  // the store always succeeds here
+            monitor_ = true;
+            monitorAddr_ = addr;
+        } else {  // STXR, STLXR: only while the monitor still holds this address (status 0), else 1
+            bool okStore = monitor_ && monitorAddr_ == addr;
+            if (okStore) write(addr, getX(rd, true), bytes);
+            monitor_ = false;
+            setX(rs, okStore ? 0 : 1, false);
         }
     } else if (((w >> 24) & 0x1F) == 0x0B) {  // add/subtract shifted or extended register
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1;
@@ -573,9 +736,16 @@ inline Result Machine::run(const std::vector<unsigned char>& elf, std::uint64_t 
         write(sp_ + 16, 0, 8);   // argv end
         write(sp_ + 24, 0, 8);   // envp end
         pc_ = entry;
+        threads_.assign(1, Thread());
+        threads_[0].id = 1;
+        cur_ = 0;
+        rng_ = seed * 2 + 1;
+        schedule();
         while (!done_ && res_.steps < maxSteps) {
             step();
             ++res_.steps;
+            if (done_) break;
+            if (switchNow_ || --sliceLeft_ == 0) schedule();
         }
         if (!done_) res_.error = "step limit reached";
     } catch (const Fault& f) {

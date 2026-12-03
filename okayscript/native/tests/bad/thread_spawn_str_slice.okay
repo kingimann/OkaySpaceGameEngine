@@ -1,0 +1,12 @@
+module thread_spawn_str_slice
+import std.thread
+
+i64 Len(str s) {
+    return s.Length() as i64
+}
+
+void main() {
+    String owned = String("abc")
+    var h = spawn Len(owned.AsStr())
+    print(h.Join())
+}

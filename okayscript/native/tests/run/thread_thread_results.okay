@@ -1,0 +1,43 @@
+module thread_thread_results
+import std.thread
+
+// spawn with copied arguments and results of several kinds: a whole number, a float, a struct, nothing.
+struct Pair {
+    i64 a
+    f64 b
+}
+
+i64 Square(i64 x) {
+    return x * x
+}
+
+f64 Half(f64 x, i32 n) {
+    return x / 2.0 + (n as f64)
+}
+
+Pair Make(i64 a, f64 b) {
+    return Pair { a = a * 10, b = b * 3.0 }
+}
+
+i64 SumPair(Pair p) {
+    return p.a + (p.b as i64)
+}
+
+void Nothing() {
+}
+
+void main() {
+    var h1 = spawn Square(7)
+    var h2 = spawn Half(5.0, 3)
+    var h3 = spawn Make(4, 1.5)
+    var h4 = spawn SumPair(Pair { a = 40, b = 2.5 })
+    var h5 = spawn Nothing()
+    print(h1.Join())
+    print(h2.Join())
+    Pair p = h3.Join()
+    print(p.a)
+    print(p.b)
+    print(h4.Join())
+    h5.Join()
+    print("done")
+}

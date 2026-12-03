@@ -257,7 +257,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         // System V inside, kernel32 through adapters (windows_pe.hpp); an 8 MiB stack as Linux gives by default.
         okaycodegen::x64::PeOptions po;
         po.systemVInside = true;
-        po.imports = WindowsImports();
+        po.imports = WindowsImports(p->usesThreads);
         po.stackReserve = 8u << 20;
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po);
     } else {
@@ -350,8 +350,10 @@ int NativeMain(int argc, char** argv) {
             for (std::size_t i = 2; i < moduleNames.size(); ++i) mf << "module " << moduleNames[i] << "\n";
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
             if (!o.emitObj) mf << "start _start okaycodegen\n";
+            bool usesThreads = false;  // the thread functions of the Windows layer are in (WindowsOs.hpp)
+            for (const MapEntry& e : map) usesThreads = usesThreads || e.name == "__okay_os_tp_get";
             if (o.target == Target::WindowsX64)
-                for (const std::string& n : WindowsImports()) mf << "import " << n << " kernel32.dll\n";
+                for (const std::string& n : WindowsImports(usesThreads)) mf << "import " << n << " kernel32.dll\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;

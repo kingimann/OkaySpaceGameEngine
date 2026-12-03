@@ -1,0 +1,6 @@
+module thread_channel_slice
+import std.sync
+
+void main() {
+    var c = sync.Channel<str>(4)
+}

@@ -30,7 +30,7 @@ const char* LaterStage(const std::string& word) {
     if (word == "interface" || word == "extend") return "stage 4, its interface part";
     if (word == "try" || word == "throw" || word == "catch") return "stage 6";
     if (word == "class") return "stage 7";
-    if (word == "spawn" || word == "async" || word == "await") return "a later stage";
+    if (word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
 
@@ -373,9 +373,17 @@ private:
             Next();
             isUnsafe = true;
         }
+        // `threadlocal T name`: a module variable with one copy per thread (design note 30)
+        bool isThreadLocal = false;
+        int tlLine = Peek().line, tlCol = Peek().column;
+        if (IsWord("threadlocal") && Peek(1).type == Tok::Ident) {
+            Next();
+            isThreadLocal = true;
+        }
         CheckLaterStage(Peek());
         if (IsWord("const")) {
             if (isUnsafe) Fail("OS1002", Peek().line, Peek().column, "`unsafe` goes with a function, not a constant");
+            if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a constant");
             Next();
             GlobalDecl g;
             g.isConst = true;
@@ -424,6 +432,7 @@ private:
             if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
             GlobalDecl g;
             g.isPublic = isPublic;
+            g.isThreadLocal = isThreadLocal;
             g.type = std::move(f.result);
             g.line = f.line;
             g.col = f.col;
@@ -439,6 +448,7 @@ private:
             return;
         }
         if (isVar) Expected("a type before the function name");
+        if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
         FuncRest(f);
         if (f.cExtern) {
             m.funcs.push_back(std::move(f));
@@ -544,6 +554,8 @@ private:
     // `Name name`, `ptr<T> name`, and with array types `T[3] name`, `T[] name`, `T[2][3] name`.
     bool StartsDeclaration() const {
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
+        if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
+            return false;  // `spawn Worker(x)` as a statement (design note 30), not a variable of a type named spawn
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
         int o = 1;
         if (Peek(1).type == Tok::Lt && Peek(1).line == Peek().line) {
@@ -1001,6 +1013,14 @@ private:
 
     ExprP Unary() {
         const Token& at = Peek();
+        // `spawn F(args)`: F runs on a new thread (design note 30). `spawn` is a word only before a name.
+        if (IsWord("spawn") && Peek(1).type == Tok::Ident) {
+            Token sp = Next();
+            ExprP e = Unary();
+            if (e->kind != ExprKind::Call) Fail("OS2080", sp.line, sp.column, "`spawn` takes a call of a function: spawn Worker(x)");
+            e->spawn = true;
+            return e;
+        }
         if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
             Token op = Next();
             ExprP e = NewExpr(ExprKind::Unary, op.line, op.column);

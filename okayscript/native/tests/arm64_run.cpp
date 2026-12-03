@@ -8,6 +8,7 @@
 #include "tests/arm64_sim.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -25,9 +26,15 @@ int main(int argc, char** argv) {
     std::vector<unsigned char> elf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     arm64sim::Machine m;
     m.stackBytes = 8u << 20;
+    // OKAY_ARM64_SEED picks the order in which the program's threads take turns (arm64_sim.hpp); 1 unless set.
+    if (const char* seed = std::getenv("OKAY_ARM64_SEED")) m.seed = std::strtoull(seed, nullptr, 10);
     arm64sim::Result r = m.run(elf, 4000000000ULL);
     std::fwrite(r.out1.data(), 1, r.out1.size(), stdout);
     std::fwrite(r.out2.data(), 1, r.out2.size(), stderr);
+    // OKAY_ARM64_STEPS=1: the number of instructions run, on standard error (a measure that the machine's load does not
+    // change, for before/after comparisons of the code a change makes).
+    if (std::getenv("OKAY_ARM64_STEPS"))
+        std::fprintf(stderr, "arm64_run: %llu steps\n", static_cast<unsigned long long>(r.steps));
     if (!r.ok) {
         std::fprintf(stderr, "arm64_run: %s (after %llu steps)\n", r.error.c_str(), static_cast<unsigned long long>(r.steps));
         return 125;

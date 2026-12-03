@@ -1,0 +1,1 @@
+bad/thread_shared_ptr.okay:9:18: error OS2083: Shared<Holder>: several threads read what it holds at once, and a Holder cannot be shared: its field `p` is a ptr<i64>: a raw pointer (ptr<i64>) is not checked across threads

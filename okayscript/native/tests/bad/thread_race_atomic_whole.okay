@@ -1,0 +1,14 @@
+module thread_race_atomic_whole
+import std.thread
+import std.sync
+
+// An Atomic is shared safely through its methods; assigning the whole Atomic is a plain write, and a race.
+sync.Atomic<i64> hits
+
+void Reset() {
+    hits = sync.Atomic<i64>(0)
+}
+
+void main() {
+    var h = spawn Reset()
+}

@@ -60,6 +60,7 @@ struct Expr {
     bool parens = false;            // written inside ( )
     bool refArg = false;            // a call argument written `ref x` (design note 3.1 rule 3)
     bool ownArg = false;            // a call argument written `own x`
+    bool spawn = false;             // a Call written `spawn F(args)`: F runs on a new thread (design note 30)
     std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<i64>(..)`, `List<i32>()`
 
     // Filled by the checker.
@@ -236,6 +237,7 @@ struct ImportDecl {
 struct GlobalDecl {
     bool isConst = false;
     bool isPublic = false;
+    bool isThreadLocal = false;  // `threadlocal T name`: one per thread (design note 23.4, 30)
     std::string name;
     int line = 0;
     int col = 0;

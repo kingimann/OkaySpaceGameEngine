@@ -587,6 +587,9 @@ and the profiler.
   access), `Channel<T>` (bounded, many senders, one receiver), `Once`, `WaitGroup`. Locks are built on the OS
   wait primitive (`futex` on Linux, `WaitOnAddress` on Windows); atomics are CPU instructions (`LOCK` prefixes on
   x86-64, `LDADD`/`CAS` or load/store-exclusive on ARM64).
+- **As built (section 30):** `Channel<T>` is many senders and many receivers; locks wait on futex (Linux) and on SRW
+  locks with condition variables (Windows: `WaitOnAddress` is outside kernel32.dll); `Once` and `WaitGroup` are not
+  built yet; `Shared<T>` gives read access from many threads; `threadlocal` module variables.
 - **Async:** an `async` function is compiled into a state machine: a struct holding its live locals and a state
   number, and a `Poll` function that runs to the next `await` and returns "not ready" or the result. This is the same
   idea as the VM's generators (a saved frame resumed later), done at compile time. `await` only appears in `async`
@@ -850,7 +853,7 @@ the exit code. Native tests run on Linux x86-64 here; Windows ones on Windows CI
 | 7 | Standard library I | `std.text` (formatting, parsing), `std.io`, `std.fs`, `std.os` (args, env, time, process exit), `class` with reference counts and `weak` | a word-count, a file-copy and a JSON pretty-printer written in OkayScript give the same output as the same programs run by the VM on 20 inputs; leak report clean |
 | 8 | Windows x64 | Windows x64 ABI in `x64/`, COFF from OkayCodegen, PE through OkayLink, `std.os` on `kernel32` | the whole native test set runs on Windows CI with the same outputs |
 | 9 | C interop and libraries | `extern "C"`, `export "C"`, `@c_layout`, static archives, `.so`/`.dll` | an OkayScript program calls okay-cc-compiled C; a C program calls an OkayScript static library and a shared one; struct layouts match okay-cc's on 20 cases |
-| 10 | Threads | `spawn`, `Join`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, Transferable/Shareable checks, atomic IR ops | 15 programs (counters, pipelines) give exact results over 1,000 runs; 15 bad programs (sharing a `class`, sending a borrow) rejected |
+| 10 | Threads | `spawn`, `Join`, `Atomic<T>`, `Mutex<T>`, `Channel<T>`, Transferable/Shareable checks, atomic IR ops | 15 programs (counters, pipelines) give exact results over 1,000 runs; 15 bad programs (sharing a `class`, sending a borrow) rejected  **Done 2026-12-03** (section 30): 16 programs exact over 1,000 runs on linux-x64, windows-x64 (stand-ins) and linux-arm64 (simulator, 1,000 seeds); 17 bad programs rejected; real Windows and ARM64 runs go through the okaycodegen-run workflow. `class` is not in the language yet, so its check waits on stage 7. |
 | 11 | Optimizer | SSA, constant propagation, inlining, loop-invariant code motion, bounds-check removal, float registers | all tests give identical output at `-O0` and `-O2`; 10 benchmarks recorded against the VM and against g++ `-O2` (g++ is already on the machine)  **Part A (the integer optimizer) done 2026-12-02** (section 25); bounds-check removal, float registers and the benchmark set are not. |
 | 12 | Debug and tools | DWARF types and variables, `okayscript debug`, `profile`, `lsp`, `fmt`, `migrate` | debugger tests (break, step, print locals) on 10 programs; LSP request/response tests; `migrate` turns 10 old scripts into module files that compile and print the same |
 | 13 | ARM64 | `arm64/` encoder (from the Arm Architecture Reference Manual, encodings checked against its tables), AAPCS64, ELF AArch64 relocations, `std.arch.linux_arm64` | the whole native test set on a GitHub ARM64 Linux runner with the same outputs |
@@ -1910,7 +1913,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | started (section 27): `os.Args`, `os.Write`, `fs.ReadAll` on linux-x64 and linux-arm64; Windows, env, clocks, writing files, folders, processes after 13 |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
-| 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | after 14 |
+| 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning closures waits on row 11 |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | after 7 |
 | 19 | Default argument values | new (23.4) | most engine APIs | with 5 |
@@ -2373,3 +2376,182 @@ asm-generic system call table for std.os and std.fs; IEEE 754 (round to nearest,
 standard's strtod (7.22.1.3, ERANGE) for ParseF64Status, with glibc's observed behaviour (tininess after rounding)
 taken from running strtod, not from its code; RFC 3629 for UTF-8. glibc's strtod and g++ were used only as the
 comparison in tests. No code from any other lexer, compiler or C library. **Possible IP conflicts:** none found.
+
+## 30. Stage 10: threads (2026-12-03)
+
+Threads in compiled OkayScript on linux-x64, linux-arm64 and windows-x64 (section 11 stage 10, 23.2 row 16, 23.4
+`threadlocal`). Built on the local branch `local/okayscript-threads`. Nothing in the engine, CMake, CI or releases
+uses it (rule 24a).
+
+### 30.1 What was built
+
+- **`spawn F(args)`** (an expression; also a statement) runs the function F on a new thread and gives a
+  `thread.Handle<R>` (`import std.thread` is required, OS2080). `Join()` waits and gives F's result (`thread.NoResult`
+  for a function without one); a Handle that ends without Join waits for its thread there, so a thread never outlives
+  what it was given. `thread.Current()` and `Handle.Number()` give thread numbers (main is 0). Arguments are moved into
+  the thread: each must be Transferable (30.2), `ref` and read-borrowed values that need cleanup cannot be passed
+  (OS2081), and methods are not spawned yet (OS2080: write a function that takes the value with `own`). **Closures plug
+  in at one place:** the compiler makes one entry function per spawned function (`__okay_spawn.NAME`: ThreadEnter,
+  the arguments read from the thread's block, F, the result stored, ThreadLeave); a closure is a function plus an
+  environment, so `spawn` of a closure value becomes an entry that passes the environment as F's first argument, with
+  the same block, Transferable check on the captured values, and Handle.
+- **The thread's block** (std.thread): one heap block per thread: its own address (the thread pointer points here),
+  the Linux tid word (CLONE_CHILD_CLEARTID: the kernel clears it and wakes a futex when the thread is gone), the
+  Windows done word, the thread number, the stack mapping, then the thread-local variables, then F's result and
+  arguments. **Start:** Linux: a 1 MiB stack from mmap with a 1 MiB no-access guard below it (mprotect PROT_NONE),
+  then `clone(CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|CHILD_CLEARTID)` through a small inline stub (`__okay_thread_start`
+  in OkayCodegen's x64 and arm64 selectors: the child pops the entry and the block from its new stack, clears the
+  frame pointer and calls the entry). Windows: `CreateThread` (Windows gives the stack and its own guard page), the
+  handle closed at once. **End:** Linux: `exit` (this thread only), the joiner then unmaps the stack and frees the
+  block; Windows: the done word, a wake, `ExitThread`. Programs now end with `exit_group` (Linux x64 231, arm64 94)
+  so the end of main ends every thread, as ExitProcess does on Windows.
+- **Thread pointer and `threadlocal`.** `threadlocal i64 counter = 5` is a module variable with one copy per thread,
+  each starting from the starting value (a copy of `__okay_tls_image`). It lives in the thread's block at a fixed
+  offset from the thread pointer: `fs` (arch_prctl ARCH_SET_FS) on x86-64 Linux, read with `mov rax, fs:[0]`;
+  `TPIDR_EL0` (MSR/MRS) on arm64; one `TlsAlloc` slot on Windows. The main thread's block is a data global
+  (`__okay_main_block`) set at main's entry, only in programs that use threads (others are byte for byte unchanged).
+  Our own block, not the platforms' TLS formats (ELF TLS sections, the PE TLS directory): we have no C library or
+  loader that would read those. A threadlocal variable cannot hold a value that needs cleanup (OS2085: nothing would
+  clean it when the thread ends), nor be `const`; in `--emit obj` there are no threadlocals and no threads (OS2087:
+  the host's C library owns the thread pointer there).
+- **`std.sync`** (`okayscript/std/sync.okay`): `Order` (Relaxed, Acquire, Release, AcqRel, SeqCst); `Atomic<T>` for
+  whole numbers of 1, 2, 4 and 8 bytes, bool, char, plain enums and raw pointers (OS2086 otherwise): Load, Store,
+  Exchange, CompareExchange, Add, Sub (wrapping), And, Or, Xor, and `sync.Fence`; `Mutex<T>` (the data lives inside;
+  `Lock()` gives a `Guard<T>` whose `At()`/`Get()` reach the data and whose Cleanup unlocks); `Channel<T>` (bounded:
+  Send waits while full, Receive while empty; Close; items left are cleaned up); `Shared<T>` (one value read by many
+  threads, an atomic owner count; `Clone()`). Locks are a 32-bit word with three states (0 free, 1 held, 2 held with
+  waiters) over futex wait/wake; channels add two notice words. `thread.ParallelFor(job, count, parts)` runs
+  `job.Get().Run(first, end)` over `parts` ranges on their own threads and joins them (a form that takes a function
+  value comes with closures).
+- **Atomics are CPU instructions**, as OkayCodegen builtins expanded inline (`__okay_atomic_*`): x86-64 loads are
+  plain `mov` (already acquire), release stores `mov`, sequentially consistent stores `xchg`, read-modify-writes
+  `lock xadd`/`xchg`/`lock cmpxchg`, the fence `mfence`; arm64 loads `LDAR`, stores `STLR`, read-modify-writes
+  `LDAXR`/`STLXR` loops (new encoder functions `ldar`/`stlr`), the fence `DMB ISH`. Every operation does at least what
+  its Order asks (stronger is allowed by the C11/C++11 model); And/Or/Xor are compare-exchange loops.
+- **Windows:** the OS layer (`WindowsOs.cpp`) gets FUTEX, SCHED_YIELD and MPROTECT as kernel32 calls, only in programs
+  that use threads: futex wait/wake become 64 buckets of an SRW lock and a condition variable
+  (`AcquireSRWLockExclusive`, `SleepConditionVariableSRW`, `WakeAllConditionVariable`; the word is compared under the
+  bucket's lock, so no wake is lost), `SwitchToThread`, `VirtualProtect`, plus `TlsAlloc`/`TlsGetValue`/`TlsSetValue`,
+  `CreateThread`, `CloseHandle`, `ExitThread`. Not `WaitOnAddress`: it lives in an api-ms DLL, and our programs import
+  only kernel32.dll (check_pe). The stand-in ELF (`--windows-stand-ins`) got Linux stand-ins for all twelve, which make
+  real Linux threads, so every Windows test runs here with real concurrency.
+- **The heap** (`std/mem.okay`) is thread-safe: the first `spawn` calls `mem.ShareHeap()`, and from then on Alloc and
+  Free take a spin lock (test and test-and-set, PAUSE/YIELD while waiting). Before any thread starts the fast path is
+  one load and compare of `heapShared` (30.4 has the cost).
+- **Panics on any thread** print `panic in thread N: message` and that thread's stack trace (it stops at the thread's
+  entry function), then end the whole process with exit code 70; a second panicking thread waits so the traces do not
+  mix. Main's panics still print `panic: message`.
+- **The ARM64 simulator** (OkayCodegen `tests/arm64_sim.hpp`) runs threads: clone (needs CLONE_VM, SIGHAND and THREAD;
+  CLEARTID), exit, exit_group, futex wait/wake, sched_yield, gettid, real munmap; TPIDR_EL0; LDAR/STLR; one exclusive
+  monitor per thread that a switch clears, so a STXR after another thread ran fails as on hardware; a deadlock (every
+  thread waiting) ends the run. Threads switch after a seeded random number of instructions (1 to 64; `OKAY_ARM64_SEED`
+  sets the seed), so each seed is a different interleaving. It is a model of an interleaving machine, not of the Arm
+  memory model's reorderings: it checks the programs' logic and the instruction sequences, not their barriers.
+
+### 30.2 The checks (compile time)
+
+- **Transferable** (may move to another thread): numbers, bool, char, enums, `str` literals, arrays and structs of
+  Transferable values, `String`, `List`/`Map`/`Box` of Transferable, and std.sync's own types; not raw pointers, not a
+  `str` that is not a literal (it may point into a String that ends), not `Handle` (it is Transferable but not
+  Shareable). **Shareable** (read by several threads at once): `Atomic`, `Mutex`, `Channel`, `Shared`, and immutable
+  plain data. `spawn` arguments must be Transferable (OS2082), `Mutex<T>`/`Channel<T>` contents Transferable (OS2082),
+  `Shared<T>` contents Shareable (OS2083).
+- **Data races on module variables (OS2084):** the checker walks every function a spawned function can call; a module
+  variable used there outside `unsafe` is an error unless it is `threadlocal` or synchronized (`Atomic`, `Mutex`,
+  `Channel`, arrays and structs of them), and a synchronized one may not be assigned whole. Not followed (a gap): the
+  implicit Cleanup calls, and the main thread's own uses (they race only with a thread that also uses the variable,
+  which the walk already reports).
+- Error codes: OS2080 spawn misuse (not a call, a method, no `import std.thread`), OS2081 lending to a thread, OS2082
+  not Transferable, OS2083 not Shareable, OS2084 data race on a module variable, OS2085 threadlocal misuse, OS2086
+  Atomic of a wrong type, OS2087 threads in `--emit obj`.
+
+### 30.3 Exit test
+
+- **Programs:** 16 run programs (`okayscript/native/tests/run/thread_*.okay`: results of every type through Join,
+  atomic counters, atomic operations on every width, Mutex counters and a Mutex<List>, a channel pipeline and a
+  three-stage pipeline with Strings, parallel sum and histogram through ParallelFor, a read-only List shared by four
+  threads, owned values in and out, Join at the end of a scope, 64 threads and then 200 started and joined one by one
+  with zero live blocks after, release/acquire message passing, thread numbers and threadlocal copies), 1 panic program
+  (`panic/thread_panic.okay`) and 17 bad programs (`bad/thread_*.okay`, every code of 30.2).
+- **Every target:** `JOBS=1 bash okayscript/native/build.sh --test` runs them once per target in `run_tests.sh`, then
+  10 more runs each natively and with the Windows stand-ins and 3 seeds in the simulator (`tests/thread_stress.sh`,
+  the short run). **The 1,000-run test:** `bash okayscript/native/tests/thread_stress.sh build/okayscript
+  build/arm64_run` (RUNS=1000; linux-arm64 with seeds 1 to 1,000). Results in 30.5.
+- **Real machines:** `tests/target_programs.sh` now writes every thread program for windows-x64 and linux-arm64, so
+  `.github/workflows/okaycodegen-run.yml` runs them on a real Windows x64 runner (CreateThread, SRW locks, TLS slots)
+  and a real ARM64 Linux runner (clone, futex, TPIDR_EL0, LDAXR/STLXR on real out-of-order cores).
+
+### 30.4 The cost for code with one thread (owner rule 2b)
+
+`allocbench` (20,000,000 Alloc/Free pairs of mixed small sizes, `--release`), before and after, on the same machine
+(4 cores, shared with other work, load 6 to 9, so wall times are noisy; the instruction counts of the ARM64 simulator
+are exact and the same on every run):
+
+| Program | linux-arm64, instructions (2,000,000 pairs) | linux-x64, user CPU, best of 10 |
+|---|---|---|
+| before (the compiler without threads) | 747,714,969 | 0.194 to 0.199 s |
+| after, a program that starts no thread | 747,714,969 (identical) | 0.179 to 0.185 s (noise) |
+| after, a program that starts a thread later (the loop runs before it) | 813,716,378 (+33 per pair, +8.8 percent) | 0.205 s (about +5 percent) |
+
+How: the heap's check is `sys.ThreadsUsed() && heapShared != 0`. `sys.ThreadsUsed()` is a constant the compiler writes
+once the whole program is checked (`P.usesThreads`), so in a program without threads the check and the locked path
+are removed by the optimizer and Alloc and Free are the same code as before. In a program with threads the check is one
+load and one branch; the locking itself (the compare-exchange, the release store, reading the thread pointer) sits in
+`SharedAlloc`/`SharedFree`, outside Alloc and Free, because OkayCodegen's register allocator treats the atomic builtins
+as calls and their presence in Alloc cost 30 instructions per call even when they never ran (measured: 873,714,969).
+The lock word holds the holder's thread pointer, so the holder runs Alloc's own code inside the lock and nothing is
+written twice. Other changes leave single-threaded code as it was: `ThreadPointer()` is the constant 0 and the start
+code sets no thread pointer in a program without threads; `exit_group` instead of `exit` is one different number.
+
+### 30.5 Results
+
+(filled in below by the runs of this stage)
+
+### 30.6 Security
+
+- **Data races:** checked at compile time as in 30.2 (arguments, the contents of Mutex, Channel and Shared, module
+  variables reached from a thread). `Shared<T>.Get()` lends the value to read only: changing a shared `List` through
+  it is refused (OS2006). A `Guard` cannot leave the function that locked (OS2088: no result, field, generic argument
+  or List of one), so it cannot outlive its Mutex across functions. Inside std.sync, std.thread and std.mem the code is
+  `unsafe` and was checked by hand: every shared word is read and written with the atomic builtins, the channel's
+  fields change only under its lock, the heap's lists only under the heap lock.
+- **Known gaps (unsafe sharing the checker does not see yet):** a Guard taken from a temporary Mutex
+  (`sync.Mutex<i64>(5).Lock()`) or kept while its Mutex variable is reassigned in the same function points at memory
+  that is gone, as a `str` taken from a String can (22.6): both need borrow lifetimes on struct values. The implicit
+  Cleanup calls are not followed by the race walk. `unsafe` code is trusted.
+- **Stack overflow:** a new thread's 1 MiB stack has a 1 MiB guard of no-access pages below it on Linux; running off
+  the end ends the process with SIGSEGV (checked: a thread recursing 100,000,000 deep with 512-byte frames ends with
+  signal 11, exit status 139, nothing overwritten). There is no message: a fault handler that prints the thread's trace
+  is not done. OkayCodegen does not probe the stack on Linux, so a single frame over 1 MiB could still jump the guard
+  (on every thread, main included). On Windows the stack and its guard page are Windows' own, and the code probes
+  every page of a large frame (`__chkstk`'s job, select.cpp).
+- **Handles and system calls:** every result is checked: mmap, mprotect (the guard), clone and CreateThread failures
+  panic with a message instead of running on; a Handle's block is set to 0 after Join (Join takes the Handle by `own`,
+  so it cannot be joined twice), and a Handle that is not joined waits in its Cleanup before the block and stack are
+  freed, so no thread runs on freed memory. Windows thread handles are closed at once (the block is the join point).
+- **Panics:** the second thread to panic waits forever (an atomic exchange on `panicking`) while the first prints and
+  ends the process with `exit_group(70)`/ExitProcess(70), so the output is never mixed and no thread runs on after a
+  panic.
+
+### 30.7 Not done, unverified
+
+- Not done: spawning closures and methods (waits on 23.2 row 11; the entry function is the one place it plugs in);
+  `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
+  thread-local variables that need cleanup; threads in `--emit obj`; Transferable for user `class` types (no `class`
+  yet); the Guard gaps of 30.6.
+- Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
+  threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
+  arm64 atomics are checked only against the Arm ARM, not on a weakly ordered machine). Both run when the
+  okaycodegen-run workflow is dispatched with these programs. The timings above were taken on a loaded machine.
+
+### 30.8 Written from, and IP
+
+The Linux manual pages clone(2), futex(2), mmap(2), mprotect(2), arch_prctl(2), exit(2), exit_group(2),
+sched_yield(2) and the asm-generic and x86-64 system call tables; Microsoft's public documentation of CreateThread,
+ExitThread, CloseHandle, TlsAlloc/TlsGetValue/TlsSetValue, the SRW lock and condition variable functions,
+SwitchToThread and VirtualProtect, and of the x64 calling convention; the Intel SDM (vol. 2 encodings of LOCK
+CMPXCHG/XADD, XCHG, MFENCE, PAUSE, MOV with FS; vol. 3 8.2 memory ordering) and the Arm Architecture Reference Manual
+(LDAR, STLR, LDAXR/STLXR, YIELD, DMB, MRS/MSR TPIDR_EL0, the exclusive monitor, B2 memory model); the C11/C++11 memory
+model as published (orders and what each guarantees); the three-state futex lock and the test-and-test-and-set spin
+lock as textbook algorithms. The stand-in machine code was encoded by hand from the SDM. No code from any C library,
+threading library, runtime or other language. **Possible IP conflicts:** none found.

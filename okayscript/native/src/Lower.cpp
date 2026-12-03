@@ -10,6 +10,7 @@
 
 #include "x64/abi_sysv.hpp"
 #include "WindowsOs.hpp"
+#include "ir/build.hpp"
 
 #include "obj/image.hpp"
 
@@ -234,6 +235,30 @@ struct Owned {
 
 // Where main keeps argc and argv for ProcessArgs (design note 27).
 const char* const kArgsGlobal = "__okay_args";
+// Threads (design note 30). Every thread has a block (std.thread): a 64-byte header (word 0 its own address, the
+// thread pointer), its thread-local area (Program::tlsSize bytes), then for a spawned thread the payload: the
+// function's result at offset 0 and its arguments after it. The main thread's block is a data item.
+const int kThreadHeader = 64;
+const char* const kMainBlock = "__okay_main_block";
+const char* const kTlsImageGlobal = "__okay_tls_image";
+struct SpawnLayout {
+    int payload = 16;       // bytes, a multiple of 16
+    std::vector<int> args;  // each argument's offset in the payload
+};
+SpawnLayout LayoutSpawn(const Program& p, const FuncInfo& g) {
+    (void)p;
+    SpawnLayout l;
+    int off = g.result->kind == Type::Kind::Void ? 16 : ((g.result->size > 0 ? g.result->size : 1) + 15) / 16 * 16;
+    for (const Type* t : g.params) {
+        int a = t->align > 8 ? t->align : 8;
+        off = (off + a - 1) / a * a;
+        l.args.push_back(off);
+        off += t->size > 0 ? t->size : 1;
+    }
+    l.payload = (off + 15) / 16 * 16;
+    return l;
+}
+std::string SpawnEntryName(const FuncInfo& g) { return "__okay_spawn." + g.symbol; }
 
 class FnLower {
 public:
@@ -276,6 +301,9 @@ public:
             Store(R(args), R(0), 8);
             Store(R(Bin(Op::Add, R(args), I(8))), R(1), 8);
         }
+        // A program with threads or threadlocal variables: the main thread's block (a data item, its thread-local
+        // area already holding the starting values) becomes the thread pointer before anything else runs.
+        if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
@@ -783,6 +811,85 @@ private:
     void StoreValue(Operand addr, Operand v, const Type* t) {
         if (t->IsAggregate()) Copy(addr, v, t->size);
         else Store(addr, v, Width(t));
+    }
+
+    // ---- threads (design note 30)
+    Operand CallNamed(const std::string& fn, std::vector<Operand> args, bool result = true) {
+        Inst in;
+        in.op = Op::Call;
+        in.func = fn;
+        in.args = std::move(args);
+        if (result) in.dst = NewReg();
+        Emit(in);
+        return result ? R(in.dst) : I(0);
+    }
+    // The thread's block (std.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
+    // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
+    Operand ThreadPointer() {
+        if (!P.usesThreads || opt_.objectFile) return I(0);
+        return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
+    }
+    void SetThreadPointer(Operand block) {
+        if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_tp_set", {block}, false);
+        else if (opt_.target == Target::LinuxArm64) CallNamed("__okay_tp_set", {block}, false);
+        else CallNamed("syscall", {I(158), I(0x1002), block});  // arch_prctl(ARCH_SET_FS, block)
+    }
+    Operand ThreadBuiltin(const Expr& e) {
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const int b = e.builtin;
+        if (b == kAtomicFence) return CallNamed("__okay_atomic_fence", {}, false);
+        if (b == kSpinHint) return CallNamed("__okay_spin_hint", {}, false);
+        if (b == kThreadPointer) return ThreadPointer();
+        if (b == kTlsSize) return I(P.tlsSize);
+        if (b == kThreadsUsed) return I(P.usesThreads ? 1 : 0);
+        if (b == kTlsImage) return P.tlsSize > 0 ? R(SymAddr(kTlsImageGlobal)) : I(0);
+        if (b == kOnWindows) return I(opt_.target == Target::WindowsX64 ? 1 : 0);
+        if (b == kSetThreadPointer) {
+            SetThreadPointer(Value(*e.kids[1]));
+            return I(0);
+        }
+        if (b == kEndThread) {
+            Operand code = Value(*e.kids[1]);
+            if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_thread_exit", {code}, false);
+            else CallNamed("syscall", {I(opt_.target == Target::LinuxArm64 ? 93 : 60), code});  // exit: this thread only
+            return I(0);
+        }
+        if (b == kStartThread) {
+            Operand entry = Value(*e.kids[1]), block = Value(*e.kids[2]), top = Value(*e.kids[3]), tid = Value(*e.kids[4]);
+            if (opt_.target == Target::WindowsX64) return CallNamed("__okay_os_thread_start", {entry, block});
+            // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_CHILD_CLEARTID
+            return CallNamed("__okay_thread_start", {I(0x250F00), top, tid, entry, block});
+        }
+        // the atomic operations on a value of e.made's width
+        const Type* t = e.made;
+        const std::string w = std::to_string(t->size);
+        Operand p = Value(*e.kids[1]);
+        if (b == kAtomicLoad) return Fit(CallNamed("__okay_atomic_load" + w, {p}).reg, t);
+        Operand x = Value(*e.kids[2]);
+        if (b == kAtomicStore) return CallNamed("__okay_atomic_xchg" + w, {p, x}, false);
+        if (b == kAtomicStoreRelease) return CallNamed("__okay_atomic_store" + w, {p, x}, false);
+        if (b == kAtomicExchange) return Fit(CallNamed("__okay_atomic_xchg" + w, {p, x}).reg, t);
+        if (b == kAtomicAdd) return Fit(CallNamed("__okay_atomic_xadd" + w, {p, x}).reg, t);
+        Operand y = Value(*e.kids[3]);  // kAtomicCas
+        return Fit(CallNamed("__okay_atomic_cas" + w, {p, x, y}).reg, t);
+    }
+    // `spawn F(args)`: std.thread.SpawnBlock makes the thread's block with room for F's result and arguments (its
+    // payload), the arguments are moved or copied in, and std.thread.SpawnStart starts the thread at F's entry function
+    // (SpawnEntries, below), which calls F with them. The value is the Handle<R>: one word, the block.
+    Operand SpawnCall(const Expr& e) {
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        SpawnLayout lay = LayoutSpawn(P, g);
+        std::vector<Operand> vals;
+        for (std::size_t i = 1; i < e.kids.size(); ++i) vals.push_back(Value(*e.kids[i]));
+        pos_ = SrcPos{F.file, e.line, e.col};
+        Operand block = CallNamed(P.funcs[static_cast<std::size_t>(P.threadFn.at("SpawnBlock"))].symbol, {I(lay.payload)});
+        Operand pay = Plus(block, kThreadHeader + P.tlsSize);
+        for (std::size_t i = 0; i < vals.size(); ++i) StoreValue(Plus(pay, lay.args[i]), vals[i], g.params[i]);
+        int entry = SymAddr(SpawnEntryName(g));
+        CallNamed(P.funcs[static_cast<std::size_t>(P.threadFn.at("SpawnStart"))].symbol, {block, R(entry)}, false);
+        int h = Local(8);
+        Store(R(h), block, 8);
+        return R(h);
     }
 
     // ---- run-time checks
@@ -1565,6 +1672,9 @@ private:
         pos_ = SrcPos{F.file, e.line, e.col};
         switch (e.kind) {
         case ExprKind::Name:
+            if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0)
+                // a `threadlocal` variable: in this thread's block, after its header (design note 30)
+                return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
             if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
             return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
@@ -1678,6 +1788,8 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
         }
+        if ((e.builtin >= kAtomicLoad && e.builtin <= kTlsSize) || e.builtin == kThreadsUsed) return ThreadBuiltin(e);
+        if (e.builtin == kSpawn) return SpawnCall(e);
         if (e.builtin == kFramePointer) {
             Inst in;
             in.op = Op::LeaFrame;
@@ -1826,6 +1938,68 @@ private:
     }
 };
 
+// The entry function of the threads that `spawn F(..)` starts (design note 30): called on the new thread's own stack
+// with the thread's block as its fourth argument (rcx on x86-64: what the clone code of OkayCodegen and Windows'
+// CreateThread both pass; x3 on arm64). It makes the block the thread pointer (std.thread.ThreadEnter), calls F with
+// the arguments from the payload the way FnLower::Call passes them (a hidden result address first for an aggregate
+// result, aggregates by address, floats in float registers), keeps F's result at the payload's start, and ends the
+// thread (std.thread.ThreadLeave, which does not come back).
+Function SpawnEntry(const Program& p, const FuncInfo& g) {
+    using namespace okaycodegen::build;
+    const SpawnLayout lay = LayoutSpawn(p, g);
+    Function f;
+    f.name = SpawnEntryName(g);
+    f.params = 4;
+    f.localSym = true;
+    int next = 4;
+    std::vector<Inst> code;
+    const int blk = 3;
+    code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadEnter"))].symbol, -1, {v(blk)}));
+    const int pay = next++;
+    code.push_back(op(Op::Add, pay, v(blk), n(kThreadHeader + p.tlsSize)));
+    auto at = [&](int off) {
+        int r = next++;
+        code.push_back(op(Op::Add, r, v(pay), n(off)));
+        return r;
+    };
+    Inst c = call(g.symbol, -1, {});
+    const bool aggregate = g.result->IsAggregate();
+    if (aggregate) c.args.push_back(v(pay));
+    for (std::size_t i = 0; i < g.params.size(); ++i) {
+        const Type* t = g.params[i];
+        int addr = at(lay.args[i]);
+        if (t->IsAggregate()) {
+            c.args.push_back(v(addr));
+            continue;
+        }
+        int val = next++;
+        Inst ld = op(Op::Load, val, v(addr));
+        ld.extra = Width(t);
+        ld.uns = Unsigned(t);
+        code.push_back(ld);
+        if (t->IsFloat() && c.fpArgs.size() < 8) {
+            c.fpArgs.push_back(v(val));
+            c.fpWidths.push_back(t->size);
+        } else {
+            c.args.push_back(v(val));
+        }
+    }
+    const bool scalar = !aggregate && g.result->kind != Type::Kind::Void;
+    if (scalar) {
+        c.dst = next++;
+        if (g.result->IsFloat()) {
+            c.fp = true;
+            c.extra = g.result->size;
+        }
+    }
+    code.push_back(c);
+    if (scalar) code.push_back(store(v(pay), v(c.dst), Width(g.result)));
+    code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadLeave"))].symbol, -1, {v(blk)}));
+    code.push_back(ret(n(0)));
+    f.blocks.push_back(block("entry", std::move(code)));
+    return f;
+}
+
 }  // namespace
 
 Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
@@ -1841,11 +2015,20 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
     }
+    for (int callee : p.spawns) {
+        const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
+        m.funcs.push_back(SpawnEntry(p, g));
+        map.push_back(MapEntry{"func", m.funcs.back().name, g.module});
+    }
     if (options.target == Target::WindowsX64) {
         // The operating system layer (WindowsOs.hpp): the compiler's own functions, listed in the map as "okayscript-os".
-        for (okaycodegen::Function& f : WindowsOsFunctions()) {
+        for (okaycodegen::Function& f : WindowsOsFunctions(p.usesThreads)) {
             map.push_back(MapEntry{"func", f.name, "okayscript-os"});
             m.funcs.push_back(std::move(f));
+        }
+        for (okaycodegen::Global& g : WindowsOsGlobals(p.usesThreads)) {
+            map.push_back(MapEntry{"data", g.name, "okayscript-os"});
+            m.globals.push_back(std::move(g));
         }
     }
     // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
@@ -1869,7 +2052,47 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
+    // Threads (design note 30): the thread-local variables' starting values, once as the image each new thread's block
+    // copies (read-only), once inside the main thread's block (a header whose first word is the block's own address).
+    if (p.usesThreads && !options.objectFile) {
+        Global img;
+        img.name = kTlsImageGlobal;
+        img.rodata = true;
+        img.localSym = true;
+        img.size = p.tlsSize > 0 ? p.tlsSize : 16;
+        img.bytes.assign(static_cast<std::size_t>(img.size), 0);
+        Global mb;
+        mb.name = kMainBlock;
+        mb.rodata = false;
+        mb.localSym = true;
+        mb.size = kThreadHeader + p.tlsSize;
+        mb.bytes.assign(static_cast<std::size_t>(mb.size), 0);
+        mb.relocs.push_back({0, kMainBlock});
+        for (const GlobalInfo& gi : p.globals) {
+            if (gi.tlsOffset < 0) continue;
+            for (const InitItem& it : gi.init) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    Global& g = pass == 0 ? img : mb;
+                    int at = gi.tlsOffset + it.offset + (pass == 0 ? 0 : kThreadHeader);
+                    if (it.isStr) {
+                        g.relocs.push_back({at, strs.Get(it.text, gi.module)});
+                        PutWord(g.bytes, static_cast<std::size_t>(at) + 8, it.text.size());
+                    } else {
+                        std::uint64_t u = static_cast<std::uint64_t>(static_cast<unsigned __int128>(it.value));
+                        for (int k = 0; k < it.size && k < 8; ++k)
+                            g.bytes[static_cast<std::size_t>(at + k)] = static_cast<unsigned char>((u >> (8 * k)) & 0xff);
+                    }
+                }
+            }
+        }
+        // listed under std.core: the thread state every program with threads has (its panic routine reads it)
+        m.globals.push_back(std::move(img));
+        map.push_back(MapEntry{"data", kTlsImageGlobal, "std.core"});
+        m.globals.push_back(std::move(mb));
+        map.push_back(MapEntry{"data", kMainBlock, "std.core"});
+    }
     for (const GlobalInfo& gi : p.globals) {
+        if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
         Global g;
         g.name = gi.symbol;
         g.rodata = false;

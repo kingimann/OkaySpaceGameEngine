@@ -1,0 +1,33 @@
+module thread_mutex_list
+import std.thread
+import std.sync
+import std.mem
+
+// A Mutex<List<i64>> shared through Shared: three threads push under the lock; then the list is summed.
+void Fill(own sync.Shared<sync.Mutex<List<i64>>> m, i64 from, i64 n) {
+    for (i64 i = from; i < from + n; i++) {
+        var g = m.Get().Lock()
+        g.At().Push(i)
+    }
+}
+
+i64 Run() {
+    var m = sync.Shared<sync.Mutex<List<i64>>>(sync.Mutex<List<i64>>(List<i64>()))
+    var a = spawn Fill(m.Clone(), 0, 3000)
+    var b = spawn Fill(m.Clone(), 3000, 3000)
+    Fill(m.Clone(), 6000, 3000)
+    a.Join()
+    b.Join()
+    var g = m.Get().Lock()
+    i64 s = 0
+    for (u64 i = 0; i < g.Get().Length(); i++) {
+        s += g.Get().Get(i)
+    }
+    print(g.Get().Length())
+    return s
+}
+
+void main() {
+    print(Run())
+    print(mem.LiveBlocks())
+}

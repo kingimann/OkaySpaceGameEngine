@@ -40,6 +40,12 @@ const std::vector<OsCall>& OsCalls() {
         // the heap's pages (std.mem): mmap(addr, length, prot, flags, fd, offset) and munmap(addr, length)
         {"MMAP", 9, 222, "__okay_os_mmap", 6, nullptr},
         {"MUNMAP", 11, 215, "__okay_os_munmap", 2, nullptr},
+        // threads (std.sync, std.thread; design note 30): futex(addr, op, value, timeout, addr2, value3),
+        // sched_yield(), mprotect(addr, length, prot) for a thread stack's guard page. On windows-x64 these come with
+        // the thread part of the OS layer (WindowsOs.cpp): futex with slim reader/writer locks and condition variables.
+        {"FUTEX", 202, 98, "__okay_os_futex", 6, nullptr},
+        {"SCHED_YIELD", 24, 124, "__okay_os_yield", 0, nullptr},
+        {"MPROTECT", 10, 226, "__okay_os_mprotect", 3, nullptr},
     };
     return calls;
 }

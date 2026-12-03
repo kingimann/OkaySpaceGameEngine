@@ -226,6 +226,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
 
     std::vector<Cand> cands;
     cands.reserve(scene.Objects().size());
+    bool anyPlanar = false;   // a flat ground shadow is drawn: keep the opaque scene order (Frame::items)
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         if (!go || !go->ActiveInHierarchy() || go->HiddenFromCamera(ignore)) continue;
@@ -250,6 +251,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         const bool movingUv = mr->uvScroll.x != 0.0f || mr->uvScroll.y != 0.0f;
         const bool opaque = mr->color.a >= 0.999f;
         const bool planar = mr->groundShadow && mr->castShadows && !ShadowsEnabled();
+        anyPlanar = anyPlanar || planar;
         c.batchable = opaque && !skinned && !movingUv && !mr->outline && !mr->triplanar && !planar
                       && mesh->TriangleCount() > 0 && mesh->TriangleCount() < 20000;
         c.dynamic = c.batchable && !go->isStatic;
@@ -276,7 +278,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
     }
     std::vector<int> consumed(cands.size(), 0);   // 0 draw, 1 swallowed, 2 emit batch
     std::vector<int> batchAt(cands.size(), -1);
-    struct Batch { const Mesh* mesh = nullptr; MeshRenderer* mr = nullptr; GameObject* go = nullptr; int lod = -1; };
+    struct Batch { const Mesh* mesh = nullptr; MeshRenderer* mr = nullptr; GameObject* go = nullptr; int lod = -1; Bounds box; };
     std::vector<Batch> batches;
     for (auto& kv : groups) {
         Group& g = kv.second;
@@ -329,6 +331,12 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         b.mr = cands[(std::size_t)first].mr;
         b.go = cands[(std::size_t)first].go;
         b.lod = cands[(std::size_t)first].lod;
+        for (int i : g.idx) {
+            const Bounds& mb = cands[(std::size_t)i].box;
+            if (mb.IsEmpty()) continue;
+            if (b.box.IsEmpty()) b.box = mb;
+            else b.box.Encapsulate(mb);
+        }
         for (int i : g.idx) consumed[(std::size_t)i] = 1;
         consumed[(std::size_t)first] = 2;
         batchAt[(std::size_t)first] = slot;
@@ -351,19 +359,39 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
             it.model = Mat4::Identity();
             it.lod = batches[(std::size_t)slot].lod;
             it.materialKey = cands[(std::size_t)i].key;
+            it.box = batches[(std::size_t)slot].box;
             it.batched = true;
             st.frame.items.push_back(it);
             continue;
         }
         const Cand& c = cands[(std::size_t)i];
         Item it;
-        it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod; it.materialKey = c.key;
+        it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod; it.materialKey = c.key; it.box = c.box;
         st.frame.items.push_back(it);
     }
-    // Transparents after opaques so a blended surface is not covered by a later solid.
-    std::stable_partition(st.frame.items.begin(), st.frame.items.end(), [](const Item& it) {
-        return it.mr && it.mr->color.a >= 0.999f;
-    });
+    // Submit order (optimize::DrawOrder, the rules PlanBatches uses): transparents after opaques, back to front, so
+    // each blended surface lands on what is behind it; opaques grouped by program, material and mesh so the renderers
+    // skip the constants that stay the same, then front to back.
+    {
+        std::vector<optimize::DrawItem> keys(st.frame.items.size());
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const Item& it = st.frame.items[i];
+            optimize::DrawItem& d = keys[i];
+            d.transparent = !(it.mr && it.mr->color.a >= 0.999f);
+            d.stateKey = it.mr && it.mr->shader == MeshRenderer::Shader::Custom
+                         ? (std::hash<std::string>{}(it.mr->customShader) | 1u) : 0u;   // the program: main, or a custom one
+            const std::uint64_t mk = it.materialKey;
+            d.materialId = (int)(std::uint32_t)(mk ^ (mk >> 32));
+            const std::uint64_t mp = (std::uint64_t)reinterpret_cast<std::uintptr_t>(it.mesh);
+            d.meshId = (int)(std::uint32_t)(mp ^ (mp >> 32));
+            d.bounds = it.box;
+        }
+        const std::vector<int> order = optimize::DrawOrder(keys, eye, anyPlanar);
+        std::vector<Item> sorted;
+        sorted.reserve(order.size());
+        for (int i : order) sorted.push_back(st.frame.items[(std::size_t)i]);
+        st.frame.items.swap(sorted);
+    }
     st.frame.ready = true;
     LastCullCounters().drawn = (int)st.frame.items.size();
     LastCullCounters().culled = st.frame.frustumCulled;

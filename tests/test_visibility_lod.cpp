@@ -165,6 +165,52 @@ int main() {
         visibility::OcclusionCullingEnabled() = true;
     }
 
+    RUN_SUITE("submit order: opaque grouped by material, transparent back to front");
+    {
+        // Transparent objects used to keep the scene order (only moved after the opaque ones), so a near pane listed
+        // before a far one was blended first and the far one painted over it. Now they come back to front, and the
+        // opaque objects come grouped by material (then front to back), whatever the scene order.
+        Scene s;
+        const bool shadowsWere = ShadowsEnabled();
+        ShadowsEnabled() = true;                       // shadow maps on: no flat ground shadows, so the opaques sort
+        for (int i = 0; i < 6; ++i)
+            Box(s, "Opaque", {(i - 2.5f) * 1.2f, 0.5f, -2.0f - 0.1f * i}, (i % 2) ? Color(1, 0, 0, 1) : Color(0, 0, 1, 1), false);
+        for (int i = 0; i < 4; ++i)                    // nearest first in the scene
+            Box(s, "Glass", {0.3f * i, 0.5f, 4.0f - 2.0f * i}, Color(0.5f, 0.8f, 1, 0.4f), false);
+        visibility::OcclusionCullingEnabled() = false;
+        visibility::DynamicBatchingEnabled() = false;
+        const Vec3 eye{0, 2, 12};
+        const visibility::Frame& f = visibility::Build(s, CamVP(eye), eye, 320, 240, 60, nullptr);
+        CHECK(f.items.size() == 10u);
+        int firstGlass = -1, materialRuns = 0;
+        for (int i = 0; i < (int)f.items.size(); ++i) {
+            const bool glass = f.items[(std::size_t)i].mr->color.a < 0.999f;
+            if (glass && firstGlass < 0) firstGlass = i;
+            if (!glass && (i == 0 || f.items[(std::size_t)i].materialKey != f.items[(std::size_t)i - 1].materialKey)) ++materialRuns;
+            if (!glass) CHECK(firstGlass < 0);         // every opaque item before every transparent one
+        }
+        CHECK(firstGlass == 6);
+        CHECK(materialRuns == 2);                      // red and blue each in one run (the scene alternates them)
+        float last = 1e9f;
+        bool backToFront = true;
+        for (std::size_t i = (std::size_t)(firstGlass < 0 ? 0 : firstGlass); i < f.items.size(); ++i) {
+            const float d = (f.items[i].box.center - eye).Magnitude();
+            if (d > last + 1e-4f) backToFront = false;
+            last = d;
+        }
+        CHECK(backToFront);
+        // Flat ground shadows (shadow maps off) are blended right after their object: the opaque order is kept then.
+        ShadowsEnabled() = false;
+        const visibility::Frame& g = visibility::Build(s, CamVP(eye), eye, 320, 240, 60, nullptr);
+        bool sceneOrder = true;
+        for (int i = 1; i < 6 && i < (int)g.items.size(); ++i)
+            if (g.items[(std::size_t)i].box.center.x < g.items[(std::size_t)i - 1].box.center.x) sceneOrder = false;
+        CHECK(sceneOrder);
+        ShadowsEnabled() = shadowsWere;
+        visibility::OcclusionCullingEnabled() = true;
+        visibility::DynamicBatchingEnabled() = true;
+    }
+
     RUN_SUITE("no lod and no occluder matches the old list");
     {
         Scene s;

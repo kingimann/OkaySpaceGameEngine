@@ -23,10 +23,15 @@ struct Item {
     int lod = -1;           ///< -1 when the object has no LOD Group
     bool batched = false;   ///< mesh is already in world space; model is identity
     std::uint64_t materialKey = 0;   ///< equal for objects that draw with the same material values and pictures
+    Bounds box;             ///< world-space bounds (a batch: all its members); the draw order sorts on its centre
 };
 
 struct Frame {
-    std::vector<Item> items;          ///< what a GPU renderer submits (merged where safe)
+    /// What a GPU renderer submits (merged where safe), in submit order (optimize::DrawOrder): opaque items grouped by
+    /// program, material and mesh, then front to back; transparent items last, back to front. While flat ground
+    /// shadows are drawn (shadow maps off) the opaque items keep the scene order, because each ground shadow is
+    /// blended right after its object and the picture depends on that order.
+    std::vector<Item> items;
     int frustumCulled = 0;
     int occluded = 0;
     int lodCulled = 0;

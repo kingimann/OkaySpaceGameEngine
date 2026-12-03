@@ -11,6 +11,7 @@
 //          bench_gpu_frame --scene cubes400 --frames 100 --size 640x360
 //          bench_gpu_frame --baseline            print the counts as baseline lines (paste into the baseline file)
 //          bench_gpu_frame --check <file>        fail (exit 1) when a count is above its line in <file>
+//          bench_gpu_frame --dump <dir>          also write each scene's last picture as <dir>/<scene>.rgba (raw RGBA8)
 // Needs a display with OpenGL (tests/run_under_xvfb.sh gives Mesa's software GL, llvmpipe); exits 77 (skipped)
 // without one. On llvmpipe the "GPU" is the CPU: GPU ms there are not real graphics-card numbers.
 // The gate is the counts, never the times: the same scene must not get more draws, uploads or state changes.
@@ -179,7 +180,7 @@ struct Result {
     std::uint64_t hash = 0;
 };
 
-Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames) {
+Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames, const std::string& dumpDir) {
     Scene& s = *b.scene;
     ShadowsEnabled() = b.shadows;
     s.Start();
@@ -204,6 +205,10 @@ Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames) 
     r.gpuTimed = !gpu.empty();
     r.gpuMs = Median(gpu);
     r.hash = px ? Fnv(px, (std::size_t)W * H * 4) : 0;
+    if (px && !dumpDir.empty()) {
+        std::ofstream f(dumpDir + "/" + b.name + ".rgba", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(px), (std::streamsize)((std::size_t)W * H * 4));
+    }
     return r;
 }
 
@@ -225,7 +230,7 @@ std::map<std::string, std::uint64_t> ReadBaseline(const std::string& path, bool&
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string only, checkPath;
+    std::string only, checkPath, dumpDir;
     bool printBaseline = false;
     int frames = 30, warmup = 10, W = 320, H = 180;
     for (int i = 1; i < argc; ++i) {
@@ -236,7 +241,8 @@ int main(int argc, char** argv) {
         else if (a == "--size" && i + 1 < argc) { if (std::sscanf(argv[++i], "%dx%d", &W, &H) != 2 || W < 8 || H < 8 || W > 4096 || H > 4096) { W = 320; H = 180; } }
         else if (a == "--check" && i + 1 < argc) checkPath = argv[++i];
         else if (a == "--baseline") printBaseline = true;
-        else { std::printf("usage: bench_gpu_frame [--scene NAME] [--frames N] [--warmup N] [--size WxH] [--baseline] [--check FILE]\n"); return 2; }
+        else if (a == "--dump" && i + 1 < argc) dumpDir = argv[++i];
+        else { std::printf("usage: bench_gpu_frame [--scene NAME] [--frames N] [--warmup N] [--size WxH] [--baseline] [--check FILE] [--dump DIR]\n"); return 2; }
     }
     std::unique_ptr<platform::Window> win;
     if (const int skip = gltest::OpenContext("bench_gpu_frame", 64, 64, win)) return skip;
@@ -251,7 +257,7 @@ int main(int argc, char** argv) {
     for (auto& make : AllScenes()) {
         BenchScene b = make();
         if (!only.empty() && b.name != only) continue;
-        results.push_back(Run(b, *gl, W, H, warmup, frames));
+        results.push_back(Run(b, *gl, W, H, warmup, frames, dumpDir));
     }
     for (const Result& r : results) {
         std::printf("GPUBENCH %-12s", r.scene.c_str());

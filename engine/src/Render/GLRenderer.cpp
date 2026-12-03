@@ -198,7 +198,7 @@ void GLRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3&
             g.EnableVertexAttribArray(0);
             g.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 14 * sizeof(float), (const void*)0);
             BindSkin(skin, mesh, mv, m_usdSkin, m_usdBones);
-            CountedDrawArrays(GL_TRIANGLES, 0, (GLsizei)mv->vertCount);
+            DrawMeshVB(*mv, 0, mv->vertCount);
             continue;
         }
         BindSkin(nullptr, mesh, nullptr, m_usdSkin, m_usdBones);
@@ -260,7 +260,7 @@ void GLRenderer::DrawShadowCasters(const Scene& scene, const Mat4& lightVP, cons
             g.EnableVertexAttribArray(0);
             g.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 14 * sizeof(float), (const void*)0);
             BindSkin(skin, mesh, mv, m_udSkin, m_udBones);
-            CountedDrawArrays(GL_TRIANGLES, 0, (GLsizei)mv->vertCount);
+            DrawMeshVB(*mv, 0, mv->vertCount);
             continue;
         }
         BindSkin(nullptr, mesh, nullptr, m_udSkin, m_udBones);
@@ -309,6 +309,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
             if (m_frame - it->second.lastUse > 300u) {
                 if (it->second.vbo) g.DeleteBuffers(1, &it->second.vbo);
                 if (it->second.skinVbo) g.DeleteBuffers(1, &it->second.skinVbo);
+                if (it->second.ibo) g.DeleteBuffers(1, &it->second.ibo);
                 it = m_meshVB.erase(it);
             } else ++it;
         }
@@ -617,6 +618,8 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
     const visibility::Frame& vis = visibility::Current();
     int drawn = 0;
     frameMarks.Begin("Meshes");
+    m_objHas.assign(m_objHas.size(), 0);   // nothing known about the per-object values yet this frame
+    m_objCacheOn = true;
     for (const visibility::Item& it : vis.items) {
         GameObject* go = it.go;
         auto* mr = it.mr;
@@ -655,7 +658,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
 
         Mat4 model = it.model;
         Mat4 mvp = vp * model;
-        if (cust) BeginCustom(*cust, *mr);
+        if (cust) { m_objCacheOn = false; BeginCustom(*cust, *mr); }   // its own program and locations: no skipping
         ObjMat4(m_uMVP, mvp.m);
         ObjMat4(m_uModel, model.m);
         bool unlit = cust ? cust->unlit : (custBad || mr->unlit || mr->shader == MeshRenderer::Shader::Unlit);
@@ -813,11 +816,14 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
                     if (st) want = st;
                 }
                 if (want != bound) { applyBaseTex(want); bound = want; }
-                CountedDrawArrays(GL_TRIANGLES, rg[1], rg[2]);
+                DrawMeshVB(*mvb, rg[1], rg[2]);
             }
             if (bound != tex) applyBaseTex(tex);              // leave the state as the next object expects it
-        } else
-        CountedDrawArrays(GL_TRIANGLES, 0, drawCount);
+        } else if (mvb) {
+            DrawMeshVB(*mvb, 0, drawCount);
+        } else {
+            CountedDrawArrays(GL_TRIANGLES, 0, drawCount);
+        }
         if (transparent) {
             g.DepthMask(GL_TRUE);
             g.Disable(GL_BLEND);
@@ -840,13 +846,15 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
             // test + depth writes, overlapping triangles (front and back faces,
             // other objects' shadows) are blended once instead of stacking darker.
             g.DepthFunc(GL_LESS);
-            CountedDrawArrays(GL_TRIANGLES, 0, drawCount);
+            if (mvb) DrawMeshVB(*mvb, 0, drawCount); else CountedDrawArrays(GL_TRIANGLES, 0, drawCount);
             g.DepthFunc(GL_LEQUAL);
             g.Disable(GL_BLEND);
             ObjU1f(m_uShadowAlpha, -1.0f);
         }
-        if (cust) EndCustom(*cust);
+        if (cust) { EndCustom(*cust); m_objCacheOn = true; }
     }
+    m_objCacheOn = false;
+    g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
     frameMarks.End();
     LastCullCounters().drawn = drawn;
@@ -1102,7 +1110,11 @@ void GLRenderer::Destroy() {
     m_texInfo.clear();
     m_uploadInfo.clear();
     m_texCapsKnown = false;
-    for (auto& kv : m_meshVB) if (kv.second.vbo) g.DeleteBuffers(1, &kv.second.vbo);
+    for (auto& kv : m_meshVB) {
+        if (kv.second.vbo) g.DeleteBuffers(1, &kv.second.vbo);
+        if (kv.second.ibo) g.DeleteBuffers(1, &kv.second.ibo);
+        if (kv.second.skinVbo) g.DeleteBuffers(1, &kv.second.skinVbo);
+    }
     m_meshVB.clear();
     for (auto& kv : m_custom) if (kv.second.prog) g.DeleteProgram(kv.second.prog);
     m_custom.clear();

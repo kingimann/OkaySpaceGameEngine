@@ -1239,6 +1239,11 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME gpu_frame_bench COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:bench_gpu_frame>
              --frames 3 --warmup 3 --check ${CMAKE_CURRENT_SOURCE_DIR}/gpu_frame_bench_baseline.txt)
     set_tests_properties(gpu_frame_bench PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    # Draw order on OpenGL: transparent objects back to front whatever the scene order, constants grouped by material.
+    add_executable(test_gl_draw_order test_gl_draw_order.cpp)
+    target_link_libraries(test_gl_draw_order PRIVATE okay::engine okay::platform)
+    add_test(NAME gl_draw_order COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_gl_draw_order>)
+    set_tests_properties(gl_draw_order PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
 
 # Physics broad phase: the sort-and-sweep pair finder gives the brute force pair list in the same order, and whole 2D and 3D

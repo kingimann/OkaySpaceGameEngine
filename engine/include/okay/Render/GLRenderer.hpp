@@ -105,7 +105,14 @@ public:
 
 private:
     bool EnsureProgram();
-    // Per-object uniform sets in the mesh passes, counted into the frame's RenderStats (uniformSets).
+    // Per-object uniform sets in the mesh passes, counted into the frame's RenderStats (uniformSets). While
+    // m_objCacheOn (the main program is bound, inside the colour pass) a value equal to the one the location already
+    // holds is not sent again: objects drawn next to each other with the same material (the draw order groups them)
+    // then set only their matrices. Matrices are always sent.
+    bool m_objCacheOn = false;
+    std::vector<std::array<float, 3>> m_objVal;   // by uniform location of m_prog
+    std::vector<unsigned char> m_objHas;
+    bool ObjSame(int loc, float x, float y, float z);
     void ObjU1f(int loc, float x);
     void ObjU2f(int loc, float x, float y);
     void ObjU3f(int loc, float x, float y, float z);
@@ -263,7 +270,9 @@ private:
     // deform every frame (SkinnedMesh / Character) bypass this cache entirely.
     struct MeshVB {
         unsigned int vbo = 0;
-        int vertCount = 0;                                // vertices in the expanded buffer
+        unsigned int ibo = 0;                             // static meshes: an index buffer over the shared vertices (0: draw the vbo in order)
+        int vertCount = 0;                                // corners to draw (3 per triangle); the vertices in the vbo when ibo is 0
+        int uniqueVerts = 0;                              // vertices in the vbo
         const void* vp = nullptr;  std::size_t vn = 0;    // vertices identity
         const void* tp = nullptr;  std::size_t tn = 0;    // triangles identity
         const void* np = nullptr;  std::size_t nn = 0;    // normals identity
@@ -284,7 +293,11 @@ private:
     MeshVB* EnsureMeshVB(const Mesh& mesh, std::uint64_t version = 0);
     void BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv, int uSkin, int uBones);
     std::vector<std::array<int, 3>> m_slotRanges;         // filled by BuildExpandedVerts when it grouped the triangles by material slot
-    void BuildExpandedVerts(const Mesh& mesh, bool groupBySlot = false);   // fill m_verts (14 floats/vertex)
+    void BuildExpandedVerts(const Mesh& mesh, bool groupBySlot = false);   // fill m_verts (14 floats/vertex) and m_cornerSrc
+    std::vector<int> m_cornerSrc;                         // the mesh vertex each expanded corner came from
+    std::vector<unsigned int> m_index;                    // scratch: the index buffer EnsureMeshVB builds
+    // Draw `count` corners of a cached mesh from corner `first`: through its index buffer, or in order.
+    void DrawMeshVB(const MeshVB& mv, int first, int count);
 
     // ---- Custom (.okayshader) surfaces: one program per shader file -----------------------------
     // The program is the main mesh shader with the generated okaySurface() spliced in (OKAY_SURFACE).

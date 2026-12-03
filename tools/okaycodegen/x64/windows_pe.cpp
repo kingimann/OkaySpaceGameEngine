@@ -88,6 +88,8 @@ std::vector<unsigned char> peExecutable(const Module& m, std::string& error) {
 }
 
 const char* const kWin64AdapterPrefix = "__okay_win_";
+const char* const kStandInPrefix = "__okay_standin_";
+const char* const kStandInStart = "__okay_standin_start";
 
 namespace {
 
@@ -104,19 +106,33 @@ void codeSymbol(Image& im, const std::string& name, std::size_t at, std::size_t 
 }
 
 // __okay_win_<name>: System V arguments in, a Microsoft x64 call of <name> (see windows_pe.hpp). On entry rsp is 8 mod
-// 16; 56 bytes (32 of shadow space, two stack argument slots, 8 of padding) make it 16-aligned at the call.
-void adapter(Image& im, const std::string& name) {
+// 16; 56 bytes (32 of shadow space, two stack argument slots, 8 of padding) make it 16-aligned at the call. An import
+// with more than 6 arguments (`args`) gets one more slot for each, rounded so rsp stays 16-aligned, and its 7th and later
+// arguments are copied from the caller's stack (System V: just above the return address) to the slots above the 6th.
+void adapter(Image& im, const std::string& name, int args) {
     std::size_t at = im.bytes.size();
     im.labels[kWin64AdapterPrefix + name] = at;
-    aluImm(im, Rsp, 56, 5);  // sub rsp, 56
+    const int extra = args > 6 ? args - 6 : 0;
+    int frame = 32 + 16 + 8 * extra;
+    if (frame % 16 == 0) frame += 8;  // rsp is 8 mod 16 on entry
+    aluImm(im, Rsp, frame, 5);  // sub rsp, frame
     note(im, [] { return std::string("mov [rsp+32], r8; mov [rsp+40], r9"); });
     for (unsigned char b : {0x4C, 0x89, 0x44, 0x24, 0x20, 0x4C, 0x89, 0x4C, 0x24, 0x28}) u8(im, b);
+    for (int k = 0; k < extra; ++k) {
+        // mov rax, [rsp + frame + 8 + 8k]; mov [rsp + 48 + 8k], rax (rax is free: it carries no argument)
+        const std::uint32_t from = static_cast<std::uint32_t>(frame + 8 + 8 * k), to = static_cast<std::uint32_t>(48 + 8 * k);
+        note(im, [=] { return "mov rax, [rsp+" + std::to_string(from) + "]; mov [rsp+" + std::to_string(to) + "], rax"; });
+        for (unsigned char b : {0x48, 0x8B, 0x84, 0x24}) u8(im, b);
+        for (int i = 0; i < 4; ++i) u8(im, static_cast<unsigned char>(from >> (8 * i)));
+        for (unsigned char b : {0x48, 0x89, 0x84, 0x24}) u8(im, b);
+        for (int i = 0; i < 4; ++i) u8(im, static_cast<unsigned char>(to >> (8 * i)));
+    }
     movReg(im, R9, Rcx);  // the fourth argument first: rcx is overwritten last
     movReg(im, R8, Rdx);
     movReg(im, Rdx, Rsi);
     movReg(im, Rcx, Rdi);
     callRel(im, name);
-    aluImm(im, Rsp, 56, 0);  // add rsp, 56
+    aluImm(im, Rsp, frame, 0);  // add rsp, frame
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
     codeSymbol(im, kWin64AdapterPrefix + name, at, im.bytes.size(), true);
@@ -128,7 +144,10 @@ void adapter(Image& im, const std::string& name) {
 // the job with a Linux system call. A broken promise ends the program with ud2 (SIGILL). Handles are file descriptors:
 // GetStdHandle(-10, -11, -12) gives 0, 1, 2. Encodings from the Intel SDM vol. 2; Linux x86-64 system call numbers
 // read 0, write 1, mmap 9, munmap 11, getpid 39, exit_group 231.
-bool standIn(Image& im, const std::string& name) {
+// With `own` (the module defines __okay_standin_<name>), the body calls it instead (windows_pe.hpp): push rsi; push rdi;
+// lea rdi, [rsp+24] (the first argument's shadow slot); sub rsp, 8 (16-aligned for the System V call); call; add rsp, 8;
+// pop rdi; pop rsi; ret.
+bool standIn(Image& im, const std::string& name, bool own) {
     static const std::vector<unsigned char> kCheck = {
         0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,  // rsp % 16 == 8, or ud2
         0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,                                // rcx, rdx to the shadow
@@ -142,6 +161,17 @@ bool standIn(Image& im, const std::string& name) {
                                           0x78, 0x06, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x31, 0xC0, 0xC3};
     };
     std::vector<unsigned char> body;
+    if (own) {
+        std::size_t at = im.bytes.size();
+        im.labels[name] = at;
+        note(im, [&] { return "stand-in for " + name + ", calling " + kStandInPrefix + name; });
+        for (unsigned char c : kCheck) u8(im, c);
+        for (unsigned char c : {0x56, 0x57, 0x48, 0x8D, 0x7C, 0x24, 0x18, 0x48, 0x83, 0xEC, 0x08}) u8(im, c);
+        callRel(im, kStandInPrefix + name);
+        for (unsigned char c : {0x48, 0x83, 0xC4, 0x08, 0x5F, 0x5E, 0xC3}) u8(im, c);
+        codeSymbol(im, name, at, im.bytes.size(), false);
+        return true;
+    }
     if (name == "GetStdHandle") body = {0x48, 0xC7, 0xC0, 0xF6, 0xFF, 0xFF, 0xFF, 0x48, 0x29, 0xC8, 0xC3};
     else if (name == "WriteFile") body = readWrite(1);
     else if (name == "ReadFile") body = readWrite(0);
@@ -185,10 +215,13 @@ bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Imag
         error = im.why;
         return false;
     }
-    for (const std::string& n : options.imports) adapter(im, n);
+    for (const std::string& n : options.imports) {
+        auto a = options.importArgs.find(n);
+        adapter(im, n, a == options.importArgs.end() ? 0 : a->second);
+    }
     if (standIns) {
         for (const std::string& n : options.imports)
-            if (!standIn(im, n)) {
+            if (!standIn(im, n, defines(m, kStandInPrefix + n))) {
                 error = "no Linux stand-in for " + n;
                 return false;
             }
@@ -197,6 +230,10 @@ bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Imag
     // stand-in program makes the second out of the first.
     std::size_t preStart = im.bytes.size();
     if (standIns) {
+        if (defines(m, kStandInStart)) {
+            movReg(im, Rdi, Rsp);  // the stack Linux started the program with: argc, argv, 0, the environment, 0
+            callRel(im, kStandInStart);
+        }
         aluImm(im, Rsp, 8, 5);
         jmpRel(im, "_start");
     }

@@ -10,6 +10,7 @@
 
 #include "x64/abi_sysv.hpp"
 #include "WindowsOs.hpp"
+#include "x64/windows_pe.hpp"
 
 #include "obj/image.hpp"
 
@@ -510,6 +511,9 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
+        // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
+        if (g.isExtern && opt_.target == Target::WindowsX64) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
         int result = -1;
         if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
         std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));

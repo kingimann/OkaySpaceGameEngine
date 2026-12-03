@@ -1072,10 +1072,15 @@ private:
             fi.isUnsafe = fd.isUnsafe;
             fi.isGeneric = !fd.typeParams.empty();
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
-            if (fd.cExtern && !P.objectMode)
+            // In the standard library of a windows-x64 program an `extern "C"` function is a kernel32.dll function
+            // (design note 28: std.os.layer's Windows file is written with them); the executable imports it. A
+            // program's own `extern "C"` is still for objects only.
+            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && !P.objectMode &&
+                                  ms.name.compare(0, 4, "std.") == 0;
+            if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
-            if ((fd.cExport || fd.cExtern) && target != Target::LinuxX64)
+            if ((fd.cExport || fd.cExtern) && target != Target::LinuxX64 && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`export \"C\"` and `extern \"C\"` are linux-x64 only so far (section 21: the System V convention)");
             if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
@@ -3760,8 +3765,8 @@ private:
                     Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
                 if (target == native::Target::WindowsX64)
                     Fail("OS2031", base.line, base.col,
-                         "the program's arguments are not done yet on target windows-x64 (they come from kernel32's "
-                         "GetCommandLineW, not from the start code)");
+                         "`" + full + "` has nothing on target windows-x64: Windows gives main no argc and argv (std.os's "
+                         "Args reads kernel32's GetCommandLineW there)");
                 P.usesProcessArgs = true;
                 e.builtin = kProcessArgs;
                 return PtrTo(u64);

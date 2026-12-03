@@ -848,6 +848,10 @@ private:
             g.params.push_back(ii.type);
             g.modes.push_back(md.thisMode);
             g.result = md.result ? Resolve(*md.result, ms) : voidT;
+            if (md.errorType) {  // a throwing interface method (design note 49): the error word comes back through the vtable call
+                g.error = Resolve(*md.errorType, ms);
+                ErrorType(g.error, md.errorType->line, md.errorType->col);
+            }
             for (const Param& p : md.params) {
                 if (p.def) FailAt("OS2066", *p.def, "an interface method's parameters have no default values");
                 g.params.push_back(Resolve(*p.type, ms));
@@ -930,10 +934,12 @@ private:
                     m = si.methods.find(want.name);
                 }
                 const FuncInfo& have = P.funcs[static_cast<std::size_t>(m->second)];
-                if (have.error)
+                if (have.error != want.error)  // the caller reads the error word as the interface says
                     Fail("OS2095", have.decl->line, have.decl->col,
-                         "`" + have.display + "` throws, so it cannot be " + ii.name + "." + want.name +
-                             ": a call through an interface value cannot pass an error");
+                         "`" + have.display + "` " + (have.error ? "throws " + have.error->name : std::string("does not throw")) +
+                             ", but " + ii.name + "." + want.name + " " +
+                             (want.error ? "throws " + want.error->name : std::string("does not throw")) +
+                             ": they must say the same");
                 bool same = have.result == want.result && !have.refResult && have.params.size() == want.params.size() &&
                             !have.isUnsafe;
                 for (std::size_t k = 0; same && k < want.params.size(); ++k)
@@ -3801,15 +3807,28 @@ private:
     // ---- typed errors (design note 35)
     // A call of a function that throws must say what happens to its error: `try F(..)` passes it on, `F(..) catch v`
     // gives v instead. An error is never ignored (OS2090), and a call that cannot fail takes neither (OS2094).
+    // The function a call runs: a function or method of the program, or the interface method called through a vtable
+    // (or, in a generic body checked against its constraints, the constraint's method); null for anything else.
+    const FuncInfo* CalledFunc(const Expr& e) const {
+        if (e.builtin == kNoBuiltin && e.callee >= 0) return &P.funcs[static_cast<std::size_t>(e.callee)];
+        if (e.builtin != kIfaceCall || !e.made) return nullptr;
+        if (e.made->kind == Type::Kind::Iface)
+            return &P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
+        for (int id : e.made->bounds)
+            for (const FuncInfo& m : P.ifaces[static_cast<std::size_t>(id)].methods)
+                if (m.name == e.kids[0]->text) return &m;
+        return nullptr;
+    }
     void CallError(Expr& e, const Type* t) {
-        const Type* err = e.builtin == kNoBuiltin && e.callee >= 0 ? P.funcs[static_cast<std::size_t>(e.callee)].error : nullptr;
+        const FuncInfo* called = CalledFunc(e);
+        const Type* err = called ? called->error : nullptr;
         if (!err) {
             if (e.tryKind)
                 FailAt("OS2094", e, "this call cannot fail (its function does not throw): remove `" +
                                         std::string(e.tryKind == 1 ? "try" : "catch") + "`");
             return;
         }
-        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        const FuncInfo& g = *called;
         if (e.tryKind == 0)
             FailAt("OS2090", e, "`" + g.display + "` can fail with " + err->name + ", and the error cannot be ignored: "
                                 "write `try " + g.name + "(..)` to pass it on, or `" + g.name +

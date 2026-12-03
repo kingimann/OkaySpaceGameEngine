@@ -3485,8 +3485,8 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- Throwing interface methods, function values, lambdas and `main` (each needs the error word carried through an
-  indirect call or the program's exit); errors larger than 8 bytes; a `ref` result with an error.
+- Throwing function values, lambdas and `main` (each needs the error word carried through an indirect call or the
+  program's exit); errors larger than 8 bytes; a `ref` result with an error. Throwing interface methods: section 49.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4264,3 +4264,26 @@ void main() {
 
 **Written from**, and IP: design note 23.4; the idea of compile-time conditions on target constants is general (C's
 `#if`, conditional compilation in many languages); the syntax and rules are our own. Possible IP conflicts: none found.
+
+## 49. Interface methods that throw (2026-12-03)
+
+The first gap of 35.7. An interface method may say `throws E` (also with a default body). Its error comes back from
+the call through the vtable exactly as from a direct call (design note 35: the error word in the second result
+register, 0 for none; a float result through the hidden slot), so `try`, `catch` and `try { } catch` work on it and
+an ignored error is refused as for a direct call (OS2090). The checker finds the method a call runs (`CalledFunc`: a
+function of the program, the interface's method behind a vtable call, or a constraint's method in a generic body) and
+takes its error from there; the lowering passes the interface method's error type to the indirect call.
+
+A struct's method that implements an interface method must say the same about errors: both throw the same type, or
+neither throws (OS2095, "`Count.Next` does not throw, but Source.Next throws E: they must say the same"); a caller
+through the interface reads the error word as the interface says, so a mismatch either way would read a register the
+callee never set or drop an error. Before this, any throwing interface method or implementation was refused.
+
+Tests: `run/err_interface.okay` (an error from a struct, a class and a default body that uses `try` on another
+interface method; `catch` values, a `try` block with `match` on the error) on all three targets;
+`bad/err_interface` (a throwing method for a non-throwing interface method), `bad/err_interface_not_throwing` (the
+other way round), `bad/err_interface_ignored`. The old `bad/err_interface_method_throws` is gone: that is allowed now.
+
+Still not done (35.7): throwing function values and lambdas, `main`, errors larger than 8 bytes.
+
+**Written from** design note 35 (the same calling rule); our own code. Possible IP conflicts: none found.

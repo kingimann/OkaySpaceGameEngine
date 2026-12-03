@@ -1,0 +1,1 @@
+bad/err_interface_not_throwing.okay:14:9: error OS2095: `Count.Next` does not throw, but Source.Next throws E: they must say the same

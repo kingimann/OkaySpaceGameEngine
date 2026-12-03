@@ -3589,7 +3589,7 @@ private:
             in.op = Op::Call;
             in.a = R(Load(Plus(R(vt), 24 + 8 * e.variant), 8, true));
             const FuncInfo& g = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
-            return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data);
+            return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data, g.error);
         }
         if (e.builtin == kCallCValue) {  // through a C function pointer (design note 41): the C convention
             Operand target = Value(*e.kids[0]);

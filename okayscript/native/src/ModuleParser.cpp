@@ -449,10 +449,8 @@ private:
         Expect(Tok::RParen);
         if (IsWord("throws") && !AtLineStart()) {  // `throws E` (design note 35)
             const Token& w = Next();
-            if (bodyless || f.cExtern)
-                Fail("OS2095", w.line, w.column,
-                     bodyless ? "an interface method cannot throw: a call through an interface value cannot pass an error"
-                              : "an `extern \"C\"` function cannot throw: C returns no error of ours");
+            if (f.cExtern)
+                Fail("OS2095", w.line, w.column, "an `extern \"C\"` function cannot throw: C returns no error of ours");
             if (!Is(Tok::Ident)) Expected("the error type after `throws` (an enum: `throws IoError`)");
             f.errorType = Type(false);
         }

@@ -1,1 +1,0 @@
-bad/err_interface_method_throws.okay:9:24: error OS2095: an interface method cannot throw: a call through an interface value cannot pass an error

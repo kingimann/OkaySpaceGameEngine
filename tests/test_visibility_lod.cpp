@@ -117,6 +117,54 @@ int main() {
         visibility::StaticBatchingEnabled() = true;
     }
 
+    RUN_SUITE("static batches are kept between frames");
+    {
+        // Merged static batches used to be rebuilt every frame (new vertex arrays each time, so the GPU renderers'
+        // buffer caches uploaded them again). Now a batch is merged once and kept while its members, their meshes and
+        // their transforms stay the same; a moved member or an edited mesh rebuilds it in the same Mesh object.
+        Scene s;
+        std::vector<GameObject*> boxes;
+        for (int i = 0; i < 6; ++i) boxes.push_back(Box(s, "Static", {(i - 2.5f) * 1.5f, 0.5f, 0}, Color(0.3f, 0.7f, 0.2f, 1), true));
+        visibility::OcclusionCullingEnabled() = false;
+        visibility::StaticBatchingEnabled() = true;
+        const Vec3 eye{0, 3, 10};
+        const Mat4 vp = CamVP(eye);
+        auto mergedMesh = [](const visibility::Frame& f) -> const Mesh* {
+            for (const visibility::Item& it : f.items) if (it.batched) return it.mesh;
+            return nullptr;
+        };
+        auto maxY = [](const Mesh* m) { float y = -1e9f; if (m) for (const Vec3& v : m->vertices) y = std::max(y, v.y); return y; };
+        const visibility::Frame& f1 = visibility::Build(s, vp, eye, 320, 240, 60, nullptr);
+        const Mesh* m1 = mergedMesh(f1);
+        CHECK(m1 != nullptr);
+        const int r1 = f1.batchesRebuilt;                    // Build returns the same Frame object each time: copy
+        CHECK(r1 == 1);
+        const void* data1 = m1 ? (const void*)m1->vertices.data() : nullptr;
+        const float y1 = maxY(m1);
+        const visibility::Frame& f2 = visibility::Build(s, vp, eye, 320, 240, 60, nullptr);
+        const int r2 = f2.batchesRebuilt;
+        CHECK(r2 == 0);                                      // was 1 every frame
+        CHECK(mergedMesh(f2) == m1);
+        CHECK(m1 && (const void*)m1->vertices.data() == data1);   // the same vertex array: nothing for the GPU to upload
+        boxes[2]->transform->localPosition.y += 1.0f;        // a member moves: the batch is rebuilt, in place
+        const visibility::Frame& f3 = visibility::Build(s, vp, eye, 320, 240, 60, nullptr);
+        const int r3 = f3.batchesRebuilt;
+        CHECK(r3 == 1);
+        CHECK(mergedMesh(f3) == m1);
+        CHECK(maxY(mergedMesh(f3)) > y1 + 0.9f);
+        // A lone vertex edited in place (same array, same sizes): the cheap per-frame sample may miss it, the exact
+        // check that runs about once a second (60 builds) must not.
+        Mesh& src = boxes[0]->GetComponent<MeshRenderer>()->mesh;
+        src.vertices[src.vertices.size() / 2].y += 10.0f;
+        int rebuilt = 0;
+        for (int i = 0; i < 61; ++i) rebuilt += visibility::Build(s, vp, eye, 320, 240, 60, nullptr).batchesRebuilt;
+        CHECK(rebuilt == 1);
+        CHECK(maxY(mergedMesh(visibility::Current())) > y1 + 4.0f);
+        std::cout << "  batch rebuilds: first " << r1 << ", unchanged " << r2
+                  << ", moved " << r3 << ", in-place edit over 61 frames " << rebuilt << "\n";
+        visibility::OcclusionCullingEnabled() = true;
+    }
+
     RUN_SUITE("no lod and no occluder matches the old list");
     {
         Scene s;

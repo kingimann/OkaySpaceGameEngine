@@ -4,7 +4,8 @@
 # count, the test prints "better" and the line here is lowered in the same change. Format: scene metric value.
 # Taken 2026-12-03 with the measurement only (step 1 of docs/rendering/rhi.md "Upgrade round"): the old behaviour.
 # static600 uploads: the old code merged the static batches again every frame into new arrays, and the cache
-# re-uploaded them unless malloc happened to hand back the same addresses (2 to 4 of the 4 batches a frame seen).
+# re-uploaded them unless malloc happened to hand back the same addresses (2 to 4 of the 4 batches a frame, about
+# 0.6 to 1.2 MB). Step 2 (batches kept between frames, Visibility.cpp) made it 0.
 cubes400 constants 11151
 cubes400 draws 1551
 cubes400 materialSwitches 400
@@ -21,8 +22,8 @@ static600 programSwitches 2
 static600 readbacks 1
 static600 textureSwitches 1
 static600 triangles 26292
-static600 uploadBytes 1174656
-static600 uploads 4
+static600 uploadBytes 0
+static600 uploads 0
 textured240 constants 6960
 textured240 draws 960
 textured240 materialSwitches 240

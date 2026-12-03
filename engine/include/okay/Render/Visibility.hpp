@@ -32,6 +32,7 @@ struct Frame {
     int lodCulled = 0;
     int lodCount[4] = {0, 0, 0, 0};
     int batches = 0;
+    int batchesRebuilt = 0;           ///< merged this frame; the rest were kept from an earlier frame
     int drawsSaved = 0;
     int individuals = 0;              ///< visible objects before merging
     bool ready = false;

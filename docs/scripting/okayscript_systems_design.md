@@ -3587,10 +3587,9 @@ controls beyond the source the compiler already checks.
 - Real ARM64 hardware: the g++ run of the interop programs is in `okaycodegen-run`'s ARM64 job (unverified until it
   runs). Here the C++ side is compiled by okay-cc, which passes structs its own way on AArch64 (18.1), so abi,
   vec3_compare and noise_compare (struct arguments and results, HFAs, x8) run only on real ARM64 (`.only`).
-- `--lib`/`--shared`: the objects are for static linking. A shared library would need `-fPIC`-style code (GOT loads)
-  for global data references.
+- `--lib`/`--shared`: done in section 42 (every object can go into a shared library).
 - x18 (the platform register) is never used, as AAPCS64 asks for Linux and Android; calls of variadic C functions (done in section 40) and function
-  pointers across the boundary (as on the other targets).
+  pointers across the boundary (done in section 41).
 - Unwind tables in OkayScript's own executables.
 
 ### 37.8 Written from, and IP
@@ -3944,3 +3943,50 @@ in C); OkayScript closures given to C with a context pointer (the usual `void* u
 **Written from**, and IP: the System V AMD64 psABI 3.2.3, Microsoft's x64 calling convention documentation, AAPCS64
 6.4; ISO C17 6.3.2.1 and 6.5.2.2 (function designators and calls through pointers). Our own code. Possible IP
 conflicts: none found.
+
+## 42. Objects for shared libraries (2026-12-03)
+
+**What.** OkayScript's ELF objects (linux-x64 and linux-arm64, `--emit obj`) can now be linked into a shared library
+(`g++ -shared`, an Android `.so`, a plugin) as well as into a program. Before, `ld -shared` refused them ("relocation
+R_X86_64_PC32 against symbol `okay_descending' can not be used when making a shared object; recompile with -fPIC");
+it is the `--lib`/`--shared` gap of 21.7 and 37.7. There is no new option: every object is written this way, and a
+program links the same as before.
+
+The code was already position-independent apart from two kinds of reference, which the object writer
+(`tools/okaycodegen/obj/elf.cpp`) now writes differently:
+
+- **To a function or variable this object defines and exports** (`export "C"`): the relocation is against the
+  section's own symbol plus the offset, not the global name. A global with default visibility can be replaced by
+  another library's copy at load time ("preempted"), so a linker refuses a PC-relative reference to it in a shared
+  library; a reference to the section is local. The exported name is still exported. A weak definition keeps its
+  name (another object's strong one must win). One effect: inside the library, the function's address is its own,
+  while a non-PIE program that takes the address itself may get a PLT stub's address; OkayScript has no `==` on C
+  function pointers (section 41), and a PIE program (the default on current Linux and on Android) gets the same one.
+- **The address of a C function the object does not define** (section 41, `host_apply(host_double, 21)`): loaded
+  from the GOT, the table of addresses the loader fills in. x86-64: the `lea r, [rip+s]` becomes
+  `mov r, [rip+s@GOTPCREL]` (opcode 8D to 8B, `R_X86_64_REX_GOTPCRELX`); AArch64: `adrp` + `add :lo12:` becomes
+  `adrp :got:` + `ldr :got_lo12:` (`R_AARCH64_ADR_GOT_PAGE`, `R_AARCH64_LD64_GOT_LO12_NC`). Linking a program, GNU
+  ld turns them back into the direct form; our own linker (okay-ld, `tools/okaycodegen/link/link.cpp`) does the same
+  (it keeps no GOT). Calls of outside functions were already `PLT32` and `CALL26`, which work in a shared library.
+
+Data that holds addresses (string tables, class tables, `extern "C"` pointers in module variables) uses 64-bit
+absolute relocations in `.data`, which the loader fills in (`R_X86_64_RELATIVE` once linked). There are no TLS
+relocations: in an object, OkayScript never reads `fs` or `tpidr_el0` (its thread pointer is 0 there, `ThreadPointer`
+in `Lower.cpp`), so nothing needs a TLS model that a shared library cannot use.
+
+**Tests.** A new interop run, `OKAY_INTEROP_TARGET=linux-x64-shared` (in `build.sh --test`): each program's
+OkayScript objects linked into `lib<NAME>.so`, the C++ program linked against it and run; 11 programs pass, the same
+output as the static run. `interop/cfunc` gained the GOT case (`named: 43008`), which passes on linux-x64, the shared
+run, the windows-stand-ins run and linux-arm64 in our simulator through okay-ld's relaxation. Not run: an AArch64
+shared library (no AArch64 linker here; okaycodegen-run's ARM64 job links statically), and an Android `.so` on a
+device (unverified). Windows COFF objects are unchanged (a DLL needs no GOT).
+
+**Speed.** A program's code is unchanged except a C function named as a value (one `mov` from the GOT, which a static
+link turns back into the `lea`); the benchmark counts cannot move (none of them names a C function).
+**Security.** No text relocations: the code stays read-only in a shared library. The writer changes a `lea` or an
+`add` only when the bytes are exactly that instruction; otherwise it leaves the relocation as before.
+
+**Written from**, and IP: the System V AMD64 psABI 4.4 (relocation types, GOTPCRELX and its relaxation), ELF for
+the Arm 64-bit Architecture 5.7.3 (GOT relocations), the Arm Architecture Reference Manual's ADD (immediate) and LDR
+(immediate, unsigned offset) encodings, the System V gABI (symbol binding and visibility, section symbols). Our own
+code. Possible IP conflicts: none found.

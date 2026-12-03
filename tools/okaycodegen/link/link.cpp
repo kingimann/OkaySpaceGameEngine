@@ -229,6 +229,19 @@ std::string applyAarch64(std::vector<unsigned char>& image, std::size_t at, std:
     case 277:  // ADD_ABS_LO12_NC: ADD with the low 12 bits of the address
         w |= static_cast<std::uint32_t>(V & 0xFFFu) << 10;
         break;
+    // A GOT load (ADR_GOT_PAGE 311 on the ADRP, LD64_GOT_LO12_NC 312 on the LDR): this linker makes one program and
+    // knows every address, so it keeps no GOT and turns the pair back into ADRP + ADD of the symbol's own address.
+    case 311: {
+        std::int64_t pages = static_cast<std::int64_t>(V >> 12) - static_cast<std::int64_t>(P >> 12);
+        if (pages < -(1 << 20) || pages >= (1 << 20)) return "adrp target is too far";
+        auto p = static_cast<std::uint32_t>(pages);
+        w |= (p & 3u) << 29 | ((p >> 2) & 0x7FFFFu) << 5;
+        break;
+    }
+    case 312:
+        if ((w & 0xFFC00000u) != 0xF9400000u) return "GOT relocation is not on a 64-bit LDR";
+        w = 0x91000000u | (w & 0x3FFu) | static_cast<std::uint32_t>(V & 0xFFFu) << 10;  // add xt, xn, #lo12
+        break;
     case 278:    // LDST8_ABS_LO12_NC
     case 284:    // LDST16
     case 285:    // LDST32
@@ -434,7 +447,16 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
                 }
             } else if (r.type == 1) {
                 wr(image, at, S + static_cast<std::uint64_t>(r.addend), 8);
-            } else if (r.type == 2 || r.type == 4) {
+            } else if (r.type == 2 || r.type == 4 || r.type == 42) {
+                // 42, REX_GOTPCRELX on `mov r, [rip+s@GOTPCREL]`: no GOT here (every address is known), so the mov
+                // becomes `lea r, [rip+s]` (opcode 8B to 8D), as the psABI allows a linker to do.
+                if (r.type == 42) {
+                    if (at < 2 || image[at - 2] != 0x8B) {
+                        error = "GOTPCRELX relocation is not on a mov";
+                        return {};
+                    }
+                    image[at - 2] = 0x8D;
+                }
                 auto rel = static_cast<std::int64_t>(S) + r.addend - static_cast<std::int64_t>(P);
                 wr(image, at, static_cast<std::uint64_t>(static_cast<std::int32_t>(rel)), 4);
             } else {

@@ -24,12 +24,14 @@ extern "C" OKAY_C int64_t host_apply(I64Fn f, int64_t x) { return f(x) + 1; }
 static OKAY_C int64_t plus_one(int64_t x) { return x + 1; }
 static OKAY_C int64_t times_three(int64_t x) { return x * 3; }
 extern "C" OKAY_C I64Fn host_pick(int which) { return which == 0 ? plus_one : times_three; }
+extern "C" OKAY_C int64_t host_double(int64_t x) { return x * 2; }
 
 static OKAY_C double add_half(double v, int n) { return v + 0.5 * n; }
 
 extern "C" OKAY_C int64_t okay_sort_through_c();
 extern "C" OKAY_C int64_t okay_apply_square();
 extern "C" OKAY_C int64_t okay_use_picked();
+extern "C" OKAY_C int64_t okay_name_c();
 extern "C" OKAY_C double okay_call_given(ScaleFn g, double v);
 extern "C" OKAY_C double okay_scale_twice(double v, int times);
 
@@ -37,6 +39,7 @@ int main() {
     std::printf("sorted: %lld\n", (long long)okay_sort_through_c());
     std::printf("apply: %lld\n", (long long)okay_apply_square());
     std::printf("picked: %lld\n", (long long)okay_use_picked());
+    std::printf("named: %lld\n", (long long)okay_name_c());
     std::printf("given: %.17g\n", okay_call_given(add_half, 4.0));
     std::printf("own: %.17g\n", okay_call_given(okay_scale_twice, 4.0));
     return 0;

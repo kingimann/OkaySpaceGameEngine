@@ -25,6 +25,10 @@
 #                                           ../build/arm64_run). Only for programs whose C++ side okay-cc compiles with
 #                                           AAPCS64's own layout: okay-cc passes structs its own way on AArch64 (design
 #                                           note 18.1), so the programs that pass structs leave this run out (.only).
+#   OKAY_INTEROP_TARGET=linux-x64-shared    the linux-x64 objects linked into a shared library (g++ -shared, lib<NAME>.so)
+#                                           that the C++ program is linked against and loads when it starts: the
+#                                           objects are position-independent (design note 42), as an Android .so or a
+#                                           plugin needs.
 #   OKAY_INTEROP_OBJECTS=<dir>              use the objects in <dir> (NAME_<source>.o, written by an earlier run with
 #                                           OKAY_INTEROP_KEEP=<dir>) instead of building them: the ARM64 machine has no
 #                                           okayscript compiler.
@@ -114,6 +118,13 @@ for cpp in interop/*.cpp; do
       problem="okay-cc did not compile it: $(head -n 1 "$OUT/$name.lerr")"
     elif ! "$OKLD" -o "$exe" "$OUT/$name.cc.o" "${objs[@]}" "${LIBC[@]}" 2> "$OUT/$name.lerr"; then
       problem="did not link: $(head -n 1 "$OUT/$name.lerr")"
+    fi
+  elif [[ -z "$problem" && "$RUN" == linux-x64-shared ]]; then
+    if ! "$CXX" -shared -Wl,--fatal-warnings -o "$OUT/lib$name.so" "${objs[@]}" 2> "$OUT/$name.lerr"; then
+      problem="shared library did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
+    elif ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+         "-L$OUT" "-l$name" "-Wl,-rpath,$OUT" 2> "$OUT/$name.lerr"; then
+      problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
     fi
   elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
          "${objs[@]}" 2> "$OUT/$name.lerr"; then

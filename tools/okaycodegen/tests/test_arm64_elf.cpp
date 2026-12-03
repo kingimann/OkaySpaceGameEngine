@@ -237,19 +237,39 @@ int main() {
     unsigned symIdx = byName[".symtab"], strIdx = static_cast<unsigned>(secField(symIdx, 40, 4));
     std::size_t symOff = static_cast<std::size_t>(secField(symIdx, 24, 8)), strOff = static_cast<std::size_t>(secField(strIdx, 24, 8));
     auto symName = [&](std::uint64_t idx) { return cstr(obj, strOff + static_cast<std::size_t>(rd(obj, symOff + 24 * idx, 4))); };
+    // A relocation's target by name: a reference to a global this object defines is written against its section's
+    // symbol (STT_SECTION) plus the global's offset there, so it also links into a shared library (obj/elf.cpp,
+    // design note 42); that is mapped back to the named symbol at that offset. Otherwise the addend is 0.
+    std::size_t nsyms = static_cast<std::size_t>(secField(symIdx, 32, 8)) / 24;
+    auto targetName = [&](std::uint64_t idx, std::uint64_t addend, bool& ok) {
+        unsigned info = obj[symOff + 24 * idx + 4];
+        if ((info & 15) != 3) {
+            ok = ok && addend == 0;
+            return symName(idx);
+        }
+        auto shndx = rd(obj, symOff + 24 * idx + 6, 2);
+        for (std::size_t j = 0; j < nsyms; ++j) {
+            unsigned ji = obj[symOff + 24 * j + 4];
+            if ((ji & 15) != 3 && (ji >> 4) == 1 && rd(obj, symOff + 24 * j + 6, 2) == shndx &&
+                rd(obj, symOff + 24 * j + 8, 8) == addend)
+                return symName(j);
+        }
+        ok = false;
+        return std::string("?");
+    };
     // .rela.text entries: r_offset, r_info (symbol << 32 | type), r_addend.
     std::map<std::string, std::vector<std::uint32_t>> typesOf;  // symbol -> relocation types
     {
         unsigned rt = byName[".rela.text"];
         std::size_t off = static_cast<std::size_t>(secField(rt, 24, 8));
         std::size_t n = static_cast<std::size_t>(secField(rt, 32, 8)) / 24;
-        bool addendsZero = true;
+        bool addendsOk = true;
         for (std::size_t i = 0; i < n; ++i) {
             std::uint64_t info = rd(obj, off + 24 * i + 8, 8);
-            if (rd(obj, off + 24 * i + 16, 8) != 0) addendsZero = false;
-            typesOf[symName(info >> 32)].push_back(static_cast<std::uint32_t>(info & 0xFFFFFFFFu));
+            std::string name = targetName(info >> 32, rd(obj, off + 24 * i + 16, 8), addendsOk);
+            typesOf[name].push_back(static_cast<std::uint32_t>(info & 0xFFFFFFFFu));
         }
-        check("relocation addends are 0", addendsZero && n > 0);
+        check("relocation targets: a named symbol with addend 0, or a section and a global's offset", addendsOk && n > 0);
     }
     auto has = [&](const std::string& sym, std::uint32_t type) {
         for (std::uint32_t t : typesOf[sym])
@@ -264,8 +284,10 @@ int main() {
         unsigned rd2 = byName[".rela.data"];
         std::size_t off = static_cast<std::size_t>(secField(rd2, 24, 8));
         std::size_t n = static_cast<std::size_t>(secField(rd2, 32, 8)) / 24;
-        check("data: one R_AARCH64_ABS64 to text", n == 1 && (rd(obj, off + 8, 8) & 0xFFFFFFFFu) == 257 &&
-                                                       symName(rd(obj, off + 8, 8) >> 32) == "text");
+        bool ok = true;
+        check("data: one R_AARCH64_ABS64 to text",
+              n == 1 && (rd(obj, off + 8, 8) & 0xFFFFFFFFu) == 257 &&
+                  targetName(rd(obj, off + 8, 8) >> 32, rd(obj, off + 16, 8), ok) == "text" && ok);
     }
     // Functions and data are global symbols; main and helper are STT_FUNC.
     {

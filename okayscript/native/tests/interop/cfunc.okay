@@ -8,6 +8,7 @@ extern "C" {
     void host_sort(ptr<i64> items, i64 count, extern "C" (ptr<i64>, ptr<i64>) => i32 before)
     i64 host_apply(extern "C" (i64) => i64 f, i64 x)
     extern "C" (i64) => i64 host_pick(i32 which)
+    i64 host_double(i64 x)
 }
 
 export "C" i32 okay_descending(ptr<i64> a, ptr<i64> b) {
@@ -54,4 +55,13 @@ export "C" i64 okay_use_picked() {
 }
 export "C" f64 okay_call_given(extern "C" (f64, i32) => f64 g, f64 v) {
     unsafe { return g(v, 2) + g(1.0, 1) }
+}
+
+// A C function OkayScript did not define, named as a value: in a shared library its address comes from the GOT
+// (design note 42). host_apply(host_double, 21) = 21 * 2 + 1; then through a local.
+export "C" i64 okay_name_c() {
+    unsafe {
+        extern "C" (i64) => i64 d = host_double
+        return host_apply(host_double, 21) * 1000 + d(4)
+    }
 }

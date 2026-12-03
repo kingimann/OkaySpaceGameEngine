@@ -126,6 +126,8 @@ if [[ "${1:-}" == "--test" ]]; then
       "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
   done
   bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  # The same objects in a shared library the program loads (section 42: position-independent objects).
+  OKAY_INTEROP_TARGET=linux-x64-shared bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
   # windows-x64 objects (section 33): their code run here through the kernel32 stand-ins, the C++ side calling with
   # __attribute__((ms_abi)); then, when MinGW's g++ is installed, the real COFF objects linked into Windows programs and
   # their structure checked (they run on the okaycodegen-run workflow's Windows runner).

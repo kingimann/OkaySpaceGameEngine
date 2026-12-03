@@ -5,7 +5,7 @@
 //            program / material / base-texture switches, read-backs (from Debug/RenderStats.hpp)
 //   times    CPU ms of RenderToPixels (wall clock, median) and GPU ms (GLRenderer::HardwareTimer: GL timestamp
 //            queries, median), both only REPORTED: they depend on the machine
-//   hash     an FNV-1a hash of the last picture, to show which changes moved pixels
+//   hash     a hash of the last picture (meshhash::Bytes), to show which changes moved pixels
 //
 // Run:     bench_gpu_frame                       every scene, 30 measured frames after 10 warm-up frames, 320x180
 //          bench_gpu_frame --scene cubes400 --frames 100 --size 640x360
@@ -19,9 +19,11 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "gl_test_context.hpp"
+#include "bench_scene_util.hpp"
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Debug/RenderStats.hpp"
 #include "okay/Render/GLRenderer.hpp"
+#include "okay/Render/MeshHash.hpp"   // meshhash::Bytes: the picture hash
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Render/Visibility.hpp"
 
@@ -43,13 +45,7 @@ using namespace okay;
 
 namespace {
 
-struct Lcg {   // deterministic: every run builds the same scenes
-    std::uint64_t s;
-    explicit Lcg(std::uint64_t seed) : s(seed) {}
-    std::uint32_t Next() { s = s * 6364136223846793005ULL + 1442695040888963407ULL; return (std::uint32_t)(s >> 33); }
-    float Unit() { return (float)(Next() & 0xFFFFFF) / 16777216.0f; }
-    float Range(float a, float b) { return a + (b - a) * Unit(); }
-};
+using benchutil::Lcg;   // deterministic: every run builds the same scenes (tests/bench_scene_util.hpp)
 
 struct BenchScene {
     std::string name;
@@ -59,13 +55,7 @@ struct BenchScene {
 };
 
 MeshRenderer* AddMesh(Scene& s, const char* name, const Mesh& m, Vec3 pos, Color col, Vec3 scale = {1, 1, 1}) {
-    GameObject* go = s.CreateGameObject(name);
-    go->transform->localPosition = pos;
-    go->transform->localScale = scale;
-    auto* mr = go->AddComponent<MeshRenderer>();
-    mr->mesh = m;
-    mr->color = col;
-    return mr;
+    return benchutil::AddMesh(s, name, m, pos, col, scale)->GetComponent<MeshRenderer>();
 }
 
 void AddSun(Scene& s) {
@@ -152,13 +142,6 @@ BenchScene MakeGlass() {
 
 std::vector<std::function<BenchScene()>> AllScenes() { return {MakeCubes, MakeStatic, MakeTextured, MakeGlass}; }
 
-std::uint64_t Fnv(const void* data, std::size_t n) {
-    std::uint64_t h = 1469598103934665603ULL;
-    const unsigned char* p = (const unsigned char*)data;
-    for (std::size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
-    return h;
-}
-
 double Median(std::vector<double> v) {
     if (v.empty()) return 0.0;
     std::sort(v.begin(), v.end());
@@ -204,7 +187,7 @@ Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames, 
     r.cpuMs = Median(cpu);
     r.gpuTimed = !gpu.empty();
     r.gpuMs = Median(gpu);
-    r.hash = px ? Fnv(px, (std::size_t)W * H * 4) : 0;
+    r.hash = px ? meshhash::Bytes(px, (std::size_t)W * H * 4) : 0;   // any change to the bytes changes it
     if (px && !dumpDir.empty()) {
         std::ofstream f(dumpDir + "/" + b.name + ".rgba", std::ios::binary);
         f.write(reinterpret_cast<const char*>(px), (std::streamsize)((std::size_t)W * H * 4));

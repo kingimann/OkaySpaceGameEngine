@@ -3746,8 +3746,10 @@ comes back), weak references never give an ended object, and objects with non-at
   classes still nests k deep, and one through a collection (a `List<T>` of children) nests one level per object. Test:
   `run/class_deep_chain`.
 - The leak report gives the count, not the line that made each object (3.1 rule 6).
-- `shareable class` and std.sync's `Shared<T>` do the same job (shared, read-only after making, atomic count);
-  `Shared<T>` could become a shareable class or go (rule 19d), which changes std.sync and its tests.
+- **Done (2026-12-03):** std.sync's `Shared<T>` is now a generic `shareable class` holding one T, so the shared,
+  atomically counted object is written once (rule 19d). `Shared<T>(v)`, `Clone()` and `Get()` keep their meaning;
+  copying a Shared is now also another owner. The thread programs that use it give the same output, the refusals
+  (OS2083) the same messages, and the benchmark counts are unchanged.
 - Class module variables (OS2060, as any value that needs cleanup), struct literals for classes, operators on classes.
 - A nested struct field of an object that holds a class reference is not checked after Init (only the object's own
   class fields are).

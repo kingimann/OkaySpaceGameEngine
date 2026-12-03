@@ -5294,9 +5294,7 @@ private:
             found = &P.structs[static_cast<std::size_t>(Resolve(r, *mod)->structId)];
         }
         const StructInfo& si = *found;
-        if (si.isClass)
-            Fail("OS2096", e.line, e.col, "a " + si.name + " object is made with " + si.name + "() or " + si.name +
-                                              "(args) (its Init method), which give a reference to it (design note 38)");
+        if (si.isClass) MakesObject(si.type);  // `C { a = .. }`: a new object with these fields, Init not run (38.7)
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
             const std::string& n = e.fieldNames[i];

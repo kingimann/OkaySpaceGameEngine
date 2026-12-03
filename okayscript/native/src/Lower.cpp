@@ -2082,14 +2082,20 @@ private:
         Store(slot, np, 8);
         WeakRelease(R(old), cls);
     }
-    // A new object of class t: zeros, the counts at one, the field starting values. Its address.
-    Operand MakeObject(const Type* t) {
+    // The memory of a new object of class t: zeros and the counts at one, no field set yet. Its address.
+    Operand AllocObject(const Type* t) {
         const StructInfo& si = ClassOf(t);
         Operand p = CallNamed(P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol, {I(si.objSize)});
         ZeroFill(p, si.objSize);
         Store(p, I(1), 8);
         Store(Plus(p, kWeakAt), I(1), 4);
         CountObject(t, 1);
+        return p;
+    }
+    // A new object of class t: zeros, the counts at one, the field starting values. Its address.
+    Operand MakeObject(const Type* t) {
+        const StructInfo& si = ClassOf(t);
+        Operand p = AllocObject(t);
         auto m = si.methods.find("$init");
         if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {p}, false);
         for (std::size_t k = 0; k < si.fields.size(); ++k)
@@ -3134,8 +3140,24 @@ private:
         }
         case ExprKind::StructLit: {
             const StructInfo& si = P.structs[static_cast<std::size_t>(e.ty->structId)];
-            int tmp = Local(e.ty->size);
             const std::size_t flying = inflight_.size();
+            if (e.ty->isClass) {  // `C { a = .. }` (design note 38.7): a new object, its fields set here (no Init)
+                Operand obj = AllocObject(e.ty);
+                int slot = Local(8);
+                Store(R(slot), obj, 8);
+                inflight_.push_back(Inflight{R(slot), 0, e.ty});  // an error in a field's value lets the object go
+                for (std::size_t i = 0; i < e.kids.size(); ++i)
+                    for (const FieldInfo& fi : si.fields) {
+                        if (fi.name != e.fieldNames[i]) continue;
+                        Operand v = Value(*e.kids[i]);
+                        Operand at = Plus(R(Load(R(slot), 8, true)), fi.offset);
+                        if (fi.type->kind == Type::Kind::Weak) WeakStore(at, v, e.kids[i]->ty, fi.type->elem);
+                        else StoreValue(at, v, fi.type);
+                    }
+                inflight_.resize(flying);
+                return R(slot);
+            }
+            int tmp = Local(e.ty->size);
             for (const FieldInfo& fi : si.fields)  // a weak field not given starts empty (design note 38)
                 if (fi.type->kind == Type::Kind::Weak) Store(Plus(R(tmp), fi.offset), I(0), 8);
             for (std::size_t i = 0; i < e.kids.size(); ++i) {

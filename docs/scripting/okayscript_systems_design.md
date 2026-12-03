@@ -3762,7 +3762,10 @@ comes back), weak references never give an ended object, and objects with non-at
   live object (`run/class_module_var`). Still refused (OS2060): a class without `?` (a module variable starts as zeros),
   other values that need cleanup (a List's buffer could be replaced while a foreach walks it), an object for C or C++
   (no main), and a program that starts threads (a thread could still use the variable when main ends cleans it up).
-- Struct literals for classes.
+- **Struct literals for classes: done (2026-12-03).** `C { a = 1, b = x }` makes a new object with those fields, as a
+  struct literal makes a struct: a field left out takes its starting value (one with none must be given), a weak field
+  left out starts empty, and Init is not run. An error while a field's value is worked out lets the half-made object go
+  (its Cleanup runs). Test `run/class_literal`; `bad/class_struct_literal` (the old refusal) is gone.
 - A nested struct field of an object that holds a class reference is not checked after Init (only the object's own
   class fields are).
 - Shareable classes use full-barrier atomic adds where release/acquire would do.

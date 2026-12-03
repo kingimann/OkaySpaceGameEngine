@@ -9,6 +9,9 @@
 #                                        and tests/run_interop.sh (C interop, linux-x64 only), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
+#   okayscript/native/build.sh --windows  cross-compile okayscript.exe for Windows x64 with the MinGW release compiler
+#                                        (x86_64-w64-mingw32-g++, win32 threads; CLAUDE.md rule 21a) into build-win/,
+#                                        one static file (the test builds carry it, .github/workflows/dev-build.yml)
 # The `okayscript` built here is the same VM command-line runner (okayscript/cli/main.cpp, compiled unchanged with its
 # main renamed) plus the native subcommands; the CMake-built okayscript is not changed.
 set -euo pipefail
@@ -21,7 +24,13 @@ CXX="${CXX:-g++}"
 JOBS="${JOBS:-2}"
 FLAGS=(-std=c++17 -Wall -Wextra -O1 -g)
 B=build
-if [[ "${SAN:-}" == "1" ]]; then
+WINDOWS=0
+if [[ "${1:-}" == "--windows" ]]; then
+  WINDOWS=1
+  CXX="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
+  FLAGS=(-std=c++17 -Wall -Wextra -O2)
+  B=build-win
+elif [[ "${SAN:-}" == "1" ]]; then
   FLAGS+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
   B=build-san
 fi
@@ -63,7 +72,8 @@ SOURCES+=("$HERE/$B/gen/StdFiles.cpp")
 
 newest_header="$(ls -t "$HERE"/src/*.hpp "$CG"/*/*.hpp "$ROOT"/tools/okayms/include/okayms/*.hpp \
                    "$ROOT"/okayscript/include/okayscript/*.hpp \
-                   "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | head -n 1)"
+                   "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | head -n 1 || true)"
+# (|| true: with pipefail, ls ending on SIGPIPE once head has its line stopped the script with exit 141)
 objs=()
 pids=()
 for src in "${SOURCES[@]}"; do
@@ -81,6 +91,12 @@ for p in "${pids[@]}"; do wait "$p"; done
 cli_obj="$B/obj/okayscript_cli_main.o"
 if [[ ! -f "$cli_obj" || "$ROOT/okayscript/cli/main.cpp" -nt "$cli_obj" || "$newest_header" -nt "$cli_obj" ]]; then
   "$CXX" "${FLAGS[@]}" "${INCS[@]}" -Dmain=okayscript_vm_main -c "$ROOT/okayscript/cli/main.cpp" -o "$cli_obj"
+fi
+if [[ "$WINDOWS" == "1" ]]; then
+  # One file with no MinGW runtime DLLs next to it (as okayscript/CMakeLists.txt links the VM command line).
+  "$CXX" "${FLAGS[@]}" -static -static-libgcc -static-libstdc++ -s -o "$B/okayscript.exe" "${objs[@]}" "$cli_obj"
+  echo "built $HERE/$B/okayscript.exe"
+  exit 0
 fi
 "$CXX" "${FLAGS[@]}" -o "$B/okayscript" "${objs[@]}" "$cli_obj"
 "$CXX" "${FLAGS[@]}" -o "$B/check_exe" tests/check_exe.cpp
@@ -105,6 +121,8 @@ if [[ "${1:-}" == "--test" ]]; then
   # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
   #   build/okayscript build/lexdump_cpp --full
   bash tests/selfhost/run_selfhost.sh "$HERE/$B/okayscript" "$HERE/$B/lexdump_cpp" || status=1
+  # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
+  python3 -I tests/lsp/test_lsp.py "$HERE/$B/okayscript" || status=1
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

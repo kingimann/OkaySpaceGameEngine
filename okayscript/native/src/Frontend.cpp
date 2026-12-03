@@ -1,0 +1,164 @@
+// The front of the compiler (Frontend.hpp): find, read, parse and check the files of a program. The import search and
+// the order of the files were Driver.cpp's (moved here unchanged); `okayscript lsp` reads the same way, with the
+// editor's unsaved text for open files. Our own code.
+#include "Frontend.hpp"
+
+#include "ModuleParser.hpp"
+#include "StdFiles.hpp"
+
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace okayscript {
+namespace native {
+
+bool ReadFileFromDisk(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+std::string DirectoryOf(const std::string& path) {
+    std::size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+}
+
+namespace {
+
+std::string RelativePath(std::string module) {
+    for (char& c : module)
+        if (c == '.') c = '/';
+    return module + ".okay";
+}
+
+// `a.b` is the file a/b.okay: beside the importing file, then beside the program, then in the standard library.
+bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir,
+                const ReadSource& read, std::string& path, std::string& text) {
+    const std::string rel = RelativePath(module);
+    for (const std::string& dir : {DirectoryOf(importer), rootDir}) {
+        path = dir + rel;
+        if (read(path, text)) return true;
+    }
+    if (module.compare(0, 4, "std.") == 0) {
+        std::string stdRel = rel.substr(4);
+        for (const StdFile& f : StdFiles())
+            if (stdRel == f.name) {
+                path = "std/" + stdRel;
+                text = f.text;
+                return true;
+            }
+    }
+    return false;
+}
+
+struct LoadFailure {
+    int index;  // the file the mistake is in
+    CompileError error;
+};
+
+// Read every file `files[index]` imports, and what those import, once each. `chain` is the modules being read.
+void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::string& rootDir, const ReadSource& read,
+                 std::vector<std::string>& chain) {
+    chain.push_back(files[index].tree->name);
+    for (std::size_t k = 0; k < files[index].tree->imports.size(); ++k) {
+        const ImportDecl im = files[index].tree->imports[k];
+        if (im.path == kArchModule) continue;
+        bool cycle = false;
+        for (const std::string& c : chain)
+            if (c == im.path) cycle = true;
+        if (cycle) {
+            // the chain starts at the first file of the cycle
+            std::size_t from = 0;
+            while (chain[from] != im.path) ++from;
+            std::string text;
+            for (std::size_t i = from; i < chain.size(); ++i) text += chain[i] + " -> ";
+            throw LoadFailure{static_cast<int>(index), CompileError("OS2028", im.line, im.col, "import cycle: " + text + im.path)};
+        }
+        bool have = false;
+        for (const SourceFile& f : files)
+            if (f.tree->name == im.path) have = true;
+        if (have) continue;
+        SourceFile f;
+        if (!FindModule(im.path, files[index].path, rootDir, read, f.path, f.source))
+            throw LoadFailure{static_cast<int>(index),
+                              CompileError("OS2027", im.line, im.col,
+                                           "cannot find module `" + im.path + "` (looked for " +
+                                               RelativePath(im.path) + " beside this file)")};
+        files.push_back(std::move(f));
+        const int self = static_cast<int>(files.size()) - 1;
+        try {
+            files[static_cast<std::size_t>(self)].tree = std::make_unique<ModuleFile>(
+                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path));
+        } catch (const CompileError& e) {
+            throw LoadFailure{self, e};
+        }
+        if (files[static_cast<std::size_t>(self)].tree->name != im.path)
+            throw LoadFailure{self, CompileError("OS2029", 1, 1,
+                                                 "this file is imported as `" + im.path + "` but says `module " +
+                                                     files[static_cast<std::size_t>(self)].tree->name + "`")};
+        LoadImports(files, static_cast<std::size_t>(self), rootDir, read, chain);
+    }
+    chain.pop_back();
+}
+
+void SetError(FrontendResult& r, int file, const CompileError& e) {
+    r.status = 2;
+    r.errorFile = file;
+    r.code = e.code;
+    r.line = e.line;
+    r.col = e.col;
+    r.message = e.what();
+}
+
+}  // namespace
+
+FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
+                           const ReadSource& read) {
+    FrontendResult r;
+    const StdFile* core = nullptr;
+    for (const StdFile& f : StdFiles())
+        if (std::strcmp(f.name, "core.okay") == 0) core = &f;
+    if (!core) {
+        r.status = 70;
+        r.message = "the prelude std/core.okay is missing from this build";
+        return r;
+    }
+    std::vector<SourceFile>& files = r.files;
+    files.resize(2);
+    files[0].path = path;
+    files[0].source = source;
+    files[1].path = "std/core.okay";
+    files[1].source = core->text;
+    for (std::size_t i = 0; i < 2; ++i) {
+        try {
+            files[i].tree = std::make_unique<ModuleFile>(ParseModule(files[i].source, files[i].path));
+        } catch (const CompileError& e) {
+            SetError(r, static_cast<int>(i), e);
+            return r;
+        }
+    }
+    try {
+        std::vector<std::string> chain;
+        LoadImports(files, 0, DirectoryOf(path), read, chain);
+        chain.clear();
+        LoadImports(files, 1, DirectoryOf(path), read, chain);
+    } catch (const LoadFailure& f) {
+        SetError(r, f.index, f.error);
+        return r;
+    }
+    std::vector<std::unique_ptr<ModuleFile>> trees;
+    for (SourceFile& f : files) trees.push_back(std::move(f.tree));
+    try {
+        r.program = CheckProgram(std::move(trees), target, objectMode);
+    } catch (const CompileError& e) {
+        SetError(r, e.file >= 0 ? e.file : 0, e);
+    }
+    return r;
+}
+
+}  // namespace native
+}  // namespace okayscript

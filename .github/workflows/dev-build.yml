@@ -255,6 +255,24 @@ jobs:
             fi
           done
 
+      # okayscript.exe with the native compiler and `okayscript lsp`, the standard library's files, and the VS Code extension
+      # (docs/scripting/okayscript_systems_design.md section 31; owner, 2026-12-03: test OkayScript in VS Code). Test builds only:
+      # release.yml and scripts/build-windows-dist.sh are not changed, so a release keeps the CMake-built okayscript.exe (the
+      # script runner). This okayscript.exe runs scripts the same way (the same command-line code) and adds build, check, run and lsp.
+      # Put in build-win-dist before the installer is made, so the installer carries them into Tools/.
+      - name: Build okayscript.exe (native compiler, language server) and the VS Code extension
+        run: |
+          if [ ! -f tools/okayscript-vscode/make_vsix.py ]; then
+            echo "::notice title=No OkayScript for VS Code::this branch has no tools/okayscript-vscode, so the test build keeps the script runner okayscript.exe."
+            exit 0
+          fi
+          JOBS=2 bash okayscript/native/build.sh --windows
+          test "$(head -c2 okayscript/native/build-win/okayscript.exe)" = "MZ"
+          cp okayscript/native/build-win/okayscript.exe build-win-dist/Tools/okayscript.exe
+          mkdir -p build-win-dist/Tools/std
+          cp -r okayscript/std/. build-win-dist/Tools/std/
+          python3 -I tools/okayscript-vscode/make_vsix.py --out build-win-dist/Tools/okayscript-vscode.vsix
+
       # The per-file list and the installer, made the way release.yml makes them (scripts/install_manifest.py, then makensis with
       # scripts/okayspace-installer.nsi; nsis comes with "Install toolchain"), from the build with its test version in VERSION.txt. No zip: a
       # damaged file that is not a program is put back by this installer, which the launcher offers. Adds about a minute (one LZMA pass).
@@ -285,6 +303,11 @@ jobs:
              build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe dev-dist/Tools/
           # The installer goes with every test build; the file list when the branch could make it.
           cp OkaySpace-Setup.exe dev-dist/
+          # OkayScript for VS Code: okayscript.exe (build, check, run, lsp), its std/ files and the extension (.vsix).
+          if [ -f build-win-dist/Tools/okayscript-vscode.vsix ]; then
+            cp build-win-dist/Tools/okayscript.exe build-win-dist/Tools/okayscript-vscode.vsix dev-dist/Tools/
+            cp -r build-win-dist/Tools/std dev-dist/Tools/
+          fi
           if [ -f install-manifest.json ]; then cp install-manifest.json dev-dist/; fi
           printf '%s\n' "$VER" > dev-dist/VERSION.txt
           ls -la dev-dist dev-dist/Tools

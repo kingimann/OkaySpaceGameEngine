@@ -825,8 +825,8 @@ bootstrap from source until the owner decides to drop it (default: keep it froze
 | Profiler | `okayscript profile`: a timer signal samples the program counter and walks frame pointers; results by function and line. Linux first, Windows through a sampling thread. | frame pointers, DWARF lines |
 | Package manager | `okayscript pkg`. The manifest is itself a module file (`package.okay`, constants only), so there is no new file format. Packages are hosted on our Supabase project (rule 19b: nothing public on GitHub); a lock file pins versions and SHA-256 sums; signatures use libsodium (rule 18). | Supabase storage |
 | Build | `okayscript build` follows `import`s itself (no build file for pure OkayScript). Mixed C, C++ and OkayScript projects use okay-build with an `okayscript` action. Not a second build system. | okay-build |
-| Language server | `okayscript lsp` over the checker: errors as you type, completion, go to definition, rename, hover types. The Script Editor's completion (#1517's `Complete.cpp`) moves onto the checker for module files instead of growing a second one. | Checker, `Complete.cpp` |
-| Editor | The engine's Script Editor (module files get checker errors and completion); the LSP for other editors. | Script Editor |
+| Language server | `okayscript lsp` over the checker: errors as you type, completion, go to definition, rename, hover types. The Script Editor's completion (#1517's `Complete.cpp`) moves onto the checker for module files instead of growing a second one. **Done 2026-12-03 except rename** (section 31): diagnostics, hover, definition, completion, document symbols; script files use `Complete.cpp` and `ValidateSource`. | Checker (`Frontend.hpp`), `Complete.cpp` |
+| Editor | The engine's Script Editor (module files get checker errors and completion); the LSP for other editors. **VS Code extension 2026-12-03** (section 31, `tools/okayscript-vscode/`, unverified in VS Code). | Script Editor |
 | Formatter | `okayscript fmt`, one fixed style, on the syntax tree. | Parser |
 | Docs | `okayscript doc` writes internal reference pages from `///` comments (rule 5: internal use). | Checker |
 
@@ -2373,3 +2373,90 @@ asm-generic system call table for std.os and std.fs; IEEE 754 (round to nearest,
 standard's strtod (7.22.1.3, ERANGE) for ParseF64Status, with glibc's observed behaviour (tininess after rounding)
 taken from running strtod, not from its code; RFC 3629 for UTF-8. glibc's strtod and g++ were used only as the
 comparison in tests. No code from any other lexer, compiler or C library. **Possible IP conflicts:** none found.
+
+---
+
+## 31. Editor support: `okayscript lsp` and VS Code (2026-12-03)
+
+The owner asked (2026-12-03) to write, build and run `.okay` files in VS Code on Windows, with errors and completion.
+Three parts, on the local branch `local/okayscript-vscode`.
+
+### 31.1 `okayscript.exe` for Windows
+
+- `okayscript/native/build.sh --windows` cross-compiles the native compiler (the same sources: OkayCodegen, okay-ms's
+  linker parts, the VM command line and `okayscript/native/src`) with the MinGW release compiler
+  (`x86_64-w64-mingw32-g++`, win32 threads, rule 21a) into one static `build-win/okayscript.exe`. It is THE
+  `okayscript` command: `build`, `check`, `run`, `lsp`, and every older use (`okayscript file.okay`, `--compile`, ...)
+  goes to the unchanged VM command line, as on Linux.
+- On Windows the default target is `windows-x64` (`HostTarget()`, `Target.hpp`); `run` writes the program to `%TEMP%`
+  and starts it with `_spawnv`, arguments quoted by the rules of `CommandLineToArgvW` (Microsoft's documented parsing
+  rules). Import paths accept `\` as well as `/`.
+- The standard library is inside the compiler (`StdFiles.hpp`), so compiling needs no files. The `.okay` files of
+  `std/` are shipped beside `okayscript.exe` for reading and for go to definition; the server finds them through
+  `$OKAYSCRIPT_STD`, else `std/` beside the program, else the source tree's `okayscript/std`.
+- Test builds only (`.github/workflows/dev-build.yml`, "Build okayscript.exe ..."): `Tools/okayscript.exe` (this one
+  replaces the CMake-built script runner in the test build), `Tools/std/`, `Tools/okayscript-vscode.vsix`, put in
+  before the installer is made, so the installer carries them; also in the `dev-dist` artifact. `release.yml` and
+  `scripts/build-windows-dist.sh` are unchanged (rule 24a keeps OkayCodegen out of releases until the owner says).
+- The cross-compile was built here with MinGW 13 (win32 threads) and is a PE32+ x86-64 console program. **Running it
+  on Windows is unverified** (no Windows machine here).
+
+### 31.2 `okayscript lsp` (`okayscript/native/src/Lsp.cpp`)
+
+Written from the Language Server Protocol specification 3.17: the base protocol (Content-Length headers, JSON-RPC
+2.0), `initialize`/`initialized`/`shutdown`/`exit`, full text sync (`didOpen`, `didChange` with change kind 1,
+`didClose`), `publishDiagnostics`, `hover`, `definition`, `completion`, `documentSymbol`; positions in UTF-16 units
+(the protocol's default `positionEncoding`), converted from the compiler's 1-based byte columns.
+
+- **One front end, no second checker.** The loading of imports, the parse and the check moved from `Driver.cpp` into
+  `Frontend.hpp`/`Frontend.cpp` (`CheckSource`, unchanged in behaviour), used by `okayscript check` and by the server,
+  which passes the editor's unsaved text for open files. JSON is read and written with the language's own JSON code
+  (`CoreBuiltins.hpp`: `detail::JsonReader`, `detail::JsonEscape`); the engine's `okay::json` cannot be used here
+  because nothing under `okayscript/` may include an engine header (`okayscript_no_engine`).
+- **Diagnostics:** the checker stops at the first mistake, so there is at most one, with its code (`OS2001`...), message
+  and the range of the word it points at. A mistake in an imported file is published in that file and at the
+  `import` line of the open file (with "in file:line:col:"); script files (no `module` line) get the script language's
+  `ValidateSource` (all its errors and warnings).
+- **Hover and definition** read the checker's annotations of the last version that checked cleanly (while the file has
+  a mistake, positions may be off by the lines changed since): variables and parameters (type, owner), functions and
+  methods (signature, module), structs (fields, size), enums and cases, fields (type, offset), constants (value), module
+  variables, import aliases; definitions go into imported files and, when `std/` is found, the standard library.
+- **Completion:** after `alias.` a module's public names (std.math also gets its compiler intrinsics Sqrt, Floor,
+  Wrapping*), after `Enum.` its cases, after `value.` the fields and methods of its type (`str` and arrays too), after
+  `import` the standard library's modules; otherwise locals and parameters above the cursor, the file's names, imports,
+  the prelude's public names, `print`, keywords and types. Script files use `CompleteAt` (`Complete.cpp`, 13.8.11).
+- **Not done:** rename, references, signature help, incremental sync, more than one diagnostic per check (needs a checker
+  that goes on after a mistake), and `Complete.cpp` itself is not yet moved onto the checker for the Script Editor.
+- **Tests:** `okayscript/native/tests/lsp/test_lsp.py` (in `build.sh --test`) pipes requests into `okayscript lsp` and
+  checks 49 replies: a clean file (no diagnostics), a bad one (OS2001, message, exact range), 12 hovers, 9 definitions
+  (one into `std/math.okay`), 6 completions, document symbols, a change that breaks and fixes the file, a mistake in an
+  imported file, didClose clearing, a script file, an unknown method (-32601), a request before initialize (-32002),
+  and exit code 0 after shutdown.
+
+### 31.3 The VS Code extension (`tools/okayscript-vscode/`)
+
+- `package.json`: the `okayscript` language for `.okay`, `language-configuration.json` (comments `//` and `/* */`,
+  brackets, auto-closing pairs), the colour grammar `syntaxes/okayscript.tmLanguage.json` (written from the lexer's
+  comment, string, character and number forms and the module parser's words), commands **OkayScript: Build / Run /
+  Check / Restart the language server** (Ctrl+Shift+B and Ctrl+F5 in `.okay` files, and the editor's Run menu), a
+  problem matcher for `file:line:col: error CODE: message`, settings `okayscript.path` (empty: the installer's
+  `%LOCALAPPDATA%\OkaySpace\Tools\okayscript.exe`, else PATH), `okayscript.target`, `okayscript.languageServer`.
+- `extension.js`: our own language client over the child process's stdio (no `vscode-languageclient` or any npm
+  package, rule 19a); Build/Run/Check run `okayscript.exe` as a VS Code task.
+- `make_vsix.py` writes the `.vsix` with Python's `zipfile` from the documented layout (Open Packaging Conventions:
+  `[Content_Types].xml`; the VSIX manifest 2.0 `extension.vsixmanifest`; the files under `extension/`), the same bytes
+  every time, and checks it: ZIP layout, both XML files well formed and matching `package.json`, every content type
+  declared, every named file present, every JSON file parses, every grammar pattern compiles in Python's `re`, only
+  VS Code's and Node's own modules required, and 12 sample lines coloured as worked out by hand. No node, npm or vsce
+  was installed or run. **Unverified in VS Code**: nobody has installed it yet (Extensions view, "..." menu,
+  "Install from VSIX...").
+
+### 31.4 Sources and possible IP conflicts
+
+Written from: the Language Server Protocol specification 3.17, the VS Code extension API reference and its
+contribution points (languages, grammars, commands, configuration, problem matchers, task definitions), the TextMate
+grammar format, ECMA-376 part 2 (Open Packaging Conventions) and the VSIX manifest 2.0 schema, RFC 8089 (file URIs) and
+RFC 3986 (percent-encoding), Microsoft's documented `CommandLineToArgvW` rules. No code from any other language server,
+LSP client, extension or packaging tool. Possible conflicts: none found. "VS Code" and "Visual Studio Code" are
+Microsoft's trademarks, used only to say what the extension is for; the extension's name and display name are
+"okayscript" / "OkayScript".

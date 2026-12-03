@@ -1,0 +1,1 @@
+bad/closure_borrowed_moved.okay:6:16: error OS2064: `s` is borrowed by the lambda kept on line 5: its value cannot move out while that lambda may still use it

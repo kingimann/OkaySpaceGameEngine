@@ -1,0 +1,9 @@
+module operator_equals_shape
+struct P {
+    i32 x
+    i32 Equals(this, P o) { return x - o.x }
+}
+void main() {
+    P a = P { x = 1 }
+    print(a == a)
+}

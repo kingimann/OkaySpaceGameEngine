@@ -884,3 +884,9 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
         sys.Syscall1(sys.EXIT_GROUP, 70)
     }
 }
+
+// ---- T? (design note 2.1, section 29): a value that may be missing. `x as Circle` on an interface value gives one.
+public enum Optional<T> {
+    None,
+    Has(T value)
+}

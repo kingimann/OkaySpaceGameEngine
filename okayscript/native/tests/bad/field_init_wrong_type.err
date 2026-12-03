@@ -1,0 +1,1 @@
+bad/field_init_wrong_type.okay:3:14: error OS2002: expected i32, found bool

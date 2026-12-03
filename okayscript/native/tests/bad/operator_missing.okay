@@ -1,0 +1,8 @@
+module operator_missing
+struct P {
+    i32 x
+}
+void main() {
+    P a = P { x = 1 }
+    P b = a * a
+}

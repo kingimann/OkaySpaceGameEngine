@@ -1,0 +1,1 @@
+bad/default_not_last.okay:2:24: error OS2066: `b` needs a default value too: the parameters with default values come last

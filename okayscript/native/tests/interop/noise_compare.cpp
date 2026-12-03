@@ -6,6 +6,8 @@
 // Our own code.
 #include "okay/Math/Noise.hpp"
 
+#include "compare_util.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -54,11 +56,6 @@ float Coord() {
     default: return float(int64_t(r >> 16) % 6000000 - 3000000) * 0.0001f;
     }
 }
-uint32_t Bits(float f) {
-    uint32_t b;
-    std::memcpy(&b, &f, 4);
-    return b;
-}
 
 constexpr int kCount = 100000;
 int differ = 0;
@@ -67,12 +64,7 @@ void Report(const char* name, int compared, int bad) {
     std::printf("%s: %d compared, %d differ\n", name, compared, bad);
     differ += bad;
 }
-bool Same(float a, float b, const char* name, int i) {
-    if (Bits(a) == Bits(b)) return true;
-    static int shown = 0;
-    if (shown++ < 10) std::printf("  %s #%d: C++ %.9g (%08x), OkayScript %.9g (%08x)\n", name, i, a, Bits(a), b, Bits(b));
-    return false;
-}
+bool Same(float a, float b, const char* name, int i) { return SameBits(a, b, name, i); }
 
 struct Case {
     uint32_t seed;

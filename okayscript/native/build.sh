@@ -63,7 +63,7 @@ SOURCES+=("$HERE/$B/gen/StdFiles.cpp")
 
 newest_header="$(ls -t "$HERE"/src/*.hpp "$CG"/*/*.hpp "$ROOT"/tools/okayms/include/okayms/*.hpp \
                    "$ROOT"/okayscript/include/okayscript/*.hpp \
-                   "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | head -n 1)"
+                   "$ROOT"/okayscript/include/okayscript/detail/* 2>/dev/null | sed -n 1p)"  # sed reads it all: no SIGPIPE (pipefail)
 objs=()
 pids=()
 for src in "${SOURCES[@]}"; do

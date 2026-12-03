@@ -1,0 +1,1 @@
+bad/lambda_missing_return.okay:4:22: error OS2008: this lambda can reach its end without returning a value

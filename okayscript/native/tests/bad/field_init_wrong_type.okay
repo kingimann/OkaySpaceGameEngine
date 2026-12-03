@@ -1,0 +1,8 @@
+module field_init_wrong_type
+struct S {
+    i32 hp = true
+}
+void main() {
+    S s = S()
+    print(s.hp)
+}

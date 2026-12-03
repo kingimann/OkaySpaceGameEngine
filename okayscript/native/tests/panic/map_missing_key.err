@@ -1,3 +1,3 @@
 panic: the Map has no such key
-  at std.collections.Map<str,i32>.Get (std/collections.okay:290:13)
+  at std.collections.Map<str,i32>.Get (std/collections.okay:293:13)
   at main (panic/map_missing_key.okay:9:13)
